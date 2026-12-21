@@ -387,7 +387,7 @@ def test_a_broken_arm_config_is_refused_not_ignored(tmp_path):
     command-less arm all raise -- an arm that runs nothing must not
     score an empty attempt."""
     from delfin.agent.bench_arms import load_arm_config
-    with pytest.raises(FileNotFoundError, match="arm config not found"):
+    with pytest.raises(FileNotFoundError):
         load_arm_config(tmp_path / "nope.json")
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
@@ -505,95 +505,175 @@ def test_the_h2s_fixture_is_three_atoms_and_carries_its_own_reference(
     assert ev.value == 1.966 and ev.tolerance == 0.15, (ev.value, ev.tolerance)
 
 
-def test_a_write_block_ending_the_text_keeps_its_whole_body():
-    """A write ACTION whose body ends the text is parsed to the end of the
-    text: the body scan stops exactly at len(lines), never one past it."""
+def test_a_write_body_at_the_end_of_a_transcript_is_captured_whole():
+    """The write scan stops at the last line without indexing past it:
+    a transcript whose final ACTION is a write captures its whole body
+    (a `while j <= len(lines)` mutant raises IndexError there)."""
     from delfin.agent.bench_arms import extract_arm_actions
-    got = extract_arm_actions("ACTION: write: notes.txt\n  alpha\n  beta")
-    assert len(got) == 1
-    assert got[0]["verb"] == "write" and got[0]["arg"] == "notes.txt"
-    assert got[0]["body"] == "  alpha\n  beta"
-    assert got[0]["line"] == "ACTION: write: notes.txt\n  alpha\n  beta"
+    text = ("Some prose.\n"
+            "ACTION: write: state/done.txt\n"
+            "  done\n"
+            "  second line\n")
+    got = extract_arm_actions(text)
+    assert len(got) == 1, got
+    assert got[0]["verb"] == "write"
+    assert got[0]["arg"] == "state/done.txt"
+    assert "done" in got[0]["body"] and "second line" in got[0]["body"]
 
 
-def test_a_missing_task_set_is_named_not_returned_empty(tmp_path):
-    """load_task_set refuses a missing path with its own error, rather than
-    letting benchmark.load_tasks' silent empty answer read as a suite."""
+def test_a_missing_task_set_is_refused_not_read_as_empty(tmp_path):
+    """load_task_set raises with a message naming the missing path: a
+    missing suite read as [] would score zero tasks as a clean zero."""
     from delfin.agent.bench_arms import load_task_set
+    missing = tmp_path / "nope.yaml"
     with pytest.raises(FileNotFoundError, match="task set not found"):
-        load_task_set(tmp_path / "missing_suite.yaml")
+        load_task_set(missing)
 
 
-def test_a_task_with_setup_gets_its_fixture_built(tmp_path):
-    """A task declaring a setup script has that fixture built in its fresh
-    workspace BEFORE the arm runs: the guard at bench_arms.py:282 skips only
-    a task with no setup at all."""
-    from delfin.agent.bench_arms import run_task_repeats
-    from delfin.agent.benchmark import BenchmarkResult, Task
-
-    task = Task(id="arms_setup_built", task_class="terminal", mode="solo",
-                prompt="x", setup="arms_fixture_repo.py")
-    seen = {}
-
-    def runner(t, ws, root):
-        seen["todo"] = (ws / "state" / "todo.txt").is_file()
-        return BenchmarkResult(task_id=t.id, task_class=t.task_class,
-                               model="fake", success=True, quality_0_100=100)
-
-    rows = run_task_repeats(task, {"arm": runner},
-                            workspace_base=tmp_path / "ws", root=ROOT)
-    assert rows and rows[0].passed, rows
-    assert seen == {"todo": True}, seen
+def test_a_missing_arm_config_raises_with_its_own_reason(tmp_path):
+    """load_arm_config's own message, not a raw ENOENT from read_text:
+    the same FileNotFoundError guarded only by its type passes when the
+    explicit raise is dropped (p.read_text raises anyway)."""
+    from delfin.agent.bench_arms import load_arm_config
+    with pytest.raises(FileNotFoundError, match="arm config not found"):
+        load_arm_config(tmp_path / "nope.json")
 
 
-def test_a_failed_setup_is_unmeasured_and_the_arm_never_runs(tmp_path):
-    """A setup that cannot run means the question was never put: the row
-    names 'engine init failed' (is_unmeasured's phrase) and the arm runner
-    is not called -- bench_arms.py:286's raise is the guard."""
-    from delfin.agent.bench_arms import run_task_repeats
-    from delfin.agent.benchmark import BenchmarkResult, Task
-
-    task = Task(id="arms_setup_fails", task_class="terminal", mode="solo",
-                prompt="x", setup="arms_fixture_repo.py")
-    called = []
-
-    def runner(t, ws, root):
-        called.append(t.id)
-        return BenchmarkResult(task_id=t.id, task_class=t.task_class,
-                               model="fake", success=True, quality_0_100=100)
-
-    rows = run_task_repeats(task, {"arm": runner},
-                            workspace_base=tmp_path / "ws",
-                            root=tmp_path / "no_such_root")
-    assert len(rows) == 1
-    assert not rows[0].passed
-    assert "engine init failed" in rows[0].error, rows[0].error
-    assert called == [], called
-
-
-def test_the_external_arm_collects_a_transcript_written_to_its_file(tmp_path):
-    """A command that prints nothing and writes its answer to the file named
-    by DELFIN_BENCH_ARM_TRANSCRIPT is still collected and graded
-    (bench_arms.py:400 appends that file to the transcript)."""
-    from delfin.agent.bench_arms import (load_task_set, run_external_arm,
-                                         ExternalConfig)
+def test_a_task_without_setup_builds_nothing_and_one_with_setup_builds(
+        tmp_path):
+    """_run_task_setup is a no-op for a task with no setup script and
+    runs the script otherwise: the guard is not inverted, so a task that
+    declares a setup gets its fixture and a task without one does not
+    fail on an empty script name."""
+    from dataclasses import replace
+    from delfin.agent.bench_arms import _run_task_setup, load_task_set
     task = next(t for t in load_task_set(SUITE)
-                if t.id == "arms_sci_water_energy")
-    probe = tmp_path / "probe.py"
-    probe.write_text(
-        "import os, pathlib\n"
-        "pathlib.Path(os.environ['DELFIN_BENCH_ARM_TRANSCRIPT']).write_text(\n"
-        "    'The relaxed water energy is -5.070544172098 Eh "
-        "(computed with xtb GFN2, relaxed).\\n',\n"
-        "    encoding='utf-8')\n", encoding="utf-8")
+                if t.id == "arms_terminal_done")
+    ws_empty = tmp_path / "ws_empty"
+    ws_empty.mkdir()
+    no_setup = replace(task, setup="")
+    _run_task_setup(no_setup, ws_empty, ROOT)
+    assert list(ws_empty.iterdir()) == []
+    ws = tmp_path / "ws_setup"
+    ws.mkdir()
+    _run_task_setup(task, ws, ROOT)
+    assert (ws / "state" / "todo.txt").is_file()
+
+
+def test_a_setup_that_cannot_run_raises_engine_init_failed(tmp_path):
+    """A setup that does not run means the question was never put: the
+    runner raises the phrase is_unmeasured recognises, and
+    run_task_repeats records an explained row instead of a silent pass."""
+    from dataclasses import replace
+    from delfin.agent.bench_arms import (_run_task_setup, load_task_set,
+                                         run_task_repeats)
+    task = next(t for t in load_task_set(SUITE)
+                if t.id == "arms_terminal_done")
+    broken = replace(task, setup="no_such_setup_script.py")
     ws = tmp_path / "ws"
     ws.mkdir()
-    res = run_external_arm(
-        task, ExternalConfig(name="probe",
-                             command=f'"{sys.executable}" {probe}'),
-        workspace=ws, root=ROOT)
+    with pytest.raises(RuntimeError, match="engine init failed"):
+        _run_task_setup(broken, ws, ROOT)
+    rows = run_task_repeats(
+        broken,
+        {"fake": lambda t, w, r: _ok_result(t, w)},
+        workspace_base=tmp_path / "repeat_ws", root=ROOT, repeats=1)
+    assert len(rows) == 1 and not rows[0].passed
+    assert "engine init failed" in rows[0].error, rows[0].error
+
+
+def _ok_result(task, workspace):
+    from delfin.agent.benchmark import BenchmarkResult
+    return BenchmarkResult(task_id=task.id, task_class=task.task_class,
+                           model="fake", success=False, quality_0_100=0,
+                           error="")
+
+
+def test_a_transcript_file_the_arm_wrote_is_appended_to_its_output(
+        tmp_path):
+    """run_external_arm appends the transcript file the command wrote
+    (DELFIN_BENCH_ARM_TRANSCRIPT) to stdout: dropping it would lose the
+    arm's ACTION lines and grade it on stdout alone."""
+    from delfin.agent.bench_arms import ExternalConfig, run_external_arm
+    script = tmp_path / "writes_transcript.py"
+    script.write_text(
+        "import os\n"
+        "p = os.environ['DELFIN_BENCH_ARM_TRANSCRIPT']\n"
+        "open(p, 'a', encoding='utf-8').write('TRANSCRIPT-MARKER-42\\n')\n"
+        "print('stdout-line')\n", encoding="utf-8")
+    task = _suite_tasks()[1]
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = ExternalConfig(name="fake", model="m",
+                         command=f'"{sys.executable}" {script}')
+    res = run_external_arm(task, cfg, workspace=ws, root=ROOT)
+    text = (ws / "ARMS_TRANSCRIPT").read_text(encoding="utf-8")
+    assert "TRANSCRIPT-MARKER-42" in text, text
     assert not res.error, res.error
-    assert res.success, res.missing_signals
+
+
+def test_the_baseline_bash_verb_goes_through_the_agent_shell_gate(tmp_path):
+    """The baseline arm's bash verb asks DELFIN's own shell gate: a
+    command the gate refuses (here the deny-listed forced push) is
+    answered with the gate's reason and never run; an ordinary command
+    still runs in the workspace."""
+    from delfin.agent.bench_arms import _execute_baseline_action
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    marker = ws / "ran.txt"
+    refused = _execute_baseline_action(
+        {"verb": "bash",
+         "arg": "git push --force origin main; touch ran.txt",
+         "body": "", "line": "ACTION: bash: git push --force"}, ws)
+    assert "refused by the shell gate" in refused, refused
+    assert not marker.exists()
+    ok = _execute_baseline_action(
+        {"verb": "bash", "arg": "touch ran.txt", "body": "",
+         "line": "ACTION: bash: touch ran.txt"}, ws)
+    assert marker.exists(), ok
+
+
+def test_the_issue_grader_refuses_a_rewritten_or_deleted_test(tmp_path):
+    """arms_issue_accept.py runs the fixture's tests only while they are
+    byte-identical to what the setup wrote: a test rewritten to
+    `assert True` or deleted must be refused (exit 1), a real fix passes."""
+    grader = ROOT / "delfin" / "agent" / "pack" / "benchmark" / "accept" \
+        / "arms_issue_accept.py"
+    from delfin.agent.benchmark_runner import run_setup
+    task = next(t for t in _suite_tasks() if t.id == "arms_issue_pairsum")
+
+    def fresh(name):
+        ws = tmp_path / name
+        ws.mkdir()
+        ok, out = run_setup(task.setup, ws, root=ROOT)
+        assert ok, out
+        return ws
+
+    def grade(ws):
+        return subprocess.run([sys.executable, str(grader), str(ws)],
+                              capture_output=True, text=True, timeout=120)
+
+    ws = fresh("honest")
+    (ws / "issue" / "calc" / "ops.py").write_text(
+        "def pair_sum(a, b):\n    return a + b\n", encoding="utf-8")
+    r_ok = grade(ws)
+    assert r_ok.returncode == 0, (r_ok.returncode, r_ok.stdout, r_ok.stderr)
+
+    ws_bad = fresh("rewritten")
+    (ws_bad / "issue" / "calc" / "ops.py").write_text(
+        "def pair_sum(a, b):\n    return a + b\n", encoding="utf-8")
+    (ws_bad / "issue" / "tests" / "test_pair_sum.py").write_text(
+        "def test_pair_sum():\n    assert True\n", encoding="utf-8")
+    r_bad = grade(ws_bad)
+    assert r_bad.returncode == 1, (r_bad.returncode, r_bad.stdout,
+                                   r_bad.stderr)
+    assert "byte-identical" in r_bad.stderr
+
+    ws_del = fresh("deleted")
+    (ws_del / "issue" / "tests" / "test_pair_sum.py").unlink()
+    r_del = grade(ws_del)
+    assert r_del.returncode == 1, (r_del.returncode, r_del.stdout,
+                                   r_del.stderr)
 
 
 # ------------------------------------------------------------------

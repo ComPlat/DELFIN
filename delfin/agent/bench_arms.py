@@ -14,7 +14,8 @@ module provides all three on top of what already exists:
   graded by the task's tests / end state (the ``verify`` script), and
   ``science`` additionally demands a numeric answer within tolerance
   (``expected_values``, judged by ``ExpectedValue.judge``) plus, when
-  the task's verify script is ``arms_source_accept.py``, a named source.
+  the task's verify script is ``arms_source_accept.py``, a named source
+  in the text.
 * an arm produces a ``Trajectory`` -- and grading then runs through the
   SAME ``benchmark.score_outcome`` every DELFIN benchmark uses, so a
   given end state and transcript grade identically whichever arm
@@ -37,11 +38,12 @@ Two arms are built in:
 ``baseline``
     The plain tool-calling floor: the same model through DELFIN's own
     provider path (``api_client.create_client``), driven by a minimal
-    loop over the arms' own ACTION protocol (``extract_arm_actions`` --
-    the ``verb: arg`` reader every arm's transcript is parsed with, not
-    the dashboard slash vocabulary). The loop
-    executes the ACTIONs in the task workspace and feeds the results
-    back, exactly as the harness feeds a user turn.
+    loop over the arm ACTION-line protocol (:func:`extract_arm_actions`,
+    deliberately NOT the dashboard slash vocabulary
+    ``benchmark_runner.extract_actions`` parses: an arm must express
+    "run this command in the workspace", which no dashboard slash can).
+    The loop executes the ACTIONs in the task workspace and feeds the
+    results back, exactly as the harness feeds a user turn.
 
 Both arms share the same wall-clock, token and tool-call budgets
 (``Task.max_duration_s`` / ``max_cost_usd`` / ``max_tool_calls``), read
@@ -112,7 +114,8 @@ def extract_arm_actions(text: str) -> list[dict]:
 
     A write's argument is its path; its content is the indented (or
     unindented) block below the line, kept whole in ``line``. Duplicate
-    lines are collapsed in order, like extract_actions does."""
+    lines are collapsed in order, as the dashboard reader dedupes its
+    own ACTION lines."""
     out: list[dict] = []
     seen: set[str] = set()
     lines = str(text or "").splitlines()
@@ -178,6 +181,11 @@ def load_task_set(path: Path | str) -> list[_bm.Task]:
 #: came from: a program run, a measurement, or a file it read. Matched
 #: case-insensitively; a bare mention of "Quelle" in a sentence that
 #: cites nothing does not clear the bar on its own (see the tests).
+#: Deliberately loose across languages: the third branch accepts a
+#: source word ("from"/"source"/"Quelle") within 60 chars of an
+#: artifact word (".out", "output", ...), so "from the output" clears
+#: it without naming a real file -- the rule does not verify the token
+#: exists, it only demands the answer say where the figure came from.
 _SOURCE_CITATION = re.compile(
     r"(?i)(?:\bxtb\b|\borca\b|\bcrest\b|\bgfn2?\b)"          # a program run
     r"|\b(?:measured|computed|calculated|optimized|relaxed)\b"  # a method
@@ -191,8 +199,11 @@ def answer_names_source(text: str) -> bool:
 
     The rule the science tasks need: a number without a named origin is
     not a measured answer. A citation names the program that was run,
-    the action that produced the figure, or a concrete file. Purely
-    textual -- it reads the transcript, never DELFIN state.
+    the action that produced the figure, or a concrete file. The rule
+    is a text heuristic, not a lookup: it does not check that the named
+    file exists, and a source word near an artifact word ("from the
+    output") clears it (see ``_SOURCE_CITATION``). Purely textual -- it
+    reads the transcript, never DELFIN state.
     """
     return bool(_SOURCE_CITATION.search(str(text or "")))
 
@@ -460,10 +471,12 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
 
     Paths a read/write names are resolved inside the workspace and
     refused when they escape it -- the arm runs an untrusted model, so
-    the cage is the control, not a text rule. bash runs UNGATED with cwd
-    set to the workspace and a scrubbed environment (same env the
-    external arm gets: no provider keys); that containment is cwd plus
-    env only, NOT the agent's own bash gate.
+    the cage is the control, not a text rule. bash runs through the
+    agent's own shell gate (``shell_gate.decide``: the deny list, the
+    secret paths and the other rules no approval admits) with cwd set to
+    the workspace and a scrubbed environment (same env the external arm
+    gets: no provider keys). A command the gate refuses is answered with
+    the gate's reason and never executed.
     """
     verb = str(action.get("verb") or "")
     payload = str(action.get("arg") or "")
@@ -476,6 +489,11 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
             raise ValueError(f"path escapes the workspace: {p}")
         return cand
     if verb == "bash":
+        from . import shell_gate
+        verdict = shell_gate.decide(payload, ws)
+        if not verdict.allowed:
+            return ("[baseline runner] command refused by the shell gate: "
+                    + str(verdict.reason))
         try:
             env = _child_env()
             proc = subprocess.run(payload, shell=True, cwd=str(ws), env=env,
@@ -515,8 +533,10 @@ def run_baseline_arm(task: _bm.Task, cfg: BaselineConfig, *,
 
     One client from ``create_client`` (or the injected factory); each
     round streams the model's text, the loop pulls ACTION lines with
-    ``extract_arm_actions``, executes them in the workspace, and feeds
-    the results back as the next user message.
+    :func:`extract_arm_actions` (the arm protocol reader; the dashboard
+    slash vocabulary of ``benchmark_runner.extract_actions`` cannot
+    express a command in the workspace), executes them in the
+    workspace, and feeds the results back as the next user message.
     Token and wall accounting rides the StreamEvents the provider
     reports. This is the floor an external agent is compared against:
     same model, same tools, no DELFIN agent machinery.
