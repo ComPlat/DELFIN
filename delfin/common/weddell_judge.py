@@ -81,6 +81,10 @@ DEFAULT_TIMEOUT = 600
 #: Fewest frames worth a worker of their own: a child spends about five
 #: seconds importing the judge before it judges anything.
 MIN_CHUNK = 16
+#: Frames a chunk is cut to when there are many: each chunk is a child that
+#: spends seconds importing the judge, so fewer, larger chunks -- never fewer
+#: than the workers, at most three per worker for an even finish.
+CHUNK_FRAMES = 64
 #: Most workers chosen without being asked (a setting may ask for more).
 MAX_DEFAULT_WORKERS = 16
 #: Most workers on a cluster login node, whatever is asked: the node is shared
@@ -714,7 +718,8 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
     env.update(_THREAD_ENV)
     chosen = parsed if (mode == "coverage" or frames == "all") else parsed[:1]
     try:
-        fingerprint = _judge_fingerprint(mode, smiles, config, env, record["crystal_tables"])
+        fingerprint = (_judge_fingerprint(mode, smiles, config, env, record["crystal_tables"])
+                       if cache is not None else "")
     except Exception:                                  # noqa: BLE001 - no cache then
         fingerprint, cache = "", None
     if mode == "coverage":
@@ -782,8 +787,9 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     if todo:
         policy = worker_policy(len(todo), requested=workers)
         n_workers = policy["workers"]
-        n_chunks = 1 if n_workers == 1 else min(
-            len(todo), max(n_workers, min(3 * n_workers, math.ceil(len(todo) / MIN_CHUNK))))
+        # One, two or three rounds of chunks, every round filling every worker.
+        rounds = min(3, max(1, math.ceil(len(todo) / (CHUNK_FRAMES * n_workers))))
+        n_chunks = 1 if n_workers == 1 else min(len(todo), rounds * n_workers)
         size = math.ceil(len(todo) / n_chunks)
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         with tempfile.TemporaryDirectory(prefix="weddell_judge_") as tmp:
