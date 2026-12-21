@@ -463,6 +463,25 @@ def plain_refusal(request_head: bytes, host: str) -> Optional[str]:
     return None
 
 
+def bound_in_head(request_head: bytes, host: str) -> Optional["Substituted"]:
+    """The record of the stand-in bound to ``host`` found in a credential
+    header of ``request_head``, or None: the judgement that decides whether
+    the proxy may serve the request itself. A stand-in bound elsewhere is
+    not returned — :func:`plain_refusal` has refused it already, and a
+    request carrying none at all stays under the ordinary host rules."""
+    head = request_head.decode("latin-1", "replace")
+    for line in head.split("\r\n")[1:]:
+        name, sep, value = line.partition(":")
+        if not sep or not _header_is_credential(name):
+            continue
+        token = standin_in_value(value)
+        if token:
+            rec = credential_for(token, host)
+            if rec is not None:
+                return rec
+    return None
+
+
 def serve_plain(request_head: bytes, host: str) -> tuple:
     """``(refusal|None, header to forward)`` for one plain-HTTP request.
 

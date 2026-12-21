@@ -1197,16 +1197,44 @@ class EgressProxy:
                 return
             if method.upper() != "CONNECT":
                 # Stand-in substitution (egress_keys): a plain request
-                # carrying a bound stand-in gets the real credential for
-                # its destination; one carrying a stand-in bound elsewhere
-                # (or an unbound lookalike) is refused and audited. The
-                # check itself fails closed inside serve_plain.
+                # carrying a bound stand-in is served WHOLE through the
+                # cage's own machinery (swarm.branch_cage._serve_injected):
+                # the method/path allow-list, the drop of every credential
+                # header the command sent, the real credential added, and
+                # a response scanned so the value never flows back. One
+                # solution, one place — the inline header rewrite that
+                # relayed the response unfiltered is gone. A request
+                # carrying a stand-in bound elsewhere (or an unbound
+                # lookalike) is refused and audited; the check itself
+                # fails closed inside serve_plain.
                 from . import egress_keys as _ek
                 _u = urlsplit(target)
                 if _u.scheme == "http" and _u.hostname:
-                    _why, head = _ek.serve_plain(head, _u.hostname)
+                    _why = _ek.plain_refusal(head, _u.hostname)
                     if _why:
                         self._refuse(conn, 403, _why)
+                        return
+                    lines = head.decode("latin-1").split("\r\n")
+                    _rec = _ek.bound_in_head(head, _u.hostname)
+                    if _rec is not None:
+                        # One solution, one place: the cage's own serving
+                        # machinery answers this connection — the method
+                        # and path allow-list, the drop of every credential
+                        # header the command sent, the real credential
+                        # added, and a response scanned so the value never
+                        # flows back. The inline rewrite below is not run:
+                        # the record already carries everything needed.
+                        from .swarm import branch_cage as _bc
+                        _inj = _bc.Injection(
+                            _u.hostname, _u.port or 80, header=_rec.header,
+                            value=_rec.form.format(_rec.value),
+                            routes=[("GET", "/.*"), ("POST", "/.*"),
+                                    ("PUT", "/.*"), ("PATCH", "/.*"),
+                             ("HEAD", "/.*")],
+                            secret=_rec.value, tls=False)
+                        _bc._serve_injected(conn, _inj, data,
+                                            self._connector, self._on_refusal,
+                                            absolute=True)
                         return
                     lines = head.decode("latin-1").split("\r\n")
             peer = _peer_pid(conn) if perms is not None else 0
