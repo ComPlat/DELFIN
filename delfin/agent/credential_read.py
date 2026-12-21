@@ -82,7 +82,15 @@ def read_credential(name: str, *, path: Path | None = None,
     # attribute. A call-time lookup is what honours that patch -- and it is
     # what lets a test replace ``credential_read.read_credential`` itself
     # and have every member see the replacement.
-    from .credentials import load_credential, _stored_value
+    import delfin.agent.credentials as credentials
+
+    load_credential = getattr(credentials, "load_credential", None)
+    # ``_stored_value`` is the store-only half of the private surface; a
+    # stand-in store module (the doctor suite's seam) carries only the
+    # public ``load_credential``, so the store-only path falls back to it.
+    stored_value = getattr(credentials, "_stored_value", None)
+    if stored_value is None:
+        stored_value = load_credential
 
     # The store path is passed only when this call site named one. Every
     # reader here used to be called as ``load_credential(name)``, and sixteen
@@ -94,8 +102,8 @@ def read_credential(name: str, *, path: Path | None = None,
     # green to 7 failed, every one reporting a key that was missing.
     try:
         if store_only:
-            value = (_stored_value(name) if path is None
-                     else _stored_value(name, path))
+            value = (stored_value(name) if path is None
+                     else stored_value(name, path))
         else:
             value = (load_credential(name) if path is None
                      else load_credential(name, path=path))
