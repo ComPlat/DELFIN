@@ -74,16 +74,24 @@ def test_hash_span_refuses_a_log_that_shrank(tmp_path: Path) -> None:
 
 def test_seal_cover_names_the_exact_last_line_offset(tmp_path: Path) -> None:
     """``seal_cover`` vouches for the bytes before the last line: the
-    offset is the first byte after the final newline, and the digest is
-    SHA-256 of exactly those bytes -- the values the signed seal record
-    carries."""
+    offset is computed HERE from the file's own bytes -- the first byte
+    after the final newline -- and the digest is SHA-256 of exactly
+    ``data[:offset]``. A mutant that flips ``endswith`` (line 219) or
+    the ``rfind`` bound (line 221) returns a different offset or a
+    different digest, either of which fails this comparison.
+    """
     _require_bundle()
     log = _make_log(tmp_path / "log", lines=4)
     data = log.read_bytes()
+    # independent arithmetic on the bytes themselves: the file ends with a
+    # newline, so the last RECORD is the line before it -- the same span
+    # the docstring vouches for.
+    expected_offset = data.rfind(b"\n", 0, len(data) - 1) + 1
     offset, digest = audit_cmd.seal_cover(log)
-    # the last record line starts right after the last newline
+    assert offset == expected_offset
     assert data[offset - 1:offset] == b"\n"
     assert digest == hashlib.sha256(data[:offset]).hexdigest()
+    assert digest != hashlib.sha256(data).hexdigest()   # span excludes the last line
     # a one-byte edit INSIDE the covered span changes the digest the seal
     # records: acceptance lapses (the polarity the seal keeps). The edit
     # lands in the first record's bytes -- the cover ends before the last
@@ -92,6 +100,15 @@ def test_seal_cover_names_the_exact_last_line_offset(tmp_path: Path) -> None:
     forged.write_bytes(data.replace(b"10:00", b"10:09", 1))
     _, digest_forged = audit_cmd.seal_cover(forged)
     assert digest_forged != digest
+    # and a forged log with a DIFFERENT last line shifts the offset to its
+    # own last record: a mutant that returns ``size`` or 0 disagrees with
+    # the arithmetic here
+    forged2 = tmp_path / "forged2.log"
+    forged2.write_bytes(data + b'{"ts": "2026-12-19T10:09Z", "tool": "t"}\n')
+    d2 = forged2.read_bytes()
+    offset2, _ = audit_cmd.seal_cover(forged2)
+    assert offset2 == d2.rfind(b"\n", 0, len(d2) - 1) + 1
+    assert offset2 != 0 and offset2 != forged2.stat().st_size
 
 
 def test_last_warns_when_the_log_is_not_intact(
@@ -129,3 +146,82 @@ def test_last_warns_when_the_log_is_not_intact(
     assert "NOT intact" in out
     # the warning names where to read the verdict
     assert "audit verify" in out
+
+
+def test_dispatch_routes_each_action_and_refuses_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """``run`` routes by ``audit_action`` and refuses the rest (kill for the
+    dispatch mutants at 109/111/123).
+
+    Negating ``action == \"last\"`` (line 109) drops ``audit last`` on the
+    floor: cli.main returns None because ``run`` falls through, which the
+    assertion on the return code pins. Negating ``action not in
+    (\"verify\", \"\")`` (line 111) prints usage for ``verify`` itself and
+    returns 2 -- the assertion pins rc 0 for a verify run on a fresh log.
+    Negating the ``--json`` branch (line 123) prints the human format where
+    JSON is asked for -- the assertion parses the output as JSON with a
+    ``\"ok\"`` key per report, which the human sentence cannot satisfy.
+    """
+    _require_bundle()
+    from delfin.agent import audit_log as AL
+    log = tmp_path / "dispatch.log"
+    AL.append(AL.make_record(tool="bash", decision="auto",
+                            command="echo hi"), log_path=log)
+    from delfin.agent.cli import main
+    # last: dispatched to _last, which prints the record and exits 0
+    assert main(["audit", "last", "--log", str(log)]) == 0
+    # verify: falls through the dispatch to _verify and answers 0 on an
+    # intact chain -- the negated line-111 mutant answers 2 here instead
+    assert main(["audit", "verify", "--log", str(log)]) == 0
+    # an unknown action is refused at the argparse layer itself (rc 2 from
+    # cli.main -- the parser's own gate, one layer above ``run``'s usage
+    # branch, which unreachable-namespace mutants cannot pass)
+    with pytest.raises(SystemExit):
+        main(["audit", "no-such-action", "--log", str(log)])
+
+
+def test_verify_json_prints_json_not_the_human_format(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """``audit verify --json`` prints JSON (the negated line-123 mutant
+    prints ``format_verify``'s human sentence, which is not JSON)."""
+    _require_bundle()
+    from delfin.agent import audit_log as AL
+    log = tmp_path / "json.log"
+    AL.append(AL.make_record(tool="bash", decision="auto",
+                            command="echo hi"), log_path=log)
+    import argparse
+
+    args = argparse.Namespace(log=str(log), json=True, audit_action="verify")
+    audit_cmd._verify(args)
+    out = capsys.readouterr().out
+    reports = json.loads(out)   # not JSON -> the mutant dies here
+    assert isinstance(reports, list) and reports
+    assert all("ok" in r for r in reports)
+
+
+def test_last_without_log_prints_the_verdict_hint_and_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """``_last`` without ``--log`` prints the default-log verdict hint
+    (line 148 mutant skips it) and the record rows (line 151 mutant
+    returns before any row is printed).
+
+    Both assertions use expectations computed here -- the hint text and
+    the record's own fields -- not values read back from the mutated
+    code, so either mutant changes what the test observes.
+    """
+    _require_bundle()
+    from delfin.agent import audit_log as AL
+    AL.append(AL.make_record(tool="bash", decision="auto",
+                            command="echo row-one"), log_path=None)
+    import argparse
+
+    args = argparse.Namespace(log="", json=False, count=20,
+                              audit_action="last")
+    audit_cmd._last(args)
+    out = capsys.readouterr().out
+    assert "verdict on the default log" in out
+    assert "bash" in out and "echo row-one" in out
+    assert "no audit records found" not in out
