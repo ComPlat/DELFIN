@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support import render_equality as eq
+
 try:                                    # RED ON THE BASE, collectably:
     from delfin.dashboard import office_engines as oe
 except ImportError as _no_module:       # base: there is nothing to import.
@@ -440,3 +442,23 @@ def test_cage_argv_unshares_network_only_for_fs_plus_net(tmp_path):
     (step / "out").mkdir()
     assert "--unshare-net" in oe._cage_argv(binary, ["--version"], step, "fs+net")
     assert "--unshare-net" not in oe._cage_argv(binary, ["--version"], step, "fs")
+
+
+def test_the_calculations_tab_main_row_renders_identically_to_the_base():
+    """The browser tab's visible content is unchanged without the trial.
+
+    The root VBox carries a volatile ``calc-scope-<id(state)>`` class that
+    differs between any two renders of the same code, so the stable main-row
+    section (child 2 of the root) is compared through the repository's render
+    helper: origin/main and this tree build the same widget tree there. The
+    hook adds nothing visible when the setting is off.
+    """
+    _require_module()
+    repo = Path(__file__).resolve().parents[1]
+    eq.assert_renders_identical(
+        ref="origin/main",
+        tree=str(repo),
+        repo=str(repo),
+        module="delfin.dashboard.tab_calculations_browser",
+        section="2",
+    )
