@@ -552,3 +552,128 @@ def test_the_slash_command_reports_the_uncertified_case(tmp_path, monkeypatch):
     assert "deleted" in out
     assert "not certified" in out.lower(), (
         f"/forget claimed a certified removal it did not certify: {out!r}")
+
+
+# ---------------------------------------------------------------------------
+# 7. The scan's three answers are each load-bearing
+# ---------------------------------------------------------------------------
+# Each test below kills one measured mutant survivor in memory_guard.py:
+# a line whose flipped copy no existing test caught. All three drive the
+# public entry point ``forget_typed_memory`` (never the helper directly), so
+# the proof is about the removal a caller actually asks for.
+
+def test_a_copy_left_in_the_store_is_not_certified(tmp_path, monkeypatch):
+    """A leftover the scan should find, it finds: ``certified`` stays False.
+
+    Kills the mutant at ``memory_guard.py`` ``_scan_for_leftovers`` (line ~255):
+    the ``memory_matches_name(rec, name)`` flip. With the flip, a second copy
+    of the memory still in the store is not reported, the scan answers
+    "clean", and the removal is certified that never looked. The input that
+    would make this fail: a delete that reached only one store of two, or a
+    listing that still answers the name after the delete.
+    """
+    phrase = "keeps the solvent tray clean"
+    ws, slug = _seed_both_stores(tmp_path, monkeypatch, phrase)
+
+    # THE INPUT THAT WOULD MAKE THIS FAIL: the delete misses the user-wide
+    # copy, but the project store still lists the name -- a leftover the
+    # scan must see.
+    from delfin.agent import memory_guard as mg
+    from delfin.agent import memory_store as _ms
+
+    real_delete = _ms.delete_typed_memory
+
+    def delete_project_only(repo_root, name, scope="project"):
+        if scope == "user":
+            return None
+        return real_delete(repo_root, name, scope=scope)
+
+    monkeypatch.setattr(_ms, "delete_typed_memory", delete_project_only)
+
+    result = mg.forget_typed_memory(ws, slug, scope="all")
+
+    assert result.removed, "the removal itself never happened: the test is not about a leftover"
+    assert result.certified is False, (
+        f"a removal with a copy still listed was certified: {result.describe()!r}")
+    assert slug in result.note, (
+        f"the note does not name the leftover copy: {result.note!r}")
+
+    # CONTROL, and the half that kills the negation mutant: a store holding an
+    # UNRELATED record is not a leftover. The mutant at the match above flips
+    # to ``if not memory_matches_name(...)``, which flags the first record that
+    # does NOT match as "another copy" -- so a removal next to an unrelated
+    # memory can never be certified. Here it must be.
+    ms.save_typed_memory("user: prefers the reduced unit cell",
+                         repo_root=ws)
+    monkeypatch.setattr(_ms, "delete_typed_memory", real_delete)
+    result = mg.forget_typed_memory(ws, slug, scope="all")
+    assert result.certified, (
+        f"an unrelated record blocked the certification: {result.describe()!r}")
+
+
+def test_a_missing_index_does_not_stop_the_scan(tmp_path, monkeypatch):
+    """A scope with no MEMORY.md is empty, not unreadable: the scan runs on.
+
+    Kills the mutant at ``memory_guard.py`` ``_scan_for_leftovers`` (line ~259):
+    the ``if not index.exists(): continue`` flip to ``return True, ""``. With
+    the flip, the scan stops dead at the first scope whose index was never
+    written and answers "clean" for everything after it -- certifying a
+    removal whose later scopes were never looked at. The input that would
+    make this fail: a missing PROJECT index (the first scope of ``all``) with
+    a leftover still listed in the USER store -- the mutant certifies over
+    the unverified copy, the real code keeps scanning and reports it.
+    """
+    phrase = "keeps the solvent tray clean"
+    ws, slug = _seed_both_stores(tmp_path, monkeypatch, phrase)
+
+    # THE INPUT THAT WOULD MAKE THIS FAIL: the project index does not exist,
+    # and the user-wide store still lists the name.
+    from delfin.agent import memory_guard as mg
+    from delfin.agent import memory_store as _ms
+
+    project_index = _ms._memory_dir_for_scope(ws, "project") / "MEMORY.md"
+    if project_index.exists():
+        project_index.unlink()
+
+    # THE DELETE THAT WOULD MAKE THIS FAIL: it misses the user-wide copy, so
+    # a leftover survives in the scope AFTER the one with no index.
+    real_delete = _ms.delete_typed_memory
+
+    def delete_project_only(repo_root, name, scope="project"):
+        if scope == "user":
+            return None
+        return real_delete(repo_root, name, scope=scope)
+
+    monkeypatch.setattr(_ms, "delete_typed_memory", delete_project_only)
+
+    result = mg.forget_typed_memory(ws, slug, scope="all")
+
+    assert result.scanned, (
+        f"a missing index is an empty store, not an unreadable one: {result.describe()!r}")
+    assert result.certified is False, (
+        f"the scan stopped at the scope with no index and certified what it never looked at: {result.describe()!r}")
+    assert "still listed" in result.note, (
+        f"the note does not name the leftover the later scope holds: {result.note!r}")
+
+
+def test_an_empty_target_matches_nothing(tmp_path, monkeypatch):
+    """An empty target answers no record: a miss, never a match.
+
+    Kills the mutant at ``memory_guard.py`` ``memory_matches_name`` (line ~134):
+    the ``if not target: return False`` flip (mutant: return True). The entry
+    point refuses an empty name before the scan runs, so the matching rule is
+    what has to answer the empty case -- and it is the one rule BOTH the
+    deletion and the certification scan ask, so a flip here changes what
+    "matches" means for every caller at once.
+
+    The input that would make this fail: the empty and whitespace targets the
+    rule is documented to refuse. On the mutant, an empty target matches a
+    record with empty ``file``/``name`` fields, which turns a "no name given"
+    guard into a delete of whatever the store lists first.
+    """
+    from delfin.agent import memory_guard as mg
+
+    for empty in ("", "   ", None):
+        assert not mg.memory_matches_name({"file": "x.md", "name": "x"}, empty), (
+            f"an empty target {empty!r} matched a real record")
+
