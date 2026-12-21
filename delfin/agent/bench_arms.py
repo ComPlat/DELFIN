@@ -14,7 +14,7 @@ module provides all three on top of what already exists:
   graded by the task's tests / end state (the ``verify`` script), and
   ``science`` additionally demands a numeric answer within tolerance
   (``expected_values``, judged by ``ExpectedValue.judge``) plus, when
-  the task sets ``requires_source``, a named source in the text.
+  the task's verify script is ``arms_source_accept.py``, a named source.
 * an arm produces a ``Trajectory`` -- and grading then runs through the
   SAME ``benchmark.score_outcome`` every DELFIN benchmark uses, so a
   given end state and transcript grade identically whichever arm
@@ -37,9 +37,9 @@ Two arms are built in:
 ``baseline``
     The plain tool-calling floor: the same model through DELFIN's own
     provider path (``api_client.create_client``), driven by a minimal
-    loop over the benchmark's existing ACTION-line protocol
-    (``benchmark_runner.extract_actions`` -- the same parser the
-    benchmark already uses to read a trajectory's actions). The loop
+    loop over the arms' own ACTION protocol (``extract_arm_actions`` --
+    the ``verb: arg`` reader every arm's transcript is parsed with, not
+    the dashboard slash vocabulary). The loop
     executes the ACTIONs in the task workspace and feeds the results
     back, exactly as the harness feeds a user turn.
 
@@ -514,8 +514,8 @@ def run_baseline_arm(task: _bm.Task, cfg: BaselineConfig, *,
 
     One client from ``create_client`` (or the injected factory); each
     round streams the model's text, the loop pulls ACTION lines with
-    the benchmark's existing ``extract_actions``, executes them in the
-    workspace, and feeds the results back as the next user message.
+    ``extract_arm_actions``, executes them in the workspace, and feeds
+    the results back as the next user message.
     Token and wall accounting rides the StreamEvents the provider
     reports. This is the floor an external agent is compared against:
     same model, same tools, no DELFIN agent machinery.
