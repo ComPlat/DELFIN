@@ -911,9 +911,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         cur = st["agents"][tid]
         if member_alive(cur):
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
-        # A finalled member's mark moves aside only with the launch: a resume
-        # refused or queued for room leaves it final (landline.park_final).
-        landline.park_final(run, tid)
+        landline.park_final(run, tid)   # only with the launch: a refused/queued resume stays final
         info = _launch(run, task, repo, session=sid)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
