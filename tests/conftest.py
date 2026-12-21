@@ -934,6 +934,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.agent.bash_jobs", "_IN_USE_NOTES"),
     ("delfin.agent.bash_jobs", "_LOCK_TIMEOUTS"),
     ("delfin.agent.mcp_client", "_PIN_NOTED"),
+    ("delfin.agent.context_guard", "_NOTED"),
     ("delfin.agent.container_exec", "_ANNOUNCED"),
     ("delfin.agent.exchange", "_ANNOUNCED"),
     ("delfin.agent.workspace_trust", "_ANNOUNCED"),
@@ -1366,8 +1367,22 @@ _USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = tuple(
 
 @pytest.fixture(scope="session")
 def _user_state_targets():
-    """Resolve the sink table once. A module that cannot be imported (an
-    optional dependency is missing) simply drops out."""
+    """The sink table's module NAMES, checked once. A module that cannot be
+    imported (an optional dependency is missing) simply drops out.
+
+    Names, not module objects: ``_run_pipeline`` in
+    ``test_welle5l_t3b_daqiwaz_pyridine_coverage.py`` deletes every
+    ``delfin*`` module from ``sys.modules`` and imports again, so a cached
+    module OBJECT is stale from then on -- the redirect went on patching
+    objects nobody used any more and the product wrote into the operator's
+    real home (measured on this base: 5 audit records from the victim
+    file after that helper ran first; 6 including the mcp-shell test,
+    none with the victim file alone). Looking the name up
+    per test is a ``sys.modules`` dict lookup for a module that is already
+    imported; resolving the whole table PER TEST was measured to import 52
+    modules each time and break the allowlist tests, so the importability
+    check still happens once here.
+    """
     import importlib
     out = []
     for mod_name, attr, rel in _USER_STATE_SINKS:
@@ -1376,7 +1391,7 @@ def _user_state_targets():
         except Exception:
             continue
         if hasattr(mod, attr):
-            out.append((mod, attr, rel))
+            out.append((mod_name, attr, rel))
     return tuple(out)
 
 
@@ -1394,6 +1409,8 @@ def _user_state_targets():
 
 @pytest.fixture(scope="session")
 def _user_state_resolvers():
+    """The per-call table's module NAMES, for the reason the sink table
+    gives: a reimported module makes a cached object stale."""
     import importlib
     out = []
     for mod_name, attr, rel in _USER_STATE_RESOLVERS:
@@ -1402,7 +1419,7 @@ def _user_state_resolvers():
         except Exception:
             continue
         if callable(getattr(mod, attr, None)):
-            out.append((mod, attr, rel))
+            out.append((mod_name, attr, rel))
     return tuple(out)
 
 
@@ -1541,10 +1558,24 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
         """
         return pathlib.Path.home() != real_home
 
-    for mod, attr, rel in _user_state_targets:
+    # Each name is looked up AT PATCH TIME, not cached: a test that
+    # reimports delfin mid-session (the cause named in _user_state_targets)
+    # swaps the live module object, and patching the old one would leave
+    # the product -- and every later test -- writing the real home.
+    import importlib
+
+    for mod_name, attr, rel in _user_state_targets:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
         monkeypatch.setattr(mod, attr, fallback / ".delfin" / rel)
 
-    for mod, attr, rel in _user_state_resolvers:
+    for mod_name, attr, rel in _user_state_resolvers:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
         original = getattr(mod, attr)
         leaf = _PROJECT_LEAF.get(attr)
         if leaf is not None:
@@ -1614,6 +1645,126 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
         return store_home
 
     monkeypatch.setattr(_trust_store, "store_dir", _store_dir)
+
+
+@pytest.fixture(autouse=True)
+def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch):
+    """Point DELFIN's user QM tool root at the test's own directory.
+
+    ``qm_runtime.get_user_qm_tools_root()`` answers ``~/.delfin/qm_tools``
+    -- the copy the dashboard's install buttons write into -- and the
+    resolver asks it on every lookup: ``get_qm_tools_root`` prefers it as
+    soon as its ``bin`` holds anything (qm_runtime.py:179), and
+    ``iter_qm_tools_bin_dirs`` searches it for every tool
+    (qm_runtime.py:196). Measured 2026-12-12 on ``0b423a7f`` with a
+    probe plugin over the 37 suites that consume tool resolution: 1054
+    tests asked the getter and 42 of them were handed the host's real
+    home path -- on a machine whose user had installed xtb there those
+    tests resolved that binary, on CI and a bare checkout they resolved
+    the PATH copy, and both runs were green without either saying which
+    tool it had measured. The general ``_isolate_user_state`` redirect
+    above covers the writable ``~/.delfin`` sinks; the tool root is read
+    during resolution, not written, and is not in that table.
+
+    Input: none (autouse). Output: inside the test,
+    ``get_user_qm_tools_root()`` answers ``<tmp_path>/qm_tools_root``,
+    which does not exist unless the test creates it -- so
+    ``get_qm_tools_root()`` falls back to the packaged copy, the same
+    answer on every host. ``runtime_setup.get_user_qm_tools_dir()``, the
+    second spelling of the same path, answers the same directory: it is
+    what ``stage_packaged_qm_tools()`` calls (runtime_setup.py:1193), so
+    the Prepare button's copy now lands in the test's own root. The
+    settings tab's ``Installs into ...`` line is NOT redirected and still
+    shows the host's path: ``tab_settings`` imports the getter by name
+    (tab_settings.py:26), so patching ``runtime_setup`` does not reach it.
+    That is display only, and no test asserts on it. A test that needs tools asks for
+    the named ``qm_tools_root`` fixture (its ``bin/`` ready for stubs); a
+    test that genuinely wants the host's copy says so with
+    ``@pytest.mark.real_qm_tools_root``. A test that moves
+    ``Path.home()`` itself keeps its own home (the same step-aside as
+    ``_isolate_user_state``), and a test that patches either getter or
+    sets ``DELFIN_QM_TOOLS_ROOT`` itself still wins -- its patch lands
+    after this fixture's.
+
+    The two root variables are removed from the environment for every
+    test: the installer's ``delfin_env.sh`` exports
+    ``DELFIN_QM_TOOLS_ROOT`` into every login shell on a workstation that
+    installed tools, and a suite started from such a shell would hand it
+    to every test -- the same shape of host leak the session-level
+    marker purge in ``pytest_configure`` removes.
+
+    The resolver cache is cleared around the test: it keys on the
+    environment (``_resolver_env_key``), and a per-test root changes the
+    lookup inputs without changing any environment variable -- the case
+    ``clear_resolver_cache``'s own docstring names.
+    """
+    import pathlib
+
+    # Fail CLOSED: an isolation guard that silently steps aside when it
+    # cannot run is the failure, not the fallback. The import below is of
+    # the suite's own product; if it breaks, the run is already broken and
+    # every test would otherwise be handed the host's tool root unannounced.
+    from delfin import qm_runtime
+    from delfin import runtime_setup
+
+    # Before the marker, not after: an exported DELFIN_QM_TOOLS_ROOT is
+    # read FIRST by get_qm_tools_root(), ahead of Path.home(), so a marked
+    # test that kept it would answer neither the host's home nor the temp
+    # root -- it would answer the shell that started the suite. Found by a
+    # real run on this branch, not by the suite, which is green either way
+    # unless the shell exports the variable.
+    monkeypatch.delenv("DELFIN_QM_TOOLS_ROOT", raising=False)
+    monkeypatch.delenv("DELFIN_QM_ROOT", raising=False)
+
+    if request.node.get_closest_marker("real_qm_tools_root"):
+        yield None
+        return
+
+    real_home = pathlib.Path.home()
+    test_root = tmp_path / "qm_tools_root"
+    original = qm_runtime.get_user_qm_tools_root
+    # The same formula exists a second time, in the installer route:
+    # runtime_setup.get_user_qm_tools_dir() (runtime_setup.py:500) is what
+    # stage_packaged_qm_tools() calls (runtime_setup.py:1193), which the
+    # Prepare button reaches (tab_settings.py:2170). Redirecting only the
+    # resolver left that spelling pointing at the user's real copy. The
+    # settings tab's "Installs into ..." line (tab_settings.py:4345) reads
+    # its own by-name import (tab_settings.py:26) and is NOT redirected;
+    # it is a display string no test asserts on.
+    original_dir = runtime_setup.get_user_qm_tools_dir
+
+    def _user_root(_o=original):
+        # A test that moved Path.home asked for a home of its own; that
+        # home's qm_tools is what it means, so the original resolver wins.
+        if pathlib.Path.home() != real_home:
+            return _o()
+        return test_root
+
+    def _user_dir(target_dir=None, _o=original_dir):
+        # An explicit target still wins -- the installer tests all pass
+        # one, and they must keep landing where they say they do.
+        if target_dir or pathlib.Path.home() != real_home:
+            return _o(target_dir)
+        return test_root
+
+    monkeypatch.setattr(qm_runtime, "get_user_qm_tools_root", _user_root)
+    monkeypatch.setattr(runtime_setup, "get_user_qm_tools_dir", _user_dir)
+    qm_runtime.clear_resolver_cache()
+    yield test_root
+    qm_runtime.clear_resolver_cache()
+
+
+@pytest.fixture
+def qm_tools_root(tmp_path, _the_host_qm_tools_root_stays_out_of_the_test):
+    """The test's own QM tool root, ``bin/`` created, for stub binaries.
+
+    The resolver searches this directory before PATH for every tool it
+    prefers from qm_tools (xtb, crest, ...), so a stub placed here is
+    what ``resolve_tool`` finds, whatever the host has installed.
+    """
+    root = tmp_path / "qm_tools_root"
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    return root
 
 
 # ---------------------------------------------------------------------------
@@ -1719,12 +1870,67 @@ def sandbox_is_functional() -> bool:
     them.
     """
     try:
-        from delfin.agent.api_client import _bwrap_functional
+        from delfin.agent.shell_sandbox import _bwrap_functional
         if not bool(_bwrap_functional()):
             return False
     except Exception:
         return False
     return _a_caged_command_can_run()
+
+
+def _probe_user_state():
+    """A throwaway user state for a probe that runs OUTSIDE any test.
+
+    ``sandbox_is_functional`` answers a decorator and
+    ``sandbox_refusal_reason`` a ``skipif``, both evaluated when a test
+    module is IMPORTED -- during collection, before the autouse
+    ``_isolate_user_state`` fixture exists. Driving the product's executor
+    there recorded the probe call into the operator's real
+    ``~/.delfin/audit.log``: measured on this base, one collection of two
+    such modules left a 3936-byte audit log plus its lock, ``.head`` and
+    two ``trust_store`` files in the home.
+
+    The redirect is the product's own, not a second one:
+    ``state_paths.RedirectedUserState`` over the same sink table the
+    fixture and the benchmark runner read. Nothing on disk is touched; the
+    probe's ANSWER cannot change -- same command, same executor, same
+    stderr -- only where its record lands.
+    """
+    import contextlib
+    import tempfile
+    from delfin.agent.state_paths import RedirectedUserState
+
+    @contextlib.contextmanager
+    def _redirected():
+        with tempfile.TemporaryDirectory(prefix="dx-probe-home-") as home:
+            with RedirectedUserState(home):
+                yield
+
+    return _redirected()
+
+
+def _drive_a_probe_command() -> "str | None":
+    """Run ``bash true`` through the product's executor; return its stderr,
+    or ``None`` when the probe itself could not run.
+
+    ``None`` is a different answer from a refusal BY THE CAGE, and the two
+    callers keep them apart (one skips with a reason, one reports the
+    refusing layer). Inside ``_probe_user_state``, so the audit record of
+    the probe call lands in a directory this measurement throws away.
+    """
+    import json
+    import tempfile
+    try:
+        from delfin.agent.api_client import KitToolPermissions, _doc_executor
+        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
+            with _probe_user_state():
+                perms = KitToolPermissions(mode="default", workspace=tmp)
+                out = json.loads(_doc_executor.execute(
+                    "bash", {"command": "true", "description": "probe"},
+                    perms))
+    except Exception:
+        return None
+    return str(out.get("stderr", ""))
 
 
 def _a_caged_command_can_run() -> bool:
@@ -1736,18 +1942,10 @@ def _a_caged_command_can_run() -> bool:
     whether or not a cage was involved: those are the tests' own
     preconditions, and they assert the confinement separately.
     """
-    import json
-    import tempfile
-    try:
-        from delfin.agent.api_client import KitToolPermissions, _doc_executor
-        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
-            perms = KitToolPermissions(mode="default", workspace=tmp)
-            out = json.loads(_doc_executor.execute(
-                "bash", {"command": "true", "description": "probe"}, perms))
-    except Exception:
+    stderr = _drive_a_probe_command()
+    if stderr is None:
         return False
-    return "refused: sandbox could not be applied" not in str(
-        out.get("stderr", ""))
+    return "refused: sandbox could not be applied" not in stderr
 
 
 def requires_a_working_sandbox(fn):
@@ -1781,20 +1979,15 @@ def sandbox_refusal_reason() -> str:
     ``bwrap --unshare-net`` could not bring its loopback up), so a fixed
     "no functional bwrap" message sent the reader after the wrong thing.
     """
-    import json
-    import tempfile
     try:
-        from delfin.agent.api_client import (
-            KitToolPermissions, _bwrap_functional, _doc_executor)
+        from delfin.agent.shell_sandbox import _bwrap_functional
         if not bool(_bwrap_functional()):
             return "bwrap cannot build the wrap the agent uses"
-        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
-            perms = KitToolPermissions(mode="default", workspace=tmp)
-            out = json.loads(_doc_executor.execute(
-                "bash", {"command": "true", "description": "probe"}, perms))
-        stderr = str(out.get("stderr", ""))
     except Exception as exc:                          # noqa: BLE001 - report it
         return f"the probe could not run ({exc})"
+    stderr = _drive_a_probe_command()
+    if stderr is None:
+        return "the probe could not run"
     if "refused: sandbox could not be applied" in stderr:
         first = stderr.strip().splitlines()[0] if stderr.strip() else ""
         return first.replace("refused: sandbox could not be applied ", "")[:200]
@@ -2050,6 +2243,14 @@ def pytest_configure(config):
         "fake_agent_cli: discovery of an external agent CLI by name finds a "
         "stub (argv logged to <stub dir>/calls.log, exit 0); the real binaries "
         "and non-loopback connections stay refused (tests/external_agent_guard.py)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
+        "QM tool root for this test, instead of the per-test directory the "
+        "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
+        "points it at. For the few tests that must see the host's copy; "
+        "they may not ASSERT host state, only tolerate it.",
     )
     import os
     for name in _LIFELINE_NAMES:

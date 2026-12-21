@@ -287,6 +287,58 @@ def _geometric_bonds(syms, P) -> List[Tuple[int, int]]:
     return _cut_geminal(syms, P, bonds)
 
 
+# ---------------------------------------------------------------------------
+# WEDDELL2_FAST_PREFILTER (default off): per-frame bond-graph memo.  Several
+# detectors in the WEDDELL battery call _geometric_bonds on the SAME frame
+# content within one run_full call.  The graph is a pure function of
+# (syms, P) and neither is mutated downstream, so a content-keyed memo
+# returns the same list the uncached function gives and every verdict stays
+# byte-identical.  Off: the helper calls _geometric_bonds, no memo state.
+# ---------------------------------------------------------------------------
+_BOND_GRAPH_MEMO_MAX = 4096
+_bond_graph_memo: Dict[Tuple[int, tuple, tuple, bytes], List[Tuple[int, int]]] = {}
+_bond_graph_computed = 0
+_bond_graph_hits = 0
+
+
+def _bond_graph_memo_on() -> bool:
+    return os.environ.get("WEDDELL2_FAST_PREFILTER", "0").strip() == "1"
+
+
+def _bond_graph_key(syms, P):
+    arr = np.asarray(P, dtype=float)
+    return (len(syms), tuple(syms), arr.shape, arr.tobytes())
+
+
+def _geometric_bonds_frame(syms, P) -> List[Tuple[int, int]]:
+    """_geometric_bonds, memoised per frame content under WEDDELL2_FAST_PREFILTER."""
+    global _bond_graph_computed, _bond_graph_hits
+    if not _bond_graph_memo_on():
+        return _geometric_bonds(syms, P)
+    key = _bond_graph_key(syms, P)
+    hit = _bond_graph_memo.get(key)
+    if hit is not None:
+        _bond_graph_hits += 1
+        return list(hit)
+    bonds = _geometric_bonds(syms, P)
+    _bond_graph_computed += 1
+    if len(_bond_graph_memo) >= _BOND_GRAPH_MEMO_MAX:
+        _bond_graph_memo.clear()
+    _bond_graph_memo[key] = bonds
+    return list(bonds)
+
+
+def _bond_graph_memo_stats():
+    return _bond_graph_computed, _bond_graph_hits
+
+
+def _bond_graph_memo_clear():
+    global _bond_graph_computed, _bond_graph_hits
+    _bond_graph_memo.clear()
+    _bond_graph_computed = 0
+    _bond_graph_hits = 0
+
+
 def _cut_geminal(syms, P, bonds):
     """Throw geminal 1-3 pairs out of the bond list -- via the ANGLE, not the distance.
 
