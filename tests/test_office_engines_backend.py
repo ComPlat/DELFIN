@@ -340,3 +340,15 @@ def test_hook_lines_pin_the_exact_changed_source():
     assert "removeprefix('ok: ')" in module_source
     # Mutant: dropping the PDF wrap call -> the panel is never wrapped.
     assert "_engines.wrap_pdf_panel(panel)" in module_source
+
+def test_unreadable_pins_file_is_refused_with_its_reason(tmp_path, monkeypatch):
+    """An unreadable pins file is refused with its reason, not read as empty.
+
+    Mutant: replacing the raise with pass leaves the pins data unbound and
+    the refusal reason never reaches describe_run.
+    """
+    monkeypatch.setenv(oe.ENABLE_ENV, "1")
+    monkeypatch.setattr(oe, "_probe_cache", {})
+    monkeypatch.setattr(oe, "PINS_FILE", tmp_path / "missing_pins.json")
+    assert oe.detect("pdfcraft") is None
+    assert "could not be read" in oe.describe_run("detect")
