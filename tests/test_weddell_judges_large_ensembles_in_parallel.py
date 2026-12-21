@@ -463,14 +463,20 @@ def test_delfin_weddell_judge_reaches_the_parallel_judge(monkeypatch, tmp_path, 
 # ---------------------------------------------------------------------------
 
 _STUB_CHILD = '''
-import json, sys, time
+import json, os, sys, time
 log = sys.argv[1]
 request = json.loads(sys.stdin.read())
+first_launch = not os.path.exists(log)
 with open(log, "a") as fh:
     fh.write(json.dumps(len(request["files"])) + "\\n")
+comments = [open(path).read().splitlines()[1] for path in request["files"]]
+if first_launch and "BOOTHANG" in comments[0]:
+    time.sleep(300)                       # hangs while importing the judge
+sys.stdout.write("\\n" + READY + "\\n")
+sys.stdout.flush()
 for path in request["files"]:
     lines = open(path).read().splitlines()
-    if "HANG" in lines[1]:
+    if lines[1].startswith("HANG"):
         time.sleep(300)
     score = round(sum(float(r.split()[1]) for r in lines[2:]), 4)
     answer = {"realism_score": score, "gate_score": score, "n_findings": 0,
@@ -479,6 +485,8 @@ for path in request["files"]:
     sys.stdout.flush()
 sys.stdout.write("\\n" + DONE + "\\n")
 sys.stdout.flush()
+if any("LINGER" in c for c in comments):
+    time.sleep(300)                       # said it is done, but does not end
 '''
 
 
@@ -487,7 +495,8 @@ def stub_child(tmp_path, monkeypatch):
     """A judge child that answers at once, except on a frame whose comment
     says HANG: there it sleeps. Returns the log of the frames per launch."""
     script = tmp_path / "stub_child.py"
-    script.write_text(f"ONE = {wj._ONE!r}\nDONE = {wj._DONE!r}\n" + _STUB_CHILD)
+    script.write_text(f"ONE = {wj._ONE!r}\nDONE = {wj._DONE!r}\nREADY = {wj._READY!r}\n"
+                      + _STUB_CHILD)
     log = tmp_path / "launches.log"
     import sys
     monkeypatch.setattr(wj, "_child_command", lambda: [sys.executable, str(script), str(log)])
@@ -543,13 +552,60 @@ def test_a_hanging_frame_is_stopped_and_the_rest_go_on_in_a_fresh_child(
     assert took < 60 and not _my_judge_children()
 
 
-def test_a_child_that_never_answers_gives_up_on_its_chunk(monkeypatch, stub_child):
+def test_neighbouring_slow_frames_cost_only_themselves(monkeypatch, stub_child):
+    """Frames 3 and 4 hang. The second child starts on 4 and never answers:
+    4 is reported, the next child takes one frame (5), and when it answers
+    the rest go on together."""
     _quick_limits(monkeypatch)
-    comments = ["HANG 0", "HANG 1"] + [f"frame {k}" for k in range(2, 6)]
+    comments = [f"frame {k}" if k not in (3, 4) else f"HANG {k}" for k in range(10)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
-    # two children in a row without any answer: the chunk is given up, said per frame
-    assert len(stub_child()) == 2
-    assert record.get("error") and "no answer" in record["error"]
+    frames = record["frames"]
+    assert [k for k in range(10) if frames[k].get("error")] == [3, 4]
+    assert all("no answer on this frame" in frames[k]["error"] for k in (3, 4))
+    assert stub_child() == [10, 6, 1, 4]
+    assert any("2 of 10 frames were not judged" in n for n in record["notes"])
+
+
+def test_a_hang_at_start_up_blames_no_frame(monkeypatch, stub_child):
+    """The first child hangs before it has imported the judge: no frame is
+    reported, the frames are tried again (one, then the rest)."""
+    _quick_limits(monkeypatch)
+    comments = ["BOOTHANG 0"] + [f"frame {k}" for k in range(1, 8)]
+    record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
+    assert not record.get("error") and not record["notes"]
+    assert all(f.get("realism_score") is not None for f in record["frames"])
+    assert stub_child() == [8, 1, 7]
+
+
+def test_a_run_whose_judge_stops_answering_ends_with_one_note(monkeypatch, stub_child):
+    """Frames 2 to 9 hang: after MAX_SILENT_CHILDREN children without any
+    answer the run ends; the frames never tried say so, in one note."""
+    _quick_limits(monkeypatch)
+    comments = ["frame 0", "frame 1"] + [f"HANG {k}" for k in range(2, 10)]
+    record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
+    frames = record["frames"]
+    assert wj.MAX_SILENT_CHILDREN == 4
+    assert all(frames[k].get("realism_score") is not None for k in (0, 1))
+    assert all("no answer on this frame" in frames[k]["error"] for k in range(2, 7))
+    assert all(frames[k]["error"] == wj.NOT_TRIED for k in (7, 8, 9))
+    assert stub_child() == [10, 7, 1, 1, 1]
+    assert len(record["notes"]) == 1
+    note = record["notes"][0]
+    assert note.startswith("8 of 10 frames were not judged") and "stopped answering" in note
+    assert "3 of them were never tried" in note
+    assert not _my_judge_children()
+
+
+def test_a_child_that_said_done_is_not_waited_for(monkeypatch, stub_child):
+    """Every answer is in but the child does not end: it is stopped after a
+    short grace, not after the idle limit."""
+    import time
+    monkeypatch.setattr(wj, "DONE_GRACE_SECONDS", 0.5)
+    t0 = time.monotonic()
+    record = wj.judge_xyz(_frames_text(["frame 0", "LINGER 1"]), "O", frames="all",
+                          workers=1)
+    assert not record.get("error") and len(record["frames"]) == 2
+    assert time.monotonic() - t0 < 60 and not _my_judge_children()
 
 
 def test_a_chunk_holds_at_most_chunk_frames(monkeypatch):
@@ -627,18 +683,35 @@ def test_every_module_the_judge_child_loads_is_in_the_cache_key(tmp_path):
     assert loaded and not sorted(loaded - listed)
 
 
+#: Modules that listed files name but the judge child does not load: the
+#: builder side of delfin/manta (single_structure builds, _gfnff_rank ranks
+#: with xtb), the optional external builders of smiles_converter, and the
+#: parent side of weddell_judge (worker policy, killing children). The
+#: runtime test above shows the child does not load them; a new name outside
+#: the list and outside this set fails the test below.
+_NAMED_BUT_NOT_LOADED = frozenset({
+    "class_modules/__init__.py", "class_modules/registry.py",
+    "class_modules/smiles_name_lookup.py", "classify.py", "ensemble_router.py",
+    "topology_hard_gate.py", "qm_runtime.py", "common/external_builders.py",
+    "common/manta_build.py", "hpc_guard.py",
+})
+
+
 def test_every_module_an_import_in_the_judge_names_is_in_the_cache_key():
-    """Read, not run: an import in delfin/weddell (one inside a function too)
-    of a delfin module outside the list fails here."""
+    """Read, not run: an import in a listed file (delfin/weddell, delfin/manta,
+    smiles_converter, this wrapper, ...; one inside a function too) of a
+    delfin module outside the list fails here, unless it is one of the few
+    the child is known not to load (_NAMED_BUT_NOT_LOADED)."""
     root = wj._delfin_root()
     listed = set(wj._judge_source_files())
     missing = set()
-    for path in sorted((root / "weddell").rglob("*.py")):
+    for path in sorted(p for p in listed if p.suffix == ".py"):
         for name in wj._imports_of(root, path):
             parts = name.split(".")
             for k in range(1, len(parts) + 1):
                 hit = wj._module_path(root, ".".join(parts[:k]))
-                if hit is not None and hit not in listed:
+                if (hit is not None and hit not in listed
+                        and str(hit.relative_to(root)) not in _NAMED_BUT_NOT_LOADED):
                     missing.add(f"{path.relative_to(root)} -> {hit.relative_to(root)}")
     assert not missing, sorted(missing)
 
@@ -671,6 +744,20 @@ def test_the_fingerprint_follows_the_files_without_a_restart(small_judge_tree):
     assert second != first
     (small_judge_tree / "weddell" / "new_check.py").write_text("# a new check\n")
     assert wj._code_fingerprint() != second
+
+
+def test_a_library_without_distribution_metadata_gives_its_module_version(monkeypatch):
+    from importlib import metadata
+    import rdkit
+    real = metadata.version
+
+    def no_rdkit(name):
+        if name == "rdkit":
+            raise metadata.PackageNotFoundError(name)
+        return real(name)
+
+    monkeypatch.setattr(metadata, "version", no_rdkit)
+    assert wj._library_versions()["rdkit"] == str(rdkit.__version__)
 
 
 def test_the_fingerprint_holds_the_library_versions(small_judge_tree, monkeypatch):
@@ -727,8 +814,15 @@ def test_a_cache_on_a_network_file_system_says_so(tmp_path, monkeypatch):
     db.close()
 
 
-def test_the_network_file_system_is_read_from_the_mounts():
+def test_the_network_file_system_is_read_from_the_mounts(tmp_path):
     assert wj._network_fs_of(wj._delfin_root()) in (None, *wj._NETWORK_FS)
+    point = str(tmp_path.resolve())
+    stacked = (f"rootfs / ext4 rw 0 0\nauto.data {point} autofs rw 0 0\n"
+               f"server:/data {point} nfs4 rw 0 0\n")
+    # Stacked on one point, the mount listed last is the one in use.
+    assert wj._network_fs_of(tmp_path / "cache", stacked) == "nfs4"
+    reversed_order = (f"server:/data {point} nfs4 rw 0 0\nauto.data {point} autofs rw 0 0\n")
+    assert wj._network_fs_of(tmp_path / "cache", reversed_order) is None
 
 
 def test_a_reading_keeps_all_findings_in_the_cache_and_shows_max_findings(monkeypatch):
@@ -817,6 +911,39 @@ def test_the_selection_report_says_how_many_frames_were_not_judged(monkeypatch, 
     assert any("not judged" in n for n in result.notes)
 
 
+def test_the_selection_goes_on_with_the_judged_frames_when_the_judge_gives_up(
+        monkeypatch, tmp_path):
+    from delfin.workflows import selection as sel
+    hanging = {"frame00002", "frame00003", "frame00004", "frame00005"}
+
+    def child(request, env, timeout, on_answer=None, **_kw):
+        answers = []
+        for path in request["files"]:
+            if any(h in path for h in hanging):
+                return answers, wj._Stuck("the judge gave no answer on this frame for 1 s")
+            answers.append({"realism_score": 0.1, "gate_score": 0.1, "n_findings": 0,
+                            "n_hard": 0, "findings": []})
+        return answers, None
+
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    monkeypatch.setattr(wj, "MAX_SILENT_CHILDREN", 2)
+    frames = wj.xyz_frames(_ensemble(ETHANOL, 6, seed=39))
+    cands = [sel.Candidate(index=k, coords=list(r), label=f"f{k}", tool="test",
+                           tool_rank=0, emitted=k) for k, (_c, r) in enumerate(frames)]
+    previous = sel.isomer_identity()
+    sel.set_isomer_identity(lambda coords: "one", "test")
+    try:
+        settings = sel.SelectionSettings(mode="WEDDELL", ranking="CLEAN", scope="ONE",
+                                         judge_workers=1)
+        result = sel.run_selection(cands, smiles=SMILES_ETHANOL, settings=settings,
+                                   workdir=tmp_path)
+    finally:
+        sel.set_isomer_identity(*previous)
+    assert cands[5].judge["error"] == wj.NOT_TRIED
+    assert result.selected and all(c.has_reading for c in result.selected)
+    assert any("stopped answering" in n for n in result.notes)
+
+
 # ---------------------------------------------------------------------------
 # The isomer count by geometry is an upper bound, and said so
 # ---------------------------------------------------------------------------
@@ -886,7 +1013,7 @@ def test_the_command_line_leaves_no_judge_child_when_it_is_killed(tmp_path, sign
                     kids.append(int(pid))
             assert kids
             cli.send_signal(getattr(signal, signame))
-            assert cli.wait(timeout=120) == 130
+            assert cli.wait(timeout=120) == (143 if signame == "SIGTERM" else 130)
         finally:
             if cli.poll() is None:
                 cli.kill()
