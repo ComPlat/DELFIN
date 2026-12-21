@@ -524,6 +524,28 @@ def test_a_missing_task_set_is_named_not_returned_empty(tmp_path):
         load_task_set(tmp_path / "missing_suite.yaml")
 
 
+def test_a_task_with_setup_gets_its_fixture_built(tmp_path):
+    """A task declaring a setup script has that fixture built in its fresh
+    workspace BEFORE the arm runs: the guard at bench_arms.py:282 skips only
+    a task with no setup at all."""
+    from delfin.agent.bench_arms import run_task_repeats
+    from delfin.agent.benchmark import BenchmarkResult, Task
+
+    task = Task(id="arms_setup_built", task_class="terminal", mode="solo",
+                prompt="x", setup="arms_fixture_repo.py")
+    seen = {}
+
+    def runner(t, ws, root):
+        seen["todo"] = (ws / "state" / "todo.txt").is_file()
+        return BenchmarkResult(task_id=t.id, task_class=t.task_class,
+                               model="fake", success=True, quality_0_100=100)
+
+    rows = run_task_repeats(task, {"arm": runner},
+                            workspace_base=tmp_path / "ws", root=ROOT)
+    assert rows and rows[0].passed, rows
+    assert seen == {"todo": True}, seen
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
