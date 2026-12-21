@@ -430,3 +430,36 @@ def test_the_land_pcov_verb_without_the_field_keeps_the_gates_own(
         f"not on the gate's own {got['default']!r}")
     st = json.loads((planted["root"] / RUN / "state.json").read_text())
     assert "test_python" not in st, "the verb wrote a default into the state"
+
+
+def test_a_broken_interpreter_refuses_the_proof_and_the_check(planted, monkeypatch):
+    """The refusal guards answer, never fall through to a proof or a pass.
+
+    Failing input: a run whose recorded interpreter does not exist, asked of
+    ``land.proof_refusal`` (the proof table's gate) and ``land.check`` (the
+    branch gate) -- both carry ``if unusable: return`` at their interpreter
+    seam. Negate that branch and a broken interpreter reads as "no refusal":
+    ``proof_refusal`` would grant proof for a table never measured, and
+    ``check`` would pass a branch whose tests never ran. This is the mutant
+    the duty measured surviving at land.py:1121 and land.py:2535.
+    """
+    missing = str(planted["root"] / "no-such-python")
+    _recorded_run(planted["root"], missing)
+    sha = _branch(planted)
+    # ``check`` refuses on the commit identity before it reaches the
+    # interpreter seam; the planted commits carry the base's own author, so
+    # the configured identity is pinned to the same here.
+    monkeypatch.setattr(land, "_swarm_settings",
+                        lambda: {"git_identity": {"email": "person@example.org"}})
+    # ``proof_refusal`` needs a decision table to refuse FOR; the refusal at
+    # the interpreter seam must come before any table is examined.
+    pr = planted["repo"] / "scratch" / "PR.md"
+    pr.parent.mkdir(parents=True, exist_ok=True)
+    pr.write_text("| package | test | real run |\n|---|---|---|\n"
+                  "| pkg | tests/test_new.py | probe-1 |\n")
+    got = land.proof_refusal(planted["repo"], "origin/main", run=RUN, tid=TID)
+    assert missing in got, (
+        f"proof_refusal did not name the broken interpreter: {got!r}")
+    ok, why = land.check(planted["repo"], "origin/main", run=RUN, tid=TID)
+    assert ok is False and missing in why, (
+        f"check passed a branch whose interpreter was missing: ok={ok} {why!r}")
