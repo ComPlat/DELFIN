@@ -34,6 +34,8 @@ from pathlib import Path
 import ipywidgets as widgets
 
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL
+
 from . import climb as _climb
 from . import editor_journal as _journal_mod
 from . import gfn_optimize as _gfn
@@ -113,7 +115,7 @@ _LABEL_REPAINT_INTERVAL = 0.25
 #: toFixed(6).  Two structures that differed only in that were two different
 #: histories, and reading which was which off the decimal count is not
 #: something a user should have to do.
-_HARTREE_TO_KCAL = 627.5094740631
+_HARTREE_TO_KCAL = HARTREE_TO_KCAL_MOL
 
 #: The scratch directory holding one molecule's GFN-FF bonding. Named
 #: here because two places need the same string: the one that makes the
@@ -9275,6 +9277,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     on_frames=_push, topology=perceived, timeout=None,
                     solvent=wet, solvation_model=model,
                     should_stop=_settle_stopped,
+                    level=_gfn.OPTIMISE_LEVEL,
                 )
                 if outcome.get('uhf') is not None:
                     state['gfn_scanned_uhf'] = int(outcome['uhf'])
@@ -9291,6 +9294,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     constraints=constraints, on_frames=_push, solvent=wet,
                     solvation_model=model,
                     topology=perceived, should_stop=_settle_stopped,
+                    level=_gfn.OPTIMISE_LEVEL,
                 )
 
             def _done():
@@ -10388,14 +10392,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             xyz, method, charge=charge, should_stop=_stopped,
                             timeout=None, on_frames=_push_frames,
                             constraints=held, topology=perceived, solvent=wet,
-                            solvation_model=model)
+                            solvation_model=model,
+                            level=_gfn.OPTIMISE_LEVEL)
                     elif gfn:
                         outcome = _gfn.optimize_with_gfn(
                             xyz, method, charge=charge, uhf=uhf,
                             should_stop=_stopped, timeout=None,
                             constraints=held, topology=perceived, solvent=wet,
                             solvation_model=model,
-                            on_frames=_push_frames if position == 0 else None)
+                            on_frames=_push_frames if position == 0 else None,
+                            level=_gfn.OPTIMISE_LEVEL)
                     else:
                         # The held values, in the only terms a force field
                         # here has.  RDKit's UFF takes AddFixedPoint and Open

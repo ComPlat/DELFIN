@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from delfin.common.units import BOHR_TO_ANGSTROM
+
 from . import solvents as _solvents
 
 __all__ = ['GFN_METHODS', 'as_pushes', 'atom_lines', 'bond_graph',
@@ -1077,8 +1079,8 @@ DRAG_FORCE_CONSTANT = 5.0
 #: a "pull" moves an ethane's C-C from 1.52 to 2.46 A when it is asked for
 #: 2.50, measured under GFN2 -- it is not a gentle setting at all, it is
 #: simply less than exact.
-EH_PER_BOHR2_IN_KCAL = 627.5095 / (0.529177210903 ** 2)
-BOHR_IN_ANGSTROM = 0.529177210903
+BOHR_IN_ANGSTROM = BOHR_TO_ANGSTROM
+EH_PER_BOHR2_IN_KCAL = 627.5095 / (BOHR_IN_ANGSTROM ** 2)
 
 #: What xtb's restraint actually costs, measured rather than assumed.
 #:
@@ -3868,6 +3870,27 @@ def walk_the_path(reactant: str, product: str, method: str = 'gfn2', *,
         shutil.rmtree(folder, ignore_errors=True)
 
 
+#: xtb's optimisation levels, loosest first.
+OPT_LEVELS = ('crude', 'sloppy', 'loose', 'lax', 'normal', 'tight', 'vtight',
+              'extreme')
+
+#: The level a finished optimisation -- Optimise and Settle -- asks xtb for.
+#:
+#: xtb's default ('normal') stops at an energy change of 5e-6 Eh and a
+#: gradient of 1e-3 Eh/bohr, which is looser than what a minimum is usually
+#: held to (max |g| 4.5e-4, RMS 3.0e-4 Eh/bohr, the "normal" of the common
+#: quantum-chemistry optimisers).  Measured on 60 structures from the viewer
+#: bench's development set (protocol v1.1, xtb 6.7.1, every final gradient
+#: re-evaluated by the same binary): at xtb's default 54/60 (GFN2) and 49/60
+#: (GFN-FF) were at a minimum by that criterion although every one of them
+#: reported "converged"; at 'vtight' 60/60 and 58/60.  None ended higher in
+#: energy, and some ended 8 to 10 kcal/mol lower -- the default had stopped on
+#: a flat stretch.  It costs a median of 1.44x (GFN2) and 1.54x (GFN-FF) the
+#: gradients, about a third of a second per GFN2 Optimise at twenty atoms.
+#: 'tight' was not enough (57/60 and 53/60).
+OPTIMISE_LEVEL = 'vtight'
+
+
 def optimize_with_gfn(
     xyz_text: str,
     method: str = 'gfnff',
@@ -3888,6 +3911,7 @@ def optimize_with_gfn(
     thermo_kelvin: float = 298.15,
     fod: bool = False,
     etemp: Optional[float] = None,
+    level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Relax *xyz_text* with xtb and say what happened.
 
@@ -3960,7 +3984,17 @@ def optimize_with_gfn(
     when it is worth asking for.  The result carries it as ``'etemp'`` (None
     for xtb's own), so a caller comparing two energies can see whether they
     were computed the same way.
+
+    *level* is xtb's optimisation level (``--opt <level>``), or None for
+    xtb's own default.  See :data:`OPTIMISE_LEVEL` for the one a finished
+    optimisation asks for and the measurement behind it.  Only meaningful with
+    *optimise*; a partial relaxation (a cycle cap) stops on its cap first.
     """
+    if level is not None and str(level) not in OPT_LEVELS:
+        return {'ok': False, 'xyz': xyz_text, 'energy': None,
+                'method': str(method or '').strip().lower(),
+                'seconds': 0.0, 'frames': [],
+                'status': f'{level!r} is not an xtb optimisation level.'}
     key = str(method or '').strip().lower()
     if key not in GFN_METHODS:
         return {'ok': False, 'xyz': xyz_text, 'energy': None, 'method': key,
@@ -4085,6 +4119,9 @@ def optimize_with_gfn(
                    *(['--ohess'] if (optimise and free_energy)
                      else ['--opt'] if optimise
                      else ['--hess'] if free_energy else []),
+                   # xtb reads the level as the argument right after --opt.
+                   *([str(level)] if (level and optimise and not free_energy)
+                     else []),
                    *(['--fod'] if fod else []),
                    *(['--etemp', f'{warmth:g}'] if warmth else []),
                    '--chrg', str(int(charge)), '--uhf', str(max(0, int(uhf))),
