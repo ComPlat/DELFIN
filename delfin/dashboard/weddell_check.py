@@ -16,6 +16,7 @@ thread and writes :func:`check_html` into the panel.
 from __future__ import annotations
 
 import html
+import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -231,7 +232,7 @@ def reorder(result: Dict[str, Any], order: Sequence[int]) -> Dict[str, Any]:
     full = dict(result.get("full") or {})
     frames = list(full.get("frames") or [])
     full["frames"] = [dict(frames[k], index=new) for new, k in enumerate(order)]
-    return dict(result, full=full)
+    return dict(result, full=full, sorted_by_realism=True)
 
 
 #: What a finding means, in words a chemist reads at a glance. The judge's
@@ -465,13 +466,17 @@ def _finding_row(f: Dict[str, Any], scope_id: Optional[str]) -> str:
     classes = "delfin-weddell-finding " + ("hard" if hard else "soft")
     if hover:
         classes += " marks"
+    plain = _plain_sentence(f)
     return (f"<div class='{classes}' title='{title}'{hover}>"
             f"<span style='color:{'#c62828' if hard else '#ef6c00'};font-weight:bold'>"
             f"{'✗' if hard else '⚠'}</span> "
             f"<b>{_esc(plain_words(f.get('type')))}</b>"
             + (f" <span class='wd-atoms'>{_esc(atoms)}</span>" if atoms else "")
-            + f" <span class='wd-code'>{_esc(_humane(f.get('type')))}</span>"
-            + (f"<div class='wd-detail'>{_esc(f.get('detail'))}</div>"
+            + (f"<div class='wd-plain'>{_esc(plain)}</div>" if plain else "")
+            + (f"<details><summary style='cursor:pointer;color:#6b7280;"
+               f"font-size:12px'>details</summary>"
+               f"<span class='wd-code'>{_esc(_humane(f.get('type')))}</span>"
+               f"<div class='wd-detail'>{_esc(f.get('detail'))}</div></details>"
                if f.get("detail") else "")
             + "</div>")
 
@@ -535,6 +540,161 @@ def _score_badge(frame: Dict[str, Any]) -> str:
             f"style='cursor:help;border-bottom:1px dotted #9ca3af'>{_esc(text)}</span>")
 
 
+# ----------------------------------------------------------------------
+# Reading the panel aloud: grouping, chemical row names and plain
+# sentences. Nothing here changes a verdict, a threshold or a ranking --
+# only what the panel shows about them.
+
+#: The coordination geometries the builder names (the vocabulary of the
+#: judge's isomer labels and of the coordangle reference, which writes it
+#: with an underscore: ``square_planar``).
+_GEOMETRY_WORDS = ("square-planar", "see-saw", "tetrahedral", "octahedral",
+                   "trigonal-pyramidal", "square-pyramidal", "linear")
+
+_CONF_RE = re.compile(r"\bconf[- ]?(\d+)\b", re.IGNORECASE)
+_ISOMER_RE = re.compile(r"\bisomer[- ]?(\d+)\b", re.IGNORECASE)
+
+#: The coordangle detail line the detector writes (full_verdict.py:418):
+#: ``donor-M-donor angle-RMSD 29.0deg > CCDC-p95 18.5deg for square_planar``
+#: -- no "coordangle" token in it, that word lives in the finding type. The
+#: plain sentence reads these; nothing is invented.
+_COORDANGLE_RE = re.compile(
+    r"angle-RMSD\s+([0-9.]+)\s*deg\s*>\s*"
+    r"CCDC-p95\s+([0-9.]+)\s*deg\s+for\s+([a-z_]+)", re.IGNORECASE)
+
+#: The ``where`` line: ``metal Cd7 square_planar CN4`` -- the metal atom
+#: with its index, for the plain sentence's subject.
+_WHERE_METAL_RE = re.compile(r"metal\s+([A-Za-z]+)(\d+)")
+
+#: Older detail lines lead with the atom: ``Cd7 coordangle rmsd / ...``.
+_DETAIL_ATOM_RE = re.compile(r"^\s*([A-Z][a-z]+\d+)")
+
+
+def _metal_of(frame: Dict[str, Any]) -> Optional[str]:
+    """The metal, when the finding's own data names it: from ``where``
+    (``metal Cd7 ...``), the atoms the finding marks, or the atom that
+    leads an older detail line (``Cd7 ...`` -> ``Cd``)."""
+    for f in frame.get("findings") or []:
+        if f.get("type") not in ("coordangle_rmsd", "coordangle"):
+            continue
+        m = _WHERE_METAL_RE.search(str(f.get("where") or ""))
+        if m:
+            return m.group(1)
+        for name in f.get("atom_names") or []:
+            element = re.match(r"[A-Z][a-z]*", str(name))
+            if element:
+                return element.group(0)
+        d = _DETAIL_ATOM_RE.match(str(f.get("detail") or ""))
+        if d:
+            return re.match(r"[A-Z][a-z]*", d.group(1)).group(0)
+    return None
+
+
+def _geometry_of(frame: Dict[str, Any]) -> str:
+    """The polyhedron at the metal: from the builder's label prefix when it
+    writes one, else from the reference geometry in the finding's detail
+    or its ``where`` line."""
+    label = str(frame.get("label") or "").replace("_", "-").lower()
+    for geometry in _GEOMETRY_WORDS:
+        if label.startswith(geometry):
+            return geometry
+    for f in frame.get("findings") or []:
+        if f.get("type") not in ("coordangle_rmsd", "coordangle"):
+            continue
+        m = _COORDANGLE_RE.search(str(f.get("detail") or ""))
+        if m:
+            return m.group(3).replace("_", "-")
+        m = _WHERE_METAL_RE.search(str(f.get("where") or ""))
+        if m:
+            where_shape = str(f.get("where") or "").split()
+            if len(where_shape) >= 3:
+                return where_shape[2].replace("_", "-")
+    return ""
+
+
+def _chemical_name(frame: Dict[str, Any], metal: Optional[str] = None) -> str:
+    """The row's chemical name: the polyhedron at the metal plus the
+    conformer or isomer number WEDDELL's own isomer key gives (``-confN``,
+    ``Isomer N``). The builder's label stays in the tooltip; when nothing
+    parses, the label stays as the name."""
+    label = str(frame.get("label") or "")
+    conf = _CONF_RE.search(label)
+    isomer = _ISOMER_RE.search(label)
+    if conf:
+        phrase = f"conformer {int(conf.group(1))}"
+    elif isomer:
+        phrase = f"isomer {int(isomer.group(1))}"
+    else:
+        phrase = ""
+    geometry = _geometry_of(frame)
+    if geometry:
+        who = metal or _metal_of(frame)
+        name = geometry + (f" {who}" if who else "")
+        return name + (f", {phrase}" if phrase else "")
+    return phrase or label
+
+
+def _plain_sentence(f: Dict[str, Any]) -> Optional[str]:
+    """One plain sentence for a finding, read from its own detail line --
+    ``None`` when the detail carries nothing the sentence can say."""
+    if f.get("type") not in ("coordangle_rmsd", "coordangle"):
+        return None
+    m = _COORDANGLE_RE.search(str(f.get("detail") or ""))
+    if not m:
+        return None
+    metal = None
+    w = _WHERE_METAL_RE.search(str(f.get("where") or ""))
+    if w:
+        metal = w.group(1)
+    else:
+        for name in f.get("atom_names") or []:
+            element = re.match(r"[A-Z][a-z]*", str(name))
+            if element:
+                metal = element.group(0)
+                break
+        d = _DETAIL_ATOM_RE.match(str(f.get("detail") or ""))
+        if d:
+            metal = re.match(r"[A-Z][a-z]*", d.group(1)).group(0)
+    measured = int(round(float(m.group(1))))
+    crystal = int(round(float(m.group(2))))
+    geometry = m.group(3).replace("_", "-")
+    who = metal or "metal"
+    return (f"The angles at the {who} are {measured}\u00b0 away from a "
+            f"{geometry} arrangement; in crystals this is at most about "
+            f"{crystal}\u00b0")
+
+
+def _frame_signature(frame: Dict[str, Any]) -> tuple:
+    """What makes two frames the same structure judged the same way: the
+    builder repeats frames *under the same label*, and their score and
+    findings read identically. The label is part of the identity -- two
+    different conformers never share a row, whatever their scores say.
+    A finding can be partial (the detector writes only what it knows);
+    its fields are read with ``or ""`` so the sort never compares None
+    against a string."""
+    findings = tuple(sorted((f.get("type") or "", f.get("where") or "",
+                             f.get("detail") or "", f.get("severity") or 0.0,
+                             bool(f.get("hard")),
+                             tuple(f.get("atoms") or []))
+                            for f in (frame.get("findings") or [])))
+    return (str(frame.get("label") or ""), frame.get("error"),
+            int(frame.get("n_hard") or 0),
+            int(frame.get("n_findings") or 0), _score(frame), findings)
+
+
+def _groups(frames: Sequence[Dict[str, Any]]) -> List[List[Any]]:
+    """Consecutive identical frames as ``[signature, [frames]]`` runs.
+    Grouping never reorders: the offered order stays as it was."""
+    groups: List[List[Any]] = []
+    for frame in frames:
+        sig = _frame_signature(frame)
+        if groups and groups[-1][0] == sig:
+            groups[-1][1].append(frame)
+        else:
+            groups.append([sig, [frame]])
+    return groups
+
+
 #: The isomer-count verdicts of the judge, in words.
 _ISOMER_WORDS = {"complete": "complete",
                  "INCOMPLETE-MANIFOLD": "incomplete: some are missing",
@@ -549,43 +709,90 @@ def _isomer_line(iso: Dict[str, Any]) -> str:
         return f"isomer count: {_esc(iso['error'])}"
     built, theory = iso.get("n_built_distinct"), iso.get("n_theory")
     verdict = iso.get("verdict")
-    return (f"{_esc(built)} of {_esc(theory)} possible isomers built "
-            f"(<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>) "
-            f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
-            f"CN {_esc(iso.get('cn'))}; duplicates by {_esc(iso.get('dedup_method'))}; "
-            f"gap {_esc(iso.get('gap'))}</span>")
+    try:
+        missing = int(theory) - int(built)
+    except (TypeError, ValueError):
+        missing = None
+    plain = f"{_esc(built)} of {_esc(theory)} possible isomers built"
+    if missing:
+        plain += f", {missing} missing"
+    plain += f" (<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>)"
+    return (plain
+            + "<details><summary style='cursor:pointer;color:#6b7280;"
+              "font-size:12px'>details</summary>"
+              f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
+              f"CN {_esc(iso.get('cn'))}; duplicates by {_esc(iso.get('dedup_method'))}; "
+              f"gap {_esc(iso.get('gap'))}</span></details>")
 
 
-def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int]) -> str:
-    clean = sum(1 for f in frames if not f.get("error") and not f.get("n_findings"))
-    hard = sum(1 for f in frames if int(f.get("n_hard") or 0))
-    broken = sum(1 for f in frames if f.get("error"))
-    advisory = len(frames) - clean - hard - broken
-    summary = (f"<div class='wd-verdict' style='font-size:14px'>{len(frames)} frames judged: "
-               f"<span style='color:#2e7d32'>{clean} look realistic</span> · "
-               f"<span style='color:#ef6c00'>{advisory} with points to check</span> · "
-               f"<span style='color:#c62828'>{hard} with problems to fix</span>"
+def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int],
+                  metal: Optional[str] = None,
+                  sorted_by_realism: bool = False) -> str:
+    """The frame table, said plainly: one row per different structure -- the
+    builder's repeated frames share one row with a count (×N) -- each row
+    named chemically with the builder's label kept in the tooltip, and a
+    header that says which order is active. The judgement and the 3D view
+    stay per frame. The score column is dropped when it carries no
+    information (the same number on every row) and names itself when it
+    does."""
+    groups = _groups(frames)
+    n_frames = len(frames)
+    # the signature is (label, error, n_hard, n_findings, score, findings)
+    realistic = sum(1 for sig, _group in groups
+                    if not sig[1] and not sig[3])
+    broken = sum(1 for sig, _group in groups if sig[1])
+    to_fix = sum(1 for sig, _group in groups if not sig[1] and sig[2])
+    to_check = len(groups) - realistic - broken - to_fix
+    order_note = ("most realistic first (SORT FRAMES)" if sorted_by_realism
+                  else "problems first while checking")
+    n_struct = len(groups)
+    struct_word = "structure" if n_struct == 1 else "structures"
+    frame_word = "frame" if n_frames == 1 else "frames"
+    summary = (f"<div class='wd-verdict' style='font-size:14px'>{n_struct} different "
+               f"{struct_word} ({n_frames} {frame_word}): "
+               f"<span style='color:#2e7d32'>{realistic} realistic</span> · "
+               f"<span style='color:#ef6c00'>{to_check} to check</span> · "
+               f"<span style='color:#c62828'>{to_fix} to fix</span>"
                + (f" · {broken} not judged" if broken else "") + "</div>"
-               "<div class='wd-quiet'>SORT FRAMES puts the most realistic first; "
-               "the one on screen is highlighted.</div>")
+               f"<div class='wd-quiet'>Order: {order_note}.</div>")
+    head_scores = [_score(group[0]) for _sig, group in groups]
+    show_score = (len(groups) > 1 and None not in head_scores
+                  and len(set(head_scores)) > 1)
+    # the header names the field that actually backs the column: the gate
+    # score when every frame carries one, the realism score when the gate
+    # score is absent everywhere, "score" when the mix is unclear.
+    gates = [g[0].get("gate_score") for _s, g in groups]
+    if all(g is None for g in gates):
+        score_field = "score (realism)"
+    elif any(g is None for g in gates):
+        score_field = "score"
+    else:
+        score_field = "gate score"
+    score_head = f"<th>{score_field}</th>" if show_score else ""
     rows = []
-    for frame in frames[:TABLE_ROWS]:
-        index = int(frame.get("index", 0))
+    for _sig, group in groups[:TABLE_ROWS]:
+        frame = group[0]
+        index = frame.get("index")
+        index = int(index) if index is not None else 0
         words, colour = _verdict(frame)
-        here = index == shown_index
+        here = any(f.get("index") is not None
+                   and int(f["index"]) == shown_index for f in group)
         label = frame.get("label") or f"frame {index + 1}"
+        name = _chemical_name(frame, metal) or label
+        count = f"<span class='wd-quiet'>×{len(group)}</span>" if len(group) > 1 else ""
         rows.append(
             f"<tr style='{'background:#e3f2fd;font-weight:bold' if here else ''}'>"
             f"<td>{index + 1}</td><td style='max-width:260px;overflow:hidden;"
-            f"text-overflow:ellipsis;white-space:nowrap' title='{_esc(label)}'>{_esc(label)}</td>"
+            f"text-overflow:ellipsis;white-space:nowrap' title='{_esc(label)}'>{_esc(name)}</td>"
+            f"<td>{count}</td>"
             f"<td style='color:{colour}'>{_esc(words)}</td>"
-            f"<td title='{html.escape(_SCORE_HELP, quote=True)}'>"
-            f"{_esc(_score_text(frame)[len('score '):])}</td>"
-            f"<td>{'◀ on screen' if here else ''}</td></tr>")
-    more = (f"<div class='wd-quiet'>... and {len(frames) - TABLE_ROWS} more frames</div>"
-            if len(frames) > TABLE_ROWS else "")
-    return (summary + "<table><tr><th>#</th><th>structure</th><th>result</th>"
-            "<th>score</th><th></th></tr>" + "".join(rows) + "</table>" + more)
+            + (f"<td title='{html.escape(_SCORE_HELP, quote=True)}'>"
+               f"{_esc(_score_text(frame)[len('score '):])}</td>" if show_score else "")
+            + f"<td>{'◀ on screen' if here else ''}</td></tr>")
+    more = (f"<div class='wd-quiet'>... and {len(groups) - TABLE_ROWS} more structures</div>"
+            if len(groups) > TABLE_ROWS else "")
+    return (summary + "<table><tr><th>#</th><th>structure</th><th></th><th>result</th>"
+            + score_head + "<th></th></tr>" + "".join(rows) + "</table>" + more)
 
 
 def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
@@ -622,8 +829,12 @@ def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
         else:
             parts.append(_findings_list(frame.get("findings") or [], scope_id))
     elif frames:
-        parts.append(_frames_table(frames, shown_index))
-        shown = next((f for f in frames if int(f.get("index", -1)) == shown_index), None)
+        axis = ((result.get("coverage") or {}).get("coverage") or {}).get("isomers") or {}
+        parts.append(_frames_table(frames, shown_index, metal=axis.get("metal"),
+                                   sorted_by_realism=bool(result.get("sorted_by_realism"))))
+        shown = next((f for f in frames
+                      if f.get("index") is not None
+                      and int(f["index"]) == shown_index), None)
         if shown is not None and not shown.get("error"):
             words, colour = _verdict(shown)
             parts.append(f"<div style='margin-top:6px'><b>Structure on screen:</b> "

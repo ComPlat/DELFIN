@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, SMILES_CONVERTER_ROUTES
 from delfin.config import set_control_value
 
 # ---------------------------------------------------------------------------
@@ -326,9 +326,11 @@ def suggest_job_name(formula: str, taken: Callable[[str], bool] = lambda _n: Fal
 #: button it presses, the CONTROL smiles_converter that builds the same way
 #: in a submitted job -- None where none does).
 BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
+    ("AUTO - best of several builders (recommended)", "AUTO", "auto_button", "AUTO"),
     ("Quick - one structure, fast", "QUICK", "convert_smiles_quick_button", "QUICK"),
     ("Convert - isomer search", "CONVERT", "convert_smiles_button", "NORMAL"),
     ("Convert + UFF", "UFF", "convert_smiles_uff_button", None),
+    ("BEST - best MANTA", "BEST", "best_button", "BEST"),
     ("MANTA - metal-complex ensemble", "MANTA", "manta_button", "MANTA"),
     ("Architector", "ARCHITECTOR", "architector_button", "ARCHITECTOR"),
     ("molSimplify", "MOLSIMPLIFY", "molsimplify_button", "MOLSIMPLIFY"),
@@ -340,10 +342,13 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
 )
 
 #: Methods worth handing to the cluster when the dashboard runs on a login
-#: node: the metal-complex constructors, which build many structures -- every
-#: converter of the one list but the two plain builders.
+#: node: the metal-complex constructors -- every converter of the one list
+#: but the two plain builders -- plus the two routes, which build the
+#: heaviest ensembles of all (AUTO picks the builder pair, BEST the best
+#: MANTA).  A route is not a constructor, so it is unioned in from
+#: SMILES_CONVERTER_ROUTES rather than listed here twice.
 _HEAVY_METHODS = frozenset(mode for mode in SMILES_CONVERTER_MODES
-                           if mode not in ("QUICK", "NORMAL"))
+                           if mode not in ("QUICK", "NORMAL")) | set(SMILES_CONVERTER_ROUTES)
 
 
 def build_button_name(method: str) -> str:

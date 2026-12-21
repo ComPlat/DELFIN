@@ -97,7 +97,7 @@ def test_every_frame_of_a_multi_frame_file_is_judged():
     assert len(frames) == len(wj.xyz_frames(text)) == 2
     assert out["coverage"] and not out["coverage"].get("error")
     words = _panel_words_of(wc.check_html(out))
-    assert "2 frames judged" in words and "possible isomers built" in words
+    assert "2 different structures (2 frames)" in words and "possible isomers built" in words
     assert "INCOMPLETE-MANIFOLD" not in words
 
 
@@ -196,7 +196,7 @@ def test_build_check_sort_in_the_tab(tab, tmp_path):
             "measured better since") in words
 
     refs["weddell_sort_button"].click()
-    assert _wait_within(lambda: "frames judged" in output.value, 300)
+    assert _wait_within(lambda: "different structures" in output.value, 300)
     frames = state["weddell_last"]["full"]["frames"]
     best = frames[0]
     assert [f["index"] for f in frames] == list(range(len(frames)))

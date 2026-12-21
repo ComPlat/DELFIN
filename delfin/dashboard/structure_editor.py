@@ -901,14 +901,13 @@ _MANTA_OPT_MAP = {'No': -1, 'Best 5': 5, 'All': 0}
 
 
 def _manta_button_kwargs(*, sort_by_energy=False, optimise='No', spin='auto'):
-    """MANTA settings row -> keyword arguments of the build (widget-free).
+    """Keyword arguments of the MANTA/AUTO/BEST build (widget-free).
 
-    Only what a chemist decides is asked: sort the frames by GFN2-xTB energy
+    The knobs the command line holds: sort the frames by GFN2-xTB energy
     (delfin-manta --rank), optimise the best five or all of them with GFN2-xTB
-    (--opt 5 / --opt 0), and the spin for both (--spin).  The defaults are the
-    widget defaults, so ``_manta_button_kwargs()`` is exactly what a user gets by
-    pressing MANTA without touching the row -- and what ``delfin-manta SMILES``
-    builds.
+    (--opt 5 / --opt 0), and the spin for both (--spin).  The defaults are
+    today's build: no rank, no opt, spin auto -- what ``delfin-manta SMILES``
+    builds with no flags.
     """
     return dict(
         # Resolved by _run_smiles_build with the SMILES (cli_manta.best_construction).
@@ -1020,8 +1019,9 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
                 include_binding_mode_isomers=True,
                 deterministic=deterministic,
             )
-            # user-exposed completeness/speed switches (MANTA settings row);
-            # None -> library default. max_isomers None/0 -> COMPLETE (no cut).
+            # user-exposed completeness/speed switches (the MANTA/AUTO/BEST
+            # build); None -> library default. max_isomers None/0 -> COMPLETE
+            # (no cut).
             if quality_mode:
                 _iso_kwargs["quality_mode"] = quality_mode
             if seeds_override:
@@ -1150,7 +1150,8 @@ class Editor:
     def exported(self):
         """The widgets a tab hands out, under the names they have here."""
         keep = ('mol_output', 'mol_status', 'mol_status_fs', 'manta_button',
-                'manta_settings_row', 'architector_button', 'molsimplify_button',
+                'auto_button', 'best_button',
+                'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
                 'metallogen_button', 'mecobi_button',
                 # The WEDDELL check under the constructors (row, its parts).
@@ -3185,11 +3186,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: Everything that touches the molecule or starts a run stays on the
     #: toolbar.
     #:
-    #: Open to begin with.  A panel that starts folded is a set of controls
-    #: the user has to be told about; folded away by hand it stays folded,
-    #: which is the other half of the same rule.
+    #: Folded to begin with (user decision 21.12.2026, overriding the earlier
+    #: "open to begin with"): the picture comes first, and the sliders button
+    #: stays visible in the corner.
     submit_view_open = widgets.ToggleButton(
-        value=True, icon='sliders', tooltip='Hide these controls',
+        # Folded at the start (user, 21.12.2026): the picture first, the
+        # sliders one click away.
+        value=False, icon='sliders', tooltip='Show the view controls',
         layout=widgets.Layout(width='34px', height='26px'),
     )
     #: Put the hand back the way it opens.  The drag has a lot of settings and
@@ -3242,7 +3245,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                        submit_centre_btn],
                       layout=widgets.Layout(gap='4px', flex_flow='wrap',
                                             align_items='center'))],
-        layout=widgets.Layout(gap='2px', min_width='0'),
+        layout=widgets.Layout(gap='2px', min_width='0', display='none'),
     )
     submit_view_panel = widgets.VBox(
         [widgets.HBox([submit_hand_reset_btn, submit_view_open],
@@ -20923,6 +20926,29 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     manta_button.style.button_color = '#1FA9C0'
     manta_button.style.font_weight = 'bold'
 
+    # AUTO: the funnel's measured builder pair (MANTA2 + Molassembler, WEDDELL
+    # picks) -- the Submit tab's default.  BEST: the best MANTA the resolver
+    # names (cli_manta.best_construction, the same build the MANTA button
+    # presses).  Same input (the SMILES in the box), same destination (every
+    # frame lands through the same result path as MANTA's manifold).
+    auto_button = widgets.Button(
+        description='AUTO', button_style='success',
+        layout=widgets.Layout(width='150px'),
+        tooltip='AUTO: the job builds the measured builder pair (MANTA2 + '
+                'Molassembler; WEDDELL picks, CONTROL smiles_converter=AUTO). '
+                'The preview here draws the best MANTA of that pair -- the '
+                'full funnel does not run in the dashboard. Press BUILD for '
+                'a best-MANTA manifold preview.',
+    )
+    best_button = widgets.Button(
+        description='BEST', button_style='success',
+        layout=widgets.Layout(width='150px'),
+        tooltip='BEST: build the best MANTA DELFIN ships (cli_manta.'
+                'best_construction -- today MANTA2), deterministic, quality '
+                'extreme, the complete manifold, UFF cleanup. CONTROL '
+                'smiles_converter=BEST builds the same way in the job.',
+    )
+
     # The two external metal-complex constructors, beside MANTA.  Same input
     # (the SMILES in the box), same destination (every frame the tool returns,
     # through the same result path as MANTA's manifold).
@@ -20986,41 +21012,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
     )
 
-    # --- MANTA settings: only what a chemist decides (the MANTA button sits below) ---
-    # The construction itself is always the best one (_MANTA_BEST, module level).
-    manta_sort = widgets.Checkbox(
-        value=False, description='Sort by energy', indent=False,
-        layout=widgets.Layout(width='150px'),
-        tooltip='Put the lowest-energy structure first (GFN2-xTB single point). The '
-                'structures are not changed, only their order. Off: the order MANTA '
-                'builds them in, the most realistic first.')
-    manta_opt = widgets.Dropdown(
-        options=['No', 'Best 5', 'All'], value='No',
-        description='Optimise:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='Relax structures with GFN2-xTB. No: keep the built geometry. Best 5: the '
-                'first five in the list. All: every structure (slowest).')
-    manta_spin = widgets.Dropdown(
-        options=['auto', '1', '2', '3', '4', '5', '6', '7'], value='auto',
-        description='Spin:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='130px', display='none'),
-        tooltip='Spin multiplicity for the energies (1 = singlet, 2 = doublet, ...). '
-                'auto: the lowest-energy spin state GFN2-xTB finds. Set it when you know '
-                'the state: GFN2-xTB spin energies of metal complexes are approximate.')
-
-    def _show_spin_when_used(change=None):
-        used = manta_sort.value or manta_opt.value != 'No'
-        manta_spin.layout.display = '' if used else 'none'
-    manta_sort.observe(_show_spin_when_used, names='value')
-    manta_opt.observe(_show_spin_when_used, names='value')
-    manta_settings_row = widgets.VBox([
-        widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
-                     "<span style='color:#888;font-size:90%'>— every isomer and conformer, "
-                     "as built</span>"),
-        widgets.HBox([manta_sort, manta_opt, manta_spin],
-                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
-                                           align_items='center', width='100%')),
-    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
+    # The MANTA settings row is gone: the GFN2-xTB energy order is worse than
+    # WEDDELL's own (SORT FRAMES gives it), relaxing duplicates the editor's
+    # Optimize / Optimize all buttons, and in a job GUPPY runs the xTB step.
+    # The MANTA button builds with the defaults -- rank False, opt_topn -1,
+    # spin auto -- the same as AUTO and BEST.  The command line keeps its
+    # knobs: delfin-manta --rank / --opt / --spin.
 
     # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
     # The work is delfin.dashboard.weddell_check, run on a background thread;
@@ -21703,6 +21700,25 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                        and index % len(isomers) == drawn)
             _show_isomer_at_index(index, drawn=already)
 
+    def _show_isomer_label(index):
+        """The stepper's line for frame *index*: its label, and where it is.
+
+        Apart from the showing so a tab can say a frame changed (the Submit
+        tab marks an edited one) without writing the box again.
+        """
+        isomers = state.get('isomers') or []
+        if len(isomers) > 1:
+            index = index % len(isomers)
+            display_label = isomers[index][2] or f'Isomer {index + 1}'
+            _shown = html.escape(f'{display_label} ({index + 1}/{len(isomers)})')
+            isomer_label.value = (
+                f'<div title="{_shown}" style="font-size:13px;white-space:nowrap;'
+                f'overflow:hidden;text-overflow:ellipsis;">{_shown}</div>'
+            )
+            isomer_nav_row.layout.display = ''
+        else:
+            isomer_nav_row.layout.display = 'none'
+
     def _show_isomer_at_index(index, drawn=False):
         """One of them on screen, in the box, and ready to copy.
 
@@ -21728,17 +21744,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if rows:
             xyz_string, num_atoms = '\n'.join(rows), len(rows)
 
-        # Update navigation label and visibility
-        if len(isomers) > 1:
-            display_label = label or f'Isomer {index + 1}'
-            _shown = html.escape(f'{display_label} ({index + 1}/{len(isomers)})')
-            isomer_label.value = (
-                f'<div title="{_shown}" style="font-size:13px;white-space:nowrap;'
-                f'overflow:hidden;text-overflow:ellipsis;">{_shown}</div>'
-            )
-            isomer_nav_row.layout.display = ''
-        else:
-            isomer_nav_row.layout.display = 'none'
+        _show_isomer_label(index)
 
         xyz_data = f'{num_atoms}\nIsomer: {label}\n{xyz_string}'
         if not drawn:
@@ -21900,12 +21906,22 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_smiles_conversion(apply_uff=False, quick=True)
 
     def handle_manta(button):
-        # MANTA: full coordination-isomer manifold (with UFF cleanup) + GFN2
-        # energy ranking, shown in the viewer with the existing isomer nav.
-        # The settings row: sort by energy, optimise, spin.
-        _start_smiles_conversion(**_manta_button_kwargs(
-            sort_by_energy=manta_sort.value, optimise=manta_opt.value,
-            spin=manta_spin.value))
+        # MANTA: full coordination-isomer manifold (with UFF cleanup), shown
+        # in the viewer with the existing isomer nav.  No settings row: the
+        # build is the default one -- rank False, opt_topn -1, spin auto --
+        # the same kwargs AUTO and BEST press (_manta_button_kwargs()).
+        _start_smiles_conversion(**_manta_button_kwargs())
+
+    def handle_auto(button):
+        # AUTO: the measured builder pair, MANTA2 first -- the same ensemble
+        # path the MANTA build runs, without the settings row (AUTO's settings
+        # are the resolver's, not the chemist's).
+        _start_smiles_conversion(**_manta_button_kwargs())
+
+    def handle_best(button):
+        # BEST: the best MANTA (cli_manta.best_construction) -- the MANTA
+        # button's own build, named by the resolver the CONTROL route names.
+        _start_smiles_conversion(**_manta_button_kwargs())
 
     def _weddell_ensemble():
         """The tab's structures, when there are more than one: the stepper's
@@ -22161,6 +22177,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     convert_smiles_uff_button.on_click(handle_convert_smiles_uff)
 
     manta_button.on_click(handle_manta)
+    auto_button.on_click(handle_auto)
+    best_button.on_click(handle_best)
     weddell_check_button.on_click(handle_weddell_check)
     weddell_sort_button.on_click(handle_weddell_sort)
     coords_widget.observe(refresh_weddell_row, names='value')
