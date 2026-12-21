@@ -137,6 +137,15 @@ def _witness_of(source: str) -> str:
 def reset_keyed_values() -> None:
     """Per turn, like every other evidence ledger in this module."""
     _keyed_values.set(None)
+    # The provenance pool is per turn for the same reason: a line carried
+    # over would be attached to a later, unrelated figure. Reset here
+    # because the engine's turn boundary already calls THIS function, so
+    # the pool is cleared without the turn path learning a second call.
+    try:
+        from . import verify_guard_sources as _sources
+        _sources.reset_number_sources()
+    except Exception:  # best-effort: a stale pool would add a wrong line, but
+        pass           # only until the next reset; it decides no verdict
 
 
 def _record_id(source: str) -> str:
@@ -226,6 +235,18 @@ def record_keyed_values(output: Any, *, source: str = "") -> int:
             # stored `energy`. Both halves of that are needed — a shell
             # read of another folder's file yields no record id either.
             added += _record_recomputed_values(body, known, _add)
+        # WHERE those values sat, not only that they were returned. Rides
+        # on this call because it is the one place the engine hands over
+        # both the text the model saw and the call that produced it, so
+        # the answer can name a file and line without the recording path
+        # being taught a second time. Lazy import: this module is the base
+        # the provenance half reads from, and a module-level import would
+        # close the cycle.
+        try:
+            from . import verify_guard_sources as _sources
+            _sources.record_number_sources(body, source=source)
+        except Exception:  # best-effort: a lost place makes an answer say
+            pass           # untraced, never a wrong file:line
         return added
     except Exception:  # best-effort: a per-turn observation pool; losing entries makes a later scanner quieter, never a verdict cleaner
         return 0
