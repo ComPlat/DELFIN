@@ -908,20 +908,10 @@ _ANNOUNCE_CONTINUATIONS_DEFAULT = 5
 
 
 def _resolve_announce_continuations() -> int:
-    try:
-        env = str(os.environ.get("DELFIN_ANNOUNCE_CONTINUATIONS") or "").strip()
-        if env:
-            return max(0, int(env))
-    except (TypeError, ValueError):
-        pass
-    try:
-        from delfin.user_settings import load_settings
-        raw = (load_settings() or {}).get("agent", {}) or {}
-        val = int(raw.get("announce_continuations",
-                          _ANNOUNCE_CONTINUATIONS_DEFAULT))
-    except Exception:
-        val = _ANNOUNCE_CONTINUATIONS_DEFAULT
-    return val if val >= 0 else _ANNOUNCE_CONTINUATIONS_DEFAULT
+    from .silent_turn import count_setting
+    return count_setting("DELFIN_ANNOUNCE_CONTINUATIONS",
+                         "announce_continuations",
+                         _ANNOUNCE_CONTINUATIONS_DEFAULT)
 
 
 _ANNOUNCE_CONT_PROMPT = (
@@ -1560,6 +1550,8 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     out = _run_once(engine, prompt_sent,
                     max_tokens=int(getattr(args, "max_tokens", 0) or 0),
                     **_emit)
+    from .silent_turn import continue_silent_turn
+    out = continue_silent_turn(engine, prompt_sent, out, run_once=lambda p, **k: _run_once(engine, p, **{**_emit, **k}), max_tokens=int(getattr(args, "max_tokens", 0) or 0), emit=_emit.get("emit"))
     # A one-shot run stops for good after this answer; one that ends by
     # announcing work it did not do must keep going here, bounded (see
     # _continue_announced). Attended sessions are unaffected: they never
