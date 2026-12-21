@@ -470,7 +470,7 @@ first_launch = not os.path.exists(log)
 with open(log, "a") as fh:
     fh.write(json.dumps(len(request["files"])) + "\\n")
 comments = [open(path).read().splitlines()[1] for path in request["files"]]
-if first_launch and "BOOTHANG" in comments[0]:
+if (first_launch and "BOOTHANG" in comments[0]) or "BOOTALWAYS" in comments[0]:
     time.sleep(300)                       # hangs while importing the judge
 sys.stdout.write("\\n" + READY + "\\n")
 sys.stdout.flush()
@@ -546,23 +546,23 @@ def test_a_hanging_frame_is_stopped_and_the_rest_go_on_in_a_fresh_child(
     assert not record.get("error") and len(frames) == 10
     assert "no answer" in frames[3]["error"]
     assert all(frames[k].get("realism_score") is not None for k in range(10) if k != 3)
-    # one child up to the hanging frame, a fresh one for the frames after it
-    assert stub_child() == [10, 6]
+    # one child up to the hanging frame, a fresh one for the next frame alone,
+    # then one for the rest
+    assert stub_child() == [10, 1, 5]
     assert any("1 of 10 frames were not judged" in n for n in record["notes"])
     assert took < 60 and not _my_judge_children()
 
 
 def test_neighbouring_slow_frames_cost_only_themselves(monkeypatch, stub_child):
-    """Frames 3 and 4 hang. The second child starts on 4 and never answers:
-    4 is reported, the next child takes one frame (5), and when it answers
-    the rest go on together."""
+    """Frames 3 and 4 hang. After 3, the children take one frame each: 4
+    hangs and is reported, 5 answers, and the rest go on together."""
     _quick_limits(monkeypatch)
     comments = [f"frame {k}" if k not in (3, 4) else f"HANG {k}" for k in range(10)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
     frames = record["frames"]
     assert [k for k in range(10) if frames[k].get("error")] == [3, 4]
     assert all("no answer on this frame" in frames[k]["error"] for k in (3, 4))
-    assert stub_child() == [10, 6, 1, 4]
+    assert stub_child() == [10, 1, 1, 4]
     assert any("2 of 10 frames were not judged" in n for n in record["notes"])
 
 
@@ -578,22 +578,36 @@ def test_a_hang_at_start_up_blames_no_frame(monkeypatch, stub_child):
 
 
 def test_a_run_whose_judge_stops_answering_ends_with_one_note(monkeypatch, stub_child):
-    """Frames 2 to 9 hang: after MAX_SILENT_CHILDREN children without any
-    answer the run ends; the frames never tried say so, in one note."""
+    """Frame 2 hangs (it alone is reported); from frame 3 on every child hangs
+    while starting: after MAX_SILENT_CHILDREN of those the run ends, and the
+    frames never tried say so, in one note."""
     _quick_limits(monkeypatch)
-    comments = ["frame 0", "frame 1"] + [f"HANG {k}" for k in range(2, 10)]
+    comments = ["frame 0", "frame 1", "HANG 2"] + [f"BOOTALWAYS {k}" for k in range(3, 10)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
     frames = record["frames"]
     assert wj.MAX_SILENT_CHILDREN == 4
     assert all(frames[k].get("realism_score") is not None for k in (0, 1))
-    assert all("no answer on this frame" in frames[k]["error"] for k in range(2, 7))
-    assert all(frames[k]["error"] == wj.NOT_TRIED for k in (7, 8, 9))
-    assert stub_child() == [10, 7, 1, 1, 1]
+    assert "no answer on this frame" in frames[2]["error"]
+    assert all(frames[k]["error"] == wj.NOT_TRIED for k in range(3, 10))
+    assert stub_child() == [10, 1, 1, 1, 1]
     assert len(record["notes"]) == 1
     note = record["notes"][0]
     assert note.startswith("8 of 10 frames were not judged") and "stopped answering" in note
-    assert "3 of them were never tried" in note
+    assert "7 of them were never tried" in note
     assert not _my_judge_children()
+
+
+def test_five_neighbouring_slow_frames_do_not_end_the_run(monkeypatch, stub_child):
+    """Slow frames cost only themselves: they never count toward the run's end."""
+    _quick_limits(monkeypatch, idle=2.0)
+    comments = [f"HANG {k}" if 3 <= k <= 7 else f"frame {k}" for k in range(12)]
+    record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
+    frames = record["frames"]
+    assert [k for k in range(12) if frames[k].get("error")] == [3, 4, 5, 6, 7]
+    assert not any(f.get("error") == wj.NOT_TRIED for f in frames)
+    assert record["notes"] == [
+        "5 of 12 frames were not judged: the judge gave no answer on this frame for "
+        "2 s and was stopped"]
 
 
 def test_a_child_that_said_done_is_not_waited_for(monkeypatch, stub_child):
@@ -920,7 +934,11 @@ def test_the_selection_goes_on_with_the_judged_frames_when_the_judge_gives_up(
         answers = []
         for path in request["files"]:
             if any(h in path for h in hanging):
-                return answers, wj._Stuck("the judge gave no answer on this frame for 1 s")
+                if answers:
+                    return answers, wj._Stuck("the judge gave no answer on this frame for 1 s")
+                stuck = wj._Stuck("the judge did not start within 1 s and was stopped")
+                stuck.at_startup = True
+                return answers, stuck
             answers.append({"realism_score": 0.1, "gate_score": 0.1, "n_findings": 0,
                             "n_hard": 0, "findings": []})
         return answers, None
@@ -942,6 +960,146 @@ def test_the_selection_goes_on_with_the_judged_frames_when_the_judge_gives_up(
     assert cands[5].judge["error"] == wj.NOT_TRIED
     assert result.selected and all(c.has_reading for c in result.selected)
     assert any("stopped answering" in n for n in result.notes)
+
+
+_REVIEW_CHILD = '''
+import json, os, signal, sys, time
+mode = os.environ.get("DELFIN_FAKE_MODE", "")
+request = json.loads(sys.stdin.read())
+if mode == "late_last":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+sys.stdout.write("\\n__WEDDELL_READY__\\n")
+sys.stdout.flush()
+for path in request["files"]:
+    k = int(os.path.basename(path)[5:10])
+    if mode == "hang_3_to_7" and 3 <= k <= 7:
+        time.sleep(10000)
+    if mode == "late_last" and k == 7:
+        time.sleep(1.8)            # past the 1.5 s idle limit, inside the SIGTERM grace
+    rows = open(path).read().splitlines()[2:]
+    score = round(sum(float(r.split()[1]) for r in rows), 4)
+    sys.stdout.write("\\n__WEDDELL_ONE__" + json.dumps(
+        {"realism_score": score, "gate_score": k, "n_findings": 0, "n_hard": 0,
+         "findings": []}) + "\\n")
+    sys.stdout.flush()
+sys.stdout.write("\\n__WEDDELL_DONE__\\n")
+sys.stdout.flush()
+'''
+
+
+@pytest.mark.parametrize("mode,n", [("late_last", 8), ("hang_3_to_7", 20)])
+def test_the_reviewers_stand_in_child(monkeypatch, tmp_path, mode, n):
+    """late_last: the last answer comes in while the child is being stopped
+    (it ignores SIGTERM) -- it is kept and blames no frame, and nothing
+    raises. hang_3_to_7: five neighbouring frames hang; only they fail."""
+    import sys
+    script = tmp_path / "review_child.py"
+    script.write_text(_REVIEW_CHILD)
+    monkeypatch.setattr(wj, "_child_command", lambda: [sys.executable, str(script)])
+    monkeypatch.setattr(wj, "DEFAULT_TIMEOUT", 1.5)
+    monkeypatch.setattr(wj, "CHUNK_BASE_SECONDS", 1.0)
+    monkeypatch.setenv("DELFIN_FAKE_MODE", mode)
+    text = "".join(f"2\nf{k}\nH {k}.0 0 0\nH {k}.74 0 0\n" for k in range(n))
+    ticks = []
+    record = wj.judge_xyz(text, None, frames="all", workers=1, seconds_per_frame=0.1,
+                          progress=lambda d, t: ticks.append(d))
+    frames = record["frames"]
+    assert [f["index"] for f in frames] == list(range(n))
+    assert all(f["gate_score"] == f["index"] for f in frames if not f.get("error"))
+    assert ticks[-1] == n and ticks == sorted(ticks)
+    failed = [f["index"] for f in frames if f.get("error")]
+    if mode == "late_last":
+        # frame 7 answered late: kept; under heavy load it may be reported instead
+        assert failed in ([], [7])
+    else:
+        assert failed == [3, 4, 5, 6, 7]
+        assert not any(f.get("error") == wj.NOT_TRIED for f in frames)
+    assert not _my_judge_children()
+
+
+def test_a_failing_worker_becomes_per_frame_errors_and_a_note(monkeypatch):
+    """Whatever goes wrong inside a worker, judge_xyz does not raise."""
+    def child(request, env, timeout, on_answer=None, **_kw):
+        if any("frame00001" in p for p in request["files"]):
+            return 5, None                     # not a list: the worker trips over it
+        return [{"realism_score": 0.1, "n_findings": 0, "n_hard": 0, "findings": []}
+                for _ in request["files"]], None
+
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    record = wj.judge_xyz(_ensemble(ETHANOL, 4, seed=40), SMILES_ETHANOL, frames="all",
+                          workers=2)
+    frames = record["frames"]
+    assert [bool(f.get("error")) for f in frames] == [True, True, False, False]
+    assert "the judge wrapper failed: TypeError" in frames[0]["error"]
+    assert any(n.startswith("2 of 4 frames were not judged: the judge wrapper failed")
+               for n in record["notes"])
+
+
+def test_the_funnel_says_no_frame_was_judged_once(monkeypatch):
+    from delfin.workflows import selection as sel
+
+    def child(request, env, timeout, on_answer=None, **_kw):
+        stuck = wj._Stuck("the judge did not start within 1 s and was stopped")
+        stuck.at_startup = True
+        return [], stuck
+
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    frames = wj.xyz_frames(_ensemble(ETHANOL, 3, seed=41))
+    cands = [sel.Candidate(index=k, coords=list(r), label=f"f{k}", tool="test",
+                           tool_rank=0, emitted=k) for k, (_c, r) in enumerate(frames)]
+    notes = sel.judge_candidates(cands, SMILES_ETHANOL, config_name="default", workers=1)
+    assert any(n.startswith("WEDDELL judge: no frame was judged: the judge stopped")
+               for n in notes)
+    assert not any(n.count("no frame was judged") > 1 for n in notes)
+
+
+# ---------------------------------------------------------------------------
+# SORT FRAMES reorders only when WEDDELL judged most frames
+# ---------------------------------------------------------------------------
+
+def _sorted_result(errors):
+    return {"full": {"frames": [dict(index=k, label=f"f{k}", error=e) if e else
+                                dict(index=k, label=f"f{k}", realism_score=1.0 - k / 10,
+                                     gate_score=0.1, n_findings=0, n_hard=0, findings=[])
+                                for k, e in enumerate(errors)]}}
+
+
+def test_sort_frames_reorders_only_when_most_frames_were_judged():
+    from delfin.dashboard import weddell_run as wr
+    assert wr.sort_verdict(_sorted_result([None] * 4)) == (
+        True, "Frames sorted by WEDDELL: the most realistic first.")
+    ok, said = wr.sort_verdict(_sorted_result([None, None, None, "no answer"]))
+    assert ok and "3 of 4 frames were judged" in said and "go last" in said
+    for errors, why in ([[None, wj.STOPPED, wj.STOPPED, wj.STOPPED], "stopped"],
+                        [[None, None, "no answer", wj.NOT_TRIED], "stopped answering"],
+                        [[None, "x", "y", "z"], "most frames could not be judged"]):
+        ok, said = wr.sort_verdict(_sorted_result(errors))
+        judged = sum(1 for e in errors if not e)
+        assert not ok and f"judged {judged} of 4 frames" in said and why in said
+        assert "order is unchanged" in said and "sorted by WEDDELL" not in said
+
+
+def test_sort_frames_after_a_give_up_keeps_the_order_and_says_so(monkeypatch):
+    from test_weddell_sorts_the_frames_and_marks_the_atoms import (
+        WATER, _editor, _rows, _wait_for)
+    part, state, coords, _scripts = _editor(WATER)
+    state["isomers"] = [(_rows(float(k)), 3, f"f{k}") for k in range(10)]
+    state["isomer_index"] = 0
+    coords.value = f"3\nshown\n{_rows(0.0)}"
+    gave_up = _sorted_result([None] * 3 + [wj.NOT_TRIED] * 7)
+    gave_up.update(smiles=None, notes=[], coverage=None)
+    gave_up["full"]["notes"] = ["7 of 10 frames were not judged: the judge stopped answering"]
+    monkeypatch.setattr(wc, "run_check", lambda shown, **request: gave_up)
+    part.weddell_sort_button.click()
+    assert _wait_for(part.weddell_output, "not judged")
+    import time
+    end = time.time() + 10
+    while time.time() < end and "Frames not sorted" not in " ".join(
+            state.get("mol_status_lines") or ()):
+        time.sleep(0.05)
+    assert "Frames not sorted: WEDDELL judged 3 of 10 frames" in " ".join(
+        state.get("mol_status_lines") or ())
+    assert [item[2] for item in state["isomers"]] == [f"f{k}" for k in range(10)]
 
 
 # ---------------------------------------------------------------------------
