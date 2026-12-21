@@ -198,3 +198,31 @@ def test_the_control_answer_is_what_the_engine_would_have_said(tmp_path):
     assert with_figure != ANSWER, (
         "the engine appended nothing for an answer that states an energy, "
         "so the control above proves nothing")
+
+
+# ---------------------------------------------------------------------------
+# (e) a grep_file result carries the FILE's own line in each hit — the
+#     defect the real run showed: the answer's prose named cation.out:85,
+#     but the Sources block attached cation.out:2, the line of the JSON
+#     snapshot's own body. A hit is written "<path>:<n>: <text>", so the
+#     file's numbering is IN the text and must be parsed back off it.
+# ---------------------------------------------------------------------------
+def test_a_grep_hit_carries_the_files_line_not_the_result_body(tmp_path):
+    out = tmp_path / "cation.out"
+    out.write_text(ORCA_OUT)
+    # The client's grep writes hits as "path:line: text" (api_client.py:21623)
+    # — line 85 here, so the result body ITSELF has only 2 lines and the old
+    # recorder fell back to the body index 2 for the snapshot's -115.0.
+    grep_body = ("\n".join(
+        f"{i}  {ln}" for i, ln in enumerate(ORCA_OUT.split("\n"), 1))
+        + "\n\n" + str(out) + ":85: FINAL SINGLE POINT ENERGY -115.0")
+    answer = _turn(
+        "The final single point energy is -115.0 Eh.",
+        StreamEvent(type="tool_result", tool_name="grep_file",
+                    tool_output=grep_body[:2000], output_chars=len(grep_body)),
+        tmp_path, call=StreamEvent(
+            type="tool_use", tool_name="grep_file",
+            tool_input=f'{{"path": "{out}", "pattern": "FINAL SINGLE POINT ENERGY"}}'))
+    assert "Sources:" in answer, answer
+    assert "cation.out:85" in answer, answer
+    assert "cation.out:2" not in answer, answer

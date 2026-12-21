@@ -38,6 +38,15 @@ MAX_SOURCES = 8
 #: reader can navigate to.
 _NUMBERED_LINE_RE = re.compile(r"^(\d{1,7}) {1,2}\S")
 
+#: A ``grep_file`` result numbers its hits as ``"<path>:<n>: <text>"``
+#: (the client's grep joins ``f"{rel_match}:{i + 1}: {line}" — see
+#: api_client.py:21623). A hit carries the FILE's own line and the path
+#: it was read from, so both are parsed back off the hit itself; the
+#: file's numbering outranks the line of the result body, which a JSON
+#: snapshot merely displays.
+_GREP_HIT_RE = re.compile(
+    r"^(?P<path>[^\s:]+\.[A-Za-z0-9_.]+):(?P<line>\d{1,7}): (?P<text>\S.*)$")
+
 
 @dataclass(frozen=True)
 class NumberSource:
@@ -119,8 +128,16 @@ def record_number_sources(output, *, source: str = "",
         where = _path_of(source)
         added = 0
         for index, raw_line in enumerate(str(output or "").split("\n"), 1):
-            match = _NUMBERED_LINE_RE.match(raw_line)
-            line = int(match.group(1)) if match else index
+            grep_hit = _GREP_HIT_RE.match(raw_line)
+            if grep_hit:
+                # A grep hit is the file's own line, numbered by the file:
+                # parse the path and the line off the hit itself, the same
+                # way a read_file's numbered prefix is parsed back off.
+                where = _path_of(grep_hit.group("path")) or where
+                line = int(grep_hit.group("line"))
+            else:
+                match = _NUMBERED_LINE_RE.match(raw_line)
+                line = int(match.group(1)) if match else index
             for value in numbers_in(raw_line):
                 pool.append(NumberSource(value=value, where=where,
                                          line=line, tool=tool))
