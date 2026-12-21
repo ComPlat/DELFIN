@@ -111,6 +111,10 @@ def _judged_frames_table(record: dict) -> str:
     return "\n".join(lines)
 
 
+class _Terminated(KeyboardInterrupt):
+    """SIGTERM, raised where Ctrl-C would be: the same way out, exit 143."""
+
+
 def _stop_on_sigterm() -> None:
     """``kill`` (SIGTERM, as a batch system sends at its time limit) ends the
     run like Ctrl-C: the judge children run in sessions of their own and are
@@ -118,7 +122,7 @@ def _stop_on_sigterm() -> None:
     import signal
 
     def _raise(signum, _frame):
-        raise KeyboardInterrupt(f"signal {signum}")
+        raise _Terminated(f"signal {signum}")
 
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _raise)
@@ -162,10 +166,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if smiles and n_frames > 1:
             coverage = _wj.judge_xyz(text, smiles, mode="coverage", config=args.config,
                                      cancel=stop, cache=cache)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
         stop.set()
         print("\nWEDDELL stopped.", file=sys.stderr)
-        return 130
+        return 143 if isinstance(exc, _Terminated) else 130
     finally:
         if previous is not None and threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGTERM, previous)
