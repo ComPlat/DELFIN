@@ -212,7 +212,14 @@ def test_the_sanitiser_repairs_a_broken_round(agent_tree):
 
 def test_the_client_passes_the_pairing_keys_through():
     from delfin.agent.api_client import OpenAIClient
+    from delfin.agent.image_input import wire_row_from_history
     src = inspect.getsource(OpenAIClient.stream_message)
-    assert 'for key in ("tool_calls", "tool_call_id", "name")' in src
+    # The pairing keys pass through the one history-row builder the client uses.
+    assert "history_rows_with_notes" in src
+    row = wire_row_from_history(
+        {"role": "assistant", "content": "x", "tool_calls": [{"id": "c1"}],
+         "tool_call_id": "c1", "name": "bash"}, can_see=False)
+    assert (row["tool_calls"], row["tool_call_id"], row["name"]) == (
+        [{"id": "c1"}], "c1", "bash")
     assert "self._turn_rows_base = len(api_messages)" in src
     assert OpenAIClient.KEEPS_TOOL_HISTORY is True

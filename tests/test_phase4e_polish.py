@@ -280,7 +280,8 @@ def test_to_openai_content_text_only_when_unknown_model():
         att = I.load_image(p)
         out = I.to_openai_content("see this", [att], model="some-text-model")
         assert isinstance(out, str)
-        assert "image attachments suppressed" in out
+        # b1images: one note sentence everywhere (text_image_note).
+        assert "image omitted" in out
     finally:
         p.unlink()
 
