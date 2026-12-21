@@ -1164,6 +1164,7 @@ class Editor:
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
+                'xyz_download_btn',
                 # The one-line constructor preview shown under the SMILES.
                 'constructor_preview_label',
                 # The way in for a drawing that came from somewhere else --
@@ -21072,6 +21073,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         layout=widgets.Layout(width='150px'), disabled=True,
     )
     xyz_copy_status = widgets.HTML(value='', layout=widgets.Layout(margin='0 0 0 6px'))
+    #: The same text Copy hands on, saved as a file by the browser (its usual
+    #: download folder).  It can be pressed exactly when Copy can: the one
+    #: follows the other's ``disabled``, so no place that enables or disables
+    #: Copy has to remember a second button.
+    xyz_download_btn = widgets.Button(
+        description='\u2b07 Download XYZ', button_style='success',
+        layout=widgets.Layout(width='150px'), disabled=True,
+        tooltip='Save the structure shown now as an .xyz file in the '
+                "browser's download folder",
+    )
+    xyz_copy_btn.observe(
+        lambda change: setattr(xyz_download_btn, 'disabled', change['new']),
+        names='disabled')
 
     isomer_prev_btn = widgets.Button(
         description='\u25c0', button_style='info',
@@ -21493,6 +21507,39 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         )
         ctx.run_js(js_code)
         xyz_copy_status.value = '<span style="color:#388e3c;">Copied to clipboard</span>'
+
+    def on_xyz_download(button):
+        """Hand the text Copy would copy to the browser as an .xyz file.
+
+        The name carries the local time to the second, so two downloads of
+        two states of the same molecule do not overwrite each other.
+        """
+        content = state['current_xyz_for_copy'].get('content')
+        if not content:
+            xyz_copy_status.value = '<span style="color:#d32f2f;">No XYZ to download</span>'
+            return
+        text = str(content)
+        if not text.endswith('\n'):
+            text += '\n'
+        js_code = (
+            "(function(){"
+            f"const text={json.dumps(text)};"
+            "const d=new Date();"
+            "const p=function(n){return String(n).padStart(2,'0');};"
+            "const name='delfin_structure_'+d.getFullYear()+p(d.getMonth()+1)"
+            "+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())"
+            "+p(d.getSeconds())+'.xyz';"
+            "const blob=new Blob([text],{type:'chemical/x-xyz'});"
+            "const url=URL.createObjectURL(blob);"
+            "const a=document.createElement('a');"
+            "a.href=url;a.download=name;a.style.display='none';"
+            "document.body.appendChild(a);a.click();"
+            "setTimeout(function(){document.body.removeChild(a);"
+            "URL.revokeObjectURL(url);},0);"
+            "})();"
+        )
+        ctx.run_js(js_code)
+        xyz_copy_status.value = '<span style="color:#388e3c;">Saved to downloads</span>'
 
     #: How the switches read on an editor that has just been built, taken from
     #: the widgets themselves rather than written down a second time. A
@@ -22206,6 +22253,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
 
     xyz_copy_btn.on_click(on_xyz_copy)
+    xyz_download_btn.on_click(on_xyz_download)
 
     convert_smiles_button.on_click(handle_convert_smiles)
     convert_smiles_quick_button.on_click(handle_convert_smiles_quick)
