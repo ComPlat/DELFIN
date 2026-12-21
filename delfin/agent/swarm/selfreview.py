@@ -87,7 +87,7 @@ def _refused(why: str) -> RuntimeError:
     return RuntimeError(f"the self-review could not read the bundle: {why}")
 
 
-def finding_lines(result: dict) -> list[str]:
+def finding_lines(result: dict, *, include_reverts: bool = True) -> list[str]:
     """The blocking lines for what the duty recorded, one per finding.
 
     Input: the duty's result dict, with the keys this package's runner fills:
@@ -96,6 +96,12 @@ def finding_lines(result: dict) -> list[str]:
     ``..._measured`` flags saying each ran. Output: one sentence per finding,
     in the shape the lander acts on (``no caller in delfin/: <name>
     <file:line>``; ``no test notices the revert of <file:lines>``).
+
+    ``include_reverts`` False is for a caller that states class (2) is out of
+    its scope (the pure-read serve path, :func:`serve_findings`, which has no
+    cage): only the revert lines are left out, the other classes still
+    refuse. The default is True, so a caller that measured nothing keeps the
+    NOT-MEASURED line for every class.
 
     Fail-closed: a class whose ``..._measured`` flag is missing or False
     contributes a NOT-MEASURED line, not silence -- a guard that could not run
@@ -112,26 +118,27 @@ def finding_lines(result: dict) -> list[str]:
         out.append(f"no caller in delfin/: {d['name']} {d['file']}:{d['line']} "
                    f"(the bundle {'adds' if d.get('added') else 'changes'} it; "
                    f"only a test keeps it alive)")
-    if not result.get("reverts_measured"):
-        # No added test function is not "not run": there is nothing to judge,
-        # the same rule the mutation gate holds (a bundle adding no test gets
-        # its own finding there, not two here).
-        if result.get("added_tests") != []:
-            out.append("the revert check did not run: "
-                       + str(result.get("reverts_error") or "no result")
-                       + " -- NOT measured, not clean")
-    for d in result.get("reverts_unnoticed") or []:
-        out.append(f"no test notices the revert of {d['file']}:{d['lines']}")
-    for d in result.get("reverts_unapplied") or []:
-        out.append(f"the revert of {d['file']}:{d['lines']} could not be "
-                   f"applied ({d.get('why', '')}) -- NOT measured, not clean")
-    for d in result.get("reverts_unmeasured") or []:
-        out.append(f"the revert of {d['file']}:{d['lines']} gave no verdict "
-                   f"({d.get('why', '')}) -- NOT measured, not clean")
-    if result.get("reverts_truncated"):
-        out.append(f"the revert check ran out of budget after "
-                   f"{result.get('reverts_applied', 0)} revert(s); the hunks "
-                   f"after it are NOT measured, not green")
+    if include_reverts:
+        if not result.get("reverts_measured"):
+            # No added test function is not "not run": there is nothing to judge,
+            # the same rule the mutation gate holds (a bundle adding no test gets
+            # its own finding there, not two here).
+            if result.get("added_tests") != []:
+                out.append("the revert check did not run: "
+                           + str(result.get("reverts_error") or "no result")
+                           + " -- NOT measured, not clean")
+        for d in result.get("reverts_unnoticed") or []:
+            out.append(f"no test notices the revert of {d['file']}:{d['lines']}")
+        for d in result.get("reverts_unapplied") or []:
+            out.append(f"the revert of {d['file']}:{d['lines']} could not be "
+                       f"applied ({d.get('why', '')}) -- NOT measured, not clean")
+        for d in result.get("reverts_unmeasured") or []:
+            out.append(f"the revert of {d['file']}:{d['lines']} gave no verdict "
+                       f"({d.get('why', '')}) -- NOT measured, not clean")
+        if result.get("reverts_truncated"):
+            out.append(f"the revert check ran out of budget after "
+                       f"{result.get('reverts_applied', 0)} revert(s); the hunks "
+                       f"after it are NOT measured, not green")
     if not result.get("catalogue_selected"):
         out.append("the catalogue reachability suite was not on the floor: "
                    + str(result.get("catalogue_error") or CATALOGUE_REACHABILITY)
@@ -515,7 +522,7 @@ def _head_tree(wt: Path) -> str:
 
 
 def final_tier(wt, base: str, result: dict, pytest_dir, dirs: list,
-               left, sources=None) -> None:
+               left, sources=None, *, reverts: bool = True) -> None:
     """Run the three final-tier checks and fill ``result`` in place.
 
     The one composer the land duty calls before a bundle finals: class (1)
@@ -530,7 +537,10 @@ def final_tier(wt, base: str, result: dict, pytest_dir, dirs: list,
     ``pytest_dir``, ``dirs`` and ``left`` are the duty's cage resources
     (the same pytest_dir verdicts and ``left()`` budget the mutation gate
     uses). ``sources`` is ``landcheck._sources_at``'s shape, passed through
-    so the dead-code scan reads the merged tree.
+    so the dead-code scan reads the merged tree. ``reverts`` False leaves
+    class (2) out (it needs the cage, which the pure-read serve path does not
+    have): the result then carries no ``reverts_*`` key and the caller tells
+    :func:`finding_lines` the same thing with ``include_reverts=False``.
     """
     # Class (1): a definition the bundle touches that no product module calls.
     try:
@@ -541,16 +551,21 @@ def final_tier(wt, base: str, result: dict, pytest_dir, dirs: list,
         result["uncalled_measured"] = False
         result["uncalled_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     # Class (2): a changed hunk whose reversion leaves every added test green.
-    try:
-        run_reverts(wt, base, result, pytest_dir, dirs, left)
-    except Exception as exc:
-        result["reverts_measured"] = False
-        result["reverts_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if reverts:
+        try:
+            run_reverts(wt, base, result, pytest_dir, dirs, left)
+        except Exception as exc:
+            result["reverts_measured"] = False
+            result["reverts_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     # Class (3): advertised-but-unread. The suite is on the floor, so the
     # duty's own selection already runs it on the merged tree; the flag here
     # says the floor was in force for this run (fail-closed: an unset flag
     # is a NOT-measured line from :func:`finding_lines`, never "clean").
-    result["catalogue_selected"] = CATALOGUE_REACHABILITY in pre_floor()
+    try:
+        result["catalogue_selected"] = CATALOGUE_REACHABILITY in pre_floor()
+    except Exception as exc:
+        result["catalogue_selected"] = False
+        result["catalogue_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
 def pre_floor() -> tuple[str, ...]:
@@ -563,7 +578,7 @@ def serve_findings(wt, base: str, sources=None) -> list[str]:
     """The final-tier lines the stage merges into the duty's own findings.
 
     The wiring the land line runs before it finals: called from
-    ``stages._serve_land_test`` when the duty's record is served, so the
+    ``stages._land_test_served`` when the duty's record is served, so the
     lander is resumed with these lines beside the duty's own findings -- one
     self-check result, one resume. Classes (1) and (3) only: both are pure
     reads of the bundle (diff + AST), so a host whose cage cannot be built
@@ -573,5 +588,6 @@ def serve_findings(wt, base: str, sources=None) -> list[str]:
     call is the operator's (package rule 13, ``scratch/selfreview-wiring.patch``).
     """
     result: dict = {}
-    final_tier(wt, base, result, None, [], lambda _b: 0, sources=sources)
-    return finding_lines(result)
+    final_tier(wt, base, result, None, [], lambda _b: 0, sources=sources,
+               reverts=False)
+    return finding_lines(result, include_reverts=False)
