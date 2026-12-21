@@ -45,6 +45,27 @@ from . import store as _store
 TOOL_NAMES = frozenset({"lab_devices", "lab_read", "lab_set",
                         "lab_plan_check", "lab_estop", "lab_run"})
 
+#: The lab tools that only REPORT state: they read the manifest, the fresh
+#: readings and an e-stop's own latch, and move nothing. ``lab_estop`` is a
+#: report on purpose -- it moves devices toward their safe state, and asking
+#: a dialog to approve an emergency stop is the wrong question.
+REPORTING_TOOLS = frozenset({"lab_devices", "lab_read", "lab_plan_check",
+                             "lab_estop"})
+
+#: The reports a read-only role may still call. The emergency stop is not
+#: here: a literature-reading role never operates the lab, and the role
+#: tests pin ``lab_estop`` as denied to it.
+ROLE_REPORTING_TOOLS = REPORTING_TOOLS - {"lab_estop"}
+
+#: The lab tools that write (a device setpoint or a whole-lab run): every
+#: name in ``TOOL_NAMES`` that is not a report. These are the names the
+#: side-effect gate asks about, both audit chains record, and a read-only
+#: role is denied -- derived here once so the lists cannot disagree about
+#: what a lab write is. A lab tool added to ``TOOL_NAMES`` next month lands
+#: in this set (and so is gated) from the moment it exists, until somebody
+#: deliberately names it a report above.
+DEVICE_WRITE_TOOLS = TOOL_NAMES - REPORTING_TOOLS
+
 
 def _actor(permissions):
     from .safety import Actor
