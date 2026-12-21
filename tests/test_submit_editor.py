@@ -3147,3 +3147,15 @@ def test_a_refused_drag_comes_up_against_a_stop_it_can_push_at():
     assert out['back'] == pytest.approx(0.2, abs=1e-9), out
     # With the stop down the hand has the structure again.
     assert out['released'] == pytest.approx(0.4, abs=1e-9), out
+
+
+def test_the_energy_sits_under_the_selection_line_not_on_it():
+    """UFF: the energy badge and the MANIPULATE/selection line both sat at
+    top-left 8px and overlapped (user, 21.12.2026)."""
+    from delfin.dashboard import structure_viewer_fullscreen as fs
+    ensure = _body('ensureEnergyBadge')
+    assert 'left:8px;top:38px;' in ensure
+    assert 'left:8px;top:8px;' not in ensure
+    css = fs.structure_viewer_fullscreen_css()
+    picks = css.split('.delfin-structure-viewer-stack > .delfin-structure-picks-over {')[1].split('}')[0]
+    assert 'top: 8px' in picks and 'white-space: nowrap' in picks

@@ -262,7 +262,7 @@ def test_arms_finishing_together_start_at_most_the_cap_of_proofs(arm, monkeypatc
     monkeypatch.setattr(builder_proof, "start", detached_start)
     rows = stages.advance(RUN)
     assert len(started) == 2, started
-    assert [r["id"] for r in rows if r["did"] == "builder proof waiting for a slot"] \
+    assert [r["id"] for r in rows if r["did"].startswith("waiting for a duty slot")] \
         == [t for t in arms if t not in started], rows
     assert not any((arm.run_dir / f"{t}.final").exists() for t in arms)
 

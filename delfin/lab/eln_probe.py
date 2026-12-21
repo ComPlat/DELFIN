@@ -91,6 +91,13 @@ SHAPE_ROUTES = {
 #: The read shapes a capture always establishes: what the list endpoints
 #: answer today. Not gated (a read needs no shape), recorded so an operator
 #: sees the server's real answer next to the shapes that ARE gated.
+#: ``optional`` marks a route a server VERSION may not serve: the shape is
+#: still asked for and still recorded, but a 404 is filed as "route absent on
+#: this server" rather than as a shape that failed. ``research_plans`` has no
+#: search namespace in the API source (``search_api.rb`` declares samples,
+#: reactions, wellplates, screens, cell_lines and the macromolecule/device
+#: ones, and no research_plans), which is what a probe measured as a 404 on
+#: 2026-12-09 -- an absence to report, not a defect to fail the run on.
 READ_SHAPES = {
     "collections.list": ("GET", "/api/v1/collections"),
     "samples.search": ("POST", "/api/v1/search/samples"),
@@ -98,9 +105,22 @@ READ_SHAPES = {
     "research_plans.search": ("POST", "/api/v1/search/research_plans"),
 }
 
-#: The singular the probe searches, per element it creates. The search route
-#: keeps the plural; ``_element_name`` normalises.
-_SEARCH_BODY = {"page": 1, "per_page": 5}
+#: The read shapes a server may answer 404 for, with the reason recorded
+#: instead of a failure. A shape listed here is still measured; only its
+#: 404 stops being counted against the run.
+ROUTE_ABSENT_OK = {
+    "research_plans.search": "this server version serves no research-plan "
+                            "search route (search_api.rb declares no "
+                            "research_plans namespace)",
+}
+
+#: The search body the probe reads with. It is built by
+#: :func:`delfin.lab.eln_api.search_body` -- the SAME builder ``eln_find``
+#: and ``Client.search`` use -- so the probe can never again send a body the
+#: route refuses: a probe that sent only ``{page, per_page}`` was answered
+#: 400 'selection is missing, collection_id is missing' and verified nothing.
+#: The page size stays small: the probe reads one page to establish a shape.
+_SEARCH_PER_PAGE = 5
 
 #: Deepest nesting a shape descriptor walks. A Chemotion container tree is
 #: deeper than this in principle and cyclic in practice (a container's
@@ -531,12 +551,20 @@ class _Run:
 
     def _write_shape(self, shape: str, entry: dict) -> None:
         body = entry.get("response")
+        status = entry.get("status")
+        # A 404 on a route this server version does not serve is an ABSENCE,
+        # not a failed shape: it is recorded with the reason, and the run's
+        # exit code does not count it (eln_cli reads ``absent`` from here).
+        absent = ""
+        if status == 404 and shape in ROUTE_ABSENT_OK:
+            absent = f"route absent on this server: {ROUTE_ABSENT_OK[shape]}"
         record = {
             "format": SHAPE_FORMAT,
             "shape": shape,
-            "verified": bool(entry.get("status") is not None
-                             and entry["status"] < 400
+            "verified": bool(status is not None
+                             and status < 400
                              and isinstance(body, dict) and "object" in body),
+            "absent": absent,
             "date": self.date,
             "server_version": self.record["server_version"],
             "version_source": self.record["version_source"],
@@ -544,7 +572,7 @@ class _Run:
             "method": entry["method"],
             "path": entry["path"],
             "request": entry.get("request"),
-            "status": entry["status"],
+            "status": status,
             "response": body,
             "detail": entry.get("detail") or "",
             "probe": f"{self.stamp}.capture.json",
@@ -553,7 +581,8 @@ class _Run:
         path = _write(self.dir / f"{self.stamp}.{shape}.json", record,
                       self.secrets)
         self.record["shapes"][shape] = {
-            "verified": record["verified"], "status": entry["status"],
+            "verified": record["verified"], "status": status,
+            "absent": absent,
             "file": path.name, "response_keys": keys_of(body or {}),
         }
 
@@ -589,17 +618,32 @@ def run(client: "eln_api.Client", capture_dir: Any, *,
                 confirm=confirm, now=now or _utcnow())
     display = run_.record["base_url"]
 
-    for shape, (method, path) in sorted(READ_SHAPES.items()):
-        body = dict(_SEARCH_BODY) if path.startswith("/api/v1/search/") else None
-        run_.call(method, path, shape=shape, body=body)
-
+    # The confirmation is asked BEFORE the first request, as the docstring of
+    # this function promises; the create phase then owns one collection the
+    # reads are scoped to.
     wants_writes = bool(allow_writes) and bool(confirm) and \
         bool(confirm(display))
     run_.record["confirmed"] = wants_writes
+
+    collection_id = _probe_collection(run_) if wants_writes else None
+    # A search body carries a collection (``search_api.rb`` requires it), so
+    # the probe searches inside the collection it just made; a read-only run
+    # makes none and searches the first collection the account owns, which
+    # the listing below answers. Either way the body comes from
+    # :func:`delfin.lab.eln_api.search_body`.
+    scope = collection_id
+    for shape, (method, path) in sorted(READ_SHAPES.items()):
+        body = (eln_api.search_body(collection_id=scope, page=1,
+                                    per_page=_SEARCH_PER_PAGE)
+                if path.startswith("/api/v1/search/") else None)
+        answer = run_.call(method, path, shape=shape, body=body)
+        if scope is None and shape == "collections.list":
+            scope = _first_own_id(answer)
+
     failed: Optional[BaseException] = None
-    if wants_writes:
+    if collection_id is not None:
         try:
-            _probe_writes(run_, display)
+            _probe_writes(run_, collection_id)
         except Exception as exc:                        # noqa: BLE001
             failed = exc
             run_.record["error"] = scrub(f"{type(exc).__name__}: {exc}",
@@ -623,14 +667,12 @@ def run(client: "eln_api.Client", capture_dir: Any, *,
     return out
 
 
-def _probe_writes(run_: _Run, display: str) -> None:
-    """The create phase: one collection, one sample, one reaction, one attach.
+def _probe_collection(run_: _Run) -> Optional[int]:
+    """The collection everything this probe creates is made inside.
 
-    Everything is created INSIDE the probe's own collection, so a person's
-    existing collections never hold a probe's element. Each delete is a
-    separate measurement: a refused delete lands in ``not_removed`` with the
-    server's own reason, which is how the probe reports what it could not
-    clean up instead of claiming it did.
+    Returns its id, or ``None`` with the reason recorded in ``not_removed``:
+    a collection that could not be made means nothing may be created, and a
+    probe that went ahead would put its elements in a person's own tree.
     """
     label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
     made = run_.call("POST", "/api/v1/collections", body={"parent_id": None,
@@ -643,13 +685,49 @@ def _probe_writes(run_: _Run, display: str) -> None:
         run_.record["not_removed"].append(
             {"what": "probe collection", "id": None,
              "why": "it could not be created, so nothing was created in it"})
-        return
+    return collection_id
 
+
+def _first_own_id(listing: Any) -> Optional[int]:
+    """The id of the first collection the account owns, from the listing.
+
+    A read-only probe still has to search inside SOME collection, because the
+    route requires one. The listing answers which collections this account may
+    read (``collection_api.rb``), so the first of those is a collection the
+    probe may search -- never an id it made up.
+    """
+    rows = (listing or {}).get("own") if isinstance(listing, dict) else None
+    for row in rows or []:
+        if isinstance(row, dict):
+            got = _as_id(row.get("id"))
+            if got is not None:
+                return got
+    return None
+
+
+def _probe_writes(run_: _Run, collection_id: int) -> None:
+    """The create phase: one sample, one reaction, one attach.
+
+    Everything is created INSIDE the collection :func:`_probe_collection`
+    made, so a person's existing collections never hold a probe's element.
+    Each delete is a separate measurement: a refused delete lands in
+    ``not_removed`` with the server's own reason, which is how the probe
+    reports what it could not clean up instead of claiming it did.
+
+    The bodies come from :func:`delfin.lab.eln_write.draft_body` -- the SAME
+    builder a draft sends -- so a capture establishes exactly the request a
+    later draft will make, and a field the routes require cannot be missing
+    from one and present in the other.
+    """
+    from . import eln_write
+
+    label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
     sample_id = reaction_id = None
     try:
         sample = run_.call("POST", "/api/v1/samples",
-                           body={"name": f"{label}-sample",
-                                 "collection_id": collection_id},
+                           body=eln_write.draft_body("sample", {
+                               "name": f"{label}-sample",
+                               "collection_id": collection_id}),
                            shape="sample.create", as_person=True)
         sample_id = _id_in(sample, "sample")
         if sample_id is not None:
@@ -660,9 +738,10 @@ def _probe_writes(run_: _Run, display: str) -> None:
         # and a write may send only the keys a capture sent.
         reaction_id = _id_in(
             run_.call("POST", "/api/v1/reactions",
-                      body={"name": f"{label}-reaction",
-                            "collection_id": collection_id,
-                            "materials": dict(PROBE_MATERIALS)},
+                      body=eln_write.draft_body("reaction", {
+                          "name": f"{label}-reaction",
+                          "collection_id": collection_id,
+                          "materials": dict(PROBE_MATERIALS)}),
                       shape="reaction.create", as_person=True), "reaction")
         if reaction_id is not None:
             run_.created("reaction", reaction_id)
@@ -752,17 +831,26 @@ def _delete(run_: _Run, what: str, path: str, element_id: Any) -> None:
               "reached)"))
 
 
+def _as_id(value: Any) -> Optional[int]:
+    """``value`` as an integer id, or ``None`` -- never a fabricated one.
+
+    The server answers an id as a number or as a digit string depending on
+    the entity; both are the same id, and anything else is not an id at all.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
 def _id_in(answer: Any, root: str) -> Optional[int]:
     """The ``id`` of ``answer[root]`` -- the value the probe needs, not a shape."""
     if not isinstance(answer, dict):
         return None
     row = answer.get(root)
     if isinstance(row, dict):
-        got = row.get("id")
-        if isinstance(got, int):
-            return got
-        if isinstance(got, str) and got.isdigit():
-            return int(got)
+        return _as_id(row.get("id"))
     return None
 
 
@@ -776,6 +864,9 @@ def summary_lines(record: dict) -> list:
     shapes = record.get("shapes") or {}
     for shape in sorted(shapes):
         row = shapes[shape]
+        if row.get("absent"):
+            lines.append(f"  {shape}: {row['absent']}")
+            continue
         lines.append(f"  {shape}: "
                      + ("verified" if row.get("verified")
                         else f"NOT established (status {row.get('status')})")
