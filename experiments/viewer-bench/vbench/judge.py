@@ -68,6 +68,25 @@ def outcome(start_graph: frozenset, end_graph: frozenset, energy_kcal: float,
     return 'SAME-ENERGY-OTHER-PLACE'
 
 
+def torn_kind(start_graph: frozenset, end_graph: frozenset,
+              reference_graph: Optional[frozenset]) -> str:
+    """Protocol v1.1: a changed graph is judged against the reference, not the start.
+
+    KEPT (no change), HEALED (end equals the reference and the start did not:
+    a poor start repaired), BROKEN (start equalled the reference and the end
+    does not), OTHER (neither equals the reference), UNKNOWN (no reference).
+    """
+    if end_graph == start_graph:
+        return 'KEPT'
+    if reference_graph is None:
+        return 'UNKNOWN'
+    if end_graph == reference_graph:
+        return 'HEALED'
+    if start_graph == reference_graph:
+        return 'BROKEN'
+    return 'OTHER'
+
+
 def saddle(frequencies_cm: Optional[Sequence[float]], ends: Optional[Sequence[frozenset]],
            reactant: frozenset, product: frozenset,
            rmsd_to_reference: Optional[float] = None,

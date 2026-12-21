@@ -1,4 +1,4 @@
-# Viewer bench protocol (v1, frozen by hash before the first baseline counts)
+# Viewer bench protocol (v1.1; v1 frozen 2026-12-21, amendments dated inline)
 
 What is measured, on what, and how a change is judged, for every interactive
 optimisation function of the molecule viewer. Written before the numbers; a
@@ -91,6 +91,11 @@ number says which version it was measured under.
   - LOWER;
   - HIGHER;
   - TORN: the bond graph changed against the start (covalent radii x 1.3).
+- **v1.1 (2026-12-21, before any change was measured):** a changed graph
+  is classified against the reference graph (the DFT minimum), not against
+  the start: HEALED, BROKEN, OTHER, UNKNOWN (`judge.torn_kind`). The reason
+  is the first baseline: most GFN2 graph changes on T1 repair a poor start
+  toward the DFT graph. Only BROKEN and OTHER count as tears.
 - **Saddle judge (F6, F7):**
   - exactly one imaginary mode below -50 cm-1 in `xtb --hess`;
   - the mode followed down both ways (ORCA IRC, or a damped steepest

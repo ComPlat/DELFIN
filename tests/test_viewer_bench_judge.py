@@ -28,6 +28,15 @@ def test_outcome_classes():
     assert judge.outcome(a, a, 0.05, 0.0, 0.8) == 'SAME-ENERGY-OTHER-PLACE'
 
 
+def test_a_changed_graph_is_judged_against_the_reference():
+    s, r, o = frozenset({(0, 1)}), frozenset({(1, 2)}), frozenset({(0, 2)})
+    assert judge.torn_kind(s, s, r) == 'KEPT'
+    assert judge.torn_kind(s, r, r) == 'HEALED'
+    assert judge.torn_kind(r, o, r) == 'BROKEN'
+    assert judge.torn_kind(s, o, r) == 'OTHER'
+    assert judge.torn_kind(s, o, None) == 'UNKNOWN'
+
+
 def test_saddle_classes():
     r, p, o = frozenset({(0, 1)}), frozenset({(1, 2)}), frozenset({(0, 2)})
     assert judge.saddle(None, None, r, p) == 'FAILED'
