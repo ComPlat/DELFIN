@@ -108,6 +108,14 @@ SECONDS_PER_FRAME = 30.0
 COVERAGE_SECONDS_PER_FRAME = 2.0
 #: What a frame not judged because the run was stopped says.
 STOPPED = "stopped on request"
+#: Judge children of one run that may give no answer at all (did not start,
+#: or hung on their first frame) before the run gives up: the frames not yet
+#: tried are then reported as :data:`NOT_TRIED`, with one note.
+MAX_SILENT_CHILDREN = 4
+#: What a frame never tried, because the judge stopped answering, says.
+NOT_TRIED = "not judged (the judge stopped answering)"
+#: Seconds a child may take to end after it said it is done.
+DONE_GRACE_SECONDS = 5.0
 #: Readings a :class:`JudgeCache` keeps in memory, and on disk, by default.
 CACHE_ENTRIES = 20000
 DISK_CACHE_ENTRIES = 200000
@@ -123,6 +131,8 @@ _MARKER = "__WEDDELL_RESULT__"
 _ONE = "__WEDDELL_ONE__"
 #: The child has judged every file it was given.
 _DONE = "__WEDDELL_DONE__"
+#: The child has imported the judge and starts on its first frame.
+_READY = "__WEDDELL_READY__"
 #: The delfin source files the child loaded (asked for by a test of the cache key).
 _MODULES = "__WEDDELL_MODULES__"
 #: The id under which the given SMILES reaches the judge. The eye reads a
@@ -443,18 +453,21 @@ _NETWORK_FS = frozenset({"nfs", "nfs4", "lustre", "cifs", "smb3", "smbfs", "gpfs
                          "fuse.sshfs", "afs", "panfs", "wekafs"})
 
 
-def _network_fs_of(path: Path) -> Optional[str]:
-    """The network file system *path* lies on (from /proc/mounts), or ``None``."""
+def _network_fs_of(path: Path, mounts: Optional[str] = None) -> Optional[str]:
+    """The network file system *path* lies on, or ``None``: from /proc/mounts
+    (or the text *mounts* in its format)."""
     try:
         target = str(Path(path).resolve())
         best, kind = "", None
-        for line in Path("/proc/mounts").read_text().splitlines():
+        text = Path("/proc/mounts").read_text() if mounts is None else mounts
+        for line in text.splitlines():
             parts = line.split()
             if len(parts) < 3:
                 continue
             point = parts[1].replace("\\040", " ")
             inside = target == point or target.startswith(point.rstrip("/") + "/")
-            if inside and len(point) > len(best):
+            # Mounts stacked on one point (autofs, then nfs4): the last wins.
+            if inside and len(point) >= len(best):
                 best, kind = point, parts[2]
         return kind if kind in _NETWORK_FS else None
     except OSError:
@@ -683,13 +696,25 @@ def _folders_in(folder: Path) -> List[Path]:
 
 
 def _library_versions() -> Dict[str, Optional[str]]:
+    """The versions of the libraries the judge computes with: the installed
+    distribution's, else the module's own ``__version__`` (a conda build of
+    RDKit has no distribution metadata), else ``None``."""
+    import importlib
     from importlib import metadata
     out: Dict[str, Optional[str]] = {"python": sys.version}
     for name in _JUDGE_LIBRARIES:
+        version = None
         try:
-            out[name] = metadata.version(name)
-        except Exception:  # noqa: BLE001 - not installed is a value too
-            out[name] = None
+            version = metadata.version(name)
+        except Exception:  # noqa: BLE001 - not installed as a distribution
+            version = None
+        if not version:
+            try:
+                module = sys.modules.get(name) or importlib.import_module(name)
+                version = getattr(module, "__version__", None)
+            except Exception:  # noqa: BLE001 - not installed is a value too
+                version = None
+        out[name] = None if version is None else str(version)
     return out
 
 
@@ -748,7 +773,22 @@ def _reading_cache_key(fingerprint: str, *parts: str) -> str:
 
 
 class _Stuck(str):
-    """The error of a child stopped because one frame gave no answer in time."""
+    """The error of a child stopped because it gave no answer in time.
+
+    ``at_startup``: it had not even imported the judge, so no frame is to blame.
+    """
+
+    at_startup = False
+
+
+class _EitherStop:
+    """Set when any of its events is set (a stop on request, or a run that gave up)."""
+
+    def __init__(self, *events: threading.Event):
+        self.events = events
+
+    def is_set(self) -> bool:
+        return any(event.is_set() for event in self.events)
 
 
 def _child_command() -> List[str]:
@@ -763,12 +803,15 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
                      ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Run :func:`_child_main` in a fresh process group; ``(answers, error)``.
 
-    The child writes each answer as soon as it has it; *on_answer* hears the
-    count so far. The child and everything it started are stopped at the
-    time limit *timeout* (the whole run), after *idle* seconds without an
-    answer (the error is then a :class:`_Stuck`), when *cancel* is set or
-    when this thread is interrupted; the answers it had already written
-    still come back, with the error.
+    The child says when it has imported the judge, then writes each answer
+    as soon as it has it; *on_answer* hears the count so far. The child and
+    everything it started are stopped at the time limit *timeout* (the whole
+    run), after *idle* seconds without an answer -- or, before it said it
+    started, without that word (the error is then a :class:`_Stuck`, marked
+    ``at_startup``) --, when *cancel* is set or when this thread is
+    interrupted; the answers it had already written still come back, with
+    the error. A child that said it is done but does not end is stopped after
+    :data:`DONE_GRACE_SECONDS`.
     """
     from delfin.common.manta_build import kill_process_group
     proc = subprocess.Popen(
@@ -793,13 +836,17 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
         reader.start()
     answers: List[Dict[str, Any]] = []
     finished = [False]
+    ready = [False]
 
     def _take(line: str) -> None:
         idx = line.find(_ONE)
         if idx >= 0:
             answers.append(json.loads(line[idx + len(_ONE):]))
+            ready[0] = True
             if on_answer is not None:
                 on_answer(len(answers))
+        elif line.find(_READY) >= 0:
+            ready[0] = True
         elif line.find(_DONE) >= 0:
             finished[0] = True
         else:
@@ -826,34 +873,46 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
     except OSError:
         pass                                   # the child ended early; said below
     start = last = time.monotonic()
+    done_at: Optional[float] = None
     try:
         while True:
-            if cancel is not None and cancel.is_set():
-                _stop_and_drain()
-                return answers, STOPPED
             now = time.monotonic()
             wait = 0.2
-            if timeout is not None:
-                if now - start >= float(timeout):
-                    _stop_and_drain()
-                    return answers, f"the judge was stopped after {timeout:g} s"
-                wait = min(wait, float(timeout) - (now - start))
-            if idle is not None:
-                if now - last >= float(idle):
-                    _stop_and_drain()
-                    return answers, _Stuck(f"the judge gave no answer on this frame for "
-                                           f"{idle:g} s and was stopped")
-                wait = min(wait, float(idle) - (now - last))
+            if finished[0]:
+                # Every answer is in: end of file is a formality, not worth a limit.
+                done_at = now if done_at is None else done_at
+                if now - done_at >= DONE_GRACE_SECONDS:
+                    kill_process_group(proc)
+                    break
+            elif cancel is not None and cancel.is_set():
+                _stop_and_drain()
+                return answers, STOPPED
+            elif timeout is not None and now - start >= float(timeout):
+                _stop_and_drain()
+                return answers, f"the judge was stopped after {timeout:g} s"
+            elif idle is not None and now - last >= float(idle):
+                _stop_and_drain()
+                if not ready[0]:
+                    stuck = _Stuck(f"the judge did not start within {idle:g} s and was stopped")
+                    stuck.at_startup = True
+                    return answers, stuck
+                return answers, _Stuck(f"the judge gave no answer on this frame for "
+                                       f"{idle:g} s and was stopped")
+            else:
+                if timeout is not None:
+                    wait = min(wait, float(timeout) - (now - start))
+                if idle is not None:
+                    wait = min(wait, float(idle) - (now - last))
             try:
                 line = lines.get(timeout=max(0.01, wait))
             except queue.Empty:
                 continue
             if line is None:
                 break
-            n_before = len(answers)
+            before = (len(answers), ready[0])
             _take(line)
-            if len(answers) != n_before:
-                last = time.monotonic()
+            if (len(answers), ready[0]) != before:
+                last = time.monotonic()     # the idle limit counts from the last word
     except BaseException:
         # Ctrl-C or anything else: the child is in a session of its own and
         # would judge on, unseen, after this process has gone.
@@ -1056,6 +1115,11 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
         size = max(1, math.ceil(len(todo) / n_chunks))
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         idle = None if timeout is not None else frame_timeout(seconds_per_frame)
+        # Children of this run that gave no answer at all; at MAX_SILENT_CHILDREN
+        # the run gives up (gave_up), which stops every child like a stop does.
+        silent, silent_lock = [0], threading.Lock()
+        gave_up = threading.Event()
+        halt = _EitherStop(cancel, gave_up)
         with tempfile.TemporaryDirectory(prefix="weddell_judge_") as tmp:
             folder = Path(tmp)
             token = _write_pool(folder, smiles, env)
@@ -1068,8 +1132,11 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                 paths[key] = str(path)
 
             def _run_chunk(chunk: List[str]):
-                """One chunk: a child for its frames; a frame that hangs is
-                reported and the frames after it go on in a fresh child."""
+                """One chunk: a child for its frames. A frame the child hangs on
+                is reported and the frames after it go on in a fresh child; after
+                a child that gave no answer at all, the next ones take one frame
+                each until one answers. After MAX_SILENT_CHILDREN such children
+                in the run, it gives up: what is left is not judged."""
                 got: Dict[str, Dict[str, Any]] = {}
                 lost: Dict[str, str] = {}
                 ticked = [0]
@@ -1080,18 +1147,20 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                         ticker.add(sum(copies[key] for key in chunk[ticked[0]:n]))
                         ticked[0] = n
 
-                pos, silent = 0, 0
+                pos, one_by_one = 0, False
                 while pos < len(chunk):
-                    if cancel.is_set():
-                        lost.update({key: STOPPED for key in chunk[pos:]})
+                    if gave_up.is_set() or cancel.is_set():
+                        rest = NOT_TRIED if gave_up.is_set() else STOPPED
+                        lost.update({key: rest for key in chunk[pos:]})
                         break
-                    part, base = chunk[pos:], pos
+                    part = chunk[pos:pos + 1] if one_by_one else chunk[pos:]
+                    base = pos
                     request = {"mode": "full", "smiles": token,
                                "files": [paths[key] for key in part], "nice": policy["nice"]}
                     try:
                         answers, error = _run_judge_child(
                             request, env, timeout, on_answer=lambda n: _tick_to(base + n),
-                            cancel=cancel, idle=idle)
+                            cancel=halt, idle=idle)
                     except Exception as exc:           # noqa: BLE001 - reported
                         answers, error = [], f"{type(exc).__name__}: {exc}"
                     answers = list(answers or [])[:len(part)]
@@ -1099,17 +1168,24 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                         got[part[j]] = answer
                     pos += len(answers)
                     _tick_to(pos)
-                    if error is None and pos >= len(chunk):
-                        break
-                    if isinstance(error, _Stuck) and pos < len(chunk):
-                        # The frame at pos hung: it is reported, the rest go on.
-                        silent = 0 if answers else silent + 1
-                        lost[chunk[pos]] = str(error)
-                        pos += 1
-                        _tick_to(pos)
-                        if silent >= 2:            # children that never answer at all
-                            lost.update({key: str(error) for key in chunk[pos:]})
-                            break
+                    if answers:
+                        one_by_one = False
+                    if gave_up.is_set() or cancel.is_set():
+                        continue                    # said at the top of the loop
+                    if error is None and len(answers) == len(part):
+                        continue
+                    if isinstance(error, _Stuck):
+                        if not answers:
+                            with silent_lock:
+                                silent[0] += 1
+                                if silent[0] >= MAX_SILENT_CHILDREN:
+                                    gave_up.set()
+                            one_by_one = True
+                        if not error.at_startup:
+                            # The frame at pos hung: it is reported, the rest go on.
+                            lost[chunk[pos]] = str(error)
+                            pos += 1
+                            _tick_to(pos)
                         continue
                     lost.update({key: str(error or "the judge gave no answer for this frame")
                                  for key in chunk[pos:]})
@@ -1142,13 +1218,20 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                     failed[key] = lost.get(key) or "the judge gave no answer for this frame"
     if cache is not None and fresh:
         cache.put_many(fresh)
+    n_failed = sum(copies[key] for key in failed)
+    stopped_answering = sum(copies[key] for key, why in failed.items() if why == NOT_TRIED)
+    if stopped_answering:
+        why = (f"the judge stopped answering ({MAX_SILENT_CHILDREN} judge processes gave "
+               f"no answer at all), so WEDDELL ended the run; {stopped_answering} of them "
+               "were never tried")
+    else:
+        why = next(iter(failed.values()), "")
     if failed and not readings:
-        record["error"] = next(iter(failed.values()))
+        record["error"] = (f"no frame was judged: {why}" if stopped_answering
+                           else next(iter(failed.values())))
         return record
     if failed:
-        n_failed = sum(copies[key] for key in failed)
-        record["notes"].append(f"{n_failed} of {len(chosen)} frames were not judged: "
-                               f"{next(iter(failed.values()))}")
+        record["notes"].append(f"{n_failed} of {len(chosen)} frames were not judged: {why}")
     record["frames"] = [
         dict({"index": k, "label": comment},
              **({"error": failed[keys[k]]} if keys[k] in failed
@@ -1173,6 +1256,10 @@ def _child_main() -> int:
     from delfin.weddell import eye
     judge_one = eye.coverage if request["mode"] == "coverage" else eye.full
     stream = bool(request.get("stream"))
+    if stream:
+        # Started: from here on a silence is a frame that hangs, not a start-up.
+        sys.stdout.write("\n" + _READY + "\n")
+        sys.stdout.flush()
     answers = []
     for path in request["files"]:
         try:
