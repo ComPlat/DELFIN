@@ -2555,6 +2555,27 @@ def offered_tool_names(tools) -> list:
 
 
 @pytest.fixture(autouse=True)
+def _every_test_gets_its_own_runtime_dir(tmp_path, monkeypatch):
+    """A private ``DELFIN_RUNTIME_DIR`` per test.
+
+    ``rundir.runtime_dir()`` resolves to ``$DELFIN_RUNTIME_DIR/delfin-<uid>``
+    or, when that variable is unset, ``/tmp/delfin-<uid>``.  The endpoint
+    gate keeps its adaptive state there (``endpoint_gates/<key>/state.json``),
+    shared by every DELFIN process of the user -- so a test that scripts a
+    429 without setting its own runtime dir wrote into the host's shared
+    state and leaked into whichever test ran later in the same CI shard
+    (issue #1323 failed that way).
+
+    A private empty directory cannot be shared: a test's 429 stays in its
+    own ``tmp_path`` and is removed with it.  ``monkeypatch`` restores the
+    variable after the test.
+    """
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
+
+
+@pytest.fixture(autouse=True)
 def _no_live_web_metasearch(monkeypatch):
     """The web metasearch (ddgs, the optional ``web`` extra) reaches the
     large search engines directly, not through a patchable fetch. No test
