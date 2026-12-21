@@ -11,8 +11,13 @@ is a fact about the tab. Which of the two a given line landed in is not what
 those tests are about, so they read the pair.
 """
 
+from delfin.dashboard import ketcher_panel as _ketcher_panel
 from delfin.dashboard import molecule_viewer as _molecule_viewer
 from delfin.dashboard import structure_editor as _structure_editor
+from delfin.dashboard import submit_batch as _submit_batch
+from delfin.dashboard import submit_css as _submit_css
+from delfin.dashboard import submit_frames as _submit_frames
+from delfin.dashboard import submit_fukui as _submit_fukui
 from delfin.dashboard import tab_submit as _tab_submit
 
 
@@ -23,11 +28,15 @@ def _read(module):
 #: The structure editor on its own.
 EDITOR_SOURCE = _read(_structure_editor)
 
-#: The Submit tab on its own.
-TAB_SOURCE = _read(_tab_submit)
+#: The Submit tab on its own, with the parts it was split into to stay within
+#: its size budget: the style sheet, the batch list parser, the frames to
+#: compute and the Fukui job. Same tab, so the tests read them as one.
+TAB_SOURCE = '\n'.join(_read(module) for module in (
+    _tab_submit, _submit_css, _submit_batch, _submit_frames, _submit_fukui))
 
-#: The Submit tab and the editor it holds, as one text.
-SUBMIT_SOURCE = TAB_SOURCE + '\n' + EDITOR_SOURCE
+#: The Submit tab and the editor it holds, as one text -- with the script the
+#: editor's small Ketcher opens with, which lives beside the Ketcher panel.
+SUBMIT_SOURCE = TAB_SOURCE + '\n' + EDITOR_SOURCE + '\n' + _read(_ketcher_panel)
 
 #: The one fullscreen: the sheet every molecule overlay is laid out by, and
 #: the script that moves the members into it and back. The Submit tab used to
