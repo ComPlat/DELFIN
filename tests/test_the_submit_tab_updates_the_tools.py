@@ -373,9 +373,9 @@ def test_the_panel_is_filled_when_opened_and_shows_the_running_update(monkeypatc
     assert tools["seen"]["buttons"]["rxembed"].description == "Retry"
 
 
-def test_the_submit_tab_shows_the_tools_row_in_step_two(tmp_path):
+def test_the_settings_tab_shows_the_tools_row(tmp_path):
     pytest.importorskip("ipywidgets")
-    from delfin.dashboard import tab_submit
+    from delfin.dashboard import tab_settings
     from delfin.dashboard.constants import DEFAULT_CONTROL
     from delfin.dashboard.context import DashboardContext
 
@@ -385,7 +385,7 @@ def test_the_submit_tab_shows_the_tools_row_in_step_two(tmp_path):
                            office_dir=tmp_path / "office")
     ctx.default_control = DEFAULT_CONTROL
     ctx.run_js = lambda _script: None
-    tab_widget, _refs = tab_submit.create_tab(ctx)
+    tab_widget, _refs = tab_settings.create_tab(ctx)
 
     def widgets_under(node):
         yield node
