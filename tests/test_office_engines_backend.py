@@ -366,3 +366,17 @@ def test_pins_file_that_holds_no_engines_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(oe, "PINS_FILE", pins)
     assert oe.detect("pdfcraft") is None
     assert "holds no engines" in oe.describe_run("detect")
+
+def test_missing_bwrap_is_the_detect_refusal_reason(env, monkeypatch):
+    """No bwrap: detect refuses and names it as not installed.
+
+    Mutant: dropping the second element of the reason tuple makes the
+    (shape, why) unpack fail instead of reporting this refusal.
+    """
+    monkeypatch.setattr(oe, "_probe_cache", {})
+    _fake_engine(env, "pdfcraft-cli", "pdfcraft-cli 0.23.2", "exit 0")
+    real_which = oe.shutil.which
+    monkeypatch.setattr(oe.shutil, "which",
+                        lambda name: None if name == "bwrap" else real_which(name))
+    assert oe.detect("pdfcraft") is None
+    assert "bwrap is not installed" in oe.describe_run("detect")
