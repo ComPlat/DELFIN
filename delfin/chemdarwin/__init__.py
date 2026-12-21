@@ -13,6 +13,11 @@ What is here:
                every oracle alike.
 ``selectors``  Tournament selection.
 ``run``        A seeded, deterministic GA that writes a run record.
+``campaign``   The campaign manifest: validated without defaults, hashed
+               and frozen before the first measurement, so a campaign
+               cannot be re-explained after the fact (``--manifest`` on
+               ``delfin chemdarwin run``; documented in
+               ``docs/design/chemdarwin.md``).
 ``cli``        ``delfin chemdarwin run`` (the ``delfin`` console script).
 
 The design and every extension point are documented in
