@@ -6,19 +6,19 @@ result.json): dropping ``TABS`` in ``control_vocabulary.py`` and flipping the
 the bundle green. Each assertion below kills one of them, and each drives the
 real component through its own public surface -- no fake stands in.
 
-Red on the base by absence: neither module exists on ``origin/main``, so this
-file imports nothing there and fails at collection.
+Red on the base as a finished run, not a collection error: the imports sit
+inside the test bodies. On ``origin/main`` neither module exists, so each
+test runs and fails there with a verdict (exit 1) -- pytest exit 4 at
+collection would report no verdict at all, and an unreadable test is not a
+red one.
 """
-
-from delfin.dashboard.control_vocabulary import TABS
-from delfin.dashboard.first_show import preview_renderer
-
 
 def test_tabs_are_the_dashboard_tab_order_in_vocabulary_order():
     """The tuple is the data every tab-order statement reads; dropping any
     element (or the whole constant) must be caught, not answered with a
     default. Pinned by value, not by length: an element swap is the same
     defect as a drop."""
+    from delfin.dashboard.control_vocabulary import TABS
     assert TABS == ("submit", "orca", "calc", "remote", "agent")
 
 
@@ -27,6 +27,7 @@ def test_a_filled_preview_is_reported_as_not_rendered():
     the caller must learn nothing was rendered, so it does not record a
     render that never happened. Flipping that ``return False`` to ``True``
     lies to the caller -- this assertion is what catches it."""
+    from delfin.dashboard.first_show import preview_renderer
     state = {"render_preview_when_shown": "held"}
     calls = []
 
