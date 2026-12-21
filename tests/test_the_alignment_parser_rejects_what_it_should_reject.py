@@ -183,3 +183,54 @@ def test_an_out_of_range_frame_index_raises_at_both_bounds():
         alignment._calc_get_current_xyz_model(negative)
     with pytest.raises(ValueError, match="Invalid XYZ frame index"):
         alignment._calc_get_current_xyz_model(far_out)
+
+
+def test_an_unparseable_line_raises_not_crashes():
+    """Round-3 mutant: line 59 negate_condition.
+
+    ``if parsed is None:`` guards the failure path of _calc_parse_xyz_lines.
+    Negated, an unparseable line skips the guard and ``symbol, xyz = parsed``
+    raises TypeError on None instead of the named ValueError. The test asserts
+    the named error, so the mutant's TypeError fails it.
+    """
+    from delfin.dashboard import tab_calculations_browser_alignment as alignment
+
+    with pytest.raises(
+        ValueError, match="Could not parse XYZ line: not-a-coordinate"
+    ):
+        alignment._calc_parse_xyz_lines(
+            ["O 0.0 0.0 0.0", "not-a-coordinate"], allow_skip=False
+        )
+
+
+def test_an_empty_reference_raises_not_parsed():
+    """Round-3 mutant: line 84 negate_condition.
+
+    ``if not text:`` raises 'No reference coordinates pasted.' for blank
+    input. Negated, blank input skips the raise and falls through to the
+    parser. The test asserts the named error on blank input, so the mutant
+    fails it.
+    """
+    from delfin.dashboard import tab_calculations_browser_alignment as alignment
+
+    with pytest.raises(ValueError, match="No reference coordinates pasted"):
+        alignment._calc_parse_reference_xyz_input("   ")
+    with pytest.raises(ValueError, match="No reference coordinates pasted"):
+        alignment._calc_parse_reference_xyz_input("")
+
+
+def test_mismatched_coordinate_shapes_raise():
+    """Round-3 mutant: line 111 drop_raise.
+
+    ``_calc_kabsch_align`` raises 'Coordinate shape mismatch' when the two
+    coordinate blocks differ in shape; the mutant deletes the raise and the
+    alignment runs on impossible input. The test asserts the named error on a
+    3-atom vs 2-atom pair, so the mutant fails it.
+    """
+    import numpy as np
+    from delfin.dashboard import tab_calculations_browser_alignment as alignment
+
+    three = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    two = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="Coordinate shape mismatch"):
+        alignment._calc_kabsch_align(three, two)
