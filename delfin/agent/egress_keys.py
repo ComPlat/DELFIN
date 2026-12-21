@@ -323,13 +323,18 @@ def clear() -> None:
 # -- the configuration-side entry -------------------------------------------
 
 
-def child_env_value(name: str, value: str, endpoint: str) -> str:
+def child_env_value(name: str, value: str, endpoint: str = "",
+                    egress_host: str = "") -> str:
     """The value a configured ``env`` entry may put into a child under name
     ``name``: the stand-in string when this is a credential the proxy can
-    serve at ``endpoint``, ``value`` unchanged otherwise. A name whose value
-    must not enter the child at all returns ``None`` (the caller drops the
-    entry): the cage-owned proxy/trust names of :data:`CAGE_ENV`, which a
-    tool's configuration may not redirect."""
+    serve at ``endpoint``, ``value`` unchanged otherwise. ``egress_host``
+    is the destination the configuration declares: it binds the stand-in
+    even where the entry names no ``endpoint`` of its own (a stdio server,
+    a hook script), so the declaration — not the transport — decides the
+    binding. A name whose value must not enter the child at all returns
+    ``None`` (the caller drops the entry): the cage-owned proxy/trust
+    names of :data:`CAGE_ENV`, which a tool's configuration may not
+    redirect."""
     up = str(name or "").strip().upper()
     if up in CAGE_ENV:
         note_unavailable(up, "a configured entry may not set a cage-owned "
@@ -337,9 +342,10 @@ def child_env_value(name: str, value: str, endpoint: str) -> str:
         return None
     if not _looks_like_credential(up) or not value:
         return value
-    if can_inject(endpoint):
+    url = str(endpoint or "") or (f"http://{egress_host}" if egress_host else "")
+    if can_inject(url):
         try:
-            return provision(up, value, endpoint)
+            return provision(up, value, url)
         except ValueError as exc:
             note_unavailable(up, str(exc))
             return value
@@ -359,15 +365,22 @@ def _looks_like_credential(name_up: str) -> bool:
         return False                                 # check is on, scrub is not
 
 
-def enforce_configured_env(spec=None, endpoint: str = "") -> dict:
+def enforce_configured_env(spec=None, endpoint: str = "",
+                           egress_host: str = "") -> dict:
     """The environment a configured tool runs on — an MCP server's process
     or a hook script: ``api_client._configured_child_env`` (the allow-list
     plus what the configuration names), then two enforcements here — this
     function builds nothing of its own, it only takes back:
 
-    * a credential used at a substitutable ``endpoint`` (the server's own
-      URL; hooks name none) enters as its bound stand-in string — the tool
-      sends it unchanged, the proxy swaps the real value in per request;
+    * a credential used at a substitutable ``endpoint`` enters as its bound
+      stand-in string — the tool sends it unchanged, the proxy swaps the
+      real value in per request. ``egress_host`` is the destination the
+      configuration DECLARES the credential is used at (the MCP server's
+      ``egress_host`` entry, the hook's own): it names the host the
+      stand-in is bound to, so a stdio server (no ``url`` of its own) and
+      a hook script substitute too. ``endpoint`` still decides whether the
+      proxy can serve (plain http, reached through the proxy) — the host
+      binds, the endpoint judges.
     * a cage-owned proxy or trust name (HTTP_PROXY, SSL_CERT_FILE, ...) is
       taken back to what the scrubbed environment of the person's own
       settings gave, or dropped when the settings name none: a tool's
@@ -392,7 +405,7 @@ def enforce_configured_env(spec=None, endpoint: str = "") -> dict:
             continue
         value = str(env.get(name) or "")
         if value and _looks_like_credential(up):
-            sub = child_env_value(name, value, endpoint)
+            sub = child_env_value(name, value, endpoint, egress_host)
             if sub is not None and sub != value:
                 env[name] = sub
     return env

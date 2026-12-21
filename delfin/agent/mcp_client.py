@@ -600,6 +600,11 @@ class MCPServer:
     transport: str = "stdio"
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    # The destination the configuration DECLARES its credential is used at
+    # (the ``egress_host`` entry): a stdio server has no ``url`` of its own,
+    # so the declared host is what binds the stand-in — without it the
+    # configured credential would enter the child's environment verbatim.
+    egress_host: str = ""
     # Declared filesystem containment, or None for "as it always ran".
     # Applied at the launch because it cannot be applied at the call: see
     # mcp_isolation's module docstring.
@@ -661,7 +666,8 @@ class MCPServer:
             # this server's own ``env`` names: a list passes those
             # variables, an object sets values with ${NAME} from the parent.
             from . import egress_keys as _ek
-            env = _ek.enforce_configured_env(self.env or {}, self.url or "")
+            env = _ek.enforce_configured_env(self.env or {}, self.url or "",
+                                            egress_host=self.egress_host)
             argv = [self.command, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
@@ -1304,6 +1310,7 @@ def _server_from_config(name: str, cfg: dict,
         command=str(cfg.get("command", "")),
         args=list(cfg.get("args", []) or []),
         env=_env_spec(cfg.get("env")),
+        egress_host=str(cfg.get("egress_host", "") or ""),
         # Only stdio. An HTTP server runs somewhere DELFIN cannot build a
         # namespace around, so accepting roots there would be a promise
         # made by a field nobody enforces.
