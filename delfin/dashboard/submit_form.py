@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, SMILES_CONVERTER_ROUTES
 from delfin.config import set_control_value
 
 # ---------------------------------------------------------------------------
@@ -326,9 +326,11 @@ def suggest_job_name(formula: str, taken: Callable[[str], bool] = lambda _n: Fal
 #: button it presses, the CONTROL smiles_converter that builds the same way
 #: in a submitted job -- None where none does).
 BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
+    ("AUTO - best of several builders (recommended)", "AUTO", "auto_button", "AUTO"),
     ("Quick - one structure, fast", "QUICK", "convert_smiles_quick_button", "QUICK"),
     ("Convert - isomer search", "CONVERT", "convert_smiles_button", "NORMAL"),
     ("Convert + UFF", "UFF", "convert_smiles_uff_button", None),
+    ("BEST - best MANTA", "BEST", "best_button", "BEST"),
     ("MANTA - metal-complex ensemble", "MANTA", "manta_button", "MANTA"),
     ("Architector", "ARCHITECTOR", "architector_button", "ARCHITECTOR"),
     ("molSimplify", "MOLSIMPLIFY", "molsimplify_button", "MOLSIMPLIFY"),
@@ -340,10 +342,13 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
 )
 
 #: Methods worth handing to the cluster when the dashboard runs on a login
-#: node: the metal-complex constructors, which build many structures -- every
-#: converter of the one list but the two plain builders.
+#: node: the metal-complex constructors -- every converter of the one list
+#: but the two plain builders -- plus the two routes, which build the
+#: heaviest ensembles of all (AUTO picks the builder pair, BEST the best
+#: MANTA).  A route is not a constructor, so it is unioned in from
+#: SMILES_CONVERTER_ROUTES rather than listed here twice.
 _HEAVY_METHODS = frozenset(mode for mode in SMILES_CONVERTER_MODES
-                           if mode not in ("QUICK", "NORMAL"))
+                           if mode not in ("QUICK", "NORMAL")) | set(SMILES_CONVERTER_ROUTES)
 
 
 def build_button_name(method: str) -> str:
@@ -369,3 +374,96 @@ def preview_tool(method: str) -> str:
 def offers_the_cluster(method: str, on_login_node: bool) -> bool:
     """Whether to offer building in the job instead of here."""
     return bool(on_login_node) and method in _HEAVY_METHODS
+
+
+# ---------------------------------------------------------------------------
+# The input: what the box holds, what input.txt gets, the charge of a SMILES
+# (moved out of tab_submit unchanged; the tab keeps the names)
+# ---------------------------------------------------------------------------
+
+def _input_processing():
+    """Import .input_processing on first use.
+
+    That module pulls in delfin.smiles_converter and, through it,
+    delfin.manta.ml_tables, whose module level ``import stk`` costs seconds
+    of every process start. The Submit tab is built before the first paint,
+    so its module load must not pay for a SMILES engine the reader may not
+    use in the whole session.
+    """
+    from . import input_processing
+    return input_processing
+
+
+def _get_smiles_charge(smi):
+    """Total formal charge of a SMILES, via the constructor funnel's routine.
+
+    Delegates to ``_derive_charge_from_smiles`` (delfin/guppy_sampling.py)
+    so the Submit tab and the constructor funnel never drift into two
+    charge rules.  Returns None when the SMILES cannot be parsed, so the
+    tab leaves the placeholder -- the existing message explains what to
+    enter -- instead of a 0 that would read as a neutral system.
+    """
+    try:
+        from rdkit import Chem
+        mol = Chem.MolFromSmiles(str(smi or ''), sanitize=False)
+    except Exception:  # noqa: BLE001 - no RDKit, or a string the parser rejects
+        return None
+    if mol is None:
+        return None
+    # Imported lazily: guppy_sampling pulls the ORCA runtime, which the
+    # dashboard should not load just to show the tab.
+    from delfin.guppy_sampling import _derive_charge_from_smiles
+    return _derive_charge_from_smiles(smi)
+
+
+def _needs_smiles_charge(control_content, extras):
+    """Return True if charge should be auto-extracted from SMILES.
+
+    Triggers when:
+    - extras['charge'] is empty or '[CHARGE]'
+    - charge is not in extras AND CONTROL.txt has no charge, charge=, or charge=[CHARGE]
+    """
+    charge_extra = extras.get('charge', None)
+    if charge_extra is not None:
+        v = charge_extra.strip()
+        return not v or v == '[CHARGE]'
+    m = re.search(r'(?m)^charge\s*=\s*(.*)$', control_content, re.IGNORECASE)
+    if not m:
+        return True
+    val = m.group(1).strip()
+    return not val or val == '[CHARGE]'
+
+
+def _input_is_a_smiles(raw_input):
+    """Whether the tab's own input box holds a SMILES rather than an XYZ block.
+
+    The core validator cannot see it — the box is only written into
+    CONTROL.txt further down, after validation — so the tab answers for it.
+    """
+    raw_input = str(raw_input or '').strip()
+    if not raw_input:
+        return False
+    try:
+        cleaned_data, input_type = _input_processing().clean_input_data(raw_input)
+    except Exception:  # noqa: BLE001
+        return False
+    return input_type == 'smiles' and bool(cleaned_data.strip())
+
+
+def _prepare_delfin_submit_input(raw_input, cache):
+    """Return the exact payload DELFIN should receive in input.txt.
+
+    Any XYZ visible in the textarea (preview isomer, manual paste, or
+    Manipulate-edited geometry) is submitted verbatim. The cached SMILES
+    from a previous conversion is still returned so CONTROL.txt can be
+    annotated with it for charge auto-fill, but input.txt carries the
+    XYZ coordinates the user is actually looking at.
+    """
+    input_content, input_type = _input_processing().clean_input_data(raw_input)
+    cached_smiles = str((cache or {}).get('smiles') or '').strip() or None
+
+    if input_type == 'smiles':
+        submit_smiles = input_content.strip()
+        return submit_smiles + '\n', 'smiles', submit_smiles
+
+    return input_content, input_type, cached_smiles

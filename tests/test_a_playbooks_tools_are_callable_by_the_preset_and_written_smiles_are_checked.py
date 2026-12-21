@@ -77,9 +77,16 @@ def home(tmp_path, monkeypatch):
 
 
 def _draft_call(fake: FakeELN, **extra) -> dict:
-    """One eln_draft through the executor the ops server dispatches to."""
+    """One eln_draft through the executor the ops server dispatches to.
+
+    ``fake.send`` rides the documented ``_transport`` hook, so the fake server
+    answers every read the draft makes. It has to: a draft that names a
+    structure LOOKS IT UP before filing, and without the transport that
+    lookup would leave the process for a URL nobody started.
+    """
     from delfin.lab import eln_tools
-    args = {"element": "reaction", "name": "t", "collection_id": 3}
+    args = {"element": "reaction", "name": "t", "collection_id": 3,
+            "_transport": fake.send}
     args.update(extra)
     return json.loads(eln_tools.execute("eln_draft", args, None))
 

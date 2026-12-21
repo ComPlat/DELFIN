@@ -69,10 +69,13 @@ Absent, every key below means what the run did before it existed.
 | `SELECTION_KEEP_HARD` | `no` | `yes`, `no` | Keep frames with a hard finding. With `no` they are dropped -- never all of them. |
 | `SELECTION_MAX_FRAMES` | `200` | positive integer | Upper bound for `ALL` and `ALL_ISOMERS`. |
 | `MANTA_OPT` | `xtb` | `none`, `xtb`, `xtb_held_shell` | `xtb_held_shell`: the metal and its donor atoms keep their positions, so every metal-donor distance stays as built. |
-| `MANTA_SCREEN_ORDER` | `ENERGY` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers inside an isomer and one multiplicity, and pairs the screen could not score are dropped. Needs `SELECTION=WEDDELL`. |
+| `MANTA_SCREEN_ORDER` | `ENERGY`, or `WEDDELL` when `SELECTION=WEDDELL` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers inside an isomer and one multiplicity, and pairs the screen could not score are dropped.  Without it the energy orders everything the screen hands on.  An explicit value wins over the default. |
 | `MANTA_SPIN_CARRY` | (no report) | 1-6 | Advisory, OCCUPIER does not read it: how many spin states of the winner's frame the report lists (GFN2 order, within `MANTA_SPIN_WINDOW`), in `GUPPY/spin_carry.json`. Nothing is handed on. |
 | `MANTA_SPIN_WINDOW` | `25` | kcal/mol | Window for the advisory `MANTA_SPIN_CARRY` list. Separate from `MANTA_ENERGY_WINDOW`. |
-| `MANTA_BRANCHES` | `1` | 1-50 | Above 1, the best survivors each get a ready-to-run job folder `BRANCH_NN_isoX_cY[_HARD]/`. |
+  | `MANTA_BRANCHES` | `1` | 1-50 | Above 1, the best survivors each get a ready-to-run job folder `BRANCH_NN_isoX_cY[_HARD]/`. |
+  | `GUPPY_METHOD` | -- | `MANTA_SCREEN`'s values, plus the ORCA keywords `XTB2`, `XTB1`, `XTB0`, `XTBFF`, `GXTB` | New spelling of `MANTA_SCREEN`. The ORCA keywords map to `gfn2`, `gfn1`, `gfn0`, `gfnff`, `gxtb`. When both are set, the new key wins and the validator warns. |
+  | `GUPPY_OPT` | -- | `held_shell`, `free`, `none` | New spelling of `MANTA_OPT`: held_shell holds the coordination shell, free is a free xTB optimisation, none ranks on the screen alone. When both are set, the new key wins and the validator warns. |
+  | `GUPPY_KEEP` | -- | `all`, or a positive integer | New spelling of `MANTA_SCREEN_KEEP`. When both are set, the new key wins and the validator warns. |
 
 Charge and spin -- **GUPPY = geometry, OCCUPIER = spin**:
 
@@ -124,9 +127,7 @@ PRESET=FAST
 # SELECTION_SCOPE=ONE
 # MANTA_SCREEN=none
 # MANTA_OPT=none
-# MANTA_REFINE=none
 # MANTA_BRANCHES=1
-# MANTA_SPIN_CARRY=1
 ```
 
 ### STANDARD
@@ -150,10 +151,9 @@ PRESET=STANDARD
 # MANTA_OPT=xtb_held_shell
 # MANTA_ENERGY_WINDOW=15
 # MANTA_SPIN_WINDOW=25
-# MANTA_REFINE=goat
-# MANTA_REFINE_TOPK=3
+# global_optimizer=GOAT
+# global_opt_method=XTB2
 # MANTA_BRANCHES=1
-# MANTA_SPIN_CARRY=3
 ```
 
 ### THOROUGH
@@ -172,9 +172,7 @@ PRESET=THOROUGH
 # MANTA_SCREEN_KEEP=20
 # MANTA_ENERGY_WINDOW=20
 # MANTA_SPIN_WINDOW=30
-# MANTA_REFINE_TOPK=5
 # MANTA_BRANCHES=2
-# MANTA_SPIN_CARRY=4
 ```
 
 ## What a run writes

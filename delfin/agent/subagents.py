@@ -5529,7 +5529,7 @@ def run_orchestration(spec: dict, parent_client, parent_perms, *,
         # and a message is neither a result nor a call.
         try:
             stage_messages[name] = [
-                {"from": sa_id, "text": text}
+                {"from": sa_id, "text": mark_delegate_text(text)}
                 for sa_id, text in (take_replies() or ())]
         except Exception:
             stage_messages[name] = []
@@ -5691,10 +5691,10 @@ def get_subagent_result(sa_id: str) -> dict:
     if isinstance(wt, dict) and wt:
         out["worktree"] = wt
     _claim_pending_report(sa_id)
-    # A collected background report gets the same cross-check as a foreground
-    # one — the stored session keeps the tool calls WITH their outputs.
-    return attach_verification(
-        out, tool_calls=(sess.get("interactions") or []))
+    # Same cross-check as a foreground report; marking LAST, as to_payload does.
+    out = attach_verification(out, tool_calls=(sess.get("interactions") or []))
+    out["final_text"] = mark_delegate_text(out.get("final_text") or "")
+    return out
 
 
 __all__ = [

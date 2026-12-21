@@ -119,6 +119,40 @@ def _analysis(kind: str, name: str) -> dict:
     }
 
 
+def _inchikey_matches(stored, wanted: str) -> bool:
+    """Would ``Sample.search_by_inchikey(wanted)`` return this molecule?
+
+    A ``pg_search`` scope matches tokens; for a hyphen-separated key the
+    strongest reading of that is the whole key or its first block (the
+    connectivity skeleton every stereoisomer and isotopologue shares --
+    measured: ``JBVPKJLQZCENCU-SECBINFHSA-N`` (R-carvone) and
+    ``JBVPKJLQZCENCU-VIFPVBQESA-N`` (S-carvone) share block one). So the
+    fake returns CANDIDATES, which is what makes the client's own
+    equality check the thing under test rather than the fake's filter.
+    """
+    stored = str(stored or "").strip().upper()
+    if not stored or not wanted:
+        return False
+    return stored == wanted or stored.split("-")[0] == wanted.split("-")[0]
+
+
+def _as_the_entity_renders(row: dict, withheld) -> dict:
+    """One row as ``SampleEntity`` serialises it for this account.
+
+    ``SampleEntity#molecule`` returns ``object.molecule`` above detail
+    level 0 and exactly ``{molecular_weight, exact_molecular_weight}``
+    below it -- so a sample whose level is too low arrives with a molecule
+    that names NO structure. The match itself is unaffected: the search
+    scope joins ``:molecule`` regardless (``Collectable#search_by``), which
+    is why a caller must not read "no key in the answer" as "no such row".
+    """
+    if row.get("id") not in withheld:
+        return row
+    return {**row,
+            "molecule": {"molecular_weight": 106.12,
+                         "exact_molecular_weight": 106.0419}}
+
+
 def _dataset() -> dict:
     """The ``dataset`` child every analysis container carries."""
     return {"id": 0, "name": "dataset", "container_type": "dataset",
@@ -144,6 +178,13 @@ class FakeELN:
              "is_shared": False, "shared_by_id": None},
             {"id": 4, "label": "Analysis", "permission_level": 10,
              "is_shared": False, "shared_by_id": None},
+            # The account's locked root collection, which ``collection.rb``
+            # keeps as ``label: 'All', is_locked: true`` and which
+            # ``serialized_own_collections_for`` serves like any other own
+            # collection. Last, so every test that names ``own[0]`` keeps
+            # naming "Synthesis 2026".
+            {"id": 2, "label": "All", "permission_level": 10,
+             "is_shared": False, "shared_by_id": None, "is_locked": True},
         ]
         self.shared: list = []
         # Samples: two WITH an analysis, two WITHOUT, one in the other
@@ -169,11 +210,31 @@ class FakeELN:
         self.attached: list = []
         self.research_plans: list = []
         self.deleted: list = []
+        # Samples whose MOLECULE the server withholds. `set_var` always
+        # yields the collection's detail levels, and `Sample.includes_for_list_display`
+        # joins :molecule so `search_by_inchikey` matches whatever the
+        # detail level is -- what a low level changes is the ENTITY: it
+        # renders only `{molecular_weight, exact_molecular_weight}`
+        # (`sample_entity.rb`). So this set filters the ANSWER, never the
+        # search, which is exactly the shape a caller must not mistake for
+        # "no such sample".
+        self.molecule_withheld: set = set()
 
     # -- fixtures ---------------------------------------------------------
 
     def _sample(self, sid: int, name: str, collection: int,
-                analyses: list) -> dict:
+                analyses: list, *, inchikey: str = "",
+                cano_smiles: str = "") -> dict:
+        """One sample row, as ``SampleEntity`` renders it at a detail level
+        above 0 -- which is the only level that carries ``molecule``.
+
+        ``inchikey``/``cano_smiles`` are the two ``MoleculeEntity`` fields a
+        structure search is about (``molecule_entity.rb`` exposes both). A
+        sample built without them still carries a ``molecule``, because the
+        entity always exposes one above detail level 0; it simply holds no
+        InChIKey, which is the shape a sample whose structure the server
+        could not compute arrives in.
+        """
         children = list(analyses)
         if children:
             children.append(_dataset())
@@ -182,12 +243,42 @@ class FakeELN:
             "external_label": "", "type": "sample",
             "sum_formula": "C10H12O2", "is_restricted": False,
             "collection_id": collection,
+            "molecule": {"id": 50 + sid, "inchikey": inchikey,
+                         "cano_smiles": cano_smiles,
+                         "inchistring": "", "sum_formular": "C10H12O2"},
             "container": {"id": 900 + sid, "name": "root",
                           "container_type": "root",
                           "description": "",
                           "extended_metadata": {},
                           "children": children},
         }
+
+    def sample_with_structure(self, sid: int, name: str, collection: int,
+                              inchikey: str, cano_smiles: str = "",
+                              *, analyses: list | None = None) -> dict:
+        """Add ONE sample carrying a structure, and return its row.
+
+        The seeding route a test (and the real-run probe) uses to put a
+        molecule into the notebook under a name that does not spell it, so a
+        structure search can be told apart from a name search.
+        """
+        row = self._sample(sid, name, collection, analyses or [],
+                           inchikey=inchikey, cano_smiles=cano_smiles)
+        self.samples.append(row)
+        return row
+
+    def hide_molecule(self, sid: int) -> None:
+        """Drop one sample's molecule, as detail level 0 withholds it.
+
+        ``SampleEntity#molecule`` returns only ``molecular_weight`` and
+        ``exact_molecular_weight`` below detail level 0, so a row in that
+        shape says NOTHING about its InChIKey.
+        """
+        for row in self.samples:
+            if row.get("id") == sid:
+                self.molecule_withheld.add(sid)
+                return
+        raise KeyError(sid)
 
     def _reaction(self, rid: int, name: str, collection: int,
                   status: str) -> dict:
@@ -367,6 +458,13 @@ class FakeELN:
         # collection_api.rb's rescue_from answers the text below.
         return self._json(404, {"error": "Couldn't find Sample"})
 
+    def _is_all(self, collection_id) -> bool:
+        """Is this id the account's locked root collection (label ``All``)?"""
+        for row in self.own:
+            if str(row.get("id")) == str(collection_id):
+                return str(row.get("label") or "").strip().lower() == "all"
+        return False
+
     def _search(self, element: str, body: dict) -> tuple:
         """``search_api.rb``: paginate by ``page``/``per_page``, and say the
         total as ``total_elements``.
@@ -389,15 +487,57 @@ class FakeELN:
             source = [r for r in source if str(r.get("id")) not in excluded]
         collection = body.get("collection_id")
         if collection is not None:
+            # The locked root collection holds EVERY element of the account
+            # -- that is what it is for (``collection.rb`` calls it the
+            # root, ``label: 'All'``). A sample keeps the one collection it
+            # was created under, so scoping by ``collection_id == All``
+            # would find nothing, which is the opposite of what the
+            # collection means.
+            if not self._is_all(collection):
+                source = [r for r in source
+                          if str(r.get("collection_id")) == str(collection)]
+        # The question is nested under ``selection`` exactly as
+        # ``search_api.rb``'s ``:search_params`` declares it: that block is
+        # ``requires :selection, type: Hash do ... optional
+        # :search_by_method ... end`` and ``search_elements`` reads
+        # ``params[:selection][:search_by_method]`` and
+        # ``params[:selection][:name]``. Reading a FLAT ``search_by_method``
+        # here (as this fake did until the structure search arrived) let a
+        # body the real route would never see pass a test.
+        selection = body.get("selection")
+        selection = selection if isinstance(selection, dict) else {}
+        conditions = str(selection.get("search_by_method") or "")
+        value = str(selection.get("name") or "")
+        if conditions == "substring" and not value:
+            # ``SAMPLE_TEXT_SEARCHES`` builds its pattern with
+            # ``websearch_to_tsquery``; an empty query string matches
+            # everything the collection holds (the same answer a search
+            # with no condition returns). DEFAULT_SELECTION rides with an
+            # empty ``name`` when the caller gave no query of its own, so
+            # the fake must model the empty pattern rather than call it
+            # an unmodelled question.
+            pass
+        elif conditions == "substring" and value:
             source = [r for r in source
-                      if str(r.get("collection_id")) == str(collection)]
-        name_filter = ""
-        conditions = body.get("search_by_method") or ""
-        if conditions == "substring" and body.get("value"):
-            name_filter = str(body["value"]).lower()
-        if name_filter:
+                      if value.lower() in str(r.get("name", "")).lower()]
+        elif conditions == "inchikey" and value:
+            # ``pg_search_scope :search_by_inchikey`` matches TOKENS on
+            # ``molecule.inchikey``, not the whole column, so the fake
+            # narrows by whole-key equality OR by the first InChIKey block
+            # (the skeleton), which is the widest thing that scope can be
+            # read to match -- the point being that the server's answer is a
+            # CANDIDATE SET a caller must verify, never a proof.
+            want = value.strip().upper()
             source = [r for r in source
-                      if name_filter in str(r.get("name", "")).lower()]
+                      if _inchikey_matches((r.get("molecule") or {}).get(
+                          "inchikey"), want)]
+        elif conditions:
+            # A method this fake does not model matches nothing rather than
+            # everything: an unmodelled question must not look like a hit.
+            source = []
+        if element == "samples":
+            source = [_as_the_entity_renders(r, self.molecule_withheld)
+                      for r in source]
         per_page = max(1, int(body.get("per_page") or 7))
         page = max(1, int(body.get("page") or 1))
         total = len(source)
