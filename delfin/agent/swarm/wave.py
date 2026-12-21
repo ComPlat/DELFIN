@@ -55,6 +55,7 @@ from typing import Any, Iterable
 
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs
+from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -326,7 +327,7 @@ def validate_tasks(tasks: Any) -> list[dict]:
       ``after_min``     ``after_wait_s``   start once that many of them
                         ended and the first of those ended that long ago
       ``collect``       ``run/tid`` whose scratch/ is copied into
-                        ``scratch/arms/<tid>/`` at the start
+                        ``scratch/arms/<tid>/`` at each start (+pairs: collect.py)
       ``attach``        files copied into ``scratch/``
       ``hide``          paths the member's cage hides besides ~/.delfin
       ``no_realrun``    the stage asks for no real run (a reviewer)
@@ -1327,7 +1328,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         if p.is_file():
             member_files.mkdir(wt, "scratch")
             member_files.write_bytes(wt, f"scratch/{p.name}", p.read_bytes())
-    for ref in task.get("collect") or []:
+    for ref in collected_refs(run, task, load_state(run)):
         orun, _, otid = ref.partition("/")
         _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
@@ -2166,9 +2167,11 @@ def status(run: str) -> dict:
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
                                   if p.strip()]
         rows.append(row)
+    from . import weakness  # lazy: weakness imports this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "rework_close_recommended": _rework_close_rows(),
+            "weakness_open": weakness.open_count_for_status(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],

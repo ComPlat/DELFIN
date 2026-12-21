@@ -1533,10 +1533,24 @@ def _save_typed_memory_unlocked(
         key=lambda pair: pair[0], reverse=True,
     )
     best: dict | None = None
+    # Candidates close enough to merge but refused FOR OPPOSING. They are not a
+    # failure of dedup to hide: a store holding both "always X" and "never X"
+    # with nothing marking why there are two reads exactly like a store holding
+    # two unrelated facts, and the one thing the reader needs — which of these
+    # the person still means — is the one thing the files did not say.
+    opposed: list[dict] = []
     for sim, rec in candidates:
         if sim < threshold:
             break
         if _inverts_polarity(body, rec["body"]):
+            # The refusal to merge stays as conservative as it always was: any
+            # difference in polarity words is grounds not to overwrite. The
+            # FLAG is narrower, because it claims something specific — that the
+            # two rules point opposite ways. Stamping "contradicts" on a pair
+            # that merely rewords ("must" on one side, nothing on the other)
+            # would train the reader to ignore the field.
+            if opposes(body, rec["body"]):
+                opposed.append(rec)
             continue
         if source == SOURCE_AGENT and rec.get("source") != SOURCE_AGENT:
             continue
@@ -1560,6 +1574,12 @@ def _save_typed_memory_unlocked(
         for key in PROVENANCE_FIELDS:
             extras.pop(key, None)
         extras.update(_provenance_extras(provenance))
+        # Re-derived from THIS body, not carried over: the flag describes which
+        # notes oppose what is stored now, and a merge changed what is stored.
+        if opposed:
+            extras["contradicts"] = opposed_field(opposed)
+        else:
+            extras.pop("contradicts", None)
         if old_body != body:
             superseded = " ".join(old_body.split())[:160]
             # Fresh text ⇒ fresh health signal: re-anchor the new body and
@@ -1620,6 +1640,7 @@ def _save_typed_memory_unlocked(
         domain=resolved_domain, source=source,
         learned_at=_head_ref(repo_root),
         extras={**({"anchors": anchors_json} if anchors_json else {}),
+                **({"contradicts": opposed_field(opposed)} if opposed else {}),
                 **_provenance_extras(provenance)} or None,
     )
     _atomic_write(fpath, front)
