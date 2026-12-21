@@ -2624,7 +2624,9 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         var badge = document.createElement('div');
         badge.className = 'submit-energy-badge';
         badge.style.cssText =
-            'position:absolute;left:8px;top:8px;z-index:25;pointer-events:none;' +
+            // Below the selection line (top 8px, one line high), not on it:
+            // the two overlapped in the top-left corner (user, 21.12.2026).
+            'position:absolute;left:8px;top:38px;z-index:25;pointer-events:none;' +
             'font:12px/1.35 monospace;color:#37474f;background:rgba(255,255,255,0.82);' +
             'border:1px solid #cfd8dc;border-radius:4px;padding:2px 7px;' +
             'white-space:nowrap;display:none;';
@@ -6064,6 +6066,8 @@ _FULLSCREEN_NAMES = frozenset({
     'structure_viewer_fullscreen_bootstrap_js',
     'structure_viewer_fullscreen_kind_js',
 })
+#: Moved to xyz_frames.py and served the same way.
+_XYZ_FRAME_NAMES = frozenset({'parse_xyz_frames', 'strip_xyz_header'})
 _fullscreen_module = []
 
 
@@ -6078,6 +6082,9 @@ def __getattr__(name):
             from delfin.dashboard import structure_viewer_fullscreen as _mod
             _fullscreen_module.append(_mod)
         return getattr(_fullscreen_module[0], name)
+    if name in _XYZ_FRAME_NAMES:
+        from delfin.dashboard import xyz_frames as _xyz_frames
+        return getattr(_xyz_frames, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -6242,6 +6249,7 @@ def static_viewer_html(xyz_text, width=640, height=450,
     loads it once with ``addModelsAsFrames`` and then only calls
     ``setFrame`` -- the camera never moves.
     """
+    from delfin.dashboard.xyz_frames import parse_xyz_frames
     vid = viewer_id or f'tsgoatviewer_{abs(hash(xyz_text)) % 10**8}'
     payload = {
         'id': vid,
@@ -6708,46 +6716,6 @@ def coord_to_xyz(coord_text):
     return f'{len(xyz_lines)}\nTM Preview\n' + '\n'.join(xyz_lines)
 
 
-def parse_xyz_frames(content):
-    """Parse a multi-frame XYZ file into a list of ``(comment, xyz_block, n_atoms)`` tuples."""
-    frames = []
-    lines = content.strip().split('\n')
-    i = 0
-    while i < len(lines):
-        try:
-            n_atoms = int(lines[i].strip())
-        except (ValueError, IndexError):
-            break
-        if i + 1 >= len(lines):
-            break
-        comment = lines[i + 1].strip()
-        coord_lines = []
-        for j in range(n_atoms):
-            if i + 2 + j < len(lines):
-                coord_lines.append(lines[i + 2 + j])
-        if len(coord_lines) == n_atoms:
-            xyz_block = '\n'.join(coord_lines)
-            frames.append((comment, xyz_block, n_atoms))
-        i += 2 + n_atoms
-    return frames
-
-
-def strip_xyz_header(text):
-    """Remove the XYZ header (atom count + comment line) if present."""
-    text = text.strip()
-    if not text:
-        return text
-    lines = text.split('\n')
-    if len(lines) < 2:
-        return text
-    first_line = lines[0].strip()
-    try:
-        int(first_line)
-        return '\n'.join(lines[2:]).strip()
-    except ValueError:
-        return text
-
-
 # ---------------------------------------------------------------------------
 # Fukui visualization helpers
 # ---------------------------------------------------------------------------
@@ -6776,6 +6744,7 @@ _FUKUI_LABEL_OPTIONS = [
 
 def _fukui_atom_positions_from_xyz(xyz_text):
     """Return ``[(symbol, x, y, z)]`` from a (possibly headered) XYZ string."""
+    from delfin.dashboard.xyz_frames import strip_xyz_header
     text = strip_xyz_header(xyz_text or '')
     positions = []
     for raw in text.splitlines():

@@ -30,7 +30,7 @@ def _flat(name: str) -> str:
 
 
 def test_submit_job_stacks_its_panes_at_960px():
-    src = _flat("tab_submit.py")
+    src = _flat("submit_css.py")  # the Submit tab's style sheet, moved out of tab_submit.py
     start = src.index("@media (max-width: 960px) {")
     block = src[start:src.index("} }", start) + 3]
     assert ".submit-split-root.widget-hbox { flex-direction: column !important; }" in block
