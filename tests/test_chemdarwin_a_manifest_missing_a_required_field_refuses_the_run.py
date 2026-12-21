@@ -278,3 +278,61 @@ def test_the_schema_declares_every_section_of_the_brief():
     assert "total_concurrency" in REQUIRED_SECTIONS["budget"]
     assert "sampling_seed" in REQUIRED_SECTIONS["audit"]
     assert REQUIRED_SECTIONS["evidence_contract"] == ("required_links",)
+
+
+# -- mutation kill: campaign.py:155 drop_constant_element -------------------
+
+def test_both_directions_validate_and_an_unknown_one_refuses(tmp_path,
+                                                             capsys):
+    """Kill the mutant that deletes a member of _DIRECTIONS: BOTH documented
+    directions ("minimize", "maximize") must validate with rc 0, and a
+    direction outside the tuple must refuse naming the allowed set and the
+    offending value. Input that would make it fail: dropping "maximize"
+    from _DIRECTIONS refuses the maximize manifest below; dropping the
+    membership check lets a nonsense direction through.
+    """
+    for direction in ("minimize", "maximize"):
+        manifest = valid_manifest()
+        manifest["objective"]["direction"] = direction
+        rc, out_dir = _drive(tmp_path, manifest,
+                             out=f"run-{direction}")
+        captured = capsys.readouterr()
+        assert rc == 0, (
+            f"direction {direction!r} must validate; stderr: "
+            f"{captured.err}")
+        record = json.loads((out_dir / "run.json").read_text(
+            encoding="utf-8"))
+        assert record["campaign_manifest_hash"]
+
+    manifest = valid_manifest()
+    manifest["objective"]["direction"] = "minimise"
+    rc, out_dir = _drive(tmp_path, manifest, out="run-bad")
+    captured = capsys.readouterr()
+    assert rc == 4
+    assert "objective.direction must be one of" in captured.err
+    assert "minimise" in captured.err
+    assert not out_dir.exists()
+
+
+# -- mutation kill: campaign.py:188 drop_raise ------------------------------
+
+def test_a_manifest_that_is_not_an_object_refuses_as_a_manifest_error(
+        tmp_path, capsys):
+    """Kill the mutant that drops the non-dict raise at the top of
+    validate_manifest: a JSON list (or a bare string) manifest must refuse
+    with ManifestError naming 'must be a JSON object', exit 4, no output
+    directory. Input that would make it fail: without the raise, a list
+    manifest flows into the unknown-section loop and dies with a TypeError
+    (or iterates a string's characters), not a refusal.
+    """
+    for bad in ([1, 2, 3], "ethanol"):
+        path = tmp_path / "bad.json"
+        path.write_text(json.dumps(bad), encoding="utf-8")
+        out_dir = tmp_path / f"run-{type(bad).__name__}"
+        rc = main(["chemdarwin", "run", "--oracle", "qed", "--budget", "3",
+                   "--seed", "5", "--manifest", str(path),
+                   "--out", str(out_dir)])
+        captured = capsys.readouterr()
+        assert rc == 4, f"{bad!r} must refuse with exit 4, got {rc}"
+        assert "must be a JSON object" in captured.err
+        assert not out_dir.exists()
