@@ -24,6 +24,16 @@ import pytest
 
 from delfin.common import weddell_judge as wj
 from delfin.dashboard import weddell_check as wc
+from conftest import child_env
+
+
+def _private_home(env, tmp_path):
+    """The judge env with the private HOME of conftest.child_env, so a child
+    never resolves its ~/.delfin sinks against the real home."""
+    import os
+    private = child_env(tmp_path)
+    env.update({k: v for k, v in private.items() if os.environ.get(k) != v})
+    return env
 
 ETHANOL = [
     ("C", 0.000, 0.000, 0.000), ("C", 1.520, 0.000, 0.000), ("O", 2.010, 1.340, 0.000),
@@ -678,7 +688,7 @@ def test_every_module_the_judge_child_loads_is_in_the_cache_key(tmp_path):
     source it loaded is one the cache key hashes."""
     from pathlib import Path
     listed = {str(p) for p in wj._judge_source_files()}
-    env = wj._judge_child_env("best")
+    env = _private_home(wj._judge_child_env("best"), tmp_path)
     env.update(wj._THREAD_ENV)
     token = wj._write_pool(tmp_path, SMILES_CISPLATIN, env)
     one = tmp_path / "one.xyz"
@@ -1149,7 +1159,7 @@ def test_the_command_line_leaves_no_judge_child_when_it_is_killed(tmp_path, sign
     repo = Path(wj.__file__).resolve().parents[2]
     path = tmp_path / "ensemble.xyz"
     path.write_text(_ensemble(CISPLATIN, 600, seed=38))
-    env = dict(os.environ, PYTHONPATH=str(repo), OMP_NUM_THREADS="1")
+    env = _private_home(dict(os.environ, PYTHONPATH=str(repo), OMP_NUM_THREADS="1"), tmp_path)
     err = tmp_path / "err.txt"
     with open(err, "w") as err_fh:
         cli = subprocess.Popen([sys.executable, "-m", "delfin.cli_weddell_judge", str(path),
