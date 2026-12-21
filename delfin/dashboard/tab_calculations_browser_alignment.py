@@ -34,8 +34,6 @@ def _calc_parse_xyz_line(line):
     if len(parts) >= 5:
         index_patterns.append((1, 2, 3, 4))
     for sym_idx, x_idx, y_idx, z_idx in index_patterns:
-        if z_idx >= len(parts):
-            continue
         symbol_raw = re.sub(r'[^A-Za-z]', '', parts[sym_idx] or '')
         if not symbol_raw:
             continue
