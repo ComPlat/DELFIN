@@ -1968,6 +1968,9 @@ def _apply_preset_fills(config: Dict[str, Any]) -> None:
     if isinstance(fills, dict):
         for key, value in fills.items():
             config[key] = value
+        if fills.get('global_optimizer'):
+            from delfin.config import _apply_global_optimizer_compat
+            _apply_global_optimizer_compat(config)
 
 
 def _wants_constructor_funnel(config: Dict[str, Any], converter: str) -> bool:

@@ -34,8 +34,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+from ..state_file import read_json, write_json_atomic
 from . import landcheck, wave
 from .inspect import role_of
 from .person_holds import PROOF_HELD
@@ -90,9 +92,12 @@ def detached(argv: list[str], log: Path) -> int:
 
 
 def in_flight_pid(path: Path) -> bool:
-    """Whether the process that wrote ``path`` is still alive."""
+    """Whether the process ``path`` names still runs AND began before ``path``
+    was written: a pid handed out again later (a kernel thread included) is
+    not the duty the marker names (``wave.began_by``, as for a real run)."""
     try:
-        return wave.alive(int(path.read_text().strip()))
+        pid = int(path.read_text().strip())
+        return wave.alive(pid) and wave.began_by(pid, path.stat().st_mtime)
     except (OSError, ValueError):
         return False
 
@@ -116,6 +121,71 @@ def duty_cap() -> int:
         return max(1, int(land._swarm_settings().get("land_check_max_parallel") or 8))
     except (TypeError, ValueError):
         return 8
+
+
+#: The waiters for a duty slot, oldest first, at the swarm root (one file for
+#: every run, as the cap is one for every run).
+QUEUE_NAME = "duty_queue.json"
+#: The row a waiting duty gets; the tick's summary lists it under "moved".
+WAITING = "waiting for a duty slot"
+#: A waiter the tick has not asked about for this long is no longer waiting
+#: (its run left the tick): it must not hold the line for ever.
+STALE_S = 1800.0
+
+
+def _waiter_gone(w: dict, now: float) -> bool:
+    """A waiter that can no longer take a slot: not asked about lately, its
+    run gone or closed, its member final or running again."""
+    run, tid = str(w.get("run") or ""), str(w.get("tid") or "")
+    if now - float(w.get("asked") or 0) > STALE_S:
+        return True
+    try:
+        d = wave.run_dir(run)
+        if wave.land_closed(run) or (d / f"{tid}.final").exists():
+            return True
+        a = (wave.load_state(run).get("agents") or {}).get(tid)
+        return not isinstance(a, dict) or wave.member_alive(a)
+    except (wave.WaveError, OSError, TypeError, ValueError):
+        return True
+
+
+def duty_wait(run: str, tid: str) -> dict | None:
+    """The ONE gate before any detached duty starts (land check, re-measure,
+    builder proof): ``None`` when this duty may start now, else its wait row.
+
+    Measured 2026-12-21: only the builder proof and the re-measure asked the
+    cap; a lander's first land check did not, so 20 land checks ran at once
+    (load 377 on 384 cores) while an integrator's proof waited for hours.
+    The turns are fair: a duty that finds the cap full joins the queue
+    (:data:`QUEUE_NAME`, oldest first), and a free slot goes to the oldest
+    waiter that can still take it, whatever its kind.
+    """
+    now, path = time.time(), wave.run_dir(run).parent / QUEUE_NAME
+    got = read_json(path, default={})
+    queue = [w for w in (got.get("waiters") if isinstance(got, dict) else None) or []
+             if isinstance(w, dict)]
+    me = (run, tid)
+    queue = [w for w in queue
+             if (w.get("run"), w.get("tid")) == me or not _waiter_gone(w, now)]
+    keys = [(w.get("run"), w.get("tid")) for w in queue]
+    ahead = keys.index(me) if me in keys else len(queue)
+    if ahead < duty_cap() - duties_in_flight(run):
+        write_json_atomic(path, {"waiters": [w for k, w in zip(keys, queue) if k != me]})
+        return None
+    if me in keys:
+        queue[ahead]["asked"] = now
+    else:
+        queue.append({"run": run, "tid": tid, "since": now, "asked": now})
+    write_json_atomic(path, {"waiters": queue})
+    return {"id": tid, "did": f"{WAITING} ({ahead} ahead)",
+            "why": f"{duty_cap()} land duties already run in the swarm; "
+                   "a free slot goes to the oldest waiter"}
+
+
+def waits(rows) -> set[str]:
+    """The wait rows among a tick's stage rows, for its summary."""
+    return {str(r.get("did")) for r in rows or [] if isinstance(r, dict)
+            and str(r.get("did") or "").startswith(WAITING)}
 
 
 def start(run: str, tid: str, wt: Path, base: str) -> dict:
@@ -173,9 +243,9 @@ def gate(run: str, tid: str, wt: Path | None, text: str, *,
                 return None, text                       # nothing to prove here
         except (ValueError, RuntimeError, OSError):
             return None, text
-        if duties_in_flight(run) >= duty_cap():
-            return {"id": tid, "did": "builder proof waiting for a slot",
-                    "why": f"{duty_cap()} land duties already run in the swarm"}, text
+        wait = duty_wait(run, tid)
+        if wait is not None:
+            return wait, text
         starts = d / f"{tid}.proof_starts"
         seen = starts.read_text().split() if starts.exists() else []
         if seen.count(head) >= ROUNDS:
