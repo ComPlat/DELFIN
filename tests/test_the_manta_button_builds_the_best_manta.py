@@ -203,27 +203,26 @@ def _row_text(box):
     return " ".join(words)
 
 
-def test_the_settings_row_asks_only_what_a_chemist_decides():
+def test_the_settings_row_is_gone_and_the_defaults_hold(monkeypatch):
+    from delfin.dashboard import structure_editor as se
+
     part = _a_manta_editor()
-    shown = [w.description for w, visible in _row_controls(part.manta_settings_row) if visible]
-    assert shown == ["Sort by energy", "Optimise:"]
-    assert part.manta_opt.options == ("No", "Best 5", "All")
-    # The spin appears when an energy is computed, and only then.
-    part.manta_sort.value = True
-    assert part.manta_spin.layout.display == ""
-    part.manta_sort.value = False
-    assert part.manta_spin.layout.display == "none"
-    part.manta_opt.value = "Best 5"
-    assert part.manta_spin.layout.display == ""
+    # The user removed the row: no widgets, nothing exported under the name.
+    assert not hasattr(part, "manta_settings_row")
+    assert "manta_settings_row" not in part.exported
     for gone in ("manta_quality", "manta_seeds", "manta_max_iso", "manta_rank",
-                 "manta_det", "manta_m2", "manta_more"):
+                 "manta_det", "manta_m2", "manta_more", "manta_sort",
+                 "manta_opt", "manta_spin"):
         assert not hasattr(part, gone), gone
+    # What MANTA builds is today's default, unranked and unoptimised.
+    plain = se._manta_button_kwargs()
+    assert plain["rank"] is False and plain["opt_topn"] == -1
+    assert plain["spin"] == "auto"
 
 
 def test_the_rows_use_no_internal_names():
     part = _a_manta_editor()
-    part.manta_sort.value = True                   # the spin too
-    text = _row_text(part.manta_settings_row) + " " + _row_text(part.weddell_check_row)
+    text = _row_text(part.weddell_check_row)
     for internal in ("champion", "MANTA2", "rebuild", "seed", "Seed", "Quality",
                      "Determinism", "gfnff", "paper_2026", "Judge:"):
         assert internal not in text, internal
