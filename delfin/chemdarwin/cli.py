@@ -77,7 +77,14 @@ def run_cli(argv: list[str]) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     record = run.execute()
     path = run_record(record, out_dir)
+    # The evidence record behind each occupied cell: written by the run,
+    # readable without it. A reader (or a later operator) takes the
+    # displayed candidate and reproduces its lineage and measurement from
+    # these files; a run that cannot be reconstructed is not evidence.
+    from .evidence import write_evidence
+    evidence_path = write_evidence(record, out_dir)
     print(f"chemdarwin run written: {path}")
+    print(f"evidence written: {evidence_path}")
     if record.get("stopped") == "oracle_unavailable":
         # Not "the operators ran dry": this machine, or the policy, could not
         # measure. Exit 3, the code the `oracle` verb uses for the same case.
