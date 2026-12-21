@@ -4,7 +4,7 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	39067	delfin/agent/api_client.py
+module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
 module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
@@ -127,7 +127,7 @@ module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	26693	delfin/dashboard/tab_agent.py
+module	25241	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
 module	3501	delfin/dashboard/tab_orca_builder.py
