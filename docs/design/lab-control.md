@@ -309,12 +309,17 @@ resume.
 1. Write `delfin/lab/drivers/<name>.py`, a subclass of `Driver`: `read` (with
    the device's own timestamp), `write` (returns a command id), and
    `arm_watchdog` if the device has a timer.
-2. Register it in `drivers.REGISTRY` and move its name from `DRIVERS_PLANNED`
-   to `DRIVERS_IMPLEMENTED`.
-3. Add a row to `DEVICE_WATCHDOG_SUPPORT` and to §5.
-4. Give it a simulator twin, or a recorded-response fake, for tests. Tests
-   never touch hardware.
-5. The first run on real hardware is a separate step, and a person approves
+2. Add ONE row to `drivers.declared.DECLARED`: the name, `status`, the
+   `device_watchdog` sentence, and the module and factory that build it.
+   `drivers.REGISTRY`, `DEVICE_WATCHDOG_SUPPORT`, `DRIVERS_IMPLEMENTED` and
+   `DRIVERS_PLANNED` are all derived from that row, so there is no second
+   list to keep in step. A planned driver is a row with `status="planned"`
+   and no module.
+3. Give it a simulator twin, or a recorded-response fake, for tests. Tests
+   never touch hardware. Then give it its device, checks and one measured
+   domain classification in `tests/test_one_conformance_suite_covers_every_declared_driver.py`,
+   which runs every case over every declared driver.
+4. The first run on real hardware is a separate step, and a person approves
    the plan.
 
 ## 12. Phases

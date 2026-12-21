@@ -42,6 +42,7 @@ from pathlib import Path
 import fnmatch
 import json
 import os
+import re
 from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
 
@@ -253,12 +254,83 @@ def _refuse_secret_path(path: str) -> Optional[dict]:
 # The questions
 # ---------------------------------------------------------------------------
 
-def _find(args: dict, transport=None) -> dict:
-    """A collection with its contents, or a search across one.
+#: An InChIKey is 14 uppercase letters, a hyphen, 10 letters, a hyphen, and
+#: one character that is a letter or a digit (the protonation block). The
+#: InChI Trust's own format; the same shape the ontology's chemistry pack
+#: declares. Written here rather than imported from ``delfin.ontology``:
+#: the ontology is foundation step 1 and stays unmounted until step 3
+#: (``docs/ONTOLOGY.md``), which
+#: ``tests/test_the_foundation_ledger_records_the_ontology_as_step_one.py``
+#: measures.
+_INCHIKEY_RE = re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z0-9]$")
 
-    Two shapes, because a chemist asks two things: "what is in collection
-    X" (``collection``) and "which samples in X have no analysis" (a
-    filter, encoded as the search body the server takes).
+
+def _structure_key(args: dict) -> dict:
+    """The InChIKey a ``smiles=``/``inchikey=`` argument asks for.
+
+    Returns ``{"key": <27-char InChIKey>}``, or ``{"error": <sentence>}``
+    when there is no structure to search for and none could be derived.
+    ``{}`` (both arguments absent) means "no structure question at all" and
+    the caller searches by name as it always did.
+
+    WHY A ``SMILES`` IS CANONICALISED FIRST. The server stores one InChIKey
+    per molecule, so a SMILES is only useful once it is that same key: two
+    spellings of benzaldehyde (``O=Cc1ccccc1``, ``c1ccccc1C=O``) must reach
+    the server as ONE value, or a sample already in the notebook is "not
+    found" because the person typed the ring the other way round.
+
+    The parse is :func:`delfin.lab.scheme_check._species`, this package's
+    one RDKit parse-and-sanitise: it bounds the input, refuses a wildcard
+    atom, and answers without RDKit by saying what to install. Its verdict
+    already carries ``inchikey``. A structure it refuses is refused here
+    with its own sentence -- an unparseable SMILES sent to the server as a
+    string search would come back "no rows", which reads as "this molecule
+    is not in the notebook" when the truth is "that was not a molecule".
+
+    A caller-supplied ``inchikey=`` is checked for its SHAPE against
+    :data:`_INCHIKEY_RE` -- the InChI Trust's own form: 14 letters, a
+    hyphen, 10 letters, a hyphen, one letter-or-digit protonation block.
+    """
+    smiles = str(args.get("smiles") or "").strip()
+    wanted = str(args.get("inchikey") or "").strip().upper()
+    if not smiles and not wanted:
+        return {}
+    if smiles and wanted:
+        return {"error": "give smiles= or inchikey=, not both: one structure "
+                         "per search, so the answer cannot be about two"}
+    if wanted:
+        if not _INCHIKEY_RE.match(wanted):
+            return {"error": f"{wanted!r} is not an InChIKey "
+                             "(expected AAAAAAAAAAAAAA-BBBBBBBBBB-C)"}
+        return {"key": wanted}
+    from . import scheme_check
+    entry = scheme_check._species(smiles)
+    if not entry.get("ok"):
+        return {"error": f"not a structure RDKit can parse: "
+                         f"{entry.get('error') or 'unknown reason'}; nothing "
+                         "was searched. Send a valid SMILES, or the "
+                         "molecule's InChIKey as inchikey=."}
+    key = str(entry.get("inchikey") or "")
+    if not key:
+        return {"error": "RDKit parsed this SMILES but produced no InChIKey, "
+                         "so there is nothing to look it up by"}
+    return {"key": key, "canonical_smiles": entry.get("canonical_smiles"),
+            "formula": entry.get("formula")}
+
+
+def _find(args: dict, transport=None) -> dict:
+    """A collection with its contents, a search across one, or a STRUCTURE.
+
+    Three shapes, because a chemist asks three things: "what is in
+    collection X" (``collection``), "which samples in X have no analysis"
+    (a filter, encoded as the search body the server takes), and "is this
+    molecule already in the notebook, whatever it was called"
+    (``smiles``/``inchikey``).
+
+    The structure search is the third because a sample's NAME is the one
+    thing about it a person is free to choose: benzaldehyde bought in 2024
+    and made in 2026 are both the same molecule under two names, and the
+    question "do we already have this?" is about the molecule.
     """
     client = _client(transport)
     collection = str(args.get("collection") or "").strip()
@@ -278,21 +350,82 @@ def _find(args: dict, transport=None) -> dict:
     if query is not None and not isinstance(query, dict):
         return {"error": "query must be a JSON object"}
 
+    structure = _structure_key(args)
+    if structure.get("error"):
+        return {"error": structure["error"], "element": element}
+
     out: dict = {"element": element}
+    # ``resolved`` is the collection ROW the search is scoped to; the plain
+    # search below wants only its id, the structure search reports it.
+    resolved: Optional[dict] = None
     if collection:
-        row = eln_api.resolve_collection(client, collection)
-        out["collection"] = {"id": row.get("id"),
-                             "label": row.get("label") or row.get("name")}
-        body = dict(query or {})
-        body.setdefault("collection_id", row.get("id"))
+        resolved = eln_api.resolve_collection(client, collection)
+        out["collection"] = {"id": resolved.get("id"),
+                             "label": resolved.get("label")
+                                      or resolved.get("name")}
+    if structure:
+        # A search must name a collection the account can reach
+        # (``search_api.rb``: ``requires :collection_id``, and
+        # ``CollectionHelpers#set_var`` resolves it with
+        # ``Collection.accessible_for(current_user).find(c_id)``). When the
+        # person named none, the account's own root collection is the one
+        # that holds everything -- the locked ``All`` collection
+        # (``collection.rb``: ``label: 'All', is_locked: true``), which the
+        # collection listing serves like any other own collection. The row
+        # it resolved to is reported so the answer says what was searched.
+        if resolved is None:
+            resolved = _all_collection(client)
+            if resolved is not None:
+                out["collection"] = {"id": resolved.get("id"),
+                                     "label": resolved.get("label"),
+                                     "why": "no collection was named, so "
+                                            "the account's own 'All' "
+                                            "collection was searched"}
+        if resolved is None:
+            return {**out, "error": "no collection to search: name one with "
+                                    "collection=, or make sure the account "
+                                    "has its own 'All' collection",
+                    **_collections(client)}
+        out["structure"] = {"query_inchikey": structure["key"],
+                            "matched_by": "molecule.inchikey",
+                            "exact": "each row's own molecule.inchikey is "
+                                     "compared with this key; the server's "
+                                     "text search only narrows the "
+                                     "candidates"}
+        if structure.get("canonical_smiles"):
+            out["structure"]["query_smiles"] = structure["canonical_smiles"]
+        if structure.get("formula"):
+            out["structure"]["formula"] = structure["formula"]
+        body = eln_api.search_body(
+            collection_id=resolved.get("id"),
+            query=_structure_query(structure["key"]))
+        rows = client.search_all(element, body, max_pages=int(
+            args.get("max_pages") or 20))
+        return _structure_answer(element, rows, structure["key"], out)
+
+    if resolved is not None:
+        body = eln_api.search_body(collection_id=resolved.get("id"),
+                                   query=query)
     else:
-        body = dict(query or {})
+        # No collection was named: the body is still built by the one
+        # builder (the w277 rule both packages merge), so a query that
+        # carries its own ``collection_id`` keeps it. A search with
+        # neither is refused here, with the collections, rather than as
+        # the server's 400 (#1161).
+        body = eln_api.search_body(query=query)
     if body.get("collection_id") is None:
         # Refused here rather than by the server's 400: the answer names
         # the collections, so the next call can pick one.
         return {"error": "a search needs a collection: pass `collection` "
                          "(its name or id), one of those listed",
                 **_collections(client)}
+    # #1161's default selection rides with a search the caller gave no
+    # query of its own: the server requires the key (``requires
+    # :selection``), and the empty pattern answers the whole collection.
+    # A caller-supplied query keeps the selection it carried (the builder
+    # keeps it; see test_a_selection_the_caller_gave_is_kept).
+    if not body.get("selection"):
+        body["selection"] = dict(eln_api.DEFAULT_SELECTION)
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
     out["rows"] = _condense(element, rows)
@@ -322,6 +455,108 @@ def _collections(client) -> dict:
             "count": len(own) + len(shared)}
 
 
+def _all_collection(client) -> Optional[dict]:
+    """The account's own locked root collection, by its label ``All``.
+
+    ``collection.rb`` looks it up as
+    ``find_by(user_id: user_id, label: 'All', is_locked: true)``, so that
+    is the row this asks the listing for. ``None`` when the account has
+    none -- the caller then says which collections it DID see, rather than
+    searching nothing and answering "not in the notebook".
+    """
+    own = [row for row in ((client.collections() or {}).get("own") or [])
+           if isinstance(row, dict)]
+    for row in own:
+        if str(row.get("label") or "").strip().lower() == "all":
+            return row
+    return None
+
+
+def _structure_query(inchikey: str) -> dict:
+    """The search body that asks the server for this InChIKey's samples.
+
+    ``search_api.rb``'s ``:search_params`` nests the question under
+    ``selection``: ``search_by_method`` names the field to match and
+    ``name`` carries the value (``search_elements`` passes
+    ``params[:selection][:name]`` into ``Sample.search_by('inchikey', ...)``,
+    the ``pg_search_scope :search_by_inchikey`` on ``molecule.inchikey``).
+    """
+    return {"selection": {"search_by_method": "inchikey", "name": inchikey}}
+
+
+def _molecule_of(row: dict) -> Optional[dict]:
+    """The row's ``molecule`` as the entity exposes it, or None.
+
+    ``SampleEntity`` exposes ``molecule`` through ``Entities::MoleculeEntity``
+    only above sample detail level 0; below it the server answers exactly
+    ``{molecular_weight, exact_molecular_weight}`` and says nothing about
+    the structure. A dict without ``inchikey`` is therefore "this row does
+    not say", which is the third answer and not "no molecule".
+    """
+    molecule = row.get("molecule")
+    return molecule if isinstance(molecule, dict) else None
+
+
+def _structure_answer(element: str, rows: list, wanted: str,
+                      out: dict) -> dict:
+    """The answer to a structure search: what matched, and what could not say.
+
+    The server's answer is a CANDIDATE SET, never a proof of equality:
+    ``pg_search`` matches tokens, and the same scope is what a substring
+    search uses. So every row the server returned is compared on its own
+    ``molecule.inchikey`` here, and only an equal key is a match. A row
+    whose molecule the server withheld lands in ``undetermined`` with the
+    reason -- counting it as a match would be a guess, and counting it as
+    "absent" would be a wrong answer of the other kind.
+    """
+    matches: list = []
+    undetermined: list = []
+    for item in _condense(element, rows):
+        got = str(item.get("inchikey") or "").strip().upper()
+        if not got:
+            # ``_condense`` answers None for "the server did not say" and
+            # "" for "it said a molecule with no key"; neither can be
+            # compared, and neither is evidence of absence.
+            undetermined.append({**item, "why":
+                "the server did not give this row's molecule an InChIKey, "
+                "so it cannot be compared (a sample detail level of 0 "
+                "withholds the molecule); eln_read on this id, or a "
+                "collection with a higher detail level, answers it"})
+            continue
+        if got == wanted:
+            matches.append(item)
+        else:
+            # The server narrowed by tokens and this row is a different
+            # molecule that shares one. Named explicitly, so the count of
+            # candidates is visible next to the count of matches.
+            undetermined.append({**item, "why":
+                "the server returned this row as a candidate, but its "
+                "InChIKey differs from the one asked for"})
+    out["rows"] = matches
+    out["count"] = len(matches)
+    out["candidates"] = len(rows)
+    if undetermined:
+        out["undetermined"] = undetermined
+    out["population"] = (
+        f"{len(matches)} of {len(rows)} returned {element} carry the "
+        f"InChIKey {wanted}"
+        + (f" in collection {out['collection']['label']!r}"
+           if out.get("collection") else ""))
+    one = element[:-1] if element.endswith("s") else element
+    if matches:
+        out["answer"] = (f"{len(matches)} {one} with exactly this structure: "
+                         + ", ".join(str(m.get("name") or m.get("id"))
+                                     for m in matches))
+    elif rows:
+        out["answer"] = (f"none of the {len(rows)} rows the server returned "
+                         f"carries the InChIKey {wanted}")
+    else:
+        out["answer"] = (f"no {element} in this collection carries the "
+                         f"InChIKey {wanted}, or the collection holds none "
+                         "this account may read")
+    return out
+
+
 def _condense(element: str, rows: list) -> list:
     """The fields a chemist asks about, per row, from what the entity exposes.
 
@@ -346,6 +581,17 @@ def _condense(element: str, rows: list) -> list:
         }
         if element.startswith("sample"):
             item["sum_formula"] = row.get("sum_formula")
+            # The molecule the row carries, when it carries one. Three
+            # answers again: None (the server withheld it -- a sample detail
+            # level of 0 returns only two weights), a dict with
+            # ``inchikey``/``cano_smiles`` (what a structure search compares
+            # against and what a name search should show), or a dict without
+            # a key (the notebook has the row but no structure for it).
+            molecule = _molecule_of(row)
+            item["inchikey"] = (str(molecule.get("inchikey") or "")
+                                or None) if molecule is not None else None
+            if molecule is not None and molecule.get("cano_smiles"):
+                item["cano_smiles"] = molecule.get("cano_smiles")
             names = _analysis_names(row)
             # None is a THIRD answer, not an absence: the row does not say
             # whether this sample has an analysis, and reporting it as
@@ -451,6 +697,60 @@ def _pending(args: dict, transport=None) -> dict:
                      "cannot do it, and no permission mode can")}
 
 
+def _smiles_in(node, depth=0):
+    """Every SMILES a row carries, however it is spelled or nested.
+
+    ``smiles``, ``SMILES``, ``cano_smiles``, ``{"molecule": {"smiles":
+    ...}}``: reading only the key ``smiles`` let a differently spelled one
+    pass under a flag that was supposed to cover it (review of #1018). A row
+    may also be a BARE string (``{"reactants": ["CCO"]}``), which is yielded
+    as it is -- the caller decides whether it is a SMILES or an id.
+
+    A generator, so a caller that wants one structure does not walk a whole
+    material tree first. Depth-capped: the shape comes from a model's tool
+    call, and an arbitrarily deep one must not recurse the process away.
+    """
+    if depth > 6:
+        return
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(v, str) and "smiles" in str(k).lower():
+                yield v
+            elif isinstance(v, (dict, list, tuple)):
+                yield from _smiles_in(v, depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            yield from _smiles_in(v, depth + 1)
+
+
+def _ids_in(materials) -> list:
+    """The sample ids a reaction draft's ``materials`` already reference.
+
+    Two established shapes name an existing sample: a bare id
+    (``{"reactants": [11]}``, or ``["11"]`` -- the shape
+    ``eln_write.draft_body`` documents and the exporter writes), and the
+    object the route reads back (``{"reactants": [{"id": 11}]}``). A
+    material that names a SMILES instead references no element yet, which is
+    exactly the case the duplicate lookup exists for.
+    """
+    out: list = []
+    if not isinstance(materials, dict):
+        return out
+    for value in materials.values():
+        rows = value if isinstance(value, (list, tuple)) else [value]
+        for row in rows:
+            candidate = row.get("id") if isinstance(row, dict) else row
+            if isinstance(candidate, bool) or candidate is None:
+                continue
+            if isinstance(candidate, int):
+                out.append(candidate)
+            elif isinstance(candidate, str) and candidate.strip().isdigit():
+                out.append(int(candidate.strip()))
+    return out
+
+
 def _materials_beyond_checked_scheme(materials, verdict) -> list:
     """SMILES the written materials carry that the CHECKED scheme lacks.
 
@@ -472,22 +772,6 @@ def _materials_beyond_checked_scheme(materials, verdict) -> list:
         for entry in (verdict.get("species") or {}).get(side, []):
             if entry.get("ok"):
                 checked.add(entry.get("canonical_smiles") or entry["smiles"])
-    def _smiles_in(node, depth=0):
-        # Every SMILES a row carries, however it is spelled or nested:
-        # `smiles`, `SMILES`, `cano_smiles`, `{"molecule": {"smiles": ...}}`.
-        # Reading only the key `smiles` let a differently spelled one pass
-        # under the checked flag (review of #1018).
-        if depth > 6:
-            return
-        if isinstance(node, dict):
-            for k, v in node.items():
-                if isinstance(v, str) and "smiles" in str(k).lower():
-                    yield v
-                elif isinstance(v, (dict, list, tuple)):
-                    yield from _smiles_in(v, depth + 1)
-        elif isinstance(node, (list, tuple)):
-            for v in node:
-                yield from _smiles_in(v, depth + 1)
 
     out: list = []
     for value in materials.values():
@@ -504,6 +788,206 @@ def _materials_beyond_checked_scheme(materials, verdict) -> list:
             if canon not in checked:
                 out.append(smiles)
     return out
+
+
+def _material_smiles(materials) -> list:
+    """The SMILES a reaction draft's ``materials`` carry, deduplicated.
+
+    Every entry goes through :func:`_smiles_in`, so a material written as
+    ``{"smiles": "..."}``, ``{"SMILES": "..."}``, ``{"molecule": {...}}`` or a
+    bare ``"CCO"`` is found. A bare value that is really an id (``"11"``) is
+    not a SMILES and is skipped: the two shapes share a list, and a lookup
+    for the string ``"11"`` would ask the server about a structure nobody
+    wrote.
+    """
+    out: list = []
+    seen: set = set()
+    if not isinstance(materials, dict):
+        return out
+    for value in materials.values():
+        rows = value if isinstance(value, (list, tuple)) else [value]
+        for row in rows:
+            for smiles in _smiles_in(row):
+                if not isinstance(smiles, str):
+                    continue
+                text = smiles.strip()
+                if not text or text.isdigit() or text in seen:
+                    continue
+                seen.add(text)
+                out.append(text)
+    return out
+
+
+def _same_structure(a: str, b: str) -> bool:
+    """Do two spellings name one molecule? Canonical SMILES where RDKit can say.
+
+    ``scheme_check._species`` is the tree's ONE SMILES canonicaliser (it is
+    what the scheme check and the materials guard already compare with), so a
+    re-ordered spelling of a structure is not reported as two structures.
+    When a SMILES cannot be parsed there is no canonical form, and the two
+    are then NOT called the same: a duplicate a chemist is told to reuse must
+    not be a guess.
+    """
+    from . import scheme_check
+    left, right = scheme_check._species(a), scheme_check._species(b)
+    if not (left.get("ok") and right.get("ok")):
+        return False
+    canon_l = left.get("canonical_smiles") or left.get("smiles")
+    canon_r = right.get("canonical_smiles") or right.get("smiles")
+    return bool(canon_l) and canon_l == canon_r
+
+
+def _amount_of(row: dict) -> dict:
+    """``{"value": ..., "unit": ...}`` as the row states it, else null fields.
+
+    ``sample_api.rb`` declares ``target_amount_value`` and
+    ``target_amount_unit`` ``requires`` on a create, so a row created through
+    this client has both. A row that says neither is reported as null rather
+    than as zero: "no amount recorded" and "0 g" are different answers, and
+    the second one would be an invented measurement.
+    """
+    return {"value": row.get("target_amount_value"),
+            "unit": row.get("target_amount_unit")}
+
+
+def _formula_of(smiles: str) -> Optional[str]:
+    """The molecular formula of one SMILES, or None when it cannot be parsed."""
+    from . import scheme_check
+    entry = scheme_check._species(smiles)
+    return entry.get("formula") if entry.get("ok") else None
+
+
+#: How many rows one duplicate lookup may follow. The lookup runs before a
+#: write is filed, so it is a read on the critical path of every draft; a
+#: collection larger than this is not compared row by row on a guess.
+_DUPLICATE_MAX_PAGES = 5
+
+#: The collection columns that hold an element's SMILES. ``cano_smiles`` is
+#: Chemotion's canonical form; ``smiles`` is what a sample created from this
+#: client's own fields carries. Both are read, and which one a server answers
+#: with is not guessed at: a row with neither is compared by formula only.
+_STRUCTURE_KEYS = ("cano_smiles", "smiles")
+
+
+def _row_smiles(row: dict) -> str:
+    for key in _STRUCTURE_KEYS:
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _duplicates(client, element: str, collection_id, structures) -> list:
+    """The elements already in ``collection_id`` that name one of ``structures``.
+
+    This is the check that stops a second copy of a sample being filed as if
+    the first did not exist. It is a READ through the one search-body builder
+    (:func:`eln_api.search_body`), scoped to the target collection, and it
+    compares by CANONICAL SMILES -- so a different spelling of the same
+    molecule is found -- falling back to the molecular formula for a row whose
+    structure the entity does not expose as SMILES.
+
+    An EMPTY ``structures`` asks the server nothing: a draft that names no
+    structure cannot have a duplicate, and a lookup would be a round-trip on
+    every name-only draft that could not answer anything.
+
+    Each match is ``{"id", "name", "amount", "structure", "matched_by"}`` --
+    what the agent needs to say "this already exists, reuse it or create a
+    second one", and how it was matched, so a formula-only match is not
+    reported as if the structure had been compared.
+    """
+    wanted = [s for s in (structures or []) if isinstance(s, str) and s.strip()]
+    if not wanted:
+        return []
+    if collection_id is None or collection_id == "":
+        # No collection, no population: the server requires a collection_id on
+        # this route, and "everything you can see" is not the question a
+        # duplicate check asks (a sample in another collection is another
+        # sample, not the one this draft duplicates).
+        return []
+    from . import eln_api
+    body = eln_api.search_body(collection_id=collection_id)
+    rows = client.search_all(element, body, max_pages=_DUPLICATE_MAX_PAGES)
+    out: list = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        carried = _row_smiles(row)
+        matched_by = ""
+        if carried:
+            if any(_same_structure(carried, s) for s in wanted):
+                matched_by = "structure"
+        else:
+            # The entity exposed no SMILES. Compare the formula when BOTH
+            # sides have one; a formula is a weaker identity, so the answer
+            # says which comparison a chemist is being handed.
+            row_formula = str(row.get("sum_formula") or "").strip()
+            if row_formula:
+                for smiles in wanted:
+                    formula = _formula_of(smiles)
+                    if formula and formula == row_formula:
+                        matched_by = "formula"
+                        break
+        if not matched_by:
+            continue
+        out.append({
+            "id": row.get("id"),
+            "name": row.get("name") or row.get("short_label"),
+            "amount": _amount_of(row),
+            "structure": carried or str(row.get("sum_formula") or ""),
+            "matched_by": matched_by,
+        })
+    return out
+
+
+def _duplicate_refusal(kind: str, found: list) -> dict:
+    """The answer to a draft whose structure the collection already holds.
+
+    It is a REFUSAL in the shape the entry point uses (``code`` and
+    ``error``), and it files nothing: no approval request is created, so no
+    person is asked to approve a copy they did not want. What it carries is
+    what the agent needs to put the question to the chemist -- each existing
+    element's ``id``, ``name`` and ``amount``, and the two ways forward --
+    because the choice between "reuse the one you have" and "make a second
+    one" is the chemist's, not the tool's.
+
+    ``allow_duplicate`` is how the second way is taken: the same call with it
+    set is filed, and does not look again.
+    """
+    rows = [{"id": row.get("id"), "name": row.get("name"),
+             "amount": row.get("amount") or {"value": None, "unit": None}}
+            for row in found]
+
+    def _one(row: dict) -> str:
+        amount = row["amount"]
+        unit = amount.get("unit") or ""
+        quantity = (f"{amount.get('value')} {unit}".strip()
+                    if amount.get("value") is not None else "no amount recorded")
+        return f"{row['name']!r} (id {row['id']}, {quantity})"
+
+    by_formula = any(row.get("matched_by") == "formula" for row in found)
+    return {
+        "error": ("this " + str(kind) + " already exists in the target "
+                  "collection: " + "; ".join(_one(r) for r in rows)
+                  + ". Nothing was filed and nothing was sent. Ask the person "
+                  "whether to reuse the existing one or to create a second "
+                  "one."),
+        "code": "duplicate_found",
+        "element": kind,
+        "duplicates": rows,
+        "matched_by": ("formula" if by_formula else "structure"),
+        "note": ("The existing element was matched on its molecular formula, "
+                 "which is a weaker identity than the structure itself: "
+                 "confirm it is the same compound before reusing it."
+                 if by_formula else
+                 "The comparison is on the canonical structure, so a "
+                 "different spelling of the same molecule was found."),
+        "reuse": ("to reuse it, draft nothing: reference the existing sample "
+                  "by its id, which is how a reaction links a sample that "
+                  "already exists"),
+        "create_second": ("to create a second one anyway, repeat this call "
+                          "with allow_duplicate set to true"),
+    }
 
 
 def _draft(args: dict, permissions=None, transport=None) -> dict:
@@ -576,6 +1060,50 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
         fields["collection_id"] = row.get("id")
     mode = str(getattr(permissions, "mode", "") or "")
     session = str(getattr(permissions, "task_session_id", "") or "")
+    # BEFORE anything is filed: does this collection already hold what is
+    # about to be drafted? A chemist who asks for benzaldehyde twice wants
+    # the sample they already have, not a second copy of it -- and the one
+    # thing the approval step cannot repair is a duplicate nobody was told
+    # about, because the person approving sees a name and a quantity, not the
+    # rest of the collection.
+    #
+    # Never on the approval-carrying call: that call sends what a person
+    # already approved, and a check there could only refuse a draft they
+    # signed. It is also skipped when the caller asked to skip it, so a
+    # person who chose "create a second one" is not asked again in a loop.
+    if (not str(args.get("approval") or "").strip()
+            and not args.get("allow_duplicate")):
+        kind = str(element or "").strip().lower()
+        structures, elements = [], []
+        if kind.startswith("sample"):
+            # A sample's structure comes from the ``structure`` argument, NOT
+            # from ``fields``. ``fields`` is what gets SENT, and the create
+            # route's body is a shape a CAPTURE has to establish: adding a
+            # ``smiles`` key to it would make every sample draft
+            # ``refused_shape_unverified``, i.e. the duplicate check would
+            # have broken the write it exists to protect.
+            value = args.get("structure") or args.get("smiles")
+            if isinstance(value, str) and value.strip():
+                structures.append(value.strip())
+        elif kind.startswith("reaction"):
+            materials = fields.get("materials")
+            structures = _material_smiles(materials)
+            elements = _ids_in(materials)
+        if structures:
+            # A reaction's materials are SAMPLES: the structures a reaction
+            # references are the samples they are made of, so that is the
+            # collection to compare against. A sample draft is compared
+            # against samples too -- the same plural either way, named
+            # explicitly rather than derived from the element being drafted.
+            found = [row for row in
+                     _duplicates(client, "samples",
+                                 fields.get("collection_id"), structures)
+                     # A material that already names an existing sample by id
+                     # is being LINKED, as the person asked; reporting it as a
+                     # duplicate would refuse the very thing a reuse is.
+                     if row.get("id") not in elements]
+            if found:
+                return _duplicate_refusal(kind, found)
     try:
         return eln_write.create_draft(
             client, element, fields, approval=str(args.get("approval") or ""),
