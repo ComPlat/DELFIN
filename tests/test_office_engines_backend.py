@@ -380,3 +380,27 @@ def test_missing_bwrap_is_the_detect_refusal_reason(env, monkeypatch):
                         lambda name: None if name == "bwrap" else real_which(name))
     assert oe.detect("pdfcraft") is None
     assert "bwrap is not installed" in oe.describe_run("detect")
+
+def test_cage_probe_with_network_namespace_reports_fs_plus_net(monkeypatch):
+    """When the net-unshare probe succeeds, the cage is reported as fs+net.
+
+    Mutant: negating the returncode check sends a successful fs+net probe
+    down the no-network branch and reports "fs" instead.
+    """
+    monkeypatch.setattr(oe, "_probe_cache", {})
+    monkeypatch.setattr(
+        oe.shutil, "which",
+        lambda name: "/usr/bin/bwrap" if name == "bwrap" else "/bin/true")
+    runs = []
+
+    class Done:
+        returncode = 0
+        stderr = b""
+
+    def fake_run(argv, **kwargs):
+        runs.append(list(argv))
+        return Done()
+
+    monkeypatch.setattr(oe.subprocess, "run", fake_run)
+    assert oe._probe_bwrap() == ("fs+net", "")
+    assert any("--unshare-net" in r for r in runs)
