@@ -97,6 +97,18 @@ def resolved(run: str = "") -> tuple[str, str]:
     return python, refusal(python)
 
 
+def recorded(run: str = "") -> str:
+    """The interpreter ``run`` itself recorded, or ``""`` for none.
+
+    The composition point for a caller that also applies the per-repository
+    mapping (``land_routes.test_python``): the run's recorded choice wins,
+    the mapping decides when the run recorded none. Kept beside the refusal
+    so a caller composes both in one expression and never needs to import
+    this module's fallback layer twice.
+    """
+    return _field(run, "test_python")
+
+
 def require(run: str = "") -> str:
     """``for_run(run)``, or raise :class:`InterpreterUnavailable` naming it.
 

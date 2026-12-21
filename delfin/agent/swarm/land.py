@@ -1115,7 +1115,8 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 "package column (one row per package: the package, its test, its real run)")
     base_tree: str = ""
     # The RUN's interpreter ("red on the base, green here" needs it; a
-    # repository's own env is not this host's).
+    # repository's own env is not this host's): the run's recorded choice
+    # wins, else the per-repository mapping; refused, never swapped.
     python, unusable = gate_python.resolved(run)
     if unusable:
         return f"proof not measured: {unusable}"
@@ -1130,7 +1131,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(python, Path(wt), test, **test_cage(wt, run))
+            passed, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
@@ -1139,7 +1140,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(python, Path(base_tree), test, **test_cage(wt, run))
+            on_base, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -1242,8 +1243,8 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
     # The RUN's interpreter, never swapped: a repository whose tests need its
-    # own environment dies at collection on this host's (measured 2026-12-11:
-    # pytest exit 4 was reported as the branch's own failure).
+    # own environment dies at collection on this host (measured 2026-12-11:
+    # pytest exit 4, reported as the branch's own failure); recorded wins, else the mapping.
     python, unusable = gate_python.resolved(run)
     if unusable:
         return {"ok": False, "why": f"the tests were not run: {unusable}",
@@ -1309,7 +1310,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -1333,7 +1334,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # base result already counts as the branch's own.
             on_base: dict[str, str] = {}
             if on_base_side:
-                run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                         *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
                         base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -2533,8 +2534,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     python, unusable = gate_python.resolved(run)
     if unusable:
         return False, f"the branch's tests were not run: {unusable}"
-    for py, group, cage in ((python, main_tests, lambda: test_cage(wt, run)),
-                            (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
+    for py, group, cage in ((gate_python.recorded(run) or test_python(wt, run), main_tests, lambda: test_cage(wt, run)), (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
