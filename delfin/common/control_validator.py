@@ -1123,9 +1123,11 @@ def _as_global_optimizer(value: Any) -> str:
 #: orca-mlips plugins GOAT can run with (delfin/mlp_tools/orca_mlips.py).
 _GLOBAL_OPT_MLIP_BACKENDS = ("uma", "mace", "orb", "aimnet2")
 _GLOBAL_OPT_METHOD_HINT = (
-    "must be empty (GOAT with the xTB_method), mlip:uma, mlip:mace, mlip:orb "
+    "must be empty (GOAT with the xTB_method), an xTB keyword (XTB2, XTB1, XTB0, "
+    "XTBFF, GXTB), mlip:uma, mlip:mace, mlip:orb "
     "or mlip:aimnet2 (an orca-mlips MLIP through ORCA's ExtOpt)"
 )
+_GLOBAL_OPT_XTB_KEYWORDS = ("XTB2", "XTB1", "XTB0", "XTBFF", "GXTB")
 _MLIP_MODEL_TOKEN = re.compile(r"^[A-Za-z0-9_.+\-]{1,80}$")
 
 
@@ -1147,6 +1149,8 @@ def _as_global_opt_method(value: Any) -> str:
     head, sep, plugin = low.partition(":")
     if head == "mlip" and sep and plugin in _GLOBAL_OPT_MLIP_BACKENDS:
         return f"mlip:{plugin}"
+    if text.upper() in _GLOBAL_OPT_XTB_KEYWORDS:
+        return text.upper()
     raise ValueError(_GLOBAL_OPT_METHOD_HINT)
 
 
@@ -2234,6 +2238,38 @@ def _as_manta_opt(value: Any) -> str:
     return text
 
 
+_GUPPY_METHOD_KEYWORDS = {
+    "XTB2": "gfn2",
+    "XTB1": "gfn1",
+    "XTB0": "gfn0",
+    "XTBFF": "gfnff",
+    "GXTB": "gxtb",
+}
+
+
+def _as_guppy_method(value):
+    text = str(value or "").strip()
+    if not text:
+                                return "gfn2"
+    if text.upper() in _GUPPY_METHOD_KEYWORDS:
+                                return _GUPPY_METHOD_KEYWORDS[text.upper()]
+    return _as_manta_rank(text)
+
+
+_GUPPY_OPT_MAP = {"held_shell": "xtb_held_shell", "free": "xtb"}
+
+
+def _as_guppy_opt(value):
+    text = str(value or "").strip().lower()
+    if not text:
+        return "xtb"
+    if text in _GUPPY_OPT_MAP:
+        return _GUPPY_OPT_MAP[text]
+    if text in ("xtb", "xtb_held_shell", "none"):
+        return text
+    raise ValueError("must be held_shell, free or none")
+
+
 def _as_manta_refine(value: Any) -> str:
     """What the best of the optimised frames is handed to.
 
@@ -2407,8 +2443,7 @@ FUNNEL_PRESETS = {
     "FAST": {
         "smiles_converter": "AUTO",
         "SELECTION": "WEDDELL", "SELECTION_SCOPE": "ONE",
-        "MANTA_SCREEN": "none", "MANTA_OPT": "none", "MANTA_REFINE": "none",
-        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "1",
+        "MANTA_SCREEN": "none", "MANTA_OPT": "none", "MANTA_BRANCHES": "1",
     },
     "STANDARD": {
         "smiles_converter": "AUTO",
@@ -2418,15 +2453,52 @@ FUNNEL_PRESETS = {
         "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
         "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
         "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
-        "MANTA_REFINE": "goat", "MANTA_REFINE_TOPK": "3",
-        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "3",
+        "MANTA_BRANCHES": "1", "global_optimizer": "GOAT",
+        "global_opt_method": "XTB2",
     },
 }
 FUNNEL_PRESETS["THOROUGH"] = dict(
     FUNNEL_PRESETS["STANDARD"],
     AUTO_THOROUGH="yes", SELECTION_TOP_K="20", SELECTION_CONFORMERS_PER_ISOMER="3",
     MANTA_SCREEN_KEEP="20", MANTA_ENERGY_WINDOW="20", MANTA_SPIN_WINDOW="30",
-    MANTA_REFINE_TOPK="5", MANTA_BRANCHES="2", MANTA_SPIN_CARRY="4")
+    MANTA_BRANCHES="2")
+
+
+GUPPY_ALIAS_KEYS = {
+    "GUPPY_METHOD": "MANTA_SCREEN",
+    "GUPPY_OPT": "MANTA_OPT",
+    "GUPPY_KEEP": "MANTA_SCREEN_KEEP",
+}
+
+
+GUPPY_ALIAS_COERCERS = {
+    "GUPPY_METHOD": _as_guppy_method,
+    "GUPPY_OPT": _as_guppy_opt,
+    "GUPPY_KEEP": _as_manta_keep,
+}
+
+
+def resolve_manta_aliases(config, preset_filled_keys=None):
+    resolved = dict(config)
+    warnings = []
+    fills = {}
+    preset_filled_keys = preset_filled_keys or set()
+    for new_key, old_key in GUPPY_ALIAS_KEYS.items():
+        new_set = not _unset_control_value(config.get(new_key))
+        old_set = not _unset_control_value(config.get(old_key))
+        if new_set:
+            resolved[old_key] = GUPPY_ALIAS_COERCERS[new_key](config.get(new_key))
+            if old_set and old_key not in (preset_filled_keys or ()):
+                warnings.append(f"{new_key} wins over {old_key}: both set")
+            else:
+                fills[old_key] = resolved[old_key]
+        elif old_set:
+            resolved[old_key] = config.get(old_key)
+    if fills:
+        resolved["_alias_fills"] = fills
+    if warnings:
+           resolved["manta_alias_warnings"] = warnings
+    return resolved
 
 
 def _unset_control_value(value: Any) -> bool:
@@ -2496,6 +2568,18 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Legacy GUPPY key, read as a fallback by MANTA_RMSD_CUTOFF."),
     FieldSpec("GUPPY_ENERGY_WINDOW_KCAL", _as_non_negative_float, default=25.0,
              help="Legacy GUPPY key, read as a fallback by MANTA_ENERGY_WINDOW."),
+    # The new GUPPY spellings of the screen keys: aliases of the MANTA
+    # keys, resolved by resolve_manta_aliases (new wins, warns).
+    FieldSpec("GUPPY_METHOD", _as_guppy_method, default="",
+              help="New spelling of MANTA_SCREEN; ORCA keywords allowed.",
+              allowed="none, clash, gfnff, gfn0, gfn1, gfn2, gxtb, XTB2, XTB1, XTB0, XTBFF, GXTB"),
+    FieldSpec("GUPPY_OPT", _as_guppy_opt, default="",
+              help="New spelling of MANTA_OPT: how GUPPY relaxes the kept frames "
+                   "(held_shell = xTB with the metal shell held, free = plain xTB).",
+              allowed="held_shell, free, none (empty = xtb)"),
+    FieldSpec("GUPPY_KEEP", _as_manta_keep, default="",
+              help="New spelling of MANTA_SCREEN_KEEP.",
+              allowed="all, or a positive integer (empty = all)"),
     # MANTA: the builder.
     FieldSpec("MANTA_QUALITY", _as_manta_quality, default="extreme",
              help="How hard the builder searches: fast (12 seeds), normal (20), max (40), extreme (60). Seeds are independent placement attempts per coordination geometry; more of them find isomers the smaller counts miss, at close to linear cost. extreme is what the delfin-manta command line uses by default.",
@@ -2910,14 +2994,15 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # input unchanged). Not in the shipped template, like mlp_preopt.
     FieldSpec("global_opt_method", _as_global_opt_method, default="",
               help="Method GOAT optimises with: empty = the xTB_method "
-                   "(default), or mlip:uma | mlip:mace | mlip:orb | "
+                   "(default), an xTB keyword XTB2 | XTB1 | XTB0 | XTBFF | GXTB, "
+                   "or mlip:uma | mlip:mace | mlip:orb | "
                    "mlip:aimnet2 -- an orca-mlips machine-learned potential "
                    "through ORCA's ExtOpt, run inside the workflow's job (the "
                    "node needs the GPU for device=cuda). A screen: the "
                    "ensemble's MLIP energies are not final numbers. CREST "
                    "stays xTB-only. Weights: UMA gated (own HF login), MACE "
                    "non-commercial (Academic Software License).",
-              allowed="empty, or xtb/none/off for GOAT with the xTB method, or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
+              allowed="empty, or xtb/none/off for GOAT with the xTB method, an xTB keyword (XTB2, XTB1, XTB0, XTBFF, GXTB), or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
     FieldSpec("global_opt_mlip_provider", _as_global_opt_mlip_provider, default="auto",
               help="auto (default): orca-external-tools when installed with the "
                    "backend (one model server for the job), else orca-mlips; "
@@ -3195,6 +3280,7 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     filled_by_preset = preset_fills(config)
     for key, value in filled_by_preset.items():
         config[key] = value
+    config = resolve_manta_aliases(config, preset_filled_keys=set(filled_by_preset))
     validated: dict[str, Any] = dict(config)
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
@@ -3461,6 +3547,9 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     for note in _manta_funnel_notes(validated):
         logger.warning("CONTROL validation: %s", note)
+
+    for w in validated.get("manta_alias_warnings", []):
+        logger.warning("CONTROL validation: %s", w)
 
     for note in cross_key_consistency_notes(validated):
         logger.warning("CONTROL validation: %s", note)
