@@ -269,3 +269,229 @@ def test_optimise_all_marks_the_frames_it_moved_and_keeps_the_ticks(tab):
     assert labels == ['isomer A', 'isomer B (edited)', 'isomer C'], labels
     assert all(box.value for box in compute.frame_boxes)
     assert '(edited)' in compute.frame_boxes[1].description
+
+
+# ---------------------------------------------------------------------------
+# review 21.12.2026
+# ---------------------------------------------------------------------------
+
+_EDIT = 'O 0.000 0.000 0.100\nH 0.000 0.800 0.700\nH 0.000 -0.800 0.700'
+
+
+def test_a_refused_job_keeps_the_form_and_can_be_sent_again(tab, capsys):
+    """Frames 1-3, the queue refuses w_2: w_1 and w_3 go out, the form stays,
+    w_2 leaves no folder, only frame 2 is still ticked, and SUBMIT again
+    sends exactly w_2."""
+    refs, ctx = tab
+    refused = types.SimpleNamespace(returncode=1, stdout='', stderr='sbatch: no')
+    accepted = types.SimpleNamespace(returncode=0, stdout='Submitted batch job 7', stderr='')
+    calls, refuse = [], {'w_2'}
+    ctx.backend = types.SimpleNamespace(calls=calls, submit_delfin=lambda **kw: (
+        calls.append(kw), refused if kw['job_name'] in refuse else accepted)[1])
+    _built(refs)
+    assert refs['keep_input_checkbox'].value is False
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    compute.all_button.click()
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert 'Not submitted: w_2' in out and 'kept' in out, out
+    assert refs['coords_widget'].value != ''
+    assert len(refs['editor_state']['isomers']) == 3
+    assert not (ctx.calc_dir / 'w_2').exists()
+    assert (ctx.calc_dir / 'w_1').exists() and (ctx.calc_dir / 'w_3').exists()
+    assert compute.checked() == [2]
+    refuse.clear()
+    refs['handle_submit'](object())
+    assert [c['job_name'] for c in calls] == ['w_1', 'w_2', 'w_3', 'w_2'], _out(refs, capsys)
+    assert refs['coords_widget'].value == ''            # all out: cleared (Keep off)
+
+
+def test_a_folder_that_was_there_before_is_never_removed(tab, capsys):
+    refs, ctx = tab
+    ctx.backend = types.SimpleNamespace(calls=[], submit_delfin=lambda **kw: (
+        types.SimpleNamespace(returncode=1, stdout='', stderr='no')))
+    _built(refs)
+    refs['handle_submit'](object())
+    assert not (ctx.calc_dir / 'w').exists()            # made by this submit: gone
+    (ctx.calc_dir / 'w').mkdir()
+    (ctx.calc_dir / 'w' / 'keep.txt').write_text('mine')
+    refs['handle_submit'](object())                     # refused as taken, untouched
+    assert (ctx.calc_dir / 'w' / 'keep.txt').read_text() == 'mine'
+
+
+def _optimiser_that_waits(release):
+    def fake(xyz, method, **kw):
+        from delfin.dashboard import gfn_optimize as gfn
+        release.wait(20)
+        rows = gfn.atom_lines(xyz)
+        moved = '\n'.join('%s %.6f %s %s' % (r.split()[0], float(r.split()[1]) + 0.5,
+                                            r.split()[2], r.split()[3]) for r in rows)
+        return {'ok': True, 'xyz': '%d\n energy: -1.0\n%s\n' % (len(rows), moved),
+                'energy': -1.0, 'converged': True, 'status': 'converged', 'frames': None}
+    return fake
+
+
+def test_an_optimisation_does_not_land_in_the_frame_stepped_to(tab, monkeypatch):
+    """Optimise on frame 2, step to frame 3 while xtb runs: the step stops
+    the run, and neither frame 3 nor frame 2 takes its answer."""
+    import threading
+    from delfin.dashboard import tab_submit
+    refs, _ctx = tab
+    release = threading.Event()
+    monkeypatch.setattr(tab_submit._gfn, 'find_binary', lambda _m=None: '/x/xtb')
+    monkeypatch.setattr(tab_submit._gfn, 'optimize_with_gfn', _optimiser_that_waits(release))
+    _built(refs)
+    state = refs['editor_state']
+    refs['isomer_next_btn'].click()                     # frame 2
+    refs['submit_ff_dd'].value = 'gfn2'
+    refs['submit_optimize_btn'].value = True
+    worker = state.get('optimize_thread')
+    refs['isomer_next_btn'].click()                     # frame 3, xtb still running
+    release.set()
+    if worker is not None:
+        worker.join(20)
+    import time
+    time.sleep(0.3)
+    assert _body(state['isomers'][2][0]) == _body(_FRAMES[2][0])
+    assert _body(state['isomers'][1][0]) == _body(_FRAMES[1][0])
+    assert _body(refs['coords_widget'].value) == _body(_FRAMES[2][0])
+    assert not any('(edited)' in entry[2] for entry in state['isomers'])
+
+
+def test_reset_right_after_a_build_goes_back_to_frame_one(tab):
+    refs, _ctx = tab
+    _built(refs)
+    state = refs['editor_state']
+    _viewer_edits_the_frame_on_screen(refs, _EDIT)       # frame 1, no step first
+    refs['submit_reset_btn'].click()
+    assert len(state['isomers']) == 3
+    assert _body(refs['coords_widget'].value) == _body(_FRAMES[0][0])
+    assert _body(state['isomers'][0][0]) == _body(_FRAMES[0][0])
+    assert '(edited)' not in state['isomers'][0][2]
+
+
+def test_undo_to_the_bottom_right_after_a_build_keeps_the_frames(tab):
+    refs, _ctx = tab
+    _built(refs)
+    state = refs['editor_state']
+    _viewer_edits_the_frame_on_screen(refs, _EDIT)
+    refs['submit_manip_undo_btn'].click()
+    assert len(state['isomers']) == 3
+    assert _body(state['isomers'][0][0]) == _body(_FRAMES[0][0])
+
+
+def test_sort_frames_carries_the_ticks_with_their_frames(tab, capsys):
+    refs, ctx = tab
+    _built(refs)
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    compute.none_button.click()
+    compute.frame_boxes[1].value = True                 # isomer B
+    compute.frame_boxes[2].value = True                 # isomer C
+    state = refs['editor_state']
+    iso = state['isomers']
+    state['isomer_index'] = 1
+    state['isomers'] = [iso[2], iso[0], iso[1]]         # what SORT FRAMES does
+    refs['isomer_prev_btn'].click()                     # ... and _isomer_stepped_to(0)
+    ticked = [box.description for box in compute.frame_boxes if box.value]
+    assert sorted(ticked) == ['1. isomer C', '3. isomer B'], ticked
+    refs['handle_submit'](object())
+    assert sorted(c['job_name'] for c in ctx.backend.calls) == ['w_1', 'w_3'], _out(refs, capsys)
+    assert _body((ctx.calc_dir / 'w_1' / 'input.txt').read_text()) == _body(_FRAMES[2][0])
+
+
+def test_ticks_that_cannot_follow_are_taken_off_and_said(tab):
+    refs, _ctx = tab
+    _built(refs)
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    compute.all_button.click()
+    other = [(_EDIT, 3, entry[2]) if k == 0 else entry for k, entry in enumerate(_FRAMES)]
+    refs['offer_isomers']([other[1], other[0], other[2]])
+    assert not any(box.value for box in compute.frame_boxes)
+    assert 'tick the frames' in compute.plan.value
+
+
+def test_the_edited_mark_goes_when_the_geometry_is_back(tab):
+    refs, _ctx = tab
+    _built(refs)
+    state = refs['editor_state']
+    refs['isomer_next_btn'].click()
+    _viewer_edits_the_frame_on_screen(refs, _EDIT)
+    assert '(edited)' in state['isomers'][1][2]
+    refs['submit_reset_btn'].click()
+    assert '(edited)' not in state['isomers'][1][2]
+    assert '(edited)' not in refs['isomer_label'].value
+    # A write that changes nothing (spacing, a new comment line) is no edit.
+    _viewer_edits_the_frame_on_screen(
+        refs, _FRAMES[1][0].replace(' 0.760', '  0.7600'))
+    assert '(edited)' not in state['isomers'][1][2]
+    assert '(edited)' not in refs['compute'].frame_boxes[1].description
+
+
+def test_an_index_from_a_longer_list_still_ticks_a_frame(tab):
+    refs, _ctx = tab
+    _built(refs)
+    refs['isomer_next_btn'].click()
+    refs['isomer_next_btn'].click()                     # frame 3
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    refs['offer_isomers'](list(_FRAMES[:2]))
+    assert sum(box.value for box in compute.frame_boxes) == 1
+
+
+def test_a_changed_molecule_no_longer_carries_the_build_smiles(tab, capsys):
+    refs, ctx = tab
+    _built(refs)
+    state = refs['editor_state']
+    # A pure geometry edit of frame 1 keeps SMILES=O.
+    _viewer_edits_the_frame_on_screen(refs, _EDIT)
+    # Frame 2 loses an atom: it is not the molecule of the SMILES any more.
+    refs['isomer_next_btn'].click()
+    state['structure_edit_inflight'] = True
+    try:
+        refs['coords_widget'].value = '2\nan atom deleted\nO 0 0 0\nH 0 0.76 0.59'
+    finally:
+        state['structure_edit_inflight'] = False
+    # Frame 3: same atoms, a bond drawn by hand.
+    refs['isomer_next_btn'].click()
+    state['bond_edits'] = {(1, 2): 1}
+    _viewer_edits_the_frame_on_screen(refs, _EDIT)
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    compute.all_button.click()
+    refs['handle_submit'](object())
+    assert len(ctx.backend.calls) == 3, _out(refs, capsys)
+    control = {k: (ctx.calc_dir / f'w_{k}' / 'CONTROL.txt').read_text() for k in (1, 2, 3)}
+    assert 'SMILES=O' in control[1]
+    assert 'SMILES=' not in control[2] and 'SMILES=' not in control[3]
+
+
+def test_the_agent_submits_the_frame_on_screen_whatever_the_row_says(tab, capsys):
+    refs, ctx = tab
+    _built(refs)
+    compute = refs['compute']
+    compute.buttons['frames'].value = True
+    compute.all_button.click()
+    refs['handle_submit'](None)                         # the agent's /submit
+    assert [c['job_name'] for c in ctx.backend.calls] == ['w'], _out(refs, capsys)
+
+
+def test_fukui_still_writes_its_job_and_starts_fresh(tab, capsys):
+    """Fukui, moved into submit_fukui.py: the job folder, its settings, the
+    queue call, and the name and the box cleared after it."""
+    import json
+    refs, ctx = tab
+    _built(refs)
+    refs['calculation_widget'].value = 'fukui'
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert len(ctx.backend.calls) == 1, out
+    call = ctx.backend.calls[0]
+    assert call['mode'] == 'fukui' and call['job_name'] == 'w'
+    settings = json.loads((ctx.calc_dir / 'w' / 'fukui_settings.json').read_text())
+    assert settings['input_type'] == 'xyz' and settings['pre_opt'] is False
+    assert _body((ctx.calc_dir / 'w' / 'input.txt').read_text()) == _body(_FRAMES[0][0])
+    assert 'Submitted Fukui job w' in out
+    assert refs['job_name_widget'].value == '' and refs['coords_widget'].value == ''

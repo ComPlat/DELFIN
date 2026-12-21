@@ -37,9 +37,18 @@ _CHOICES = (
 )
 
 
-def edited(label: str) -> str:
+def unedited(label: str) -> str:
     label = str(label or '')
-    return label if label.endswith(EDITED) else label + EDITED
+    return label[:-len(EDITED)] if label.endswith(EDITED) else label
+
+
+def edited(label: str) -> str:
+    return unedited(label) + EDITED
+
+
+def labelled(label: str, is_edited: bool) -> str:
+    """The label with the edited mark exactly when the frame is edited."""
+    return edited(label) if is_edited else unedited(label)
 
 
 def numbered(index: int, label: str) -> str:
@@ -47,28 +56,92 @@ def numbered(index: int, label: str) -> str:
     return f'{index + 1}. {label or f"Isomer {index + 1}"}'
 
 
-def keep_in_frame(isomers: list, index: int, rows: Sequence[str],
-                  mark: Optional[bool] = True) -> None:
-    """Frame *index* becomes the atom *rows*; *mark* marks it edited
-    (``None`` leaves the label as it is)."""
+def geometry_key(rows: Sequence[str]) -> tuple:
+    """Atom lines as (element, x, y, z) rounded to 0.001 A: two writes of one
+    geometry compare equal whatever their spacing or comment line."""
+    key = []
+    for row in rows:
+        parts = str(row).split()
+        try:
+            key.append((parts[0], round(float(parts[1]), 3) + 0.0,
+                        round(float(parts[2]), 3) + 0.0, round(float(parts[3]), 3) + 0.0))
+        except (IndexError, ValueError):
+            key.append((' '.join(parts), 0.0, 0.0, 0.0))
+    return tuple(key)
+
+
+def elements_of(key: tuple) -> tuple:
+    return tuple(atom[0] for atom in key)
+
+
+def new_frame_record(key: tuple) -> dict:
+    """What a frame was built as: its geometry, and whether it still is the
+    molecule of the build SMILES (False once atoms, elements or bonds change)."""
+    return {'original': key, 'smiles': True}
+
+
+def keep_in_frame(isomers: list, index: int, rows: Sequence[str], record: dict,
+                  constitution_changed: bool = False) -> None:
+    """Frame *index* becomes the atom *rows*. The edited mark is shown only
+    while the geometry differs from what was built; the build SMILES stays
+    with the frame unless the edit changed what the molecule is."""
+    key = geometry_key(rows)
+    if key == record['original']:
+        record['smiles'] = True
+    elif constitution_changed or elements_of(key) != elements_of(record['original']):
+        record['smiles'] = False
     _old, _count, label = isomers[index]
-    label = str(label or '')
-    if mark:
-        label = edited(label)
-    isomers[index] = ('\n'.join(rows), len(rows), label)
+    isomers[index] = ('\n'.join(rows), len(rows),
+                      labelled(label, key != record['original']))
 
 
-def mark_what_a_run_changed(before: Sequence, after: list,
-                            atom_lines: Callable[[str], List[str]]) -> None:
-    """Optimise all hands back every frame at once: a frame whose geometry
-    differs from the one it was handed is marked edited."""
-    if len(before) != len(after):
-        return
-    for k, (old, new) in enumerate(zip(before, after)):
-        same = ([' '.join(r.split()) for r in atom_lines(old[0])]
-                == [' '.join(r.split()) for r in atom_lines(new[0])])
-        if not same:
-            after[k] = (new[0], new[1], edited(new[2]))
+def relabel(isomers: list, records: Sequence[dict],
+            atom_lines: Callable[[str], List[str]]) -> None:
+    """Every frame's edited mark, from its geometry against what was built."""
+    for k, (entry, record) in enumerate(zip(isomers, records)):
+        changed = geometry_key(atom_lines(entry[0])) != record['original']
+        label = labelled(entry[2], changed)
+        if label != entry[2]:
+            isomers[k] = (entry[0], entry[1], label)
+
+
+def follow_the_frames(old_items: Sequence, old_records: Sequence[dict],
+                      old_ticks: Sequence[bool], new_items: Sequence,
+                      atom_lines: Callable[[str], List[str]], *, from_run: bool):
+    """A new frame list, and what of the old one goes with it.
+
+    Returns ``(records, ticks, note)``. *from_run*: Optimise all handed the
+    same frames back in the same order -- everything stays by position. The
+    same geometries in another order (SORT FRAMES): records and ticks follow
+    their geometry. Anything else is a new set of frames (a BUILD): new
+    records, and ``ticks`` None for the caller to tick the frame on screen --
+    unless it looks like the old set re-ordered and the ticks cannot be
+    matched, when every tick is taken off and *note* says so, rather than
+    send a different set than the one ticked.
+    """
+    n = len(new_items)
+    keys_new = [geometry_key(atom_lines(entry[0])) for entry in new_items]
+    aligned = len(old_items) == n and len(old_records) == n
+    ticks_aligned = list(old_ticks) if len(old_ticks) == n else None
+    if from_run and aligned:
+        return [dict(record) for record in old_records], ticks_aligned, ''
+    keys_old = [geometry_key(atom_lines(entry[0])) for entry in old_items]
+    if aligned and n and sorted(map(repr, keys_old)) == sorted(map(repr, keys_new)):
+        unused = list(range(n))
+        records, ticks = [], []
+        for key in keys_new:
+            j = next(j for j in unused if keys_old[j] == key)
+            unused.remove(j)
+            records.append(old_records[j])
+            ticks.append(bool(ticks_aligned[j]) if ticks_aligned else False)
+        return records, ticks, ''
+    records = [new_frame_record(key) for key in keys_new]
+    same_names = (len(old_items) == n and n and sorted(unedited(e[2]) for e in old_items)
+                  == sorted(unedited(e[2]) for e in new_items))
+    if same_names and any(old_ticks):
+        return records, [False] * n, ('The frames changed and the ticks could not follow '
+                                      'them: tick the frames to compute again.')
+    return records, None, ''
 
 
 def plan_html(names: Sequence[str], taken: Iterable[str] = (), note: str = '') -> str:
@@ -165,15 +238,21 @@ class ComputeChoice:
             self.choose_option(SHOWN)
 
     # -- the frames ------------------------------------------------------
-    def show_frames(self, labels: Sequence[str], shown: int, *, new_list: bool) -> None:
-        """The list follows the frames: a new list (a new BUILD) starts with
-        the frame on screen ticked; the same list keeps its ticks and takes
-        the labels (an edited mark) as they are now."""
+    def show_frames(self, labels: Sequence[str], shown: int, *, new_list: bool,
+                    ticks: Optional[Sequence[bool]] = None) -> None:
+        """The list follows the frames: a new list starts with *ticks* (the
+        ones carried over), or else with the frame on screen ticked; the same
+        list keeps its ticks and takes the labels (an edited mark) as they
+        are now."""
         names = [numbered(k, label) for k, label in enumerate(labels)]
         if new_list or len(names) != len(self.frame_boxes):
+            if ticks is None or len(ticks) != len(names):
+                # An index left over from a longer list still means a frame.
+                on = shown % len(names) if names else -1
+                ticks = [k == on for k in range(len(names))]
             boxes = []
             for k, name in enumerate(names):
-                box = widgets.Checkbox(value=(k == shown), description=name, indent=False,
+                box = widgets.Checkbox(value=bool(ticks[k]), description=name, indent=False,
                                        layout=widgets.Layout(width='auto'))
                 box.observe(lambda _c: self._on_change(), names='value')
                 boxes.append(box)
@@ -187,6 +266,15 @@ class ComputeChoice:
     def checked(self) -> List[int]:
         """The ticked frames, numbered from 1."""
         return [k + 1 for k, box in enumerate(self.frame_boxes) if box.value]
+
+    def tick_states(self) -> List[bool]:
+        return [bool(box.value) for box in self.frame_boxes]
+
+    def untick(self, numbers: Iterable[int]) -> None:
+        """Take the ticks off frames *numbers* (from 1): the ones already sent."""
+        for number in numbers:
+            if 0 < number <= len(self.frame_boxes):
+                self.frame_boxes[number - 1].value = False
 
     def _tick_all(self, on: bool) -> None:
         for box in self.frame_boxes:

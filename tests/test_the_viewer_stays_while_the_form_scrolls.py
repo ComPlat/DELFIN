@@ -19,8 +19,11 @@ left form. What the rules here rest on is measured, not assumed
 """
 from pathlib import Path
 
-SRC = (Path(__file__).resolve().parents[1]
-       / "delfin" / "dashboard" / "tab_submit.py").read_text(encoding="utf-8")
+# The tab, and its style sheet, which moved into submit_css.py to keep the tab
+# within its size budget.
+SRC = "\n".join(
+    (Path(__file__).resolve().parents[1] / "delfin" / "dashboard" / name)
+    .read_text(encoding="utf-8") for name in ("tab_submit.py", "submit_css.py"))
 FLAT = " ".join(SRC.split())
 
 

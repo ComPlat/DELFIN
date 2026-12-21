@@ -218,3 +218,11 @@ def test_score_header_names_the_field_that_backs_it():
     html = wc.check_html(_result(frames), scope_id=None, shown_index=0)
     assert "gate score" not in html
     assert "score" in html
+
+
+def test_a_long_report_scrolls_in_its_own_box():
+    """A long WEDDELL report made the Submit page very long (user, 21.12.2026)."""
+    from delfin.dashboard import weddell_check as wc
+    style = wc._STYLE
+    assert 'max-height:420px;overflow-y:auto' in style
+    assert '.delfin-weddell .wd-head{position:sticky;top:0' in style

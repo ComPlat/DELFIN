@@ -425,7 +425,11 @@ def _hover(scope_id: Optional[str], atoms: Sequence[int], names: Sequence[str]) 
 #: lights up under the pointer, a kept one stays lit.
 _STYLE = (
     "<style>"
-    ".delfin-weddell{font-size:13px;line-height:1.4;max-width:760px}"
+    ".delfin-weddell{font-size:13px;line-height:1.4;max-width:760px;"
+    # A long report scrolls in its own box instead of making the page long
+    # (user, 21.12.2026); the verdict line stays on top while it scrolls.
+    "max-height:420px;overflow-y:auto;overscroll-behavior:contain;padding-right:4px}"
+    ".delfin-weddell .wd-head{position:sticky;top:0;background:#fff;z-index:1}"
     ".delfin-weddell .wd-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}"
     ".delfin-weddell .wd-verdict{font-size:15px;font-weight:bold;margin:4px 0 6px}"
     ".delfin-weddell .wd-group{font-size:10px;font-weight:600;text-transform:uppercase;"

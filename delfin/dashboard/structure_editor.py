@@ -39,6 +39,7 @@ from . import editor_journal as _journal_mod
 from . import gfn_optimize as _gfn
 from . import ketcher as _ketcher
 from . import ketcher_panel as _ketcher_panel
+from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
 from . import scan_profile as _scan_profile
@@ -21747,6 +21748,30 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _show_isomer_label(index)
 
         xyz_data = f'{num_atoms}\nIsomer: {label}\n{xyz_string}'
+
+        # Keep converted_xyz_cache in sync for submit
+        state['converted_xyz_cache']['xyz'] = xyz_string
+
+        # Into the box without the tab drawing it again -- it is drawn just
+        # below. Unobserving the tab's own handler is not open to the editor:
+        # it is handed a way to ask for a redraw, not the function the tab
+        # registered, and taking the wrong one off the box throws. A flag both
+        # hosts honour costs nothing and works for either.
+        #
+        # Before the drawing, because the drawing is where a structure that
+        # has just arrived seeds its history: drawn first, the first frame of
+        # a BUILD was remembered as the SMILES still standing in the box, and
+        # Reset (or Undo to the bottom) put that SMILES back and the frames
+        # were gone (review 21.12.2026).
+        state['editor_quiet'] = True
+        try:
+            coords_widget.value = (
+                f'{num_atoms}\nConverted from SMILES (isomer: {label})\n{xyz_string}')
+        finally:
+            state['editor_quiet'] = False
+        if state.get('history_seed_pending'):
+            # And what Reset goes back to, the same structure.
+            state['pristine_coords'] = coords_widget.value
         if not drawn:
             _replace_mol_output_view(xyz_data)
 
@@ -21754,21 +21779,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         state['current_xyz_for_copy'] = {'content': xyz_data}
         xyz_copy_btn.disabled = False
         xyz_copy_status.value = '<span style="color:#388e3c;">XYZ ready to copy</span>'
-
-        # Keep converted_xyz_cache in sync for submit
-        state['converted_xyz_cache']['xyz'] = xyz_string
-
-        # Into the box without the tab drawing it again -- it is on screen
-        # already. Unobserving the tab's own handler is not open to the editor:
-        # it is handed a way to ask for a redraw, not the function the tab
-        # registered, and taking the wrong one off the box throws. A flag both
-        # hosts honour costs nothing and works for either.
-        state['editor_quiet'] = True
-        try:
-            coords_widget.value = (
-                f'{num_atoms}\nConverted from SMILES (isomer: {label})\n{xyz_string}')
-        finally:
-            state['editor_quiet'] = False
         # Another isomer is another structure: a running field belongs to the
         # one its parameters were worked out for.
         structure_changed()
@@ -21789,8 +21799,21 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         Only the stepper does this. An optimisation of every frame hands its
         results back through the same shower, and there the entry from before
         the run is exactly what Undo has to reach.
+
+        And what was running on the frame being left stops, the way Undo and
+        Reset stop it: an optimisation of frame 2 that answered after a step
+        to frame 3 wrote frame 2's geometry over frame 3 (review 21.12.2026).
+        Optimise all is the exception -- it hands every frame back to its own
+        place, whichever one is on screen.
         """
+        aside = ''
+        if not (state.get('optimize_every_frame')
+                and state.get('optimize_run') is not None):
+            aside = _stop_what_is_running()
         _show_isomer_at_index(index)
+        if aside:
+            _set_mol_status('Another frame:' + aside.replace(
+                'the structure you took back', 'the frame you left'))
         state['history'] = []
         _remember('the structure as it was loaded')
         # And what Reset goes back to, for the same reason.
@@ -22295,58 +22318,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_draw_update_btn.layout.display = '' if (drawn and ready) else 'none'
         if by_toggle:
             submit_draw_open_btn.layout.display = 'none'
-
-    #: Keep the pane where it is while the editor loads.
-    #:
-    #: Opening DRAW does not move anything: the frame appears below the button
-    #: and the button stays put.  Two to three seconds later Ketcher finishes
-    #: loading inside the frame and takes the focus, and the browser scrolls
-    #: the frame into view.  Measured: at +1.2 s the pane was still at 0 with
-    #: the button 538 px down the viewport; at +3 s the pane was at 654 and the
-    #: button at -116, off the top of the screen.
-    #:
-    #: So the first scroll within six seconds of opening is undone, and then
-    #: the hold is gone -- one correction, not a clamp.  A clamp was tried and
-    #: is worse than the jump: it also swallowed the user's own scrolling, and
-    #: whether their wheel released it depended on what the pointer happened to
-    #: be over. At most one deliberate scroll in those six seconds is undone,
-    #: and the next one stands.
-    _KETCHER_SCROLL_HOLD_JS = """
-    (function() {
-        var found = null;
-        var buttons = document.querySelectorAll('button');
-        for (var i = 0; i < buttons.length; i++) {
-            if ((buttons[i].textContent || '').trim() === 'DRAW') {
-                found = buttons[i];
-                break;
-            }
-        }
-        if (!found) return;
-        var pane = found.parentElement;
-        while (pane && pane !== document.body) {
-            var how = window.getComputedStyle(pane);
-            if (/(auto|scroll)/.test(how.overflowY)
-                && pane.scrollHeight > pane.clientHeight + 4) break;
-            pane = pane.parentElement;
-        }
-        if (!pane || pane === document.body) pane = document.scrollingElement;
-        if (!pane) return;
-        if (window.__delfinDrawScrollRelease) window.__delfinDrawScrollRelease();
-        var keep = pane.scrollTop;
-        var timer = window.setTimeout(release, 6000);
-        function release() {
-            window.clearTimeout(timer);
-            pane.removeEventListener('scroll', onScroll);
-            window.__delfinDrawScrollRelease = null;
-        }
-        function onScroll() {
-            release();
-            if (pane.scrollTop !== keep) pane.scrollTop = keep;
-        }
-        pane.addEventListener('scroll', onScroll);
-        window.__delfinDrawScrollRelease = release;
-    })();
-        """
 
     #: Hand the keys to the editor when the pointer is on it.
     #:
