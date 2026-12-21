@@ -38,12 +38,20 @@ def store(tmp_path, monkeypatch):
     monkeypatch.delenv(MARKER, raising=False)
     from delfin.agent import trust_store
     monkeypatch.setattr(trust_store, "store_dir",
-                        lambda: tmp_path / "state" / "trust_store")
+                        lambda: tmp_path / "trust_store")
     trust_store.forget_cached_keys()
     SE.clear()
     yield tmp_path / "trust_store"
     trust_store.forget_cached_keys()
     SE.clear()
+
+
+def test_the_fixture_yields_the_store_the_key_is_written_to(tmp_path, store):
+    """The ``store`` fixture names the directory the key really lands in."""
+    _write(_log(tmp_path), 1)
+    assert (store / "account.key").exists(), sorted(
+        str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
+
 
 def _now_ts() -> str:
     """A timestamp in the current ISO week. The log rotates weekly when the
