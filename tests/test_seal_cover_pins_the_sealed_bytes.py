@@ -225,3 +225,26 @@ def test_last_without_log_prints_the_verdict_hint_and_rows(
     assert "verdict on the default log" in out
     assert "bash" in out and "echo row-one" in out
     assert "no audit records found" not in out
+
+
+def test_the_module_declares_its_public_surface_exactly() -> None:
+    """``__all__`` names exactly the module's public API (line-39 kill).
+
+    ``drop_constant_element`` removes one name from the list -- ``rotate``
+    is the one a person's shell reaches through ``cli``'s audit parser, and
+    ``seal_digest_of`` is what the seal record itself carries. A mutant
+    that drops either changes the set below, and the assertion names the
+    missing entry rather than counting: ``from delfin.agent import
+    audit_cmd; audit_cmd.rotate`` stays reachable while the module's
+    documented ``__all__`` silently loses a member. Red on the base (the
+    module is absent there); the control is that every name in the list
+    resolves to a real attribute on the bundle.
+    """
+    _require_bundle()
+    assert sorted(audit_cmd.__all__) == sorted(
+        ["add_audit_parser", "run", "rotate", "seal_cover",
+         "seal_digest_of"])
+    # every declared name resolves: a dropped element would also hide a
+    # callable the CLI dispatches to.
+    for name in audit_cmd.__all__:
+        assert hasattr(audit_cmd, name), name
