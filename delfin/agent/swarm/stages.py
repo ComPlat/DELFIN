@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import builder_proof, gitrefs, landcheck, realrun, wave
+from . import builder_proof, gitrefs, landcheck, landline, realrun, wave
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1754,6 +1754,15 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     tick" (a duty still running), which the caller reports as no row.
     """
     d = wave.run_dir(run)
+    # The landing head (P3/P4 fix, 2026-12-17): the gate measures and compares
+    # the LAST FINISHED stage of the land line, not always the asking member's
+    # own HEAD. When zz-fix has finalled, its branch is the landing head --
+    # zz-land's own record for it is stale by construction. A refusal (empty
+    # head) is a row, never a measurement: nothing stale is served.
+    land_wt, land_head, land_stage, land_why = landline.landing(wt, run=run, tid=tid)
+    if land_why and not land_head:
+        return {"id": tid, "did": "land-test refused",
+                "why": f"the landing head: {land_why}"}
     running = d / f"{tid}.landtest_running"
     if running.exists():
         if _in_flight_pid(running):
@@ -1772,7 +1781,7 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
             return {"id": tid, "did": "land-test failed",
                     "why": "the duty process ended without a result; it runs again"}
     got = _measured(run, tid)
-    if got is not None and str(got.get("head") or "") == _head_of(wt):
+    if got is not None and str(got.get("head") or "") == land_head:
         # Measured for THIS head: serve it ONCE. Serving the same record every
         # tick would resume the lander for ever on one unchanged result. An
         # unserved record is served even when main has moved since: the
@@ -1803,17 +1812,17 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     wait = builder_proof.duty_wait(run, tid)   # first, new-head and re-measure alike
     if wait is not None:
         return wait
-    if got is not None and str(got.get("head") or "") == _head_of(wt):
+    if got is not None and str(got.get("head") or "") == land_head:
         # Re-measured on the new main (it started); counted per HEAD.
         log = d / f"{tid}.landtest_remeasured"
         done = log.read_text().split() if log.exists() else []
         log.write_text(" ".join(done[-20:] + [str(got.get("head") or "")]) + "\n")
-    row = (start or _start_land_test)(run, tid, wt, base)
+    row = (start or _start_land_test)(run, tid, land_wt, base)
     # The starter may have finished inside this call (a test's inline starter, or
     # a duty that ends before the tick returns): serve that record now instead of
     # making the lander wait a whole tick for a result already on disk.
     got = _measured(run, tid)
-    if got is not None and str(got.get("head") or "") == _head_of(wt):
+    if got is not None and str(got.get("head") or "") == land_head:
         served_row = _serve_once(run, tid, wt, got)
         if served_row is not None:
             return served_row
@@ -1958,8 +1967,18 @@ def _clean_for_head(run: str, tid: str, wt: Path) -> tuple[bool, str]:
     * a record for another HEAD (P4: a later breaking commit was never measured
       again);
     * a record with findings (P5: the ``else`` final mark had no hold at all).
+
+    The head asked for is the one the gate MEASURES (:func:`landline.landing`):
+    with a finalled ``zz-fix`` every record is for the fixer's head, and
+    comparing that record against the lander's own HEAD held the lander on
+    "the self-check measured <fixer>, the branch is at <zz-land>" for ever.
     """
-    head = _head_of(wt)
+    if _is_lander(tid):
+        _lwt, head, _stage, why = landline.landing(wt, run=run, tid=tid)
+        if not head:
+            return False, f"the landing head: {why}"
+    else:
+        head = _head_of(wt)
     if not head:
         return False, "the worktree has no readable HEAD"
     got = _measured(run, tid)
@@ -1993,7 +2012,7 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
         # A person closed this run's land stage: never measure again
         # (the 2026-12-17 field case spent 70 duty-minutes 14 min too late).
         return False
-    head = _head_of(wt)
+    head = landline.landing(wt, run=run, tid=tid)[1]
     if not head:
         return False
     got = _measured(run, tid)

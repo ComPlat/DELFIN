@@ -60,7 +60,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 
 def _iso(ts) -> Optional[str]:
@@ -82,6 +82,44 @@ def _iso(ts) -> Optional[str]:
 
 # Chunk size used by the official client (chemotionapi analyses_manager.py).
 MAX_UPLOAD_CHUNK = 5000
+
+
+def root_container(children: Any = None, *, fresh_id: bool = True) -> dict:
+    """The root container an element create carries, empty or with analyses.
+
+    The shape is the client's own (``analyses.json``): a container of type
+    ``root`` holding the tree, with ``is_new`` set so
+    ``Usecases::Containers::UpdateDatamodel`` calls ``create_root``
+    (``update_datamodel.rb``: ``resolve_root`` -> ``create_root`` when
+    ``creating``), and ``attachments`` empty because the files hang on the
+    DATASET, never on the root. It was written inline in :func:`build_import`
+    for a run's sample; it lives here as well so an empty one -- what
+    ``/api/v1/samples`` and ``/api/v1/reactions`` require and answer 400
+    without ("container is missing") -- is the SAME shape, not a second
+    guess at it.
+
+    ``fresh_id`` draws a new uuid, which the exporter needs: two samples of
+    one run are two containers, and a shared id would make them one. A DRAFT
+    passes ``fresh_id=False`` and carries no id at all, because its body is
+    digested for a person's approval: an id minted per call made the digest
+    differ between filing and approving, so every approval was refused as
+    "the body has changed since". The server does not need it -- with
+    ``is_new`` set, ``resolve_root`` creates the root itself.
+    """
+    out = {
+        "is_new": True,
+        "is_deleted": False,
+        "name": "root",
+        "description": "",
+        "container_type": "root",
+        "extended_metadata": {"report": True},
+        "attachments": [],
+        "children": list(children or []),
+    }
+    if fresh_id:
+        out["id"] = str(uuid.uuid4())
+    return out
+
 
 # Endpoint and payload facts read from source, with their primary locations.
 # Re-read on 2026-11-24 for the container tree and the analyses/dataset split.
@@ -421,18 +459,9 @@ def build_import(rec: dict) -> dict:
             "name": sid,
             "external_label": s.get("container"),
             "location": f"{s.get('module')}:{s.get('position')}",
-            "container": {
-                "id": str(uuid.uuid4()),
-                "is_new": True,
-                "is_deleted": False,
-                "name": "root",
-                "description": "",
-                "container_type": "root",
-                "extended_metadata": {"report": True},
-                "attachments": [],
-                "children": [analysis_container(m, rec, *_repeat_index(sid, m))
-                             for m in measurements],
-            },
+            "container": root_container(
+                [analysis_container(m, rec, *_repeat_index(sid, m))
+                 for m in measurements]),
             "analyses": [
                 {"kind": m.get("quantity"), "device": m.get("device"),
                  "value": m.get("value"), "unit": m.get("unit"),
