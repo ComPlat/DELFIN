@@ -67,12 +67,10 @@ def test_main_reaches_the_child_env_verbatim(tmp_path):
     if hasattr(srv, "stop"):
         srv.stop()
     token = seen["ACME_SERVICE_TOKEN"]
-    if not HAVE_EGRESS_KEYS:
-        # main: no stand-in registry exists, the value passes through.
-        assert token == HONEY, token
-    else:
-        # the bundle is present: the value is the bound stand-in instead.
-        assert token != HONEY, "the real key reached the child environment"
-        assert token.startswith("DELFIN_KEY_"), token
-        assert EK.bound_host(token) == ""
+    # The bundle is present here too, but the config declares no
+    # ``egress_host``: without a declared destination nothing is bound
+    # and the value passes verbatim — the same answer as main. This
+    # is the CONTROL case (its own docstring above); the companion
+    # file pins the stand-in when the destination IS declared.
+    assert token == HONEY, token
 
