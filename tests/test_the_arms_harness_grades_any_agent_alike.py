@@ -516,6 +516,14 @@ def test_a_write_block_ending_the_text_keeps_its_whole_body():
     assert got[0]["line"] == "ACTION: write: notes.txt\n  alpha\n  beta"
 
 
+def test_a_missing_task_set_is_named_not_returned_empty(tmp_path):
+    """load_task_set refuses a missing path with its own error, rather than
+    letting benchmark.load_tasks' silent empty answer read as a suite."""
+    from delfin.agent.bench_arms import load_task_set
+    with pytest.raises(FileNotFoundError, match="task set not found"):
+        load_task_set(tmp_path / "missing_suite.yaml")
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
