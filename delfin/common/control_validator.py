@@ -1069,7 +1069,7 @@ def _as_on_off(value: Any) -> str:
 
 def _as_preopt_mode(value: Any) -> str:
     text = str(value or "none").strip().lower()
-    if text == "[none|xtb|crest|goat]":
+    if text == "[none|xtb|crest|goat]" or text == "[xtb|none|crest|goat]":
         return "xtb"
     if text in {"no", "false", "off", "0"}:
         text = "none"
@@ -2104,6 +2104,12 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR]",
     "[QUICK|NORMAL|GUPPY|ARCHITECTOR]",
+    # The new template head names the routes first (AUTO/BEST), then the
+    # builders: same "not set" meaning, the PRESET=STANDARD fill is AUTO.
+    "[AUTO|BEST|MANTA|RXEMBED|MOLASSEMBLER|ARCHITECTOR|MOLSIMPLIFY|MACE|METALLOGEN|MECOBI|QUICK|NORMAL]",
+    # The new template tail's thdy line: NORMAL first (the code default),
+    # same "not set" meaning as the old spelling -- see thdy_preopt.
+    "[NORMAL|QUICK|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]",
 )
 
 #: ``GUPPY`` is kept as an accepted spelling of ``MANTA``.  It never named a
@@ -2250,9 +2256,11 @@ _GUPPY_METHOD_KEYWORDS = {
 def _as_guppy_method(value):
     text = str(value or "").strip()
     if not text:
-                                return "gfn2"
+        return "gfn2"
+    if _unset_control_value(text):
+        return "gfn2"
     if text.upper() in _GUPPY_METHOD_KEYWORDS:
-                                return _GUPPY_METHOD_KEYWORDS[text.upper()]
+                            return _GUPPY_METHOD_KEYWORDS[text.upper()]
     return _as_manta_rank(text)
 
 
@@ -2261,7 +2269,7 @@ _GUPPY_OPT_MAP = {"held_shell": "xtb_held_shell", "free": "xtb"}
 
 def _as_guppy_opt(value):
     text = str(value or "").strip().lower()
-    if not text:
+    if not text or _unset_control_value(text):
         return "xtb"
     if text in _GUPPY_OPT_MAP:
         return _GUPPY_OPT_MAP[text]
@@ -2385,7 +2393,7 @@ def normalize_smiles_converter_mode(value: Any) -> str:
 
 def _as_upper_choice(value: Any, choices: tuple, name: str) -> str:
     text = str(value or "").strip().upper()
-    if not text:
+    if not text or _unset_control_value(text):
         return ""
     if text not in choices:
         raise ValueError(f"{name} must be " + ", ".join(choices))

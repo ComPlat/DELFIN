@@ -32,6 +32,16 @@ _OPTION_PLACEHOLDER_DEFAULTS: Dict[str, Any] = {
     "ISCs": "",
     "ICs": "",
     "emission_rates": "",
+    # The new head's choice lists (define.NEW_TEMPLATE, sections 2-4): an
+    # untouched bracket line means "not set -- PRESET fills it".  Empty
+    # keeps them OUT of _TEMPLATE_REQUIRED_KEYS, so read_control_file and
+    # OCCUPIER_parser inject "" (unset) instead of demanding the user
+    # supply a value -- an OLD-style CONTROL file without these keys must
+    # keep loading when NEW_TEMPLATE_READY is flipped.
+    "SELECTION": "",
+    "SELECTION_SCOPE": "",
+    "GUPPY_METHOD": "",
+    "GUPPY_OPT": "",
 }
 _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "charge": 0,
@@ -40,7 +50,23 @@ _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "smiles_converter": "NORMAL",
     "ESD_modus": "tddft",
     "ESD_T1_opt": "uks",
+    # The new template head's choice lists (define.NEW_TEMPLATE): an untouched
+    # line means "not set -- PRESET fills it", so the seed carries the
+    # PRESET=STANDARD fill.  Without these the defaults loader refuses every
+    # CONTROL the moment NEW_TEMPLATE_READY is flipped.
+    "SELECTION": "WEDDELL",
+    "SELECTION_SCOPE": "ISOMERS_CONFORMERS",
+    "GUPPY_METHOD": "XTB2",
+    "GUPPY_OPT": "held_shell",
 }
+
+#: Choice-list keys the user may leave untouched: the bracket literal means
+#: "not set", the PRESET table (or the code default) fills it at validation.
+#: Unlike _PLACEHOLDER_VALIDATION_VALUES keys, they are NOT reported as
+#: "must be replaced" -- the RULES FOR THE TEXT say a [a|b|c] list is the
+#: template showing the choices, not a value the user must supply.
+CHOICE_LIST_KEYS_PLACEHOLDER = {"SELECTION", "SELECTION_SCOPE", "GUPPY_METHOD",
+                                "GUPPY_OPT"}
 _PLACEHOLDER_MESSAGES: Dict[str, str] = {
     # Say what goes in, not only that something has to. A message that names
     # the accepted values answers the question on the spot; one that says
@@ -718,6 +744,8 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
         if key in {'ESD_modus', 'ESD_T1_opt'} and not esd_enabled:
             continue
         if key in placeholder_keys:
+            if key in CHOICE_LIST_KEYS_PLACEHOLDER:
+                continue
             msg = _PLACEHOLDER_MESSAGES.get(
                 key, f"Placeholder [{key.upper()}] must be replaced with an actual value"
             )
@@ -729,6 +757,8 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     config_for_validation = dict(config)
     for key in placeholder_keys:
         if key in _PLACEHOLDER_VALIDATION_VALUES:
+            config_for_validation[key] = _PLACEHOLDER_VALIDATION_VALUES[key]
+        elif key in CHOICE_LIST_KEYS_PLACEHOLDER:
             config_for_validation[key] = _PLACEHOLDER_VALIDATION_VALUES[key]
 
     # Run full field validation to catch other errors (invalid functionals, solvents, etc.)
