@@ -456,6 +456,9 @@ class FailureTable:
 
 def _cell_from_dict(d: Mapping) -> Cell:
     known = {f for f in Cell.__dataclass_fields__}
+    d = dict(d)
+    if "run" in d and "run_id" not in d:
+        d["run_id"] = d.pop("run")       # as_dict's short key
     unknown = set(d) - known - {"unscorable_fraction", "partial_ensemble"}
     if unknown:
         raise ThresholdError(f"failure table cell: unknown keys {sorted(unknown)}")
@@ -611,7 +614,15 @@ def halt_findings(tables: Sequence[FailureTable],
 
     for t in tables:
         rate = t.unscorable_fraction
-        if rate is not None and rate > thresholds.max_unscorable_fraction:
+        if (t.overall.attempted >= thresholds.min_population
+                and rate is not None
+                and rate > thresholds.max_unscorable_fraction):
+            # min_population applies to the arm-wide check too: one
+            # attempted candidate that failed is 100 % and 1/1, and 1/1
+            # is not yet a measured fraction of an arm — checking it
+            # would halt every campaign on its first bad luck, teaching
+            # operators to turn the gate off. The archive-time check
+            # over the completed table is the dependable halt.
             findings.append({
                 "threshold": "max_unscorable_fraction",
                 "scope": f"arm={t.arm} run={t.run_id} (overall)",
