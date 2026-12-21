@@ -323,6 +323,84 @@ def test_the_tab_reaches_the_section_through_the_module_at_call_time(tab):
     assert not sorted(job.glob("*_aligned_ref*.xyz"))
 
 
+def test_the_kabsch_superposition_is_the_same_math_after_the_move():
+    """The module's Kabsch superposition still solves the same problem.
+
+    This pins the math the RMSD number is made of, not just its end value.
+    Through the button alone a broken superposition can hide: when RDKit is
+    installed its own transform wins the candidate scoring at RMSD 0, so the
+    written file cannot tell that ``_calc_kabsch_align`` turned the structure
+    the wrong way.  Here the function is called with what it promises --
+    two coordinate sets -- and a rotated, translated copy of the target must
+    superpose onto it at RMSD zero, anywhere, with or without RDKit.
+    """
+    import numpy as np
+
+    from delfin.dashboard import tab_calculations_browser_alignment as alignment
+
+    target = np.array([
+        [0.000000, 0.000000, 0.000000],
+        [0.757000, 0.586000, 0.000000],
+        [-0.757000, 0.586000, 0.000000],
+    ])
+    # Same molecule rotated 90 degrees about z, then translated by 5 A in x/y.
+    reference = np.array([
+        [5.000000, 5.000000, 0.000000],
+        [4.414000, 5.757000, 0.000000],
+        [4.414000, 4.243000, 0.000000],
+    ])
+
+    aligned, rmsd = alignment._calc_kabsch_align(reference, target)
+
+    assert rmsd < 1e-9, (
+        f"a rotated, translated copy must superpose at RMSD 0; got {rmsd!r} "
+        "-- a transposed or sign-flipped rotation lands far from the target"
+    )
+    assert np.allclose(aligned, target, atol=1e-9), (
+        "the returned coordinates are not the reference brought onto the "
+        "target; the rotation is applied the wrong way"
+    )
+
+
+def test_the_kabsch_rotation_stays_proper_for_a_mirrored_structure():
+    """A mirror image is not reachable by rotation, and the code says so.
+
+    ``_calc_kabsch_align`` corrects the SVD when its raw result is a
+    reflection.  Dropping that correction makes the mirrored case look
+    *better* (RMSD 0 by reflecting), which is exactly the silent chemistry
+    error: two mirror-image structures reported as identical.  A hand-built
+    chiral arrangement (a carbon at each pair of alternating cube corners)
+    and its mirror decide the contract: the returned rotation must be proper
+    (det +1) and the mirrored RMSD must be clearly above zero.
+    """
+    import numpy as np
+
+    from delfin.dashboard import tab_calculations_browser_alignment as alignment
+
+    reference = np.array([
+        [1.0, 1.0, 1.0],
+        [1.0, -1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+    ])
+    mirrored = reference.copy()
+    mirrored[:, 0] *= -1.0                       # reflect through the yz plane
+
+    _aligned, rmsd, rotation = alignment._calc_kabsch_align(
+        reference, mirrored, return_rotation=True
+    )
+
+    assert abs(float(np.linalg.det(rotation)) - 1.0) < 1e-9, (
+        f"the returned rotation is not proper (det {np.linalg.det(rotation)!r}); "
+        "without the reflection correction the function maps a structure onto "
+        "its mirror image, which no rotation can do"
+    )
+    assert rmsd > 0.1, (
+        f"a mirror image superposed by a proper rotation cannot sit at "
+        f"RMSD {rmsd!r}; reporting it near zero hides chirality"
+    )
+
+
 def test_the_section_left_the_browser(tab):
     """The section is in the module, and the browser no longer defines it.
 
