@@ -425,3 +425,18 @@ def test_cage_argv_blanks_every_home_and_never_the_root(tmp_path, monkeypatch):
     assert ("--tmpfs", str(home)) in pairs
     assert ("--tmpfs", "/") not in pairs
     assert ("--tmpfs", "") not in pairs
+
+def test_cage_argv_unshares_network_only_for_fs_plus_net(tmp_path):
+    """--unshare-net is added for the fs+net cage shape and for no other.
+
+    Mutant: negating the net shape condition adds --unshare-net for fs and
+    drops it for fs+net.
+    """
+    binary = tmp_path / "engine" / "pdfcraft-cli"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    step = tmp_path / "step"
+    (step / "in").mkdir(parents=True)
+    (step / "out").mkdir()
+    assert "--unshare-net" in oe._cage_argv(binary, ["--version"], step, "fs+net")
+    assert "--unshare-net" not in oe._cage_argv(binary, ["--version"], step, "fs")
