@@ -1652,6 +1652,12 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.provenance_record import main as _provenance_main
 
         return _provenance_main(arg_list[1:])
+    if arg_list[:2] == ["weddell", "judge"]:
+        # Every frame of an ensemble, judged in parallel with progress on stderr
+        # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).
+        from delfin.cli_weddell_judge import main as _weddell_judge_main
+
+        return int(_weddell_judge_main(arg_list[2:]) or 0)
     if arg_list and arg_list[0] == "weddell":
         # Weddell, the structure judge (delfin/weddell/README.md): measure / full /
         # coverage / inspect / check on an xyz, reference-free unless a
