@@ -2383,7 +2383,7 @@ def _dragged_apart(part, begin, far=2.0):
             _shifted(begin, methyl, step * n), "DELFIN drag-follow held=1,5,6,7")
         _quiet(part.state)
         # The hand share is priced from how long the answer took (see
-        # ``_hand_share`` in the editor): a loaded box answers late and the
+        # ``_hand_follows_now`` in the editor): a loaded box answers late and the
         # share collapses to the floor, changing the drag without anything
         # here having asked for it.  Pin the window to the rate the share
         # was calibrated at so the drag tests the temperature, not the host.
@@ -5523,6 +5523,33 @@ def test_the_hand_follows_more_slowly_when_the_answers_are_slow():
     # The number it works from is the number the user is shown.
     assert '_hand_answered_in(began)' in EDITOR_SOURCE
     assert "state['gfn_follow_took'] = took" in EDITOR_SOURCE
+
+
+def test_the_drag_pins_the_answer_window_to_the_calibrated_rate():
+    """A loaded host answers late, and the drag helper must not price from it.
+
+    The hand share is priced from how long the answer took
+    (``_hand_answered_in``), so a loaded machine writes a large
+    ``gfn_follow_took`` and the share falls to the floor -- the drag then
+    tests the host rather than the temperature.  The helper pins the window
+    to :data:`_HAND_FOLLOWS_AT`, the rate the share was calibrated at, so
+    the share is :data:`_HAND_FOLLOWS` whatever the host answered in.
+
+    Written as the state a loaded box leaves behind, because that is the
+    value the pin exists to overwrite: on the unpinned helper it survives
+    the drag and the share stays at the floor.
+    """
+    part = _a_part(_ETHANE)
+    part.state["gfn_follow_took"] = 42.0
+    assert part._hand_follows_now() == pytest.approx(
+        structure_editor._HAND_FOLLOWS_FLOOR)
+
+    _dragged_apart(part, _ETHANE, far=2.0)
+
+    assert part.state["gfn_follow_took"] == pytest.approx(
+        structure_editor._HAND_FOLLOWS_AT)
+    assert part._hand_follows_now() == pytest.approx(
+        structure_editor._HAND_FOLLOWS)
 
 
 def test_the_hand_is_not_reset_by_the_coordinate_changing_its_name():
