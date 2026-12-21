@@ -1,3 +1,14 @@
+# EXISTING — prior-art census (r-n-split-calc-browser, integration of arms a1+a2)
+
+Combined record: arm a2's inventory (committed as 1438ee09e) plus arm a1's
+prior-art section. The integration adds no new definitions beyond the two
+arms' code; the two arms' module files are code-identical (the diff is
+docstring text and blank lines only).
+
+---
+
+== Arm a2 (committed) ==
+
 # EXISTING — r-n-split-calc-browser
 
 Searched on origin/main (209590d2f) before the first code commit.
@@ -49,3 +60,46 @@ Searched on origin/main (209590d2f) before the first code commit.
 - `delfin/dashboard/calc_table.py` + `tests/test_the_table_toolkit_is_one_mechanism.py`: the previous dashboard split; thin wrappers keep old names alive in the tab.
 - `delfin/dashboard/structure_viewer_fullscreen.py` + `tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py`: split module with old-path contract pinned by tests (used as the style for the red-on-base test).
 - `delfin/agent/dup_census.py` (`delfin-dev dup --write` / `--check`): the fixture writer; `--write` refuses to raise the gated numbers.
+
+
+---
+
+== Arm a1 (prior-art section, integrated) ==
+
+# EXISTING — prior-art census (r-n-split-calc-browser, arm a1)
+
+Rule: search before building; each part marked EXISTS / PARTIAL / MISSING.
+Searched with: `git grep -n -i -E 'kabsch|align_reference|atom_mapping|topology_mapping' -- delfin`
+plus `git grep -n '_calc_align_reference_to_target'`, `grep -n ... tests/fixtures/duplication_census.txt`.
+
+## Existing definitions the task touches
+
+| definition | file:line (origin/main) | purpose | verdict |
+|---|---|---|---|
+| `_calc_parse_xyz_line` … `_calc_align_reference_to_target` (16 nested defs) | delfin/dashboard/tab_calculations_browser.py:6982–7552 (inside `create_tab`) | the whole XYZ alignment section the task cuts out | **EXISTS** → the task IS the move; extend = move, never a second copy |
+| `delfin/atom_mapping.py::map_atoms`, `kabsch_rt` | delfin/atom_mapping.py:376 | atom-order mapping + Kabsch for the **builders**; different error contract (raises differently, returns reordered xyz) | EXISTS, **not reused**: replacing the browser's alignment with it would change what the RMSD button computes — the one thing this change must not do |
+| `tab_orca_builder.py::create_tab._orca_kabsch_align` and friends | delfin/dashboard/tab_orca_builder.py | the ORCA builder's own copy of the same family | EXISTS, **not reused**: same reason; merging the three is a later, separate change (the census already records the family) |
+| `calc_table.square_distance_matrix` / `element_assignment_for_rotation` / `proper_axis_rotations` | delfin/dashboard/calc_table.py:556/571/628 | shared mechanism the browser's three section functions became after main merged them | EXISTS, **reused as-is**: the one-line delegations move with their functions unchanged |
+| `molecule_viewer.parse_xyz_frames` | delfin/dashboard/molecule_viewer.py | XYZ frame parser the section imports | EXISTS, **reused**: the new module imports it directly |
+| a dashboard test that builds the calculations tab and clicks into it | e.g. tests/test_each_explorer_tab_keeps_its_own_job.py, tests/test_the_goat_reranking_uses_the_goat_solvent.py (create_tab(ctx) + refs) | fixture convention for driving the real tab | EXISTS, **reused**: same ctx/refs convention in the new test |
+
+## Per part of the task
+
+| part | verdict | action |
+|---|---|---|
+| `tab_calculations_browser_alignment` module | **MISSING** on origin/main (`git ls-files delfin/dashboard \| grep -c alignment` → 0) | create it, bodies copied from main (dedent 4, `state` parameterized) |
+| delegation shims in `create_tab` | MISSING | add the five call-time lookups |
+| ratchet rows (`module_size_budget.txt:103,131`) | PARTIAL (rows exist, ceilings stale after a move) | lower both to measured values (down-only is the sanctioned direction) |
+| census rows for the section | the two rows the 2026-12 old branch re-keyed are **gone from main** (the functions shrank to calc_table delegations and the clusters dissolved); no census row names any moved function | expect no census change; measured, not assumed |
+| behaviour-identity test | MISSING (`tests/test_the_alignment_section_runs_from_its_own_module.py` absent on main) | new file; drives create_tab + RMSD click |
+
+## Why not extend the old branch instead
+
+`git diff 548b14982 wave/n-split-calc-browser/zz-land` shows the old cut-out copied
+bodies from that merge-base. Three of the sixteen (`_calc_sq_distance_matrix`,
+`_calc_element_assignment_for_rotation`, `_calc_generate_proper_axis_rotations`)
+were since replaced on main by calc_table delegations — verified with an AST
+compare (scratch/ref/compare_funcs.py output, recorded in scratch/PR.md). Reusing
+the old module would resurrect deleted bodies. The rebuild therefore takes
+structure from the old branch (shim pattern, ratchet/census handling, test) and
+**bodies from current main**.
