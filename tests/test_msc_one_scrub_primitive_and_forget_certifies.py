@@ -251,6 +251,45 @@ def test_the_typed_writer_uses_the_same_primitive(shape_pass_down, tmp_path,
         assert PROVIDER_TOKEN not in path.read_text(encoding="utf-8")
 
 
+def test_an_unexpected_redactor_error_refuses_the_write(tmp_path,
+                                                        monkeypatch):
+    """FAIL CLOSED, not just for a scan that says "unscannable": a guard that
+    cannot run refuses, never returns clean.
+
+    RED on the base for the drop_raise mutant the mutation duty survived at
+    ``memory_guard.py:97``: removing the ``raise`` from the generic ``except``
+    turns ``scrub_for_keeping`` into ``except Exception: return`` — the shape
+    that let tool arguments, a redaction and a posture check through unread.
+    The input that would make this fail: a writer that stores the text when
+    the redactor raises something that is not a ``MemoryUnscannable``.
+
+    The control case (a normal write) passes on base and branch: it is
+    ``test_a_healthy_scrub_still_stores_the_fact``.
+    """
+    monkeypatch.setattr(ms, "_delfin_memory_dir", lambda root: tmp_path / "mem")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    from delfin.agent import memory_guard as mg
+    from delfin.agent import state_paths as sp
+
+    def broken_redactor(text):
+        raise RuntimeError("redactor backend exploded")
+
+    monkeypatch.setattr(sp, "without_secrets_in", broken_redactor)
+    with pytest.raises(Exception) as caught:
+        mg.scrub_for_keeping(
+            f"the key is {PROVIDER_TOKEN}", store=repo / "mem")
+
+    assert "not stored" in str(caught.value).lower() or "could not be scanned" \
+        in str(caught.value).lower(), (
+        f"refused with an unexpected message: {caught.value}")
+    written = list((tmp_path / "mem").glob("*.md")) if (
+        tmp_path / "mem").is_dir() else []
+    for path in written:
+        assert PROVIDER_TOKEN not in path.read_text(encoding="utf-8")
+
+
 def test_an_anchors_value_is_scrubbed_by_the_same_primitive(tmp_path,
                                                             monkeypatch):
     """The ``anchors`` frontmatter quotes a repo line into every recall.
@@ -431,7 +470,7 @@ def test_the_forget_tool_reports_the_uncertified_case(tmp_path, monkeypatch):
         "apply the api_client patch from scratch/PR.md")
     assert "certified" in src, (
         "the forget tool does not report whether the removal was certified; "
-        "apply the api_client patch from scratch/PR.md")
+            "apply the api_client patch from scratch/PR.md")
 
 
 def test_the_forget_tool_certifies_an_ordinary_removal(tmp_path, monkeypatch):
