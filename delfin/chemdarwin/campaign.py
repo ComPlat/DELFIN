@@ -1,0 +1,420 @@
+"""The campaign manifest: frozen and hashed before the first measurement.
+
+A campaign that can be re-explained after the fact measures nothing. This
+module is the mechanism that makes re-explanation impossible: every choice
+that could later be rationalised -- the chemical domain, the measurement
+protocol, the map, the objective (including what is only a PROXY for it), the
+comparison design, the budget accounting, the audit sampling, and the evidence
+contract every occupied cell must satisfy -- is declared once in a manifest,
+validated without defaults, hashed over its canonical form, and written to a
+freeze file BEFORE the first oracle call. Any later run whose manifest does
+not hash to the digest already recorded in its own run record or freeze file
+REFUSES to continue and names the dotted field paths that changed.
+
+Guarantees, each enforced here and exercised through ``delfin chemdarwin run
+--manifest`` (the product path, ``delfin/chemdarwin/cli.py``):
+
+* **No defaults.** Every field in :data:`REQUIRED_SECTIONS` must be present
+  and non-empty (a missing section, ``None``, ``""``, ``[]``, ``{}``). A
+  number is never "empty": ``0`` and ``False`` are values (an edit radius of
+  0 or an audit seed of 0 are legitimate declarations).
+* **Unknown fields refuse too.** A misspelled section name would otherwise
+  read as "section missing" forever, so any section or field outside the
+  schema refuses the run rather than being quietly ignored.
+* **The objective names its proxies AS proxies.** When
+  ``objective.nature`` is ``"proxy"`` the ``objective.proxies`` list must be
+  non-empty and every entry must carry a non-empty ``stands_in_for`` -- an
+  orbital gap is not an absorption measurement and the manifest has to say
+  so in that field. When the nature is ``"measured"`` the list must still be
+  present (empty is the explicit "no proxies"), never absent.
+* **The hash is content, not bytes-on-disk.** ``manifest_hexdigest`` hashes
+  the canonical JSON form (sorted keys, tight separators, no NaN), so
+  reformatting the file changes nothing while any value change flips the
+  digest -- and ``changed_fields`` can then name what moved.
+* **The freeze precedes the measurement.** ``freeze_manifest`` writes
+  ``campaign_freeze.json`` before the run's first oracle call, so a crash
+  mid-measurement still leaves the frozen declaration behind; a later run
+  against the same directory is checked against it.
+* **Fail closed.** An unreadable or corrupt manifest, freeze file or
+  existing record is a refusal that says why, never a pass.
+
+This package declares the EVIDENCE CONTRACT (``evidence_contract.required_
+links``); package cd-evidence implements the checking of it. Nothing here
+runs a measurement: the manifest is paper, and paper is cheap to check.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+__all__ = [
+    "FREEZE_NAME",
+    "ManifestError",
+    "REQUIRED_SECTIONS",
+    "changed_fields",
+    "check_existing_record",
+    "freeze_manifest",
+    "manifest_from_file",
+    "manifest_hash",
+    "validate_manifest",
+]
+
+SCHEMA_VERSION = 1
+
+#: The name of the freeze file inside a run directory. Written before the
+#: first measurement, checked by every later run of the same directory.
+FREEZE_NAME = "campaign_freeze.json"
+
+#: The eight declared sections and the fields each one must carry. A
+#: reviewer must be able to check every item here; a field missing from a
+#: manifest is a refusal, never a default.
+REQUIRED_SECTIONS: dict[str, tuple[str, ...]] = {
+    "chemical_domain": (
+        "seed_structure",
+        "allowed_edits",
+        "edit_radius",
+        "element_limits",
+        "size_limits",
+        "charge_limits",
+        "spin_limits",
+        "identity_rule",
+        "deduplication_rule",
+        "rejection_rules",
+    ),
+    "measurement": (
+        "method_version",
+        "settings",
+        "solvent",
+        "convergence_checks",
+        "conformer_seeds",
+        "pruning_rule",
+        "aggregation_rule",
+        "partial_failure_rule",
+    ),
+    "map": (
+        "descriptor_implementations",
+        "twist_geometry",
+        "bin_edges",
+        "out_of_range_rule",
+        "cell_replacement_rule",
+        "tie_rule",
+    ),
+    "objective": (
+        "formula",
+        "nature",
+        "proxies",
+        "units",
+        "direction",
+        "constraints",
+        "normalisation",
+    ),
+    "comparison": (
+        "arms",
+        "initial_candidates",
+        "random_seeds",
+        "operators",
+        "hyperparameters",
+        "primary_endpoint",
+        "improvement_margin",
+        "inconclusive_rule",
+    ),
+    "budget": (
+        "shared_meter_accounting",
+        "cache_hit_charge",
+        "failed_attempt_charge",
+        "retries",
+        "stopping_rules",
+        "audit_allocation",
+        "total_concurrency",
+        "total_threads",
+        "total_memory",
+        "total_timeouts",
+    ),
+    "audit": (
+        "sampling_algorithm",
+        "sampling_seed",
+        "strata",
+        "independent_protocol",
+        "tolerances",
+        "rejection_criteria",
+    ),
+    "evidence_contract": (
+        "required_links",
+    ),
+}
+
+#: Values ``objective.nature`` may take. "proxy" means the formula's quantity
+#: stands in for something the campaign never measures directly; "measured"
+#: means the campaign measures the formula's quantity itself.
+OBJECTIVE_NATURES = ("measured", "proxy")
+
+#: Values ``objective.direction`` may take; the manifest's direction field
+#: must be one of them so "lower is better" cannot be worded four ways.
+_DIRECTIONS = ("minimize", "maximize")
+
+
+class ManifestError(ValueError):
+    """The manifest refuses the run. The message names why, field by field."""
+
+
+def _is_empty(value) -> bool:
+    """Missing-answer emptiness: None, "", [] or {}.
+
+    ``0`` and ``False`` are NOT empty -- they are declared values. An edit
+    radius of 0 or a sampling seed of 0 is a real rule, and treating falsy
+    numbers as missing would refuse the honest manifests only.
+    """
+    if value is None:
+        return True
+    if isinstance(value, (str, list, dict, tuple)):
+        return len(value) == 0
+    return False
+
+
+def validate_manifest(manifest: dict) -> dict:
+    """Return *manifest* unchanged, or raise :class:`ManifestError`.
+
+    The error names EVERY offending dotted field path in one message --
+    fixing one field at a time makes a person give up and delete fields.
+    The checks are: every section and field of :data:`REQUIRED_SECTIONS`
+    present and non-empty (``objective.proxies`` excepted, governed by its
+    own rule below); no unknown sections or fields; ``objective.nature``
+    one of :data:`OBJECTIVE_NATURES`, with proxies declared as proxies when
+    the nature is ``"proxy"``; ``objective.direction`` a real direction.
+    """
+    if not isinstance(manifest, dict):
+        raise ManifestError(
+            f"campaign manifest must be a JSON object, got "
+            f"{type(manifest).__name__}")
+    problems: list[str] = []
+
+    for unknown in sorted(k for k in manifest if k not in REQUIRED_SECTIONS):
+        problems.append(f"unknown section '{unknown}' (sections are exactly "
+                        f"{sorted(REQUIRED_SECTIONS)})")
+
+    for section in sorted(REQUIRED_SECTIONS):
+        if section not in manifest:
+            problems.append(f"{section} (section missing)")
+            continue
+        body = manifest[section]
+        if not isinstance(body, dict):
+            problems.append(f"{section} (must be a mapping, got "
+                            f"{type(body).__name__})")
+            continue
+        wanted = set(REQUIRED_SECTIONS[section])
+        for unknown in sorted(k for k in body if k not in wanted):
+            problems.append(f"unknown field '{section}.{unknown}'")
+        for field in sorted(REQUIRED_SECTIONS[section]):
+            if field == "proxies":
+                continue  # governed by the nature rule below
+            if field not in body:
+                problems.append(f"{section}.{field} (missing)")
+            elif _is_empty(body[field]):
+                problems.append(f"{section}.{field} (present but empty)")
+
+    objective = manifest.get("objective")
+    if isinstance(objective, dict):
+        problems.extend(_objective_problems(objective))
+
+    if problems:
+        raise ManifestError(
+            "campaign manifest refused, nothing was measured: "
+            + "; ".join(problems))
+    return manifest
+
+
+def _objective_problems(objective: dict) -> list[str]:
+    """The proxy discipline, checked on the objective section alone.
+
+    Returns problem strings; empty list means the section is consistent.
+    """
+    problems: list[str] = []
+    nature = objective.get("nature")
+    if nature is not None and nature not in OBJECTIVE_NATURES:
+        problems.append(
+            f"objective.nature must be one of {list(OBJECTIVE_NATURES)}, "
+            f"got {nature!r}")
+    if "proxies" not in objective:
+        problems.append("objective.proxies (missing)")
+    elif not isinstance(objective["proxies"], list):
+        problems.append("objective.proxies (must be a list)")
+    elif nature == "proxy":
+        if not objective["proxies"]:
+            problems.append(
+                "objective.proxies (objective.nature is 'proxy': the "
+                "formula stands in for a quantity the campaign does not "
+                "measure, so every proxy must be declared here, naming "
+                "what it stands in for)")
+        for i, entry in enumerate(objective["proxies"]):
+            if not isinstance(entry, dict):
+                problems.append(f"objective.proxies[{i}] (must name what "
+                                f"it stands in for: {{\"proxy\": ..., "
+                                f"\"stands_in_for\": ...}})")
+            elif _is_empty(entry.get("stands_in_for")):
+                problems.append(
+                    f"objective.proxies[{i}].stands_in_for (missing: an "
+                    f"orbital gap is not an absorption measurement -- say "
+                    f"in the manifest what it stands in for)")
+    elif nature == "measured" and objective["proxies"]:
+        problems.append(
+            "objective.proxies (objective.nature is 'measured': a formula "
+            "the campaign measures directly declares no proxies -- or the "
+            "nature is wrong and should be 'proxy')")
+    direction = objective.get("direction")
+    if isinstance(direction, str) and direction and \
+            direction not in _DIRECTIONS:
+        problems.append(f"objective.direction must be one of "
+                        f"{list(_DIRECTIONS)}, got {direction!r}")
+    return problems
+
+
+def manifest_hash(manifest: dict) -> str:
+    """The manifest's digest over its CANONICAL JSON form, as hex.
+
+    Sorted keys and tight separators mean the digest is a function of the
+    declared content only: indenting the file, reordering its keys or
+    moving a comment-free line breaks nothing, while changing any value
+    flips the digest. NaN/Infinity refuse: they survive no reviewer.
+    """
+    canonical = json.dumps(manifest, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def changed_fields(before: dict, after: dict) -> list[str]:
+    """Dotted paths where *before* and *after* differ, sorted, topmost only.
+
+    A section that differs wholly is named once (``"budget"``), a single
+    field that differs is named precisely (``"budget.total_timeouts"``).
+    This is the "which field changed" answer the refusal carries; it is
+    computed from the two parsed manifests, not from a diff of prose.
+    """
+    out: list[str] = []
+
+    def walk(a, b, prefix: str) -> None:
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b)):
+                path = f"{prefix}{key}"
+                if key not in a or key not in b:
+                    out.append(path)
+                elif a[key] != b[key]:
+                    walk(a[key], b[key], path + ".")
+            return
+        out.append(prefix.rstrip("."))
+
+    if before == after:
+        return out
+    walk(before, after, "")
+    return out
+
+
+def manifest_from_file(path: Path) -> dict:
+    """Read and JSON-parse a manifest file; a corrupt file is a refusal.
+
+    Fail closed: an unreadable or unparsable manifest stops the run with
+    the reason, it never counts as "no manifest given".
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ManifestError(f"campaign manifest cannot be read "
+                            f"({path}): {exc}") from exc
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise ManifestError(f"campaign manifest is not valid JSON "
+                            f"({path}): {exc}") from exc
+
+
+def freeze_manifest(out_dir: Path, manifest: dict, digest: str) -> Path:
+    """Write (or verify) the freeze file in *out_dir* before any measurement.
+
+    First run into the directory: ``campaign_freeze.json`` is written with
+    the full manifest and its digest, BEFORE the caller starts measuring --
+    so a crash mid-campaign still leaves the frozen declaration on disk.
+    Later run: the stored digest is checked against *digest* and, on a
+    mismatch, the refusal names the changed fields. Returns the freeze
+    path; a corrupt freeze file refuses rather than being overwritten.
+    """
+    path = Path(out_dir) / FREEZE_NAME
+    if path.exists():
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ManifestError(
+                f"the campaign freeze file {path} cannot be read and "
+                f"cannot be trusted or overwritten: {exc}") from exc
+        recorded = stored.get("manifest_hash") \
+            if isinstance(stored, dict) else None
+        if recorded != digest:
+            raise ManifestError(_mismatch_message(digest, recorded, stored,
+                                                  manifest))
+        return path
+    payload = {"schema_version": SCHEMA_VERSION,
+               "manifest": manifest, "manifest_hash": digest}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def check_existing_record(out_dir: Path, manifest: dict,
+                          digest: str) -> None:
+    """Refuse to overwrite a run record the manifest cannot vouch for.
+
+    * No ``run.json`` yet -- nothing to check.
+    * A record without ``campaign_manifest_hash`` -- it was written without
+      the manifest discipline; overwriting it would erase evidence the
+      campaign cannot attest to, so it refuses.
+    * A record with a different hash -- refusal naming the changed fields.
+    * A record with the same hash -- the run is reproducible and rewrites
+      the same bytes; allowed.
+    """
+    record_path = Path(out_dir) / "run.json"
+    if not record_path.is_file():
+        return
+    try:
+        data = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ManifestError(
+            f"the existing run record {record_path} cannot be read, so "
+            f"the campaign cannot check it and refuses to overwrite it: "
+            f"{exc}") from exc
+    recorded = data.get("campaign_manifest_hash") \
+        if isinstance(data, dict) else None
+    if recorded is None:
+        raise ManifestError(
+            f"the existing run record {record_path} carries no "
+            f"campaign_manifest_hash: it was written without this "
+            f"manifest discipline and the campaign refuses to overwrite "
+            f"a record it cannot attest to")
+    if recorded != digest:
+        raise ManifestError(_mismatch_message(digest, recorded, data,
+                                              manifest))
+
+
+def _mismatch_message(digest: str, recorded, stored, live: dict) -> str:
+    """The refusal text: hash mismatch plus the fields that moved.
+
+    The changed-field list compares the manifest stored alongside the
+    recorded hash (the freeze file keeps ``manifest``, the run record
+    keeps ``campaign_manifest``) against the LIVE manifest being refused,
+    so the person sees WHICH field was edited, not just "hash differs".
+    When the stored side carries no manifest copy the refusal still
+    stands, without names -- it never passes.
+    """
+    message = (f"campaign manifest refused: its hash ({digest}) does not "
+               f"match the hash recorded for this campaign "
+               f"({recorded!r}) -- the manifest was changed after the "
+               f"record was written")
+    if isinstance(stored, dict):
+        stored_manifest = stored.get("manifest") \
+            if "manifest" in stored else stored.get("campaign_manifest")
+        if isinstance(stored_manifest, dict):
+            fields = changed_fields(stored_manifest, live)
+            if fields:
+                message += "; fields changed since the record: " + \
+                    ", ".join(fields)
+    return message
