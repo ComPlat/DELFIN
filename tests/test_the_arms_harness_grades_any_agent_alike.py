@@ -387,7 +387,7 @@ def test_a_broken_arm_config_is_refused_not_ignored(tmp_path):
     command-less arm all raise -- an arm that runs nothing must not
     score an empty attempt."""
     from delfin.agent.bench_arms import load_arm_config
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match="arm config not found"):
         load_arm_config(tmp_path / "nope.json")
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
