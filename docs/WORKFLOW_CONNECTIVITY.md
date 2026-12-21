@@ -13,7 +13,7 @@ step before it, and where its result goes. It is generated from the code
 so it cannot drift: a renamed entry point or an unlisted template key
 fails the test named above.
 
-`delfin/define.TEMPLATE` writes **189 keys**. All of them are
+`delfin/define.TEMPLATE` writes **173 keys**. All of them are
 central: the last table lists every one with the modules that read it.
 
 ## 1. Modules a CONTROL file switches on
@@ -91,7 +91,7 @@ would miss it, which is how two of these were once reported as unused.
 |---|---|---|
 | `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+36 more) |
 | `NAME` | own name | `delfin/agent/hooks.py`, `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_report.py` (+7 more) |
-| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+19 more) |
+| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+20 more) |
 | `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+113 more) |
 | `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+17 more) |
 | `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+65 more) |
@@ -151,8 +151,6 @@ would miss it, which is how two of these were once reported as unused.
 | `odd_seq` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+4 more) |
 | `keyword:basename` | own name | **none by name** — see the note below |
 | `additions:basename` | own name | **none by name** — see the note below |
-| `co2_coordination` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+6 more) |
-| `co2_species_delta` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `calc_prop_of_interest` | own name | `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+3 more) |
 | `properties_of_interest` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+5 more) |
 | `reorganisation_energy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
@@ -257,20 +255,6 @@ would miss it, which is how two of these were once reported as unused.
 | `MANTA_ENERGY_WINDOW` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py`, `delfin/workflows/pipeline.py` |
 | `MANTA_PARALLEL_JOBS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
 | `MANTA_TIME_BUDGET` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `hyperpol_xTB` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `hyperpol_xTB_xyz` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `hyperpol_xTB_preopt` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `hyperpol_xTB_engine` | own name | `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `hyperpol_xTB_bfw` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `hyperpol_xTB_wavelengths` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `hyperpol_xTB_energy_window` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `tadf_xTB` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+7 more) |
-| `tadf_xTB_xyz` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `tadf_xTB_preopt` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/contrib/tadf_xtb_workflow.py` (+1 more) |
-| `tadf_xTB_excited_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` (+2 more) |
-| `tadf_xTB_bfw` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/contrib/tadf_xtb_workflow.py` (+1 more) |
-| `tadf_xTB_energy_window` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` (+2 more) |
-| `tadf_xTB_run_t1_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py` (+3 more) |
 | `thermodynamics` | read as `stability_constant` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
 | `thermodynamics_mode` | read as `stability_constant_mode` (alias) | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/stability_constant.py` (+2 more) |
 | `thermodynamics_reaction` | read as `stability_reaction` (alias) | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/stability_constant.py` (+1 more) |

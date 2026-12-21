@@ -83,7 +83,7 @@ _PLACEHOLDER_MESSAGES: Dict[str, str] = {
         "acetonitrile, DMF, DMSO, THF, toluene — any solvent ORCA knows for "
         "CPCM/SMD"
     ),
-    "method": "Placeholder [METHOD] must be set to one of: classic, manually, OCCUPIER",
+    "method": "Placeholder [METHOD] must be set to one of: classic, manually, OCCUPIER, none (none = no DFT chain, the xTB analysis phases run standalone)",
     "smiles_converter": "Placeholder [SMILES_CONVERTER] must be set to one of: " + ", ".join(SMILES_CONVERTER_MODES),
     "stability_constant_mode": "Placeholder [STABILITY_CONSTANT_MODE] must be set to one of: auto, reaction",
     "thdy_smiles_converter": "Placeholder [THDY_SMILES_CONVERTER] must be set to one of: " + ", ".join(SMILES_CONVERTER_MODES),
