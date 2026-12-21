@@ -1,0 +1,197 @@
+"""Mutation killers for the land gate: verify_guard_sources.py.
+
+Each test names the mutated line it guards and asserts the exact branch the
+mutation flips, driven through the engine's own turn with a scripted
+provider (the same harness the proof suite uses). A mutation of one of these
+lines with no failing test here means the property is not held by code the
+gate measured — the gate refuses the bundle.
+
+Red on origin/main: the whole module is missing there, so every test in
+this file fails at import (pytest.fail in the fixture).
+"""
+
+from __future__ import annotations
+
+import textwrap
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from delfin.agent.api_client import StreamEvent
+
+
+def _sources_module():
+    try:
+        from delfin.agent import verify_guard_sources as _sources
+        return _sources
+    except ImportError:
+        return None
+
+
+ORCA_OUT = """\
+-------------------------   TERMINATED NORMALLY   -------------------------
+
+FINAL SINGLE POINT ENERGY      -1234.567891234
+
+                            ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec
+"""
+
+ENERGY_LINE = 3
+ANSWER = "The final energy is -1234.5678 Eh."
+
+
+@pytest.fixture(autouse=True)
+def _module_required():
+    if _sources_module() is None:
+        pytest.fail("delfin.agent.verify_guard_sources is missing (base)")
+    _sources_module().reset_number_sources()
+    yield
+    _sources_module().reset_number_sources()
+
+
+def _turn(answer: str, result: StreamEvent, tmp_path,
+          call: StreamEvent | None = None) -> str:
+    from delfin.agent import engine as engine_mod
+    modes = tmp_path / "pack_lite" / "modes"
+    modes.mkdir(parents=True, exist_ok=True)
+    (modes / "solo.md").write_text("# quick mode")
+    (tmp_path / "pack_lite" / "manifest.yaml").write_text(textwrap.dedent("""\
+        pack_name: DELFIN_AGENT_LITE
+        version: 1
+        modes:
+          - id: solo
+            file: modes/solo.md
+            route:
+              - session_manager
+    """))
+    fake = MagicMock()
+    fake._observed_files_session = set()
+    calls = {"n": 0}
+
+    def _stream(*_a, **_k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            if call is not None:
+                yield call
+            yield result
+        yield StreamEvent(type="text_delta", text=answer)
+        yield StreamEvent(type="message_delta", output_tokens=5, cost_usd=0.0)
+
+    fake.stream_message = MagicMock(side_effect=_stream)
+    with patch.object(engine_mod, "create_client", return_value=fake):
+        engine = engine_mod.AgentEngine(repo_dir=tmp_path, backend="cli",
+                                        mode="quick", pack_dir=tmp_path)
+    return engine.stream_response("What is the final energy?")
+
+
+def _numbered(body: str, path) -> tuple[StreamEvent, StreamEvent]:
+    """A read_file result whose lines carry the file's own numbering."""
+    numbered = "\n".join(f"{i}  {ln}" for i, ln in
+                        enumerate(body.split("\n"), 1))
+    result = StreamEvent(type="tool_result", tool_name="read_file",
+                         tool_output=numbered[:2000],
+                         output_chars=len(numbered))
+    result.tool_input = f'{{"path": "{path}"}}'
+    result.seen_text = numbered
+    call = StreamEvent(type="tool_use", tool_name="read_file",
+                        tool_input=f'{{"path": "{path}"}}')
+    return result, call
+
+
+# ---------------------------------------------------------------------------
+# 145: 'if len(pool) >= 20_000: return added'
+# ---------------------------------------------------------------------------
+def test_pool_cap_stops_recording_at_20_000(tmp_path):
+    """The '>' mutant lets the pool reach 20_001; '<' stops it early.
+
+    Recording 20_001 numbers must leave exactly 20_000 in the pool — the
+    20_001st is refused — and pool[-1] must be the 20_000th number.
+    """
+    module = _sources_module()
+    out = tmp_path / "cap.out"
+    out.write_text(ORCA_OUT)
+    # One bare number per line, 20_001 lines: the cap fires on the 20_000th.
+    numbers = "\n".join(str(20000 + i) for i in range(20_001))
+    result = StreamEvent(type="tool_result", tool_name="read_file",
+                         tool_output=numbers, output_chars=len(numbers))
+    result.tool_input = f'{{"path": "{out}"}}'
+    result.seen_text = numbers
+    call = StreamEvent(type="tool_use", tool_name="read_file",
+                       tool_input=f'{{"path": "{out}"}}')
+    answer = _turn("The final energy is -1234.5678 Eh.", result, tmp_path,
+                    call=call)
+    pool = module.number_sources()
+    assert len(pool) == 20_000, len(pool)
+    assert pool[-1].value == 39999.0, pool[-1].value
+    assert pool[-1].where == "cap.out"
+
+
+# ---------------------------------------------------------------------------
+# 178: 'if abs(entry.value - value) <= reach'
+# ---------------------------------------------------------------------------
+def test_place_matches_within_tolerance_and_none_outside(tmp_path):
+    """'>' places nothing (exact matches rejected); '<' matches everything.
+
+    An exact recorded figure must place to its own entry and line; a figure
+    no tool returned must place to nothing.
+    """
+    out = tmp_path / "tol.out"
+    out.write_text(ORCA_OUT)
+    result, call = _numbered(ORCA_OUT, out)
+    answer = _turn(ANSWER, result, tmp_path, call=call)
+    # the answer carries the placed reference
+    assert "tol.out:3" in answer, answer
+    module = _sources_module()
+    placed = module.place(-1234.5678)
+    assert placed is not None
+    assert placed.value == -1234.567891234
+    assert placed.line == ENERGY_LINE
+    assert placed.where == "tol.out"
+    # out of tolerance: no placement
+    assert module.place(-9999.0) is None
+    assert module.place(-1234.567891234 + 0.5) is None
+
+
+# ---------------------------------------------------------------------------
+# 234: 'if placed is not None: break'
+# ---------------------------------------------------------------------------
+def test_the_first_matching_reading_places(tmp_path):
+    """The negated mutant breaks on None and flips a placed entry to untraced.
+
+    The answer states two figures: the energy, which places at
+    tol.out:ENERGY_LINE, and a second figure no tool returned, which is
+    untraced. The negated mutant breaks the reading loop at the untraced
+    figure and rewrites the placed entry as untraced too.
+    """
+    out = tmp_path / "tol.out"
+    out.write_text(ORCA_OUT)
+    result, call = _numbered(ORCA_OUT, out)
+    answer = _turn(
+        "The final energy is -1234.5678 Eh and the gap is 1.234 eV.",
+        result, tmp_path, call=call)
+    assert f"tol.out:{ENERGY_LINE}" in answer, answer
+    assert "1.234 eV → untraced" in answer, answer
+    assert "-1234.5678 Eh → untraced" not in answer, answer
+
+
+# ---------------------------------------------------------------------------
+# 241: 'if len(entries) >= MAX_SOURCES: break'
+# ---------------------------------------------------------------------------
+def test_the_block_lists_exactly_MAX_SOURCES_entries(tmp_path):
+    """'>' lists a 9th entry; '<' stops at 7 and drops a figure.
+
+    An answer stating ten figures must carry exactly MAX_SOURCES entries.
+    """
+    out = tmp_path / "many.out"
+    out.write_text(ORCA_OUT)
+    result, call = _numbered(ORCA_OUT, out)
+    answer = _turn(
+        "Eh 1, 2 eV, 3 nm, 4 cm-1, 5 Debye, 6 ps, 7 fs, 8 K, "
+        "9 kcal/mol, 10 GHz.",
+        result, tmp_path, call=call)
+    module = _sources_module()
+    if "Sources:" not in answer:
+        assert False, answer
+    entries = answer.split("\n\nSources: ", 1)[1].splitlines()[0].split("; ")
+    assert len(entries) == module.MAX_SOURCES, entries
