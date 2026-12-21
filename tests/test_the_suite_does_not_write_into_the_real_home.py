@@ -123,14 +123,17 @@ def test_a_file_is_not_an_office_folder(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_every_writable_user_state_sink_is_redirected(_user_state_targets):
-    """The sink table is resolved once per session; this asserts the running
-    process actually points every one of them somewhere disposable."""
+    """The table is checked once per session and carries module NAMES (a
+    cached module object goes stale when a test reimports delfin -- see
+    ``_user_state_targets``); this asserts the LIVE module behind each name
+    actually points its sink somewhere disposable."""
     assert _user_state_targets, "the sink table resolved to nothing"
-    leaked = [
-        f"{mod.__name__}.{attr}"
-        for mod, attr, _rel in _user_state_targets
-        if _under_real_home(getattr(mod, attr))
-    ]
+    import importlib
+    leaked = []
+    for mod_name, attr, _rel in _user_state_targets:
+        mod = importlib.import_module(mod_name)
+        if _under_real_home(getattr(mod, attr)):
+            leaked.append(f"{mod_name}.{attr}")
     assert not leaked, f"still writing into the user's home: {leaked}"
 
 
@@ -156,15 +159,17 @@ def test_a_started_job_does_not_reach_the_real_index(tmp_path):
 
 def test_every_per_call_sink_is_redirected(_user_state_resolvers, tmp_path):
     assert _user_state_resolvers, "the resolver table resolved to nothing"
+    import importlib
     leaked = []
-    for mod, attr, _rel in _user_state_resolvers:
+    for mod_name, attr, _rel in _user_state_resolvers:
+        mod = importlib.import_module(mod_name)
         fn = getattr(mod, attr)
         try:
             p = fn(tmp_path)
         except TypeError:
             p = fn()
         if _under_real_home(p):
-            leaked.append(f"{mod.__name__}.{attr}")
+            leaked.append(f"{mod_name}.{attr}")
     assert not leaked, f"still writing into the user's home: {leaked}"
 
 

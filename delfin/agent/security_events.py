@@ -48,6 +48,9 @@ _KINDS = {
     "script_dir_unknown": ("📜", "Script in an unknown directory"),
     "self_mod":       ("🛡", "Self-modification guarded"),
     "memory_refused": ("🧠", "Instruction-shaped memory refused"),
+    # A workspace instruction file (AGENTS.md, DELFIN.MD, ...) the loader
+    # refused: attacker-writable text carrying an instruction shape.
+    "context_file_refused": ("📄", "Instruction-shaped context file refused"),
     # An outward call after untrusted text, the user's words not covering
     # it (tainted_turn): asked, or refused with nobody to ask.
     "tainted_outward": ("📤", "Outward call after untrusted text held"),

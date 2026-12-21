@@ -1,0 +1,26 @@
+{
+  "all_refined": {
+    "case": "all_refined",
+    "winner_run_idx": 1,
+    "winner_source": "goat",
+    "winner_multiplicity": 1,
+    "sha256": "bcc412d9145100c0092d66880d9f376033e5cd09cfce52aad150a29ff66eb52f",
+    "n_bytes": 93
+  },
+  "unrefined": {
+    "case": "unrefined",
+    "winner_run_idx": 1,
+    "winner_source": "xtb",
+    "winner_multiplicity": 1,
+    "sha256": "2bd0dab679095c66c45010eb9e0acb53d11490bc3f363b0996c28a4ddf82d06c",
+    "n_bytes": 94
+  },
+  "multi_mult_all_refined": {
+    "case": "multi_mult_all_refined",
+    "winner_run_idx": 3,
+    "winner_source": "goat",
+    "winner_multiplicity": 1,
+    "sha256": "bc2553432f197a155d02cb08f3e7a5d91b241ba70efa87a0d234db8e4425b465",
+    "n_bytes": 95
+  }
+}
