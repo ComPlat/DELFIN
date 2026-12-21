@@ -22096,11 +22096,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     last[0] = now
                     schedule_ui_update(_show_progress, done, total)
 
+                def _weddell_workers_started(n_workers):
+                    # The children actually started, after repeated and
+                    # remembered frames are taken out.
+                    plan['workers'] = max(1, int(n_workers or 0))
+
                 if plan['n_frames'] > 1:
                     schedule_ui_update(_show_progress, 0, plan['n_frames'])
                 result = _weddell_check.run_check(
                     shown, progress=_heard, cancel=stop, cache=state['weddell_cache'],
-                    **request)
+                    on_workers=_weddell_workers_started, **request)
             except Exception as exc:              # noqa: BLE001 - shown, not raised
                 result = {'error': f'{type(exc).__name__}: {exc}'}
             schedule_ui_update(_finished, result)

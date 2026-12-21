@@ -207,7 +207,8 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
               typed_smiles: str = "", built_from: Optional[str] = None,
               scope: str = "shown", config: str = JUDGE_CONFIG,
               timeout: Optional[float] = None, workers: Optional[int] = None,
-              progress=None, cancel=None, cache=None) -> Dict[str, Any]:
+              progress=None, cancel=None, cache=None,
+              on_workers=None) -> Dict[str, Any]:
     """The whole check, widget-free: ``{smiles, notes, full, coverage}``.
 
     ``full`` is the judge record of the shown frame (*scope* ``shown``) or of
@@ -221,14 +222,16 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
     The frames are judged by *workers* children side by side
     (``weddell_judge.worker_policy`` when not given); the isomer count, which
     needs every frame at once, runs after them in one child. *timeout*
-    is one child's limit (none: it grows with the child's frames); *progress*
-    hears ``(frames judged, frames)``, *cancel* (an event) stops it all, and
-    *cache* (a ``weddell_judge.JudgeCache``) spares what was judged before.
+    is one child's whole limit (none: a frame without an answer for
+    ``weddell_judge.frame_timeout()`` is stopped and the rest go on);
+    *progress* hears ``(frames judged, frames)``, *on_workers* how many
+    children were started, *cancel* (an event) stops it all, and *cache* (a
+    ``weddell_judge.JudgeCache``) spares what was judged before.
     """
     smiles, notes = choose_smiles(typed_smiles, built_from, shown_xyz)
     ensemble, scope = _what_is_judged(shown_xyz, isomers, scope)
     common = dict(mode="full", config=config, timeout=timeout, workers=workers,
-                  progress=progress, cancel=cancel, cache=cache)
+                  progress=progress, cancel=cancel, cache=cache, on_workers=on_workers)
     if scope == "all" and ensemble:
         full = _wj.judge_xyz(ensemble, smiles, frames="all", **common)
     else:
@@ -762,6 +765,11 @@ _ISOMER_WORDS = {"complete": "complete",
                  "no-theory": "no count of the possible isomers for this case"}
 
 
+#: How the judge tells built isomers apart when MolBar barcodes are missing:
+#: by geometry, which can count conformers of one isomer as several.
+_GEOMETRY_DEDUP = ("kabsch_fallback", "none")
+
+
 def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
     """The built isomers against the count of the possible ones, said honestly.
 
@@ -770,7 +778,11 @@ def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
     count that takes a mirror-image pair as one (achiral). So more can be
     built than "possible": then the line says how many are extra and why
     that can be, never "7 of 5", never a negative number missing and never
-    "complete". The judge's own verdict and numbers are not changed.
+    "complete". Without barcodes (``dedup_method`` ``kabsch_fallback`` or
+    ``none``) the built isomers were told apart by geometry: the number is an
+    upper bound (conformers may count as isomers), and the line says so
+    instead of calling them isomers. The judge's own verdict and numbers are
+    not changed.
     """
     if not iso:
         return ""
@@ -782,7 +794,20 @@ def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
         n_built, n_theory = int(built), int(theory)
     except (TypeError, ValueError):
         n_built = n_theory = None
-    if n_built is not None and n_theory is not None and n_built > n_theory:
+    by_geometry = iso.get("dedup_method") in _GEOMETRY_DEDUP
+    counted = n_built is not None and n_theory is not None
+    if by_geometry and counted:
+        caveat = ("Without barcodes the built isomers could not be told apart reliably: "
+                  "they were counted by geometry, so the number is an upper bound "
+                  "(conformers of one isomer may count as several)")
+        if n_built >= n_theory:
+            plain = (f"{n_built} different structures built, counted by geometry; WEDDELL's "
+                     f"enumeration counts {n_theory} isomers for this SMILES. {caveat}, and "
+                     "whether every isomer is there is not known.")
+        else:
+            plain = (f"at most {n_built} of {n_theory} possible isomers built, so at least "
+                     f"{n_theory - n_built} missing. {caveat}.")
+    elif counted and n_built > n_theory:
         extra = n_built - n_theory
         plain = (f"{n_built} distinct isomers built; WEDDELL's enumeration counts "
                  f"{n_theory} for this SMILES, so {extra} "
@@ -791,7 +816,7 @@ def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
                  "keeps apart)")
     else:
         plain = f"{_esc(built)} of {_esc(theory)} possible isomers built"
-        if n_built is not None and n_theory is not None and n_theory > n_built:
+        if counted and n_theory > n_built:
             plain += f", {n_theory - n_built} missing"
         plain += f" (<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>)"
     try:
@@ -805,7 +830,7 @@ def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
               "font-size:12px'>details</summary>"
               f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
               f"CN {_esc(iso.get('cn'))} (a mirror-image pair counted once); built "
-              f"isomers told apart by {_esc(iso.get('dedup_method'))}"
+              f"structures told apart by {_esc(iso.get('dedup_method'))}"
               + (" (a mirror-image pair counted twice)"
                  if iso.get("dedup_method") == "molbar" else "")
               + f"; gap {_esc(iso.get('gap'))}{_esc(sample)}</span></details>")
