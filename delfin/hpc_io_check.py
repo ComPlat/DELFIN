@@ -34,6 +34,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+# The one shell-text walk (delfin.agent.shell_words is the package's
+# stdlib-only leaf parser, so this import does not widen the graph).
+from delfin.agent.shell_words import (GATE, _consume_heredoc_with,
+                                      _scan_segments)
+
 __all__ = ["Finding", "MountsSource", "lustre_paths", "check",
            "check_submit", "main"]
 
@@ -838,40 +843,12 @@ def _consume_gate_heredoc(cmd: str, i: int) -> tuple[str, int] | None:
     the shell would read as the script, and stopping early would hand
     the caller a segment the shell never sees.
 
-    Local copy of the idea in ``delfin.agent.shell_words`` on purpose
-    (see :func:`_split_gate_segments`): the gate's reading must not
-    change because another module's splitter changed.
+    The walk is ``shell_words._consume_heredoc_with``; what is the gate's
+    own is :data:`_GATE_HEREDOC_RE`, which reads ``<<$TAG`` and ``<<${TAG}``
+    as here-documents because bash expands them to one. Keeping that pattern
+    is deliberate: a narrower reader is the fail-open direction here.
     """
-    if cmd[i:i + 3] == "<<<":
-        return None
-    m = _GATE_HEREDOC_RE.match(cmd, i)
-    if m is None:
-        return None
-    tag = m.group(3) or m.group(4)
-    if not tag:
-        return None
-    strip_tabs = bool(m.group(1))
-    nl = cmd.find("\n", m.end())
-    if nl == -1:
-        # Redirect without a body: nothing to consume beyond the token.
-        return cmd[i:], len(cmd)
-    body_start = nl + 1
-    pos = body_start
-    while pos <= len(cmd):
-        end = cmd.find("\n", pos)
-        if end == -1:
-            end = len(cmd)
-        line = cmd[pos:end]
-        candidate = line.lstrip("\t") if strip_tabs else line
-        if candidate.strip() == tag:
-            # The newline AFTER the terminator is left behind on purpose:
-            # it separates this command from the next one (the shell runs
-            # them as two commands, and so must the gate).
-            return cmd[i:end], end
-        if end >= len(cmd):
-            break
-        pos = end + 1
-    return cmd[i:], len(cmd)
+    return _consume_heredoc_with(cmd, i, _GATE_HEREDOC_RE)
 
 
 def _heredoc_of_segment(text: str) -> tuple[str | None, str]:
@@ -1096,6 +1073,12 @@ def _split_on_pipes(chunk: str) -> list[str]:
     return parts
 
 
+#: The gate's reading of a command line, as data: a lone ``&`` backgrounds,
+#: the operators are dropped from the segment text, a CRLF ending is one
+#: separator, and segments come back verbatim for the segment readers.
+_GATE_POLICY = GATE
+
+
 def _split_gate_segments(cmd: str) -> list[str]:
     """Split a command line on ``;`` ``&&`` ``|`` ``||`` ``&`` or newline
     at quote depth 0.
@@ -1123,98 +1106,15 @@ def _split_gate_segments(cmd: str) -> list[str]:
     split into pseudo-commands. The newline after the terminator is left
     behind as the separator between this command and the next.
 
-    NOT the same function as ``delfin.agent.shell_words._split_shell_segments``
-    (the auto-allow splitter): that one is quote-aware too, but it
-    consumes here-documents and keeps redirects — shapes the gate here
-    must judge differently. Local copy, so this check cannot silently
-    change when that file changes; if a drift matters, merge them in a
-    future package.
+    The MECHANISM is ``shell_words._scan_segments``, the one segment walk in
+    the tree; this function used to be a second copy of it. The gate's own
+    reading is the policy value ``_GATE_POLICY``, so a change to the walk
+    shows up here as a policy difference rather than silently. The gate keeps
+    :data:`_GATE_HEREDOC_RE`: it reads ``<<$TAG`` as a here-document (bash
+    expands it to one) and a narrower reader would be the fail-open
+    direction.
     """
-    segments: list[str] = []
-    current: list[str] = []
-    quote: str | None = None
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if ch == "\\" and i + 1 < n:
-            # Escaped char: keep both, a "\;" never separates. At quote
-            # depth 0 a backslash-newline is a continuation: keep the
-            # newline too (the join happens downstream).
-            current.append(cmd[i:i + 2])
-            i += 2
-            continue
-        if quote:
-            if ch == quote:
-                quote = None
-            current.append(ch)
-            i += 1
-            continue
-        if ch in "'\"":
-            quote = ch
-            current.append(ch)
-            i += 1
-            continue
-        if ch == "<" and cmd[i:i + 3] == "<<<":
-            # A here-string: no terminator, and its WORD is that command's
-            # stdin. Keep the operator in the segment so the segment-level
-            # reader can see it (`sbatch <<< 'text'` was reaching the
-            # segment gate as `sbatch  'text'`, i.e. an innocently quoted
-            # script name, and the channel was invisible -- found by probe
-            # in round 14 while implementing ruling (a)). Stepping over
-            # three characters instead of appending them was the bug: the
-            # comment said "left intact" and the code deleted it.
-            current.append(cmd[i:i + 3])
-            i += 3
-            continue
-        if ch == "<" and cmd[i:i + 2] == "<<":
-            # A here-document: redirect + body belong to THIS segment.
-            consumed = _consume_gate_heredoc(cmd, i)
-            if consumed is not None:
-                whole, i = consumed
-                current.append(whole)
-                continue
-        if ch == "\n":
-            # A newline runs the left side and then the right side, just
-            # like `;` (QS round 10: a multi-line command hid a submit).
-            segments.append("".join(current))
-            current = []
-            i += 1
-            continue
-        if ch == "\r" and cmd[i:i + 2] == "\r\n":
-            # CRLF: the CR belongs to neither segment.
-            segments.append("".join(current))
-            current = []
-            i += 2
-            continue
-        if ch == ";" or ch == "|":
-            # The operator TERMINATES the segment and is never kept in
-            # it: a trailing `&&` inside the segment text made shlex
-            # take it as the last positional (the script path), which
-            # named nothing and fell through to allow.
-            if ch == "|" and i + 1 < n and cmd[i + 1] == "|":
-                i += 2
-            else:
-                i += 1
-            segments.append("".join(current))
-            current = []
-            continue
-        if ch == "&":
-            if i + 1 < n and cmd[i + 1] == "&":
-                i += 2
-                segments.append("".join(current))
-                current = []
-                continue
-            # A lone `&` backgrounds the job: treat it as a separator
-            # too, nothing may hide on either side of it.
-            segments.append("".join(current))
-            current = []
-            i += 1
-            continue
-        current.append(ch)
-        i += 1
-    segments.append("".join(current))
-    return segments
+    return _scan_segments(cmd, _GATE_POLICY, heredoc_regex=_GATE_HEREDOC_RE)
 
 
 _SHELL_WORDS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "ash",

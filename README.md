@@ -486,6 +486,26 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
 
+`delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
+
+### Crystal tables
+
+MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.
+
+**All such tables live in one folder:** `~/.delfin/crystal_tables/`, or any folder named by `DELFIN_CRYSTAL_TABLES_DIR`. It has three subfolders: `manta/`, `weddell/` and `ranking/`.
+
+**Which table a run reads:**
+- An individual variable (`DELFIN_FRAME_REALISM_TABLE`, `WEDDELL_CALIBRATION_DIR`, ...) wins over the folder.
+- Without a folder, DELFIN reads its shipped COD tables, exactly as before.
+
+**Commands:**
+- `delfin crystal-tables status` shows which tables are in use.
+- `delfin crystal-tables build --csd-export DIR --out DIR --source-label TEXT` builds a folder from your own CSD export, with a manifest.
+- `delfin crystal-tables verify DIR` checks a folder against the published checksums.
+- `delfin crystal-tables install DIR` verifies a folder and puts it in the default place.
+
+**Licence: CSD-derived tables are for CSD licence holders only and must never be published or committed.** `.gitignore` and the licence guard refuse crystal-tables folders. See [docs/crystal_tables.md](docs/crystal_tables.md).
+
 ### Conformer search and sampling
 
 - **CREST** — conformer-rotamer ensemble generation and sorting
@@ -764,6 +784,7 @@ delfin/
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
   weddell/                 # the structure judge (WEDDELL): realism, completeness, crystal-anchored checks
+  crystaltables/           # the crystal-tables folder (MANTA, WEDDELL, ranking) and the COD ranking table
   cluster_bench/           # batch construction runs on a Slurm cluster
   cli_manta.py             # the delfin-manta CLI
   smiles_converter.py      # SMILES→3D entry points, orchestrates delfin.manta

@@ -28,7 +28,7 @@ Evidence records use the wave-10 ledger shape
 (:mod:`delfin.agent.evidence`): ``{"kind": "calc", "ref": ..., "text":
 <excerpt of the output the number came from>, "flags": [<critique
 code>, ...]}``. ``text`` is what a number is matched against; ``flags``
-are ``result_critic.Critique.code`` values, error/warn ones trigger the
+are ``result_critic`` ``Finding.rule`` values, error/warn ones trigger the
 acknowledgement requirement.
 
 Model-agnostic, deterministic, read-only, NEVER raises (empty, None,

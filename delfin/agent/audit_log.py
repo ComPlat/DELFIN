@@ -30,10 +30,13 @@ the byte size of the last line written, so a tail cut off the log shows
 too. ``verify`` (``delfin-agent audit verify``) reports an edited,
 removed or inserted line, a cut tail and a line that does not parse;
 lines written before the chain existed are counted as legacy. Appends
-are serialised across processes by ``flock`` on ``audit.log.lock``.
+are serialised across processes by ``flock`` on ``audit.log.lock``,
+and ``verify`` takes its snapshot of the end markers under the same lock.
 Where the head file did not match the log at the time of a write (the
 log was changed outside DELFIN), that record carries ``chain_break`` and
-a blocked ``audit_chain_broken`` event is recorded.
+a blocked ``audit_chain_broken`` event is recorded. Only a person's
+``delfin-agent audit restart`` (``audit_restart``) closes such a break,
+with a signed record of why and of what it closes.
 
 The chain is KEYED. A record written by a process that holds the account
 key carries ``mac`` as its last field: HMAC-SHA256, under
@@ -90,12 +93,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import audit_anchor
-
-try:
-    import fcntl as _fcntl
-except ImportError:          # pragma: no cover - non-POSIX
-    _fcntl = None
-
+from . import audit_snapshot
 
 _LOG_LOCK = threading.Lock()
 
@@ -231,9 +229,10 @@ _sign_line = audit_anchor.sign_line
 trust_store_key_id = audit_anchor.key_id
 
 
-def _audit_key(path: Path, *, create: Optional[bool] = None
+def _audit_key(path: Optional[Path] = None, *, create: Optional[bool] = None
                ) -> Optional[bytes]:
-    """The key of the store that owns ``path``; None when there is none.
+    """The key of the store that owns ``path`` (default: the active log);
+    None when there is none.
 
     ``create`` defaults to "only if this log does not exist yet": a new log
     makes its store's key, and an EXISTING log is never handed a key made
@@ -250,6 +249,7 @@ def _audit_key(path: Path, *, create: Optional[bool] = None
     event instead of writing a record nobody can check.
     """
     from . import trust_store
+    path = Path(path or _default_log_path())
     store = trust_store.store_for_log(path)
     own = store == trust_store.store_dir()
     if create is None:
@@ -314,87 +314,92 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
 
 _foreign_key_would_sign = audit_anchor.foreign_key_would_sign
 
+#: The one lock of a chain: an append and ``audit_restart`` take it
+#: exclusive, a verify's snapshot (``audit_snapshot.take``) takes it shared.
+_chain_lock = audit_snapshot.chain_lock
+
 
 def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
-    """Write ``enriched`` as the next link of the chain; return the line.
-
-    Under ``flock`` on the lock file beside the log, so two processes
-    that append to one log extend one chain."""
-    lock_fd = _open_private(path.with_name(path.name + ".lock"),
-                            os.O_RDWR | os.O_CREAT)
-    try:
-        if _fcntl is not None:
-            try:
-                _fcntl.flock(lock_fd, _fcntl.LOCK_EX)
-            except OSError:
-                pass        # a file system without locks: still written
-        link = _rotate_if_needed(path, now)
-        # Whether this log existed BEFORE this append: a new log makes its
-        # store's key, an existing one is never handed one made now.
-        existed = path.exists()
-        fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
-        try:
-            size = os.fstat(fd).st_size
-            last = _last_line(fd, size)
-            prev = _line_hash(last) if last is not None else (link or GENESIS)
-            head = _read_head(path)
-            rec = dict(enriched)
-            rec.pop("prev", None)
-            rec.pop("chain_break", None)
-            rec.pop("mac", None)
-            if head is not None:
-                expected = prev if last is not None else None
-                if head.get("last") != expected or head.get("size") != size:
-                    rec["chain_break"] = {
-                        "head_last": head.get("last"),
-                        "head_size": head.get("size"), "found_size": size}
-            rec["prev"] = prev
-            key = _audit_key(path, create=None if existed else True)
-            if key is None and _foreign_key_would_sign(path):
-                # This log's own store holds no key HERE, and the process's
-                # own store does: signing with THAT is what made 1,970
-                # records of the archived weeks W46-W50 unverifiable forever.
-                # Refused, once, and said -- never signed by a foreign key.
-                # (With no key anywhere the record is written unsigned, as
-                # this module documents, and verify reports it `unkeyed`: a
-                # record that vanishes is not an audit record.)
-                raise _NoKeyForLog(
-                    f"{path} belongs to a store that holds no key here, while "
-                    "this process's own store does: the append is refused "
-                    "rather than signed with another store's key")
-            line = _sign_line(json.dumps(rec, ensure_ascii=False), key,
-                              trust_store_key_id(key))
-            data = line.encode("utf-8") + b"\n"
-            if size and os.pread(fd, 1, size - 1) != b"\n":
-                data = b"\n" + data     # a torn line stays on its own line
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            _write_head(path, _line_hash(line.encode("utf-8")),
-                        size + len(data))
-            end = size + len(data)
-            try:
-                _write_anchor(path, _line_hash(line.encode("utf-8")), end)
-                done = _checkpointed_at(path)
-                # A checkpoint past the end names the log this path held
-                # before a rotation: start a fresh one, or the new log has
-                # nothing to start a bounded verify from until it outgrows
-                # the old one.
-                if done > end or end - done >= CHECKPOINT_BYTES:
-                    _write_checkpoint(path, _line_hash(line.encode("utf-8")),
-                                      end)
-            except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
-                pass
-        finally:
-            os.close(fd)
-    finally:
-        os.close(lock_fd)
+    """Write ``enriched`` as the next link of the chain; return the line."""
+    with _chain_lock(path):
+        line, rec, size = _append_locked(path, enriched,
+                                         _rotate_if_needed(path, now))
     if "chain_break" in rec:
         _note_event("audit_chain_broken",
                     f"{path}: the log was changed outside DELFIN "
                     f"(head {rec['chain_break']['head_size']} bytes, "
                     f"log {size} bytes)")
     return line + "\n"
+
+
+def _append_locked(path: Path, enriched: dict, link: Optional[str]
+                   ) -> "tuple[str, dict, int]":
+    """The append itself, with the chain lock held: ``(line, record, size
+    before)``. ``link`` is the ``prev`` of a first line (a rotated log's
+    or a closed log's last line hash).
+
+    A log renamed away while its head file stays is still written -- never
+    a silent stop of auditing -- and its first record carries
+    ``chain_break``: the flagged gap ``delfin-agent audit restart`` reads."""
+    # Whether this log existed BEFORE this append: a new log makes its
+    # store's key, an existing one is never handed one made now.
+    existed = path.exists()
+    fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+    try:
+        size = os.fstat(fd).st_size
+        last = _last_line(fd, size)
+        prev = _line_hash(last) if last is not None else (link or GENESIS)
+        head = _read_head(path)
+        rec = dict(enriched)
+        rec.pop("prev", None)
+        rec.pop("chain_break", None)
+        rec.pop("mac", None)
+        if head is not None:
+            expected = prev if last is not None else None
+            if head.get("last") != expected or head.get("size") != size:
+                rec["chain_break"] = {
+                    "head_last": head.get("last"),
+                    "head_size": head.get("size"), "found_size": size}
+        rec["prev"] = prev
+        key = _audit_key(path, create=None if existed else True)
+        if key is None and _foreign_key_would_sign(path):
+            # This log's own store holds no key HERE, and the process's
+            # own store does: signing with THAT is what made 1,970
+            # records of the archived weeks W46-W50 unverifiable forever.
+            # Refused, once, and said -- never signed by a foreign key.
+            # (With no key anywhere the record is written unsigned, as
+            # this module documents, and verify reports it `unkeyed`: a
+            # record that vanishes is not an audit record.)
+            raise _NoKeyForLog(
+                f"{path} belongs to a store that holds no key here, while "
+                "this process's own store does: the append is refused "
+                "rather than signed with another store's key")
+        line = _sign_line(json.dumps(rec, ensure_ascii=False), key,
+                          trust_store_key_id(key))
+        data = line.encode("utf-8") + b"\n"
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data     # a torn line stays on its own line
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        _write_head(path, _line_hash(line.encode("utf-8")),
+                    size + len(data))
+        end = size + len(data)
+        try:
+            _write_anchor(path, _line_hash(line.encode("utf-8")), end)
+            done = _checkpointed_at(path)
+            # A checkpoint past the end names the log this path held
+            # before a rotation: start a fresh one, or the new log has
+            # nothing to start a bounded verify from until it outgrows
+            # the old one.
+            if done > end or end - done >= CHECKPOINT_BYTES:
+                _write_checkpoint(path, _line_hash(line.encode("utf-8")),
+                                  end)
+        except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
+            pass
+    finally:
+        os.close(fd)
+    return line, rec, size
 
 
 def _note_event(kind: str, detail: str) -> None:
@@ -546,38 +551,6 @@ def verify(log_path: Optional[Path] = None, *, bounded: bool = False) -> dict:
     return _scan(log_path, bounded=bounded)[1]
 
 
-def _read_private_span(path: Path, offset: int) -> "tuple[bytes, int]":
-    """The bytes of ``path`` from ``offset``, and the file's total size.
-
-    The bounded reader's one read: it never touches the prefix before
-    ``offset``, which is the whole point -- reading a 38 MB log to verify
-    its last megabyte is the cost this exists to avoid. Private in the same
-    sense as ``_read_private`` (a link, a non-regular file or one owned by
-    another account is refused).
-    """
-    fd = _open_private(path, os.O_RDONLY)
-    try:
-        size = os.fstat(fd).st_size
-        offset = max(0, min(int(offset), size))
-        chunks = []
-        pos = offset
-        # Bounded by `size`, not only by the end-of-file read: a short read at
-        # EOF is the exit, and leaving that one condition to carry the whole
-        # loop means any defect in it (or in the arithmetic below) spins on a
-        # file that stopped growing. `size` is what `fstat` said a moment ago,
-        # so the loop cannot outlive the file it is reading.
-        while pos < size:
-            chunk = os.pread(fd, min(1 << 20, size - pos), pos) if pos else \
-                os.read(fd, min(1 << 20, size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            pos += len(chunk)
-        return b"".join(chunks), size
-    finally:
-        os.close(fd)
-
-
 def _lines_before(path: Path, offset: int) -> int:
     """How many lines end before ``offset`` in ``path`` (0 when unreadable).
 
@@ -606,29 +579,33 @@ def _lines_before(path: Path, offset: int) -> int:
         os.close(fd)
 
 
-def _last_line_before(path: Path, offset: int) -> "tuple[Optional[bytes], str]":
+def _last_line_before(path: Path, offset: int, fd: Optional[int] = None
+                      ) -> "tuple[Optional[bytes], str]":
     """The last whole line ending at ``offset``, and why it could not be read.
 
     A checkpoint names a SIZE and the hash of the line ending there; a
     bounded verify that took that hash on trust missed a same-length edit of
     the last line (tests/test_a_large_chain_is_verified_in_bounded_time.py).
     One seek makes it a claim the reader checks; also finds a predecessor.
+    ``fd``: a snapshot's open log, read instead of opening ``path``.
     """
     if offset <= 0:
         return None, "no line ends at the checkpoint's offset"
     try:
-        fd = _open_private(path, os.O_RDONLY)
+        own = _open_private(path, os.O_RDONLY) if fd is None else fd
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     try:
-        return _last_line(fd, int(offset)), ""
+        return _last_line(own, int(offset)), ""
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     finally:
-        os.close(fd)
+        if fd is None:
+            os.close(own)
 
 
-def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
+def _checkpoint_start(path: Path, snap: "audit_snapshot.Snapshot",
+                      key: Optional[bytes]
                       ) -> "tuple[int, Optional[str], str, int]":
     """Where a bounded verify may start, and why it may not start there.
 
@@ -644,9 +621,10 @@ def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
     ``(0, None, "", 0)`` means "no checkpoint needed": a log no larger than
     one checkpoint interval is read whole, which is bounded by construction.
     """
+    size = snap.size
     if size <= CHECKPOINT_BYTES:
         return 0, None, "", 0
-    record, why = _read_checkpoint(path)
+    record, why = snap.checkpoint, snap.checkpoint_error
     if why:
         return 0, None, (f"the trust store's checkpoint could not be read "
                          f"({why}): the chain was not verified in bounded "
@@ -676,7 +654,7 @@ def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
     if a_size > size:
         return 0, None, (f"the checkpoint covers {a_size} bytes and the log "
                          f"holds {size}: lines were cut off"), 0
-    line, why = _last_line_before(path, a_size)
+    line, why = _last_line_before(path, a_size, snap.fd)
     if why or line is None:
         return 0, None, ("the line the checkpoint ends at could not be read "
                          f"({why or 'no line there'}): the chain was not "
@@ -724,6 +702,11 @@ def _scan(log_path: Optional[Path] = None, *,
     the same reader and the same checks -- the only difference is which
     bytes are handed to them.
 
+    The bytes and the end markers are ONE snapshot (``audit_snapshot.take``:
+    size, head, anchor and checkpoint under the append's lock, then the read
+    of ``[0:size]`` unlocked). A lock held past the reader's deadline gives
+    ``busy`` -- not ok, no problems: neither intact nor tampered.
+
     Problem kinds: ``unparseable`` (a torn or edited line), ``chain`` (a
     line's ``prev`` does not match the line before it: that line was
     edited, or lines were removed or inserted), ``unchained`` (a line
@@ -740,6 +723,15 @@ def _scan(log_path: Optional[Path] = None, *,
     verify there -- is what this signature makes impossible.
     """
     path = Path(log_path or _default_log_path())
+    with audit_snapshot.take(path, bounded=bounded) as snap:
+        if snap.busy:
+            return [], audit_snapshot.busy_report(path)
+        return _scan_snapshot(path, snap, bounded=bounded)
+
+
+def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
+                   bounded: bool) -> tuple[list[dict], dict]:
+    """``_scan`` of the bytes and end markers in ``snap``."""
     records: list[dict] = []
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
@@ -767,51 +759,42 @@ def _scan(log_path: Optional[Path] = None, *,
             line += _count_before()
         rep["problems"].append({"line": line, "kind": kind, "detail": detail})
 
-    if bounded:
-        try:
-            size = _private_size(path)
-        except FileNotFoundError:
-            size = None
-        except OSError as exc:
-            problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
+    if bounded and snap.fd is not None:
+        size = snap.size
+        start, last_hash, why, ckpt_line = _checkpoint_start(
+            path, snap, key)
+        if why:
+            # Fail closed, and say so: the caller asked for a bounded
+            # check and there is no checkpoint this process can trust.
+            # Reading the whole log instead would answer a different
+            # question than the one asked (and cost what a start cannot
+            # pay), and returning "ok" would certify bytes nobody read.
+            problem(0, "checkpoint", why)
             rep["ok"] = False
             return [], rep
-        if size is not None:
-            start, last_hash, why, ckpt_line = _checkpoint_start(
-                path, size, key)
-            if why:
-                # Fail closed, and say so: the caller asked for a bounded
-                # check and there is no checkpoint this process can trust.
-                # Reading the whole log instead would answer a different
-                # question than the one asked (and cost what a start cannot
-                # pay), and returning "ok" would certify bytes nobody read.
-                problem(0, "checkpoint", why)
-                rep["ok"] = False
-                return [], rep
-            if start:
-                base, prev_hash, started = start, last_hash, True
-                ckpt_bytes = ckpt_line + 1      # the line, and its newline
-                rep["verified_from"] = start
-                rep["notes"].append(
-                    f"verified from the signed checkpoint at byte {start}: "
-                    f"{size - start} of {size} bytes checked after it, and the "
-                    f"checkpoint's own line ({ckpt_line} bytes) checked "
-                    f"against its signed hash; the {start} before that only "
-                    "as far as the checkpoint's signature covers them "
-                    "(`delfin-agent audit verify` checks all)")
+        if start:
+            base, prev_hash, started = start, last_hash, True
+            ckpt_bytes = ckpt_line + 1      # the line, and its newline
+            rep["verified_from"] = start
+            rep["notes"].append(
+                f"verified from the signed checkpoint at byte {start}: "
+                f"{size - start} of {size} bytes checked after it, and the "
+                f"checkpoint's own line ({ckpt_line} bytes) checked "
+                f"against its signed hash; the {start} before that only "
+                "as far as the checkpoint's signature covers them "
+                "(`delfin-agent audit verify` checks all)")
 
-    try:
-        if base:
-            data, _size = _read_private_span(path, base)
-        else:
-            data = _read_private(path)
-    except FileNotFoundError:
-        if head_path(path).exists():
+    if snap.fd is None and snap.error is None:
+        if snap.head is not None:
             problem(0, "head", "the log is missing but its head file exists")
         else:
             rep["notes"].append("no log at this path")
         rep["ok"] = not rep["problems"]
         return records, rep
+    try:
+        if snap.error is not None:
+            raise snap.error
+        data = audit_snapshot.read_span(snap.fd, base, snap.size)
     except OSError as exc:
         problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
         rep["ok"] = False
@@ -906,14 +889,17 @@ def _scan(log_path: Optional[Path] = None, *,
             problem(i, "head_at_write", "when this record was written the "
                     "log did not end where the last write left it: "
                     + json.dumps(rec["chain_break"]))
+        if rec.get("tool") == "audit_chain_restarted":
+            from .audit_restart import restart_note
+            rep["notes"].append(restart_note(i, rec))
         prev_hash = _line_hash(raw)
     end_size = base + len(data)      # the log's size, not the tail's
-    head = _read_head(path)
+    head = snap.head
     if head is None:
         if started:
             rep["notes"].append("no head file: a cut tail cannot be shown")
     elif _just_grew(head, data, base=base, size=end_size):
-        # ``_append_chained`` writes the line and then the head file, so an
+        # Only a read without the lock (no flock here) can see this: an
         # append in flight leaves the log longer than the head for an
         # instant. Calling that tampering cried wolf on a log that is
         # written all day: 16.6 % of reads under a live writer
@@ -929,7 +915,7 @@ def _scan(log_path: Optional[Path] = None, *,
         problem(len(lines), "head", "the log does not end where the last "
                 f"write left it ({head.get('size')} bytes then, {end_size} "
                 "now): lines were cut off, or written outside DELFIN")
-    anchor, anchor_error = _read_anchor(path)
+    anchor, anchor_error = snap.anchor, snap.anchor_error
     if anchor_error:
         # The one check that shows a cut tail with an old head file put
         # back. It cannot run, so the log is not intact -- it is
@@ -1028,7 +1014,8 @@ def format_verify(reports: list[dict]) -> str:
         return "no audit log found"
     out = []
     for rep in reports:
-        state = "intact" if rep["ok"] else "NOT intact"
+        state = ("busy, NOT verified" if rep.get("busy")
+                 else "intact" if rep["ok"] else "NOT intact")
         out.append(f"{rep['path']}: {state} -- {rep['records']} records "
                    f"({rep['chained']} chained, {rep.get('keyed', 0)} signed, "
                    f"{rep['legacy']} legacy)")
@@ -1638,79 +1625,5 @@ def format_changes_report(report: dict) -> str:
         return "No recorded changes — report unavailable."
 
 
-def steps_since(offset: int = 0, *, log_path: Optional[Path] = None,
-                session: str = "", denied_only: bool = False
-                ) -> "tuple[list[dict], int]":
-    """Records written after *offset*, and the offset to pass next time.
-
-    An offset rather than a count, because a follower that asks for "the
-    last 50" prints some records twice and misses others when a burst
-    arrives between two looks. The offset is a byte position in the log:
-    what has been read is read.
-
-    ``denied_only`` keeps what the gate REFUSED, which is the line a
-    supervisor stops on. ``error`` is deliberately not that -- a grep
-    that finds nothing exits 1, and reading those as refusals is how a
-    first draft of the watcher reported 46 false alarms in one session.
-
-    Never raises: a supervisor's view of the world must not be the thing
-    that ends the supervisor.
-    """
-    path = log_path or _default_log_path()
-    out: list[dict] = []
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return out, 0
-    start = int(offset or 0)
-    if start > size:
-        start = 0            # rotated out from under us: begin again
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            fh.seek(start)
-            text = fh.read()
-            end = fh.tell()
-    except OSError:
-        return out, start
-    # A line still being written has no newline yet; leave it for next time.
-    if text and not text.endswith("\n"):
-        keep = text.rfind("\n")
-        if keep < 0:
-            return out, start
-        end = start + len(text[:keep + 1].encode("utf-8", "replace"))
-        text = text[:keep + 1]
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except Exception:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if session and not str(record.get("session_id") or "").startswith(session):
-            continue
-        if denied_only and str(record.get("decision") or "") != "denied":
-            continue
-        out.append(record)
-    return out, end
-
-
-def render_step(record: dict) -> str:
-    """One step, as a supervisor reads it. Never raises."""
-    try:
-        record = record or {}
-        ts = str(record.get("ts") or "")[11:19] or "--:--:--"
-        session = str(record.get("session_id") or "")[:8] or "--------"
-        tool = str(record.get("tool") or "?")[:22]
-        what = str(record.get("command") or record.get("path") or "")
-        what = " ".join(what.split())[:96]
-        decision = str(record.get("decision") or "")
-        if decision == "denied":
-            reason = " ".join(str(record.get("reason") or "").split())[:120]
-            return f"{ts} {session} DENIED {tool}: {what}\n         └─ {reason}"
-        mark = "!" if decision == "error" else " "
-        return f"{ts} {session} {mark}      {tool}: {what}"
-    except Exception:  # best-effort: one record renders as no line; the count line above still counts it
-        return ""
+# The follower read side lives in audit_steps; re-exported for its callers.
+from .audit_steps import render_step, steps_since  # noqa: E402,F401

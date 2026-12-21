@@ -1069,7 +1069,7 @@ def _as_on_off(value: Any) -> str:
 
 def _as_preopt_mode(value: Any) -> str:
     text = str(value or "none").strip().lower()
-    if text == "[none|xtb|crest|goat]":
+    if text == "[none|xtb|crest|goat]" or text == "[xtb|none|crest|goat]":
         return "xtb"
     if text in {"no", "false", "off", "0"}:
         text = "none"
@@ -1123,9 +1123,11 @@ def _as_global_optimizer(value: Any) -> str:
 #: orca-mlips plugins GOAT can run with (delfin/mlp_tools/orca_mlips.py).
 _GLOBAL_OPT_MLIP_BACKENDS = ("uma", "mace", "orb", "aimnet2")
 _GLOBAL_OPT_METHOD_HINT = (
-    "must be empty (GOAT with the xTB_method), mlip:uma, mlip:mace, mlip:orb "
+    "must be empty (GOAT with the xTB_method), an xTB keyword (XTB2, XTB1, XTB0, "
+    "XTBFF, GXTB), mlip:uma, mlip:mace, mlip:orb "
     "or mlip:aimnet2 (an orca-mlips MLIP through ORCA's ExtOpt)"
 )
+_GLOBAL_OPT_XTB_KEYWORDS = ("XTB2", "XTB1", "XTB0", "XTBFF", "GXTB")
 _MLIP_MODEL_TOKEN = re.compile(r"^[A-Za-z0-9_.+\-]{1,80}$")
 
 
@@ -1147,6 +1149,8 @@ def _as_global_opt_method(value: Any) -> str:
     head, sep, plugin = low.partition(":")
     if head == "mlip" and sep and plugin in _GLOBAL_OPT_MLIP_BACKENDS:
         return f"mlip:{plugin}"
+    if text.upper() in _GLOBAL_OPT_XTB_KEYWORDS:
+        return text.upper()
     raise ValueError(_GLOBAL_OPT_METHOD_HINT)
 
 
@@ -1761,7 +1765,13 @@ def _as_method(value: Any) -> str:
     text = str(value or "").strip().lower()
     if text in {"classic", "manually", "occupier"}:
         return text
-    raise ValueError("must be one of: classic, manually, OCCUPIER")
+    if text == "none":
+        # A calculation that runs one independent module only (hyperpol_xTB,
+        # tadf_xTB): no OCCUPIER/classic/manually chain. cli.py's method gate
+        # reads 'none' and skips the DFT phases (cli.py method_lower in
+        # {'', 'none', 'esd'} -> method_token None).
+        return "none"
+    raise ValueError("must be one of: classic, manually, OCCUPIER, none")
 
 
 def _as_esd_modus(value: Any) -> str:
@@ -2100,6 +2110,12 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR]",
     "[QUICK|NORMAL|GUPPY|ARCHITECTOR]",
+    # The new template head names the routes first (AUTO/BEST), then the
+    # builders: same "not set" meaning, the PRESET=STANDARD fill is AUTO.
+    "[AUTO|BEST|MANTA|RXEMBED|MOLASSEMBLER|ARCHITECTOR|MOLSIMPLIFY|MACE|METALLOGEN|MECOBI|QUICK|NORMAL]",
+    # The new template tail's thdy line: NORMAL first (the code default),
+    # same "not set" meaning as the old spelling -- see thdy_preopt.
+    "[NORMAL|QUICK|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]",
 )
 
 #: ``GUPPY`` is kept as an accepted spelling of ``MANTA``.  It never named a
@@ -2234,6 +2250,40 @@ def _as_manta_opt(value: Any) -> str:
     return text
 
 
+_GUPPY_METHOD_KEYWORDS = {
+    "XTB2": "gfn2",
+    "XTB1": "gfn1",
+    "XTB0": "gfn0",
+    "XTBFF": "gfnff",
+    "GXTB": "gxtb",
+}
+
+
+def _as_guppy_method(value):
+    text = str(value or "").strip()
+    if not text:
+        return "gfn2"
+    if _unset_control_value(text):
+        return "gfn2"
+    if text.upper() in _GUPPY_METHOD_KEYWORDS:
+                            return _GUPPY_METHOD_KEYWORDS[text.upper()]
+    return _as_manta_rank(text)
+
+
+_GUPPY_OPT_MAP = {"held_shell": "xtb_held_shell", "free": "xtb"}
+
+
+def _as_guppy_opt(value):
+    text = str(value or "").strip().lower()
+    if not text or _unset_control_value(text):
+        return "xtb"
+    if text in _GUPPY_OPT_MAP:
+        return _GUPPY_OPT_MAP[text]
+    if text in ("xtb", "xtb_held_shell", "none"):
+        return text
+    raise ValueError("must be held_shell, free or none")
+
+
 def _as_manta_refine(value: Any) -> str:
     """What the best of the optimised frames is handed to.
 
@@ -2349,7 +2399,7 @@ def normalize_smiles_converter_mode(value: Any) -> str:
 
 def _as_upper_choice(value: Any, choices: tuple, name: str) -> str:
     text = str(value or "").strip().upper()
-    if not text:
+    if not text or _unset_control_value(text):
         return ""
     if text not in choices:
         raise ValueError(f"{name} must be " + ", ".join(choices))
@@ -2407,8 +2457,7 @@ FUNNEL_PRESETS = {
     "FAST": {
         "smiles_converter": "AUTO",
         "SELECTION": "WEDDELL", "SELECTION_SCOPE": "ONE",
-        "MANTA_SCREEN": "none", "MANTA_OPT": "none", "MANTA_REFINE": "none",
-        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "1",
+        "MANTA_SCREEN": "none", "MANTA_OPT": "none", "MANTA_BRANCHES": "1",
     },
     "STANDARD": {
         "smiles_converter": "AUTO",
@@ -2418,15 +2467,52 @@ FUNNEL_PRESETS = {
         "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
         "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
         "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
-        "MANTA_REFINE": "goat", "MANTA_REFINE_TOPK": "3",
-        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "3",
+        "MANTA_BRANCHES": "1", "global_optimizer": "GOAT",
+        "global_opt_method": "XTB2",
     },
 }
 FUNNEL_PRESETS["THOROUGH"] = dict(
     FUNNEL_PRESETS["STANDARD"],
     AUTO_THOROUGH="yes", SELECTION_TOP_K="20", SELECTION_CONFORMERS_PER_ISOMER="3",
     MANTA_SCREEN_KEEP="20", MANTA_ENERGY_WINDOW="20", MANTA_SPIN_WINDOW="30",
-    MANTA_REFINE_TOPK="5", MANTA_BRANCHES="2", MANTA_SPIN_CARRY="4")
+    MANTA_BRANCHES="2")
+
+
+GUPPY_ALIAS_KEYS = {
+    "GUPPY_METHOD": "MANTA_SCREEN",
+    "GUPPY_OPT": "MANTA_OPT",
+    "GUPPY_KEEP": "MANTA_SCREEN_KEEP",
+}
+
+
+GUPPY_ALIAS_COERCERS = {
+    "GUPPY_METHOD": _as_guppy_method,
+    "GUPPY_OPT": _as_guppy_opt,
+    "GUPPY_KEEP": _as_manta_keep,
+}
+
+
+def resolve_manta_aliases(config, preset_filled_keys=None):
+    resolved = dict(config)
+    warnings = []
+    fills = {}
+    preset_filled_keys = preset_filled_keys or set()
+    for new_key, old_key in GUPPY_ALIAS_KEYS.items():
+        new_set = not _unset_control_value(config.get(new_key))
+        old_set = not _unset_control_value(config.get(old_key))
+        if new_set:
+            resolved[old_key] = GUPPY_ALIAS_COERCERS[new_key](config.get(new_key))
+            if old_set and old_key not in (preset_filled_keys or ()):
+                warnings.append(f"{new_key} wins over {old_key}: both set")
+            else:
+                fills[old_key] = resolved[old_key]
+        elif old_set:
+            resolved[old_key] = config.get(old_key)
+    if fills:
+        resolved["_alias_fills"] = fills
+    if warnings:
+           resolved["manta_alias_warnings"] = warnings
+    return resolved
 
 
 def _unset_control_value(value: Any) -> bool:
@@ -2496,6 +2582,18 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Legacy GUPPY key, read as a fallback by MANTA_RMSD_CUTOFF."),
     FieldSpec("GUPPY_ENERGY_WINDOW_KCAL", _as_non_negative_float, default=25.0,
              help="Legacy GUPPY key, read as a fallback by MANTA_ENERGY_WINDOW."),
+    # The new GUPPY spellings of the screen keys: aliases of the MANTA
+    # keys, resolved by resolve_manta_aliases (new wins, warns).
+    FieldSpec("GUPPY_METHOD", _as_guppy_method, default="",
+              help="New spelling of MANTA_SCREEN; ORCA keywords allowed.",
+              allowed="none, clash, gfnff, gfn0, gfn1, gfn2, gxtb, XTB2, XTB1, XTB0, XTBFF, GXTB"),
+    FieldSpec("GUPPY_OPT", _as_guppy_opt, default="",
+              help="New spelling of MANTA_OPT: how GUPPY relaxes the kept frames "
+                   "(held_shell = xTB with the metal shell held, free = plain xTB).",
+              allowed="held_shell, free, none (empty = xtb)"),
+    FieldSpec("GUPPY_KEEP", _as_manta_keep, default="",
+              help="New spelling of MANTA_SCREEN_KEEP.",
+              allowed="all, or a positive integer (empty = all)"),
     # MANTA: the builder.
     FieldSpec("MANTA_QUALITY", _as_manta_quality, default="extreme",
              help="How hard the builder searches: fast (12 seeds), normal (20), max (40), extreme (60). Seeds are independent placement attempts per coordination geometry; more of them find isomers the smaller counts miss, at close to linear cost. extreme is what the delfin-manta command line uses by default.",
@@ -2546,13 +2644,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("MANTA_SCREEN_ABOVE", _as_int, default="",
              help="Frame count above which the single-point screen runs even though MANTA_SCREEN is unset. Measured over 5810 builds at champion/extreme with max_isomers=0, the ensemble is p50 14 frames, p75 33, p90 64, p95 90, p99 190, max 399 -- so optimising everything is right for the median system and wrong for its tail, where every extra frame is an ORCA optimisation. Above this many, the run screens with gfn2 and optimises the best this many instead. An explicit MANTA_SCREEN always wins over it. 0 switches the rule off and optimises whatever the builder returned."),
     FieldSpec("MANTA_SCREEN_KEEP", _as_manta_keep, default="",
-             help="How many (frame, multiplicity) pairs survive the screen and get optimised. all optimises everything, which makes the screen pointless -- set a number here and the screen decides which ones deserve the cost. 10 is a reasonable starting point for a large ensemble."),
+             help="How many (frame, multiplicity) pairs survive the screen and get optimised. With several MANTA_MULTIPLICITIES they take turns -- the lowest frame of each multiplicity, then the second lowest of each, and so on -- so the screen never prunes one spin state in favour of another. all optimises everything, which makes the screen pointless -- set a number here and the screen decides which ones deserve the cost. 10 is a reasonable starting point for a large ensemble."),
     FieldSpec("MANTA_OPT", _as_manta_opt, default="",
              help="Whether the surviving frames get a real geometry optimisation (xtb), one with the metal and its donor atoms held in place (xtb_held_shell: every metal-donor distance stays as built; a free GFN2 optimisation measured MANTA2 frames with all M-L within 0.05 A drop from 20.9 to 12.6 %), or none at all. With none, the screen is the entire ranking: nothing is optimised and the winner is the lowest single point. That is a deliberate mode for a cheap first look at a large ensemble, not a way to skip work by accident."),
     FieldSpec("MANTA_OPT_METHOD", _as_str, default="",
              help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method."),
     FieldSpec("MANTA_MULTIPLICITIES", _as_manta_multiplicities, default="",
-             help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several matters for metal complexes, because which coordination isomer lies lowest and which spin state lies lowest are not separable questions -- so the frames compete as (frame, multiplicity) pairs in one ranking, and the winner carries its own multiplicity into GOAT or CREST. This is not a spin-state prediction; OCCUPIER does that later and properly."),
+             help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several builds and optimises every frame at each of them, but frames are ranked only within one multiplicity, never across: plain GFN2 puts a too-low spin state first in about half of all metal complexes. The job continues with the best frame at the auto multiplicity (or MANTA_RANK_MULTIPLICITY) when it is listed, else at the lowest listed one; the best frame of every multiplicity is written as GUPPY/best_coordniation_M<m>.xyz, and a refinement runs each frame at its own multiplicity. GUPPY hands on geometry only; OCCUPIER decides the spin."),
     FieldSpec("MANTA_REFINE", _as_manta_refine, default="",
              help="What the best optimised frames are handed to: goat (search for the global minimum), crest (conformer ensemble), or none (stop after the optimisation). CREST runs in the CONTROL solvent via GBSA; GOAT does not use it."),
     FieldSpec("MANTA_REFINE_TOPK", _as_guppy_goat_topk, default="",
@@ -2583,7 +2681,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # docs/CONSTRUCTOR_FUNNEL.md).  Every key below is new; absent, each one
     # means what the run did before it existed.
     FieldSpec("PRESET", _as_preset, default="",
-             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, 3 spin states carried. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
+             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, an advisory order of 3 spin states in the report. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
              allowed="FAST, STANDARD or THOROUGH (empty = no preset)"),
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
@@ -2592,7 +2690,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
              allowed="NONE or WEDDELL (empty = NONE; WEDDELL under AUTO/BEST)"),
     FieldSpec("SELECTION_RANKING", _as_selection_ranking, default="",
-             help="CRYSTAL: WEDDELL's crystal-frequency order of the isomers (R2), then clean frames first -- about 15 points more first-frame crystal isomers than the judge alone. It needs the crystal-frequency table; without one the run uses CLEAN and the report says so. CLEAN: clean frames first, then the builder's order, MANTA2 first among equals.",
+             help="CRYSTAL: frames without a hard finding first, then WEDDELL's crystal-frequency order of the arrangements (R2), then clean frames first -- about 10 points more first-frame crystal isomers than the judge alone with the shipped COD table (MANTA2 + Molassembler 45.7 -> 55.8 %), about 15 with a CSD table. The table is the crystal-tables folder's, else the shipped COD table; a coordination pattern without a row keeps the CLEAN order, and only without any table does the run use CLEAN (the report says so). CLEAN: clean frames first, then the builder's order, MANTA2 first among equals.",
              allowed="CRYSTAL or CLEAN (empty = CRYSTAL)"),
     FieldSpec("SELECTION_SCOPE", _as_selection_scope, default="",
              help="Which ranked frames go on: ONE (the best frame), BEST_ISOMER (the best isomer, up to SELECTION_CONFORMERS_PER_ISOMER conformers), ALL_ISOMERS (the best frame of every isomer), ISOMERS_CONFORMERS (the best SELECTION_TOP_K isomers x SELECTION_CONFORMERS_PER_ISOMER conformers, isomer-stratified), ALL (every frame, up to SELECTION_MAX_FRAMES).",
@@ -2610,13 +2708,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Upper bound on the frames the selection hands on (SELECTION_SCOPE=ALL and ALL_ISOMERS).",
              allowed="positive integer (empty = 200)"),
     FieldSpec("MANTA_SCREEN_ORDER", _as_screen_order, default="",
-             help="ENERGY (default, as before): the screen orders the (frame, multiplicity) pairs by single-point energy. WEDDELL: WEDDELL's isomer order stays; the energy orders only the conformers and spin states inside one isomer, and a pair the screen could not score is dropped. Needs SELECTION=WEDDELL. Measured: the GFN2 energy does not move the crystal isomer up (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %).",
-             allowed="ENERGY or WEDDELL (empty = ENERGY)"),
+               help="ENERGY: the screen orders the (frame, multiplicity) pairs by single-point energy. WEDDELL: WEDDELL's isomer order stays; the energy orders only the conformers inside one isomer and one multiplicity (several multiplicities take turns), and a pair the screen could not score is dropped. Empty: WEDDELL under SELECTION=WEDDELL, ENERGY otherwise -- the selection decides, because GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %). An explicit value always wins.",
+               allowed="ENERGY or WEDDELL (empty = WEDDELL under SELECTION=WEDDELL, else ENERGY)"),
     FieldSpec("MANTA_SPIN_CARRY", _bounded_count(1, 6, "MANTA_SPIN_CARRY"), default="",
-             help="How many spin states of the winning structure go on: the lowest ones within MANTA_SPIN_WINDOW among the multiplicities the funnel tried (MANTA_MULTIPLICITIES). Written to GUPPY/spin_carry.json and handed on with the run; OCCUPIER decides the spin. With MANTA_MULTIPLICITIES=auto only one state is tried, so only one can be carried.",
-             allowed="1-6 (empty = nothing carried, as before)"),
+             help="Advisory, OCCUPIER does not read it. How many spin states of the winning structure the report lists: the lowest ones under GFN2 within MANTA_SPIN_WINDOW among the multiplicities the funnel tried (MANTA_MULTIPLICITIES). Written to GUPPY/spin_carry.json only; nothing is handed on and OCCUPIER keeps its own spin sequences and selection rules (GUPPY = geometry, OCCUPIER = spin). Plain GFN2 orders spin states badly, so read the list as a hint, not a decision. With MANTA_MULTIPLICITIES=auto only one state is tried, so only one can be listed.",
+             allowed="1-6 (empty = no spin_carry.json); advisory, OCCUPIER does not read it"),
     FieldSpec("MANTA_SPIN_WINDOW", _as_non_negative_float, default="",
-             help="kcal/mol above the lowest spin state within which MANTA_SPIN_CARRY carries a state on. Separate from MANTA_ENERGY_WINDOW, which drops frames.",
+             help="Advisory, OCCUPIER does not read it. kcal/mol above the lowest spin state within which MANTA_SPIN_CARRY lists a state in GUPPY/spin_carry.json. Separate from MANTA_ENERGY_WINDOW, which drops frames.",
              allowed="non-negative number (empty = 25)"),
     FieldSpec("MANTA_BRANCHES", _bounded_count(1, 50, "MANTA_BRANCHES"), default="",
              help="How many of the best survivors become branches. Above 1, each gets a ready-to-run job folder BRANCH_NN_isoX_cY[_HARD]/ (the same CONTROL, charge unchanged, its geometry as input.txt); the job folder itself continues with branch 01, as with one branch.",
@@ -2910,14 +3008,15 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # input unchanged). Not in the shipped template, like mlp_preopt.
     FieldSpec("global_opt_method", _as_global_opt_method, default="",
               help="Method GOAT optimises with: empty = the xTB_method "
-                   "(default), or mlip:uma | mlip:mace | mlip:orb | "
+                   "(default), an xTB keyword XTB2 | XTB1 | XTB0 | XTBFF | GXTB, "
+                   "or mlip:uma | mlip:mace | mlip:orb | "
                    "mlip:aimnet2 -- an orca-mlips machine-learned potential "
                    "through ORCA's ExtOpt, run inside the workflow's job (the "
                    "node needs the GPU for device=cuda). A screen: the "
                    "ensemble's MLIP energies are not final numbers. CREST "
                    "stays xTB-only. Weights: UMA gated (own HF login), MACE "
                    "non-commercial (Academic Software License).",
-              allowed="empty, or xtb/none/off for GOAT with the xTB method, or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
+              allowed="empty, or xtb/none/off for GOAT with the xTB method, an xTB keyword (XTB2, XTB1, XTB0, XTBFF, GXTB), or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
     FieldSpec("global_opt_mlip_provider", _as_global_opt_mlip_provider, default="auto",
               help="auto (default): orca-external-tools when installed with the "
                    "backend (one model server for the job), else orca-mlips; "
@@ -2994,7 +3093,7 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     knowingly or carry defaults, and warning about them would be noise
     (QS ruling, CT1 wave 24).
 
-    The three findings, each traced to where its contradiction bites:
+    The four findings, each traced to where its contradiction bites:
 
     1. ``solvent`` without ``implicit_solvation_model`` -- the solvation
        keyword builder returns "" with no word (delfin/common/solvation.py:31-32)
@@ -3107,6 +3206,26 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
                 f"(method is what selects the workflow, delfin/common/control_validator.py:2188)."
             )
 
+    # 4. co2_coordination=on under an explicit non-OCCUPIER method -- the CO2
+    # setup reads spin and geometry artifacts only the OCCUPIER phase writes
+    # (.delfin_occ_auto_state.json from delfin/occupier_auto.py:135,
+    # <species>_OCCUPIER/OCCUPIER.txt from delfin/co2/chain_setup.py:83-92,
+    # job_dir/<species>.xyz copied inside run_occuper_phase only,
+    # delfin/workflows/pipeline.py:327-331). A classic or manually run
+    # spends its whole DFT chain and then the CO2 setup aborts with
+    # "Could not determine multiplicity for species ..." because all three
+    # sources are empty (delfin/co2/chain_setup.py:371-375).
+    co2 = str(config.get("co2_coordination", "") or "").strip().lower()
+    if method and method != "occupier" and co2 == "on":
+        notes.append(
+            f"co2_coordination=on but method={method}: the CO2 setup reads its "
+            f"spin and geometry artifacts from the OCCUPIER phase only, so this "
+            f"run reaches the CO2 step without them and aborts with \"Could not "
+            f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
+            f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
+            f"Set method=OCCUPIER to feed the CO2 setup."
+        )
+
     return notes
 
 
@@ -3195,6 +3314,7 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     filled_by_preset = preset_fills(config)
     for key, value in filled_by_preset.items():
         config[key] = value
+    config = resolve_manta_aliases(config, preset_filled_keys=set(filled_by_preset))
     validated: dict[str, Any] = dict(config)
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
@@ -3461,6 +3581,9 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     for note in _manta_funnel_notes(validated):
         logger.warning("CONTROL validation: %s", note)
+
+    for w in validated.get("manta_alias_warnings", []):
+        logger.warning("CONTROL validation: %s", w)
 
     for note in cross_key_consistency_notes(validated):
         logger.warning("CONTROL validation: %s", note)
