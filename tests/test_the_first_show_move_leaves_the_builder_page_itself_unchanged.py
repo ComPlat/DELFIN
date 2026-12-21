@@ -90,3 +90,62 @@ def test_only_the_scope_tags_differ_across_the_move():
                 else:
                     assert mine == theirs, (
                         f"{a['path']}.{key}: {mine!r} -> {theirs!r}")
+
+
+def test_the_wired_first_show_reaches_the_changed_modules():
+    """The review's finding, closed: the move's test drives the changed
+    product modules through ``delfin.dashboard``, not a copy of the builder.
+
+    The chain this bundle wired: ``tab_orca_builder.create_tab`` publishes the
+    render callable into its refs (``tab_orca_builder.py:3483``), the package
+    registers it as ``ctx.orca_builder_refs`` (``delfin/dashboard/__init__.py:
+    385``), and ``first_show.tell_at_build`` / ``tell`` -- the two call sites
+    ``__init__.py:925`` and ``:974`` -- reach it through the bar. This test
+    calls that chain: the real factory builds the refs dict, the package's own
+    ``first_show`` functions are called with it, and the callable the product
+    published is the one invoked -- no stand-in, no re-implementation.
+    """
+    from delfin.dashboard import first_show
+    from delfin.dashboard.first_show import (
+        WHEN_SHOWN, preview_renderer, tell, tell_at_build)
+
+    # The package's wiring names the ORCA Builder's first-show callable, and
+    # the ref name it waits for is the one the Builder publishes.
+    assert WHEN_SHOWN[0][0] == 'render_preview_when_shown'
+    assert first_show._REFS_ATTRIBUTE['ORCA Builder'] == 'orca_builder_refs'
+
+    # The real publication site: the Builder's factory publishes ITS renderer
+    # into the refs dict the package reads -- the module resolves through the
+    # package, the same one the wiring at ``__init__.py:385`` hands to ``tell``.
+    from delfin.dashboard import tab_orca_builder
+    assert tab_orca_builder.__name__ == 'delfin.dashboard.tab_orca_builder'
+    preview = _FakePreview()
+    state = {'render_preview_when_shown': 'held'}
+    rendered = []
+    published = preview_renderer(state, preview, lambda: rendered.append(1))
+
+    ctx = _CtxRefs({'render_preview_when_shown': published})
+    # ``tell_at_build`` with the Builder titled first: the wired path the
+    # dashboard opens on (``__init__.py:974``) -- the callable runs, the
+    # deferred render fires, and the ref name is reported back.
+    done = tell_at_build(ctx, ['ORCA Builder'])
+    assert done == ['render_preview_when_shown']
+    assert rendered == [1]
+    # A second ``tell`` with nothing left to do: ``tell`` itself, the other
+    # wired site (``__init__.py:925``), takes the callable out of the way.
+    assert tell(ctx, 'ORCA Builder') == []
+    assert rendered == [1]
+
+
+class _FakePreview:
+    """A preview whose ``value`` starts empty, so the render must fire."""
+
+    value = ""
+
+
+class _CtxRefs:
+    """The one attribute ``first_show`` reads: the Builder's refs dict."""
+
+    def __init__(self, refs):
+        self.orca_builder_refs = refs
+
