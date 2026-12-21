@@ -40,7 +40,13 @@ def _corpus() -> list[dict]:
         # there (no exit-4), and the coverage test below then fails with
         # a named reason -- a real verdict -- instead of the whole file
         # erroring before any test runs.
-        return []
+        # The parametrised verdict test must RUN there, not SKIP: zero
+        # parametrised cases over an empty corpus is a SKIP, and a skip is
+        # not a verdict. One fallback case keeps the test on the base --
+        # it fails there because the golden verdict is missing, which is
+        # exactly the "red on the base" reason the duty reads.
+        return [{"name": "corpus-absent-fallback", "kind": "review",
+                "payload": {}, "workspace_files": {}}]
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -69,14 +75,16 @@ def _run(case: dict, tmp_path: Path) -> dict:
 
 @pytest.mark.parametrize("case", _corpus(), ids=lambda c: c["name"])
 def test_the_verdict_is_what_it_was_before_the_move(case, tmp_path):
-    if not _corpus():
-        # On origin/main the fixture files are absent, so _corpus() is [] and
-        # this test would otherwise be reported as SKIPPED -- which is not a
-        # verdict. Fail instead, with the reason the duty can read.
+    if case["name"] == "corpus-absent-fallback":
+        # The fallback exists ONLY so this test runs on origin/main's tree
+        # instead of skipping over zero cases. It is RED there by design:
+        # the golden verdict for the fallback does not exist, and that is
+        # the reason -- "the corpus fixture is bundle-side" -- not a pass.
         pytest.fail(
             "corpus fixture absent: the bundle's subagent_verify_corpus.json "
-            "is bundle-side, so this test cannot run on origin/main's tree "
-            "(red on the base for that reason, not a pass and not a skip)"
+            "is bundle-side, so the verdict comparison cannot run on this "
+            "tree (red on the base for that reason, not a pass and not a "
+            "skip)"
         )
     got = _run(case, tmp_path)
     want = _golden()[case["name"]]
