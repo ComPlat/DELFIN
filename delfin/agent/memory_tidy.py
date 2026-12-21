@@ -40,6 +40,7 @@ from delfin.agent.memory_store import (
     _jaccard,
     _merge_similarity_threshold,
 )
+from delfin.agent.memory_contradiction import contradiction_pairs
 from delfin.agent import safe_git
 
 #: safe_git codes for "git did not answer" (as opposed to git's own 1/128).
@@ -66,6 +67,11 @@ class Note:
     #: landed work: a note whose provenance is unknown is never retired
     #: for it.
     learned_at: str = ""
+    #: When the FACT was written. ``updated_at`` above is bumped every time the
+    #: note is recalled, so it says when a note was last shown, not when it was
+    #: learned — which is why naming the newer half of a contradiction reads
+    #: this field instead (see prompt_loader._created_at).
+    created_at: int = 0
 
 
 @dataclass
@@ -76,10 +82,35 @@ class Merge:
 
 
 @dataclass
+class Contradiction:
+    """Two notes that disagree, or one note that was fused from two.
+
+    Reported and NEVER acted on. Deciding which of "always X" and "never X" the
+    person still means needs the person: the store can tell you they conflict
+    and which was written later, not which is true. Retiring the older one on
+    its own would be an unreviewed edit to what somebody learned — the exact
+    failure this module was built to make visible instead of automatic.
+    """
+    #: ``"pair"`` (two live files) or ``"fused"`` (one file, two rules).
+    kind: str
+    notes: List[Note]
+    similarity: float
+    #: For a pair, the FILE of the note written later; "" when the stamps
+    #: cannot separate them or a single file carries both rules. The file name
+    #: rather than the note name, because two notes filed under one title share
+    #: a name and only their files differ — identifying by name would then
+    #: point at whichever note happened to be listed first.
+    newer: str = ""
+
+
+@dataclass
 class Proposal:
     store: Path
     merges: List[Merge] = field(default_factory=list)
     retire: List[Note] = field(default_factory=list)
+    #: Notes that contradict each other, or one note holding two contradicting
+    #: rules from an earlier fold. Reported only: ``apply`` changes nothing here.
+    contradictions: List[Contradiction] = field(default_factory=list)
     #: Reported, never applied: notes measured on work that is not in the
     #: default branch and whose branch is gone. A squash-merged branch
     #: lands its work under a new commit and reads the same way, so this
@@ -117,6 +148,40 @@ class Proposal:
                              f"   (similarity {m.similarity:.2f})")
                 lines.append(f"      keep: {_one_line(m.keep.body)}")
                 lines.append(f"      fold: {_one_line(m.drop.body)}")
+        if self.contradictions:
+            # Its own heading, with "nothing to apply" in it, because the lists
+            # above are actions and this one is a question. Under "to merge" a
+            # reader would assume --apply settles it.
+            lines.append(f"{len(self.contradictions)} that contradict each "
+                         f"other (reported only — nothing to apply)")
+            for c in self.contradictions:
+                if c.kind == "fused":
+                    lines.append(f"    {c.notes[0].name}  holds "
+                                 f"{c.similarity:.2f}-similar rules that "
+                                 f"oppose each other  (one file from an "
+                                 f"earlier fold — split it by hand)")
+                    for n in c.notes:
+                        lines.append(f"      {_one_line(n.body)}")
+                    continue
+                # Two notes written under one title share a slug, and the
+                # second file is disambiguated only in its FILE name. Labelled
+                # by name they print identically — measured on the after-fix
+                # report, "X vs X" with "newer: X" — which tells the reader
+                # nothing about which file to open. Fall back to the file name
+                # when the names do not separate the notes.
+                labels = [n.name for n in c.notes]
+                if len(set(labels)) < len(labels):
+                    labels = [n.path.name for n in c.notes]
+                newer_idx = next(
+                    (i for i, n in enumerate(c.notes)
+                     if n.path.name == c.newer), None)
+                tail = (f"   newer: {labels[newer_idx]}"
+                        if newer_idx is not None else
+                        "   (same timestamp — neither can be preferred)")
+                lines.append("    " + "  vs  ".join(labels)
+                             + f"   (similarity {c.similarity:.2f})" + tail)
+                for label, n in zip(labels, c.notes):
+                    lines.append(f"      {label}: {_one_line(n.body)}")
         if self.retire:
             lines.append(f"{len(self.retire)} to retire "
                          f"(model-written, not recalled in "
@@ -174,6 +239,14 @@ def _read(path: Path) -> Optional[Note]:
         updated = int(meta.get("updated_at") or 0)
     except ValueError:
         updated = 0
+    try:
+        created = int(meta.get("created_at") or 0)
+    except ValueError:
+        # A file with no created_at falls back to updated_at. It is then no
+        # better than the field the recall path distrusts, but "unknown" and
+        # "equal" have to resolve the same way, and the one place that decides
+        # between two notes refuses to choose at all when it cannot order them.
+        created = updated
     name = meta.get("name") or path.stem
     mtype = meta.get("type") or _type_from_name(path.stem)
     if not mtype:
@@ -181,7 +254,8 @@ def _read(path: Path) -> Optional[Note]:
     return Note(path=path, name=name, type=mtype,
                 source=(meta.get("source") or "user").strip().lower(),
                 updated_at=updated, body=body.strip(),
-                learned_at=(meta.get("learned_at") or "").strip())
+                learned_at=(meta.get("learned_at") or "").strip(),
+                created_at=created)
 
 
 def _type_from_name(stem: str) -> str:
@@ -343,6 +417,28 @@ def propose(store: Path, *, now: Optional[int] = None,
             proposal.retire.append(note)
             retiring.add(note.path)
 
+    # Contradictions first, and from ALL notes rather than the non-retiring
+    # remainder: a file that already carries two opposing rules is worth naming
+    # whether or not it is also due to be retired, and reporting costs nothing.
+    # One scan, reused from the store's own module, so the write path and this
+    # one cannot drift apart on what "contradicts" means.
+    by_name = {n.path: n for n in notes}
+    for found in contradiction_pairs(
+            [{"id": n.path, "type": n.type, "body": n.body,
+              "age": n.created_at} for n in notes],
+            threshold=threshold):
+        involved = [by_name[p] for p in found["ids"] if p in by_name]
+        if not involved:
+            continue
+        proposal.contradictions.append(Contradiction(
+            kind=found["kind"], notes=involved,
+            similarity=found["similarity"],
+            newer=(by_name[found["newer"]].path.name
+                   if found.get("newer") in by_name else "")))
+    # Paths that oppose something, so the merge loop below cannot fold them.
+    opposing = {p for c in proposal.contradictions for n in c.notes
+                for p in [n.path]}
+
     remaining = [n for n in notes if n.path not in retiring]
     paired = set()
     for i, first in enumerate(remaining):
@@ -353,6 +449,16 @@ def propose(store: Path, *, now: Optional[int] = None,
                 continue
             score = _jaccard(first.body, second.body)
             if score < threshold:
+                continue
+            # The guard the write path already has and this one did not. The
+            # store refuses to overwrite "always X" with "never X", then tidy
+            # folded exactly that pair into one file: measured on 5ee7e3011,
+            # similarity 0.80, one entry left holding both rules — a shape no
+            # pairwise scan can see any more. Every opposing pair above this
+            # bar came out of the contradiction scan above (same threshold,
+            # same `opposes`, same type rule), so `opposing` is the whole
+            # guard: a note named there is never offered for a fold.
+            if first.path in opposing or second.path in opposing:
                 continue
             older, newer = ((first, second)
                             if first.updated_at <= second.updated_at

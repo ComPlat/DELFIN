@@ -120,6 +120,11 @@ _NOT_A_MARKER: dict[str, str] = {
               "rather than a notice already given",
     "MODEL_NOTES": "a constant table of prompt text per model knob",
     "VIEWER_REPRESENTATIONS": "a constant set of 3Dmol representation names",
+    "ROUTE_ABSENT_OK": "a constant table of ELN read shapes a server may "
+                       "answer 404 for, with the reason; the name matches "
+                       "through ABSENT, nothing is added at run time",
+    "NOTES": "the office-shape fixture's constant note texts (ofc_shapes_"
+             "fixtures); nothing is added at run time",
 }
 
 
