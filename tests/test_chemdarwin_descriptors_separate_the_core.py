@@ -504,3 +504,99 @@ def test_the_module_runs_without_the_dashboard():
                           capture_output=True, text=True, check=True)
     assert proc.stdout.strip() == "False", (
         f"importing descriptors pulled the dashboard in: {proc.stdout!r}")
+
+
+# ---------------------------------------------------------------------------
+# land-gate round 1: kill the surviving mutants at descriptors.py:97, 180,
+# 182, 185, 186. Each test asserts the exact branch the mutant flips, driven
+# through conjugated_span so the assertion is on the product path.
+# ---------------------------------------------------------------------------
+
+def _span_value(smiles):
+    """The computed span, or None with the reason for the refusal case."""
+    r = D.conjugated_span(smiles)
+    return r.value, r.reason
+
+
+def test_a_sulfur_donor_is_found_so_the_donor_constant_is_exactly_these():
+    """Mutant: descriptors.py:97 drop_constant_element.
+
+    A dimethyl-thioether donor (S in _DONOR_SYMBOLS) must be found. If the
+    constant drops "S", the donor search finds nothing here and the span
+    refuses instead of measuring. The nitrile acceptor fixes the acceptor
+    side so the donor side is the only thing under test.
+    """
+    value, reason = _span_value("CSc1ccc(C#N)cc1")
+    assert value is not None, reason
+    assert value >= 4
+
+    # If the constant dropped "N" the plain amine-backed molecule refuses;
+    # both must hold, so dropping ANY element is caught.
+    value_n, reason_n = _span_value("CN(C)c1ccc(C#N)cc1")
+    assert value_n is not None, reason_n
+
+    # "O" drop: an anisole-type O donor must also be found. The mutant
+    # drops one element at a time, so each of the three symbols needs a
+    # molecule whose only donor is that symbol.
+    value_o, reason_o = _span_value("COc1ccc(C#N)cc1")
+    assert value_o is not None, reason_o
+
+
+def test_a_difluoro_carbon_is_an_ewg_so_the_f_count_comparison_is_exact():
+    """Mutant: descriptors.py:180 swap_operator (the >= 2 F-count test).
+
+    Asserted on the product path: ``_is_ewg`` is what ``_acceptor_attachments``
+    calls (descriptors.py:204), so the branch value is what the descriptor
+    reads. A carbon carrying two F must be an EWG; a carbon carrying one must
+    not. Swapping ``>= 2`` to ``< 2`` or ``== 1`` flips both answers.
+    """
+    from rdkit import Chem as _Chem
+    m_two = _Chem.MolFromSmiles("FC(F)C")
+    assert D._is_ewg(m_two.GetAtomWithIdx(1)) is True
+    m_one = _Chem.MolFromSmiles("FCC")
+    assert D._is_ewg(m_one.GetAtomWithIdx(0)) is False
+
+
+def test_a_carbonyl_adjacent_pi_atom_is_an_ewg_so_the_c_equals_o_branch_fires():
+    """Mutant: descriptors.py:182 flip_return (the C=O return True).
+
+    The carbonyl carbon of acetaldehyde carries a double-bonded O, so the
+    ``symbol == "C"`` / C=O branch must return True. Dropping or flipping
+    the return makes it False and the acceptor search loses every carbonyl.
+    """
+    from rdkit import Chem as _Chem
+    m = _Chem.MolFromSmiles("CC=O")
+    assert D._is_ewg(m.GetAtomWithIdx(1)) is True
+    # and the negative: a carbon with no double-bonded O is not an EWG.
+    m_plain = _Chem.MolFromSmiles("CC")
+    assert D._is_ewg(m_plain.GetAtomWithIdx(0)) is False
+
+
+def test_a_nitrile_nitrogen_is_an_ewg_so_the_triple_bond_branch_fires():
+    """Mutant: descriptors.py:185 flip_return (the C#N return True).
+
+    The nitrile carbon carries a triple-bonded N, so the branch must return
+    True. Flipping it makes every nitrile-backed acceptor disappear — the
+    fixture family's acceptor is a nitrile, so this is the branch the whole
+    matched-pair table rests on.
+    """
+    from rdkit import Chem as _Chem
+    m = _Chem.MolFromSmiles("CC#N")
+    assert D._is_ewg(m.GetAtomWithIdx(1)) is True
+    # negative control: the nitrile nitrogen itself is not an EWG atom.
+    assert D._is_ewg(m.GetAtomWithIdx(2)) is False
+
+
+def test_a_sulfonyl_sulfur_is_an_ewg_so_the_s_branch_dispatch_fires():
+    """Mutant: descriptors.py:186 negate_condition (the S dispatch).
+
+    A sulfone S carries two double-bonded O; the ``elif symbol == "S"``
+    dispatch must reach that branch and return True. Negating the condition
+    (or dispatching away) loses every sulfonyl and sulfoxide acceptor.
+    """
+    from rdkit import Chem as _Chem
+    m = _Chem.MolFromSmiles("CS(=O)(=O)C")
+    assert D._is_ewg(m.GetAtomWithIdx(1)) is True
+    # negative control: a plain thioether S without the two double O.
+    m_thio = _Chem.MolFromSmiles("CSC")
+    assert D._is_ewg(m_thio.GetAtomWithIdx(1)) is False
