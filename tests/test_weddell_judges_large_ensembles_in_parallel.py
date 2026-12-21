@@ -563,6 +563,8 @@ def test_a_chunk_holds_at_most_chunk_frames(monkeypatch):
     monkeypatch.setattr(wj, "_run_judge_child", counting)
     wj.judge_xyz(_ensemble(ETHANOL, 300, seed=30), SMILES_ETHANOL, frames="all", workers=2)
     assert wj.CHUNK_FRAMES == 64 and max(sizes) <= 64 and sum(sizes) == 300
+    # whole rounds of the two workers: no worker waits alone on a short last round
+    assert len(sizes) % 2 == 0 and max(sizes) - min(sizes) <= 1
 
 
 @pytest.mark.parametrize("how", ["cancel", "timeout"])

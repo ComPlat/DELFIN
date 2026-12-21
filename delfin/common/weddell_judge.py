@@ -1050,7 +1050,10 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     fresh: List[Tuple[str, Dict[str, Any]]] = []
     if todo:
         n_workers = policy["workers"]
-        size = max(1, min(CHUNK_FRAMES, math.ceil(len(todo) / n_workers)))
+        # Whole rounds of the workers, at most CHUNK_FRAMES frames a chunk: no
+        # worker waits alone on a last, short round.
+        n_chunks = n_workers * math.ceil(len(todo) / (n_workers * CHUNK_FRAMES))
+        size = max(1, math.ceil(len(todo) / n_chunks))
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         idle = None if timeout is not None else frame_timeout(seconds_per_frame)
         with tempfile.TemporaryDirectory(prefix="weddell_judge_") as tmp:
