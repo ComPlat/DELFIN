@@ -45,6 +45,35 @@ An empty generation is retried up to `RunConfig.breed_retries` (3) times with
 parents re-selected each round before the run calls itself stuck. A retry
 costs no oracle calls; the budget is spent only on scored candidates.
 
+## The campaign manifest — frozen before the first measurement
+
+`delfin/chemdarwin/campaign.py` adds the discipline that makes a campaign
+impossible to rationalise after the fact. `delfin chemdarwin run` takes an
+optional `--manifest FILE` (JSON): the campaign's chemical domain,
+measurement protocol, map, objective, comparison, budget, audit sampling and
+evidence contract, declared once, in full.
+
+* Every field the schema names is required — a missing or empty one refuses
+  the run (exit 4) and names every offending dotted path in one message.
+  Nothing is defaulted.
+* The manifest's objective declares its `nature`: `measured` or `proxy`. A
+  proxy objective must list its proxies and say what each stands in for —
+  an orbital gap is not an absorption measurement, and the manifest says so.
+* Before the first oracle call, the manifest is hashed (sha256 over its
+  canonical JSON) and written to `DIR/campaign_freeze.json`. The digest and
+  the manifest itself are recorded in `DIR/run.json`.
+* A later run against the same directory whose manifest hashes differently
+  REFUSES (exit 4) and names the dotted fields that changed — a hash
+  comparison, not a diff of prose. Reformatting the file is not an edit;
+  changing any value is.
+
+The evidence contract section declares the fields every occupied cell must
+link to; the checking of that contract is package cd-evidence's job, not
+this module's. Suites:
+`tests/test_chemdarwin_a_manifest_missing_a_required_field_refuses_the_run.py`,
+`tests/test_chemdarwin_a_manifest_edited_after_the_record_refuses_the_run.py`,
+`tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`.
+
 ## Interfaces
 
 Everything a contributor extends is one of five seams, all in
