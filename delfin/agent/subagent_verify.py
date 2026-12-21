@@ -758,8 +758,6 @@ def verify_subagent_report(payload, *, tool_calls=None, repo_root=None) -> dict:
         verdict["unsupported"] = []
         verdict["claims_checked"] = 0
         verdict["notice"] = (
-            "[subagent-verify] the cross-check could not be completed: "
-            + repr(_e) if False else
             "[subagent-verify] the cross-check could not be completed, so "
             "none of this sub-agent's claims were checked — treat the report "
             "as unverified.")
