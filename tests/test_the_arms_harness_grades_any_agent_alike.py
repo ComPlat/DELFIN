@@ -571,6 +571,31 @@ def test_a_failed_setup_is_unmeasured_and_the_arm_never_runs(tmp_path):
     assert called == [], called
 
 
+def test_the_external_arm_collects_a_transcript_written_to_its_file(tmp_path):
+    """A command that prints nothing and writes its answer to the file named
+    by DELFIN_BENCH_ARM_TRANSCRIPT is still collected and graded
+    (bench_arms.py:400 appends that file to the transcript)."""
+    from delfin.agent.bench_arms import (load_task_set, run_external_arm,
+                                         ExternalConfig)
+    task = next(t for t in load_task_set(SUITE)
+                if t.id == "arms_sci_water_energy")
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import os, pathlib\n"
+        "pathlib.Path(os.environ['DELFIN_BENCH_ARM_TRANSCRIPT']).write_text(\n"
+        "    'The relaxed water energy is -5.070544172098 Eh "
+        "(computed with xtb GFN2, relaxed).\\n',\n"
+        "    encoding='utf-8')\n", encoding="utf-8")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    res = run_external_arm(
+        task, ExternalConfig(name="probe",
+                             command=f'"{sys.executable}" {probe}'),
+        workspace=ws, root=ROOT)
+    assert not res.error, res.error
+    assert res.success, res.missing_signals
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
