@@ -11,8 +11,7 @@ that the function exists.
 RED ON ORIGIN/MAIN, AS A FINISHED RUN: ``selfreview`` does not exist there,
 so the import below is guarded and every test that needs the module raises
 AssertionError naming the reason -- the suite then finishes (exit 1, red),
-never a collection error (exit 4), which is a report, not a verdict. The
-control at the bottom asserts only what holds on BOTH trees.
+never a collection error (exit 4), which is a report, not a verdict.
 
 The bundle-fixture tests build a real git repository (tmp_path) and run the
 real diff/AST machinery over it, so each assertion pins the exact value a
@@ -24,8 +23,6 @@ unparseable-source word fallback, and the truncation flag's line.
 from pathlib import Path
 import subprocess
 
-import pytest
-
 try:
     from delfin.agent.swarm import selfreview
 except ImportError:  # origin/main: the module does not exist there yet
@@ -33,8 +30,6 @@ except ImportError:  # origin/main: the module does not exist there yet
 
 from delfin.agent import pre_pr_check
 
-
-MINIMAL_WT = Path(__file__).resolve().parents[1]
 
 RED_REASON = (
     "RED on origin/main: delfin/agent/swarm/selfreview.py does not exist "
@@ -330,10 +325,97 @@ def test_floor_is_a_tuple_of_suite_names():
     ``tests/test_a_tool_reaches_the_function_behind_it.py`` to
     ``pre_pr_check.INVARIANT_SUITES``; origin/main's hand-kept tuple does
     not carry it, so this assertion fails there -- that is the change,
-    measured. The both-trees contract (a tuple of ``tests/`` strings)
-    stays in ``test_floor_shape_holds_on_both_trees``.
+    measured.
     """
     sr = _require_selfreview()
     assert "tests/test_a_tool_reaches_the_function_behind_it.py" \
         in pre_pr_check.INVARIANT_SUITES
     assert sr.CATALOGUE_REACHABILITY in sr.pre_floor()
+
+
+CHANGED_BASE = {
+    "delfin/changed.py": (
+        "def existing():\n"
+        "    return 0\n"
+        "\n"
+        "\n"
+        "def untouched():\n"
+        "    return 1\n"),
+    "tests/test_base.py": "def test_base():\n    assert True\n",
+}
+
+CHANGED_BUNDLE = {
+    "delfin/changed.py": (
+        "def existing():\n"
+        "    return 0\n"
+        "\n"
+        "\n"
+        "def touched_new():\n"
+        "    return 2\n"
+        "\n"
+        "\n"
+        "def untouched():\n"
+        "    return 1\n"),
+    "tests/test_base.py": "def test_base():\n    assert True\n",
+    # An added test so the revert gate has something to judge: with a hunk
+    # and an added test present, the zero budget in the old serve_findings
+    # call reached the ``left() <= 0`` branch and set reverts_truncated.
+    "tests/test_new.py": "def test_new():\n    assert True\n",
+}
+
+
+def test_serve_findings_reports_no_revert_line_without_a_cage(tmp_path):
+    """The serve path is classes (1) and (3) only -- never a class-2 line.
+
+    RED before the fix: ``serve_findings`` passed the class-2 gate a zero
+    budget, so a changed delfin file produced a permanent "the revert check
+    ran out of budget ... NOT measured" line beside the class-1 finding on
+    every serve. The pure-read path has no cage and must say nothing about
+    class (2); the class-1 finding and the class-3 confirmation are still
+    reported.
+    """
+    sr = _require_selfreview()
+    repo, base = _bundle_repo(tmp_path, CHANGED_BASE, CHANGED_BUNDLE)
+    lines = sr.serve_findings(repo, base)
+    assert any("no caller in delfin/: touched_new" in ln for ln in lines), lines
+    assert not any("revert" in ln for ln in lines), lines
+
+
+def test_a_class_that_raises_keeps_the_other_classes_findings(tmp_path,
+                                                     monkeypatch):
+    """One class raising never discards the classes that already answered.
+
+    RED before the fix: the class-3 confirmation read ``pre_floor()``
+    unguarded, so a raise there escaped ``serve_findings`` and the stage's
+    single catch replaced every class finding with one line. Each class now
+    fills its own fail-closed flag, and the class-1 finding survives.
+    """
+    sr = _require_selfreview()
+    repo, base = _bundle_repo(tmp_path, CHANGED_BASE, CHANGED_BUNDLE)
+
+    def boom():
+        raise RuntimeError("floor unreadable")
+
+    monkeypatch.setattr(sr, "pre_floor", boom)
+    lines = sr.serve_findings(repo, base)
+    assert any("no caller in delfin/: touched_new" in ln for ln in lines), lines
+    assert any("catalogue reachability suite was not on the floor" in ln
+               for ln in lines), lines
+
+
+def test_changed_file_span_selects_only_the_touched_definition(tmp_path):
+    """A CHANGED delfin file uses the added-line span, not the whole-file rule.
+
+    RED on origin/main (guard above). The fixture changes ``delfin/changed.py``
+    instead of adding a whole new one, so ``path in whole`` is False and
+    ``keep()``'s span branch decides: the inserted ``touched_new`` overlaps
+    the added lines and is reported with ``added`` False; ``untouched`` sits
+    outside the span and is not reported.
+    """
+    sr = _require_selfreview()
+    repo, base = _bundle_repo(tmp_path, CHANGED_BASE, CHANGED_BUNDLE)
+    names = sr.changed_delfin_names(repo, base, "HEAD")
+    by_name = {d["name"]: d for d in names}
+    assert set(by_name) == {"touched_new"}, sorted(by_name)
+    assert by_name["touched_new"]["added"] is False, by_name["touched_new"]
+    assert by_name["touched_new"]["file"].endswith("changed.py")
