@@ -10292,7 +10292,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # it, not one of the frames along the way.  A round that carries the
         # same press on does not take a second one: Undo after it should reach
         # the geometry the user pressed on, not the round before last.
-        if not carrying_on:
+        # A minimise the release itself started is the end of the drag, not
+        # an action of its own: the drag's step was taken at the grab, from
+        # the picture before the hand, and one Undo goes back there.  As a
+        # second step it made Undo stop half way -- on the strained geometry
+        # the hand had left, which nobody chose -- and needed a second press.
+        if not carrying_on and not state.get('optimise_from_release'):
             _remember('an optimisation')
 
         token = object()
@@ -11789,7 +11794,17 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # undoes everything since, and the earliest is what the user would
             # look for. Overwriting the name here lost "the structure as it
             # was loaded" the first time anything happened at all.
-            pass
+            #
+            # Named after the first *and* the later ones, though: a drag
+            # straight after switching Settle on shares that switch's picture,
+            # and Undo then said "Took back: switching the continuous
+            # relaxation on" -- the switch stayed on and what came off was the
+            # drag, which the sentence did not mention.  The entry the
+            # structure arrived as keeps its own name: it is what Reset is.
+            named = str(last.get('what') or '')
+            if (same and not carrying_on and len(history) > 1
+                    and str(what) not in named.split(' and ')):
+                last['what'] = f'{named} and {what}'
         else:
             history.append(entry)
         # The first entry is the structure as it arrived and is never dropped:
