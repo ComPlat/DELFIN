@@ -143,6 +143,34 @@ def test_a_changed_test_package_is_product_when_delfin_imports_its_submodule(rep
     assert _not_red(result), result["findings"]
 
 
+@pytest.mark.parametrize("rel", ["delfin/agent/pack/x.md", "delfin/tasks/bench.yaml",
+                                 "delfin/data/table.json"])
+def test_a_bundle_that_changes_only_non_python_product_files_is_still_held(repo, rel):
+    """A prompt, a task file or data under ``delfin/`` changes behaviour; no
+    mutant can be drawn there, so the old rule holds it."""
+    repo.change(rel, "changed: true\n")
+    repo.change("tests/test_decide_keeps.py", "from delfin.mod import decide\n\n\n"
+                "def test_one_passes():\n    assert decide(1) == 1\n")
+    repo.commit("a non-python product file")
+    result = _run(repo)
+    assert result["not_red"] and all(n["state"] == "pass" for n in result["not_red"])
+    assert result["red_on_base"] == "missing", result["mutation_proof"]
+    assert _not_red(result), result["findings"]
+
+
+def test_a_bundle_of_tests_docs_and_patches_is_not_applicable(repo):
+    repo.change("tests/__init__.py", "")
+    repo.change("tests/helper_values.py", HELPER)
+    repo.change("tests/data/values.yaml", "one: 1\n")
+    repo.change("docs/fixtures.md", "# fixtures\n")
+    repo.change("patches/note.patch", "--- a\n+++ b\n")
+    repo.change("tests/test_uses_helper.py", USES_HELPER)
+    repo.commit("tests, docs and a patch")
+    result = _run(repo)
+    assert result["red_on_base"] == "not_applicable", result["mutation_proof"]
+    assert _not_red(result) == [], result["findings"]
+
+
 def test_a_bundle_that_changes_product_code_still_needs_three_mutants(repo):
     """A product change with only a constant (no decision to mutate) and a
     green-on-base test: the proof applies and fails on its count."""

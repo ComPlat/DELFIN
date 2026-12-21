@@ -41,8 +41,8 @@ constants), not computed values, so a new non-decisive value nobody asserts
 is not seen by this proof -- nor by the ordinary gate.
 
 When the proof does not apply. A bundle that changes NO product code --
-every changed ``.py`` lies in a ``tests``/``test`` directory or is run
-configuration, the rest is not code -- has no line a mutant could be drawn
+every changed path lies in a ``tests``/``test`` directory, ``docs/`` or
+``patches/`` (:func:`outside_tests`) -- has no line a mutant could be drawn
 on: it got "0 mutant(s) applied, at least 3 needed" and was held forever
 (a fixture bundle, 2026-12-21). For it the proof is ``not applicable``
 (:func:`judge` with ``product=[]``): its added tests must still be green on
@@ -103,7 +103,7 @@ def judge(result: dict, changed: dict[str, set[int]],
     elif product is not None and not product:
         out["applicable"] = False
         out["why"] = ("not applicable: the bundle changes no product code (every "
-                      "changed .py is a test or run configuration), so no mutant "
+                      "changed path is test, docs or patch material), so no mutant "
                       "can be drawn; its added tests are green on the head")
     elif (result.get("truncated") or result.get("unapplied")
           or result.get("mutants_unmeasured")):
@@ -177,24 +177,41 @@ def imported_names(path: str, source: str) -> set[str]:
     return names
 
 
-def product_code(wt, base: str, changed_py, rev: str = "HEAD") -> list[str]:
-    """The bundle's product code: ``landcheck.product_files`` plus every
-    changed test-directory ``.py`` in ``changed_py`` that product code under
-    ``delfin/`` imports at ``rev`` (the gaming route of the module docstring).
-    A product source that does not parse raises: not measured, never empty."""
+#: Where a changed path may lie for the proof to be "not applicable": a
+#: ``tests``/``test`` directory at any depth (as ``landcheck.product_files``
+#: counts it), or the top-level ``docs/`` and ``patches/``.
+NOT_PRODUCT_TOP = ("docs/", "patches/")
+
+
+def outside_tests(path: str) -> bool:
+    """True when ``path`` is not test, docs or patch material: product, data,
+    prompts, templates, run configuration outside ``tests/`` -- anything that
+    can change behaviour, ``.py`` or not."""
+    return not ({"tests", "test"} & set(path.split("/")[:-1])
+                or path.startswith(NOT_PRODUCT_TOP))
+
+
+def product_code(wt, base: str, changed, rev: str = "HEAD") -> list[str]:
+    """The bundle's product code, sorted: ``landcheck.product_files``, every
+    changed path :func:`outside_tests` (a ``.md`` prompt, a ``.yaml`` task, a
+    ``.json`` under ``delfin/`` change behaviour too), and every changed
+    test-directory ``.py`` that product code under ``delfin/`` imports at
+    ``rev`` (the gaming route of the module docstring). Empty only when every
+    changed path is test, docs or patch material. A product source that does
+    not parse raises: not measured, never empty."""
     from . import landcheck
-    product = list(landcheck.product_files(wt, base, rev))
-    tests = {_module(p): p for p in changed_py if p.endswith(".py")
+    product = set(landcheck.product_files(wt, base, rev))
+    product |= {p for p in changed if outside_tests(p)}
+    tests = {_module(p): p for p in changed if p.endswith(".py")
              and p not in product and not landcheck.is_config_path(p)}
-    if not tests:
-        return product
-    used: set[str] = set()
-    for path, source in landcheck._sources_at(wt, rev).items():
-        if path not in tests.values():
-            used |= imported_names(path, source)
-    hit = {p for m, p in tests.items()
-           if any(n == m or n.startswith(m + ".") for n in used)}
-    return product + sorted(hit)
+    if tests:
+        used: set[str] = set()
+        for path, source in landcheck._sources_at(wt, rev).items():
+            if path not in tests.values():
+                used |= imported_names(path, source)
+        product |= {p for m, p in tests.items()
+                    if any(n == m or n.startswith(m + ".") for n in used)}
+    return sorted(product)
 
 
 #: A mutant run that ended without a report of cases because the selection
