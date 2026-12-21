@@ -463,3 +463,55 @@ def test_a_broken_interpreter_refuses_the_proof_and_the_check(planted, monkeypat
     ok, why = land.check(planted["repo"], "origin/main", run=RUN, tid=TID)
     assert ok is False and missing in why, (
         f"check passed a branch whose interpreter was missing: ok={ok} {why!r}")
+
+def test_a_broken_recorded_interpreter_is_refused_by_every_gate_path(planted, tmp_path):
+    """Every gate path refuses a run whose recorded interpreter is broken.
+
+    Failing input: the five seam guards the duty's mutation run measured
+    surviving (gate_python.refusal's empty-name and not-executable probes,
+    gate_python.require's raise, and runner's refusal and raise) -- negated,
+    a broken interpreter reads as usable and is used instead of refused,
+    or the refusal is swallowed and the caller measures on nothing. Each
+    guard is driven here with the SAME broken interpreter, and each
+    assertion names the sentence the guard must produce: drop it, and the
+    assertion fails.
+    """
+    from delfin.agent.swarm import gate_python, proof_steps
+
+    # 1. refusal's empty-name probe: an interpreter that is not there.
+    assert gate_python.refusal("") == "the run names no test interpreter"
+    # 2. refusal's executable-file probe: a path that exists but is not
+    #    executable, and one that does not exist at all.
+    not_exec = tmp_path / "py-not-exec"
+    not_exec.write_text("#!/bin/sh\nexit 0\n")
+    not_exec.chmod(0o644)
+    assert gate_python.refusal(str(not_exec)) != "", "a non-executable interpreter was accepted"
+    assert "not an executable file" in gate_python.refusal(str(not_exec))
+    missing = str(planted["root"] / "no-such-python")
+    assert "not an executable file" in gate_python.refusal(missing)
+    assert gate_python.refusal("definitely-not-on-path-xyz") == (
+        f"the run's test interpreter definitely-not-on-path-xyz is not on PATH")
+    # 3. refusal's probe result: an interpreter that cannot import pytest.
+    no_pytest = tmp_path / "py-no-pytest"
+    no_pytest.write_text("#!/bin/sh\nexit 1\n")
+    no_pytest.chmod(0o755)
+    assert "pytest" in gate_python.refusal(str(no_pytest))
+    # 4. require raises with the interpreter's name in the sentence.
+    _recorded_run(planted["root"], str(no_pytest))
+    with pytest.raises(gate_python.InterpreterUnavailable) as exc:
+        gate_python.require(RUN)
+    assert str(no_pytest) in str(exc.value)
+    # 5. runner refuses through the same seam: the caged pytest call is
+    #    never made, and the raise names the interpreter. ``runner`` returns
+    #    the closure that runs one duty's pytest; the refusal sits inside it.
+    called = []
+    pytest_dir = proof_steps.runner(planted["root"], RUN,
+                                    lambda py, tree, tests, tag, **kw:
+                                    called.append(py))
+    with pytest.raises(gate_python.InterpreterUnavailable) as exc:
+        pytest_dir(Path(planted["repo"]), ["tests/test_new.py"], "t1",
+                   limit=300.0)
+    assert str(no_pytest) in str(exc.value)
+    assert called == [], (
+        f"runner caged a pytest run anyway ({called}): a broken interpreter "
+        "was used instead of refused")
