@@ -298,8 +298,8 @@ JudgeFn = Callable[[List["Candidate"], str], None]
 
 
 def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: str,
-                     workers: int = 4) -> None:
-    """Fill ``candidate.judge`` with WEDDELL's full reading of every frame.
+                     workers: int = 4) -> List[str]:
+    """Fill ``candidate.judge`` with WEDDELL's full reading of every frame; the notes.
 
     ``n_hard``, ``gate_score``, ``realism_score``, ``n_findings`` and the types
     of the hard findings; a frame the judge could not read carries ``error``
@@ -307,25 +307,37 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
 
     One call of the judge wrapper (``weddell_judge.judge_xyz``): it splits the
     frames over *workers* children (at most two on a login node), judges a
-    repeated geometry once and gives each child a time limit of
-    :data:`JUDGE_SECONDS_PER_FRAME` per frame it holds; a child that fails
-    costs its own frames only.
+    repeated geometry once and stops a child that gives no answer for a frame
+    in its time limit; a child that fails costs its own frames only. Each
+    frame carries its place in *candidates* as its label and its reading is
+    found by that label, so a frame the xyz reader drops (malformed
+    coordinates) is that candidate's error and never shifts the others. The
+    wrapper's notes (how many frames were not judged, and why) come back for
+    the selection report.
     """
     from delfin.common.weddell_judge import judge_xyz
 
     if not candidates:
-        return
-    text = "".join(f"{len(c.coords)}\nframe {c.index}\n" + "\n".join(c.coords) + "\n"
-                   for c in candidates)
+        return []
+    labels = [f"candidate {k}" for k in range(len(candidates))]
+    text = "".join(f"{len(c.coords)}\n{label}\n" + "\n".join(c.coords) + "\n"
+                   for label, c in zip(labels, candidates))
     record = judge_xyz(text, smiles, mode="full", config=config_name, frames="all",
                        workers=max(1, int(workers)),
                        seconds_per_frame=JUDGE_SECONDS_PER_FRAME)
-    frames = record.get("frames") or []
-    for k, cand in enumerate(candidates):
-        if record.get("error") or k >= len(frames):
-            cand.judge = {"error": record.get("error") or "no reading for this frame"}
+    by_label = {str(f.get("label")): f for f in record.get("frames") or []}
+    notes = [f"WEDDELL judge: {n}" for n in record.get("notes") or []
+             if not str(n).startswith("no SMILES given")]
+    unread = 0
+    for label, cand in zip(labels, candidates):
+        reading = by_label.get(label)
+        if record.get("error") and reading is None:
+            cand.judge = {"error": record["error"]}
             continue
-        reading = frames[k]
+        if reading is None:
+            unread += 1
+            cand.judge = {"error": "the frame could not be read as xyz coordinates"}
+            continue
         if reading.get("error"):
             cand.judge = {"error": reading["error"]}
             continue
@@ -337,6 +349,12 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
             "hard_types": sorted({str(f.get("type")) for f in reading.get("findings") or []
                                   if f.get("hard")}),
         }
+    if record.get("error"):
+        notes.append(f"WEDDELL judge: no frame was judged: {record['error']}")
+    if unread:
+        notes.append(f"WEDDELL judge: {unread} frame(s) could not be read as xyz "
+                     "coordinates and were not judged")
+    return notes
 
 
 def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: str,
@@ -473,8 +491,8 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
     workdir.mkdir(parents=True, exist_ok=True)
     report_notes = list(notes)
     if judge is None:
-        judge_candidates(candidates, smiles, config_name=weddell_config,
-                         workers=settings.judge_workers)
+        report_notes.extend(judge_candidates(candidates, smiles, config_name=weddell_config,
+                                             workers=settings.judge_workers))
     else:
         judge(candidates, smiles)
     identity, identity_name = isomer_identity()
