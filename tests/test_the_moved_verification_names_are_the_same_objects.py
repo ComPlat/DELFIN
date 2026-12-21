@@ -18,25 +18,28 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from delfin.agent import subagent_verify as SV
-from delfin.agent import subagents as SA
+from delfin.agent import subagents as SA  # noqa: F401
 
 GOLDEN = Path(__file__).parent / "fixtures" / "subagents_names.txt"
 
 
 def _golden() -> list[str]:
+    from delfin.agent import subagent_verify as SV
     return [n for n in GOLDEN.read_text(encoding="utf-8").split("\n") if n]
 
 
 def _current() -> list[str]:
+    from delfin.agent import subagent_verify as SV
     return sorted(n for n in dir(SA) if not n.startswith("__"))
 
 
 def test_the_old_module_offers_exactly_the_names_it_offered_before():
+    from delfin.agent import subagent_verify as SV
     assert _current() == _golden()
 
 
 def test_a_missing_name_is_named_not_just_counted():
+    from delfin.agent import subagent_verify as SV
     """The control: the comparison above can fail, and says which name."""
     golden = _golden()
     assert "verify_subagent_report" in golden
@@ -44,6 +47,7 @@ def test_a_missing_name_is_named_not_just_counted():
 
 
 def test_every_moved_name_is_the_same_object_in_both_modules():
+    from delfin.agent import subagent_verify as SV
     """Not a re-implementation and not a wrapper: identity."""
     moved = [n for n in dir(SV) if not n.startswith("__")]
     assert len(moved) > 50, "the new module should hold the whole cluster"
@@ -52,6 +56,7 @@ def test_every_moved_name_is_the_same_object_in_both_modules():
 
 
 def test_the_moved_functions_now_live_in_the_new_module():
+    from delfin.agent import subagent_verify as SV
     """Each moved name resolves to its defining module at the old path.
 
     Updated 2026-12-19 after the dedup: the bundle had COPIED the pure
@@ -75,6 +80,7 @@ def test_the_moved_functions_now_live_in_the_new_module():
 
 
 def test_the_new_module_is_a_leaf_and_does_not_import_the_old_one():
+    from delfin.agent import subagent_verify as SV
     """A re-export must not import back: that is the import-time cycle."""
     import ast
 
@@ -90,6 +96,7 @@ def test_the_new_module_is_a_leaf_and_does_not_import_the_old_one():
 
 
 def test_the_old_module_keeps_its_public_surface_in_all():
+    from delfin.agent import subagent_verify as SV
     for name in ("verify_subagent_report", "verify_review_findings",
                  "attach_review_findings", "collect_report_evidence",
                  "scan_report_test_claims", "scan_report_completion_claims",

@@ -22,21 +22,24 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent import subagent_verify as SV
-from delfin.agent import subagents as SA
+
+from delfin.agent import subagents as SA  # noqa: F401 — patch target
 
 _TRACE = [{"name": "read_file", "input": {"path": "a.py"}, "output": "x = 1"}]
 
 
 def _payload() -> dict:
+    from delfin.agent import subagent_verify as SV
     return {"final_text": "All tests pass.", "tool_calls": list(_TRACE)}
 
 
 def _explode(*_a, **_k):
+    from delfin.agent import subagent_verify as SV
     raise RuntimeError("scanner broke")
 
 
 def test_a_patch_on_the_new_location_bites_through_the_old_entry(monkeypatch):
+    from delfin.agent import subagent_verify as SV
     """Patch ``subagent_verify``, call ``subagents.verify_subagent_report``."""
     monkeypatch.setattr(SA, "collect_report_evidence", _explode)
     verdict = SA.verify_subagent_report(_payload())
@@ -45,6 +48,7 @@ def test_a_patch_on_the_new_location_bites_through_the_old_entry(monkeypatch):
 
 
 def test_the_unpatched_call_still_checks(monkeypatch):
+    from delfin.agent import subagent_verify as SV
     """The control: with no patch the verifier really does check.
 
     Without this, the test above could pass because the verifier answers
@@ -56,6 +60,7 @@ def test_the_unpatched_call_still_checks(monkeypatch):
 
 
 def test_the_scanners_are_patchable_at_the_new_location(monkeypatch):
+    from delfin.agent import subagent_verify as SV
     monkeypatch.setattr(SA, "scan_report_test_claims", _explode)
     verdict = SA.verify_subagent_report(_payload())
     assert verdict["status"] == "unavailable"
@@ -63,6 +68,7 @@ def test_the_scanners_are_patchable_at_the_new_location(monkeypatch):
 
 
 def test_a_patch_on_the_old_module_is_the_thing_that_does_not_bite(monkeypatch):
+    from delfin.agent import subagent_verify as SV
     """Re-measured 2026-12-19, after the dedup: the patch now BITES.
 
     This test previously asserted the opposite — that patching
@@ -99,4 +105,5 @@ def test_a_patch_on_the_old_module_is_the_thing_that_does_not_bite(monkeypatch):
                                  "scan_report_test_claims",
                                  "scan_report_completion_claims"])
 def test_every_moved_public_name_is_reachable_at_both_paths(name):
+    from delfin.agent import subagent_verify as SV
     assert getattr(SA, name) is getattr(SV, name)
