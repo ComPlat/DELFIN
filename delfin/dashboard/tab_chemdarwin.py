@@ -1,17 +1,18 @@
 """ChemDarwin tab – Custom Reaction SMARTS morphing for the DELFIN Dashboard.
 
-This module is version-controlled and wired into the dashboard tab bar via
-``delfin.dashboard.__init__``.  All chemistry logic is self-contained
-(RDKit only; no imports from ChemDarwin2/).
+Version-controlled, wired into the dashboard tab bar via
+``delfin.dashboard.__init__``. All chemistry logic is self-contained (RDKit
+only), and the default rule text comes from ``delfin.chemdarwin.rules``.
 """
 
-import io
+import io, re
 from . import output_guard
 import html as _html
 import json
-import re
 import base64
 from pathlib import Path
+
+from delfin.chemdarwin import rules as _rule_data
 
 import ipywidgets as widgets
 import numpy as np
@@ -1279,15 +1280,15 @@ def create_tab(ctx):
 
     custom_smarts = widgets.Textarea(
         placeholder='Reaction SMARTS (one per line)',
+        value=_rule_data.rules_default_text(),
         layout=widgets.Layout(width='95%', height='240px'),
     )
 
     custom_forbidden = widgets.Textarea(
-        placeholder=(
-            'Forbidden patterns per line (separate multiple with ;)\n'
-            'Example: [#8]~c~[#8];[N+]\n'
-            'Only newly formed patterns are blocked.'
-        ),
+        placeholder='Forbidden patterns per line (separate multiple with ;)'
+                    '\nExample: [#8]~c~[#8];[N+]\n'
+                    'Only newly formed patterns are blocked.',
+        value=';'.join(_rule_data.SHIPPED_FORBIDDEN_PATTERNS),
         layout=widgets.Layout(width='95%', height='240px'),
     )
     custom_forbidden_label = widgets.HTML(
@@ -1296,10 +1297,9 @@ def create_tab(ctx):
     )
 
     custom_protected = widgets.Textarea(
-        placeholder=(
-            'Protected patterns per line (separate multiple with ;)\n'
-            'These patterns must remain unchanged.'
-        ),
+        placeholder='Protected patterns per line (separate multiple with ;)'
+                    '\nThese patterns must remain unchanged.',
+        value=';'.join(_rule_data.SHIPPED_PROTECTED_PATTERNS),
         layout=widgets.Layout(width='95%', height='240px'),
     )
     custom_protected_label = widgets.HTML(

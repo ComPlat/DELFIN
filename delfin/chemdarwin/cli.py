@@ -39,6 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    run.add_argument("--rules", default=None,
+                     help="reaction-SMARTS rule file (SMARTS  # name per "
+                          "line) registered as operators for this run")
     return parser
 
 
@@ -64,6 +67,12 @@ def run_cli(argv: list[str]) -> int:
                        oracle_options={"gate": _policy_gate,
                                        "timeout_s": _wall_limit()})
     try:
+        # Registered inside the try so a rule file's refusals — a path that
+        # does not exist, a malformed line, a duplicate operator name — reach
+        # the command line's answer like every other argument mistake.
+        if args.rules:
+            from .rules import register_rule_file
+            register_rule_file(args.rules)
         run = Run(config)
     except (KeyError, ValueError) as exc:
         # A name the registry does not hold (KeyError) or a value the config
