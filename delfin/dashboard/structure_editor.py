@@ -22095,10 +22095,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             if state.get('weddell_task_id') != task_id:
                 return
             frames = (result.get('full') or {}).get('frames') or []
-            if (result.get('error') or len(frames) != len(isomers)
-                    or _weddell_run.run_was_stopped(result)
+            may_sort, said = _weddell_run.sort_verdict(result)
+            if (result.get('error') or len(frames) != len(isomers) or not may_sort
                     or _weddell_ensemble() != isomers):
                 _show_weddell(result)
+                if said and not may_sort:
+                    _set_mol_status(said)
                 return
             order = _weddell_check.order_by_realism(frames)
             if order_structures is not None:
@@ -22107,7 +22109,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state['isomers'] = [isomers[k] for k in order]
                 _isomer_stepped_to(0)
             _show_weddell(_weddell_check.reorder(result, order))
-            _set_mol_status('Frames sorted by WEDDELL: the most realistic first.')
+            _set_mol_status(said)
 
         _weddell_judge(_weddell_request('all'), _apply_order, 'Sorting the frames')
 

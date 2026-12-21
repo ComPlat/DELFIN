@@ -350,7 +350,9 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
                                   if f.get("hard")}),
         }
     if record.get("error"):
-        notes.append(f"WEDDELL judge: no frame was judged: {record['error']}")
+        error = str(record["error"])
+        notes.append("WEDDELL judge: " + (error if error.startswith("no frame was judged")
+                                          else f"no frame was judged: {error}"))
     if unread:
         notes.append(f"WEDDELL judge: {unread} frame(s) could not be read as xyz "
                      "coordinates and were not judged")

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import weddell_check as _weddell_check
 
@@ -106,7 +106,31 @@ def stop_weddell_run(state: Dict[str, Any], output, stop_button) -> None:
     output.value = "<i style='color:#888'>Stopping WEDDELL...</i>"
 
 
-def run_was_stopped(result: Dict[str, Any]) -> bool:
-    """Whether a run was stopped before every frame was judged."""
+def sort_verdict(result: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    """Whether SORT FRAMES may reorder by *result*, and what the status line says.
+
+    Not when the run was stopped, when the judge stopped answering, or when
+    most frames were not judged: an order of a few judged frames is not the
+    order of the ensemble. Then the line says plainly how many were judged
+    and that the order is unchanged. When a few frames were not judged, they
+    go last and the line says how many were judged.
+    """
     frames = (result.get('full') or {}).get('frames') or []
-    return any(f.get('error') == _weddell_check._wj.STOPPED for f in frames)
+    if not frames:
+        return False, None
+    errors = [str(f.get('error')) for f in frames if f.get('error')]
+    judged, total = len(frames) - len(errors), len(frames)
+    _wj = _weddell_check._wj
+    if _wj.STOPPED in errors:
+        why = 'the run was stopped'
+    elif _wj.NOT_TRIED in errors:
+        why = 'the judge stopped answering'
+    elif judged * 2 < total:
+        why = 'most frames could not be judged'
+    else:
+        if not errors:
+            return True, 'Frames sorted by WEDDELL: the most realistic first.'
+        return True, (f'Frames sorted by WEDDELL: the most realistic first; {judged} of '
+                      f'{total} frames were judged, the {len(errors)} not judged go last.')
+    return False, (f'Frames not sorted: WEDDELL judged {judged} of {total} frames '
+                   f'({why}); the order is unchanged.')
