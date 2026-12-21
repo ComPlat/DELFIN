@@ -440,3 +440,15 @@ def test_the_editor_counts_while_it_judges_and_stops_on_request(monkeypatch):
     assert part.weddell_stop_button.layout.display == "none"
     # a stopped run does not reorder the frames
     assert [item[2] for item in state["isomers"]] == [f"f{k}" for k in range(10)]
+
+
+def test_delfin_weddell_judge_reaches_the_parallel_judge(monkeypatch, tmp_path, capsys):
+    from delfin import cli
+    monkeypatch.setattr(wj, "_run_judge_child", _Counting())
+    path = tmp_path / "ensemble.xyz"
+    path.write_text(_ensemble(ETHANOL, 18, seed=18, repeat_every=6))
+    assert cli.main(["weddell", "judge", str(path), "--smiles", SMILES_ETHANOL,
+                     "--cache-dir", str(tmp_path / "cache")]) == 0
+    out, err = capsys.readouterr()
+    assert "18/18" in err and len(out.strip().splitlines()) >= 18
+    assert (tmp_path / "cache" / "weddell_readings.sqlite").is_file()

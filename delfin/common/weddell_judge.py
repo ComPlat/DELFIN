@@ -553,35 +553,41 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
     deadline = None if timeout is None else time.monotonic() + float(timeout)
     answers: List[Dict[str, Any]] = []
     final: Optional[List[Dict[str, Any]]] = None
-    while True:
-        if cancel is not None and cancel.is_set():
-            kill_process_group(proc)
-            return answers, STOPPED
-        wait = 0.2
-        if deadline is not None:
-            left = deadline - time.monotonic()
-            if left <= 0:
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
                 kill_process_group(proc)
-                return answers, f"the judge was stopped after {timeout:g} s"
-            wait = min(wait, left)
-        try:
-            line = lines.get(timeout=wait)
-        except queue.Empty:
-            continue
-        if line is None:
-            break
-        idx = line.find(_ONE)
-        if idx >= 0:
-            answers.append(json.loads(line[idx + len(_ONE):]))
-            if on_answer is not None:
-                on_answer(len(answers))
-            continue
-        if line.find(_DONE) >= 0:
-            final = answers
-            continue
-        idx = line.find(_MARKER)
-        if idx >= 0:
-            final = json.loads(line[idx + len(_MARKER):])
+                return answers, STOPPED
+            wait = 0.2
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    kill_process_group(proc)
+                    return answers, f"the judge was stopped after {timeout:g} s"
+                wait = min(wait, left)
+            try:
+                line = lines.get(timeout=wait)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            idx = line.find(_ONE)
+            if idx >= 0:
+                answers.append(json.loads(line[idx + len(_ONE):]))
+                if on_answer is not None:
+                    on_answer(len(answers))
+                continue
+            if line.find(_DONE) >= 0:
+                final = answers
+                continue
+            idx = line.find(_MARKER)
+            if idx >= 0:
+                final = json.loads(line[idx + len(_MARKER):])
+    except BaseException:
+        # Ctrl-C or anything else: the child is in a session of its own and
+        # would judge on, unseen, after this process has gone.
+        kill_process_group(proc)
+        raise
     try:
         proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
@@ -755,6 +761,7 @@ def _judge_coverage(record, chosen, smiles, env, *, timeout, cache, fingerprint,
 def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, cancel,
                   workers, seconds_per_frame, progress, max_findings) -> Dict[str, Any]:
     """Each frame's full reading, in chunks side by side, put back in order."""
+    cancel = cancel if cancel is not None else threading.Event()
     geometry = [_judged_geometry_key(rows) for _c, rows in chosen]
     keys = geometry if _DEDUP else [f"{k}:{g}" for k, g in enumerate(geometry)]
     first_of: Dict[str, int] = {}
@@ -816,8 +823,15 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
             if len(chunks) == 1:
                 outcomes = [_run_chunk(chunks[0])]
             else:
-                with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                pool = ThreadPoolExecutor(max_workers=n_workers)
+                try:
                     outcomes = list(pool.map(_run_chunk, chunks))
+                except BaseException:
+                    # Ctrl-C reaches this thread only: the workers hear it as a stop.
+                    cancel.set()
+                    raise
+                finally:
+                    pool.shutdown(wait=True)
         for chunk, answers, error in outcomes:
             for j, key in enumerate(chunk):
                 if j < len(answers):

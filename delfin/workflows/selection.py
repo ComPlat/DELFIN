@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (Any, Callable, Dict, Hashable, List, Mapping, Optional, Protocol,
@@ -68,8 +67,6 @@ SELECTION_MODES: Tuple[str, ...] = ("NONE", "WEDDELL")
 RANKINGS: Tuple[str, ...] = ("CRYSTAL", "CLEAN")
 SCOPES: Tuple[str, ...] = ("ONE", "BEST_ISOMER", "ALL_ISOMERS", "ISOMERS_CONFORMERS", "ALL")
 
-#: Frames per judge child; the children run side by side.
-JUDGE_CHUNK = 12
 #: Seconds one judge child may take per frame it holds.
 JUDGE_SECONDS_PER_FRAME = 120.0
 #: WEDDELL's broken cut (eye.validate, inclusive under the paper configuration).
@@ -307,38 +304,39 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     ``n_hard``, ``gate_score``, ``realism_score``, ``n_findings`` and the types
     of the hard findings; a frame the judge could not read carries ``error``
     and counts as not judged (it is never dropped by the gate for that).
+
+    One call of the judge wrapper (``weddell_judge.judge_xyz``): it splits the
+    frames over *workers* children (at most two on a login node), judges a
+    repeated geometry once and gives each child a time limit of
+    :data:`JUDGE_SECONDS_PER_FRAME` per frame it holds; a child that fails
+    costs its own frames only.
     """
     from delfin.common.weddell_judge import judge_xyz
 
-    chunks = [candidates[i:i + JUDGE_CHUNK] for i in range(0, len(candidates), JUDGE_CHUNK)]
-
-    def _judge_chunk(chunk: List[Candidate]) -> None:
-        text = "".join(f"{len(c.coords)}\nframe {c.index}\n" + "\n".join(c.coords) + "\n"
-                       for c in chunk)
-        record = judge_xyz(text, smiles, mode="full", config=config_name, frames="all",
-                           timeout=JUDGE_SECONDS_PER_FRAME * len(chunk))
-        frames = record.get("frames") or []
-        for k, cand in enumerate(chunk):
-            if record.get("error") or k >= len(frames):
-                cand.judge = {"error": record.get("error") or "no reading for this frame"}
-                continue
-            reading = frames[k]
-            if reading.get("error"):
-                cand.judge = {"error": reading["error"]}
-                continue
-            cand.judge = {
-                "n_hard": int(reading.get("n_hard") or 0),
-                "n_findings": reading.get("n_findings"),
-                "gate_score": reading.get("gate_score"),
-                "realism_score": reading.get("realism_score"),
-                "hard_types": sorted({str(f.get("type")) for f in reading.get("findings") or []
-                                      if f.get("hard")}),
-            }
-
-    if not chunks:
+    if not candidates:
         return
-    with ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(chunks)))) as pool:
-        list(pool.map(_judge_chunk, chunks))
+    text = "".join(f"{len(c.coords)}\nframe {c.index}\n" + "\n".join(c.coords) + "\n"
+                   for c in candidates)
+    record = judge_xyz(text, smiles, mode="full", config=config_name, frames="all",
+                       workers=max(1, int(workers)),
+                       seconds_per_frame=JUDGE_SECONDS_PER_FRAME)
+    frames = record.get("frames") or []
+    for k, cand in enumerate(candidates):
+        if record.get("error") or k >= len(frames):
+            cand.judge = {"error": record.get("error") or "no reading for this frame"}
+            continue
+        reading = frames[k]
+        if reading.get("error"):
+            cand.judge = {"error": reading["error"]}
+            continue
+        cand.judge = {
+            "n_hard": int(reading.get("n_hard") or 0),
+            "n_findings": reading.get("n_findings"),
+            "gate_score": reading.get("gate_score"),
+            "realism_score": reading.get("realism_score"),
+            "hard_types": sorted({str(f.get("type")) for f in reading.get("findings") or []
+                                  if f.get("hard")}),
+        }
 
 
 def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: str,
