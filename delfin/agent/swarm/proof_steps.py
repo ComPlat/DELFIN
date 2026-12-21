@@ -182,7 +182,9 @@ def settle(result: dict, wt, base_sha: str, *, reasons_read: bool = True) -> Non
         node["reason"] = reasons.get(node["test"], "")
     from . import mutation_proof  # may stand in for "red on the base"
     try:
-        mutation_proof.record(result, landcheck.added_lines(wt, base_sha))
+        changed = landcheck.added_lines(wt, base_sha)
+        mutation_proof.record(result, changed, mutation_proof.product_code(
+            wt, base_sha, landcheck.changed_paths(wt, base_sha)))
     except Exception as exc:            # not judged is "missing", never a pass
         result["red_on_base"] = f"missing (not judged: {type(exc).__name__})"
 

@@ -22,7 +22,20 @@ XTB = ""
 UNKNOWN = "?"
 
 #: The values the tab reads: xTB and the MLIPs DELFIN can run GOAT with.
-METHODS = (XTB, "mlip:aimnet2", "mlip:orb", "mlip:mace", "mlip:uma")
+#: The ORCA xTB keywords the validator accepts name the classic GOAT too —
+#: the input writes the keyword itself instead of xTB_method.
+METHODS = (
+    XTB,
+    "mlip:aimnet2",
+    "mlip:orb",
+    "mlip:mace",
+    "mlip:uma",
+    "XTB2",
+    "XTB1",
+    "XTB0",
+    "XTBFF",
+    "GXTB",
+)
 
 _LINE = r"(?m)^[ \t]*{key}[ \t]*=(.*)$"
 
