@@ -375,7 +375,7 @@ def collect_analysis_summary() -> dict:
         ("xtb-python", xtb_python_available, get_xtb_python_version,
          "Python bindings for xTB (required by architector)"),
         ("tblite", tblite_available, get_tblite_version,
-         "GFN2/GFN1-xTB in process: fast gradients for the viewer's live hand and the climb"),
+         "GFN2/GFN1-xTB in process: fast gradients for the viewer's live hand"),
     ]:
         ok = avail_fn()
         tools_info.append({

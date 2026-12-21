@@ -268,7 +268,7 @@ def test_a_recorded_session_replays_as_the_same_sequence(tmp_path,
     it is: the run claims, which say the scan and the drag really ran; the
     whole structure history up to the barrier, which is identical to 0.000 A
     -- the six follow answers at 3.201, 3.049, 2.898, 2.748, 2.598, 2.450 A
-    and the minimisation at 3.304; and the coordinate the scan was told to
+    and the minimisation at 3.701; and the coordinate the scan was told to
     walk, which is 1.75 A on both sides by construction and 3.30 if the scan
     never ran.
     """
@@ -340,8 +340,8 @@ def test_a_recorded_session_replays_as_the_same_sequence(tmp_path,
     # This session is the one six bug reports were filed about, and it ends
     # with the page saying "stopped at frame 3 of run 3" -- the playback of a
     # finished scan, halted three points in.  The scan was told to walk to
-    # 1.75 and did; the picture was left standing at 2.72, which is where step
-    # 3 of 8 is.
+    # 1.75 and did; the picture was left standing at step 3 of 8 (2.97 from
+    # the minimum at 3.70).
     #
     # It used to end at 1.75 here, because only a run that was *stopped* put
     # its path down for the page's frame number to cut, and this one finished.
@@ -357,8 +357,20 @@ def test_a_recorded_session_replays_as_the_same_sequence(tmp_path,
         rows = _where(text)
         return float(np.linalg.norm(rows[0] - rows[10]))
 
+    # Frame 3 of 8 lies three eighths of the way from where the minimisation
+    # left the coordinate to 1.75.  Read off the session rather than written
+    # down: the minimisation ends at the complex's own minimum (3.70 A since
+    # Optimise converges to vtight; 3.30 under the looser default, which
+    # stopped short of it), and the frame moves with it.
+    minimised = next(one[2] for one in ej.answers(timeline)
+                     if one[0] == 'box' and one[1].startswith('Optimised'))
+    began = float(np.linalg.norm(np.asarray(minimised)[0]
+                                 - np.asarray(minimised)[10]))
+    frame_3 = began - 3 * (began - 1.75) / 8
+
     assert 'the picture stopped on' in box.value.splitlines()[1], box.value[:80]
-    assert abs(_walked(box.value) - 2.72) < 0.05, _walked(box.value)
+    assert abs(_walked(box.value) - frame_3) < 0.05, (_walked(box.value),
+                                                       frame_3)
     assert abs(_walked(again_box.value) - _walked(box.value)) < 0.05, (
         _walked(box.value), _walked(again_box.value))
 
