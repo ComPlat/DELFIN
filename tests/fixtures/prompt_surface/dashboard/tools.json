@@ -1,0 +1,438 @@
+{
+  "deferred_listing": "",
+  "role": "dashboard_agent",
+  "subagent_depth": 0,
+  "tools": [
+    {
+      "function": {
+        "description": "Search indexed docs (ORCA/xTB manuals, papers). Returns doc_id, section_id, title, score, snippet.",
+        "name": "search_docs",
+        "parameters": {
+          "properties": {
+            "doc_filter": {
+              "type": "string"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Read one section of an indexed document in full (use after search_docs).",
+        "name": "read_section",
+        "parameters": {
+          "properties": {
+            "doc_id": {
+              "type": "string"
+            },
+            "section_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "doc_id",
+            "section_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List indexed documents (doc_id, title, section_count).",
+        "name": "list_docs",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List a document's sections (table of contents).",
+        "name": "list_sections",
+        "parameters": {
+          "properties": {
+            "doc_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "doc_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Search DELFIN calculations in calc/, archive/ and remote_archive/ by keyword or filters. Returns matches with metadata.",
+        "name": "search_calcs",
+        "parameters": {
+          "properties": {
+            "basis_set": {
+              "type": "string"
+            },
+            "functional": {
+              "type": "string"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "module": {
+              "description": "DELFIN module, e.g. ESD, GUPPY, IMAG.",
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "solvent": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "calc",
+                "archive",
+                "remote_archive"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Full record of one calculation: method, basis set, solvent, charge, SMILES, energies, modules, output files, status.",
+        "name": "get_calc_info",
+        "parameters": {
+          "properties": {
+            "calc_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "calc_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Aggregate stats over indexed calculations: counts per source, top functionals, basis sets, solvents, modules.",
+        "name": "calc_summary",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Save a DURABLE fact to memory, recalled in future sessions. Never transient details, secrets, or what code / DELFIN.MD / git hold. One fact each; a similar one merges; link others as [[slug]].",
+        "name": "remember",
+        "parameters": {
+          "properties": {
+            "evidence": {
+              "description": "kind:ref, e.g. test:<node>",
+              "type": "string"
+            },
+            "text": {
+              "description": "The single fact. For feedback/project add why + how to apply it.",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "description": "user=who they are; feedback=how to work; project=decision not in code/git; reference=URL; lesson=reusable advice, kept private; finding=fact for this run's agents. Default project.",
+              "enum": [
+                "user",
+                "feedback",
+                "project",
+                "reference",
+                "lesson",
+                "finding"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Web search for facts not in the codebase or indexed docs.",
+        "name": "web_search",
+        "parameters": {
+          "properties": {
+            "allowed_domains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "blocked_domains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "One URL as text (HTML stripped, PDFs read); localhost, RFC1918, *.internal blocked.",
+        "name": "web_fetch",
+        "parameters": {
+          "properties": {
+            "timeout_s": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Add a task to this session's list; tasks survive restarts of the same session. Starts 'pending'. Always pass the global `id` (not the display `seq`) to task_update/task_get.",
+        "name": "task_create",
+        "parameters": {
+          "properties": {
+            "active_form": {
+              "description": "Present-continuous form for spinners.",
+              "type": "string"
+            },
+            "blocked_by": {
+              "description": "Task ids that must finish first.",
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "description": {
+              "type": "string"
+            },
+            "subject": {
+              "description": "Imperative title, 3-8 words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Update status/text/blockers. 'in_progress' when starting (one at a time), 'completed' when done (refused from 'pending'); waiting on something is 'blocked' + blocked_reason.",
+        "name": "task_update",
+        "parameters": {
+          "properties": {
+            "active_form": {
+              "type": "string"
+            },
+            "add_blocked_by": {
+              "description": "Blocker ids to add.",
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "blocked_reason": {
+              "description": "What 'blocked' waits on (required).",
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "remove_blocked_by": {
+              "description": "Blocker ids to remove.",
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "blocked",
+                "completed",
+                "deleted"
+              ],
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Global id from task_create.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "task_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List the current workspace's tasks; deleted ones are hidden by default.",
+        "name": "task_list",
+        "parameters": {
+          "properties": {
+            "all_sessions": {
+              "description": "Also list other sessions' open tasks; task_adopt(id) one before working on it.",
+              "type": "boolean"
+            },
+            "include_deleted": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Fetch one task record by id. Cheaper than task_list when you already know the id.",
+        "name": "task_get",
+        "parameters": {
+          "properties": {
+            "task_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "task_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Take over a PREVIOUS session's task (rewrites session_id). Required BEFORE working on it \u2014 tracking covers the current session only.",
+        "name": "task_adopt",
+        "parameters": {
+          "properties": {
+            "task_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "task_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Ask the user to choose; returns the chosen label(s). ALWAYS for a choice the user has and when they ask to be asked (\"ask me\", approval); never prose. Recommended first. Not plan approval (exit_plan_mode).",
+        "name": "ask_user_question",
+        "parameters": {
+          "properties": {
+            "header": {
+              "description": "Chip label, max 12 chars.",
+              "type": "string"
+            },
+            "multiSelect": {
+              "description": "Default false. Previews are single-select only.",
+              "type": "boolean"
+            },
+            "options": {
+              "description": "2-6 mutually exclusive choices; description is a one-line trade-off.",
+              "items": {
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "preview": {
+                    "description": "Markdown shown beside the option \u2014 code, mockup or diff to compare.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "label"
+                ],
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 2,
+              "type": "array"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "question",
+            "options"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}
