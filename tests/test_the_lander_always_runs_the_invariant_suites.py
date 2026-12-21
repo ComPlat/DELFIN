@@ -80,15 +80,17 @@ def _git(*args, cwd):
 
 @pytest.fixture
 def planted_tree(tmp_path, monkeypatch):
-    """A member worktree whose ONLY change shifts a ledger anchor.
+    """A member worktree whose ONLY change renames a ledger-anchored symbol.
 
     Base commit: planted ``delfin/agent/swarm/land.py`` (calibration_record
-    at line 5), a ledger fixture anchoring it there, a verbatim copy of the
-    real ledger suite, and one old green test. The branch commit prepends
-    three lines to land.py and touches NOTHING else -- no test of the
-    branch's own, no consumer of land anywhere. The input that would break
-    the old duty and not the new one is exactly this shape: a product-only
-    diff that no ``tests/`` file imports.
+    its one definition), a ledger fixture naming it, a verbatim copy of the
+    real ledger suite, and one old green test. The branch commit RENAMES the
+    definition and touches NOTHING else -- no test of the branch's own, no
+    consumer of land anywhere. A row is anchored by the symbol's NAME now, so
+    a rename is what breaks it (a plain line shift must not; pinned in
+    ``tests/test_the_ledger_anchors_a_row_by_the_symbols_name.py``). The
+    input that would break the old duty and not the new one is exactly this
+    shape: a product-only diff that no ``tests/`` file imports.
     """
     wt = tmp_path / "wt"
     (wt / "delfin" / "agent" / "swarm").mkdir(parents=True)
@@ -185,8 +187,8 @@ def test_a_product_only_diff_still_selects_the_ledger_suite(planted_tree):
     got, why = pr_bot.consuming_tests(planted_tree["wt"], "origin/main")
     assert why == "", why
     assert LEDGER_TEST in got, (
-        f"the duty selected {got} for a diff that shifts a ledger anchor: "
-        "the suite the diff breaks is not in its own test duty")
+        f"the duty selected {got} for a diff that renames a ledger-anchored "
+        "symbol: the suite the diff breaks is not in its own test duty")
     assert got == [LEDGER_TEST], got
 
 

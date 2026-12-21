@@ -40,6 +40,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 #: The suite under test, copied -- never imported -- into each planted tree.
@@ -292,11 +294,14 @@ def test_the_real_ledger_spells_no_line_anchor():
     """The migration is complete in this tree, not only on the rows the suite
     happens to check: every data row names a file and nothing else.
 
-    RED on the base (all 12 rows carried ``:line``). Deleting the line is the
-    point of the package, so a row that kept one would leave the next person
-    maintaining a number nobody reads. It reads the raw anchor through the
-    ledger suite's own ``_raw_anchors``, so this file holds no second parser
-    of the fixture's columns either.
+    RED on the base, where every data row carried ``:line`` (13 rows at the
+    merge of 2026-12-19; 12 at the wave's base). On a plain base archive this
+    case dies at the missing ``_raw_anchors``; on a base tree that ships the
+    new parser it fails for the rows -- the tree-level proof is the mixture
+    run. Deleting the line is the point of the package, so a row that kept
+    one would leave the next person maintaining a number nobody reads. It
+    reads the raw anchor through the ledger suite's own ``_raw_anchors``, so
+    this file holds no second parser of the fixture's columns either.
     """
     stale = [name for name, where in _ledger_module()._raw_anchors()
              if ":" in where]
@@ -304,13 +309,30 @@ def test_the_real_ledger_spells_no_line_anchor():
         "these ledger rows still carry a line anchor: " + repr(stale))
 
 
-def test_the_row_parser_is_shared_rather_than_copied():
-    """Requirement 4, as a property of the tree: the census does not split the
+def _census_module():
+    """The reachability ratchet, loaded from ``tests/`` by path.
+
+    ``tests/`` is not a package, so the same importlib route the ratchet's
+    own reader uses.
+    """
+    import importlib.util
+    path = ROOT / "tests" / "test_every_capability_has_a_caller.py"
+    spec = importlib.util.spec_from_file_location("_the_census_probe", path)
+    assert spec is not None and spec.loader is not None, path
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_row_parser_is_shared_rather_than_copied(tmp_path):
+    """Requirement 4, at the layer that runs: the census does not split the
     ledger's columns itself.
 
     Failing input: ``test_every_capability_has_a_caller.py`` goes back to
     reading the fixture with its own ``line.split("\\t")``, which is how the
-    format came to have two parsers that could disagree.
+    format came to have two parsers that could disagree. The behavioural
+    pair below is red for any second parser whatever its spelling: a copy
+    that skips a malformed row does not raise as the ledger suite's does.
     """
     source = (ROOT / "tests" / "test_every_capability_has_a_caller.py"
               ).read_text()
@@ -318,6 +340,25 @@ def test_the_row_parser_is_shared_rather_than_copied():
         "the census no longer asks the ledger suite for its rows")
     assert 'line.split("\\t")' not in source, (
         "the census has grown its own copy of the ledger row parser again")
+    # And the property itself, not only its spelling: the census's
+    # ``_baseline`` must answer exactly what the ledger suite's parser
+    # answers, on the real fixture and on a malformed one -- a second parser
+    # written any other way disagrees on the malformed row (it skips it) or
+    # cannot refuse it as ``_rows`` does.
+    census = _census_module()
+    ledger = _ledger_module()
+    assert census._baseline() == {
+        name: tier for tier, name, _ in ledger._rows()}, (
+        "the census and the ledger suite parse the same fixture two ways")
+    bad = tmp_path / "malformed_ledger.txt"
+    bad.write_text("test-only\tonly_two_columns\n")
+    saved = census.BASELINE
+    census.BASELINE = bad
+    try:
+        with pytest.raises(ValueError, match="only_two_columns"):
+            census._baseline()
+    finally:
+        census.BASELINE = saved
 
 
 #: A module-level ``NAME = ...`` binding. The row may anchor on it, and the
@@ -355,6 +396,40 @@ def test_a_row_anchored_on_a_module_level_assign_passes(tmp_path):
         "a row anchored on a module-level assignment was refused even though "
         "the name is bound in that file -- the resolver answers with the name "
         "instead of its line\n" + r.stdout + r.stderr)
+
+
+def test_definition_lines_answers_the_assignments_line_not_its_name(tmp_path):
+    """Pin the ``Assign`` branch at the resolver itself: ``_definition_lines``
+    returns LINE NUMBERS, so a module-level assignment contributes its own
+    ``node.lineno`` (4 here), never ``t.id`` -- the bound name as a string.
+
+    RED when ``found.update(t.id ...)`` is restored on a HEAD copy: the set
+    then holds 'ASSIGNED_SYMBOL' and does not contain 4.
+    """
+    mod = tmp_path / "assigned_module.py"
+    mod.write_text(ASSIGNED_MODULE)
+    got = _ledger_module()._definition_lines(mod, "ASSIGNED_SYMBOL")
+    assert got == {4}, (
+        "expected the assignment's own line (4), got " + repr(got))
+
+
+def test_a_malformed_row_is_refused_rather_than_skipped(tmp_path):
+    """The fail-closed guard in ``_rows``: a row that does not have three
+    tab-separated columns raises instead of silently dropping a name.
+
+    Failing input: a 2-column row; a parser that skips it runs the planted
+    suite green with the name gone from the ledger. The error names the row
+    and the column count -- the branch's guard message; the base has no
+    such guard (its unpack fails without naming the row).
+    """
+    wt = _plant(tmp_path, BASE_MODULE, row="test-only\tonly_two_columns")
+    r = _run_ledger_suite(wt)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, (
+        "a malformed ledger row was silently skipped: the suite passed\n"
+        + out)
+    assert "only_two_columns" in out, out
+    assert "tab-separated column" in out, out
 
 
 def test_a_row_anchored_on_a_module_level_assign_still_fails_when_gone(tmp_path):
