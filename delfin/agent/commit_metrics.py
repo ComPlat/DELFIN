@@ -67,7 +67,7 @@ from typing import Any, Iterable, Optional
 #: The ratchet's ceiling, and the number the fixture was measured at.
 #: A row records the MEASURED count; the ceiling is here so a row can say
 #: whether the commit is inside it without reading the test file.
-_REACHABILITY_CEILING = 86
+_REACHABILITY_CEILING = 13
 
 #: A root that yields fewer definitions than this was not measured. Set two
 #: orders of magnitude below the 5368 this tree carried on 2026-11-25, so only
@@ -227,13 +227,25 @@ def read_baseline(path: Path) -> dict[str, str]:
     return rows
 
 
+def _within_ceiling(count: int) -> bool:
+    """Whether a measured unmounted count fits the ratchet's ceiling.
+
+    One home for the rule, so the commit row and the ratchet ask the same
+    question of the same number: the ceiling is quoted in both places
+    (``tests/test_every_capability_has_a_caller.py`` asserts against it,
+    the quality report reads it out of this row) and a second copy of the
+    comparison is where the two numbers start answering differently.
+    """
+    return count <= _REACHABILITY_CEILING
+
+
 def reachability(tree_root: Path, *, detail: Optional[dict] = None
                  ) -> dict[str, Any]:
     """The unmounted capabilities, their tiers, and the ratchet's ceiling.
 
     Reported as counts over a STATED population: module-level callables under
     the ratchet's ``_SCAN_DIRS``. A count from another root answers another question and
-    is not quoted against the 86 ceiling.
+    is not quoted against the 13 ceiling.
 
     *detail*, when a dict is passed, is filled with the scan itself
     (``defs``, ``in_product``, ``in_suite``, ``baseline``) so a caller that
@@ -242,6 +254,33 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
     below the floor fills nothing: that scan did not happen.
     """
     tree_root = Path(tree_root)
+    # The ledger BEFORE the tree: its row count is a property of the
+    # instrument, not of the population, and a ledger that holds more rows
+    # than the ceiling makes the ratchet unsatisfiable (the count can never
+    # come down to a ceiling its own excuse-list already exceeds). That is a
+    # fault of the row's own apparatus, so it must refuse before the tree is
+    # scanned, not answer `within_ceiling: false` forever and let every
+    # caller read an instrument fault as a dirty tree.
+    baseline_path = tree_root / "tests" / "fixtures" / "unmounted_capabilities.txt"
+    baseline = read_baseline(baseline_path) if baseline_path.is_file() else {}
+    if len(baseline) > _REACHABILITY_CEILING:
+        return {
+            "population": "module-level callables under " + ", ".join(_SCAN_DIRS[:2]),
+            "callables_defined": None,
+            "unmounted": None,
+            "unmounted_names": [],
+            "tiers": None,
+            "ceiling": _REACHABILITY_CEILING,
+            "within_ceiling": None,
+            "newly_unreachable": [],
+            "stale_in_baseline": [],
+            "error": (f"the ledger holds {len(baseline)} rows against a "
+                      f"ceiling of {_REACHABILITY_CEILING} -- the ratchet "
+                      "cannot be satisfied while its own excuse-list "
+                      "exceeds its ceiling; fix "
+                      "tests/fixtures/unmounted_capabilities.txt or "
+                      "delfin/agent/commit_metrics.py, not the tree"),
+        }
     defs = definitions(tree_root)
     # A scan that read nothing must not report "nothing unreachable". Measured
     # 2026-11-25: an unreadable root gave `unmounted: 0, within_ceiling: true`
@@ -266,8 +305,7 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
                       f"{tree_root}/delfin/agent (< {_MIN_DEFINITIONS}), so "
                       "this root was not measured -- not a count of zero"),
         }
-    baseline_path = tree_root / "tests" / "fixtures" / "unmounted_capabilities.txt"
-    baseline = read_baseline(baseline_path) if baseline_path.is_file() else {}
+    # (the ledger was read and checked before the scan; see above)
     # The product half scans ``delfin/`` ONLY, exactly as the ratchet does.
     # Scanning the whole tree here counted the suite's own mentions as
     # product reachability, so every test-only capability looked connected
@@ -292,7 +330,7 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
         "unmounted_names": unmounted,
         "tiers": tiers,
         "ceiling": _REACHABILITY_CEILING,
-        "within_ceiling": len(unmounted) <= _REACHABILITY_CEILING,
+        "within_ceiling": _within_ceiling(len(unmounted)),
         # A name in neither direction is the failure the ratchet exists for,
         # so a row carries both lists rather than only the count.
         "newly_unreachable": newly,
