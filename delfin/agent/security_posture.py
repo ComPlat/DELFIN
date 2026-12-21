@@ -418,15 +418,24 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
         other = audit_log.verify(rotated, bounded=bool(bounded and big))
         if other.get("problems"):
             accepted, note = _seal_acceptance(rotated, other)
-            if not accepted:
-                accepted, note = _restart_acceptance(rotated, other, path)
             if accepted:
                 other = dict(other, problems=[], records=other.get("records"),
                              accepted=note)
-            elif note:
-                other = dict(other, problems=[
-                    dict(p, detail=f"{p.get('detail')}; {note}")
-                    for p in (other.get("problems") or [])])
+            else:
+                accepted, note = _restart_acceptance(rotated, other, path)
+                if accepted:
+                    # A restart is the recorded act that re-holds the
+                    # layer: the chain starts from the signed restart
+                    # record and this closed log is byte-identical to
+                    # what it closed. Main's contract is ACTIVE with the
+                    # restarted note (who, when, why) -- not the seal's
+                    # "accepted gap" (DEGRADED), which is rotate's state.
+                    other = dict(other, problems=[],
+                                 records=other.get("records"))
+                elif note:
+                    other = dict(other, problems=[
+                        dict(p, detail=f"{p.get('detail')}; {note}")
+                        for p in (other.get("problems") or [])])
     except Exception as exc:                     # noqa: BLE001
         # FAIL CLOSED: bytes this layer could not read are bytes a start
         # would run on; an unread rotated file refuses rather than passing
@@ -552,8 +561,13 @@ def _restart_acceptance(rotated: Path, report: dict, active: Path) -> tuple[bool
     try:
         from . import audit_log
         from .audit_restart import KIND
-        last = audit_log.read_last_n(1, log_path=active)
-        rec = dict(last[-1]) if last else None
+        # The restart record is the FIRST record of the fresh chain
+        # (audit_restart writes it through ``_append_locked`` into the empty
+        # log), and appends keep coming after it -- so the last record is
+        # usually an ordinary one. The chain holds from the recorded act
+        # only while it still STARTS there: read the first record.
+        records = audit_log.read_last_n(1 << 16, log_path=active)
+        rec = records[0] if records else None
         if (not isinstance(rec, dict) or rec.get("tool") != KIND
                 or rec.get("decision") != "restart"):
             return False, ""
@@ -1040,7 +1054,7 @@ def attended_audit_warning() -> str:
     """
     try:
         layer = _audit_log()
-    except Exception:                              # noqa: BLE001
+    except Exception:  # best-effort: the banner must not fail the start -- start_refusal reads the layer itself and refuses on its own, so this line only widens what the person sees
         return ""
     if layer.state != TAMPERED:
         return ""
