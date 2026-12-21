@@ -63,6 +63,8 @@ def test_descriptor_axes_reads_the_shipped_descriptors():
 def test_a_candidate_lands_in_the_cell_of_its_coordinate():
     m = _map()
     assert m.cell_of((3.0,)) == 3
+    assert m.cell_of((3.4,)) == 3      # floor, not ceil or round
+    assert m.cell_of((3.999,)) == 3
     assert m.cell_of((6.0,)) == 6
     # Outside the grid's extent there is no cell: -1, and add refuses it.
     assert m.cell_of((99.0,)) == -1
