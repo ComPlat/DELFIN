@@ -424,6 +424,6 @@ def write_record(name: str, data: dict, *,
 
 
 __all__ = ["STORE_NAME", "home_store_dir", "store_dir", "store_for_log",
-           "ensure_store_dir",
-           "account_key", "derived_key", "key_id", "mac", "check_mac",
-           "forget_cached_keys", "read_record", "write_record"]
+           "ensure_store_dir", "account_key", "derived_key", "key_id",
+           "mac", "check_mac", "forget_cached_keys", "read_record",
+           "write_record"]
