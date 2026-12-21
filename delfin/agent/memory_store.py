@@ -82,48 +82,18 @@ def _jaccard(a: str, b: str) -> float:
 _DEFAULT_MERGE_SIMILARITY = 0.72
 
 
-# Words that carry the polarity of a rule. Token SETS cannot encode negation:
-# swapping "never" for "always" in a twenty-token sentence leaves ~0.9 of the
-# tokens in place, which is far above the merge bar — so the store would file
-# the inverse of a rule as the same rule and overwrite the original with it.
-# The markers are compared as SETS, not as a single boolean, because a
-# sentence can carry several ("never … without …") and losing one of them is
-# already a different instruction.
-#
-# German stays German here on purpose: these match what the USER writes.
-_POLARITY_MARKERS: tuple[str, ...] = (
-    # negation — English
-    "never", "not", "no", "don't", "dont", "cannot", "without",
-    # negation — German
-    "nie", "niemals", "nicht", "kein", "keine", "keinen", "keiner", "ohne",
-    # obligation / affirmation — English
-    "always", "must", "only", "every",
-    # obligation / affirmation — German
-    "immer", "stets", "muss", "nur", "jede", "jeden", "jedes",
+# The polarity vocabulary and the tests that read it live in
+# memory_contradiction, which re-exports them here under the names the
+# store's callers already import (knowledge, knowledge_private).
+from .memory_contradiction import (  # noqa: E402
+    _AFFIRMATION_MARKERS,
+    _NEGATION_MARKERS,
+    _POLARITY_MARKERS,
+    _inverts_polarity,
+    _polarity_signature,
+    opposes,
+    opposed_field,
 )
-
-
-def _polarity_signature(text: str) -> frozenset[str]:
-    """The polarity-bearing words in ``text``, as a set.
-
-    Word-boundary matched on the normalised text so ``nicht`` does not fire
-    inside ``Nichtmetall`` and ``no`` does not fire inside ``node``.
-    """
-    normalised = _normalise_text(text)
-    found = set()
-    for marker in _POLARITY_MARKERS:
-        if re.search(rf"(?<!\w){re.escape(marker)}(?!\w)", normalised):
-            found.add(marker)
-    return frozenset(found)
-
-
-def _inverts_polarity(a: str, b: str) -> bool:
-    """True when two texts do not carry the same polarity words.
-
-    A merge REPLACES the stored body, so two rules that differ only in their
-    polarity words are the two rules the store must never collapse into one.
-    """
-    return _polarity_signature(a) != _polarity_signature(b)
 
 
 def _merge_similarity_threshold() -> float:
@@ -1557,10 +1527,24 @@ def _save_typed_memory_unlocked(
         key=lambda pair: pair[0], reverse=True,
     )
     best: dict | None = None
+    # Candidates close enough to merge but refused FOR OPPOSING. They are not a
+    # failure of dedup to hide: a store holding both "always X" and "never X"
+    # with nothing marking why there are two reads exactly like a store holding
+    # two unrelated facts, and the one thing the reader needs — which of these
+    # the person still means — is the one thing the files did not say.
+    opposed: list[dict] = []
     for sim, rec in candidates:
         if sim < threshold:
             break
         if _inverts_polarity(body, rec["body"]):
+            # The refusal to merge stays as conservative as it always was: any
+            # difference in polarity words is grounds not to overwrite. The
+            # FLAG is narrower, because it claims something specific — that the
+            # two rules point opposite ways. Stamping "contradicts" on a pair
+            # that merely rewords ("must" on one side, nothing on the other)
+            # would train the reader to ignore the field.
+            if opposes(body, rec["body"]):
+                opposed.append(rec)
             continue
         if source == SOURCE_AGENT and rec.get("source") != SOURCE_AGENT:
             continue
@@ -1584,6 +1568,12 @@ def _save_typed_memory_unlocked(
         for key in PROVENANCE_FIELDS:
             extras.pop(key, None)
         extras.update(_provenance_extras(provenance))
+        # Re-derived from THIS body, not carried over: the flag describes which
+        # notes oppose what is stored now, and a merge changed what is stored.
+        if opposed:
+            extras["contradicts"] = opposed_field(opposed)
+        else:
+            extras.pop("contradicts", None)
         if old_body != body:
             superseded = " ".join(old_body.split())[:160]
             # Fresh text ⇒ fresh health signal: re-anchor the new body and
@@ -1644,6 +1634,7 @@ def _save_typed_memory_unlocked(
         domain=resolved_domain, source=source,
         learned_at=_head_ref(repo_root),
         extras={**({"anchors": anchors_json} if anchors_json else {}),
+                **({"contradicts": opposed_field(opposed)} if opposed else {}),
                 **_provenance_extras(provenance)} or None,
     )
     _atomic_write(fpath, front)

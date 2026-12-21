@@ -793,3 +793,51 @@ def for_client(base_url: str, model: str,
         return gate if gate.enabled else None
     except Exception:
         return None
+
+
+def is_congested(base_url: str, model: str = "") -> bool:
+    """Whether this (endpoint, model) is CURRENTLY signalling congestion.
+
+    Read-only, and it reads only what :meth:`EndpointGate._note_result`
+    already wrote: the shared limit sits below the configured maximum, or
+    a congestion signal (429, 503, no first byte within the stall
+    deadline) arrived less than one quiet-recovery period ago. No new
+    threshold, no new state, nothing written.
+
+    It exists for the callers that would otherwise ADD requests to an
+    endpoint already at capacity — the retry of a round that answered
+    nothing (``delfin.agent.silent_turn``) above all. This module's whole
+    reason for existing is that independent retries made congestion worse;
+    a helper that asks "should I send another request?" without asking the
+    gate would contradict it.
+
+    Any failure to read the shared state answers False. That is deliberate
+    and stated: the gate is an optimisation, not a correctness gate (see
+    the module docstring), so a missing state file must not turn into "the
+    endpoint is down" and silence a recovery whose measured failure is
+    transient. The caller's own per-turn cap is the bound in that case.
+    """
+    try:
+        gate = for_client(base_url, model)
+        if gate is None or not gate.enabled:
+            return False
+        dirpath = gate._dir()
+        if dirpath is None:
+            return False
+        state = _read_state(dirpath)
+        if not state:
+            return False
+        config = _config_limit()
+        try:
+            limit = int(state.get("limit", config))
+        except (TypeError, ValueError):
+            limit = config
+        if 0 < limit < config:
+            return True
+        try:
+            last = float(state.get("last_congestion_ts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        return last > 0.0 and (time.monotonic() - last) < _QUIET_RECOVER_S
+    except Exception:
+        return False
