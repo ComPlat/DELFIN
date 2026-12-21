@@ -56,6 +56,12 @@ SURFACES = ["repl", "dashboard", "swarm-member", "subagent"]
 # helpers (fixed fake environment for the child process)
 # ---------------------------------------------------------------------------
 
+def _surface(name: str):
+    """The surface spec of one name (the product iterates surface_specs())."""
+    from delfin.agent import prompt_surface as PS
+    return next(s for s in PS.surface_specs() if s.name == name)
+
+
 def _fake_env(tmp_path: Path) -> dict:
     """The child_env env plus a private DELFIN_STATE — the fixed fake env.
 
@@ -195,7 +201,7 @@ def test_deleting_one_prompt_rule_makes_the_snapshot_red(tmp_path, pinned_env):
     the pack text; that is the defect it hunts.
     """
     PS = pinned_env
-    surface = PS.surfaces_by_name()["repl"]
+    surface = _surface("repl")
     baseline = PS.build_prompt(surface)
     assert baseline == (FIXTURES / "repl/prompt.txt").read_text(
         encoding="utf-8"), "in-process build no longer matches the fixture"
@@ -222,7 +228,7 @@ def test_editing_one_tool_description_makes_the_snapshot_red():
     from delfin.agent import prompt_surface as PS
     from delfin.agent.api_client import _DOC_TOOLS_OPENAI
 
-    surface = PS.surfaces_by_name()["repl"]
+    surface = _surface("repl")
     committed = (FIXTURES / "repl/tools.json").read_text(encoding="utf-8")
     assert PS.build_tools(surface) == committed, (
         "in-process tools build no longer matches the fixture")
@@ -248,7 +254,7 @@ def test_adding_a_volatile_field_makes_the_snapshot_red(pinned_env):
     field into every turn; this pins both halves.
     """
     PS = pinned_env
-    surface = PS.surfaces_by_name()["repl"]
+    surface = _surface("repl")
     with_stamp = PS.build_prompt(
         surface, live_state="timestamp: 2026-01-01T12:00:00Z")
     committed = (FIXTURES / "repl/prompt.txt").read_text(encoding="utf-8")

@@ -147,10 +147,6 @@ def surface_specs() -> list[Surface]:
     ]
 
 
-def surfaces_by_name() -> dict[str, Surface]:
-    return {s.name: s for s in surface_specs()}
-
-
 def _pin_fake_environment() -> None:
     """Make the render process deterministic without touching product code.
 
