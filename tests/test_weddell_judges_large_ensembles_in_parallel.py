@@ -36,6 +36,14 @@ CISPLATIN = [
     ("H", -2.400, 0.950, 0.000), ("H", -2.400, -0.470, 0.820), ("H", -2.400, -0.470, -0.820),
     ("H", 0.950, -2.400, 0.000), ("H", -0.470, -2.400, 0.820), ("H", -0.470, -2.400, -0.820),
 ]
+@pytest.fixture(autouse=True)
+def _not_a_login_node(monkeypatch):
+    """A machine of its own unless a test says otherwise; no worker setting leaks in."""
+    import delfin.hpc_guard as hg
+    monkeypatch.setattr(hg, "on_login_node", lambda env=None: False)
+    monkeypatch.delenv("DELFIN_WEDDELL_WORKERS", raising=False)
+
+
 SMILES_ETHANOL = "CCO"
 SMILES_CISPLATIN = "[NH3+][Pt-2]([NH3+])(Cl)Cl"
 
@@ -96,6 +104,9 @@ class _Counting:
             self.envs.append(env)
         if self.fail_if and any(self.fail_if in p for p in request["files"]):
             return [], f"the judge was stopped after {timeout:g} s"
+        if request["mode"] == "coverage":
+            return [{"n_frames": 1, "n_distinct_coord_isomers": 1,
+                     "group_theoretic": {"verdict": "no-theory"}}], None
         answers = []
         for path in request["files"]:
             rows = open(path).read().splitlines()[2:]
