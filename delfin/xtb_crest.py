@@ -466,7 +466,7 @@ def XTB_GOAT(multiplicity, charge, config):
     _goat_keyword = _as_global_opt_method(config.get("global_opt_method"))
     _method_token = _goat_keyword or config["xTB_method"]
     modify_file2(str(inp),
-                                f"!{_method_token} GOAT \n%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
+                 f"!{_method_token} GOAT \n%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
                  "\n*\n")
     print("File was successfully updated.")
 
