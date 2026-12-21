@@ -148,16 +148,16 @@ def make_docx() -> None:
             p.add_run("plain and ")
             r3 = p.add_run("italic")
             r3.italic = True
-        d.save(DOCX / f"report_{i:02d}.docx")
+        d.save(DOCX / f"doc_{i:02d}.docx")
     # 10: a heading list + a wide table (layout stress)
     d = docx.Document()
     for n in range(12):
         d.add_heading(f"Section {n}", level=2)
         d.add_paragraph(" ".join(_text(n, 5)))
-    d.save(DOCX / "report_10.docx")
+    d.save(DOCX / "doc_10.docx")
     # hostile: truncated docx (zip cut in half)
-    full = (DOCX / "report_00.docx").read_bytes()
-    (DOCX / "report_11_hostile_truncated.docx").write_bytes(
+    full = (DOCX / "doc_00.docx").read_bytes()
+    (DOCX / "doc_11_hostile_truncated.docx").write_bytes(
         full[: len(full) // 2])
 
 
