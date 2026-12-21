@@ -127,6 +127,22 @@ def test_product_logic_moved_under_tests_is_still_held(repo, how):
     assert result["ok"] is False
 
 
+def test_a_changed_test_package_is_product_when_delfin_imports_its_submodule(repo):
+    """``import tests.impl.core`` runs ``tests/impl/__init__.py`` first, so a
+    bundle that changes only that ``__init__`` changes product behaviour."""
+    _on_main(repo, {"tests/__init__.py": "", "tests/impl/__init__.py": "",
+                    "tests/impl/core.py": "def decide(value):\n    return value\n",
+                    "delfin/mod.py": "def decide(value):\n    import tests.impl.core\n"
+                                     "    return tests.impl.core.decide(value)\n"})
+    repo.change("tests/impl/__init__.py", "LIMIT = 5\n")
+    repo.change("tests/test_impl.py", "from delfin.mod import decide\n\n\n"
+                "def test_one_passes():\n    assert decide(1) == 1\n")
+    repo.commit("logic in a test package")
+    result = _run(repo)
+    assert result["red_on_base"] == "missing", result["mutation_proof"]
+    assert _not_red(result), result["findings"]
+
+
 def test_a_bundle_that_changes_product_code_still_needs_three_mutants(repo):
     """A product change with only a constant (no decision to mutate) and a
     green-on-base test: the proof applies and fails on its count."""
@@ -222,3 +238,19 @@ def test_a_conftest_change_is_still_held_beside_an_inert_pyproject(repo):
     assert held == [f"the bundle ships test-run configuration (tests/conftest.py): "
                     f"it decides how its own failures are reported, so a person "
                     f"reads it"], result["findings"]
+
+
+def test_a_conftest_is_held_even_when_its_text_reads_as_toml(repo):
+    """The pyproject rule is for ``pyproject.toml`` only: a conftest whose
+    change is a comment (valid, empty TOML on both sides) is still held."""
+    _on_main(repo, {"tests/conftest.py": "# a\n"})
+    repo.change("tests/conftest.py", "# b\n")
+    repo.commit("a conftest comment")
+    assert landcheck.config_paths(repo.wt, repo.base) == ["tests/conftest.py"]
+
+
+def test_a_pyproject_absent_on_both_sides_is_not_called_inert(repo):
+    """Nothing readable on either side is not measured, never inert."""
+    from delfin.agent.swarm import pyproject_fit
+    assert pyproject_fit.changes_test_run_at(repo.wt, repo.base, "HEAD",
+                                             "nowhere/pyproject.toml") is True
