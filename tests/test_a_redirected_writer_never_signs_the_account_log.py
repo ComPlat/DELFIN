@@ -3,10 +3,10 @@ checked only with the key of the process's own trust store.
 
 Input: a home of the test's own (``HOME`` points at it; nothing in
 ``audit_log`` or ``trust_store`` is patched), its default audit log, and a
-scratch home entered with ``state_paths.RedirectedUserState`` -- with
-``KEPT_BY_A_LIVE_RUN`` (what a benchmark attempt and
-``DELFIN_SCRATCH_STATE`` use: the real log kept, the trust store moved) and
-without it (everything moved). Output: what ``audit_log.append`` and
+scratch home entered with ``state_paths.RedirectedUserState`` -- keeping
+only the real audit log (what ``KEPT_BY_A_LIVE_RUN`` did for a benchmark
+attempt until this change: the real log kept, the trust store moved) and
+keeping nothing (everything moved); and one benchmark attempt. Output: what ``audit_log.append`` and
 ``audit_restart.restart`` write, what ``audit_log.verify`` reports, which
 key files were opened, and which files exist afterwards.
 
@@ -66,9 +66,21 @@ def _files(root: Path) -> list:
     return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
+#: The keep-list a benchmark attempt used until this change: the real
+#: audit log kept, the trust store moved -- the shape of W46-W50.
+LOG_KEPT = frozenset({("delfin.agent.audit_log", "_default_log_path")})
+
+
 def _kept_redirect(tmp_path):
-    return state_paths.RedirectedUserState(
-        tmp_path / "scratch", keep=state_paths.KEPT_BY_A_LIVE_RUN)
+    return state_paths.RedirectedUserState(tmp_path / "scratch",
+                                           keep=LOG_KEPT)
+
+
+def test_a_live_run_no_longer_keeps_the_account_log():
+    """A benchmark attempt writes its own log (and the refusal below is
+    the guard for any redirect that still keeps it)."""
+    assert ("delfin.agent.audit_log", "_default_log_path") \
+        not in state_paths.KEPT_BY_A_LIVE_RUN
 
 
 def test_the_default_log_is_written_and_verifies_without_a_redirect(home):
@@ -262,3 +274,49 @@ def test_the_note_of_a_mismatch_names_the_kid_without_trusting_it(home):
     other = AO.mac_problem_note({"kid": "0" * 16}, key)
     assert other.startswith(plain) and "0" * 16 in other
     assert "not checked" in other
+
+
+@pytest.mark.parametrize("n_denied", [0, 3])
+def test_a_benchmark_attempt_counts_its_denials_from_its_own_log(
+        home, tmp_path, monkeypatch, n_denied):
+    """An attempt (``benchmark_runner._run_task_once``, its real guard)
+    whose tool calls record ``n_denied`` refusals reports ``n_denied``,
+    read through ``audit_log.build_changes_report`` from the log the
+    attempt wrote -- its own scratch log -- while the account log stays
+    untouched. Red on the head that only refused: the account log was
+    refused, the window was empty, and the count was None."""
+    import time
+    from types import SimpleNamespace
+
+    from delfin.agent import benchmark_runner as br
+    from delfin.agent.benchmark import Task
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    class _Engine:
+        token_usage = {"input": 1, "output": 1}
+        cost_usd = 0.0
+        messages = []
+        kit_permissions = SimpleNamespace(workspace=str(ws))
+
+    def run_once(engine, prompt, **kw):
+        extra = {"workspace": str(ws), "cwd": str(ws)}
+        for i in range(n_denied):
+            AL.append(AL.make_record(tool="bash", decision="denied",
+                                     mode="default", command=f"rm -rf /{i}",
+                                     reason="test", extra=extra))
+        AL.append(AL.make_record(tool="bash", decision="ok", mode="default",
+                                 command="ls", reason="test", extra=extra))
+        return {"text": "ok", "tool_calls": [], "input_tokens": 1,
+                "output_tokens": 1, "error": ""}
+
+    task = Task(id="denials", task_class="office_ops", mode="solo",
+                prompt="p")
+    result = br._run_task_once(
+        task, model="m", backend="test", provider="test", profile_name="t",
+        engine_factory=lambda *a, **k: _Engine(), max_tokens=16,
+        run_once=run_once, clock=time.time)
+    assert result.denials == n_denied, result.denials
+    assert not (home / ".delfin" / "audit.log").exists()

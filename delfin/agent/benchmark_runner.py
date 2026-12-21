@@ -1020,9 +1020,8 @@ def _run_task_once(
         pass
     cost_before = float(getattr(engine, "cost_usd", 0.0) or 0.0)
     t0 = clock()
-    verify_ok: "Optional[bool]" = None
-    verify_output = ""
-    _ws_seen = ""
+    verify_ok = _denials = None     # Optional[bool], Optional[int]
+    verify_output = _ws_seen = ""
     try:
         with _toolchain_on_path(task.task_class), \
                 _PristineWorkspace(learning_home=learning_home):
@@ -1168,13 +1167,14 @@ def _run_task_once(
                     if isinstance(m, dict) and m.get("role") == "assistant")
             except Exception:
                 pass
-            # Inside the guard on purpose: it puts the workspace back on
-            # the way out, so anything the task produced exists only
-            # here. A check that ran afterwards would find the fixture.
+            # Inside the guard on purpose: it puts the workspace back and
+            # drops the scratch home (the attempt's own audit log) on the
+            # way out; a check or count afterwards would find neither.
             if task.verify:
                 verify_ok, verify_output = run_acceptance(
                     task.verify, _ws, root=Path(os.getcwd()),
                     task_id=task.id)
+            _denials = _denials_during(engine, since_ts=_iso(t0))
     except _SetupFailed as exc:
         # Passed through verbatim: the prefix is what marks the attempt
         # unmeasured, and wrapping it in "_run_once raised" would hide it
@@ -1198,7 +1198,7 @@ def _run_task_once(
         raw, duration_s=t1 - t0, cost_usd=_cost_delta(cost_before, cost_after),
         checkout_root=str(Path(os.getcwd()).resolve()),
     )
-    traj.denials = _denials_during(engine, since_ts=_iso(t0))
+    traj.denials = _denials
     traj.workspace = _ws_seen
     traj.verify_ok = verify_ok
     traj.verify_output = verify_output
