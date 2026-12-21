@@ -505,6 +505,17 @@ def test_the_h2s_fixture_is_three_atoms_and_carries_its_own_reference(
     assert ev.value == 1.966 and ev.tolerance == 0.15, (ev.value, ev.tolerance)
 
 
+def test_a_write_block_ending_the_text_keeps_its_whole_body():
+    """A write ACTION whose body ends the text is parsed to the end of the
+    text: the body scan stops exactly at len(lines), never one past it."""
+    from delfin.agent.bench_arms import extract_arm_actions
+    got = extract_arm_actions("ACTION: write: notes.txt\n  alpha\n  beta")
+    assert len(got) == 1
+    assert got[0]["verb"] == "write" and got[0]["arg"] == "notes.txt"
+    assert got[0]["body"] == "  alpha\n  beta"
+    assert got[0]["line"] == "ACTION: write: notes.txt\n  alpha\n  beta"
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
