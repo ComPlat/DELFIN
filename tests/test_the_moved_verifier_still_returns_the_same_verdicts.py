@@ -69,6 +69,15 @@ def _run(case: dict, tmp_path: Path) -> dict:
 
 @pytest.mark.parametrize("case", _corpus(), ids=lambda c: c["name"])
 def test_the_verdict_is_what_it_was_before_the_move(case, tmp_path):
+    if not _corpus():
+        # On origin/main the fixture files are absent, so _corpus() is [] and
+        # this test would otherwise be reported as SKIPPED -- which is not a
+        # verdict. Fail instead, with the reason the duty can read.
+        pytest.fail(
+            "corpus fixture absent: the bundle's subagent_verify_corpus.json "
+            "is bundle-side, so this test cannot run on origin/main's tree "
+            "(red on the base for that reason, not a pass and not a skip)"
+        )
     got = _run(case, tmp_path)
     want = _golden()[case["name"]]
     assert json.dumps(got, sort_keys=True) == json.dumps(want, sort_keys=True)
