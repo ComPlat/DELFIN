@@ -143,6 +143,18 @@ BUNDLE_FILES = {
     "docs/notproduct.py": STRAY_SRC,
 }
 
+MOD_BASE_FILES = {
+    "delfin/pkg_base.py": "def existing():\n    return 0\n\n\n"
+                          "def untouched():\n    return 7\n",
+}
+
+MOD_BUNDLE_FILES = {
+    "delfin/pkg_base.py":
+        "def existing():\n    return 0\n\n\n"
+        "def untouched():\n    return 7\n\n\n"
+        "def later_added():\n    return 8\n",
+}
+
 
 def test_bundle_defs_get_exact_findings(tmp_path):
     """The dead-code scan answers EXACTLY, per decisive branch.
@@ -235,6 +247,33 @@ def test_def_line_skip_distinguishes_self_reference_from_caller(tmp_path):
     assert "attr_only" not in by_name, sorted(by_name)
     assert "LoneClass" in by_name, sorted(by_name)
     assert "LONE_CONST" in by_name, sorted(by_name)
+
+
+def test_modified_file_reports_only_added_line_spans(tmp_path):
+    """Kills the negate_condition mutant at selfreview.py:180.
+
+    ``keep()`` in ``changed_delfin_names`` guards the whole-new-file
+    branch: ``if path in whole``. Negating it reports EVERY definition of
+    a modified ``delfin/*.py`` -- even one the diff never touches -- so
+    the scan would name pre-existing product code as the bundle's change.
+
+    The fixture MODIFIES ``delfin/pkg_base.py`` (the bundle appends
+    ``later_added`` beside the existing ``existing`` and ``untouched``).
+    Exactly two assertions pin the branch: ``untouched`` (its def span
+    carries no added line) must get NO finding, ``later_added`` (the diff
+    adds its def line) must get one. Under the mutant both flip: the
+    scan reports ``untouched`` too. Red on origin/main (guard above).
+    """
+    sr = _require_selfreview()
+    repo, base = _bundle_repo(tmp_path, MOD_BASE_FILES, MOD_BUNDLE_FILES)
+    names = sr.changed_delfin_names(repo, base, "HEAD")
+    by_name = {d["name"]: d for d in names}
+    # the exact branch the mutant flips: the modified file is NOT whole,
+    # so only the definition whose span the diff adds is reported.
+    assert "untouched" not in by_name, sorted(by_name)
+    assert "later_added" in by_name, sorted(by_name)
+    assert by_name["later_added"]["file"].endswith("pkg_base.py")
+    assert by_name["later_added"]["line"] > 0
 
 
 def test_unparseable_module_is_scanned_as_words(tmp_path):
