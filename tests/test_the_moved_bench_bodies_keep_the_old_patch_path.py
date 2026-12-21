@@ -40,11 +40,85 @@ def test_a_patch_on_the_old_cli_path_bites_inside_the_moved_bodies(monkeypatch):
     # Red on the base for its own reason: on origin/main the body had not
     # moved, so cmd_bench resolved in cli.py and this assertion fails.
     assert cli.cmd_bench.__module__ == "delfin.agent.cli_bench"
+    import delfin.agent.cli_bench as cli_bench
+
+    # Tripwire: if a future tree breaks the seam (plain re-export), the moved
+    # body resolves against cli_bench's own globals. Without this, that
+    # mutant would call the REAL bench_watch.nightly, which spends API money
+    # and writes under the runs dir before the assertion fails. With it, the
+    # broken-seam tree returns 7 and the assertion fails harmlessly.
+    monkeypatch.setattr(cli_bench, "_cmd_bench_nightly",
+                        lambda args: 7)
     monkeypatch.setattr(cli, "_cmd_bench_nightly", _fake_nightly)
     rc = cli.main(["bench", "nightly", "--model", "scl.probe"])
     assert rc == 42, f"main returned {rc}: the patched body did not run"
     assert len(called) == 1
     assert called[0].model == "scl.probe"
+
+
+def test_a_patch_on_the_new_cli_bench_path_is_honoured(monkeypatch):
+    """A test that patches the module that now holds the code must bite.
+
+    The repository's own extraction rule (dev_map_docs.py) tells a test
+    author to move the patch to the new module path. The seam must therefore
+    honour a patch set on cli_bench itself when the old path is unpatched,
+    instead of silently resolving the re-exported original from cli.py.
+    """
+    import delfin.agent.bench_watch as bench_watch
+    import delfin.agent.cli_bench as cli_bench
+
+    called: list = []
+
+    def _fake_nightly(args):
+        called.append(args)
+        return 43
+
+    def _tripwire(*_args, **_kwargs):
+        raise AssertionError(
+            "the real bench_watch.nightly ran: the new-path patch was "
+            "silently ignored by the seam")
+
+    monkeypatch.setattr(bench_watch, "nightly", _tripwire)
+    monkeypatch.setattr(cli_bench, "_cmd_bench_nightly", _fake_nightly)
+    rc = cli.main(["bench", "nightly", "--model", "scl.new-path"])
+    assert rc == 43, f"main returned {rc}: the new-path patch did not bite"
+    assert len(called) == 1
+    assert called[0].model == "scl.new-path"
+
+
+def test_the_old_path_wins_when_both_paths_are_patched(monkeypatch):
+    """The documented precedence keep: old path over new path."""
+    import delfin.agent.cli_bench as cli_bench
+
+    old = lambda args: 42  # noqa: E731
+    new = lambda args: 43  # noqa: E731
+    monkeypatch.setattr(cli, "_cmd_bench_nightly", old)
+    monkeypatch.setattr(cli_bench, "_cmd_bench_nightly", new)
+    assert cli_bench._bench_symbol("_cmd_bench_nightly") is old
+
+
+def test_the_bench_gate_doc_points_at_the_moved_ab_body():
+    """The move left bench_gate's docstring pointing at cli.py:3611.
+
+    `_cmd_bench_ab` now lives in cli_bench.py; a stale ``cli.py:`` line in
+    another module's docstring names code that is no longer there, and a
+    line number in the docstring would go stale on the next edit anyway.
+    """
+    import inspect
+    from pathlib import PurePath
+
+    from delfin.agent import cli_bench
+    from delfin.agent.bench_gate import GateReport
+
+    source_file = inspect.getsourcefile(cli_bench._cmd_bench_ab) or ""
+    where = PurePath(source_file).name
+    doc = GateReport.exit_code.__doc__ or ""
+    assert "cli.py:3611" not in doc, (
+        "bench_gate's exit_code docstring still points at cli.py:3611, "
+        "where _cmd_bench_ab no longer lives")
+    assert where in doc, (
+        f"the docstring should name {where}, the module that defines "
+        "_cmd_bench_ab now")
 
 
 def test_moved_bodies_live_in_cli_bench_and_cli_reexports_them():

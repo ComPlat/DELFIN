@@ -10,12 +10,13 @@ X`` in cli.py keeps CALLERS working, but a test that patches a name on the
 OLD module path (``monkeypatch.setattr(agent_cli, "_cmd_bench_ab", ...)``)
 would stop biting silently, because the moved code resolves its globals in
 THIS module. So every intra-family call and the schedule-hint constant are
-resolved through :func:`_bench_symbol`, which prefers a same-named
-attribute currently set on delfin.agent.cli over this module's own (the
-late sys.modules lookup idiom, as in doctor.py's ``_CHECK_ATTRS`` loop and
-subagents.py's preset rebuild). A patch on the old path still changes what
-the moved bodies do; unpatched, the attribute IS this module's object and
-the call resolves here.
+resolved through :func:`_bench_symbol`, which honours a patch set on either
+module path (the old path wins when both are patched; the originals are
+recorded in :data:`_BENCH_ORIGINALS` so an unpatched re-export on cli.py
+does not shadow a patch on this module). The late ``sys.modules`` lookup
+is the idiom in doctor.py's ``_CHECK_ATTRS`` loop and subagents.py's preset
+rebuild. A patch on the old path still changes what the moved bodies do;
+unpatched, the call resolves here.
 
 This module imports nothing from delfin/agent/api_client.py and nothing
 from delfin.agent.cli at all -- not even deferred: the dependency runs in
@@ -34,21 +35,25 @@ from pathlib import Path
 
 
 def _bench_symbol(name: str):
-    """The object behind ``name``, preferring a replacement set on cli.py.
+    """The object behind ``name``, honouring a patch on either module path.
 
     The moved bodies were globals of delfin/agent/cli.py before the cut, so
     a test (or a caller) that patches such a name on the old path must
     still reach them: an attribute on delfin.agent.cli that differs from
-    this module's own object wins. Unpatched, cli.py's attribute IS this
-    module's re-exported object, identity holds, and the call resolves
-    here. When delfin.agent.cli is not imported (nobody can reach these
-    bodies then), this module's own object answers.
+    the original recorded in :data:`_BENCH_ORIGINALS` wins. A patch on THIS
+    module (the path the repository's own extraction rule tells a test
+    author to use) must bite as well; it is told apart from the unpatched
+    re-export by the same recorded originals, because cli.py's attribute is
+    the re-exported original and would otherwise shadow it. When both paths
+    are patched, the old path wins so existing patch sites keep working.
+    Unpatched, this module's own object answers.
     """
     own = globals()[name]
+    original = _BENCH_ORIGINALS.get(name)
     cli = sys.modules.get("delfin.agent.cli")
     if cli is not None:
         alt = getattr(cli, name, None)
-        if alt is not None and alt is not own:
+        if alt is not None and (original is None or alt is not original):
             return alt
     return own
 
@@ -787,3 +792,22 @@ def _print_behavior_rates(_bm, records) -> None:
         r = rates.get(flag)
         if r:
             print(f"  {flag:<9} {r['rate']:>4.0%}  (n={r['n']})")
+
+
+#: The section's original objects, recorded once at import so
+#: :func:`_bench_symbol` can tell an unpatched re-export on cli.py from a
+#: real patch set there, and a patch set on THIS module from the original.
+_BENCH_ORIGINALS = {
+    name: globals()[name] for name in (
+        "_BENCH_SCHEDULE_HINT",
+        "_bench_schedule_hint",
+        "_cmd_bench_ab",
+        "_cmd_bench_baseline",
+        "_cmd_bench_compare_history",
+        "_cmd_bench_nightly",
+        "_default_baseline_path",
+        "_print_behavior_rates",
+        "_resolve_run_file",
+        "cmd_bench",
+    )
+}
