@@ -1,0 +1,34 @@
+diff --git a/delfin/agent/swarm/land.py b/delfin/agent/swarm/land.py
+index 3c89e73ed..4f381ccff 100644
+--- a/delfin/agent/swarm/land.py
++++ b/delfin/agent/swarm/land.py
+@@ -4262,7 +4262,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
+     only change to a member's tree in a dry run, and it is idempotent -- a
+     second pass rewrites the same block rather than appending a second one.
+     """
+-    from . import member_files
++    from . import member_files, review_record
+     records: list[dict] = []
+     results: list[dict] = []
+     for run in (runs or sorted(p.name for p in ROOT.iterdir() if (p / "state.json").is_file())):
+@@ -4389,13 +4389,13 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
+             r_ok, r_why, rec = review_gate(wt, run, tid, a)
+             log(f"{run}/{tid}: review {'passed' if r_ok else 'REFUSED'} -- {r_why}")
+             records.append(rec)
+-            try:
+-                with REVIEW_LOG.open("a") as fh:
+-                    fh.write(json.dumps(rec) + "\n")
+-            except Exception:  # best-effort: an append-only diagnosis log; the gate's decision is r_ok
+-                pass
+-            if not r_ok:
+-                done("refused", r_why)
++            # Audit 13: a verdict that cannot be durably recorded is not a
++            # verdict -- the log is what a person reads to ask what the review
++            # said, so the landing refuses and names the closed-vocabulary cause.
++            wrote = review_record.record_review_verdict(rec, REVIEW_LOG)
++            if not wrote.ok or not r_ok:
++                done("refused", r_why if not r_ok else
++                     f"review verdict not recorded ({wrote.cause}: {wrote.detail})")
+                 continue
+             branch = f"wave/{run}-{tid}"
+             local = git(["rev-parse", "--abbrev-ref", "HEAD"], wt).stdout.strip()
