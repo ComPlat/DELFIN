@@ -153,10 +153,61 @@ NO_SMILES_NOTE = ("judged on the geometry alone: no SMILES of this structure is 
                   "need one: type it beside WEDDELL CHECK.")
 
 
+#: Frames above which a login node is told that a job judges them better.
+LOGIN_NODE_LARGE = 500
+
+
+def _what_is_judged(shown_xyz: str, isomers: Sequence[Sequence[Any]],
+                    scope: str) -> Tuple[Optional[str], str]:
+    """The ensemble (or ``None``) and the scope that really applies to it."""
+    ensemble = ensemble_text(shown_xyz, isomers)
+    if ensemble is None:
+        ensemble = own_frames_text(shown_xyz)
+        if ensemble is not None:
+            scope = "all"
+    return ensemble, scope
+
+
+def login_node_advice(n_frames: int) -> Optional[str]:
+    """One plain sentence when *n_frames* is a lot for a shared login node, else ``None``."""
+    if int(n_frames or 0) <= LOGIN_NODE_LARGE or not _wj._on_login_node():
+        return None
+    return (f"This is a shared login node, so WEDDELL judges these {n_frames} frames with "
+            f"at most {_wj.LOGIN_NODE_WORKERS} workers and it takes a while: an ensemble "
+            "this large is better judged in a job (start the dashboard with delfin-voila "
+            "--job), or press Stop and check only the frame on screen with WEDDELL CHECK.")
+
+
+def plan(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (), scope: str = "shown",
+         workers: Optional[int] = None) -> Dict[str, Any]:
+    """What :func:`run_check` will judge: ``{n_frames, workers, advice}``.
+
+    ``n_frames`` are the frames judged one by one, ``workers`` the children
+    that judge them side by side, ``advice`` the login-node sentence or
+    ``None``.
+    """
+    ensemble, scope = _what_is_judged(shown_xyz, isomers, scope)
+    n = len(_wj.xyz_frames(ensemble)) if (scope == "all" and ensemble) else 1
+    return {"n_frames": n, "workers": _wj.worker_policy(n, requested=workers)["workers"],
+            "advice": login_node_advice(n)}
+
+
+def progress_html(done: int, total: int, *, workers: int = 1,
+                  advice: Optional[str] = None) -> str:
+    """The panel while WEDDELL judges: how many frames of how many, by how many workers."""
+    worker_words = f"{workers} worker{'s' if workers != 1 else ''}"
+    line = (f"<i style='color:#888'>WEDDELL is judging {total} frame"
+            f"{'s' if total != 1 else ''}: {done}/{total} ({worker_words})</i>")
+    if advice:
+        line += f"<div style='color:#ef6c00;font-size:12px;margin-top:4px'>{_esc(advice)}</div>"
+    return line
+
+
 def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
               typed_smiles: str = "", built_from: Optional[str] = None,
               scope: str = "shown", config: str = JUDGE_CONFIG,
-              timeout: Optional[float] = _wj.DEFAULT_TIMEOUT) -> Dict[str, Any]:
+              timeout: Optional[float] = None, workers: Optional[int] = None,
+              progress=None, cancel=None, cache=None) -> Dict[str, Any]:
     """The whole check, widget-free: ``{smiles, notes, full, coverage}``.
 
     ``full`` is the judge record of the shown frame (*scope* ``shown``) or of
@@ -166,23 +217,28 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
     screen, else the frames of the text itself when it holds more than one --
     those are always all judged. *config* ``best`` is the best judge
     configuration DELFIN ships (``weddell_judge.best_config``).
+
+    The frames are judged by *workers* children side by side
+    (``weddell_judge.worker_policy`` when not given); the isomer count, which
+    needs every frame at once, runs after them in one child. *timeout*
+    is one child's limit (none: it grows with the child's frames); *progress*
+    hears ``(frames judged, frames)``, *cancel* (an event) stops it all, and
+    *cache* (a ``weddell_judge.JudgeCache``) spares what was judged before.
     """
     smiles, notes = choose_smiles(typed_smiles, built_from, shown_xyz)
-    ensemble = ensemble_text(shown_xyz, isomers)
-    if ensemble is None:
-        ensemble = own_frames_text(shown_xyz)
-        if ensemble is not None:
-            scope = "all"
+    ensemble, scope = _what_is_judged(shown_xyz, isomers, scope)
+    common = dict(mode="full", config=config, timeout=timeout, workers=workers,
+                  progress=progress, cancel=cancel, cache=cache)
     if scope == "all" and ensemble:
-        full = _wj.judge_xyz(ensemble, smiles, mode="full", config=config,
-                             frames="all", timeout=timeout)
+        full = _wj.judge_xyz(ensemble, smiles, frames="all", **common)
     else:
-        full = _wj.judge_xyz(shown_xyz, smiles, mode="full", config=config,
-                             timeout=timeout)
+        full = _wj.judge_xyz(shown_xyz, smiles, **common)
     coverage = None
     if ensemble and smiles:
+        # One child over every frame (the count needs them together); it reads
+        # the isomers of the first frames only and takes about a second.
         coverage = _wj.judge_xyz(ensemble, smiles, mode="coverage", config=config,
-                                 timeout=timeout)
+                                 timeout=timeout, cancel=cancel, cache=cache)
     if not smiles:
         # One plain sentence instead of the judge's own notes about it.
         full = dict(full, notes=[n for n in (full.get("notes") or [])
@@ -706,7 +762,16 @@ _ISOMER_WORDS = {"complete": "complete",
                  "no-theory": "no count of the possible isomers for this case"}
 
 
-def _isomer_line(iso: Dict[str, Any]) -> str:
+def _isomer_line(iso: Dict[str, Any], n_ensemble: Optional[int] = None) -> str:
+    """The built isomers against the count of the possible ones, said honestly.
+
+    The judge counts the built isomers by their MolBar barcode, which tells a
+    mirror-image pair (Delta/Lambda) apart, and the possible ones by a Pólya
+    count that takes a mirror-image pair as one (achiral). So more can be
+    built than "possible": then the line says how many are extra and why
+    that can be, never "7 of 5", never a negative number missing and never
+    "complete". The judge's own verdict and numbers are not changed.
+    """
     if not iso:
         return ""
     if iso.get("error"):
@@ -714,19 +779,36 @@ def _isomer_line(iso: Dict[str, Any]) -> str:
     built, theory = iso.get("n_built_distinct"), iso.get("n_theory")
     verdict = iso.get("verdict")
     try:
-        missing = int(theory) - int(built)
+        n_built, n_theory = int(built), int(theory)
     except (TypeError, ValueError):
-        missing = None
-    plain = f"{_esc(built)} of {_esc(theory)} possible isomers built"
-    if missing:
-        plain += f", {missing} missing"
-    plain += f" (<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>)"
+        n_built = n_theory = None
+    if n_built is not None and n_theory is not None and n_built > n_theory:
+        extra = n_built - n_theory
+        plain = (f"{n_built} distinct isomers built; WEDDELL's enumeration counts "
+                 f"{n_theory} for this SMILES, so {extra} "
+                 f"{'are' if extra != 1 else 'is'} extra (possibly mirror images, "
+                 "which the enumeration counts as one, or conformers the barcode "
+                 "keeps apart)")
+    else:
+        plain = f"{_esc(built)} of {_esc(theory)} possible isomers built"
+        if n_built is not None and n_theory is not None and n_theory > n_built:
+            plain += f", {n_theory - n_built} missing"
+        plain += f" (<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>)"
+    try:
+        read = int(iso.get("n_frames"))
+    except (TypeError, ValueError):
+        read = None
+    sample = (f"; isomers read from the first {read} of {int(n_ensemble)} frames"
+              if read is not None and n_ensemble and read < int(n_ensemble) else "")
     return (plain
             + "<details><summary style='cursor:pointer;color:#6b7280;"
               "font-size:12px'>details</summary>"
               f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
-              f"CN {_esc(iso.get('cn'))}; duplicates by {_esc(iso.get('dedup_method'))}; "
-              f"gap {_esc(iso.get('gap'))}</span></details>")
+              f"CN {_esc(iso.get('cn'))} (a mirror-image pair counted once); built "
+              f"isomers told apart by {_esc(iso.get('dedup_method'))}"
+              + (" (a mirror-image pair counted twice)"
+                 if iso.get("dedup_method") == "molbar" else "")
+              + f"; gap {_esc(iso.get('gap'))}{_esc(sample)}</span></details>")
 
 
 def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int],
@@ -853,7 +935,8 @@ def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
             cov = coverage.get("coverage") or {}
             parts.append(f"<div style='margin-top:8px'><b>Ensemble</b> "
                          f"({_esc(coverage.get('n_frames'))} frames): "
-                         + _isomer_line(cov.get("isomers") or {}) + "</div>")
+                         + _isomer_line(cov.get("isomers") or {},
+                                        coverage.get("n_frames")) + "</div>")
     notes = list(result.get("notes") or []) + list(full.get("notes") or [])
     for note in notes:
         parts.append(f"<div class='wd-quiet'>{_esc(note)}</div>")

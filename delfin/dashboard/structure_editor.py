@@ -1157,6 +1157,7 @@ class Editor:
                 'metallogen_button', 'mecobi_button',
                 # The WEDDELL check under the constructors (row, its parts).
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
+                'weddell_stop_button',
                 'weddell_smiles', 'weddell_output',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
@@ -21046,8 +21047,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         tooltip='Judge every frame and put the most realistic first: fewest hard '
                 'problems, then the lowest WEDDELL score. The stepper starts on the best.')
     weddell_sort_button.style.button_color = '#B9DCE6'
+    # Shown only while WEDDELL judges: stops every judge child of the run.
+    weddell_stop_button = widgets.Button(
+        description='Stop', button_style='',
+        layout=widgets.Layout(width='80px', display='none'),
+        tooltip='Stop judging. The frames judged so far are kept and shown.')
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_smiles],
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_stop_button,
+                      weddell_smiles],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
         weddell_output,
@@ -22044,19 +22051,75 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     typed_smiles=typed, built_from=_weddell_built_from(),
                     scope=scope, config=_weddell_check.JUDGE_CONFIG)
 
+    #: Seconds between two progress lines in the panel (the last one always shows).
+    _WEDDELL_PROGRESS_EVERY = 0.4
+
     def _weddell_judge(request, answer, what):
         """Judge on a thread with the structure on screen; *answer* gets the
-        result -- or the error, in words -- on the interface thread."""
+        result -- or the error, in words -- on the interface thread.
+
+        The frames are judged by a few children side by side
+        (weddell_check.run_check); the panel counts them as they come in, a
+        Stop button ends the run (the frames judged so far are kept), and a
+        new press stops the run before it. What this editor judged before is
+        not judged again (one cache per editor).
+        """
         shown = coords_widget.value or ''
+        previous = state.get('weddell_cancel')
+        if previous is not None:
+            previous.set()
+        stop = threading.Event()
+        state['weddell_cancel'] = stop
+        if state.get('weddell_cache') is None:
+            state['weddell_cache'] = _weddell_check._wj.JudgeCache()
+        task_id = state.get('weddell_task_id')
+        weddell_stop_button.layout.display = ''
+
+        def _still_ours():
+            return state.get('weddell_task_id') == task_id and not stop.is_set()
 
         def _judge_in_background():
             try:
-                result = _weddell_check.run_check(shown, **request)
+                plan = _weddell_check.plan(shown, isomers=request.get('isomers') or (),
+                                           scope=request.get('scope') or 'shown')
+                last = [0.0]
+
+                def _show_progress(done, total):
+                    if _still_ours():
+                        weddell_output.value = _weddell_check.progress_html(
+                            done, total, workers=plan['workers'], advice=plan['advice'])
+
+                def _heard(done, total):
+                    now = time.monotonic()
+                    if done < total and now - last[0] < _WEDDELL_PROGRESS_EVERY:
+                        return
+                    last[0] = now
+                    schedule_ui_update(_show_progress, done, total)
+
+                if plan['n_frames'] > 1:
+                    schedule_ui_update(_show_progress, 0, plan['n_frames'])
+                result = _weddell_check.run_check(
+                    shown, progress=_heard, cancel=stop, cache=state['weddell_cache'],
+                    **request)
             except Exception as exc:              # noqa: BLE001 - shown, not raised
                 result = {'error': f'{type(exc).__name__}: {exc}'}
-            schedule_ui_update(answer, result)
+            schedule_ui_update(_finished, result)
+
+        def _finished(result):
+            if state.get('weddell_cancel') is stop:
+                state.pop('weddell_cancel', None)
+                weddell_stop_button.layout.display = 'none'
+            answer(result)
 
         _start_background(_judge_in_background, what)
+
+    def handle_weddell_stop(button):
+        """Stop the WEDDELL run: every judge child ends, the frames judged so far stay."""
+        stop = state.get('weddell_cancel')
+        if stop is not None:
+            stop.set()
+        weddell_stop_button.layout.display = 'none'
+        weddell_output.value = "<i style='color:#888'>Stopping WEDDELL...</i>"
 
     def handle_weddell_check(button):
         # Read-only: the structure on screen (and the tab's ensemble when it
@@ -22097,7 +22160,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             if state.get('weddell_task_id') != task_id:
                 return
             frames = (result.get('full') or {}).get('frames') or []
-            if (result.get('error') or len(frames) != len(isomers)
+            stopped = any(f.get('error') == _weddell_check._wj.STOPPED for f in frames)
+            if (result.get('error') or len(frames) != len(isomers) or stopped
                     or _weddell_ensemble() != isomers):
                 _show_weddell(result)
                 return
@@ -22204,6 +22268,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     best_button.on_click(handle_best)
     weddell_check_button.on_click(handle_weddell_check)
     weddell_sort_button.on_click(handle_weddell_sort)
+    weddell_stop_button.on_click(handle_weddell_stop)
     coords_widget.observe(refresh_weddell_row, names='value')
     refresh_weddell_row()          # a box that already holds a structure
     architector_button.on_click(handle_architector)

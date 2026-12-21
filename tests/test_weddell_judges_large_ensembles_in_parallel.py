@@ -404,3 +404,39 @@ def test_fewer_isomers_built_still_reads_as_before():
     full = {"verdict": "complete", "n_built_distinct": 5, "n_theory": 5, "gap": 0}
     assert "5 of 5 possible isomers built" in wc._isomer_line(full)
     assert "missing" not in wc._isomer_line(full)
+
+
+# ---------------------------------------------------------------------------
+# The editor: a live count while it judges, and a Stop button
+# ---------------------------------------------------------------------------
+
+def test_the_editor_counts_while_it_judges_and_stops_on_request(monkeypatch):
+    from test_weddell_sorts_the_frames_and_marks_the_atoms import (
+        WATER, _editor, _rows, _wait_for)
+    part, state, coords, _scripts = _editor(WATER)
+    state["isomers"] = [(_rows(float(k)), 3, f"f{k}") for k in range(10)]
+    state["isomer_index"] = 0
+    coords.value = f"3\nshown\n{_rows(0.0)}"
+    seen = {}
+
+    def slow_run_check(shown, **request):
+        seen.update(request)
+        request["progress"](4, 10)
+        assert request["cancel"].wait(30)       # until Stop is pressed
+        return {"smiles": None, "notes": [], "coverage": None, "full": {
+            "config": "default", "notes": ["6 of 10 frames were not judged: stopped on request"],
+            "frames": [dict(index=k, label=f"f{k}", realism_score=0.1, gate_score=0.1,
+                            n_findings=0, n_hard=0, findings=[]) if k < 4
+                       else dict(index=k, label=f"f{k}", error=wj.STOPPED)
+                       for k in range(10)]}}
+
+    monkeypatch.setattr(wc, "run_check", slow_run_check)
+    part.weddell_sort_button.click()
+    assert _wait_for(part.weddell_output, "4/10")
+    assert part.weddell_stop_button.layout.display == ""
+    assert isinstance(seen["cache"], wj.JudgeCache)
+    part.weddell_stop_button.click()
+    assert _wait_for(part.weddell_output, "not judged")
+    assert part.weddell_stop_button.layout.display == "none"
+    # a stopped run does not reorder the frames
+    assert [item[2] for item in state["isomers"]] == [f"f{k}" for k in range(10)]
