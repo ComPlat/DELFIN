@@ -19318,6 +19318,23 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # -- it stands above the viewer.
             _THERMAL_QUANTITY_SHORT)
 
+    def on_submit_thermal_question(change):
+        """Charge, multiplicity or solvent moved under a measured zero.
+
+        :func:`_thermal_budget` stops using the zero at once -- it was an
+        energy of another question -- but the line still said "Measuring from
+        this structure ... 22.3 kcal/mol to spend" until the next drag, so the
+        budget read as in force while it was not.  Said here, the moment the
+        box moves, with the way out.
+        """
+        if change.get('name') != 'value' or not _thermal_live():
+            return
+        if state.get('thermal_e0') is None:
+            return
+        note = _thermal_note(None)
+        if note:
+            _set_mol_status(note[0].upper() + note[1:] + '.')
+
     def on_submit_sens_changed(change):
         if change.get('name') != 'value':
             return
@@ -20856,6 +20873,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     submit_element_dd.observe(on_submit_draw_choice, names='value')
     submit_hold_btn.on_click(on_submit_hold)
     submit_gfn_charge.observe(on_submit_gfn_charge, names='value')
+    for _box in (submit_gfn_charge, submit_gfn_mult, submit_gfn_solvent):
+        _box.observe(on_submit_thermal_question, names='value')
     submit_scan_add_btn.on_click(on_submit_scan)
     submit_scan_del.on_click(on_submit_scan_del)
     submit_scan_run_btn.on_click(on_submit_scan_run)
