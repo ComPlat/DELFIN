@@ -656,6 +656,12 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
         user_keys.add("_occupier_sequence_blocks")
     _log_occupier_sequence_problems(config)
 
+    # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
+    # file itself never set) count as user keys: the template defaults
+    # must not overwrite what the new spelling resolved to.
+    alias_fills = validated.get("_alias_fills")
+    if isinstance(alias_fills, dict):
+        user_keys.update(alias_fills.keys())
     merged = dict(validated)
     for key, value in defaults.items():
         if key not in user_keys:
@@ -972,6 +978,12 @@ def OCCUPIER_parser(path: str) -> Dict[str, Any]:
         user_keys.add("_occupier_sequence_blocks")
     _log_occupier_sequence_problems(config)
 
+    # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
+    # file itself never set) count as user keys: the template defaults
+    # must not overwrite what the new spelling resolved to.
+    alias_fills = validated.get("_alias_fills")
+    if isinstance(alias_fills, dict):
+        user_keys.update(alias_fills.keys())
     merged = dict(validated)
     for key, value in defaults.items():
         if key not in user_keys:

@@ -179,6 +179,7 @@ def _global_opt_mlip_choice(config) -> dict | None:
     functions, so an unvalidated config means the same as a validated one.
     """
     from delfin.common.control_validator import (
+        _GLOBAL_OPT_MLIP_BACKENDS,
         _as_global_opt_method,
         _as_global_opt_mlip_device,
         _as_global_opt_mlip_model,
@@ -191,11 +192,17 @@ def _global_opt_mlip_choice(config) -> dict | None:
     if not isinstance(config, dict):
         return None
     method = _as_global_opt_method(config.get("global_opt_method"))
-    if not method:
+    if not method or not method.startswith("mlip:"):
+        # "" / none / xtb keep the classic xTB GOAT; an ORCA keyword
+        # (XTB2, XTB1, XTB0, XTBFF, GXTB) swaps the Hamiltonian in the
+        # input line, not the GOAT backend -- still the classic xTB GOAT.
+        return None
+    backend = method.split(":", 1)[1]
+    if backend not in _GLOBAL_OPT_MLIP_BACKENDS:
         return None
     return {
         "global_opt_method": method,
-        "backend": method.split(":", 1)[1],
+        "backend": backend,
         "model": _as_global_opt_mlip_model(config.get("global_opt_mlip_model")),
         "device": _as_global_opt_mlip_device(config.get("global_opt_mlip_device")),
         "provider": _as_global_opt_mlip_provider(config.get("global_opt_mlip_provider")),
@@ -417,11 +424,24 @@ def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
     print(f"GOAT geometry updated and copied back to {work_input.name}.")
 
 
+def _find_gxtb_for_goat():
+    """The g-xTB binary for a GXTB GOAT, or None when it is not installed."""
+    from delfin.dashboard.gfn_optimize import find_gxtb
+    return find_gxtb()
+
+
 def XTB_GOAT(multiplicity, charge, config):
     print("\nstarting GOAT\n")
     mlip = _global_opt_mlip_choice(config)
     if mlip is not None:
         return _xtb_goat_mlip(multiplicity, charge, config, mlip)
+    if str(config.get("global_opt_method") or "").strip().upper() == "GXTB":
+        if not _find_gxtb_for_goat():
+            raise RuntimeError(
+                "GOAT: global_opt_method=GXTB needs the separate g-xTB "
+                                   "build (xtb-gxtb); an ordinary xtb accepts "
+                "the flag and silently runs GFN2.  Install it or set "
+                "DELFIN_GXTB_BINARY.")
     cores_limit, _ = _resolve_global_job_limits(
         int(config.get('PAL', 1) or 1),
         int(config.get('maxcore', 1000) or 1000),
@@ -441,8 +461,12 @@ def XTB_GOAT(multiplicity, charge, config):
     xyz = work / "XTB_GOAT.globalminimum.xyz"
 
     shutil.copyfile(src_input, inp)
+    from delfin.common.control_validator import _as_global_opt_method
+
+    _goat_keyword = _as_global_opt_method(config.get("global_opt_method"))
+    _method_token = _goat_keyword or config["xTB_method"]
     modify_file2(str(inp),
-                 f"!{config['xTB_method']} GOAT \n%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
+                                f"!{_method_token} GOAT \n%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
                  "\n*\n")
     print("File was successfully updated.")
 
