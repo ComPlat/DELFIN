@@ -93,7 +93,7 @@ def test_the_job_name_is_the_formula_in_a_free_folder():
 
 def test_every_build_method_names_a_button_and_a_converter():
     values = [value for _l, value, _b, _c in sf.BUILD_METHODS]
-    assert values[0] == "QUICK" and len(set(values)) == len(values)
+    assert values[0] == "AUTO" and len(set(values)) == len(values)
     assert sf.converter_for("CONVERT") == "NORMAL" and sf.converter_for("UFF") is None
     assert sf.offers_the_cluster("MANTA", True) and not sf.offers_the_cluster("MANTA", False)
     assert not sf.offers_the_cluster("QUICK", True)
@@ -151,13 +151,12 @@ def test_one_method_one_button_and_only_its_settings(tab):
     pressed = []
     refs["manta_button"].on_click(lambda _b: pressed.append("MANTA"))
     refs["convert_smiles_quick_button"].on_click(lambda _b: pressed.append("QUICK"))
-    assert refs["build_method"].value == "QUICK"
-    assert refs["manta_settings_row"].layout.display == "none"
+    refs["auto_button"].on_click(lambda _b: pressed.append("AUTO"))
+    assert refs["build_method"].value == "AUTO"
     refs["build_button"].click()
     refs["build_method"].value = "MANTA"
-    assert refs["manta_settings_row"].layout.display == ""
     refs["build_button"].click()
-    assert pressed == ["QUICK", "MANTA"]
+    assert pressed == ["AUTO", "MANTA"]
 
 
 def test_building_in_the_job_sets_the_converter(tab, monkeypatch):
@@ -360,3 +359,34 @@ def test_the_viewer_tools_appear_with_a_structure(tab):
     assert all(t.layout.display == "none" for t in tools)  # a SMILES: nothing to turn yet
     coords.value = WATER_XYZ
     assert all(t.layout.display == "" for t in tools)
+
+
+# ---------------------------------------------------------------------------
+# The user's test findings (df-submit-fix wave): the same three pins the
+# wave carries in test_submit_tab_user_findings.py, held here against the
+# four-step tab so a mutant cannot quietly undo them in this file's own
+# fixture either.
+# ---------------------------------------------------------------------------
+
+def test_the_tab_has_no_resolver_line_and_no_tools_panel(tab):
+    refs, _ctx = tab
+    # The resolver line next to the Method dropdown is gone; AUTO stays
+    # first and the default, BEST stands beside MANTA.
+    assert "build_versions_label" not in refs
+    assert refs["build_method"].value == "AUTO"
+    assert [v for _l, v, _b, _c in sf.BUILD_METHODS][0] == "AUTO"
+    assert "BEST" in [v for _l, v, _b, _c in sf.BUILD_METHODS]
+    # The 'Tools: versions and updates' panel is not built here; Settings
+    # hosts it (pinned in test_submit_tab_user_findings.py).
+    assert "tool_updates_panel" not in refs
+
+
+def test_the_tab_textareas_wrap_without_horizontal_overflow(tab):
+    refs, _ctx = tab
+    for name in ("smiles_batch_widget", "coords_widget", "control_widget"):
+        layout = refs[name].layout
+        assert layout.overflow == "hidden", f"{name} scrolls left/right"
+        assert layout.width == "100%", f"{name} is not full-width"
+        assert layout.min_width == "0px", f"{name} can grow wider than its column"
+    # The CONTROL keeps its no-spellcheck class (user finding: unchanged).
+    assert "delfin-nospell" in refs["control_widget"]._dom_classes

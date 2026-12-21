@@ -25,27 +25,22 @@ from delfin.config import (
     get_occupier_hints,
     get_orca_override_hints,
 )
-def _input_processing():
-    """Import .input_processing on first use.
-
-    That module pulls in delfin.smiles_converter and, through it,
-    delfin.manta.ml_tables, whose module level ``import stk`` costs seconds
-    of every process start. The Submit tab is built before the first paint,
-    so its module load must not pay for a SMILES engine the reader may not
-    use in the whole session.
-    """
-    from . import input_processing
-    return input_processing
+# Import .input_processing on first use: see submit_form._input_processing.
+from .submit_form import _input_processing  # noqa: E402
 
 
 from .constants import COMMON_LAYOUT, COMMON_STYLE
 from .helpers import resolve_time_limit, create_time_limit_widgets, disable_spellcheck, parse_time_to_seconds
 from . import gfn_optimize as _gfn
 from . import goat_method as _goat_method
-from . import tool_install as _tool_install, tool_updates as _tool_updates
+from . import tool_install as _tool_install
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import submit_form as _submit_form
+from . import submit_batch as _batch_list
+from . import submit_frames as _submit_frames
+from . import submit_css as _submit_css
+from . import submit_fukui as _submit_fukui
 from . import submit_steps as _submit_steps
 from . import structure_editor as _structure_editor
 from . import constructor_preview as _constructor_preview
@@ -87,6 +82,10 @@ from .molecule_viewer import (
 
 
 
+from .submit_form import _get_smiles_charge, _needs_smiles_charge  # noqa: E402,F401
+from .submit_form import _input_is_a_smiles, _prepare_delfin_submit_input  # noqa: E402
+
+
 def create_tab(ctx):
     """Create the Submit Job tab.
 
@@ -111,7 +110,8 @@ def create_tab(ctx):
             'XYZ example:\n42\nComment\nFe  0.0  0.0  0.0\nC   1.5  0.0  0.0\n\n'
             'SMILES example:\nCCO or c1ccccc1'
         ),
-        layout=widgets.Layout(width='100%', height='200px', box_sizing='border-box'),
+        layout=widgets.Layout(width='100%', height='200px', box_sizing='border-box',
+                              overflow='hidden', min_width='0px'),
         style=COMMON_STYLE,
     )
 
@@ -136,7 +136,8 @@ def create_tab(ctx):
             "C  0.0  0.0  0.0\n"
             "*"
         ),
-        layout=widgets.Layout(width='100%', height='220px', box_sizing='border-box'),
+        layout=widgets.Layout(width='100%', height='220px', box_sizing='border-box',
+                              overflow='hidden', min_width='0px'),
         style=COMMON_STYLE,
     )
 
@@ -160,7 +161,8 @@ def create_tab(ctx):
         # input_file, NAME, SMILES come from the input; PAL and maxcore from
         # the resource form above SUBMIT (submit_form.KEYS_THE_TAB_FILLS).
         value=_submit_form.control_for_the_field(ctx.default_control),
-        layout=widgets.Layout(width='100%', height='500px', box_sizing='border-box'),
+        layout=widgets.Layout(width='100%', height='500px', box_sizing='border-box',
+                              overflow='hidden', min_width='0px'),
         style=COMMON_STYLE,
     )
     control_widget.add_class('delfin-nospell')
@@ -184,14 +186,31 @@ def create_tab(ctx):
     output_area = output_guard.guarded_output()
     # VALIDATE and SUBMIT report in one place, under the two buttons.
     validate_output = output_area
+    # What SUBMIT computes -- the frame on screen, frames ticked, or the
+    # SMILES they were built from -- and whether the form stays filled after
+    # it (user, 21.12.2026: off by default, a submit starts fresh). The plan
+    # line is refreshed further down.
+    compute_choice = _submit_frames.ComputeChoice(lambda: _on_compute_choice())
+    keep_input_checkbox = widgets.Checkbox(
+        value=False, description='Keep input after submit', indent=False,
+        layout=widgets.Layout(width='auto'),
+        tooltip='On: the structure, its frames and the CONTROL stay for the next job. '
+                'Off: the form is cleared after a successful submit.')
+    new_button = widgets.Button(
+        description='New', layout=widgets.Layout(width='70px'),
+        tooltip='Clear the form: job name, input, frames and CONTROL back to the start.')
     # Under the CONTROL: checked while it is written (debounced).
     control_check = widgets.HTML(value='')
+    # Where the CONTROL's charge came from -- 'charge 0 from the SMILES'.
+    # Filled by the tab when the input is a SMILES and the CONTROL has no
+    # charge of its own; never a second entry field.
+    charge_note = widgets.HTML(value='', layout=widgets.Layout(width='100%'))
 
 
     # ── ② the 3D structure: one method, one BUILD ─────────────────────
     build_method = widgets.Dropdown(
         options=[(label, value) for label, value, _b, _c in _submit_form.BUILD_METHODS],
-        value='QUICK', description='Method:', style=COMMON_STYLE,
+        value='AUTO', description='Method:', style=COMMON_STYLE,
         layout=widgets.Layout(width='340px'),
     )
     build_button = widgets.Button(
@@ -299,6 +318,10 @@ def create_tab(ctx):
         update_view=lambda *a, **k: update_molecule_view(*a, **k),
         get_smiles_charge=lambda *a, **k: _get_smiles_charge(*a, **k),
         set_buttons_disabled=lambda *a, **k: _set_buttons_disabled(*a, **k),
+        # Told of every new frame list (a BUILD, Optimise all) so the Compute
+        # row follows it even when the first frame's text is unchanged; false
+        # leaves the frames to the editor's own stepper, as before.
+        offer_structures=lambda _isomers, _quick: _sync_the_frames() or False,
     )
     mol_status = _editor.mol_status
     mol_status_fs = _editor.mol_status_fs
@@ -321,7 +344,8 @@ def create_tab(ctx):
     convert_smiles_quick_button = _editor.convert_smiles_quick_button
     convert_smiles_uff_button = _editor.convert_smiles_uff_button
     manta_button = _editor.manta_button
-    manta_settings_row = _editor.manta_settings_row
+    auto_button = _editor.auto_button
+    best_button = _editor.best_button
     architector_button = _editor.architector_button
     molsimplify_button = _editor.molsimplify_button
     mace_button = _editor.mace_button
@@ -359,12 +383,65 @@ def create_tab(ctx):
         _set_batch_preview_busy(False)
         _render_batch_preview(entry, preview_payload)
 
+    def _keep_the_edit_in_its_frame():
+        """An edit of the frame on screen, kept in its place in the frame list.
+
+        The viewer writes every edit through the box with one of two flags
+        raised (manip_inflight for a drag or a played optimisation,
+        structure_edit_inflight for the rest); Reset writes the structure as
+        it was loaded. Either way it is still frame k, so frame k becomes
+        this geometry: stepping away and back shows it, and SUBMIT sends it
+        (user, 21.12.2026). True when the write was such an edit.
+
+        Frame k is the frame on screen: a calculation still running on a
+        frame the user stepped away from is stopped by the step, so nothing
+        it computed can land here (structure_editor._isomer_stepped_to).
+        """
+        isomers = state.get('isomers') or []
+        if not isomers:
+            return False
+        raw = coords_widget.value.strip()
+        rows = _gfn.atom_lines(raw)
+        if not rows:
+            return False
+        is_edit = bool(state.get('manip_inflight') or state.get('structure_edit_inflight'))
+        if not is_edit:
+            # Reset writes the structure as it arrived, without a flag.
+            history = state.get('history') or []
+            starts = [str(state.get('pristine_coords') or '')]
+            if history:
+                starts.append(str(history[0].get('coords') or ''))
+            key = _submit_frames.geometry_key(rows)
+            if not any(key == _submit_frames.geometry_key(_gfn.atom_lines(text))
+                       for text in starts if text.strip()):
+                return False
+        records = state.get('frame_records') or []
+        if isomers is not state.get('frames_seen') or len(records) != len(isomers):
+            _sync_the_frames()
+            records = state.get('frame_records') or []
+        index = int(state.get('isomer_index', 0)) % len(isomers)
+        _submit_frames.keep_in_frame(isomers, index, rows, records[index],
+                                     constitution_changed=_bonds_changed_on(index))
+        state['frames_seen_items'] = list(isomers)
+        _editor._show_isomer_label(index)
+        return True
+
+    def _bonds_now():
+        return repr(state.get('bond_edits') or {}) + repr(state.get('hand_bonds') or {})
+
+    def _bonds_changed_on(index):
+        """Whether bonds were edited since frame *index* came on screen."""
+        seen = state.get('frame_bonds_at_show')
+        return bool(seen) and seen[0] == index and seen[1] != _bonds_now()
     def update_molecule_view(change=None):
         # The editor has put a structure in the box that is already on screen
         # -- an isomer it stepped to, a conversion it just took. Drawing it
         # again would throw the camera away and re-perceive its bonds.
         if state.get('editor_quiet'):
             return
+        # Every edit the viewer makes lands here -- a drag, an optimisation,
+        # a bond, Undo -- so this is where it goes back into its frame.
+        frame_edit = _keep_the_edit_in_its_frame()
         if state.get('manip_inflight'):
             # Change originated from JS-side atom manipulation: the 3Dmol viewer
             # has already reflected the new coordinates. Update state/copy only.
@@ -425,10 +502,12 @@ def create_tab(ctx):
             state['pristine_coords'] = coords_widget.value
         state['smiles_task_id'] += 1
         _set_smiles_conversion_busy(False)
-        # User manually edited coords -> clear isomer navigation and reset convert toggle
-        state['isomers'] = []
-        state['isomer_index'] = 0
-        isomer_nav_row.layout.display = 'none'
+        # A structure of the user's own (a paste, a new SMILES) ends the frame
+        # list; an edit of the frame on screen is still one of its frames.
+        if not frame_edit:
+            state['isomers'] = []
+            state['isomer_index'] = 0
+            isomer_nav_row.layout.display = 'none'
         raw_input = coords_widget.value.strip()
 
         if not raw_input:
@@ -451,7 +530,9 @@ def create_tab(ctx):
             )
             return
 
-        state['converted_xyz_cache'] = {'smiles': None, 'xyz': None}
+        if not frame_edit:
+            # Still built from the same SMILES when it is one of its frames.
+            state['converted_xyz_cache'] = {'smiles': None, 'xyz': None}
         coords = cleaned_data
         lines = [l for l in coords.split('\n') if l.strip()]
         num_atoms = len(lines)
@@ -462,228 +543,29 @@ def create_tab(ctx):
         _replace_mol_output_view(xyz_data)
 
     def handle_fukui_submit(pal_value, maxcore_value, time_limit_value):
-        """Submit a Fukui-indices job (3 ORCA SPs) via local or SLURM backend.
-
-        Reads:
-          - Input geometry from ``coords_widget`` (SMILES or XYZ, same field
-            the rest of the submit tab uses).
-          - ORCA method / basis / dispersion / solvation / metal-basis from
-            ``control_widget`` (the dashboard's CONTROL.txt textarea).
-          - PAL, MaxCore and the time limit from the run's resource form.
-        """
+        """Submit a Fukui-indices job (submit_fukui.submit_fukui_job) from the
+        input box, the CONTROL field and the run's resource form."""
         with output_area:
             clear_output()
-            job_name = job_name_widget.value.strip()
             raw_input_value = str(coords_widget.value or '').strip()
-            control_text = str(control_widget.value or '').strip()
-            time_limit_value = str(time_limit_value or '').strip() or '04:00:00'
-            pal_value = int(pal_value or 0)
-            maxcore_value = int(maxcore_value or 0)
-            skip_cubes_value = bool(fukui_skip_cubes.value)
-
-            if not job_name:
-                print('Error: Job name is required!')
-                return
-            if not raw_input_value:
-                print('Error: Paste a SMILES or XYZ block in the Input field (top of the tab).')
-                return
-            if pal_value <= 0:
-                print('Error: Fukui PAL must be > 0.')
-                return
-            if maxcore_value <= 0:
-                print('Error: Fukui MaxCore must be > 0.')
-                return
-            try:
-                parse_time_to_seconds(time_limit_value)
-            except Exception:
-                print('Error: Fukui Time Limit must use HH:MM:SS, e.g. 04:00:00.')
-                return
-
-            # CONTROL.txt is the canonical source for charge / multiplicity /
-            # functional / basis / dispersion / solvation / metal_basisset
-            # — run the standard DELFIN validator before submitting so
-            # the user sees the missing-key list in the dashboard instead
-            # of a cryptic ORCA "INPUT ERROR" later.
-            if not control_text:
-                print(
-                    'Error: CONTROL.txt is empty. Paste a CONTROL.txt block in '
-                    'the field below the SMILES/XYZ input — Fukui needs charge, '
-                    'functional, basis, dispersion, solvation etc. set there.'
-                )
-                return
-            control_errors = validate_control_text(
-                control_text, converts_smiles=_input_is_a_smiles(raw_input_value),
-            )
-            if control_errors:
-                print('Error: CONTROL.txt is missing or invalid for Fukui submission:')
-                for err in control_errors:
-                    print(f'  • {err}')
-                print(
-                    '\nFix the values above (e.g. replace [SOLVENT] / [METAL] '
-                    'placeholders with real values) and submit again.'
-                )
-                return
-
-            safe_job_name = ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-            if not safe_job_name:
-                print('Error: Job name contains only invalid characters!')
-                return
-
-            cleaned_data, input_type = _input_processing().clean_input_data(raw_input_value)
-
-            job_dir = ctx.calc_dir / safe_job_name
-            try:
-                job_dir.mkdir(parents=True, exist_ok=True)
-
-                # DELFIN convention: start structure ALWAYS lives in
-                # ``input.txt`` (SMILES line or XYZ block). The CLI then
-                # calls ``normalize_input_file`` to produce start.txt and
-                # invokes the canonical bang-line builder, exactly like
-                # the classic pipeline does.
-                if input_type == 'smiles':
-                    (job_dir / 'input.txt').write_text(cleaned_data + '\n', encoding='utf-8')
-                elif input_type == 'xyz':
-                    (job_dir / 'input.txt').write_text(cleaned_data + '\n', encoding='utf-8')
-                else:
-                    print(f'Error: Could not classify input as SMILES or XYZ: {input_type}')
-                    return
-
-                # Pre-OPT auto-decided: SMILES inputs need optimisation,
-                # XYZ inputs are assumed to be already optimised (either
-                # by the user or via the QUICK CONVERT SMILES button which
-                # left an XYZ in the field).
-                pre_opt_value = (input_type == 'smiles')
-
-                # CONTROL.txt drives functional / basis / dispersion /
-                # solvation / metal_basisset / RI / relativity through
-                # the canonical _build_bang_line path. Persisting it in
-                # job_dir matches how every other DELFIN workflow runs.
-                if control_text:
-                    (job_dir / 'CONTROL.txt').write_text(
-                        _submit_form.with_resources(control_text, pal_value, maxcore_value)
-                        .rstrip() + '\n', encoding='utf-8')
-
-                (job_dir / 'fukui_settings.json').write_text(
-                    json.dumps(
-                        {
-                            'mode': 'fukui',
-                            'input_type': input_type,
-                            'pre_opt': pre_opt_value,
-                            'skip_cubes': skip_cubes_value,
-                            'pal': pal_value,
-                            'maxcore': maxcore_value,
-                            'time_limit': time_limit_value,
-                        },
-                        indent=2,
-                    ),
-                    encoding='utf-8',
-                )
-
-                # The CLI auto-detects input.txt + CONTROL.txt in the
-                # job_dir, so no explicit --input is needed here.
-                fukui_env = {
-                    'DELFIN_FUKUI_PRE_OPT': '1' if pre_opt_value else '0',
-                    'DELFIN_FUKUI_SKIP_CUBES': '1' if skip_cubes_value else '0',
-                }
-
-                result = ctx.backend.submit_delfin(
-                    job_dir=job_dir,
-                    job_name=safe_job_name,
-                    mode='fukui',
-                    time_limit=time_limit_value,
-                    pal=pal_value,
-                    maxcore=maxcore_value,
-                    extra_env=fukui_env,
-                )
-            except Exception as exc:
-                print(f'Failed to submit Fukui job: {exc}')
-                return
-
-            if result.returncode == 0:
-                stdout = (result.stdout or '').strip()
-                job_id = stdout.split()[-1] if stdout else '(unknown)'
-                try:  # auto-watch (no-op unless job monitoring enabled)
-                    from delfin.agent.job_monitor import auto_watch_if_enabled
-                    auto_watch_if_enabled(job_id)
-                except Exception:
-                    pass
-                print(f'Submitted Fukui job {safe_job_name} (ID: {job_id})')
-                print(f'  Input type: {input_type}')
-                print(f'  Pre-OPT:    {"yes" if pre_opt_value else "no"}')
-                print(f'  PAL:        {pal_value}')
-                print(f'  MaxCore:    {maxcore_value}')
-                print(f'  Time Limit: {time_limit_value}')
-                print('')
-                print('Check status in Job Status tab.')
+            if _submit_fukui.submit_fukui_job(
+                    ctx, job_name=job_name_widget.value.strip(),
+                    raw_input_value=raw_input_value,
+                    control_text=str(control_widget.value or '').strip(),
+                    time_limit_value=time_limit_value, pal_value=pal_value,
+                    maxcore_value=maxcore_value,
+                    skip_cubes_value=bool(fukui_skip_cubes.value),
+                    converts_smiles=_input_is_a_smiles(raw_input_value)):
                 # Clear input fields so the next submit starts fresh.
                 # CONTROL.txt and the resource form stay as user preferences.
                 job_name_widget.value = ''
                 coords_widget.value = ''
-            else:
-                print(f'Submit failed: {result.stderr or result.stdout}')
-
-    def _get_smiles_charge(smi):
-        """Sum formal charges of all atoms in a SMILES string via RDKit."""
-        try:
-            from rdkit import Chem
-            mol = Chem.MolFromSmiles(smi, sanitize=False)
-            if mol is None:
-                return 0
-            return sum(atom.GetFormalCharge() for atom in mol.GetAtoms())
-        except Exception:
-            return 0
-
-    def _needs_smiles_charge(control_content, extras):
-        """Return True if charge should be auto-extracted from SMILES.
-
-        Triggers when:
-        - extras['charge'] is empty or '[CHARGE]'
-        - charge is not in extras AND CONTROL.txt has no charge, charge=, or charge=[CHARGE]
-        """
-        charge_extra = extras.get('charge', None)
-        if charge_extra is not None:
-            v = charge_extra.strip()
-            return not v or v == '[CHARGE]'
-        m = re.search(r'(?m)^charge\s*=\s*(.*)$', control_content, re.IGNORECASE)
-        if not m:
-            return True
-        val = m.group(1).strip()
-        return not val or val == '[CHARGE]'
-
-    def _batch_token_looks_like_source(token):
-        token = str(token or '').strip()
-        if not token:
-            return False
-        token_lower = token.lower()
-        return (
-            token_lower.endswith('.xyz')
-            or token.startswith('/')
-            or token.startswith('./')
-            or token.startswith('../')
-            or token.startswith('~/')
-            or bool(re.match(r'^[A-Za-z]:[\\/]', token))
-        )
 
     def _set_control_value(control_content, key, value):
         return set_control_value(control_content, key, value)
 
     def _set_control_smiles(control_content, smiles):
         return _set_control_value(control_content, 'SMILES', smiles)
-
-    def _input_is_a_smiles(raw_input):
-        """Whether the tab's own input box holds a SMILES rather than an XYZ block.
-
-        The core validator cannot see it — the box is only written into
-        CONTROL.txt further down, after validation — so the tab answers for it.
-        """
-        raw_input = str(raw_input or '').strip()
-        if not raw_input:
-            return False
-        try:
-            cleaned_data, input_type = _input_processing().clean_input_data(raw_input)
-        except Exception:  # noqa: BLE001
-            return False
-        return input_type == 'smiles' and bool(cleaned_data.strip())
 
     def _keep_the_drawing(job_dir, smiles):
         """Put the drawing beside the job it was drawn for.
@@ -709,177 +591,9 @@ def create_tab(ctx):
         except OSError:
             pass
 
-    def _prepare_delfin_submit_input(raw_input, cache):
-        """Return the exact payload DELFIN should receive in input.txt.
-
-        Any XYZ visible in the textarea (preview isomer, manual paste, or
-        Manipulate-edited geometry) is submitted verbatim. The cached SMILES
-        from a previous conversion is still returned so CONTROL.txt can be
-        annotated with it for charge auto-fill, but input.txt carries the
-        XYZ coordinates the user is actually looking at.
-        """
-        input_content, input_type = _input_processing().clean_input_data(raw_input)
-        cached_smiles = str((cache or {}).get('smiles') or '').strip() or None
-
-        if input_type == 'smiles':
-            submit_smiles = input_content.strip()
-            return submit_smiles + '\n', 'smiles', submit_smiles
-
-        return input_content, input_type, cached_smiles
-
     def parse_batch_entries():
-        """Parse mixed SMILES/XYZ batch textarea.
-
-        Supported formats:
-        1) SMILES line:
-           Name;SMILES;key=value;...
-        2) XYZ block:
-           Name;source=20/build_complex.xyz;key=value;...
-           XYZ
-           <coordinates ...>    # with or without XYZ header lines
-           *
-           or short form:
-           Name;20/build_complex.xyz;
-           <coordinates ...>
-           *
-        """
-        entries = []
-        errors = []
-        lines = smiles_batch_widget.value.splitlines()
-        i = 0
-        while i < len(lines):
-            raw_line = lines[i]
-            line_no = i + 1
-            line = raw_line.strip()
-            i += 1
-            if not line:
-                continue
-            if ';' not in line:
-                errors.append(f"Line {line_no}: Missing ';' delimiter -> {line}")
-                continue
-
-            parts = [p.strip() for p in line.split(';')]
-            name = parts[0] if parts else ''
-            header_tokens = parts[1:]
-            if not name:
-                errors.append(f'Line {line_no}: Missing name -> {line}')
-                continue
-
-            extras = {}
-            source_path = ''
-            header_free_tokens = []
-            force_xyz = False
-            for token in header_tokens:
-                if not token:
-                    continue
-                if '=' in token:
-                    # Distinguish key=value pairs from SMILES containing '='.
-                    # Use RDKit: if the whole token parses as a molecule it is
-                    # SMILES, not a key=value pair.
-                    _is_smi = False
-                    try:
-                        from rdkit import Chem
-                        _mol = Chem.MolFromSmiles(token, sanitize=False)
-                        _is_smi = _mol is not None and _mol.GetNumAtoms() > 0
-                    except Exception:
-                        _is_smi = False
-                    if not _is_smi:
-                        key, value = token.split('=', 1)
-                        key = key.strip()
-                        value = value.strip()
-                        if key in {'source', 'path', 'origin'}:
-                            source_path = value
-                            force_xyz = True
-                            continue
-                        extras[key] = value
-                        continue
-                if token.upper() == 'XYZ':
-                    force_xyz = True
-                    continue
-                header_free_tokens.append(token)
-
-            # --- Lookahead: does a *-terminated XYZ block follow? ---
-            has_xyz_block = False
-            j = i
-            while j < len(lines) and not lines[j].strip():
-                j += 1
-            if j < len(lines) and lines[j].strip().upper() == 'XYZ':
-                j += 1
-            while j < len(lines):
-                sj = lines[j].strip()
-                if sj == '*':
-                    has_xyz_block = True
-                    break
-                if ';' in sj:          # next header line → no block
-                    break
-                j += 1
-
-            is_xyz = has_xyz_block or force_xyz
-
-            # --- Resolve free tokens based on mode ---
-            smiles_payload = None
-            if header_free_tokens:
-                if is_xyz:
-                    # Pick the first source-path-looking token if we don't
-                    # have one yet; silently ignore the rest.
-                    if not source_path:
-                        for ft in header_free_tokens:
-                            if _batch_token_looks_like_source(ft):
-                                source_path = ft
-                                break
-                else:
-                    smiles_payload = header_free_tokens[0]
-
-            # --- SMILES mode ---
-            if not is_xyz:
-                if not smiles_payload:
-                    errors.append(f"Line {line_no}: No SMILES or XYZ coordinates for '{name}'")
-                    continue
-                entries.append({
-                    'line_no': line_no,
-                    'name': name,
-                    'input_kind': 'smiles',
-                    'input_raw': smiles_payload,
-                    'input_content': None,
-                    'extras': extras,
-                    'source_path': '',
-                    'header_raw': raw_line.rstrip(),
-                })
-                continue
-
-            # --- XYZ mode: read optional marker + block until "*" ---
-            while i < len(lines) and not lines[i].strip():
-                i += 1
-            if i < len(lines) and lines[i].strip().upper() == 'XYZ':
-                i += 1
-
-            xyz_lines = []
-            if has_xyz_block:
-                while i < len(lines):
-                    if lines[i].strip() == '*':
-                        i += 1
-                        break
-                    xyz_lines.append(lines[i].rstrip())
-                    i += 1
-
-            xyz_raw = '\n'.join(xyz_lines).strip()
-            xyz_content = _clean_xyz_block(xyz_raw) if xyz_raw else ''
-
-            if not xyz_content and not source_path:
-                errors.append(f"Line {line_no}: XYZ block for '{name}' is empty and no source path given")
-                continue
-
-            entries.append({
-                'line_no': line_no,
-                'name': name,
-                'input_kind': 'xyz',
-                'input_raw': xyz_raw,
-                'input_content': xyz_content,
-                'extras': extras,
-                'source_path': source_path,
-                'header_raw': raw_line.rstrip(),
-            })
-        return entries, errors
+        """The batch box, read (submit_batch.parse_batch_text)."""
+        return _batch_list.parse_batch_text(smiles_batch_widget.value)
 
     def get_smiles_list_entries():
         entries, _errors = parse_batch_entries()
@@ -1122,7 +836,9 @@ def create_tab(ctx):
 
                 # Auto-fill charge from SMILES if needed
                 if input_kind == 'smiles' and _needs_smiles_charge(control_content, extras):
-                    extras['charge'] = str(_get_smiles_charge(smi))
+                    derived = _get_smiles_charge(smi)
+                    if derived is not None:
+                        extras['charge'] = str(derived)
 
                 for key, value in extras.items():
                     control_content = _set_control_value(control_content, key, value)
@@ -1281,6 +997,180 @@ def create_tab(ctx):
         _set_batch_preview_busy(False)
         isomer_nav_row.layout.display = 'none'
         _replace_mol_output_text('Please enter XYZ coordinates or SMILES.')
+        compute_choice.choose_option(_submit_frames.SHOWN)
+        _sync_the_frames()
+
+    def _after_a_submit():
+        """Keep input on: the form stays as it is, and only a name the tab
+        suggested moves on to a free one so the next SUBMIT does not land in
+        the folder just made. Off: cleared, as before."""
+        if not keep_input_checkbox.value:
+            reset_form()
+            return
+        if job_name_widget.value.strip() == (state.get('suggested_name') or ''):
+            job_name_widget.value = ''
+            state['suggested_name'] = ''
+            _suggest_name()
+        _refresh_the_plan()
+
+    # -- ④ what becomes a job: the frame on screen, frames, or the SMILES --
+    def _known_smiles():
+        """The SMILES the frames were built from, else the SMILES in the box."""
+        cached = str((state.get('converted_xyz_cache') or {}).get('smiles') or '').strip()
+        if cached:
+            return cached
+        raw = coords_widget.value.strip()
+        return raw if _input_is_a_smiles(raw) else ''
+
+    def _sync_the_frames(change=None):
+        """The Compute row follows the frame list.
+
+        A new list -- a BUILD, Optimise all, SORT FRAMES -- brings its frame
+        records (what each frame was built as) and the ticks with it as far as
+        they can follow (submit_frames.follow_the_frames); an edit relabels
+        its frame; a choice with nothing to choose from is switched off with
+        a tooltip saying why.
+        """
+        isomers = state.get('isomers') or []
+        index = int(state.get('isomer_index', 0))
+        if isomers is not state.get('frames_seen'):
+            before = state.get('pre_optimize_frames')
+            from_run = bool(before) and before is not state.get('frames_run_seen')
+            if before:
+                state['frames_run_seen'] = before
+            records, ticks, note = _submit_frames.follow_the_frames(
+                state.get('frames_seen_items') or [], state.get('frame_records') or [],
+                compute_choice.tick_states(), isomers, _gfn.atom_lines, from_run=from_run)
+            state['frame_records'] = records
+            state['frames_note'] = note
+            _submit_frames.relabel(isomers, records, _gfn.atom_lines)
+            if isomers:
+                _editor._show_isomer_label(index)
+            compute_choice.show_frames([entry[2] for entry in isomers], index,
+                                       new_list=True, ticks=ticks)
+        else:
+            compute_choice.show_frames([entry[2] for entry in isomers], index,
+                                       new_list=False)
+        state['frames_seen'] = isomers
+        state['frames_seen_items'] = list(isomers)
+        if isomers:
+            # What the bonds were when this frame came on screen, so a later
+            # edit can tell whether it changed them.
+            here = index % len(isomers)
+            seen = state.get('frame_bonds_at_show')
+            if not seen or seen[0] != here or seen[2] is not isomers:
+                state['frame_bonds_at_show'] = (here, _bonds_now(), isomers)
+        compute_choice.allow_option(
+            _submit_frames.FRAMES, len(isomers) > 1,
+            'Only one frame here: BUILD from a SMILES gives several frames to choose from.')
+        compute_choice.allow_option(
+            _submit_frames.SMILES, bool(_known_smiles()),
+            'No SMILES known: type a SMILES, or build the structure from one.')
+        _refresh_the_plan()
+
+    def _job_folder_name_of(text):
+        return ''.join(c for c in str(text or '').strip() if c.isalnum() or c in ('_', '-'))
+
+    def _smiles_of_frame(number):
+        """The build SMILES frame *number* (from 1) still is, or None once an
+        edit changed its atoms, elements or bonds."""
+        cached = str((state.get('converted_xyz_cache') or {}).get('smiles') or '').strip()
+        records = state.get('frame_records') or []
+        if not cached:
+            return None
+        if 0 < number <= len(records) and not records[number - 1].get('smiles', True):
+            return None
+        return cached
+
+    def _jobs_to_create(choice=None):
+        """[(job name, the input it gets, the SMILES it carries)] the Compute
+        choice makes, and a reason when it makes none."""
+        choice = choice or compute_choice.chosen
+        name = job_name_widget.value.strip()
+        if not name:
+            return [], 'Job name cannot be empty!'
+        safe = _job_folder_name_of(name)
+        if not safe:
+            return [], 'Job name contains only invalid characters!'
+        isomers = state.get('isomers') or []
+        if choice == _submit_frames.FRAMES:
+            jobs = []
+            for number in compute_choice.checked():
+                if number > len(isomers):
+                    continue
+                body, _count, label = isomers[number - 1]
+                rows = _gfn.atom_lines(body)
+                jobs.append((f'{safe}_{number}',
+                             f'{len(rows)}\nframe {number}: {label}\n' + '\n'.join(rows),
+                             _smiles_of_frame(number)))
+            if not jobs:
+                return [], 'No frame ticked: tick the frames to compute.'
+            return jobs, ''
+        if choice == _submit_frames.SMILES:
+            smiles = _known_smiles()
+            if not smiles:
+                return [], 'No SMILES known for Start SMILES.'
+            return [(safe, smiles, smiles)], ''
+        raw = coords_widget.value.strip()
+        if not raw:
+            return [], 'Input (coordinates or SMILES) cannot be empty!'
+        if isomers:
+            smiles = _smiles_of_frame(int(state.get('isomer_index', 0)) % len(isomers) + 1)
+        else:
+            smiles = str((state.get('converted_xyz_cache') or {}).get('smiles') or '').strip()
+        return [(safe, raw, smiles or None)], ''
+
+    def _converter_note():
+        """Start SMILES: which converter the job builds with, or that none is set."""
+        converter = _submit_form.converter_for(build_method.value)
+        if converter:
+            return f'(SMILES, built in the job with smiles_converter={converter})'
+        return (f'(SMILES; {build_method.value} has no job converter, so the CONTROL '
+                f'keeps its own smiles_converter)')
+
+    def _refresh_the_plan(change=None):
+        """The line under the row: which jobs SUBMIT will create."""
+        if _batch_is_the_input() or not coords_widget.value.strip():
+            compute_choice.plan.value = ''
+            return
+        jobs, reason = _jobs_to_create()
+        said = state.get('frames_note') or ''
+        if reason:
+            compute_choice.plan.value = _submit_frames.grey_note(
+                ' '.join(part for part in (said, reason) if part))
+            return
+        names = [job[0] for job in jobs]
+        taken = [job for job in names if (ctx.calc_dir / job).exists()]
+        note = ''
+        isomers = state.get('isomers') or []
+        if compute_choice.chosen == _submit_frames.SMILES:
+            note = _converter_note()
+        elif compute_choice.chosen == _submit_frames.SHOWN and len(isomers) > 1:
+            note = (f'(frame {int(state.get("isomer_index", 0)) % len(isomers) + 1} '
+                    f'of {len(isomers)})')
+        compute_choice.plan.value = _submit_frames.plan_html(names, taken, note)
+
+    def _jobs_that_can_go(choice=None):
+        """The jobs, or None after saying (in the output in use) why not."""
+        choice = choice or compute_choice.chosen
+        if (choice == _submit_frames.FRAMES
+                and (state.get('isomers') or []) is not state.get('frames_seen')):
+            # The frames were replaced (sorted, rebuilt) without the list
+            # hearing of it: the ticks are carried over now, and shown first.
+            _sync_the_frames()
+            print('The frames changed since they were ticked: check the ticks and '
+                  'press SUBMIT again.')
+            return None
+        jobs, reason = _jobs_to_create(choice)
+        if reason:
+            print(f'Error: {reason}')
+            return None
+        taken = [job[0] for job in jobs if (ctx.calc_dir / job[0]).exists()]
+        if taken:
+            for job in taken:
+                print(f'Error: the job folder {job} already exists: choose another job name.')
+            return None
+        return jobs
 
     def _site_only_goat_template():
         """A site's own only_GOAT.txt, which a bare global optimisation keeps
@@ -1299,6 +1189,25 @@ def create_tab(ctx):
         if (calculation or calculation_widget.value) == 'goat':
             text = _submit_form.only_global_optimisation(text, _site_only_goat_template())
         return text
+
+    def _control_for_the_jobs(calculation=None, choice=None):
+        """The CONTROL every job of the Compute choice gets: Start SMILES adds
+        the converter of the build method chosen (the field stays as typed)."""
+        choice = choice or compute_choice.chosen
+        text = _control_as_submitted(calculation)
+        if not _batch_is_the_input() and choice == _submit_frames.SMILES:
+            converter = _submit_form.converter_for(build_method.value)
+            if converter:
+                text = _set_control_value(text, 'smiles_converter', converter)
+        return text
+
+    def _jobs_get_a_smiles(choice=None):
+        choice = choice or compute_choice.chosen
+        if not _batch_is_the_input() and choice == _submit_frames.SMILES:
+            return True
+        if not _batch_is_the_input() and choice == _submit_frames.FRAMES:
+            return False
+        return _input_is_smiles_now()
 
     def _batch_is_the_input():
         """Batch on the switch -- or a list filled while the box is empty,
@@ -1343,14 +1252,18 @@ def create_tab(ctx):
                 print(f'  ℹ {part}')
         return not errors
 
-    def handle_submit(button):
+    def handle_submit(button, choice=None):
         """SUBMIT JOB: the calculation chosen, on the input chosen, with the
         resources in the form -- after the same check VALIDATE runs.
 
         Called with ``None`` by the agent's ``/submit``, which judged the job
         from the CONTROL text alone; a form asking for more than that text
         implies is then not sent (submit_form.asks_for_more_than_was_checked).
+        That path judged one job, so it submits the frame on screen whatever
+        the Compute row was left on, unless it names a *choice* itself.
         """
+        if choice is None:
+            choice = _submit_frames.SHOWN if button is None else compute_choice.chosen
         calculation = calculation_widget.value
         pal, maxcore = pal_widget.value, maxcore_widget.value
         time_limit = resolve_time_limit(job_type_widget, custom_time_widget,
@@ -1376,57 +1289,105 @@ def create_tab(ctx):
                     print('Fukui indices are computed for one structure: switch the input '
                           'from Batch to SMILES or Draw.')
                 return
+            if choice != _submit_frames.SHOWN:
+                with output_area:
+                    print('Fukui indices are computed for the structure on screen: set '
+                          'Compute to Shown frame.')
+                return
             handle_fukui_submit(pal, maxcore, time_limit)
             return
-        control_content = _control_as_submitted(calculation)
+        control_content = _control_for_the_jobs(calculation, choice)
         with output_area:
-            if not _print_validation(control_content, input_is_smiles=_input_is_smiles_now(),
+            if not _print_validation(control_content,
+                                     input_is_smiles=_jobs_get_a_smiles(choice),
                                      ok_line=False):
                 return
         what = 'GOAT ' if calculation == 'goat' else ''
         if batch:
             _submit_batch(control_content, pal, maxcore, time_limit, what=what)
             return
-        _submit_single(control_content, pal, maxcore, time_limit)
+        _submit_single(control_content, pal, maxcore, time_limit, choice)
 
-    def _submit_single(control_content, pal, maxcore, time_limit):
-        raw_input = coords_widget.value.strip()
+    def _submit_single(control_content, pal, maxcore, time_limit, choice=None):
+        """Every job the Compute choice makes: the frame on screen, each frame
+        ticked (<name>_<number>), or the start SMILES -- one CONTROL, one set
+        of resources. Nothing is sent when one of them cannot be.
+
+        The form is cleared (Keep input off) only when every job went out. A
+        job the queue refused leaves no folder behind, and the form stays
+        with only its frames still ticked, so pressing SUBMIT again sends
+        exactly the ones that are missing.
+        """
+        choice = choice or compute_choice.chosen
         with output_area:
-            job_name = job_name_widget.value.strip()
-
-            if not job_name:
-                print('Error: Job name cannot be empty!')
+            jobs = _jobs_that_can_go(choice)
+            if not jobs:
                 return
-            if not raw_input:
-                print('Error: Input (coordinates or SMILES) cannot be empty!')
+            if (choice == _submit_frames.SMILES
+                    and not _submit_form.converter_for(build_method.value)):
+                print(f'Note: {build_method.value} has no converter a job can run; the '
+                      f'CONTROL keeps its own smiles_converter.')
+            several = len(jobs) > 1
+            sent, failed = [], []
+            for job_name, raw_input, smiles in jobs:
+                if several:
+                    print(f'--- {job_name} ---')
+                if _submit_one_job(job_name, raw_input, control_content,
+                                   pal, maxcore, time_limit, several=several,
+                                   smiles=smiles):
+                    sent.append(job_name)
+                else:
+                    failed.append(job_name)
+            if several:
+                print(f'{len(sent)} of {len(jobs)} jobs submitted.')
+            if failed:
+                if sent and choice == _submit_frames.FRAMES:
+                    # Only the frames that did not go out stay ticked.
+                    compute_choice.untick(
+                        int(name.rsplit('_', 1)[1]) for name in sent)
+                print('')
+                print('Not submitted: ' + ', '.join(failed) + '. The form is kept so they '
+                      'can be submitted again' + (' (only their frames are still ticked).'
+                                                  if sent and choice == _submit_frames.FRAMES
+                                                  else '.'))
+                _refresh_the_plan()
                 return
+            print('')
+            print('Check status in Job Status tab')
+            _after_a_submit()
 
-            input_content, input_type, submit_smiles = _prepare_delfin_submit_input(
-                raw_input,
-                state['converted_xyz_cache'],
-            )
+    def _submit_one_job(safe_job_name, raw_input, control_content, pal, maxcore,
+                        time_limit, *, several=False, smiles=None):
+        """One job folder, written and sent; True when the queue took it.
 
-            if not input_content:
-                print('Error: No valid input found!')
-                return
+        *smiles* is the build SMILES this job's structure still is (None after
+        an edit that changed its atoms or bonds): it goes into the CONTROL and
+        the charge is read from it. A folder this call made for a job that
+        did not go out is taken away again.
+        """
+        input_content, input_type, submit_smiles = _prepare_delfin_submit_input(
+            raw_input,
+            {'smiles': smiles},
+        )
 
-            safe_job_name = ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-            if not safe_job_name:
-                print('Error: Job name contains only invalid characters!')
-                return
+        if not input_content:
+            print('Error: No valid input found!')
+            return False
 
-            job_dir = ctx.calc_dir / safe_job_name
+        job_dir = ctx.calc_dir / safe_job_name
+        made_here = not job_dir.exists()
 
-            try:
-                job_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            job_dir.mkdir(parents=True, exist_ok=True)
 
-                smiles_for_charge = submit_smiles
-                if submit_smiles:
-                    control_content = _set_control_smiles(control_content, submit_smiles)
+            smiles_for_charge = submit_smiles
+            if submit_smiles:
+                control_content = _set_control_smiles(control_content, submit_smiles)
 
-                # Auto-fill charge from SMILES if CONTROL.txt has none/empty/[CHARGE]
-                if smiles_for_charge and _needs_smiles_charge(control_content, {}):
-                    auto_charge = _get_smiles_charge(smiles_for_charge)
+            # Auto-fill charge from SMILES if CONTROL.txt has none/empty/[CHARGE]
+            if smiles_for_charge and _needs_smiles_charge(control_content, {}):
+                auto_charge = _get_smiles_charge(smiles_for_charge)
+                if auto_charge is not None:
                     charge_pat = r'(?m)^charge\s*=.*$'
                     if re.search(charge_pat, control_content, re.IGNORECASE):
                         control_content = re.sub(
@@ -1436,49 +1397,65 @@ def create_tab(ctx):
                     else:
                         control_content = control_content.rstrip() + f'\ncharge={auto_charge}\n'
 
-                control_content = _submit_form.with_resources(control_content, pal, maxcore)
-                (job_dir / 'CONTROL.txt').write_text(control_content)
-                (job_dir / 'input.txt').write_text(input_content)
-                _keep_the_drawing(job_dir, submit_smiles or (
-                    input_content.strip() if input_type == 'smiles' else ''))
+            control_content = _submit_form.with_resources(control_content, pal, maxcore)
+            (job_dir / 'CONTROL.txt').write_text(control_content)
+            (job_dir / 'input.txt').write_text(input_content)
+            _keep_the_drawing(job_dir, submit_smiles or (
+                input_content.strip() if input_type == 'smiles' else ''))
 
-                mode, co2_delta = resolve_co2_submit_mode(control_content)
-                result = ctx.backend.submit_delfin(
-                    job_dir=job_dir, job_name=safe_job_name, mode=mode,
-                    time_limit=time_limit, pal=pal, maxcore=maxcore,
-                    co2_species_delta=co2_delta,
-                )
+            mode, co2_delta = resolve_co2_submit_mode(control_content)
+            result = ctx.backend.submit_delfin(
+                job_dir=job_dir, job_name=safe_job_name, mode=mode,
+                time_limit=time_limit, pal=pal, maxcore=maxcore,
+                co2_species_delta=co2_delta,
+            )
 
-                if result.returncode == 0:
-                    job_id = result.stdout.strip().split()[-1] if result.stdout.strip() else '(unknown)'
-                    try:  # auto-watch (no-op unless job monitoring enabled)
-                        from delfin.agent.job_monitor import auto_watch_if_enabled
-                        auto_watch_if_enabled(job_id)
-                    except Exception:
-                        pass
-                    if mode == 'delfin-co2-chain':
-                        print('DELFIN + CO2 chain job successfully submitted!')
-                        print(f'CO2 Species Delta: {co2_delta}')
-                    else:
-                        print('Job successfully submitted!')
-                    print(f'Job ID: {job_id}')
+            if result.returncode == 0:
+                job_id = result.stdout.strip().split()[-1] if result.stdout.strip() else '(unknown)'
+                try:  # auto-watch (no-op unless job monitoring enabled)
+                    from delfin.agent.job_monitor import auto_watch_if_enabled
+                    auto_watch_if_enabled(job_id)
+                except Exception:
+                    pass
+                if mode == 'delfin-co2-chain':
+                    print('DELFIN + CO2 chain job successfully submitted!')
+                    print(f'CO2 Species Delta: {co2_delta}')
+                else:
+                    print('Job successfully submitted!')
+                print(f'Job ID: {job_id}')
+                if not several:
                     print(f'Time Limit: {time_limit}')
                     print(f'PAL: {pal}, MaxCore: {maxcore} MB')
-                    print(f'Input Type: {input_type.upper()}')
-                    print(f'Directory: {job_dir}')
-                    print('')
-                    print('Check status in Job Status tab')
-                    reset_form()
-                else:
-                    print('Error submitting job:')
-                    print(result.stderr)
-            except Exception as e:
-                print(f'Error creating job: {e}')
+                print(f'Input Type: {input_type.upper()}')
+                print(f'Directory: {job_dir}')
+                return True
+            print('Error submitting job:')
+            print(result.stderr)
+        except Exception as e:
+            print(f'Error creating job: {e}')
+        if made_here:
+            # Left behind, the folder would block the retry as "exists".
+            shutil.rmtree(job_dir, ignore_errors=True)
+        return False
 
     def handle_validate_control(button):
         with validate_output:
             clear_output()
-            _print_validation(_control_as_submitted(), input_is_smiles=_input_is_smiles_now())
+            _print_validation(_control_for_the_jobs(), input_is_smiles=_jobs_get_a_smiles())
+            if _batch_is_the_input():
+                return
+            # Every job SUBMIT would create, and a folder one of them would
+            # land in that is already there.
+            jobs, reason = _jobs_to_create()
+            if reason:
+                print(f'Jobs: {reason}')
+                return
+            names = [job[0] for job in jobs]
+            print(f"Will submit {len(names)} job{'s' if len(names) != 1 else ''}: "
+                  + ', '.join(names))
+            for job in names:
+                if (ctx.calc_dir / job).exists():
+                    print(f'- the job folder {job} already exists: choose another job name.')
 
     # -- ② building: one method, one button ---------------------------
     def _chosen_build_button():
@@ -1507,7 +1484,6 @@ def create_tab(ctx):
         """Only the chosen method's settings in sight; on a login node the
         metal-complex constructors offer the cluster."""
         method = build_method.value
-        manta_settings_row.layout.display = '' if method == 'MANTA' else 'none'
         if _submit_form.offers_the_cluster(method, _on_login_node()):
             cluster_hint.value = (
                 "<span style='color:#555;font-size:12px'>A login node builds on one core. "
@@ -1584,8 +1560,12 @@ def create_tab(ctx):
                     formula = _submit_form.formula_of(raw, kind, cleaned)
                 except Exception:  # noqa: BLE001 - a suggestion is never an error
                     formula = ''
+                # Taken also when a frame job of that name is there (<name>_<k>).
+                frames = len(state.get('isomers') or [])
                 suggestion = _submit_form.suggest_job_name(
-                    formula, taken=lambda name: (ctx.calc_dir / name).exists())
+                    formula, taken=lambda name: (ctx.calc_dir / name).exists() or any(
+                        (ctx.calc_dir / f'{name}_{k}').exists()
+                        for k in range(1, frames + 1)))
         current = job_name_widget.value.strip()
         if current and current != state.get('suggested_name'):
             return  # the user's own name stays
@@ -1615,16 +1595,45 @@ def create_tab(ctx):
 
         def _check():
             try:  # the text VALIDATE and SUBMIT check, so the line never says otherwise
-                errors = validate_control_text(_control_as_submitted(),
-                                               converts_smiles=_input_is_smiles_now())
+                errors = validate_control_text(_control_for_the_jobs(),
+                                               converts_smiles=_jobs_get_a_smiles())
             except Exception:  # noqa: BLE001 - the line is a hint, never a crash
                 return
             _schedule_ui_update(_show_control_check, check_id, errors)
+            _refresh_charge_note()
 
         timer = threading.Timer(0.8, _check)
         timer.daemon = True
         state['control_check_timer'] = timer
         timer.start()
+
+    def _refresh_charge_note():
+        """Say where the CONTROL's charge came from, next to the field.
+
+        'charge 0 from the SMILES' when the input is a SMILES and the tab
+        fills it; nothing when the user typed the charge (their line, not
+        the tab's), when the placeholder stays because the SMILES could
+        not be parsed, or when the input is an XYZ block.
+        """
+        try:
+            raw_input = coords_widget.value
+            if not _input_is_a_smiles(raw_input):
+                charge_note.value = ''
+                return
+            control_content = control_widget.value
+            if not _needs_smiles_charge(control_content, {}):
+                charge_note.value = ''
+                return
+            derived = _get_smiles_charge(str(raw_input or '').strip())
+            if derived is None:
+                charge_note.value = ''
+                return
+            charge_note.value = (
+                f"<span style='color:#555;font-size:12px'>"
+                f'charge {derived} from the SMILES'
+                                  '</span>')
+        except Exception:  # noqa: BLE001 - the note is a hint, never a crash
+            charge_note.value = ''
 
     def _show_control_check(check_id, errors):
         if check_id != state.get('control_check_id'):
@@ -1659,7 +1668,12 @@ def create_tab(ctx):
         batch_panel.layout.display = '' if batch_mode else 'none'
         # A batch is built per entry by its job; step ② is for one structure.
         structure_step.layout.display = 'none' if batch_mode else ''
+        # And the Compute row and Keep input are about that one structure:
+        # a batch is submitted and cleared as it always was.
+        compute_choice.box.layout.display = 'none' if batch_mode else ''
+        keep_input_checkbox.layout.display = 'none' if batch_mode else ''
         _suggest_name()
+        _refresh_the_plan()
         _refresh_submit_ready()
         _check_control_soon()
 
@@ -1676,15 +1690,28 @@ def create_tab(ctx):
     calculation_widget.observe(_check_control_soon, names='value')
     coords_widget.observe(_preview_from_method, names='value')
     coords_widget.observe(_suggest_name, names='value')
+    # Every write of the box -- a BUILD, a step, an edit -- is when the frame
+    # list can have changed; the Compute row follows it.
+    coords_widget.observe(_sync_the_frames, names='value')
     coords_widget.observe(_refresh_submit_ready, names='value')
     coords_widget.observe(_check_control_soon, names='value')
     smiles_batch_widget.observe(_suggest_name, names='value')
     smiles_batch_widget.observe(_refresh_submit_ready, names='value')
+    job_name_widget.observe(_refresh_the_plan, names='value')
+    build_method.observe(_refresh_the_plan, names='value')
+    build_method.observe(_check_control_soon, names='value')
+    new_button.on_click(lambda _b: reset_form())
+
+    def _on_compute_choice():
+        # A tick the user set answers "tick the frames again".
+        state['frames_note'] = ''
+        _refresh_the_plan()
+        _check_control_soon()
 
     _submit_after_install = _install_then(
         handle_submit, output_area,
         lambda: _tool_install.needed_for_control(
-            _control_as_submitted(), input_is_smiles=_input_is_smiles_now()))
+            _control_for_the_jobs(), input_is_smiles=_jobs_get_a_smiles()))
 
     def handle_submit_clicked(button):
         # In Draw mode the drawing is read into the box first, as for a build.
@@ -1708,13 +1735,16 @@ def create_tab(ctx):
         ),
         smiles_batch_output,
     ], layout=widgets.Layout(display='none', width='100%'))
+    # ipywidgets boxes scroll (overflow: auto), so a child a few pixels wider
+    # than the pane put a left-right scrollbar under Batch (user, 21.12.2026).
+    batch_panel.add_class('submit-batch-panel')
 
     # The editor's own buttons stay in the page -- BUILD presses the chosen
     # one, and the editor's handlers, its drawing-first rule and its install
     # step are theirs -- but out of sight: one method, one button.
     builder_buttons = widgets.HBox(
         [convert_smiles_quick_button, convert_smiles_button, convert_smiles_uff_button,
-         manta_button, architector_button, molsimplify_button, mace_button,
+         auto_button, best_button, manta_button, architector_button, molsimplify_button, mace_button,
          rxembed_button, molassembler_button, metallogen_button, mecobi_button],
         layout=widgets.Layout(display='none'))
 
@@ -1723,9 +1753,8 @@ def create_tab(ctx):
         widgets.HBox([build_method, build_button],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
-        manta_settings_row,
         cluster_row,
-        builder_buttons, _tool_updates.panel(_schedule_ui_update),
+        builder_buttons,
         # The WEDDELL judge on the structure on screen; it appears with one.
         _editor.weddell_check_row,
     ], layout=widgets.Layout(width='100%'))
@@ -1755,14 +1784,19 @@ def create_tab(ctx):
         goat_method_status,
         _control_fold.row,
         control_widget,
+        charge_note,
         control_check,
         _step('④', 'Run'),
+        # What becomes a job: the frame on screen (default), frames ticked,
+        # or the start SMILES -- and the jobs that will be created.
+        compute_choice.box,
         widgets.HBox([pal_widget, maxcore_widget, resource_note],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         job_type_widget, custom_time_widget, spacer,
-        widgets.HBox([validate_button, submit_button],
-                     layout=widgets.Layout(gap='10px')),
+        widgets.HBox([validate_button, submit_button, new_button, keep_input_checkbox],
+                     layout=widgets.Layout(gap='10px', align_items='center',
+                                           flex_flow='row wrap')),
         output_area,
     ], layout=widgets.Layout(
         flex='1 1 0', min_width='0', padding='10px',
@@ -1781,6 +1815,7 @@ def create_tab(ctx):
     _editor.submit_input_mode.observe(on_input_mode, names='value')
     on_build_method()
     on_input_mode()
+    _sync_the_frames()
 
     xyz_copy_row = widgets.HBox(
         [xyz_copy_btn, xyz_copy_status],
@@ -1825,7 +1860,8 @@ def create_tab(ctx):
     mol_output.add_class('delfin-structure-fs-viewer')
 
     submit_right = widgets.VBox([
-        widgets.HTML('<b>Molecule Preview:</b>'),
+        # The editing toolbar above the picture (user, 21.12.2026: tried it
+        # under the viewer, above reads better).
         submit_manip_toolbar, mol_viewer_stack, isomer_nav_row, xyz_copy_row,
         submit_ff_notes,
     ], layout=widgets.Layout(
@@ -1841,88 +1877,18 @@ def create_tab(ctx):
     # they are direct children either way.
     submit_right.add_class('delfin-structure-fs-module')
     submit_right.add_class('submit-structure-fs-module')
+    submit_right.add_class('submit-right-sticky')
 
     tab_widget = widgets.HBox(
         [submit_left, submit_right],
-        layout=widgets.Layout(width='100%', align_items='stretch', overflow_x='hidden'),
+        # overflow-x: clip, not hidden — hidden makes this box a scroll
+        # container, and a sticky child is constrained by its nearest
+        # ancestor scroll container, so the rule below would be inert.
+        # Clip keeps the horizontal guard of ed38ac428 without trapping.
+        layout=widgets.Layout(width='100%', align_items='stretch', overflow_x='clip'),
     )
     submit_css = widgets.HTML(
-        """
-        <style>
-        /* A narrow window (a phone, a tall narrow window): form above the
-           preview, each the full width. Side by side at 390 px each pane got
-           ~170 px and the preview's panel painted over the form; at 900 px
-           the form's left pane cut its own buttons. */
-        @media (max-width: 960px) {
-            .submit-split-root.widget-hbox { flex-direction: column !important; }
-            .submit-split-root > .submit-split-pane { flex: 0 0 auto !important; width: 100% !important; max-width: 100% !important; } }
-        .submit-split-root, .submit-split-root * {
-            box-sizing: border-box;
-        }
-        .submit-split-root {
-            width: 100% !important;
-            overflow-x: hidden !important;
-        }
-        .submit-split-pane {
-            min-width: 0 !important;
-            overflow-x: hidden !important;
-        }
-        .submit-split-pane .widget-box,
-        .submit-split-pane .widget-hbox,
-        .submit-split-pane .widget-vbox {
-            max-width: 100% !important;
-        }
-        .submit-split-pane .widget-output,
-        .submit-split-pane .output_area,
-        .submit-split-pane .output_subarea,
-        .submit-split-pane .output_wrapper,
-        .submit-split-pane .jp-OutputArea,
-        .submit-split-pane .jp-OutputArea-child,
-        .submit-split-pane .jp-OutputArea-output {
-            max-width: 100% !important;
-            overflow-x: hidden !important;
-        }
-        .submit-mol-output .output_subarea,
-        .submit-mol-output .jp-OutputArea-output,
-        .submit-mol-output .jp-OutputArea-child,
-        .submit-mol-output .output_area {
-            padding: 0 !important;
-            margin: 0 !important;
-        }
-        .submit-mol-output,
-        .submit-mol-output .output_subarea,
-        .submit-mol-output .jp-OutputArea,
-        .submit-mol-output .jp-OutputArea-output,
-        .submit-mol-output .jp-OutputArea-child,
-        .submit-mol-output .output_area {
-            overflow: hidden !important;
-        }
-        .submit-mol-output [id^="3dmolviewer_"] {
-            overflow: hidden !important;
-            max-width: 100% !important;
-            max-height: 100% !important;
-        }
-        /* The gutter a notebook keeps for "Out[7]:". There is no Out[7] here
-           and never will be, but the column is reserved all the same -- and in
-           fullscreen it is a white band down the left of the picture, inside
-           the blue frame. It is taken away in the ordinary view as well: the
-           viewer should start where its frame starts. The overlay's half of
-           this lives in the shared sheet below. */
-        .submit-mol-output .jp-OutputPrompt,
-        .submit-mol-output .jp-OutputArea-prompt,
-        .submit-mol-output .prompt {
-            display: none !important;
-            width: 0 !important;
-            min-width: 0 !important;
-            flex: 0 0 0 !important;
-            padding: 0 !important;
-            margin: 0 !important;
-        }
-        .submit-mol-output .jp-OutputArea-child {
-            padding-left: 0 !important;
-            margin-left: 0 !important;
-        }
-        """
+        _submit_css.SUBMIT_TAB_CSS
         # This tab's overlay used to be described here, in rules of its own,
         # beside a second implementation that did the moving. Both are the
         # shared ones now -- the same sheet and the same script the ORCA
@@ -1950,6 +1916,13 @@ def create_tab(ctx):
 
     return tab_widget, {
         'reset_form': reset_form,
+        # What SUBMIT computes, and what happens to the form after it.
+        'compute': compute_choice,
+        'keep_input_checkbox': keep_input_checkbox,
+        'new_button': new_button,
+        # What a BUILD does with the frames it made, for a test standing in
+        # for a builder.
+        'offer_isomers': _editor._offer_isomers,
         'mol_output': mol_output,
         'control_widget': control_widget,
         'goat_method_status': goat_method_status,
@@ -1966,6 +1939,7 @@ def create_tab(ctx):
         'build_button': build_button,
         'build_in_job_button': build_in_job_button,
         'cluster_row': cluster_row,
+        'builder_buttons': builder_buttons,
         'calculation_widget': calculation_widget,
         'fukui_skip_cubes': fukui_skip_cubes,
         'pal_widget': pal_widget,
