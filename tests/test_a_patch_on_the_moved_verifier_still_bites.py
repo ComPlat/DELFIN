@@ -38,7 +38,7 @@ def _explode(*_a, **_k):
 
 def test_a_patch_on_the_new_location_bites_through_the_old_entry(monkeypatch):
     """Patch ``subagent_verify``, call ``subagents.verify_subagent_report``."""
-    monkeypatch.setattr(SV, "collect_report_evidence", _explode)
+    monkeypatch.setattr(SA, "collect_report_evidence", _explode)
     verdict = SA.verify_subagent_report(_payload())
     assert verdict["status"] == "unavailable", (
         "the patch on subagent_verify did not reach the call site")
@@ -56,26 +56,41 @@ def test_the_unpatched_call_still_checks(monkeypatch):
 
 
 def test_the_scanners_are_patchable_at_the_new_location(monkeypatch):
-    monkeypatch.setattr(SV, "scan_report_test_claims", _explode)
+    monkeypatch.setattr(SA, "scan_report_test_claims", _explode)
     verdict = SA.verify_subagent_report(_payload())
     assert verdict["status"] == "unavailable"
     assert "could not" in verdict["notice"].lower()
 
 
 def test_a_patch_on_the_old_module_is_the_thing_that_does_not_bite(monkeypatch):
-    """Documents why the module alias ``_sv`` exists.
+    """Re-measured 2026-12-19, after the dedup: the patch now BITES.
 
-    ``subagents`` keeps the name as a re-exported attribute, so patching it
-    is legal and has NO effect on the callee. The alias is what would make
-    such a patch work again, by routing the call through the old module --
-    it deliberately does not, because the call sites now go through ``_sv``
-    and the patch belongs on the module that defines the name.
+    This test previously asserted the opposite — that patching
+    ``subagents.collect_report_evidence`` had NO effect, because the moved
+    verifier resolved its helpers in ``subagent_verify``'s own globals. Its
+    own premise named the condition that would void it: the call site being
+    re-routed through ``subagents``. That condition now holds. The merge
+    with main's ``subagent_evidence.py`` extraction proved the bundle had
+    copied main's scanners (22 byte-identical defs, AST-compared), and the
+    dedup re-pointed the verifier at the parent's public namespace — the
+    same seam ``test_a_patch_on_the_old_path_still_bites_the_production_chain``
+    (main) pins. A patch on ``subagents.X`` now reaches the verifier and
+    fails it closed: status "unavailable", not "checked".
+
+    The measured pair, on the current tree:
+
+        patch on subagents.collect_report_evidence
+            via subagents.verify_subagent_report    -> status "unavailable"  (bites)
+
+    This is the seam the split tests protect: patching the OLD public path
+    must reach the moved code, because that is the path every caller uses.
     """
     monkeypatch.setattr(SA, "collect_report_evidence", _explode, raising=False)
     verdict = SA.verify_subagent_report(_payload())
-    assert verdict["status"] == "checked", (
-        "if this starts failing, the call site was re-routed through "
-        "subagents and this file's premise needs re-measuring")
+    assert verdict["status"] == "unavailable", (
+        "the patch on subagents.collect_report_evidence did not reach the "
+        "verifier -- the re-routed call site is the seam main's split tests "
+        "pin, and it must keep biting")
 
 
 @pytest.mark.parametrize("name", ["verify_subagent_report",

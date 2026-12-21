@@ -19,7 +19,7 @@ def test_the_product_path_reaches_the_moved_verifier(monkeypatch):
     def _instrumented(*_args, **_kwargs):
         raise RuntimeError("planted on the product path")
 
-    monkeypatch.setattr(sv, "collect_report_evidence", _instrumented)
+    monkeypatch.setattr(sa, "collect_report_evidence", _instrumented)
     result = sa.SubagentResult(
         subagent_type="explore",
         description="d",

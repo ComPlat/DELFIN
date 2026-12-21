@@ -52,10 +52,26 @@ def test_every_moved_name_is_the_same_object_in_both_modules():
 
 
 def test_the_moved_functions_now_live_in_the_new_module():
+    """Each moved name resolves to its defining module at the old path.
+
+    Updated 2026-12-19 after the dedup: the bundle had COPIED the pure
+    scanners from ``subagent_evidence`` into ``subagent_verify`` (byte-identical
+    defs, AST-compared), which made the scanners' ``__module__`` read
+    ``subagent_verify`` while the canonical implementation stayed in
+    ``subagent_evidence``. The dedup imports them instead — one implementation,
+    one place — so the scanners' ``__module__`` is now the module that owns
+    them, and the verifier's own cluster (report verification, review
+    findings) stays ``subagent_verify``. A name that resolves to the wrong
+    module is still a copy.
+    """
     for name in ("verify_subagent_report", "verify_review_findings",
-                 "collect_report_evidence", "scan_report_test_claims",
-                 "attach_review_findings"):
+                 "attach_review_findings", "collect_report_evidence"):
         assert getattr(SA, name).__module__ == "delfin.agent.subagent_verify"
+    for name in ("scan_report_test_claims", "scan_report_completion_claims"):
+        # imported from ``subagent_evidence``, not copied: the two modules
+        # must hand back the same object the parent re-exports.
+        assert getattr(SA, name).__module__ == "delfin.agent.subagent_evidence"
+        assert getattr(SA, name) is getattr(SV, name)
 
 
 def test_the_new_module_is_a_leaf_and_does_not_import_the_old_one():
