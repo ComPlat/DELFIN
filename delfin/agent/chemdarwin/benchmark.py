@@ -175,9 +175,11 @@ class GaStrategy:
 
     Implemented from the published description of a steady-state generational
     GA (Jensen, *Chem. Sci.* 2019, **10**, 3567, which is ChemDarwin's own
-    reference for driving structure enumeration this way) rather than from any
-    GPL implementation; the licence question around GB_GA is unresolved, so no
-    code is taken from it.
+    reference for driving structure enumeration this way) rather than from the
+    reference implementation.  The licence of ``jensengroup/GB_GA`` was read
+    on 2026-12-21 and is MIT (docs/design/chemdarwin-licence-audit.md), so
+    using it was permitted; this implementation stays because it is the one
+    that was measured, not because the licence forbids the other.
 
     The population lives on the driver's single ``current`` candidate: this
     strategy keeps a small pool internally and hands back the best child it
@@ -224,10 +226,8 @@ class GaStrategy:
         """
         key = tuple(candidate)
         self._fitness[key] = float(fitness)
-        if self._pool and key not in self._pool:
+        if key not in self._pool:
             self._pool.append(key)
-        elif not self._pool:
-            self._pool = [key]
         self._trim()
 
     def _trim(self) -> None:
@@ -238,35 +238,29 @@ class GaStrategy:
                         reverse=True)
         del self._pool[self.population:]
 
-    def _seed_pool(self, parent: Sequence[int], rng: random.Random) -> None:
-        """Fill the population with mutated copies of the first candidate.
-
-        The copies carry no fitness: they are proposals, and the driver prices
-        whichever it actually measures.  Their ranking key is ``-inf`` until
-        then, so they never displace a measured member.
-        """
-        first = tuple(parent)
-        if first not in self._pool:
-            self._pool.insert(0, first)
-        while len(self._pool) < self.population:
-            child = list(parent)
-            for i in range(len(child)):
-                if rng.random() < 0.5:
-                    child[i] = 1 - child[i]
-            self._pool.append(tuple(child))
-
     def mutate(self, parent: Sequence[int], *, rng: random.Random,
                problem: Problem) -> tuple[int, ...]:
-        """One offspring, chosen by tournament selection over the population."""
-        if len(self._pool) < self.population:
-            self._seed_pool(parent, rng)
+        """One offspring, chosen by tournament selection over the population.
+
+        The population holds only candidates whose fitness the driver has
+        PAID for (see :meth:`observe`), so a tournament compares numbers and
+        not placeholders.  Measured: it used to be filled up to
+        ``population`` with copies of the parent carrying an unknown
+        fitness, and because every unknown ranked ``-inf``, ``max`` over a
+        tournament of unknowns returned the FIRST draw -- selection by draw
+        order rather than by fitness, for as long as the unpriced copies
+        outnumbered the measured candidates.  A candidate the arm has not
+        bought is a proposal, and a proposal is not a parent.
+        """
 
         def score(candidate: tuple[int, ...]) -> float:
-            return self._fitness.get(candidate, float("-inf"))
+            return self._fitness[candidate]
 
         def tournament() -> tuple[int, ...]:
+            if not self._pool:
+                return tuple(parent)
             picks = [rng.choice(self._pool) for _ in range(self.tournament)]
-            return max(picks, key=score) if picks else tuple(parent)
+            return max(picks, key=score)
 
         a, b = tournament(), tournament()
         if rng.random() < self.crossover_rate:
