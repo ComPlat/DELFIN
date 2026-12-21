@@ -108,9 +108,10 @@ SECONDS_PER_FRAME = 30.0
 COVERAGE_SECONDS_PER_FRAME = 2.0
 #: What a frame not judged because the run was stopped says.
 STOPPED = "stopped on request"
-#: Judge children of one run that may give no answer at all (did not start,
-#: or hung on their first frame) before the run gives up: the frames not yet
-#: tried are then reported as :data:`NOT_TRIED`, with one note.
+#: Judge children of one run that may hang while starting (before they have
+#: imported the judge) before the run gives up: the frames not yet tried are
+#: then reported as :data:`NOT_TRIED`, with one note. A frame that hangs
+#: costs only itself and never counts here.
 MAX_SILENT_CHILDREN = 4
 #: What a frame never tried, because the judge stopped answering, says.
 NOT_TRIED = "not judged (the judge stopped answering)"
@@ -1115,7 +1116,7 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
         size = max(1, math.ceil(len(todo) / n_chunks))
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         idle = None if timeout is not None else frame_timeout(seconds_per_frame)
-        # Children of this run that gave no answer at all; at MAX_SILENT_CHILDREN
+        # Children of this run that hung while starting; at MAX_SILENT_CHILDREN
         # the run gives up (gave_up), which stops every child like a stop does.
         silent, silent_lock = [0], threading.Lock()
         gave_up = threading.Event()
@@ -1131,14 +1132,14 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                 path.write_text(_xyz_block_text(comment, rows), encoding="utf-8")
                 paths[key] = str(path)
 
-            def _run_chunk(chunk: List[str]):
-                """One chunk: a child for its frames. A frame the child hangs on
-                is reported and the frames after it go on in a fresh child; after
-                a child that gave no answer at all, the next ones take one frame
-                each until one answers. After MAX_SILENT_CHILDREN such children
-                in the run, it gives up: what is left is not judged."""
-                got: Dict[str, Dict[str, Any]] = {}
-                lost: Dict[str, str] = {}
+            def _run_chunk(chunk: List[str], got: Dict[str, Dict[str, Any]],
+                           lost: Dict[str, str]) -> None:
+                """One chunk: a child for its frames, its answers in *got*, its
+                failures in *lost*. A frame the child hangs on (after it said it
+                started) is reported, and the next children take one frame each
+                until one answers; then the rest go on together. A child that
+                hangs while starting blames no frame; after MAX_SILENT_CHILDREN
+                of those in the run, it gives up: what is left is not judged."""
                 ticked = [0]
 
                 def _tick_to(n: int) -> None:
@@ -1175,14 +1176,18 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                     if error is None and len(answers) == len(part):
                         continue
                     if isinstance(error, _Stuck):
-                        if not answers:
+                        one_by_one = True
+                        if error.at_startup:
+                            # Not even started: no frame to blame. Only these count
+                            # toward the run's end -- a slow frame costs itself.
                             with silent_lock:
                                 silent[0] += 1
                                 if silent[0] >= MAX_SILENT_CHILDREN:
                                     gave_up.set()
-                            one_by_one = True
-                        if not error.at_startup:
+                        elif pos < min(len(chunk), base + len(part)):
                             # The frame at pos hung: it is reported, the rest go on.
+                            # (An answer that came in late, while the child was
+                            # being stopped, already moved pos past it.)
                             lost[chunk[pos]] = str(error)
                             pos += 1
                             _tick_to(pos)
@@ -1191,14 +1196,26 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                                  for key in chunk[pos:]})
                     break
                 _tick_to(len(chunk))               # the rest is done too: judged or failed
+
+            def _run_chunk_guarded(chunk: List[str]):
+                """_run_chunk, but never raising: an unexpected error becomes
+                the error of every frame of the chunk not yet judged."""
+                got: Dict[str, Dict[str, Any]] = {}
+                lost: Dict[str, str] = {}
+                try:
+                    _run_chunk(chunk, got, lost)
+                except Exception as exc:               # noqa: BLE001 - reported per frame
+                    why = f"the judge wrapper failed: {type(exc).__name__}: {exc}"
+                    lost.update({key: why for key in chunk
+                                 if key not in got and key not in lost})
                 return chunk, got, lost
 
             if len(chunks) == 1:
-                outcomes = [_run_chunk(chunks[0])]
+                outcomes = [_run_chunk_guarded(chunks[0])]
             else:
                 pool = ThreadPoolExecutor(max_workers=n_workers)
                 try:
-                    outcomes = list(pool.map(_run_chunk, chunks))
+                    outcomes = list(pool.map(_run_chunk_guarded, chunks))
                 except BaseException:
                     # Ctrl-C reaches this thread only: the workers hear it as a stop.
                     cancel.set()
@@ -1221,8 +1238,8 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     n_failed = sum(copies[key] for key in failed)
     stopped_answering = sum(copies[key] for key, why in failed.items() if why == NOT_TRIED)
     if stopped_answering:
-        why = (f"the judge stopped answering ({MAX_SILENT_CHILDREN} judge processes gave "
-               f"no answer at all), so WEDDELL ended the run; {stopped_answering} of them "
+        why = (f"the judge stopped answering ({MAX_SILENT_CHILDREN} judge processes did "
+               f"not start), so WEDDELL ended the run; {stopped_answering} of them "
                "were never tried")
     else:
         why = next(iter(failed.values()), "")
