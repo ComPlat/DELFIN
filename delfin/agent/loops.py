@@ -425,17 +425,15 @@ def parse(text: str, *, stem: str = "", workspace=None,
             own = [str(Path(path).resolve().relative_to(
                 Path(workspace).resolve()))]
         except (ValueError, OSError):
-            # FOUNDATION B5: the loop file lives OUTSIDE the workspace in
-            # its state directory, so it has no path relative to the
-            # workspace — the measure names it by its state-dir leaf
-            # (``loops/<name>.md`` under the workspace's state directory)
-            # so the loop's own file stays measured instead of silently
-            # dropping out of the list.
-            p = Path(path).resolve()
-            if p.name.endswith(".md"):
-                own = [f"loops/{p.name}"]
-            else:
-                own = []
+            # FOUNDATION B5: the loop file lives OUTSIDE the workspace, in
+            # its state directory, so it has no workspace-relative path.
+            # The measure names it by its resolved absolute path, which
+            # auto_guard compares as such: an iteration may not rewrite
+            # its own goal or check.
+            try:
+                own = [Path(path).resolve().as_posix()]
+            except (OSError, RuntimeError, ValueError):
+                own = [str(path)]
     spec.measure = list(dict.fromkeys(
         declared + own + _check_files(spec.check, workspace)))
 
