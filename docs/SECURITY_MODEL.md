@@ -812,7 +812,7 @@ Two guards complete the Linux mechanisms:
   declares where a credential is spent (`"inject": {"NAME": {"url": ...,
   "header": ..., "form": ..., "routes": [...]}}`) gets a placeholder under
   `NAME` instead of the value: the real-run cage's injecting forwarder
-  (`swarm.branch_cage`, the one injection mechanism) runs in the agent
+  (`delfin.agent.swarm.branch_cage`, the one injection mechanism) runs in the agent
   process, the server's proxy variables lead to it, and it adds the
   credential only on the declared destination's routes; every other
   destination is refused there, and an answer carrying the value back is
