@@ -862,6 +862,11 @@ def coauthor_email() -> str:
         return ""
 
 
+#: The ONE trailer policy (delfin/agent/commit_policy.py): this stage checks
+#: against it rather than carrying a second definition of the line.
+from delfin.agent import commit_policy as _policy
+
+
 # ---------------------------------------------------------------------------
 # The proof a branch must carry, and the signers it must have
 # ---------------------------------------------------------------------------
@@ -886,11 +891,6 @@ def coauthor_email() -> str:
 _TABLE_ROW = re.compile(r"^\s*\|(?P<cells>.+)\|\s*$")
 #: A code span, which is how a path with a ``|`` in it survives a table cell.
 _CODE_SPAN = re.compile(r"`([^`]+)`")
-#: ``Co-Authored-By: Name <addr>`` in a commit message.
-_COAUTHOR = re.compile(r"^\s*Co-Authored-By:\s*(?P<name>[^<]*?)\s*<(?P<addr>[^>]+)>\s*$",
-                       re.M | re.I)
-#: The number a GitHub noreply address carries: ``<id>+<login>@users.noreply``.
-_ACCOUNT_NUMBER = re.compile(r"^\s*(\d+)\+")
 
 
 def proof_rows(pr_text: str) -> list[dict]:
@@ -1426,21 +1426,8 @@ def signers_refusal(wt: Path, base: str) -> str:
     agent = coauthor_email()
     if not agent:
         return "no agent account is configured (agent.commit_coauthor_email)"
-    number = _ACCOUNT_NUMBER.match(agent)
-    want = number.group(1) if number else ""
-    for line in git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout.splitlines():
-        m = _COAUTHOR.match(line)
-        if not m:
-            continue
-        got = m.group("addr").strip()
-        if got.lower() != agent.lower():
-            had = _ACCOUNT_NUMBER.match(got)
-            if want and had and had.group(1) != want:
-                return (f"a Co-Authored-By line carries account number {had.group(1)}, "
-                        f"not the agent account's {want}: {line.strip()[:120]}")
-            return ("a Co-Authored-By line is not the DELFIN agent account: "
-                    f"{line.strip()[:120]}")
-    return ""
+    messages = git(["log", "--format=%B%x00", f"{base}..HEAD"], wt).stdout
+    return _policy.first_refusal(messages, agent)
 
 
 def _harness_secrets() -> tuple[list[str], bool]:
@@ -1883,7 +1870,7 @@ def squash_message(wt: Path, base: str, title: str, msg: str = "", *,
     # model wrote a change is part of its record, and the parentheses of the
     # agent's line are the one place a model name belongs.
     models = trailer_models(wt, base)
-    text = re.sub(r"^\s*Co-Authored-By:.*$\n?", "", text, flags=re.M | re.I).strip()
+    text = _policy.strip_coauthor(text)
     bad = sorted({m.group(0) for m in _non_public_pattern().finditer(text)})
     if bad:
         return "", ("the message the lander proposes names a model, provider or "
@@ -1891,16 +1878,7 @@ def squash_message(wt: Path, base: str, title: str, msg: str = "", *,
     host = (socket.gethostname() or "").split(".")[0].strip()
     if len(host) > 3 and re.search(r"\b%s\b" % re.escape(host), text, re.I):
         return "", f"the message the lander proposes names this site ({host})"
-    who = f"DELFIN-Agent ({', '.join(models)})" if models else "DELFIN-Agent"
-    return f"{text}\n\nCo-Authored-By: {who} <{agent}>", ""
-
-
-#: ``Co-Authored-By: DELFIN-Agent (<model>) <addr>``, the trailer the
-#: executor writes (api_client._commit_trailer_value).
-_AGENT_MODEL = re.compile(r"^\s*Co-Authored-By:\s*DELFIN-Agent\s*\(([^)\n]{1,80})\)\s*<",
-                          re.M | re.I)
-#: The characters a model name may carry into the published line.
-_MODEL_CHARS = re.compile(r"[^A-Za-z0-9._/:+-]")
+    return _policy.publish_message(text, models, agent), ""
 
 
 def trailer_models(wt: Path, base: str) -> list[str]:
@@ -1909,14 +1887,8 @@ def trailer_models(wt: Path, base: str) -> list[str]:
     Each name is cut to the characters a model id uses, so a commit message
     cannot write a second trailer, a newline or an address through it.
     """
-    out: list[str] = []
     body = git(["log", "--reverse", "--format=%B", f"{base}..HEAD"], wt).stdout
-    for m in _AGENT_MODEL.finditer(body):
-        for name in m.group(1).split(","):
-            name = _MODEL_CHARS.sub("", name.strip())[:60]
-            if name and name not in out:
-                out.append(name)
-    return out[:6]
+    return _policy.model_names(body)
 
 
 # ---------------------------------------------------------------------------
