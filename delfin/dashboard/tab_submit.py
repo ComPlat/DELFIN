@@ -42,6 +42,7 @@ from . import submit_frames as _submit_frames
 from . import submit_css as _submit_css
 from . import submit_fukui as _submit_fukui
 from . import submit_steps as _submit_steps
+from . import submit_plan as _submit_plan
 from . import structure_editor as _structure_editor
 from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
@@ -1548,6 +1549,9 @@ def create_tab(ctx):
                 + html.escape(', '.join(notes)) + '</span>')
 
     # -- ① the job name: a suggestion, never over a name of the user's --
+    _plan_row = _submit_plan.build_row(calculation_widget, control_widget,
+                                       build_method)
+
     def _suggest_name(change=None):
         if _batch_is_the_input():
             suggestion = 'batch'
@@ -1762,6 +1766,7 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         _step('①', 'Molecule'),
         job_name_widget,
+        _plan_row.row,  # the Run plan row: build / selection / GOAT toggles
         # Ketcher's Update (or Fetch it) stands behind the switch it belongs to.
         widgets.HBox([widgets.HTML('<b>Input:</b>'),
                       _editor.submit_input_mode, submit_draw_update_btn],
