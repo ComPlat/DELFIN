@@ -46,7 +46,10 @@ def test_the_committed_map_is_what_the_code_renders():
 def test_every_template_key_has_a_row_in_the_map():
     """No key of the CONTROL template may be missing from the table."""
     keys = wc.control_template_keys()
-    assert len(keys) >= 180, f"the template shrank to {len(keys)} keys -- intended?"
+    # 21.12.2026: 189 -> 173 on purpose: the hyperpol_xTB, tadf_xTB and CO2 blocks
+    # (16 keys) left the big templates for their own small templates in the
+    # calc-type dropdown (CONTROL calctypes).
+    assert len(keys) >= 165, f"the template shrank to {len(keys)} keys -- intended?"
     documented = set(re.findall(r"^\| `([^`]+)` \|", _document(), re.MULTILINE))
     missing = [k for k in keys if k not in documented]
     assert not missing, (

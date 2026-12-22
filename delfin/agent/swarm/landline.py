@@ -169,6 +169,12 @@ def landing(wt, *, run: str = "", tid: str = "", d=None) -> tuple[Path, str, str
             # .final is parked commits past what the landing stage carries,
             # and a record for that stage must not stand for its new commits.
             own = head_of(wt)
+            if own and own != head and contains(Path(wt), head, own):
+                # The asker carries the landing stage (it merged the
+                # finished stage's head and went on): its own HEAD is the
+                # newest head of the line, so it is what is measured. The
+                # stage's record names the older head and is not served.
+                return (Path(wt), own, "", "")
             if not own or not contains(cand, own, head):
                 return (Path(wt), "", stage,
                         f"the landing head of {stage} ({head[:12]}) does not "

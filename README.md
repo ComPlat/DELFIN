@@ -486,6 +486,8 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
 
+`delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
+
 ### Crystal tables
 
 MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.

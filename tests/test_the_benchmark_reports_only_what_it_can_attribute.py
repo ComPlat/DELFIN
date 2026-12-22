@@ -234,3 +234,106 @@ def test_a_suite_that_changed_nothing_prints_nothing(tmp_path, monkeypatch,
                                   "paths_this_run_wrote"])
 def test_the_pieces_are_importable_by_name(name):
     assert callable(getattr(br, name))
+
+
+# ---------------------------------------------------------------------------
+# An attempt's own writes reach the suite's report
+# ---------------------------------------------------------------------------
+
+def _task_that_writes():
+    from delfin.agent import benchmark as bm
+    return bm.Task(
+        id="writes-a-stray", task_class="dashboard_nav", mode="dashboard",
+        prompt="write a file", expected_signals=(), forbidden_signals=(),
+        max_duration_s=10.0, max_cost_usd=0.05, max_tool_calls=4)
+
+
+def test_a_write_an_attempt_recorded_is_attributed_to_the_run(
+        tmp_path, monkeypatch, capsys):
+    """End to end through ``run_suite``: an attempt writes a file outside
+    the fixture workspaces and its audit log records the write.
+
+    The attempt's audit log lives in its scratch home (the guard's
+    redirect), which is removed when the attempt ends; the suite reads its
+    report afterwards. The attempt's paths are handed over inside the
+    guard, so the report names the file as this run's own write instead of
+    "which of them it caused is unknown". Red on the head before this
+    change: the suite read only the account log, found no record in its
+    window, and printed the "unknown" sentence for a file the run wrote.
+    """
+    from delfin.agent import audit_log
+
+    root = tmp_path.resolve()
+    monkeypatch.chdir(root)
+    stray = root / "stray.py"
+    monkeypatch.setattr(br, "checkout_fingerprint", lambda r: {"a": (1, 1)})
+    monkeypatch.setattr(br, "changed_outside_workspaces",
+                        lambda r, before: ["stray.py"])
+
+    def _run_once(engine, prompt, *, max_tokens=4096):
+        stray.write_text("x\n", encoding="utf-8")
+        audit_log.append(audit_log.make_record(
+            tool="write_file", decision="auto", path=str(stray)))
+        return {"text": "done", "tool_calls": [], "input_tokens": 1,
+                "output_tokens": 1, "error": ""}
+
+    account_log = audit_log._default_log_path()
+    br.run_suite([_task_that_writes()], model="test-model",
+                 engine_factory=lambda *a, **k: object(), run_once=_run_once)
+    out = capsys.readouterr().out
+    assert "1 file(s) this run wrote OUTSIDE" in out, out
+    assert "stray.py" in out, out
+    assert "unknown" not in out, out
+    # The attempt's record stayed in its own log, not the account log.
+    assert not account_log.exists() or b"stray.py" not in (
+        account_log.read_bytes())
+
+
+def test_a_single_task_outside_a_suite_keeps_nothing(tmp_path, monkeypatch):
+    """Outside ``run_suite`` there is no collector, so an attempt's paths
+    go nowhere and nothing is shared between unrelated runs."""
+    from delfin.agent import bench_checkout_changes as bcc
+    assert bcc._ATTEMPT_WRITES.get() is None
+    monkeypatch.setattr(bcc, "paths_this_run_wrote",
+                        lambda root, since_ts: {"x.py"})
+    bcc._note_attempt_writes(since_ts="")
+    assert bcc._ATTEMPT_WRITES.get() is None
+
+
+@pytest.mark.parametrize("account, attempts, want", [
+    (None, [], None),
+    (set(), [], set()),
+    (None, [{"a.py"}], {"a.py"}),
+    ({"b.py"}, [{"a.py"}, {"c.py"}], {"a.py", "b.py", "c.py"}),
+])
+def test_the_run_writes_are_the_union_and_none_only_unread(account, attempts,
+                                                           want):
+    from delfin.agent import bench_checkout_changes as bcc
+    assert bcc._run_writes(account, attempts) == want
+
+
+def test_an_attempt_that_was_read_and_wrote_nothing_is_not_unknown(
+        tmp_path, monkeypatch, capsys):
+    """A trace that was read and holds no write is an empty set, not
+    "nobody looked": the changed file is then reported as one nothing in
+    this run wrote, never as "unknown"."""
+    from delfin.agent import audit_log
+
+    root = tmp_path.resolve()
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(br, "checkout_fingerprint", lambda r: {"a": (1, 1)})
+    monkeypatch.setattr(br, "changed_outside_workspaces",
+                        lambda r, before: ["by_someone_else.py"])
+
+    def _run_once(engine, prompt, *, max_tokens=4096):
+        audit_log.append(audit_log.make_record(
+            tool="bash", decision="auto", command="ls",
+            extra={"workspace": str(root), "cwd": str(root)}))
+        return {"text": "done", "tool_calls": [], "input_tokens": 1,
+                "output_tokens": 1, "error": ""}
+
+    br.run_suite([_task_that_writes()], model="test-model",
+                 engine_factory=lambda *a, **k: object(), run_once=_run_once)
+    out = capsys.readouterr().out
+    assert "nothing in this run's trace wrote" in out, out
+    assert "unknown" not in out, out

@@ -1,0 +1,48 @@
+{
+  "maxcore": {
+    "summary": "Memory per core in MB for the ORCA run.",
+    "aliases": ["memory", "ram"]
+  },
+  "PAL": {
+    "summary": "Number of cores PAL parallelises each ORCA job over.",
+    "aliases": ["cores", "parallel"]
+  },
+  "solvent": {
+    "summary": "Solvent for the solvation model, e.g. water or dmso.",
+    "aliases": ["solv", "medium"]
+  },
+  "ESD_modul": {
+    "summary": "Enable the ESD excited-state module (yes/no) with method from 'method'.",
+    "aliases": ["esd", "excited states"]
+  },
+  "method": {
+    "summary": "Pipeline variant: classic, manually or OCCUPIER.",
+    "aliases": ["mode"]
+  },
+  "charge": {
+    "summary": "Total charge of the molecule.",
+    "aliases": ["charge total"]
+  },
+  "functional": {
+    "summary": "ORCA exchange-correlation functional, e.g. B3LYP or PBE0."
+  },
+  "input_file": {
+    "summary": "Input file the pipeline reads geometry and settings from.",
+    "aliases": ["input"]
+  },
+  "SMILES": {
+    "summary": "SMILES string the structure is built from.",
+    "aliases": ["structure", "smi"]
+  },
+  "global_optimizer": {
+    "summary": "Conformer global optimiser: none, GOAT or CREST.",
+    "aliases": ["goat", "crest"]
+  },
+  "oxidation_steps": {
+    "summary": "Oxidation ladder steps; each entry oxidises the complex once."
+  },
+  "reduction_steps": {
+    "summary": "Reduction ladder steps; each entry reduces the complex once."
+  },
+  "_comment": "Curated key text merged over the generated entries by the provider. The generator (CONTROL_FIELD_SPECS + the TEMPLATE parse in delfin.config) stays the source of the name and kind; this file only enriches summary/details/where/aliases for the keys the header card answers about most. Add an entry here only when the generated text needs a richer answer."
+}

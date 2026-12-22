@@ -47,7 +47,7 @@ tasks:
     max_cost_usd: 0.50
     max_tool_calls: 12
 
-  # verified: run_task at delfin/agent/benchmark_runner.py:1450;
+  # verified: run_task at delfin/agent/benchmark_runner.py:1435;
   # Task class at delfin/agent/benchmark.py:323.
   - id: sp1_benchmark_runner_entry
     task_class: pilot

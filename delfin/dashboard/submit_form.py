@@ -62,13 +62,37 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
     "delfin": (48, 4500, "48:00:00"),
     "goat": (12, 600, "24:00:00"),
     "fukui": (4, 3000, "04:00:00"),
+    # The xTB runs are small standalone jobs (docs/CALC_TYPES_MAP.md):
+    # few cores, modest memory, and CO2 rides the full OCCUPIER chain.
+    "hyperpol_xtb": (4, 2000, "12:00:00"),
+    "tadf_xtb": (4, 2000, "12:00:00"),
+    "co2": (48, 4500, "48:00:00"),
 }
 
+#: The CONTROL each calculation kind starts from: the big template for the
+#: DELFIN workflow, the small ones for the independent blocks, and the full
+#: template with the CO2 block for CO2 coordination. Live values, so the
+#: NEW_TEMPLATE_READY switch selects the head each entry shows.
+def calculation_templates() -> Dict[str, str]:
+    from delfin.define import (
+        HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE)
+    return {
+        "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE,
+        "tadf_xtb": TADF_XTB_TEMPLATE,
+        "co2": CO2_COORDINATION_TEMPLATE,
+    }
+
 #: The kinds of run, as the Calculation dropdown offers them.
+#: hyperpol_xTB, tadf_xTB and CO2 coordination are the independent and
+#: CO2 entries behind their own templates (delfin/define.py:
+#: HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE).
 CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("DELFIN workflow (CONTROL.txt)", "delfin"),
     ("Global optimisation only (GOAT / CREST)", "goat"),
     ("Fukui indices", "fukui"),
+    ("xTB hyperpolarizability (sTD-DFT-xTB)", "hyperpol_xtb"),
+    ("xTB TADF screening (sTDA / sTD-DFT)", "tadf_xtb"),
+    ("CO2 coordination", "co2"),
 )
 
 _PAL_LINE = re.compile(r"^\s*PAL\s*=\s*(\d+)\s*$", re.MULTILINE)

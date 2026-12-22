@@ -141,7 +141,7 @@ def test_coverage_counts_the_built_isomers_against_polya():
 def test_a_plain_smiles_reaches_the_judge_through_its_own_pool(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["request"] = request
         seen["pool"] = Path(env["EYE_SMILES_POOL"]).read_text()
         seen["env"] = env
@@ -185,7 +185,7 @@ def test_no_key_or_token_reaches_the_judge_child(monkeypatch):
 def test_the_paper_configuration_reaches_only_the_child(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["env"] = env
         return [{"findings": []}], None
 
@@ -203,13 +203,13 @@ def test_error_paths_answer_and_never_raise(monkeypatch):
     assert "no structure" in wj.judge_xyz("not an xyz", "O")["error"]
     assert "stopped after" in wj.judge_xyz(EX1.read_text(), SMI1, timeout=0.2)["error"]
 
-    def dying_child(request, env, timeout):
+    def dying_child(request, env, timeout, **_kw):
         return [], "the judge ended without an answer (exit 1): Traceback"
 
     monkeypatch.setattr(wj, "_run_judge_child", dying_child)
     assert "without an answer" in wj.judge_xyz(WATER, "O")["error"]
 
-    def raising_child(request, env, timeout):
+    def raising_child(request, env, timeout, **_kw):
         raise OSError("no interpreter")
 
     monkeypatch.setattr(wj, "_run_judge_child", raising_child)

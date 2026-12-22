@@ -51,6 +51,7 @@ from . import solvents as _solvents
 from . import constructor_preview as _constructor_preview
 from . import under_load as _under_load
 from . import weddell_check as _weddell_check
+from . import weddell_run as _weddell_run
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -1160,6 +1161,7 @@ class Editor:
                 'metallogen_button', 'mecobi_button',
                 # The WEDDELL check under the constructors (row, its parts).
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
+                'weddell_stop_button',
                 'weddell_smiles', 'weddell_output',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
@@ -21116,8 +21118,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         tooltip='Judge every frame and put the most realistic first: fewest hard '
                 'problems, then the lowest WEDDELL score. The stepper starts on the best.')
     weddell_sort_button.style.button_color = '#B9DCE6'
+    weddell_stop_button = _weddell_run.weddell_stop_button_widget()
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_smiles],
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_stop_button,
+                      weddell_smiles],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
         weddell_output,
@@ -22161,18 +22165,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     scope=scope, config=_weddell_check.JUDGE_CONFIG)
 
     def _weddell_judge(request, answer, what):
-        """Judge on a thread with the structure on screen; *answer* gets the
-        result -- or the error, in words -- on the interface thread."""
-        shown = coords_widget.value or ''
-
-        def _judge_in_background():
-            try:
-                result = _weddell_check.run_check(shown, **request)
-            except Exception as exc:              # noqa: BLE001 - shown, not raised
-                result = {'error': f'{type(exc).__name__}: {exc}'}
-            schedule_ui_update(answer, result)
-
-        _start_background(_judge_in_background, what)
+        """Judge on a thread with the structure on screen (weddell_run: a live
+        count, a Stop button, one cache per editor); *answer* gets the result."""
+        _weddell_run.start_weddell_run(
+            state, coords_widget.value or '', request, answer=answer, output=weddell_output,
+            stop_button=weddell_stop_button, schedule_ui_update=schedule_ui_update,
+            start_background=_start_background, what=what)
 
     def handle_weddell_check(button):
         # Read-only: the structure on screen (and the tab's ensemble when it
@@ -22213,9 +22211,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             if state.get('weddell_task_id') != task_id:
                 return
             frames = (result.get('full') or {}).get('frames') or []
-            if (result.get('error') or len(frames) != len(isomers)
+            may_sort, said = _weddell_run.sort_verdict(result)
+            if (result.get('error') or len(frames) != len(isomers) or not may_sort
                     or _weddell_ensemble() != isomers):
                 _show_weddell(result)
+                if said and not may_sort:
+                    _set_mol_status(said)
                 return
             order = _weddell_check.order_by_realism(frames)
             if order_structures is not None:
@@ -22224,7 +22225,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state['isomers'] = [isomers[k] for k in order]
                 _isomer_stepped_to(0)
             _show_weddell(_weddell_check.reorder(result, order))
-            _set_mol_status('Frames sorted by WEDDELL: the most realistic first.')
+            _set_mol_status(said)
 
         _weddell_judge(_weddell_request('all'), _apply_order, 'Sorting the frames')
 
@@ -22321,6 +22322,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     best_button.on_click(handle_best)
     weddell_check_button.on_click(handle_weddell_check)
     weddell_sort_button.on_click(handle_weddell_sort)
+    weddell_stop_button.on_click(lambda _b: _weddell_run.stop_weddell_run(
+        state, weddell_output, weddell_stop_button))
     coords_widget.observe(refresh_weddell_row, names='value')
     refresh_weddell_row()          # a box that already holds a structure
     architector_button.on_click(handle_architector)

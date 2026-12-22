@@ -122,3 +122,26 @@ def test_the_predicate_is_the_single_owner(repo):
             callers.add(py.name)
     assert path_hits == 1, f"the marker path is built in {path_hits} places"
     assert callers >= {"stages.py", "cli_swarm.py", "mcp_server.py"}, callers
+
+
+def test_a_closed_lander_is_not_held_again_every_tick(repo, monkeypatch):
+    """RED on main: field case 2026-12-22. Two closed runs whose lander had
+    repeating findings wrote ``land_selfcheck_held`` on EVERY tick (about
+    5000 events each), because the self-check hold never asked the marker:
+    it re-read the last result, appended to ``landtest_seen`` and recorded
+    the hold again. A closed run is answered "closed" with no event, no
+    resume and no write, and it never goes final."""
+    recorded, resumed = [], []
+    monkeypatch.setattr(wave, "record", lambda run, kind, tid, **kw:
+                        recorded.append(kind))
+    monkeypatch.setattr(wave, "resume", lambda *a, **kw: resumed.append(a))
+    monkeypatch.setattr(stages, "_clean_for_head",
+                        lambda run, tid, wt: (False, "same finding"))
+    monkeypatch.setattr(stages, "_measured",
+                        lambda run, tid: {"findings": ["same finding"]})
+    (repo.root / RUN / "zz-land.closed").write_text("closed by hand\n")
+    seen = repo.root / RUN / f"{TID}.landtest_seen"
+    row = stages._self_check_hold(RUN, TID, repo.root)
+    assert row and "closed" in row["did"], row
+    assert not recorded and not resumed, (recorded, resumed)
+    assert not seen.exists(), "a closed run still counts its findings"

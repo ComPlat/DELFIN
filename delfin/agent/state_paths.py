@@ -1141,20 +1141,17 @@ PROJECT_LEAVES: dict[str, str] = {
 #: bench's own results directory and run lock are the bench's, not the
 #: attempt's: both are written outside the guard.
 #:
-#: The audit log stays real too, for the opposite reason: it is where
-#: the bench READS after the attempt. The gate denials an attempt cost
-#: and the paths it wrote are both counted from the audit log once the
-#: guard has closed -- and for one night they were counted from a
-#: scratch log that no longer existed, so every block reported "denials
-#: not observed" and the cost axis went dark (2026-09-11). The log does
-#: not reach a prompt on its own, and its records carry the workspace
-#: they were made in, so an attempt's lines never read as the user's.
+#: The audit log is NOT kept: an attempt writes its own log, signed by
+#: its own scratch trust store. Kept, it put scratch-signed records into
+#: the account log (archived weeks W46-W50; ``audit_ownership`` now
+#: refuses that write). The bench counts an attempt's gate denials from
+#: the attempt's own log while the guard is still up
+#: (``benchmark_runner._run_task_once``), before the scratch home goes.
 KEPT_BY_A_LIVE_RUN: frozenset[tuple[str, str]] = frozenset({
     ("delfin.agent.hooks_editor", "_USER_SETTINGS"),
     ("delfin.agent.kit_settings", "USER_SETTINGS_PATH"),
     ("delfin.agent.benchmark", "_DEFAULT_RUNS_DIR"),
     ("delfin.agent.benchmark_runner", "_RUN_LOCK_DIR"),
-    ("delfin.agent.audit_log", "_default_log_path"),
     # What earlier runs learned about the models: a live attempt runs with
     # the user's provider and should not re-probe every window from the
     # wire. It is redirected for the SUITE (see USER_STATE_SINKS), which is

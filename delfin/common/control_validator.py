@@ -1765,7 +1765,13 @@ def _as_method(value: Any) -> str:
     text = str(value or "").strip().lower()
     if text in {"classic", "manually", "occupier"}:
         return text
-    raise ValueError("must be one of: classic, manually, OCCUPIER")
+    if text == "none":
+        # A calculation that runs one independent module only (hyperpol_xTB,
+        # tadf_xTB): no OCCUPIER/classic/manually chain. cli.py's method gate
+        # reads 'none' and skips the DFT phases (cli.py method_lower in
+        # {'', 'none', 'esd'} -> method_token None).
+        return "none"
+    raise ValueError("must be one of: classic, manually, OCCUPIER, none")
 
 
 def _as_esd_modus(value: Any) -> str:
@@ -3087,7 +3093,7 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     knowingly or carry defaults, and warning about them would be noise
     (QS ruling, CT1 wave 24).
 
-    The three findings, each traced to where its contradiction bites:
+    The four findings, each traced to where its contradiction bites:
 
     1. ``solvent`` without ``implicit_solvation_model`` -- the solvation
        keyword builder returns "" with no word (delfin/common/solvation.py:31-32)
@@ -3199,6 +3205,26 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
                 f"they are read by the OCCUPIER workflow only and are inert here "
                 f"(method is what selects the workflow, delfin/common/control_validator.py:2188)."
             )
+
+    # 4. co2_coordination=on under an explicit non-OCCUPIER method -- the CO2
+    # setup reads spin and geometry artifacts only the OCCUPIER phase writes
+    # (.delfin_occ_auto_state.json from delfin/occupier_auto.py:135,
+    # <species>_OCCUPIER/OCCUPIER.txt from delfin/co2/chain_setup.py:83-92,
+    # job_dir/<species>.xyz copied inside run_occuper_phase only,
+    # delfin/workflows/pipeline.py:327-331). A classic or manually run
+    # spends its whole DFT chain and then the CO2 setup aborts with
+    # "Could not determine multiplicity for species ..." because all three
+    # sources are empty (delfin/co2/chain_setup.py:371-375).
+    co2 = str(config.get("co2_coordination", "") or "").strip().lower()
+    if method and method != "occupier" and co2 == "on":
+        notes.append(
+            f"co2_coordination=on but method={method}: the CO2 setup reads its "
+            f"spin and geometry artifacts from the OCCUPIER phase only, so this "
+            f"run reaches the CO2 step without them and aborts with \"Could not "
+            f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
+            f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
+            f"Set method=OCCUPIER to feed the CO2 setup."
+        )
 
     return notes
 

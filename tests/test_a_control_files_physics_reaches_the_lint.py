@@ -69,6 +69,12 @@ def _control_text(**overrides: str) -> str:
 
     text = TEMPLATE
     for key, value in {**_BASE, **overrides}.items():
+        # hyperpol_xTB, tadf_xTB and co2_coordination left the big template
+        # (the calc types wave): their blocks live in the small/CO2 templates
+        # now. A key the template no longer writes is simply absent -- the
+        # run's config merge fills it from the template defaults.
+        if not re.search(rf"(?m)^{re.escape(key)}\s*=.*$", text):
+            continue
         text, count = re.subn(
             rf"(?m)^{re.escape(key)}\s*=.*$", f"{key}={value}", text
         )

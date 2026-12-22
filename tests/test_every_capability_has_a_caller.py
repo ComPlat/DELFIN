@@ -228,15 +228,37 @@ def measured():
     return defs, unmounted, in_suite
 
 
+def _ledger_rows():
+    """The ledger suite's own row parser, loaded from ``tests/`` by path.
+
+    ``tests/`` is not an importable package, so there is no import statement
+    to write -- the same route ``tests/test_the_metrics_scan_agrees_with_the_ratchet.py``
+    already takes to this module. The point is that the ledger's row format
+    has ONE reader: the suite that checks the anchors owns it, and this census
+    asks it rather than splitting the same columns a second way.
+    """
+    global _LEDGER_ROWS
+    if _LEDGER_ROWS is None:
+        import importlib.util
+        path = (Path(__file__).resolve().parent
+                / "test_the_unmounted_ledger_points_at_live_code.py")
+        spec = importlib.util.spec_from_file_location("_the_ledger_suite", path)
+        if spec is None or spec.loader is None:      # pragma: no cover
+            raise RuntimeError(f"the ledger suite is not loadable: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LEDGER_ROWS = module._rows
+    return _LEDGER_ROWS
+
+
+#: The loaded parser, memoised: loading the module runs its ``ROOT`` arithmetic
+#: once, and every caller wants the same function.
+_LEDGER_ROWS = None
+
+
 def _baseline() -> dict[str, str]:
-    rows: dict[str, str] = {}
-    for line in BASELINE.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        tier, name, _where = line.split("\t")
-        rows[name] = tier
-    return rows
+    """``{name: tier}`` from the ledger fixture, through the suite's parser."""
+    return {name: tier for tier, name, _path in _ledger_rows()(BASELINE)}
 
 
 def test_the_baseline_file_is_readable():

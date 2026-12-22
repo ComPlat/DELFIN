@@ -60,7 +60,7 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
 def test_the_best_judge_reaches_the_child_with_every_added_switch(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["env"] = env
         return [{"findings": []}], None
 

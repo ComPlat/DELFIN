@@ -1,0 +1,23 @@
+{
+  "cleanup": {"aliases": ["scratch", "tidy", "artifacts"]},
+  "stop": {"aliases": ["kill", "halt", "cancel"]},
+  "co2": {"aliases": ["coordinator", "template"]},
+  "chat": {"aliases": ["session", "conversation"]},
+  "run": {"aliases": ["turn", "agent turn"]},
+  "doctor": {"aliases": ["health", "prerequisites", "diagnose"]},
+  "audit": {"aliases": ["hash chain", "verify log"]},
+  "bench": {"aliases": ["benchmark", "suite", "score"]},
+  "verify": {"aliases": ["manifest", "re-derive"]},
+  "replay": {"aliases": ["re-run verify"]},
+  "swarm start": {"aliases": ["launch swarm", "run swarm"]},
+  "swarm status": {"aliases": ["swarm jobs", "swarm state"]},
+  "swarm stop": {"aliases": ["cancel swarm"]},
+  "/submit": {"summary": "Submit job from current Submit tab state"},
+  "/batch": {"aliases": ["bulk", "many folders"]},
+  "/recalc": {"aliases": ["rerun", "smart recalc"]},
+  "/control": {"aliases": ["CONTROL.txt", "settings"]},
+  "/analyze": {"aliases": ["inspect", "results"]},
+  "/compact": {"aliases": ["summarize", "tokens"]},
+  "/cost": {"aliases": ["price", "spend"]},
+  "/skills": {"aliases": ["playbooks", "slash list"]}
+}

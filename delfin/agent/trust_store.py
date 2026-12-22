@@ -367,6 +367,21 @@ def write_record(name: str, data: dict) -> bool:
         return False
 
 
+def key_id(key: Optional[bytes]) -> str:
+    """The public identifier of ``key``: which key signed a record.
+
+    Audit records carry it as ``kid`` inside their signed bytes. It is a
+    hint, not evidence: on a record whose signature fails, any ``kid`` can
+    have been written by whoever changed it (``audit_ownership``). The
+    identifier is a 16-hex-digit SHA-256 prefix of the key: stable, and
+    knowing it does not help forge the signature it names.
+    """
+    if key is None:
+        return ""
+    return hashlib.sha256(key).hexdigest()[:16]
+
+
 __all__ = ["STORE_NAME", "home_store_dir", "store_dir", "ensure_store_dir",
            "account_key", "derived_key", "mac", "check_mac",
-           "forget_cached_keys", "read_record", "write_record"]
+           "forget_cached_keys", "read_record", "write_record",
+           "key_id"]

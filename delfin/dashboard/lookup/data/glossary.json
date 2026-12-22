@@ -1,0 +1,124 @@
+{
+  "_comment": "Curated glossary: the terms a DELFIN user meets, one short entry each. Keys are entry names; 'summary', 'details', 'where' and 'aliases' are the Entry fields. Aliases link each term to the CONTROL keys and tabs a user meets it in. No CSD/CCDC data, no unpublished numbers.",
+
+  "OCCUPIER": {
+    "summary": "DELFIN's workflow for spin states and oxidation sequences of a metal complex: parity-based sequences, selection rules, one spin per step.",
+    "details": "OCCUPIER keeps its own spin sequences and selection rules; GUPPY feeds it geometries. CONTROL: OCCUPIER_method, OCCUPIER_compare, OCCUPIER_SP_IN_WINDOW.",
+    "where": "CONTROL.txt — OCCUPIER_* keys; the Submit Job tab (OCCUPIER submit buttons)",
+    "aliases": ["spin workflow", "occupier method", "oxidation"]
+  },
+  "GUPPY": {
+    "summary": "DELFIN's geometry search: builds isomer/conformer ensembles (runs, seeds, RMSD and energy windows) and hands them to OCCUPIER for spin.",
+       "details": "GUPPY = geometry, OCCUPIER = spin. CONTROL keys: GUPPY_RUNS, GUPPY_GOAT, GUPPY_PARALLEL_JOBS, GUPPY_SEED, GUPPY_START_STRATEGY, GUPPY_MAX_ISOMERS, GUPPY_RMSD_CUTOFF, GUPPY_ENERGY_WINDOW_KCAL.",
+    "where": "CONTROL.txt — GUPPY_* keys; the Submit Job tab (SUBMIT GUPPY)",
+    "aliases": ["geometry search", "guppy runs"]
+  },
+  "WEDDELL": {
+    "summary": "DELFIN's structure judge: rates built isomer/conformer candidates and picks among frames; as good as the best single tool at a third of the cost.",
+    "details": "WEDDELL picks among frames the funnel rates equal; MANTA2 then comes first as tie preference. Configurations: best (default), default, paper_2026.",
+    "where": "CONTROL.txt — SMILES_CONVERTER=AUTO/BEST and WEDDELL selection keys; the Builder tab",
+    "aliases": ["judge", "structure judge", "selection"]
+  },
+  "MANTA": {
+    "summary": "DELFIN's metal-complex ensemble builder: isomers + conformers from a SMILES, with hapticity handling and deterministic seeds.",
+    "details": "MANTA builds from the SMILES as written (charge-separated dative form). Keys: MANTA_SEEDS, MANTA_NUM_CONFS, MANTA_MAX_ISOMERS, MANTA_HAPTO, MANTA_MULTIPLICITIES, MANTA_REFINE. MANTA2 is the current generation.",
+    "where": "CONTROL.txt — MANTA_* keys; the Submit Job tab converter dropdown",
+    "aliases": ["manta2", "ensemble builder", "metal complex builder"]
+  },
+  "AUTO": {
+    "summary": "Converter mode that builds with MANTA2 + Molassembler and lets WEDDELL pick the winner — the measured pair, no manual choice.",
+    "details": "AUTO_THOROUGH adds rxembed for CN 7+ and hapticity cases. AUTO builds and runs the selection funnel; you never pick a construction yourself.",
+    "where": "CONTROL.txt — SMILES_CONVERTER=AUTO; docs/CONSTRUCTOR_FUNNEL.md",
+    "aliases": ["auto thorough", "auto_thorough"]
+  },
+  "BEST": {
+    "summary": "Converter mode that builds what the best-version resolver names — today MANTA2, quality extreme, the complete construction.",
+    "details": "BEST resolves the best shipped MANTA build (delfin/common/best_version.py) and builds exactly that; like AUTO it runs the selection funnel.",
+    "where": "CONTROL.txt — SMILES_CONVERTER=BEST",
+    "aliases": ["best version", "best construction"]
+  },
+  "funnel": {
+    "summary": "One funnel behind every constructor: build -> SELECTION -> screen -> opt -> refine. Every SMILES route goes through it.",
+    "details": "Screen orders by energy or by WEDDELL rank; the funnel names a winner or says when it cannot (MANTA_MULTIPLICITIES=auto tries only one). STANDARD is the agreed default funnel.",
+    "where": "CONTROL.txt — MANTA_SCREEN, MANTA_SCREEN_KEEP, MANTA_OPT, MANTA_REFINE; docs/CONSTRUCTOR_FUNNEL.md",
+    "aliases": ["constructor funnel", "selection funnel", "stages"]
+  },
+  "frames": {
+    "summary": "The spin/geometry candidates a metal complex produces: one frame per (isomer, conformer, multiplicity) combination the funnel tried.",
+    "details": "Frames are what WEDDELL ranks and the funnel screens; spin-carrying frames are listed under GFN2 in MANTA_SPIN_WINDOW as a hint, not a decision.",
+    "where": "CONTROL.txt — MANTA_SCREEN, MANTA_RANK; the Calculations tab output",
+    "aliases": ["candidate frames", "ensemble frames"]
+  },
+  "isomers": {
+    "summary": "Same formula, different connectivity or arrangement: linkage, coordination and geometric isomers a build can produce.",
+    "details": "GUPPY_START_STRATEGY starts from isomers (or isomers+random); MANTA_MAX_ISOMERS and GUPPY_MAX_ISOMERS cap how many are built.",
+    "where": "CONTROL.txt — GUPPY_MAX_ISOMERS, MANTA_MAX_ISOMERS, GUPPY_START_STRATEGY",
+    "aliases": ["isomer", "linkage isomers", "coordination isomers"]
+  },
+  "conformers": {
+    "summary": "Different shapes of the same isomer: rotations and distortions, sampled by seeds and RMSD cutoffs, ranked by energy window.",
+    "details": "MANTA_NUM_CONFS sets the count per isomer; GUPPY_RMSD_CUTOFF and GUPPY_ENERGY_WINDOW_KCAL prune the ensemble; conformer search proper runs GOAT/CREST (MANTA_REFINE).",
+    "where": "CONTROL.txt — MANTA_NUM_CONFS, GUPPY_RMSD_CUTOFF, MANTA_REFINE",
+    "aliases": ["conformer", "conformers", "ensemble"]
+  },
+  "CShM": {
+    "summary": "Continuous Shape Measure: how far a coordination polyhedron is from the ideal Platonic shape, 0 = ideal. Given per candidate in WEDDELL's verdict.",
+    "details": "Lower is closer to the reference polyhedron (e.g. octahedron, square planar). Used to compare coordination geometry across isomers, never a force or an energy.",
+    "where": "WEDDELL selection output; the Builder tab verdict cards",
+    "aliases": ["continuous shape measure", "shape measure", "polyhedron distortion"]
+  },
+  "hapticity": {
+    "summary": "How many atoms of a ligand bind to the metal at once (eta-n): a ring can slip from eta-6 to eta-4 and change the whole geometry.",
+    "details": "MANTA handles hapticity cases; MANTA_HAPTO=auto/on/off controls it, and AUTO_THOROUGH adds rxembed for CN 7+ and hapticity builds.",
+    "where": "CONTROL.txt — MANTA_HAPTO; the Builder tab",
+    "aliases": ["hapto", "eta", "ring slip"]
+  },
+  "spin states": {
+    "summary": "The multiplicities a metal complex can take (singlet, triplet, quintet, ...); DELFIN tries them through the funnel and OCCUPIER orders them.",
+    "details": "MANTA_MULTIPLICITIES lists what is tried (e.g. 1,3,5) or auto for one state; spin-carrying frames are a GFN2 hint, not a decision. Plain GFN2 orders spin states badly.",
+    "where": "CONTROL.txt — MANTA_MULTIPLICITIES, MANTA_RANK_MULTIPLICITY; OCCUPIER_* keys",
+    "aliases": ["multiplicity", "multiplicities", "spin", "singlet", "triplet"]
+  },
+  "broken symmetry": {
+    "summary": "A UKS trick for antiferromagnetic coupling: mix alpha and beta spin so opposite metal centres can carry opposite spins in one calculation.",
+    "details": "DELFIN runs broken-symmetry steps inside OCCUPIER sequences (OCCUPIER stage); a broken-symmetry solution needs spin-contamination checks before the numbers are read.",
+    "where": "CONTROL.txt — OCCUPIER broken-symmetry stage keys; the OCCUPIER workflows",
+    "aliases": ["broken_sym", "bs state", "antiferromagnetic", "UKS mixing"]
+  },
+  "ESD": {
+    "summary": "DELFIN's excited-state workflow: absorption spectra, UV/Vis, TDDFT excited states and the deactivation paths around them.",
+    "details": "CONTROL: TDDFT_nroots, TDDFT_TDA, TDDFT_SOC, properties_of_interest (S0/S1/T1), states. IMAG treats excited states of the ESD module when IMAG=yes.",
+    "where": "CONTROL.txt — TDDFT_* keys, properties_of_interest; the Submit Job tab (ESD workflow)",
+    "aliases": ["excited states", "tddft", "uv-vis", "absorption"]
+  },
+  "IMAG": {
+    "summary": "DELFIN's imaginary-mode workflow: takes a converged optimisation with an imaginary frequency off the saddle and walks it downhill.",
+    "details": "IMAG_scope (initial/all), IMAG_sp_energy_window, IMAG_max_rounds. Excited states of the ESD module are always treated when IMAG=yes. A converged run with an imaginary mode is IMAG's case, not a repair job.",
+    "where": "CONTROL.txt — IMAG_* keys; delfin --imag",
+    "aliases": ["imaginary frequency", "imaginary mode", "saddle point", "downhill"]
+  },
+  "GOAT": {
+    "summary": "ORCA's conformer/isomer global search: DELFIN's refinement stage for ensembles (MANTA_REFINE=goat) and the GOAT-only submit route.",
+    "details": "GOAT where ORCA is installed, CREST otherwise; GUPPY_GOAT tunes how much GUPPY leans on it. SUBMIT ONLY GOAT runs the search alone (Species delta default -2).",
+    "where": "CONTROL.txt — MANTA_REFINE, GUPPY_GOAT; the Submit Job tab (SUBMIT ONLY GOAT)",
+    "aliases": ["goat search", "global minimum search", "crest"]
+  },
+  "xTB": {
+    "summary": "The semi-empirical tight-binding program DELFIN uses for cheap pre-optimisation, screening and the hyperpol/TADF screening stages.",
+    "details": "MANTA_OPT=xtb optimises frames cheaply before DFT; hyperpol_xTB and tadf_xTB run xTB screening workflows. DELFIN verifies the xtb binary before using it.",
+    "where": "CONTROL.txt — MANTA_OPT, hyperpol_xTB, tadf_xTB; the Submit Job tab",
+    "aliases": ["xtb screening", "gfn2", "semi-empirical"]
+  },
+  "g-xTB": {
+    "summary": "The greedy variant of xTB, approximating wB97M-V/def2-TZVPPD at GFN2-like speed; needs the separate g-xTB build installed.",
+    "details": "An ordinary xtb accepts the --gxtb flag but silently runs GFN2, so DELFIN verifies the binary before using it. In the MANTA cheap stage gxtb is one single-point choice per (frame, multiplicity).",
+    "where": "CONTROL.txt — the cheap-stage single point (none|clash|gfnff|gfn0|gfn1|gfn2|gxtb)",
+    "aliases": ["gxtb", "greedy xtb", "g-xTB build"]
+  },
+  "r2SCAN-3c": {
+    "summary": "A cheap composite DFT method: regularised SCAN plus the 3c cost trio (small basis, dispersion, gCP corrections) — geometry and screening near hybrid quality at a fraction of the cost.",
+    "details": "In DELFIN's method table and in the ensemble workflows (CENSO-style refinement); Grimme, Hansen, Ehlert, Mewes, J. Chem. Phys. 154, 064103 (2023).",
+    "where": "CONTROL.txt — method keys; the Submit Job tab method choice",
+    "aliases": ["r2scan3c", "r2 scan 3c", "composite method"]
+  }
+}

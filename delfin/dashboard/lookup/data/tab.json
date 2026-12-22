@@ -1,0 +1,13 @@
+{
+  "_comment": "Curated tab text merged over the generated entries by the provider. Keys are tab names; 'summary', 'details', 'where' and 'aliases' override the generated values. Add a tab here only when the generated text needs a richer explanation — the generator stays the source of the name and kind.",
+  "Home": {
+    "summary": "Start here: run controls, the HOME-usage chip and the dashboard-wide shortcuts.",
+    "where": "Dashboard — the first tab, always open on start",
+    "aliases": ["start", "overview"]
+  },
+  "Help": {
+    "summary": "The full reference: every CONTROL key with default and allowed values, and the tab guide.",
+    "where": "Dashboard — the Help tab, or pick a key in the header search",
+    "aliases": ["reference", "docs"]
+  }
+}

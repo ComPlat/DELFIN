@@ -7394,12 +7394,12 @@ def figure_coverage_caveat(
     try:
         flags = scan_answer_for_unledgered_figures(
             text, user_text=user_text, prior_text=prior_text, token=token)
-        if not flags:
-            return ""
+        # Both cases: a produced figure is exactly the one to say where from.
+        from . import verify_guard_sources as _src
         # Named rather than described: the reader can act on "rows 1-5 of
         # 26" and cannot act on "the read was incomplete".
         windows = sorted({f.window for f in figure_ledger(token)
                           if f.partial and f.window})
-        return figure_caveat(flags, windows)
+        return figure_caveat(flags, windows) + _src.answer_sources(text)
     except Exception:
         return ""

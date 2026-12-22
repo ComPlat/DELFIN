@@ -160,3 +160,30 @@ def test_validate_control_config_reports_the_findings_non_blocking():
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__]))
+
+
+# ---------------------------------------------------------------- case 4
+
+def test_co2_on_under_explicit_classic_warns():
+    """co2_coordination=on needs the OCCUPIER phase's artifacts; classic
+    never writes them (cross-key finding 4, control_validator.py:3192-3210)."""
+    notes = _notes({"method": "classic", "co2_coordination": "on"})
+    assert any("co2_coordination=on" in n and "classic" in n for n in notes), notes
+
+
+def test_co2_on_under_occupier_does_not_warn():
+    """method=OCCUPIER is the one method that feeds the CO2 setup -- no
+    contradiction, no note."""
+    assert _notes({"method": "OCCUPIER", "co2_coordination": "on"}) == []
+
+
+def test_co2_off_under_classic_does_not_warn():
+    """The trap only exists when the CO2 setup actually runs (co2_coordination
+    is the shipped template default off)."""
+    assert _notes({"method": "classic", "co2_coordination": "off"}) == []
+
+
+def test_co2_on_with_method_unset_does_not_warn():
+    """method empty means the runner gate picks the chain later; the advisory
+    only speaks about an explicit non-OCCUPIER method."""
+    assert _notes({"method": "", "co2_coordination": "on"}) == []

@@ -431,7 +431,12 @@ def _strip_sequence_profiles(text: str, fallback_end_markers: tuple[str, ...]) -
         return text
     end = _sequence_profiles_end(text, start)
     if end is None:
-        return _strip_section(text, "OCCUPIER_sequence_profiles:", fallback_end_markers)
+        # No ``<deltas>=[...]`` literal found: the fallback markers below
+        # would otherwise cut to the end of the file and take keys that
+        # follow the sequence block (CO2 coordination, thermodynamics) with
+        # it. Keeping the section is the safe reading -- the sequence block
+        # stays in the text and nothing behind it is lost.
+        return text
     # take a separator line that is left dangling behind the block with it
     rest = text[end:]
     newline = rest.find("\n")

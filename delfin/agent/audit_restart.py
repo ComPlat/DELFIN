@@ -146,6 +146,10 @@ def restart(reason: str, *, continues: Optional[str] = None,
     if why:
         raise RestartRefused(f"{why}; restarting the audit chain is a "
                              "person's act, run from their own terminal")
+    path = Path(log_path or _al._default_log_path())
+    from .audit_ownership import refusal_note
+    if note := refusal_note(path):
+        raise RestartRefused(note)
     if _al._audit_key() is None:
         # Unsigned, a restart record is one any process of the account can
         # write: edit the log, restart, delete the closed log, and the new
@@ -154,7 +158,6 @@ def restart(reason: str, *, continues: Optional[str] = None,
                              "trust store is refused or unreadable), so the "
                              "restart record could not be signed; fix the "
                              "trust store first (`delfin-agent doctor`)")
-    path = Path(log_path or _al._default_log_path())
     cont = Path(continues).expanduser() if continues else None
     if cont is not None:
         if os.path.realpath(cont) == os.path.realpath(path):
