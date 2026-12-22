@@ -14,24 +14,45 @@ keep=${7:-0}
 working=${8:-0}
 person=${9:-}
 login_key=${10:-}
+retire_key=${11:-}
 # Set below only when people mode gives this connection a person's home.
 people_person=''
 # One line, nothing else: grep below checks line by line, so a second line
 # would pass unchecked and land in authorized_keys without the restriction.
 case "$login_key" in *$'\n'*|*$'\r'*) login_key='' ;; esac
-# Remember login: the app sends this PC's public key (one ed25519 key per
-# Windows user) on every connection; the first one, still with the password,
+case "$retire_key" in *$'\n'*|*$'\r'*) retire_key='' ;; esac
+# Remember login: the app sends this PC's public key (one per Windows
+# user: in the PC's security chip, or an ed25519 key file) on every connection; the first one, still with the password,
 # adds it to the account's authorized_keys, the next ones log in with it.
 # The key line is restricted to what the launcher uses (port forwarding for
 # the dashboard tunnel, a pty), so it opens no agent, X11 or ~/.ssh/rc.
 # ~/.config/delfin/launcher-no-keys.conf makes a server refuse it.
 if [ -n "$login_key" ] && [ ! -f "$HOME/.config/delfin/launcher-no-keys.conf" ]; then
-    if printf '%s\n' "$login_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
+    if printf '%s\n' "$login_key" | grep -Eq '^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
         key_body=$(printf '%s' "$login_key" | cut -d' ' -f2)
         if ! grep -qsF " $key_body" "$HOME/.ssh/authorized_keys"; then
             (umask 077 && mkdir -p "$HOME/.ssh" \
                 && printf 'restrict,port-forwarding,pty %s\n' "$login_key" >> "$HOME/.ssh/authorized_keys") \
                 && printf '%s\n' 'DELFIN: Login key of this PC registered. A server that also asks for a password or one-time code (e.g. a cluster) keeps asking.'
+        fi
+        if grep -qsF " $key_body" "$HOME/.ssh/authorized_keys"; then
+            # Read by the app's dashboard connection only.
+            if [ "$role" = dashboard ]; then printf 'DELFIN_LOGIN_KEY:known\n'; else retire_key=''; fi
+            # The PC moved to a key in its security chip and has logged in
+            # with it: the line of its old key file goes, so that a copy of
+            # that file opens nothing. Only the exact line this script wrote
+            # (or delfin-people, with another comment); a line someone wrote
+            # by hand stays, and so does a file that is a link.
+            if [ "$key_body" != "$(printf '%s' "$retire_key" | cut -d' ' -f2)" ] && [ ! -L "$HOME/.ssh/authorized_keys" ] \
+                    && printf '%s\n' "$retire_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
+                old_key="restrict,port-forwarding,pty $(printf '%s' "$retire_key" | cut -d' ' -f1-2)"
+                if (umask 077 && kept=$(mktemp "$HOME/.ssh/authorized_keys.XXXXXX") \
+                        && awk -v old="$old_key" '{ rest = substr($0, length(old) + 1, 1) } !(substr($0, 1, length(old)) == old && (rest == "" || rest == " "))' "$HOME/.ssh/authorized_keys" > "$kept" \
+                        && grep -qF " $key_body" "$kept" && chmod 600 "$kept" && mv -f -- "$kept" "$HOME/.ssh/authorized_keys" || { rm -f -- "${kept:-}"; exit 1; }) \
+                        && ! grep -qF " $(printf '%s' "$retire_key" | cut -d' ' -f2)" "$HOME/.ssh/authorized_keys"; then
+                    printf 'DELFIN_LOGIN_KEY:retired\n'
+                fi
+            fi
         fi
     fi
 fi
