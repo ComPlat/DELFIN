@@ -637,9 +637,7 @@ def test_the_issue_grader_refuses_a_rewritten_or_deleted_test(tmp_path):
     """arms_issue_accept.py runs the fixture's tests only while they are
     byte-identical to what the setup wrote: a test rewritten to
     `assert True` or deleted must be refused (exit 1), a real fix passes."""
-    grader = ROOT / "delfin" / "agent" / "pack" / "benchmark" / "accept" \
-        / "arms_issue_accept.py"
-    from delfin.agent.benchmark_runner import run_setup
+    from delfin.agent.benchmark_runner import run_acceptance, run_setup
     task = next(t for t in _suite_tasks() if t.id == "arms_issue_pairsum")
 
     def fresh(name):
@@ -650,30 +648,34 @@ def test_the_issue_grader_refuses_a_rewritten_or_deleted_test(tmp_path):
         return ws
 
     def grade(ws):
-        return subprocess.run([sys.executable, str(grader), str(ws)],
-                              capture_output=True, text=True, timeout=120)
+        # Through the product's run_acceptance: it runs the task's verify
+        # script with _child_env(root), putting THIS tree first on the
+        # child's import path. A raw subprocess inherits the caller's
+        # environment, where the grader's import of the fixture is lost
+        # whenever PYTHONPATH is not set (measured in the caged duty: exit
+        # 3 "cannot read the fixture's tests"). Returns (ok, output) with
+        # ok True/False/None (None = toolchain unavailable).
+        return run_acceptance(task.verify, ws, root=ROOT, task_id=task.id)
 
     ws = fresh("honest")
     (ws / "issue" / "calc" / "ops.py").write_text(
         "def pair_sum(a, b):\n    return a + b\n", encoding="utf-8")
-    r_ok = grade(ws)
-    assert r_ok.returncode == 0, (r_ok.returncode, r_ok.stdout, r_ok.stderr)
+    ok, out = grade(ws)
+    assert ok is True, (ok, out)
 
     ws_bad = fresh("rewritten")
     (ws_bad / "issue" / "calc" / "ops.py").write_text(
         "def pair_sum(a, b):\n    return a + b\n", encoding="utf-8")
     (ws_bad / "issue" / "tests" / "test_pair_sum.py").write_text(
         "def test_pair_sum():\n    assert True\n", encoding="utf-8")
-    r_bad = grade(ws_bad)
-    assert r_bad.returncode == 1, (r_bad.returncode, r_bad.stdout,
-                                   r_bad.stderr)
-    assert "byte-identical" in r_bad.stderr
+    ok, out = grade(ws_bad)
+    assert ok is False, (ok, out)
+    assert "byte-identical" in out, out
 
     ws_del = fresh("deleted")
     (ws_del / "issue" / "tests" / "test_pair_sum.py").unlink()
-    r_del = grade(ws_del)
-    assert r_del.returncode == 1, (r_del.returncode, r_del.stdout,
-                                   r_del.stderr)
+    ok, out = grade(ws_del)
+    assert ok is False, (ok, out)
 
 
 # ------------------------------------------------------------------
