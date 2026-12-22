@@ -501,14 +501,18 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
             "files": chosen, **common, "active": active, **stats}
 
 
-def select_commits(repo: Path, base: str, head: str, shards: int) -> dict:
+def select_commits(repo: Path, base: str, head: str, shards: int,
+                   always_run: list[str] | None = None) -> dict:
+    """The selection for two commits. ``always_run`` replaces the patterns
+    of HEAD's always-run.txt (for replaying old commits under today's
+    list)."""
     head_sha = _git(repo, "rev-parse", head).strip()
     base_sha = _git(repo, "rev-parse", base).strip()
     changed = changed_paths(repo, base_sha, head_sha)
     files = tracked_files(repo, head_sha)
     texts = read_blobs(repo, head_sha, [f for f in files if f.endswith(".py")])
-    always = always_run_patterns(read_blobs(
-        repo, head_sha, [".github/ci/always-run.txt"]).get(
+    always = always_run if always_run is not None else always_run_patterns(
+        read_blobs(repo, head_sha, [".github/ci/always-run.txt"]).get(
             ".github/ci/always-run.txt", ""))
     durations = json.loads(read_blobs(
         repo, head_sha, [".github/ci/test-durations.json"])[
