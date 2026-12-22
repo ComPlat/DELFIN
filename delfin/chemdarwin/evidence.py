@@ -112,6 +112,14 @@ def write_evidence(record: dict, work_root: Path,
       the winner;
     * ``superseded/<stem>.json`` -- a displaced elite, with the reason.
 
+    Prior art: ``run.Run`` (run.py:158) and ``Run.record`` (run.py:376)
+    are the run and its own record -- ``best_smiles``, ``budget_used``,
+    ``cache_hits``, ``generations``, ``operators`` are that record's
+    fields, read back here by name because the evidence is the run's
+    consumer, not a second writer of it.  ``write_evidence`` reads what
+    ``Run.execute()`` returned and lays out a tree; it does not re-run,
+    re-collect, or re-record the run.
+
     Returns the manifest path.
     """
     evidence_root = Path(work_root) / "evidence"
