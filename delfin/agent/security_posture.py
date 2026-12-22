@@ -121,7 +121,7 @@ TAMPERED = "tampered"
 #: either way, and refusing costs a restart where accepting loses a run.
 _TAMPER_KINDS = frozenset({
     "chain", "mac", "unparseable", "unchained", "link", "head", "anchor",
-    "head_at_write", "unreadable",
+    "head_at_write", "unreadable", "rotated_empty",
 })
 
 #: The one chain-problem kind that is NOT evidence of a change: the
@@ -376,7 +376,8 @@ def _bounded_report(path: Path) -> Optional[dict]:
 
 
 def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
-    """``report`` merged with the rotated/sealed log beside it, if any.
+    """``report`` merged with the rotated/sealed log the active chain
+    continues, and with every empty ``audit-*.log`` beside it.
 
     The weekly rotation in ``audit_log._rotate_if_needed`` decides from the
     FIRST record's ``ts``, so a process that edited the chain can move the
@@ -384,9 +385,19 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
     That was measured on the unlanded `wave/w-tamper-refuses/zz-fix` arm
     (cfb104a89): the posture said `active` on the fresh one-record log while
     ``audit_log.verify_all`` still named the tampered file one directory
-    entry away. A start therefore reads the rotated file too -- one file back
-    is enough, because it is the only one this writer creates, and ``audit
-    rotate`` names its sealed files so the same glob finds them.
+    entry away. A start therefore reads the log the active chain continues
+    too.
+
+    Which file that is comes from the chain, not from a name: the active
+    log's first record carries ``prev``, the hash of the last line of the
+    log it continues, and every file beside it that ends on that line is
+    read (``_continued_logs``). Picking the last ``audit-*.log`` by name let
+    a later seal of the same week sort out of reach, and let any file with a
+    later name stand in for the edited one. A byte copy of the original ends
+    on the same line, which is why every match is read, not the first.
+
+    No writer leaves an empty ``audit-*.log`` (a rotation moves a log that
+    holds records), so an empty one is a finding (``rotated_empty``).
 
     Small rotated files are read IN FULL even on the bounded path: a start
     that can afford the active log's bounded check can afford a small
@@ -404,45 +415,21 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
     so it lands in the "cannot read, so cannot be called clean" branch and
     refuses. Returns a copy -- the caller's dict is not mutated.
     """
-    rotated = None
+    culprit = str(path)
+    found: list[tuple[Path, dict]] = []
+    empties: list[Path] = []
     try:
-        from . import audit_log
-        rotated = audit_log.latest_rotated_log(path)
-        if rotated is None:
-            return report
-        big = False
-        try:
-            big = rotated.stat().st_size > _CHAIN_SCAN_LIMIT
-        except OSError:
-            big = True          # unreadable size: do not give it the cheap path
-        other = audit_log.verify(rotated, bounded=bool(bounded and big))
-        if other.get("problems"):
-            accepted, note = _seal_acceptance(rotated, other)
-            if accepted:
-                other = dict(other, problems=[], records=other.get("records"),
-                             accepted=note)
-            else:
-                accepted, note = _restart_acceptance(rotated, other, path)
-                if accepted:
-                    # A restart is the recorded act that re-holds the
-                    # layer: the chain starts from the signed restart
-                    # record and this closed log is byte-identical to
-                    # what it closed. Main's contract is ACTIVE with the
-                    # restarted note (who, when, why) -- not the seal's
-                    # "accepted gap" (DEGRADED), which is rotate's state.
-                    other = dict(other, problems=[],
-                                 records=other.get("records"))
-                elif note:
-                    other = dict(other, problems=[
-                        dict(p, detail=f"{p.get('detail')}; {note}")
-                        for p in (other.get("problems") or [])])
+        empties = _empty_rotated_logs(path)
+        for rotated in _continued_logs(path):
+            culprit = str(rotated)
+            found.append((rotated, _rotated_report(rotated, path,
+                                                   bounded=bounded)))
     except Exception as exc:                     # noqa: BLE001
         # FAIL CLOSED: bytes this layer could not read are bytes a start
         # would run on; an unread rotated file refuses rather than passing
         # as clean on the strength of the active file alone. The problem is
         # filed against the rotated file when its name was learned, else
         # against the active one, and the exception text says which.
-        culprit = str(rotated) if rotated is not None else str(path)
         merged = dict(report)
         merged["problems"] = [{
             "line": 0, "kind": "rotated_unread",
@@ -450,17 +437,94 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
             dict(p, file=str(path)) for p in (report.get("problems") or [])]
         merged["where_of"] = {str(path): "", culprit: "(rotated) "}
         return merged
+    if not found and not empties:
+        return report
     merged = dict(report)
-    names = {str(rotated): f"{rotated.name} "}
-    merged["problems"] = [dict(p, file=str(rotated))
-                          for p in (other.get("problems") or [])] + [
-        dict(p, file=str(path)) for p in (report.get("problems") or [])]
-    merged["records"] = (int(report.get("records") or 0)
-                         + int(other.get("records") or 0))
-    merged["where_of"] = {str(path): "", **names}
-    if other.get("accepted"):
-        merged["accepted"] = other["accepted"]
+    merged["problems"] = [
+        {"line": 0, "kind": "rotated_empty", "file": str(p),
+         "detail": f"{p.name} is empty: no writer leaves an empty rotated "
+                   "log, so it was put there"} for p in empties]
+    merged["where_of"] = {str(path): "",
+                          **{str(p): f"{p.name} " for p in empties}}
+    accepted = ""
+    for rotated, other in found:
+        merged["problems"] += [dict(p, file=str(rotated))
+                               for p in (other.get("problems") or [])]
+        merged["records"] = (int(merged.get("records") or 0)
+                             + int(other.get("records") or 0))
+        merged["where_of"][str(rotated)] = f"{rotated.name} "
+        accepted = accepted or str(other.get("accepted") or "")
+    merged["problems"] += [dict(p, file=str(path))
+                           for p in (report.get("problems") or [])]
+    if accepted:
+        merged["accepted"] = accepted
     return merged
+
+
+def _continued_logs(path: Path) -> list[Path]:
+    """Every ``audit-*.log`` beside ``path`` whose last line is the one the
+    active chain's first record continues (its ``prev``).
+
+    Empty when the active log is absent or empty, or its first record
+    starts a chain (``prev`` is the genesis value). A first record that
+    cannot be parsed yields nothing here: ``verify`` of the active log
+    already reports it.
+    """
+    from . import audit_log
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return []
+    try:
+        head = os.pread(fd, 64 * 1024, 0)
+    finally:
+        os.close(fd)
+    try:
+        first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return []
+    prev = str(first.get("prev") or "") if isinstance(first, dict) else ""
+    if not prev or prev == audit_log.GENESIS:
+        return []
+    return [p for p in sorted(path.parent.glob("audit-*.log"))
+            if not p.is_symlink() and audit_log._ends_on(p, prev)]
+
+
+def _empty_rotated_logs(path: Path) -> list[Path]:
+    """The ``audit-*.log`` files beside ``path`` that hold no byte."""
+    return [p for p in sorted(path.parent.glob("audit-*.log"))
+            if not p.is_symlink() and p.stat().st_size == 0]
+
+
+def _rotated_report(rotated: Path, active: Path, *, bounded: bool) -> dict:
+    """``verify`` of one rotated log, its findings downgraded only by a
+    recorded act of a person (a seal, a restart) that still covers it."""
+    from . import audit_log
+    big = False
+    try:
+        big = rotated.stat().st_size > _CHAIN_SCAN_LIMIT
+    except OSError:
+        big = True          # unreadable size: do not give it the cheap path
+    other = audit_log.verify(rotated, bounded=bool(bounded and big))
+    if not other.get("problems"):
+        return other
+    accepted, note = _seal_acceptance(rotated, other)
+    if accepted:
+        return dict(other, problems=[], records=other.get("records"),
+                    accepted=note)
+    accepted, note = _restart_acceptance(rotated, other, active)
+    if accepted:
+        # A restart is the recorded act that re-holds the layer: the chain
+        # starts from the signed restart record and this closed log is
+        # byte-identical to what it closed. Main's contract is ACTIVE with
+        # the restarted note (who, when, why) -- not the seal's "accepted
+        # gap" (DEGRADED), which is rotate's state.
+        return dict(other, problems=[], records=other.get("records"))
+    if note:
+        return dict(other, problems=[
+            dict(p, detail=f"{p.get('detail')}; {note}")
+            for p in (other.get("problems") or [])])
+    return other
 
 
 def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
@@ -500,7 +564,8 @@ def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
         if (not isinstance(seal, dict) or seal.get("tool") != "audit_rotate"
                 or seal.get("decision") != "sealed"):
             return False, ""
-        key = audit_log._audit_key()
+        from .audit_ownership import reader_key
+        key = reader_key(audit_log._PURPOSE)   # a reader creates no key
         tag = str(seal.pop("mac", "") or "")
         if key is None or not tag:
             return False, ""

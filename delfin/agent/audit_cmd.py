@@ -14,7 +14,7 @@ account key (it refuses inside an agent session, where the key is unreachable by
 design), refuses to seal a chain that does not verify unless the person says
 ``--accept-damaged`` with a ``--reason``, appends a SIGNED seal record naming the
 digest and verdict of the bytes being sealed, renames the log to
-``audit-YYYY-Www.sealed-N.log`` (still matched by every ``audit-*.log`` glob:
+``audit-YYYY-Www.sealed-NNN.log`` (still matched by every ``audit-*.log`` glob:
 ``verify_all``, the retention sweep), moves the head file and the trust-store
 anchor alongside it, drops the file to owner-read-only, and starts a fresh
 active chain whose first record's ``prev`` is the hash of the sealed log's last
@@ -28,7 +28,6 @@ digest and lapses that acceptance.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -235,13 +234,16 @@ def seal_digest_of(path: Path) -> str:
 
 
 def _sealed_name(path: Path) -> Path:
-    """``audit-YYYY-Www.sealed-N.log`` beside ``path``.
+    """``audit-YYYY-Www.sealed-NNN.log`` beside ``path``.
 
     The week key comes from the log's FIRST record, matching
-    ``_rotate_if_needed``'s labelling. ``.sealed-`` sorts AFTER the plain
-    weekly name (``.`` > ``-``) and inside the ``audit-*.log`` globs that
-    ``verify_all``, ``latest_rotated_log`` and the retention sweep use; the
-    ``-N`` suffix never overwrites earlier history.
+    ``_rotate_if_needed``'s labelling. ``NNN`` is a zero-padded sequence
+    from ``001``, so the seals of one week sort in the order they were made
+    (an unpadded or unnumbered first name sorted a later seal before an
+    earlier one), and an existing name is never overwritten. Every name
+    stays inside the ``audit-*.log`` globs ``verify_all`` and the retention
+    sweep use. Which rotated log a start reads is NOT decided by this name:
+    ``security_posture`` follows the active chain's link.
     """
     from . import audit_log as al
     fd = al._open_private(path, os.O_RDONLY)
@@ -255,12 +257,11 @@ def _sealed_name(path: Path) -> Path:
         week = al._isocalendar_key(al.datetime.fromisoformat(ts.rstrip("Z")))
     except Exception:                            # noqa: BLE001
         week = al._isocalendar_key(al._now())
-    base = f"audit-{week}.sealed"
-    cand = path.with_name(f"{base}.log")
-    n = 2
+    n = 1
+    cand = path.with_name(f"audit-{week}.sealed-{n:03d}.log")
     while cand.exists() or os.path.islink(cand):
-        cand = path.with_name(f"{base}-{n}.log")
         n += 1
+        cand = path.with_name(f"audit-{week}.sealed-{n:03d}.log")
     return cand
 
 
@@ -272,14 +273,24 @@ def rotate(log_path: Path | None = None, *, reason: str = "",
     leaves the active log missing (either the old log is untouched, or the
     seal is complete and a fresh linked chain exists). Raises nothing at the
     caller: every failure is a returned ``ok: False`` with a reason.
+
+    A writer like ``audit_log.append``: the writer refusal
+    (``audit_ownership.refusal_note``) is decided first, from paths alone,
+    before any key is opened, and both records -- the seal and the fresh
+    chain's first record -- are written by ``audit_log._append_locked``, the
+    one append path (``prev``, ``kid``, signature, head, anchor).
     """
     from . import audit_log as al
+    from .audit_ownership import refusal_note
     from .state_paths import ensure_dir
     path = Path(log_path or al._default_log_path())
     out = {"ok": False, "sealed": "", "records": 0, "problems": [],
            "detail": ""}
-    key = al._audit_key()
-    if key is None:
+    note = refusal_note(path)
+    if note:
+        out["detail"] = note
+        return out
+    if al._audit_key() is None:
         # An unkeyed process (inside an agent session) must not be able to
         # move evidence aside, even benignly: the seal record is what makes a
         # rotation a person's act rather than an eraser.
@@ -291,59 +302,41 @@ def rotate(log_path: Path | None = None, *, reason: str = "",
         out["detail"] = f"nothing to seal at {path}"
         return out
     ensure_dir(path.parent)
-    lock_path = path.with_name(path.name + ".lock")
+    # One critical section under the chain lock, from the verdict to the
+    # fresh chain: no append lands between the bytes the seal names and the
+    # rename, and the fresh chain links to the real last line. The lock is
+    # re-entrant in this thread (``audit_snapshot.chain_lock``), so
+    # ``verify``'s shared read inside it proceeds.
+    with al._chain_lock(path):
+        report = al.verify(path)
+        out["records"] = int(report.get("records") or 0)
+        out["problems"] = list(report.get("problems") or [])
+        if not report.get("ok") and not accept_damaged:
+            out["detail"] = (
+                f"the chain at {path} is NOT intact "
+                f"({len(out['problems'])} problem(s)); run "
+                "`delfin-agent audit verify` to see the line it names, then "
+                "pass --accept-damaged with a --reason if you can explain "
+                "the change. Nothing was moved.")
+            return out
+        # 1. The seal: one signed record at the end of the OLD chain, naming
+        #    the byte span and digest of the evidence being sealed. The seal
+        #    line cannot hash itself, so it vouches for everything before it
+        #    (`sha256_prefix` over `prefix_bytes` bytes); its own bytes are
+        #    pinned by its MAC and by the head file that moves with it.
+        seal = {"ts": al._iso(al._now()), **al.make_record(
+            tool="audit_rotate", decision="sealed",
+            reason=(reason or "manual rotation")[:300],
+            extra={"records_sealed": out["records"],
+                   "problems_accepted": out["problems"],
+                   "prefix_bytes": path.stat().st_size,
+                   "sha256_prefix": seal_digest_of(path),
+                   "sealed_from": path.name})}
+        seal_line, _rec, _size = al._append_locked(path, seal, None)
+        seal_hash = al._line_hash(seal_line.encode("utf-8"))
 
-    def _lock() -> int:
-        fd = al._open_private(lock_path, os.O_RDWR | os.O_CREAT)
-        if fcntl is not None:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError:
-                pass        # a file system without locks: still sealed
-        return fd
-
-    report = al.verify(path)
-    out["records"] = int(report.get("records") or 0)
-    out["problems"] = list(report.get("problems") or [])
-    if not report.get("ok") and not accept_damaged:
-        out["detail"] = (
-            f"the chain at {path} is NOT intact "
-            f"({len(out['problems'])} problem(s)); run "
-            "`delfin-agent audit verify` to see the line it names, then "
-            "pass --accept-damaged with a --reason if you can explain "
-            "the change. Nothing was moved.")
-        return out
-    # 1. The seal: one signed record at the end of the OLD chain, naming
-    #    the byte span and digest of the evidence being sealed. The seal
-    #    line cannot hash itself, so it vouches for everything before it
-    #    (`sha256_prefix` over `prefix_bytes` bytes); its own bytes are
-    #    pinned by its MAC and by the head file that moves with it.
-    #    `_append_chained` takes the lock itself, so the outer lock must
-    #    not be held here ( flock is not re-entrant on a second fd).
-    prefix_bytes = path.stat().st_size
-    seal = al.make_record(
-        tool="audit_rotate", decision="sealed",
-        reason=(reason or "manual rotation")[:300],
-        extra={"records_sealed": out["records"],
-               "problems_accepted": out["problems"],
-               "prefix_bytes": prefix_bytes,
-               "sha256_prefix": seal_digest_of(path),
-               "sealed_from": path.name})
-    al._append_chained(path, seal, al._now())   # signs with the key
-
-    # 2. Rename, moving the head file and the trust-store anchor to the
-    #    sealed name so the sealed log keeps its cut-tail protection.
-    #    Everything from here on is one critical section: any appender that
-    #    races in after the seal but before the rename is *included* in the
-    #    sealed file, and the fresh chain links to the real last line.
-    lock_fd = _lock()
-    try:
-        rfd = al._open_private(path, os.O_RDONLY)
-        try:
-            last_bytes = al._last_line(rfd, os.fstat(rfd).st_size) or b""
-        finally:
-            os.close(rfd)
-        seal_hash = al._line_hash(last_bytes)
+        # 2. Rename, moving the head file and the trust-store anchor to the
+        #    sealed name so the sealed log keeps its cut-tail protection.
         sealed = _sealed_name(path)
         path.rename(sealed)
         try:
@@ -376,36 +369,22 @@ def rotate(log_path: Path | None = None, *, reason: str = "",
             os.chmod(sealed, 0o400)
         except OSError:
             pass
-        # 3. The fresh chain: one signed record whose prev is the sealed
-        #    log's last line, then head/anchor/checkpoint for the new path
-        #    (the stale anchor for the active path must not survive).
-        opener = {"ts": al._iso(al._now()), "session_id": "",
-                  "tool": "audit_rotate", "decision": "chain_started",
-                  "mode": "", "pid": os.getpid(),
-                  "continues": sealed.name,
-                  "prev": seal_hash}
-        body = json.dumps(opener, ensure_ascii=False)
-        signed = al._sign_line(body, key)
-        data = signed.encode("utf-8") + b"\n"
-        fd = al._open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
-        end = len(data)
-        last = al._line_hash(signed.encode("utf-8"))
-        al._write_head(path, last, end)
-        al._write_anchor(path, last, end)
+        # 3. The fresh chain: its first record goes through the one append
+        #    path with the sealed log's last line as ``prev``; that path
+        #    writes head and anchor for the active name (the stale anchor
+        #    for the active path must not survive).
+        opener = {"ts": al._iso(al._now()), **al.make_record(
+            tool="audit_rotate", decision="chain_started",
+            extra={"continues": sealed.name})}
+        line, _rec, _size = al._append_locked(path, opener, seal_hash)
+        end = len(line.encode("utf-8")) + 1
         if report.get("ok"):
             # A checkpoint lets a bounded start verify the sealed file in O(1)
             # without certifying bytes that were never checked. It is written
             # only for a chain that verified clean, so a damaged seal keeps
             # failing closed on the bounded path.
-            al._write_checkpoint(sealed, seal_hash,
-                                sealed.stat().st_size)
-        al._write_checkpoint(path, last, end)
-    finally:
-        os.close(lock_fd)
+            al._write_checkpoint(sealed, seal_hash, sealed.stat().st_size)
+        al._write_checkpoint(path, al._line_hash(line.encode("utf-8")), end)
     out["ok"] = True
     out["sealed"] = str(sealed)
     out["detail"] = (f"sealed {out['records']} record(s) into {sealed.name} "
