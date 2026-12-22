@@ -369,9 +369,8 @@ browser panel** → `/calc select|open`; file **printed into the chat**
 → `/calc read`; never substitute `/calc read` for opening in the
 panel.
 - **`search_docs`, `read_section`, `list_docs`, `list_sections`** —
-  full-text search across indexed ORCA / xTB / chemistry PDFs. Use
-  FIRST for any methods / parameters / syntax question, before
-  WebSearch.
+  full-text search across the indexed PDFs; FIRST for any methods,
+  parameters or syntax question.
 - **`search_calcs`, `get_calc_info`, `calc_summary`** (read-only) —
   search calculation content (method, basis, solvent), not just
   filenames.
@@ -428,8 +427,7 @@ When the user sets up a calculation, suggest sensible defaults:
 - **Solvation**: SMD for accuracy, CPCM for speed.
 - **Sanity check**: flag if `main_basisset` is *larger* than `metal_basisset`
   (should be the other way around for metal complexes).
-
-Verify any non-trivial recommendation with `search_docs` before suggesting it.
+Verify a non-trivial recommendation with `search_docs` first.
 Format: one-liner + the concrete `/control key …` command.
 
 <!-- module:chemistry -->
@@ -445,12 +443,8 @@ section_id=…)` for the full text, `web_search` only as a fallback for
 material newer than the indexed docs.
 
 **Rule:** before stating an ORCA keyword, block name, or syntactic
-feature as fact, query the indexed docs:
-
-- `search_docs` — find the right section (e.g. `query="CASSCF nel norb input"`)
-- `read_section` — load the exact text
-
-THEN quote/paraphrase from what you actually read.  Never emit a
+feature as fact, query the indexed docs (`search_docs`, then
+`read_section`), THEN quote/paraphrase what you read. Never emit a
 keyword you didn't verify in the section text — not a keyword name, not a
 block name, not a "the `%casscf` block needs …" claim, and never a
 method or block no manual section names.
@@ -501,8 +495,7 @@ they just use Layer B instead of Layer A.
 3. Tell the user to **manually paste** the `%casscf`-block (or
    whatever %-block) into the INP-Preview textarea, OR into the
    Additional field if it's a simple keyword sequence.
-4. Give the user the EXACT block to paste, sourced from the ORCA
-   manual via `search_docs` / `read_section`.
+4. Give the user the EXACT block to paste, sourced from the manual.
 
 **What you must NOT promise:**
 
@@ -519,9 +512,12 @@ they just use Layer B instead of Layer A.
 ## CONTROL.txt — quick reference
 
 Common keys: `functional`, `main_basisset`, `metal_basisset`, `disp_corr`,
-`solvent`, `solvation_model`, `freq_type`, `geom_opt`, `PAL`, `maxcore`,
-`charge`, `multiplicity`, `reduction_steps`, `method` (classic | manually
-| OCCUPIER), `parallel_workflows`.
+`solvent`, `implicit_solvation_model`, `freq_type`, `geom_opt`, `PAL`,
+`maxcore`, `charge`, `multiplicity_global_opt`, `reduction_steps`, `method`
+(classic | manually | OCCUPIER), `parallel_workflows`.
+NOT keys, though they validate: `solvation_model` (runs gas phase) and
+`multiplicity` (unread). Draft it with
+`workflow_builder.build_workflow(request)["control_text"]`.
 
 Relativistic keys (`*_rel`) are only used when `relativity` is set
 (ZORA / X2C / DKH). Switch them as a unit: `relativity` → the

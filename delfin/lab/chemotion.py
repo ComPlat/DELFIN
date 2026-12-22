@@ -9,9 +9,17 @@ Input: a ``delfin.lab.run/1`` record (``delfin/lab/record.py``). Output:
 * ``request_sequence()`` the ordered HTTP requests an upload would send.
 * ``dry_run()``  writes the exact request bodies to a folder, sending
   nothing. A person can review them before any upload.
-* ``upload()``  POSTs the sequence to a Chemotion ELN through an injectable
-  transport. It refuses unless a token (supplied by reference, never
-  embedded) and an explicit confirmation are given.
+
+THIS MODULE SENDS NOTHING, AND HOLDS NO TRANSPORT. It used to carry
+``upload()`` beside the sequence -- a second HTTP sender with its own
+``urllib`` calls and a ``confirm=True`` flag for a gate. Nothing in the product
+reached it (the person's route is ``delfin-agent lab upload`` ->
+``delfin.lab.eln_upload`` -> ``eln_api.Client.send_approved``, and a review of
+the two sequences found the approved route refusing 17 of the 18 requests
+``upload()`` would have sent), so it was removed with its own transport.
+:func:`delfin.lab.eln_api._urlopen_send` is the ONE transport an ELN request
+travels on, and the route gate plus an approval digest decide whether it is
+sent at all.
 
 The endpoint facts are the CURRENT official API, read from source this
 session and cited in :data:`SOURCES`:
@@ -38,8 +46,8 @@ confirms it against the ELN version): the exact create-request body of the
 research-plan endpoint, how analyses nest into containers/datasets for a
 fresh sample, token expiry, and the request that maps uploaded attachment
 keys onto an element (modelled from the official client's
-``Attachments.save``). Nothing here contacts a real server; that is only
-``upload()``, and never from these tests.
+``Attachments.save``). Nothing here contacts a real server, in the product or
+in the tests: this module only says what WOULD be sent.
 """
 
 from __future__ import annotations
@@ -52,7 +60,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Optional
 
 
 def _iso(ts) -> Optional[str]:
@@ -74,6 +82,44 @@ def _iso(ts) -> Optional[str]:
 
 # Chunk size used by the official client (chemotionapi analyses_manager.py).
 MAX_UPLOAD_CHUNK = 5000
+
+
+def root_container(children: Any = None, *, fresh_id: bool = True) -> dict:
+    """The root container an element create carries, empty or with analyses.
+
+    The shape is the client's own (``analyses.json``): a container of type
+    ``root`` holding the tree, with ``is_new`` set so
+    ``Usecases::Containers::UpdateDatamodel`` calls ``create_root``
+    (``update_datamodel.rb``: ``resolve_root`` -> ``create_root`` when
+    ``creating``), and ``attachments`` empty because the files hang on the
+    DATASET, never on the root. It was written inline in :func:`build_import`
+    for a run's sample; it lives here as well so an empty one -- what
+    ``/api/v1/samples`` and ``/api/v1/reactions`` require and answer 400
+    without ("container is missing") -- is the SAME shape, not a second
+    guess at it.
+
+    ``fresh_id`` draws a new uuid, which the exporter needs: two samples of
+    one run are two containers, and a shared id would make them one. A DRAFT
+    passes ``fresh_id=False`` and carries no id at all, because its body is
+    digested for a person's approval: an id minted per call made the digest
+    differ between filing and approving, so every approval was refused as
+    "the body has changed since". The server does not need it -- with
+    ``is_new`` set, ``resolve_root`` creates the root itself.
+    """
+    out = {
+        "is_new": True,
+        "is_deleted": False,
+        "name": "root",
+        "description": "",
+        "container_type": "root",
+        "extended_metadata": {"report": True},
+        "attachments": [],
+        "children": list(children or []),
+    }
+    if fresh_id:
+        out["id"] = str(uuid.uuid4())
+    return out
+
 
 # Endpoint and payload facts read from source, with their primary locations.
 # Re-read on 2026-11-24 for the container tree and the analyses/dataset split.
@@ -104,10 +150,6 @@ UNVERIFIED = [
     "the request that maps uploaded attachment keys onto an element "
     "(modelled from the official client's Attachments.save)",
 ]
-
-
-class ChemotionError(RuntimeError):
-    """A refusal or failed upload; nothing leaves the process silently."""
 
 
 @dataclass
@@ -417,18 +459,9 @@ def build_import(rec: dict) -> dict:
             "name": sid,
             "external_label": s.get("container"),
             "location": f"{s.get('module')}:{s.get('position')}",
-            "container": {
-                "id": str(uuid.uuid4()),
-                "is_new": True,
-                "is_deleted": False,
-                "name": "root",
-                "description": "",
-                "container_type": "root",
-                "extended_metadata": {"report": True},
-                "attachments": [],
-                "children": [analysis_container(m, rec, *_repeat_index(sid, m))
-                             for m in measurements],
-            },
+            "container": root_container(
+                [analysis_container(m, rec, *_repeat_index(sid, m))
+                 for m in measurements]),
             "analyses": [
                 {"kind": m.get("quantity"), "device": m.get("device"),
                  "value": m.get("value"), "unit": m.get("unit"),
@@ -687,84 +720,3 @@ def _as_dict(req: HttpRequest) -> dict:
     return d
 
 
-def _multipart_body(req: HttpRequest, boundary: str) -> bytes:
-    parts = []
-    for f, fn, b in req.files:
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{f}"; filename="{fn}"\r\n'
-            f"Content-Type: application/octet-stream\r\n\r\n".encode())
-        parts.append(b)
-        parts.append(b"\r\n")
-    for k, v in (req.data or {}).items():
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
-            f"{v}\r\n".encode())
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts)
-
-
-def upload(model: dict, base_url: str, token: str, *,
-           collection_id: int = 1, confirm: bool = False,
-           transport: Optional[Callable] = None) -> list[dict]:
-    """POST ``model`` to the ELN at ``base_url``.
-
-    Refuses (``ChemotionError``) unless ``confirm`` is True and no request is
-    sent. ``token`` is a value supplied by reference by the caller (the CLI
-    reads it from an env var or a file, never embedded). ``transport`` is an
-    injectable ``(req, base_url, token, boundary) -> response`` for tests; the
-    default posts the requests over HTTP with ``urllib.request``.
-    """
-    if not isinstance(token, str) or not token:
-        raise ChemotionError("upload needs a token, supplied by reference")
-    if not confirm:
-        raise ChemotionError("upload refused: explicit confirmation required")
-    responses = []
-    for req in request_sequence(model, collection_id):
-        if transport is not None:
-            responses.append(transport(req, base_url, token))
-            continue
-        boundary = f"----delfin{uuid.uuid4().hex}"
-        if req.kind == "json":
-            body = json.dumps(req.data).encode("utf-8")
-            ctype = "application/json"
-            headers = {"Content-Type": ctype}
-        elif req.kind == "multipart":
-            body = _multipart_body(req, boundary)
-            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        else:  # attach
-            body = json.dumps(req.data).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-        if req.auth:
-            headers["Authorization"] = f"Bearer {token}"
-        responses.append(_urlopen(req.method, base_url + req.path, body,
-                                  headers))
-    return responses
-
-
-def _urlopen(method: str, url: str, body: bytes, headers: dict) -> dict:
-    import urllib.request
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        # A loopback target (a test fake server) must not be routed through the
-        # environment's HTTP proxy, which would intercept it. Remote ELN hosts
-        # keep the default opener so an http_proxy is honoured.
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({})
-        ) if _is_loopback(url) else None
-        with (opener or urllib.request).open(req, timeout=30) as resp:
-            status = resp.status
-            payload = resp.read()
-    except urllib.error.HTTPError as exc:            # noqa: N818
-        raise ChemotionError(f"{method} {url}: HTTP {exc.code}") from exc
-    except OSError as exc:
-        raise ChemotionError(f"{method} {url}: {exc}") from exc
-    return {"status": status, "body": payload.decode("utf-8", "replace")}
-
-
-def _is_loopback(url: str) -> bool:
-    from urllib.parse import urlsplit
-    host = urlsplit(url).hostname or ""
-    host = host.lower().rstrip(".").split(":")[0]
-    return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")

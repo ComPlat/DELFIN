@@ -46,6 +46,7 @@ import os
 from typing import Any
 
 from delfin import api as delfin_api
+from delfin import mcp_host_grant as host_grant
 from delfin import structure_edit
 
 
@@ -91,16 +92,11 @@ def _refuse_mutation(action: str) -> str:
     the permission gate upstream never saw it. Consent now comes from the
     process that STARTED this server.
     """
-    return json.dumps({
-        "action": action,
-        "ok": False,
-        "error": "mutation_blocked",
-        "message": (
-            f"The tool '{action}' modifies state and this server was not "
-            "started with mutation granted. Ask the USER to approve the "
-            f"action; there is no argument that turns it on."
-        ),
-    }, separators=(",", ":"), ensure_ascii=False)
+    return host_grant.refusal(
+        action, "mutation_blocked",
+        f"The tool '{action}' modifies state and this server was not "
+        "started with mutation granted. Ask the USER to approve the "
+        "action; there is no argument that turns it on.")
 
 
 # Environment variable the host sets when the user has granted this server
@@ -117,8 +113,7 @@ def host_grants_mutation() -> bool:
     model attesting its own consent. This is read from the environment the
     host controls.
     """
-    raw = (os.environ.get(_MUTATION_ENV) or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    return host_grant.host_grants(_MUTATION_ENV)
 
 
 def _host_gated(fn):
@@ -1975,17 +1970,32 @@ def _eln(name: str, arguments: dict) -> str:
 
 
 def tool_eln_find(collection: str = "", element: str = "samples",
-                  query: str = "", max_pages: int = 20) -> str:
-    """Chemotion ELN read: one collection, or the samples/reactions in it.
+                  query: str = "", max_pages: int = 20, smiles: str = "",
+                  inchikey: str = "") -> str:
+    """Chemotion ELN read: your collections, one collection's elements, or a STRUCTURE.
 
-    ``query`` is a JSON OBJECT as a string (the search body the server
-    takes). Nothing is written.
+    ``element="collections"`` (no ``collection``) lists the collections
+    this account can read, own and shared, with their ids. Any other
+    element searches inside ``collection`` (its name or id), which the
+    search needs. ``query`` is a JSON OBJECT as a string (the search body
+    the server takes).
+
+    ``smiles`` or ``inchikey`` asks a different question -- "is this
+    MOLECULE in the notebook, whatever it was called" -- and is answered by
+    the structure the samples carry, not by their names: the SMILES is
+    canonicalised (RDKit) to the InChIKey the notebook stores, and a row
+    counts as a match only when its own molecule carries that exact key.
+    Give one of the two, never both. Nothing is written.
     """
     args: dict = {"element": element or "samples", "max_pages": max_pages}
     if collection:
         args["collection"] = collection
     if query:
         args["query"] = query
+    if smiles:
+        args["smiles"] = smiles
+    if inchikey:
+        args["inchikey"] = inchikey
     return _eln("eln_find", args)
 
 
@@ -2001,7 +2011,8 @@ def tool_eln_pending() -> str:
 
 def tool_eln_draft(element: str = "", name: str = "",
                    collection_id: int = 0, materials: str = "",
-                   approval: str = "", scheme: str = "") -> str:
+                   approval: str = "", scheme: str = "",
+                   structure: str = "", allow_duplicate: bool = False) -> str:
     """Create ONE element in the Chemotion ELN as a DRAFT.
 
     ``materials`` is a JSON OBJECT as a string (``{"reactants": [ids]}``).
@@ -2012,8 +2023,20 @@ def tool_eln_draft(element: str = "", name: str = "",
     nothing — the refusal arrives before any approval request.
     Without ``approval`` a request is filed and the refusal names the draft,
     its id and the person's command; with one, the same body is sent once.
+
+    ``structure`` is the sample's own SMILES, and it is what the duplicate
+    lookup compares: a collection that already holds it answers
+    ``duplicate_found`` naming the existing sample (id, name, amount) instead
+    of filing a second one. It is a CALL argument and not a field, because
+    fields are the body the create route receives and that body is a shape a
+    capture must establish. ``allow_duplicate`` is the chemist's answer
+    "create a second one anyway": the same call with it set files the draft.
     """
     args: dict = {"element": element, "name": name}
+    if structure:
+        args["structure"] = structure
+    if allow_duplicate:
+        args["allow_duplicate"] = True
     if collection_id:
         args["collection_id"] = collection_id
     if materials:
@@ -2276,6 +2299,26 @@ def tool_geometry_diff(xyz: str, reference_xyz: str) -> str:
     return _dumps(structure_edit.structure_diff(xyz, reference_xyz))
 
 
+def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
+                       mode: str = "full", config: str = "best",
+                       max_findings: int = 20) -> str:
+    """WEDDELL structure judge (delfin.weddell) of an .xyz file (``path``) or
+    xyz text (``xyz``); read-only, writes nothing, reads no crystal data.
+
+    mode=full: the calibrated battery on the first frame -> realism_score,
+    n_findings, n_hard, findings [{type, where, detail, severity, hard, atoms,
+    atom_names}] (hard first, at most max_findings). mode=coverage: the whole
+    file as an ensemble -> coordination isomers built vs the Polya count (gap,
+    verdict). smiles optional: without it the graph-based checks are skipped
+    (notes say so) and coverage has no theoretical count. config: best (the
+    best judge configuration DELFIN ships; default) | default (the judge as
+    installed) | paper_2026 (the judge switches of the MANTA/WEDDELL paper).
+    """
+    return _dumps(delfin_api.weddell_judge(path=path, xyz=xyz, smiles=smiles,
+                                           mode=mode, config=config,
+                                           max_findings=max_findings))
+
+
 # ---------------------------------------------------------------------------
 # Server bootstrap
 # ---------------------------------------------------------------------------
@@ -2347,6 +2390,8 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="geometry_renumber")(_safe("geometry_renumber", tool_geometry_renumber))
     mcp.tool(name="geometry_fix_hydrogens")(_safe("geometry_fix_hydrogens", tool_geometry_fix_hydrogens))
     mcp.tool(name="geometry_diff")(_safe("geometry_diff", tool_geometry_diff))
+    # WEDDELL judge -- reads an xyz, judges it in a child process, writes nothing
+    mcp.tool(name="weddell_judge")(_safe("weddell_judge", tool_weddell_judge))
     # Imaginary-frequency + functional-comparison helpers
     mcp.tool(name="extract_imaginary_frequencies")(_safe("extract_imaginary_frequencies", tool_extract_imaginary_frequencies))
     mcp.tool(name="compare_calculations")(_safe("compare_calculations", tool_compare_calculations))

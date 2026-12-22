@@ -173,6 +173,24 @@ SOFTWARE.
 - The COD identifiers are withheld while the set is blinded; they are released
   with the ratings.
 
+### 1.4 COD-derived calibration tables of WEDDELL
+
+- Files: `delfin/weddell/calibration/_*` (part of the wheel). Statistics
+  (percentile bands, priors, ceilings) that WEDDELL's generators in
+  `delfin/weddell/tools/calibration/` measured on the Crystallography Open
+  Database snapshot of 2026-05-21; every table names its source and generator in
+  its header. No crystal structure is contained. SPDX: `LGPL-3.0-or-later`
+  (DELFIN's own work; the COD data it was measured on are CC0-1.0).
+- Files: `delfin/weddell/calibration/cod/cod_metal.ids.gz` and
+  `delfin/weddell/calibration/cod/cod_organic.ids.gz` (part of the wheel). The
+  COD identifiers of the two corpora the tables were measured on, so that they
+  can be rebuilt from the public database. SPDX: `CC0-1.0`.
+- No table derived from the Cambridge Structural Database is distributed. A CSD
+  licensee rebuilds those locally (`delfin/weddell/calibration/README.md`) from
+  an own export made with `delfin/weddell/tools/calibration/export_csd_corpus.py`;
+  no CSD identifier is distributed, only the sha256 of the project's sorted id
+  list (`delfin/weddell/calibration/CHECKSUMS`).
+
 ## 2. Downloaded at install time, not distributed
 
 DELFIN's installers fetch these programs from their upstream into
@@ -199,6 +217,7 @@ their Corresponding Source or a written offer for it.
 | rxembed | <https://github.com/aligfellow/rxembed> (commit 9c0ba5a6) | MIT | `python -m delfin.installer --install rxembed` (own environment, run as an external program) |
 | Molassembler (scine-molassembler 3.0.1) | <https://github.com/qcscine/molassembler> | BSD-3-Clause | `python -m delfin.installer --install molassembler` (own environment, run as an external program) |
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
+| MeCoBi, with the versions of its own lock: stk, stko, MCHammer, a CPU build of PyTorch, xtb | <https://github.com/TheFreiLab/MeCoBi> (commit 1e6b047e, v0.1.1) | MIT (MeCoBi, stk, stko, MCHammer), BSD-3-Clause (PyTorch), LGPL-3.0-or-later (xtb, conda-forge) | `python -m delfin.installer --install mecobi` (own environment, run as an external program) |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)
@@ -214,8 +233,8 @@ distributions; none of them is part of a DELFIN wheel or sdist. Declaring a
 dependency is not distribution, and nothing below restricts a user's own
 installation. It matters to whoever redistributes an environment that contains
 DELFIN together with them. The job "dependency licences" in
-`.github/workflows/packaging.yml` checks the licences of a plain
-`pip install delfin-complat` on every pull request against the reviewed
+`.github/workflows/packaging.yml` checks the licences of
+`pip install "delfin-complat[full]"` on every pull request against the reviewed
 exceptions in `scripts/dependency_licences.toml`.
 
 | Package | Installed by | Licence | What follows |
@@ -224,9 +243,9 @@ exceptions in `scripts/dependency_licences.toml`.
 | PyMuPDF | extra `[pdf]` (also in `[dev]`) | AGPL-3.0, or Artifex commercial licence | Not installed by default. The file browser's PDF viewer, OCR page images and chat previews of PDFs need it; the viewer and the OCR check say so when it is missing, a chat card shows the file without a preview. PDF text, forms and merging work through pypdf without it. AGPL-3.0 section 13 adds a source offer for users of a modified version over a network; whether a dashboard served to other users is such a use is a legal question for whoever operates it. |
 | molSimplify | extra `[ai-complex]` | GPL-3.0 | Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. |
 | orca-pi (OPI, FACCTs GmbH) | extra `[orca]` | GPL-3.0 (its PyPI licence text; FACCTs notes that OPI also ships with ORCA under different terms) | Imported in-process by `delfin/opi_witness.py` only when installed. Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. ORCA itself is proprietary and never bundled. |
-| formulas | extras `[agent]`, `[office]` | EUPL-1.1-or-later | The EUPL's compatibility clause lists the GPL; an engineering reading, not reviewed by a lawyer. |
+| formulas (and its dependency schedula) | extras `[agent]`, `[office]` | EUPL-1.1 (the licence file is v1.1; the headers name "the EUPL" without a version) | Imported lazily to evaluate spreadsheet formulas; not modified, not shipped. The EUPL's copyleft covers works derived from formulas itself, and its compatibility list names GPL-2.0, not LGPL-3.0: a redistributed bundle that contains a modified formulas together with DELFIN needs a legal check. An engineering reading, not reviewed by a lawyer. |
 | ase | core | LGPL-2.1-or-later | Compatible. |
-| odfpy | extras `[agent]`, `[office]` | Apache-2.0, GPL or LGPL, at the user's choice | Used under Apache-2.0. |
+| odfpy | extras `[agent]`, `[office]` | per file: LGPL-2.1-or-later (`opendocument`, `namespaces`), GPL-2.0-or-later (`teletype`), Apache-2.0 or GPL-2.0-or-later (`userfield`) | Imported to read .ods/.odt, including `odf/teletype.py`. Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. |
 | paho-mqtt | extra `[lab-mqtt]` | EPL-2.0 or EDL-1.0 (BSD-3-Clause), at the user's choice | Used under EDL-1.0. Imported only when the lab's MQTT driver reaches a real broker. |
 | asyncua (opcua-asyncio) | extra `[lab-opcua]` | LGPL-3.0-or-later | Compatible. Imported only when the lab's OPC UA driver reaches a real device. |
 | gpiod (libgpiod Python bindings) | extra `[lab-gpio]` | LGPL-2.1-or-later | Compatible. Imported only when the lab's GPIO driver opens a /dev/gpiochip. |

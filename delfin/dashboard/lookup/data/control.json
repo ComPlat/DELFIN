@@ -1,0 +1,15 @@
+{
+  "_comment": "Curated control text merged over the generated entries by the provider. Keys are entry names; 'summary', 'details', 'where' and 'aliases' override the generated values. The generator stays the source of the name and kind — add a file entry only when the generated text needs a richer explanation.",
+  "AUTO": {
+    "summary": "Let the measured best pair build the structure: MANTA2 + Molassembler build the full ensemble, WEDDELL picks the frame; AUTO_THOROUGH adds rxembed for coordination numbers >= 7 or a hapto ligand.",
+    "aliases": ["automatic", "best pair"]
+  },
+  "BEST": {
+    "summary": "Resolve the best shipped MANTA/WEDDELL settings and use them, even when the installed DELFIN is older — the best-version resolver names what runs.",
+    "aliases": ["best settings"]
+  },
+  "MANTA": {
+    "summary": "MANTA builds the 3D structure and conformer ensemble; the GUPPY spelling means the same builder (its energy ranking is MANTA's own entry point).",
+    "aliases": ["GUPPY", "manta2", "builder"]
+  }
+}

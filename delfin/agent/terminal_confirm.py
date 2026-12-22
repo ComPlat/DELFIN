@@ -39,6 +39,7 @@ from typing import Any, Callable
 
 from . import activity as _activity
 from . import repl_render as rr
+from . import session_allow as _session_allow
 
 __all__ = [
     "ConfirmRequest", "TerminalConfirmBroker", "Option",
@@ -112,7 +113,7 @@ def editable_command(req: "ConfirmRequest") -> str:
         from . import repl_render as rr
         from .cli_approve import redact_preview
         masked = redact_preview(req.command)
-        shown = "\n".join(rr.render_run_command(req.command).splitlines())
+        shown = rr.render_run_command(req.command)
     except Exception:
         return ""
     return req.command if masked == shown else ""
@@ -248,6 +249,13 @@ class ConfirmRequest:
     @property
     def is_outside_read(self) -> bool:
         return _OUTSIDE_MARKER in self.preview
+
+    @property
+    def is_shell_write(self) -> bool:
+        """The files a shell command writes (write_dialog), not the
+        command: what stops this dialog is acceptEdits, not a rule."""
+        from .write_dialog import SHELL_WRITE_MARKER
+        return self.is_shell and SHELL_WRITE_MARKER in self.preview
 
     @property
     def is_irreversible(self) -> bool:
@@ -658,25 +666,41 @@ def options_for(req: ConfirmRequest, *, suggestion: str = "") -> list[Option]:
     opts = [Option("y", "yes", "this one action"),
             Option("n", "no", "refused, and the model is told not to retry")]
 
-    if req.is_shell and req.command:
-        opts.append(Option("A", "always this exact command",
-                           "persisted, globally, for every future session"))
-        if suggestion and suggestion != _exact_pattern(req.command):
+    if req.is_shell and req.command and not req.is_shell_write:
+        session = session_pattern(req, suggestion)
+        if session:
+            opts.append(Option("s", "yes, this session",
+                               f"allows {session} until this session ends"))
+        if _session_allow.offerable(_exact_pattern(req.command)):
+            opts.append(Option("A", "always this exact command",
+                               "persisted, globally, for every future "
+                               "session"))
+        if (_session_allow.offerable(suggestion)
+                and suggestion != _exact_pattern(req.command)):
             opts.append(Option("k", "always commands like this",
                                f"persists {suggestion}"))
+        # Not on a shell-write dialog: the command was already admitted,
+        # and a changed one would be read there as a refusal of the files.
         opts.append(Option("c", "change the command",
                            "your version runs instead, once, exactly as typed"))
     if req.is_outside_read and read_dir_for(req):
         opts.append(Option("R", "always read here",
                            f"{read_dir_for(req)} readable (never writable) "
                            "in every future session"))
-    if req.is_write and not req.is_protected:
+    if (req.is_write or req.is_shell_write) and not req.is_protected:
         opts.append(Option("e", "stop asking about writes this session",
                            "acceptEdits until this session ends"))
 
     opts.append(Option("a", "abort", "deny this and end the turn"))
     opts.append(Option("?", "explain", "what each option does here"))
     return opts
+
+
+def session_pattern(req: ConfirmRequest, suggestion: str = "") -> str:
+    """The pattern "yes, this session" allows: the suggestion, else the
+    exact command; "" when neither may be offered (session_allow)."""
+    return (_session_allow.offerable(suggestion)
+            or _session_allow.offerable(_exact_pattern(req.command)))
 
 
 def read_dir_for(req: ConfirmRequest) -> str:
@@ -746,7 +770,9 @@ def render_request(req: ConfirmRequest, *, theme: rr.Theme | None = None,
     body = _shown(rest).splitlines()
     shown, hidden = body[:body_lines], max(0, len(body) - body_lines)
     for line in shown:
-        lines.append("│  " + rr.truncate_middle(line, max(20, width - 4)))
+        # Counted, not a bare middle cut: a cut that says nothing reads as
+        # the whole command (repl_render.cut_line keeps both ends).
+        lines.append("│  " + rr.cut_line(line, max(20, width - 4)))
     if hidden:
         lines.append(theme.dim(f"│  … {hidden} more lines"))
 
@@ -757,17 +783,26 @@ def render_request(req: ConfirmRequest, *, theme: rr.Theme | None = None,
             "of this session; [R] keeps that for every session. Neither "
             "grants writing."))
 
+    # One short line under the body: how to answer from elsewhere, and
+    # what a remembering key covers -- [k]'s and [s]'s pattern is the one
+    # thing about those answers the person cannot guess from the label.
+    notes = []
     outside = outside_answer_line(getattr(req, "published", None))
     if outside:
-        lines.append(theme.dim("│  " + outside))
-
-    # What a persisting key saves, on screen before the key is pressed.
-    # It sat behind [?] only, and [k]'s pattern is the one thing about
-    # that answer the person cannot guess from its label.
-    for o in options:
-        if o.key in ("A", "k") and o.detail:
-            lines.append(theme.dim("│  " + rr.truncate_middle(
-                f"[{o.key}] {o.detail}", max(20, width - 4))))
+        notes.append(outside.replace("from another terminal: ", "elsewhere: "))
+    keys = {o.key: o for o in options}
+    if "k" in keys or "A" in keys:
+        scope = "[s] this session, " if "s" in keys else ""
+        what = (keys["k"].detail.removeprefix("persists ") if "k" in keys
+                else "this exact command")
+        notes.append(f"{scope}[{'k' if 'k' in keys else 'A'}] every future "
+                     f"session: {what}")
+    room = max(20, width - 4)
+    if notes and len("  ·  ".join(notes)) <= room:
+        lines.append(theme.dim("│  " + "  ·  ".join(notes)))
+    else:
+        lines.extend(theme.dim("│  " + rr.truncate_middle(n, room))
+                     for n in notes)
 
     lines.extend(_key_rows(options, width))
     return "\n".join(lines)
@@ -837,6 +872,9 @@ class TerminalConfirmBroker:
         self.session_key = str(session_key or "")
         self._persist = persist
         self._persist_read = persist_read
+        #: The session's KitToolPermissions, for [s] and the dialog record;
+        #: None reads them from the engine ``set_mode`` belongs to.
+        self.session_perms: Any = None
         self._set_mode = set_mode
         self._on_abort = on_abort
         self._lock = threading.Lock()
@@ -1048,31 +1086,23 @@ class TerminalConfirmBroker:
         It also says what was asked -- the command or the path, clipped --
         and the reason a refusal gave: the first analysis of a round's
         dialogs (2026-09-26) could match 4 of 12 records to their command
-        only by timestamps, and 4 not at all.
+        only by timestamps, and 4 not at all. Written by dialog_audit, the
+        one writer of dialog records; inside a gate question it carries the
+        gate's kind and mode, and the gate writes no second record.
         """
-        try:
-            from . import audit_log as _audit
-            decision = req.decision
-            args = req.args if isinstance(getattr(req, "args", None), dict) else {}
-            subject = str(args.get("command") or args.get("path")
-                          or args.get("file") or "")
-            reason = ""
-            if decision is False:
-                reason = str(getattr(self, "last_refusal_reason", "") or "")
-            _audit.append({
-                "subject": " ".join(subject.split())[:200],
-                "reason": reason[:200],
-                "event": "dialog",
-                "session_id": self.session_id,
-                "session_key": self.session_key,
-                "tool": str(getattr(req, "tool", "") or ""),
-                "answer": ("expired" if req.expired else
-                           "approved" if decision is True else
-                           "denied" if decision is False else "answered"),
-                "by": by,
-            })
-        except Exception:
-            pass
+        decision = req.decision
+        reason = ""
+        if decision is False:
+            reason = str(getattr(self, "last_refusal_reason", "") or "")
+        from . import dialog_audit as _dialog_audit
+        _dialog_audit.record(
+            answer=("timeout" if req.expired else "approved" if decision is True
+                    else "denied" if decision is False else "answered"),
+            tool=str(getattr(req, "tool", "") or ""),
+            args=req.args if isinstance(getattr(req, "args", None), dict) else {},
+            by=by, kind=str(req.kind or ""), session_id=self.session_id,
+            session_key=self.session_key, reason=reason,
+            perms=self.permissions())
 
     @staticmethod
     def _refusal_for(req: ConfirmRequest, why: str = STOPPED,
@@ -1177,6 +1207,17 @@ class TerminalConfirmBroker:
 
     def exact_pattern(self, command: str) -> str:
         return _exact_pattern(command)
+
+    def permissions(self) -> Any:
+        """The session's KitToolPermissions, or None."""
+        if self.session_perms is not None:
+            return self.session_perms
+        engine = getattr(self._set_mode, "__self__", None)
+        return getattr(engine, "kit_permissions", None)
+
+    def allow_for_session(self, pattern: str) -> tuple[bool, str]:
+        """Key s: the pattern for this session only (session_allow)."""
+        return _session_allow.allow(self.permissions(), pattern)
 
     def persist(self, pattern: str) -> tuple[bool, str]:
         if not self._persist:

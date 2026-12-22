@@ -72,7 +72,19 @@ ANSWER_CUT = 900
 
 
 def _code(text: str) -> str:
-    return '```\n' + text.replace('```', "'''") + '\n```'
+    """``text`` -- an approval's action, rendered once by the service
+    (``repl_render.visible_command``) -- inside a code block.
+
+    A fence inside the text would close the block, so it is spelled as the
+    renderer spells a character it names (``\\x60``): the text is
+    escaped, a literal backslash in it is shown doubled, so the spelling
+    cannot be read as anything else. It was three single quotes, and in a
+    shell three backticks open a command substitution: drawn as quotes,
+    a substitution that runs read as a harmless quoted string. Nothing is
+    escaped again here: the text arrives rendered, and rendering it twice
+    shows a different command.
+    """
+    return '```\n' + text.replace('```', '\\x60' * 3) + '\n```'
 
 
 def _diff_file_name(preview: str) -> str:

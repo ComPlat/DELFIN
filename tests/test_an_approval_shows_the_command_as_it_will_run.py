@@ -1,0 +1,224 @@
+"""An approval shows the command EXACTLY as it will run.
+
+Input: an approval whose command is built to read differently on screen
+than it runs -- ``true\\ngit stash pop`` (two commands, one line), a
+carriage return, an ESC/ANSI sequence, a tab, a zero-width space, a bidi
+override (U+202E) and an isolate (U+2066..U+2069), and a command long
+enough to be cut.
+
+Output and semantics, for every surface a person answers on:
+
+* every line of the command is its own visible line -- the two-line
+  command never reads as the one-line ``true git stash pop``;
+* a control character is NAMED (``\\r``, ``\\x1b``, ``\\x07``), never
+  deleted and never acted on; a tab stays a tab (it cannot move a line);
+* a zero-width or bidi character is named as ``\\u200b`` / ``\\u202e``, so
+  the text cannot reverse its own drawing order;
+* nothing is cut without saying so: a cut line or a cut list of lines
+  reports how much it hid ("N more lines");
+* the credential mask still runs, on the RAW text, before the escaping.
+
+Surfaces, and how each is reached the way the product reaches it:
+
+- ``cli_approve.Confirm.callback`` -- the one-keypress CLI prompt;
+- ``cli_approve.command_lines`` -- the rows every surface that holds
+  the RAW command draws (a surface that receives the service's rendering
+  only cuts it, ``repl_render.cut_lines``);
+- the phone's card is driven through the bridge, on both of its paths,
+  in ``test_an_approval_is_rendered_once_on_every_surface.py``;
+- ``service.approvals.ProtocolBroker.describe`` -- the payload every
+  window (dashboard card, TUI pane) draws itself;
+- ``dashboard.live_sessions.Transcript.apply`` -> ``_tool_line`` -- the
+  live transcript row a dashboard reader checks the approval against.
+"""
+
+from __future__ import annotations
+
+import io
+import time
+
+import pytest
+
+from delfin.agent import cli_approve as ca
+from delfin.agent import repl_render as rr
+from delfin.agent.service.approvals import ProtocolBroker
+
+# The backlog item's own input: two commands, and only the second one
+# touches the stash. As one line it reads as a single harmless command.
+TWO_LINES = "true\ngit stash pop"
+COLLAPSED = "true git stash pop"
+
+
+# ---------------------------------------------------------------------------
+# The one helper: exactness rules, stated once
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw, expected", [
+    # Every line stays a line.
+    ("true\ngit stash pop", ["true", "git stash pop"]),
+    # A carriage return is named, not acted on and not deleted. The
+    # spelling is ``\r``: one spelling per character, the same one
+    # ``repl_render.visible_escapes`` gives (a CR is not spelled
+    # ``\x0d`` anywhere else in the tree).
+    ("true\rgit stash pop", ["true\\rgit stash pop"]),
+    # A tab is ESCAPED, not kept raw: one spelling per character, and the
+    # renderer a person reads spells it ``\t``.
+    ("true\tgit stash pop", ["true\\tgit stash pop"]),
+    # An ESC sequence is named whole -- the reader sees the colour code.
+    ("ok\x1b[31mred\x1b[0m", ["ok\\x1b[31mred\\x1b[0m"]),
+    ("ring\x07", ["ring\\x07"]),
+    ("nul\x00here", ["nul\\x00here"]),
+    # Zero-width: U+200B, U+200C, U+200D, U+FEFF.
+    ("git stash\u200bpop", ["git stash\\u200Bpop"]),
+    ("git stash\u200dpop", ["git stash\\u200Dpop"]),
+    # Bidi overrides and isolates: U+202A..U+202E, U+2066..U+2069.
+    ("git \u202estash pop", ["git \\u202Estash pop"]),
+    ("git \u2066stash\u2069 pop", ["git \\u2066stash\\u2069 pop"]),
+    # A plain command comes through untouched -- the control case.
+    ("pytest -q tests/", ["pytest -q tests/"]),
+])
+def test_every_deceptive_character_is_named_and_nothing_else_changes(
+        raw, expected):
+    assert rr.visible_command(raw) == expected
+
+
+def test_the_two_line_command_never_reads_as_one_line():
+    rows = rr.visible_command(TWO_LINES)
+    assert rows == ["true", "git stash pop"]
+    assert COLLAPSED not in "\n".join(rows)
+
+
+def test_a_long_command_says_how_many_lines_it_hid():
+    command = "\n".join(f"echo line {i}" for i in range(40))
+    rows = rr.visible_command(command, max_lines=5)
+    assert rows[-1] == "… 36 more lines", rows[-1]
+    assert len(rows) == 5
+
+
+def test_a_long_line_says_how_much_it_hid():
+    rows = rr.visible_command("x" * 80, width=30)
+    assert len(rows) == 1
+    assert "chars hidden" in rows[0]
+    # Both ends are kept (a command's meaning is at both ends).
+    assert rows[0].startswith("x") and rows[0].split("…")[-1].startswith("x")
+
+
+def test_the_credential_mask_runs_on_the_raw_text_before_escaping():
+    rows = ca.command_lines("export API_TOKEN=sk-live-1234 && true\ngit stash pop")
+    text = "\n".join(rows)
+    assert "sk-live-1234" not in text
+    assert "<redacted>" in text
+    # The escaping still happened after masking.
+    assert rows[-1] == "git stash pop"
+
+
+# ---------------------------------------------------------------------------
+# The terminal prompt: cli_approve.Confirm, through its callback
+# ---------------------------------------------------------------------------
+
+def _cli_prompt(command: str) -> str:
+    """What the one-keypress CLI prompt prints, via the gate's binding."""
+    out = io.StringIO()
+    confirm = ca.Confirm(stdin=io.StringIO("n\n"), stdout=out,
+                         key_source=lambda deadline: "n")
+    confirm.callback("bash", {"command": command}, "$ " + command)
+    return out.getvalue()
+
+
+def test_the_cli_prompt_shows_both_lines_inside_its_frame():
+    shown = _cli_prompt(TWO_LINES)
+    assert COLLAPSED not in shown
+    body = [ln for ln in shown.splitlines() if ln.startswith("│")]
+    assert "│  $ true" in body
+    assert "│  git stash pop" in body
+    # Every drawn row belongs to the frame: the command's own newline
+    # used to start a row outside it ("command=true\ngit stash pop").
+    for line in shown.splitlines():
+        assert line.startswith(("┌─", "│", "└─")), repr(line)
+
+
+def test_the_cli_prompt_names_a_control_character_instead_of_dropping_it():
+    """A CONTROL, green on main as well: main already names the CR in this prompt; it guards that while the frame is rebuilt."""
+    shown = _cli_prompt("true\rgit stash pop")
+    assert "\\r" in shown
+    assert "truegit stash pop" not in shown
+
+
+def test_the_cli_prompt_names_a_bidi_override():
+    """A CONTROL, green on main as well: main already names the override in this prompt; it guards that while the frame is rebuilt."""
+    shown = _cli_prompt("git \u202estash pop")
+    assert "\\u202E" in shown
+
+
+# ---------------------------------------------------------------------------
+# The windows' payload: what every dashboard card and TUI pane draws
+# ---------------------------------------------------------------------------
+
+def _payload_preview(command: str) -> str:
+    """permission.asked's preview field, as a window receives it."""
+    events = []
+    broker = ProtocolBroker(lambda name, **fields: events.append((name, fields)))
+    import threading
+
+    def ask():
+        broker.callback("bash", {"command": command}, "$ " + command)
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    try:
+        for _ in range(300):
+            asked = [f for n, f in events if n == "permission.asked"]
+            if asked:
+                return str(asked[0].get("preview") or "")
+            time.sleep(0.005)
+        raise AssertionError("the request was never announced")
+    finally:
+        broker.abort_all()
+        worker.join(timeout=2)
+
+
+def test_the_window_payload_keeps_the_lines():
+    """A CONTROL, green on main as well: main's payload already keeps the lines; it guards that the payload stays the one rendering."""
+    preview = _payload_preview(TWO_LINES)
+    assert COLLAPSED not in preview
+    assert preview.splitlines() == ["$ true", "git stash pop"]
+
+
+def test_the_window_payload_names_an_escape_instead_of_stripping_it():
+    """A CONTROL, green on main as well: main's payload already names the ESC; it guards that the payload stays the one rendering."""
+    preview = _payload_preview("ok\x1b[2Jdone")
+    assert "\\x1b" in preview, preview
+    assert "\x1b" not in preview
+
+
+# ---------------------------------------------------------------------------
+# The live transcript row: what a dashboard reader checks it against
+# ---------------------------------------------------------------------------
+
+def _transcript_rows(command: str) -> str:
+    from delfin.dashboard import live_sessions as LS
+    transcript = LS.Transcript("s1")
+    # load() is what build_live_tab's attach() does with the service's
+    # answer; before it an event is only queued (Transcript._early).
+    transcript.load({"session": {"sessionId": "s1", "workspace": "/w"},
+                     "state": "running", "events": [], "pending": [],
+                     "summary": {"sessionId": "s1", "state": "running"}})
+    transcript.apply({"type": "tool.started", "session": "s1", "name": "bash",
+                      "input": {"command": command}, "callId": "c1"})
+    with transcript.lock:
+        tool_rows = [e for e in transcript.entries if e.get("role") == "tool"]
+    assert tool_rows, transcript.entries
+    return str(tool_rows[0].get("text") or "")
+
+
+def test_the_transcript_row_keeps_the_second_line_visible():
+    row = _transcript_rows(TWO_LINES)
+    assert COLLAPSED not in row
+    assert "true" in row and "git stash pop" in row
+    assert len(row.splitlines()) >= 2, row
+
+
+def test_the_transcript_row_names_a_carriage_return():
+    row = _transcript_rows("true\rgit stash pop")
+    assert "\\r" in row
+    assert "truegit stash pop" not in row

@@ -59,6 +59,22 @@ def _git(*args, cwd):
     return r.stdout
 
 
+def _git_as_a_member_worktree(tree: Path) -> None:
+    """Make ``tree`` what a production caller hands ``test_duty``: a
+    repository whose ``origin/main`` resolves.
+
+    ``test_duty`` resolves its base through ``landcheck.refresh_base`` in the
+    operator's repository and refuses before running anything when the ref
+    names no commit. The fixture used to hand it an empty directory, which no
+    caller does: the member's worktree is always a checkout of the wave's
+    repository.
+    """
+    _git("init", "-q", "-b", "main", cwd=tree)
+    _git("-c", "user.email=person@example.org", "-c", "user.name=person",
+         "commit", "-q", "--allow-empty", "-m", "base", cwd=tree)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=tree)
+
+
 @pytest.fixture
 def swarm(tmp_path, monkeypatch):
     wt = tmp_path / "wt"
@@ -382,9 +398,14 @@ def test_every_run_path_gets_the_same_override(monkeypatch, tmp_path):
     ``-o addopts=``/``--continue-on-collection-errors``; ``run_caged`` passed
     those and no ``-c``. One helper builds the override now, and every path
     carries all of it.
+
+    ``test_duty`` resolves its base in the operator's repository before it
+    runs anything, so the tree has to BE a repository with that ref -- the
+    precondition every production caller meets (the member's worktree).
     """
     tree = tmp_path / "tree"
     tree.mkdir()
+    _git_as_a_member_worktree(tree)
     monkeypatch.setattr(pr_bot, "consuming_tests",
                         lambda wt, base: (["tests/test_x.py"], ""))
     paths = {

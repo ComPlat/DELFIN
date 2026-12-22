@@ -51,6 +51,16 @@ _PROVIDER_KEYS: tuple[tuple[str, str], ...] = (
 _CHEM_BINARIES: tuple[str, ...] = ("xtb", "orca")
 _PYTHON_DEPS: tuple[str, ...] = ("rdkit", "openbabel")
 
+#: The extra that carries the chemistry stack, and the command that installs
+#: it. A bare ``pip install delfin-complat`` is the agent only (pyproject:
+#: ``dependencies`` grew out of what `delfin-agent` needs to start), so the
+#: doctor says which install brings the stack rather than leaving a person to
+#: install the five packages one at a time. ``[full]`` is the whole thing.
+#: The probe itself lives in ``chem_stack`` (extracted for the size ratchet).
+from . import chem_stack as _chem_stack
+
+CHEM_INSTALL_COMMAND = _chem_stack.CHEM_INSTALL_COMMAND
+
 _DISK_WARN_GB = 1.0
 
 
@@ -229,27 +239,14 @@ def _check_binaries(ctx: dict) -> list[dict]:
 
 
 def _check_python_deps(ctx: dict) -> list[dict]:
-    """Optional chemistry Python deps — import probe, importorskip style."""
-    out: list[dict] = []
-    for mod in _PYTHON_DEPS:
-        try:
-            importlib.import_module(mod)
-        except Exception as exc:
-            fix = f"pip install {mod}  (or via conda)"
-            try:
-                from delfin.tools._environment import tool_info
-                hint = tool_info(mod, "python").install_hint
-                if hint:
-                    fix = hint
-            except Exception:
-                pass
-            out.append(_row(
-                f"python: {mod}", WARN,
-                f"not importable ({type(exc).__name__})", fix,
-            ))
-        else:
-            out.append(_row(f"python: {mod}", PASS, "importable"))
-    return out
+    """The chemistry stack — one row; probe in ``chem_stack`` (size ratchet).
+
+    The row reads the same as before the extraction: absent stack is NOT
+    INSTALLED carrying the single [chem] command, a partly broken stack
+    keeps its per-package rows. See ``chem_stack`` for why the per-package
+    rows of the old check no longer answer the question a person asks.
+    """
+    return _chem_stack.rows(_PYTHON_DEPS, _row)
 
 
 def _check_optional_tools(ctx: dict) -> list[dict]:
@@ -772,8 +769,8 @@ def _isolation_mechanism() -> str:
     except Exception:
         pass
     try:
-        from delfin.agent.api_client import (
-            _bwrap_functional, _landlock_functional, _seatbelt_functional)
+        from delfin.agent.api_client import _seatbelt_functional
+        from delfin.agent.shell_sandbox import _bwrap_functional, _landlock_functional
     except Exception:
         return ""
     for name, probe in (("bwrap", _bwrap_functional),
@@ -902,7 +899,7 @@ def _without_landlock(held_by: str) -> str:
     if held_by != "bwrap" or not sys.platform.startswith("linux"):
         return ""
     try:
-        from delfin.agent.api_client import _landlock_functional
+        from delfin.agent.shell_sandbox import _landlock_functional
         if _landlock_functional():
             return ""
     except Exception:

@@ -16,6 +16,7 @@ from delfin.qm_runtime import (
     binary_env_var_name,
     canonical_tool_name,
     check_tools,
+    find_orca_dir,
     get_csp_tools_root,
     get_mlp_tools_root,
     resolve_tool,
@@ -35,6 +36,15 @@ _logger = _logging.getLogger(__name__)
 _ORCA_VERSION_RE = re.compile(r"orca[_-]?(\d+(?:[_\.-]\d+)*)", re.IGNORECASE)
 _XTB4STDA_RUNTIME_FILES = (".xtb4stdarc", ".param_stda1.xtb", ".param_stda2.xtb")
 _TURBOMOLE_COMMAND_NAMES = ("ridft", "dscf", "define")
+
+#: The extras both installers below pass. 1.5.0 moved the chemistry stack out
+#: of the core dependencies into [chem] and kept it whole in [full]: an install
+#: that asks for less ships a dashboard whose own start imports rdkit,
+#: ipywidgets, voila and the rest (measured: 66 distributions, of which
+#: [agent,docs] reaches 8). Both buttons rewrite the environment DELFIN itself
+#: runs in, so they ask for what today's environment has -- `[full]`, which the
+#: tests hold to the dashboard's start closure.
+_INSTALL_EXTRAS = "full"
 
 # xtb4stda is a Fortran binary with an 80-character path limit for
 # XTB4STDAHOME.  If the real path exceeds 60 characters we create a
@@ -269,9 +279,14 @@ def discover_orca_installations(
         _add_candidate(candidate.path)
 
     def _version_sort_key(value: str) -> tuple:
-        """Sort ORCA installations by version number, highest first."""
-        desc = describe_orca_installation(value)
-        match = _ORCA_VERSION_RE.search(desc)
+        """Sort ORCA installations by version number, highest first.
+
+        The version is read from the directory name: the label "ORCA 6.1.1"
+        has a blank after "ORCA" that the pattern does not take, so every
+        key was equal and the settings tab listed the versions in the order
+        the directory happened to list them.
+        """
+        match = _ORCA_VERSION_RE.search(Path(value).name)
         if match:
             parts = match.group(1).replace("_", ".").replace("-", ".").split(".")
             nums = []
@@ -357,6 +372,40 @@ def resolve_orca_base(
         return str(path)
 
     return ""
+
+
+def chosen_orca_base(
+    runtime_settings: dict | None,
+    backend: str,
+    *,
+    explicit_orca_base: str | None = None,
+    extra_roots: list[str | Path] | None = None,
+) -> str:
+    """The ORCA directory a job of ``backend`` runs, one answer for every submitter.
+
+    The dashboard and ``delfin.api`` (the agent's submissions) both ask
+    here. In order:
+
+    1. ``explicit_orca_base``, then the settings' ``runtime.<backend>.orca_base``
+       and ``runtime.orca_base``: the version the person chose in the
+       settings tab;
+    2. ``DELFIN_ORCA_BASE``, ``ORCA_BINARY``, ``ORCA_PATH``;
+    3. :func:`delfin.qm_runtime.find_orca_dir`, the answer ``delfin doctor``
+       and the installer give: the newest unpacked ``orca_*`` first.
+
+    Before, the dashboard preferred a directory named ``6_1_1`` and the API
+    passed no ORCA at all, so the job script took the first ``orca_*`` in
+    alphabetical order: the agent's jobs ran another ORCA than the
+    dashboard's, and the version chosen in the settings tab never reached
+    them.
+    """
+    found = find_orca_dir(extra_roots or ())
+    return resolve_orca_base(
+        explicit_orca_base,
+        runtime_settings,
+        backend,
+        auto_candidates=[found] if found else [],
+    )
 
 
 def describe_installation_source(path_value: str | Path | None) -> str:
@@ -832,8 +881,8 @@ echo "Creating fresh venv ..."
 echo "Upgrading pip + wheel ..."
 "{repo_root / '.venv' / 'bin' / 'python'}" -m pip install --upgrade pip wheel
 
-echo "Installing DELFIN (pip install -e .[agent,docs]) ..."
-"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[agent,docs]"
+echo "Installing DELFIN (pip install -e .[{_INSTALL_EXTRAS}]) ..."
+"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[{_INSTALL_EXTRAS}]"
 
 mkdir -p "{repo_root / '.runtime_cache'}"
 
@@ -1429,7 +1478,7 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
         )
 
     return subprocess.run(
-        [python_bin, "-m", "pip", "install", "-e", ".[agent,docs]"],
+        [python_bin, "-m", "pip", "install", "-e", f".[{_INSTALL_EXTRAS}]"],
         cwd=str(repo_root),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -376,14 +376,17 @@ def test_a_family_installer_cannot_move_what_delfin_itself_is_pinned_to(monkeypa
 
 
 def test_one_ai_tool_pip_cannot_install_does_not_stop_the_rest(tmp_path):
-    """REINVENT is not on PyPI; under pipefail every tool after it was skipped."""
+    """A tool pip cannot install ended the run under pipefail: every tool after it was skipped.
+
+    REINVENT (not on PyPI) was that tool; it has an environment of its own now,
+    so a pip that fails for SyntheMol stands in for it."""
     fake = tmp_path / "python"
     fake.write_text(
         '#!/bin/sh\n'
         'if [ "$1" = "-c" ]; then exit 1; fi\n'
         'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then\n'
         '  echo "pip install $*" >> "$(dirname "$0")/pip.log"\n'
-        '  case "$*" in *reinvent*) echo "ERROR: No matching distribution found for reinvent"; exit 1 ;; esac\n'
+        '  case "$*" in *synthemol*) echo "ERROR: No matching distribution found for synthemol"; exit 1 ;; esac\n'
         '  exit 0\n'
         'fi\n'
         'exit 0\n')
@@ -395,11 +398,11 @@ def test_one_ai_tool_pip_cannot_install_does_not_stop_the_rest(tmp_path):
     done = subprocess.run(
         ["bash", str(script)], capture_output=True, text=True, timeout=60,
         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DELFIN_PYTHON": str(fake),
-             "DELFIN_AI_TOOLS_ROOT": str(root), "INSTALL_REINVENT": "1", "INSTALL_PLOTLY": "1"},
+             "DELFIN_AI_TOOLS_ROOT": str(root), "INSTALL_SYNTHEMOL": "1", "INSTALL_PLOTLY": "1"},
     )
 
     tried = (tmp_path / "pip.log").read_text()
-    assert "reinvent" in tried
+    assert "synthemol" in tried
     assert "plotly" in tried, done.stdout + done.stderr
 
 

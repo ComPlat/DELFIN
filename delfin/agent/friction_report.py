@@ -4,7 +4,9 @@ Input: two durable stores of this machine, read only.
 
 * the audit log (``~/.delfin/audit.log`` and its weekly rotations
   ``audit-YYYY-Www.log``): every refused action (``decision: denied``)
-  with its reason and command;
+  with its reason and command, and every approval dialog
+  (``event: dialog``, written by ``dialog_audit``) with its answer, kind
+  and mode;
 * the turn metrics (``agent_metrics.jsonl``): duration, model, silent
   exits and tool errors per turn.
 
@@ -26,6 +28,24 @@ Semantics:
 - Reason texts, arguments, paths and message texts never reach the
   output, so the report can be shown or sent anywhere.
 - A turn of at least ``SLOW_TURN_S`` counts as slow.
+- Dialogs are counted by mode and kind (``dialogs``), next to the
+  refusals by mode (``refusals_by_mode``): a dialog is friction the person
+  pays, a refusal is friction the model pays. A dialog is not an action.
+- Per permission mode (``per_mode``): the audited calls of the window,
+  the approval dialogs asked (``asks``) and the denials, each as a rate
+  per 100 audited calls (``None`` when the mode has no call in the
+  window), asks by ``kind`` and denials by the same bucket key as
+  ``buckets``. Only the five permission modes (``managed_policy.MODES``)
+  get a row: a hook, trust, process-budget, cluster-install, sandbox or
+  mode-less record is still counted in ``actions``, ``refusals_by_mode``
+  and ``buckets``, never as a permission-mode row. A call is one record
+  without an ``event`` (the ``bash_background`` completion record is not
+  a second call) and one per ``apply_patch`` call (its per-file records
+  are one call). A dialog record with ``by: changed`` reports a run of an
+  already-changed command, not a new question, so it is not an ask. The
+  audit log is the one store that names the permission mode: the turn
+  metrics' ``mode`` is the engine mode (solo / dashboard / ...), not the
+  permission mode, so it cannot be the denominator.
 
 Rejected alternatives:
 - **Asking a model to summarise the log:** the report must be the same for
@@ -45,6 +65,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+from .managed_policy import MODES as PERMISSION_MODES
 
 #: A turn at or above this many seconds is a slow turn.
 SLOW_TURN_S = 300.0
@@ -261,14 +283,46 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
     base = Path(home or Path.home()) / ".delfin"
     buckets: dict[str, dict] = defaultdict(_new_bucket)
     actions = 0
-    for path in _audit_files(base / "audit.log", since_s):
+    dialogs = _new_dialogs()
+    per_mode: dict[str, dict] = defaultdict(_new_mode)
+    refusals_by_mode: Counter = Counter()
+    seen_patch: set = set()
+    log_files = _audit_files(base / "audit.log", since_s)
+    for path in log_files:
         for rec in _jsonl(path):
             if _ts(rec.get("ts")) < since_s or not rec.get("tool"):
                 continue
+            raw_mode = str(rec.get("mode") or "?")
+            mode = raw_mode if raw_mode in PERMISSION_MODES else None
+            if rec.get("event") == "dialog":
+                _count_dialog(dialogs, rec)
+                if mode is not None and rec.get("by") != "changed":
+                    per_mode[mode]["asks"] += 1
+                    per_mode[mode]["asks_by_kind"][
+                        str(rec.get("kind") or "?")] += 1
+                continue
             actions += 1
+            if mode is not None and not rec.get("event"):
+                # One call per apply_patch call: the gate writes one record
+                # per file it touched, all with the same timestamp, session
+                # and mode. The first record of the call is the call; the
+                # rest only carry their path.
+                if str(rec.get("tool") or "") == "apply_patch":
+                    key = (str(rec.get("session_id") or ""),
+                           str(rec.get("ts") or ""), mode,
+                           str(rec.get("decision") or ""))
+                    if key in seen_patch:
+                        continue
+                    seen_patch.add(key)
+                per_mode[mode]["calls"] += 1
             if rec.get("decision") != "denied":
                 continue
-            b = buckets[bucket_of(rec.get("reason", ""))]
+            refusals_by_mode[raw_mode] += 1
+            bucket = bucket_of(rec.get("reason", ""))
+            if mode is not None:
+                per_mode[mode]["denials"] += 1
+                per_mode[mode]["denials_by_kind"][bucket] += 1
+            b = buckets[bucket]
             b["count"] += 1
             if rec.get("session_id"):
                 b["sessions"].add(str(rec["session_id"]))
@@ -310,7 +364,119 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
     return {"since_s": since_s, "generated_s": time.time(),
             "actions": actions, "turns": turns,
             "median_turn_s": dict(sorted(medians.items())),
-            "buckets": ranked}
+            "buckets": ranked, "dialogs": _dialog_summary(dialogs),
+            "refusals_by_mode": dict(refusals_by_mode.most_common()),
+            "per_mode": _mode_summary(per_mode),
+            # How many audit log files the window read: 0 means the store
+            # was absent (a fresh or hidden home), not that the window was
+            # quiet -- the two must stay tellable apart.
+            "log_files": len(log_files)}
+
+
+def _new_dialogs() -> dict:
+    return {"count": 0, "outcomes": Counter(), "by_mode_kind": Counter(),
+            "sessions": set(), "heads": Counter()}
+
+
+def _new_mode() -> dict:
+    return {"calls": 0, "asks": 0, "denials": 0,
+            "asks_by_kind": Counter(), "denials_by_kind": Counter()}
+
+
+def _rate(n: int, calls: int) -> "float | None":
+    """``n`` per 100 audited calls, or None when the mode had no call at all.
+
+    None and not 0.0: a mode with no call in the window has no rate, and
+    a 0.0 would read as "asked nothing" instead of "no data".
+    """
+    return round(100.0 * n / calls, 1) if calls else None
+
+
+def _mode_summary(per_mode: dict) -> dict:
+    """Per permission mode: calls, asks and denials, and their rates."""
+    return {
+        mode: {
+            "calls": m["calls"], "asks": m["asks"], "denials": m["denials"],
+            "asks_per_100": _rate(m["asks"], m["calls"]),
+            "denials_per_100": _rate(m["denials"], m["calls"]),
+            "asks_by_kind": dict(m["asks_by_kind"].most_common()),
+            "denials_by_kind": dict(m["denials_by_kind"].most_common()),
+        }
+        for mode, m in sorted(per_mode.items())
+    }
+
+
+def _count_dialog(d: dict, rec: dict) -> None:
+    """One ``dialog_audit`` record into the dialog tally."""
+    d["count"] += 1
+    answer = str(rec.get("answer") or "?")
+    d["outcomes"]["timeout" if answer == "expired" else answer] += 1
+    d["by_mode_kind"][(str(rec.get("mode") or "?"),
+                       str(rec.get("kind") or "?"))] += 1
+    if rec.get("session_id"):
+        d["sessions"].add(str(rec["session_id"]))
+    tool = str(rec.get("tool") or "?")
+    head = (command_head(rec.get("subject", ""))
+            if tool.startswith("bash") else "")
+    d["heads"][head or tool] += 1
+
+
+def _dialog_summary(d: dict) -> dict:
+    return {"count": d["count"], "sessions": len(d["sessions"]),
+            "outcomes": dict(d["outcomes"].most_common()),
+            "by_mode_kind": [[m, k, n] for (m, k), n
+                             in d["by_mode_kind"].most_common()],
+            "heads": d["heads"].most_common(5)}
+
+
+def _render_per_mode(data: dict) -> list[str]:
+    """The per-mode lines of the text report, or [] when no mode has calls.
+
+    Counts and bucket/kind names only -- no command, path or message text.
+    """
+    modes = data.get("per_mode") or {}
+    with_calls = {m: v for m, v in modes.items() if v.get("calls")}
+    if not with_calls:
+        return []
+    lines = ["Per permission mode (asks / denials per 100 audited calls):"]
+    ranked = sorted(with_calls.items(),
+                    key=lambda kv: (-(kv[1].get("denials_per_100") or 0.0),
+                                    -(kv[1].get("asks_per_100") or 0.0),
+                                    kv[0]))
+    for mode, v in ranked:
+        lines.append(
+            f"   {mode}: {v['calls']} call(s), asks {v['asks']} "
+            f"({v['asks_per_100']}/100), denials {v['denials']} "
+            f"({v['denials_per_100']}/100)")
+        for label, key in (("asks by kind", "asks_by_kind"),
+                           ("denials by bucket", "denials_by_kind")):
+            by = v.get(key) or {}
+            if by:
+                lines.append(f"      {label}: "
+                             + ", ".join(f"{k}×{n}" for k, n in by.items()))
+    return lines
+
+
+def _render_dialogs(data: dict) -> list[str]:
+    """The dialog lines of the text report, or [] when there were none."""
+    d = data.get("dialogs") or {}
+    if not d.get("count"):
+        return []
+    outcomes = ", ".join(f"{k} {n}" for k, n in
+                         (d.get("outcomes") or {}).items())
+    lines = [f"Dialogs: {d['count']} in {d.get('sessions', 0)} session(s)"
+             + (f" ({outcomes})" if outcomes else "")]
+    by = ", ".join(f"{m}/{k}×{n}" for m, k, n in d.get("by_mode_kind") or [])
+    if by:
+        lines.append(f"   by mode/kind: {by}")
+    heads = ", ".join(f"{h}×{n}" for h, n in d.get("heads") or [])
+    if heads:
+        lines.append(f"   asked about: {heads}")
+    refused = ", ".join(f"{m}×{n}" for m, n in
+                        (data.get("refusals_by_mode") or {}).items())
+    if refused:
+        lines.append(f"   refusals by mode: {refused}")
+    return lines
 
 
 def previous_report(save_dir: Path, before_day: str) -> "dict | None":
@@ -346,8 +512,17 @@ def render_text(data: dict, previous: "dict | None" = None) -> str:
     lines = [f"Friction since {since}: {data.get('actions', 0)} actions, "
              f"{data.get('turns', 0)} recorded turns", ""]
     buckets = data.get("buckets") or []
+    dialog_lines = _render_dialogs(data)
+    if dialog_lines:
+        lines += dialog_lines + [""]
+    mode_lines = _render_per_mode(data)
+    if mode_lines:
+        lines += mode_lines + [""]
     if not buckets:
         lines.append("No refusals, slow turns or silent exits in the window.")
+        if not data.get("log_files", 1):
+            lines.append("No audit log was found for this window -- the "
+                         "store is absent, not the use quiet.")
         return "\n".join(lines)
     for i, b in enumerate(buckets, 1):
         delta = ""
@@ -371,4 +546,7 @@ def render_text(data: dict, previous: "dict | None" = None) -> str:
         lines += ["", "Proposed tasks (nothing starts without your yes):"]
         for i, b in enumerate(tasks, 1):
             lines.append(f"T{i} [{b['key']}, {b['count']}] {b['task']}")
+    if not data.get("log_files", 1):
+        lines.append("No audit log was found for this window -- the "
+                     "store is absent, not the use quiet.")
     return "\n".join(lines)

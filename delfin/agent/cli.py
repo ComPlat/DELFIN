@@ -908,20 +908,10 @@ _ANNOUNCE_CONTINUATIONS_DEFAULT = 5
 
 
 def _resolve_announce_continuations() -> int:
-    try:
-        env = str(os.environ.get("DELFIN_ANNOUNCE_CONTINUATIONS") or "").strip()
-        if env:
-            return max(0, int(env))
-    except (TypeError, ValueError):
-        pass
-    try:
-        from delfin.user_settings import load_settings
-        raw = (load_settings() or {}).get("agent", {}) or {}
-        val = int(raw.get("announce_continuations",
-                          _ANNOUNCE_CONTINUATIONS_DEFAULT))
-    except Exception:
-        val = _ANNOUNCE_CONTINUATIONS_DEFAULT
-    return val if val >= 0 else _ANNOUNCE_CONTINUATIONS_DEFAULT
+    from .silent_turn import count_setting
+    return count_setting("DELFIN_ANNOUNCE_CONTINUATIONS",
+                         "announce_continuations",
+                         _ANNOUNCE_CONTINUATIONS_DEFAULT)
 
 
 _ANNOUNCE_CONT_PROMPT = (
@@ -1560,6 +1550,8 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     out = _run_once(engine, prompt_sent,
                     max_tokens=int(getattr(args, "max_tokens", 0) or 0),
                     **_emit)
+    from .silent_turn import continue_silent_turn
+    out = continue_silent_turn(engine, prompt_sent, out, run_once=lambda p, **k: _run_once(engine, p, **{**_emit, **k}), max_tokens=int(getattr(args, "max_tokens", 0) or 0), emit=_emit.get("emit"))
     # A one-shot run stops for good after this answer; one that ends by
     # announcing work it did not do must keep going here, bounded (see
     # _continue_announced). Attended sessions are unaffected: they never
@@ -4042,7 +4034,7 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     if getattr(args, "gate", False):
         decision = report.decision
         if (report.base.commit and report.base.commit == report.head.commit
-                and not report.switch):
+                and not report.switch and not report.profile):
             print("\nbench ab refused: --gate needs a comparison between two "
                   "different commits; a same-commit run measures sampling "
                   "noise and cannot decide acceptance either way.",
@@ -4625,6 +4617,10 @@ def cmd_credentials(args: argparse.Namespace) -> int:
             print(f"  {row['name']:<28}  {row['action']}{reason}")
             bad += row["action"] in ("failed", "differs")
         return 1 if bad else 0
+
+    if action == "take-exported":
+        from .process_guard import take_exported_keys
+        return take_exported_keys()
 
     name = (getattr(args, "name", "") or "").strip()
     if not name:
@@ -5657,7 +5653,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             print(f"{ts}  {tool:<14} {decision:<8} {sid:<12} {target[:70]}")
         return 0
     if action != "verify":
-        print("usage: delfin-agent audit verify [--log PATH] [--json]",
+        print("usage: delfin-agent audit verify|last|restart",
               file=sys.stderr)
         return 2
     log = str(getattr(args, "log", "") or "")
@@ -6927,12 +6923,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-v", "--verbose", action="store_true")
     run.set_defaults(func=cmd_run)
 
-    # init
-    init = sub.add_parser("init", help="Scaffold AGENTS.md + .delfin/")
-    init.add_argument("path", nargs="?", default=".")
-    init.add_argument("--force", action="store_true",
-                      help="Overwrite existing files")
-    init.set_defaults(func=cmd_init)
+    # init + context-files: the argument wiring and the context-files
+    # handler live in cli_context_files.py, tested there.
+    from .cli_context_files import configure_parser as _ctx_configure
+    _ctx_configure(sub.add_parser(
+        "init", help="Scaffold AGENTS.md + .delfin/"), sub, cmd_init)
 
     # new-adapter (WB3): the hook is exactly these two lines; everything
     # else lives in delfin/agent/cli_new_adapter.py.
@@ -7411,6 +7406,21 @@ def build_parser() -> argparse.ArgumentParser:
               "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
               "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
               "are refused"))
+    bench_ab.add_argument(
+        "--profile", default="", dest="ab_profile",
+        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
+              "same-commit pair runs this named set of agent settings on the "
+              "head side and none of them on the base side, so the sides "
+              "differ in the profile and in nothing else. Several settings "
+              "move together under ONE name, and the report credits the "
+              "difference to that name; --switch is the single-key form, and "
+              "the two cannot be combined. Every setting must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused. Example: --profile "
+              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
     bench_ab.add_argument("--json", action="store_true",
                           help=("Print ONLY the raw measurement as JSON on "
                                 "stdout: the human report is suppressed and the "
@@ -7437,9 +7447,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cred_sub = cred.add_subparsers(dest="cred_action", required=False)
 
-    cred_ls = cred_sub.add_parser(
+    cred_sub.add_parser(   # the sub-command's name is its cred_action
         "list", help="List stored credentials (masked) and their store")
-    cred_ls.set_defaults(cred_action="list")
 
     cred_mig = cred_sub.add_parser(
         "migrate",
@@ -7456,6 +7465,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cred_del = cred_sub.add_parser("delete", help="Remove a stored credential")
     cred_del.add_argument("name")
+    cred_sub.add_parser("take-exported", help="Move exported keys into the store")
 
     cred.set_defaults(func=cmd_credentials, cred_action="list")
 
@@ -7927,21 +7937,18 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=cmd_doctor)
 
     # audit verify -- the audit log's hash chain (audit_log.verify)
-    audit_p = sub.add_parser(
-        "audit", help="Check the audit log for edited, removed or cut-off "
-                      "records")
+    audit_p = sub.add_parser("audit", help="Check the audit log for edited, "
+                             "removed or cut-off records")
     audit_sub = audit_p.add_subparsers(dest="audit_action")
-    audit_verify = audit_sub.add_parser(
-        "verify", help="Verify the hash chain of the audit log and its "
-                       "rotated weeks; exit 1 when one is not intact")
+    audit_verify = audit_sub.add_parser("verify", help="Verify the hash chain "
+        "of the audit log and its rotated weeks; exit 1 when one is not intact")
     audit_verify.add_argument("--log", default="",
                               help="One log file (default: ~/.delfin/"
                                    "audit.log and every rotated week)")
     audit_verify.add_argument("--json", action="store_true",
                               help="Emit the reports as JSON")
-    # audit last [N] -- the newest N records through read_last_n (the
-    # one reader); the verdict on those bytes is printed first, so a
-    # tampered log is named before its records are shown.
+    # audit last [N] -- the newest N records through read_last_n (the one
+    # reader); the verdict on those bytes first, so a tampered log is named.
     audit_last = audit_sub.add_parser(
         "last", help="Show the newest audit records (default 20; the "
                      "log's integrity verdict is printed first)")
@@ -7950,6 +7957,9 @@ def build_parser() -> argparse.ArgumentParser:
     audit_last.add_argument("--log", default="",
                             help="One log file (default: ~/.delfin/audit.log)")
     audit_p.set_defaults(func=cmd_audit)
+    from .audit_restart import add_arguments as _restart_arguments
+    _restart_arguments(audit_sub.add_parser("restart", help=(  # a person's act
+        "A person restarts the audit hash chain after a known break")))
 
     # capabilities / gate explain -- the boundary, read before a session
     # starts. Both read only; see delfin/agent/boundaries.py.
@@ -8326,6 +8336,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="audit_json",
         help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
+
+    # checkpoints / rewind — the numbered points of a saved session, and the
+    # restore itself (package ckp). The body lives in cli_checkpoints.py,
+    # owned and tested there; this is the only hunk in cli.py (same pattern
+    # as the swarm subcommand). They hang under `sessions` because a
+    # checkpoint belongs to one saved session.
+    from .cli_checkpoints import configure_parser as _checkpoints_configure
+    _checkpoints_configure(sessions_p)
 
     # trace — one run read as a trace (OT1): text timeline from the
     # existing tool_trace / turn_metrics / session_store records, plus
@@ -8708,8 +8726,9 @@ def build_parser() -> argparse.ArgumentParser:
     t6.add_argument("minutes", type=int, help="Job time limit in minutes")
     t6.add_argument("tests", nargs="+",
                     help="Test paths under tests/, e.g. tests/test_x.py")
-    t6.add_argument("--run-dir", default=".",
-                    help="Dir to write the job and collect logs")
+    t6.add_argument("--run-dir", default=None,
+                    help="Dir to write the job and collect logs "
+                         "(default: <repo>/.delfin/hpc_tests/<ref>-<time>)")
     t6.set_defaults(func=_cmd_test_on_slurm)
 
     # The terminal UI and the service its sessions live in. The handlers
@@ -9120,14 +9139,8 @@ def main(argv: list[str] | None = None) -> int:
         _process_guard.protect("terminal agent")
         _show_security_notices()
         _exported = _process_guard.exported_provider_keys()
-        # Unconditional, because the environment is not where the worst
-        # case lives: an alias sets a key for one command and leaves the
-        # line in a shell file for good, so nothing ever exports it and
-        # the old `if _exported:` never looked.
-        #
-        # Do it rather than ask for it: an exported key goes into the
-        # 0600 store and the export is commented out, with a copy of the
-        # file kept. Only what could not be decided is left to say.
+        # One line and no question (a question here took the task typed
+        # ahead as its answer); unconditional, for a key only a file holds.
         _done = _process_guard.put_exported_keys_away(_exported)
         if _done:
             print(_done, file=sys.stderr)

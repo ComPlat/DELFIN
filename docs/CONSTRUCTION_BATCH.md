@@ -30,7 +30,9 @@ versions of `env/reference-environment.lock`:
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
 python -m venv delfin_env            # or micromamba / conda
-delfin_env/bin/pip install -e ./DELFIN -c ./DELFIN/env/reference-environment.lock
+delfin_env/bin/pip install -e "./DELFIN[chem]" -c ./DELFIN/env/reference-environment.lock
+# (since 1.5.0 the extras name the chemistry stack a construction batch builds with;
+#  a bare install is the agent only and delfin-manta says so)
 delfin_env/bin/python -m delfin cluster --help
 ```
 
@@ -121,9 +123,8 @@ for k in $(seq 0 $((N_SHARDS - 1))); do $PY -m delfin cluster run-shard runs/mac
 
 ## 4. From the dashboard
 
-Submit Job tab, panel **Construction batch (MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED /
-MOLASSEMBLER / METALLOGEN)** under the
-Batch SMILES field. Builder, Mode, Run name and List file are always shown; everything else sits
+The **Batch builds** tab (off by default: Settings > Dashboard Tabs), with its own list field
+for the `ID;SMILES` lines. Builder, Mode, Run name and List file are always shown; everything else sits
 in a folded **Advanced** section. Every field has a tooltip and a grey one-line explanation, and
 shows its real default (no hidden 0 or empty value):
 

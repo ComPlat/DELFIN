@@ -31,6 +31,7 @@ import os
 import pytest
 
 from delfin.agent import subagents as sa
+from delfin.agent import untrusted as U
 
 
 @pytest.fixture
@@ -109,7 +110,7 @@ def test_the_report_is_still_returned_if_the_session_was_written(
     _write(running_dir, "late", owner_pid=_dead_pid())
     out = sa.get_subagent_result("late")
     assert out["status"] == "finished"
-    assert out["final_text"] == "the report"
+    assert U.unwrap(out["final_text"]).strip() == "the report"
 
 
 def test_an_unknown_id_is_still_unknown(running_dir, monkeypatch):

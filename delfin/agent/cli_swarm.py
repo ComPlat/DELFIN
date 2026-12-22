@@ -38,6 +38,31 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_recall_parser(wsub) -> None:
+    """The ``wave recall`` verb: one subparser, kept out of configure_parser
+    so the parser table stays inside its size budget."""
+    w = wsub.add_parser("recall", help="Measure each reviewer ROLE's recall",
+                        description="delfin/agent/swarm/review_recall.py: score every "
+                                    "zz-rev-<role> against the corpus under the brief "
+                                    "the wave hands that role, with exact bounds.")
+    w.add_argument("models", nargs="*", metavar="MODEL",
+                   help="Model ids to measure (required: recall is a property of a "
+                        "model answering a role's brief)")
+    w.add_argument("--check", action="store_true",
+                   help="Measure live: refuse without a model id, print the cost "
+                        "estimate, then call each named model on every case and "
+                        "record the result in the calibration store")
+    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
+                   default=None,
+                   help="Populate the corpus from a Python module (e.g. "
+                        "review_defects) instead of the shipped directory")
+    w.add_argument("--repeats", type=int, metavar="N", default=None,
+                   help="Measure each role N times and report the spread "
+                        "(default: one measurement, as before); routes to "
+                        "delfin/agent/swarm/review_repeats.py and needs "
+                        "--check, the same opt-in as the one-shot scorer")
+
+
 def configure_parser(
         parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """Give *parser* the swarm subcommands and route it to :func:`run_args`.
@@ -267,6 +292,9 @@ def configure_parser(
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
+    w = wsub.add_parser("release-hold", help="Lift one model's hold after you fixed its cause (a person's decision)")
+    w.add_argument("model")
+    w.add_argument("--reason", required=True)
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
     wsub.add_parser(
@@ -293,6 +321,7 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    _add_recall_parser(wsub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -365,8 +394,57 @@ def configure_parser(
                         "measured' and the landing is not blocked")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
+    _add_weakness_parser(sub)
+
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
     return parser
+
+
+def _add_weakness_parser(sub) -> None:
+    """The ``weakness`` verb group: the ledger, the drafts, the tally.
+
+    Separate from ``wave`` because the ledger is the SWARM's, not one run's:
+    the operator reads it between waves. Each verb is a thin route to
+    delfin/agent/swarm/weakness.py; ``propose`` drafts a wave spec into
+    PROPOSALS and starts nothing -- starting stays ``wave start``, which a
+    person runs.
+    """
+    wk = sub.add_parser(
+        "weakness",
+        help="The swarm's own weaknesses: ledger, drafted waves, daily tally",
+        description="delfin/agent/swarm/weakness.py: five readers (flaky CI "
+                    "candidates, escaped final-tier findings, land-check "
+                    "infrastructure errors, jammed runs, the reachability "
+                    "ratchet) fill one ledger de-duplicated by class+location; "
+                    "a weakness seen twice (a security one once) gets a wave "
+                    "spec DRAFTED into <waves_root>/weakness/PROPOSALS/ -- "
+                    "never started. A refused weakness stays refused until a "
+                    "person acts.")
+    ksub = wk.add_subparsers(dest="weakness_cmd", metavar="VERB")
+    k = ksub.add_parser("scan", help="Run every reader over the records that exist")
+    k.add_argument("--tree", default="",
+                   help="A DELFIN checkout to run the reachability scan on "
+                        "(default: skip it -- it only answers for a real tree)")
+    ksub.add_parser("list", help="The ledger: id, class, count, status")
+    k = ksub.add_parser("show", help="One row with its evidence")
+    k.add_argument("id")
+    k = ksub.add_parser("propose", help="Draft the wave for one weakness")
+    k.add_argument("id")
+    k.add_argument("--base", default="origin/main")
+    k = ksub.add_parser("refuse", help="Refuse a weakness, with the reason")
+    k.add_argument("id")
+    k.add_argument("reason")
+    k = ksub.add_parser("adopt", help="Record that the operator put it into a wave")
+    k.add_argument("id")
+    k.add_argument("run")
+    k = ksub.add_parser("fix", help="Mark it fixed, naming the PR or commit")
+    k.add_argument("id")
+    k.add_argument("reference")
+    k = ksub.add_parser("report", help="Per day: found, proposed, fixed, median days")
+    k.add_argument("--days", type=int, default=30)
+    k = ksub.add_parser("findings-per-pr",
+                        help="Final-tier review findings per PR over time")
+    k.add_argument("--root", default="", help="Waves root (default: settings')")
 
 
 def run_args(args: argparse.Namespace) -> int:
@@ -401,7 +479,57 @@ def run_args(args: argparse.Namespace) -> int:
         return _cmd_merge_run(args)
     if args.swarm_cmd == "wave":
         return _cmd_wave(args)
+    if args.swarm_cmd == "weakness":
+        return _cmd_weakness(args)
     return 2
+
+
+def _cmd_weakness(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm weakness VERB`: the ledger verbs of
+    delfin/agent/swarm/weakness.py, each printing its JSON answer.
+
+    The refusal style matches the other wave verbs: a refused request is
+    one JSON ``{"error": ...}`` line naming what a person must change, not
+    a traceback.
+    """
+    from .swarm import weakness, weakness_sources
+    verb = getattr(args, "weakness_cmd", None)
+    try:
+        if verb == "scan":
+            out = weakness_sources.scan_all(
+                tree_root=getattr(args, "tree", "") or None)
+        elif verb == "list":
+            out = {"ledger": str(weakness.ledger_path()),
+                   "open": weakness.open_count(),
+                   "rows": [{"id": r["id"], "class": r["class"],
+                             "location": r["location"], "count": r["count"],
+                             "status": r["status"],
+                             "first_seen": r["first_seen"],
+                             "last_seen": r["last_seen"]}
+                            for r in weakness.read_ledger()]}
+        elif verb == "show":
+            out = weakness.get(args.id)
+        elif verb == "propose":
+            out = weakness.propose(args.id, base=args.base)
+        elif verb == "refuse":
+            out = weakness.refuse(args.id, args.reason)
+        elif verb == "adopt":
+            out = weakness.adopt(args.id, args.run)
+        elif verb == "fix":
+            out = weakness.mark_fixed(args.id, args.reference)
+        elif verb == "report":
+            out = weakness.daily_report(days=args.days)
+        elif verb == "findings-per-pr":
+            out = {"rows": weakness.landed_pr_findings(
+                args.root or None)}
+        else:
+            print("delfin-agent swarm weakness VERB -- see --help")
+            return 2
+    except (weakness.WeaknessError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, indent=1))
+        return 1
+    print(json.dumps(out, indent=1, default=str))
+    return 0
 
 
 def _cmd_wave(args: argparse.Namespace) -> int:
@@ -419,6 +547,25 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         if args.calibrate is not None:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "recall":
+        if args.repeats is not None:
+            # --repeats was asked for BY NAME, so the repeated measurement is
+            # what runs; without the flag the verb stays exactly what it was,
+            # and every existing caller sees the one-shot scorer it did before.
+            # --check is FORWARDED, never judged here: it is the same opt-in the
+            # one-shot route needs, and review_repeats.main is the boundary that
+            # enforces it for every spelling of this act.
+            from .swarm import review_repeats
+            return review_repeats.main(
+                [*(["--check"] if args.check else []),
+                 "--models", *args.models, "--repeats", str(args.repeats),
+                 *(["--corpus-module", args.corpus_module]
+                   if args.corpus_module else [])])
+        from .swarm import review_recall
+        argv = [*([ "--check"] if args.check else []),
+                *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
+                *args.models]
+        return review_recall.main(argv)
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
@@ -528,6 +675,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_emergency_stop(args.why)
     elif verb == "clear-stop":
         out = M.h_clear_stop()
+    elif verb == "release-hold":
+        out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
     elif verb == "capacity":
@@ -917,6 +1066,15 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     """
     from .swarm import wave
     try:
+        # INSIDE the try, not above it: land_closed builds the marker path
+        # through wave.run_dir, which raises WaveError for a name that
+        # cannot name a directory -- an operator's typo ("../x") answered
+        # as a raw traceback when the check stood outside (follow-up to
+        # #1293; the refusal below is unchanged).
+        if wave.land_closed(args.run):
+            print(f"ERROR: {args.run} is closed (zz-land.closed): never "
+                  "measured again", file=sys.stderr)
+            return 1
         st = wave.load_state(args.run)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -927,8 +1085,18 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
               file=sys.stderr)
         return 1
     wt = Path(a["worktree"])
+    # The base is resolved ONCE for both halves below: the test duty and the
+    # self-check measure against the same commit, and the ref is fetched once
+    # per landing rather than twice (measured 2026-12-07: two fetches of
+    # origin/main seconds apart, and two chances to disagree about the base).
     try:
-        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member)
+        resolved = land._resolved_base(wt, args.base, run=args.run)
+    except ValueError as exc:
+        print(f"ERROR: the base is not usable: {exc}", file=sys.stderr)
+        return 1
+    try:
+        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member,
+                              resolved=resolved)
     except Exception as exc:
         print(f"ERROR: the test duty did not run: {exc}", file=sys.stderr)
         return 1
@@ -941,6 +1109,11 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  THIS BRANCH: {duty['why']}")
     elif duty["ok"]:
         print("  green on the branch; the full suite is CI's")
+    elif duty.get("why"):
+        # A refusal whose reason is never printed is a silent exit 1: the
+        # lander reads "0 consuming test file(s)" and cannot tell a base it
+        # never resolved from a branch that changed nothing.
+        print(f"  REFUSED: {duty['why']}")
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
@@ -948,7 +1121,8 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     if getattr(args, "no_selfcheck", False):
         return code
     try:
-        got = land.land_check(wt, args.base, run=args.run, tid=args.member)
+        got = land.land_check(wt, args.base, run=args.run, tid=args.member,
+                              resolved=resolved)
     except Exception as exc:
         print(f"ERROR: the self-check did not run: {exc}", file=sys.stderr)
         return 1
@@ -973,7 +1147,8 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  merged with current {args.base}: {merged.get('why')}")
     print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
           f"{len(got.get('survived') or [])} survived; "
-          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base "
+          f"(red on base: {got.get('red_on_base') or 'not judged'}); "
           f"{len(got.get('pins_lines') or [])} pinning line numbers; "
           f"{got.get('seconds')} s")
     for line in got.get("findings") or []:
@@ -1011,7 +1186,7 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
     wt = Path(a["worktree"])
     started = time.monotonic()
     try:
-        block, why = patch_coverage.measure(wt, args.base, timeout=args.timeout)
+        block, why = patch_coverage.measure(wt, args.base, run=args.run, timeout=args.timeout)
     except Exception as exc:
         print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
         return 1

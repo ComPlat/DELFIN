@@ -120,7 +120,7 @@ def test_caged_network_or_remote_still_asks(cmd, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("cmd", [
-    "rm -rf build",
+    "rm -rf ../build",       # in-root deletes run: test_bypass_lets_legitimate_work_run
     "git reset --hard HEAD~3",
     "find . -name '*.log' -delete",
 ])

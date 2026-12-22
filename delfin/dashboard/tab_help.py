@@ -24,6 +24,9 @@ from typing import Any
 
 import ipywidgets as W
 
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
+from delfin.dashboard.widget_lifecycle import replace_children
+
 
 # ---------------------------------------------------------------------------
 # Curated feature overview: generalised functions -> sub-functions
@@ -41,8 +44,8 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
             ("SMILES converter",
              "Builds 3D coordinates from a SMILES: QUICK (one embedding, fast), "
              "NORMAL (multi-seed embedding + force-field refinement), MANTA "
-             "(metal-complex ensemble), or the external builders ARCHITECTOR, "
-             "MOLSIMPLIFY, MACE.",
+             "(metal-complex ensemble), or the external constructors "
+             + ", ".join(SMILES_CONVERTER_MODES[3:]) + ".",
              "smiles_converter, thdy_smiles_converter"),
             ("MANTA structure funnel",
              "Isomer-conformer ensemble of a metal complex: build, deduplicate, "
@@ -519,7 +522,9 @@ def _key_reference_block(
                     f"'{esc(query)}' (of {total} keys)</div>"
                 )
             )
-        out.children = tuple(children)
+        # Every search builds its rows anew: the old ones are closed, or
+        # each keystroke leaves a few hundred widgets in the kernel.
+        replace_children(out, children)
         state["shown"] = shown
         state["total"] = total
 

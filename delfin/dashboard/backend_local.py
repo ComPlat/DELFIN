@@ -513,10 +513,17 @@ class LocalJobBackend(JobBackend):
         )
 
     def submit_orca(self, job_dir, job_name, inp_file,
-                    time_limit='48:00:00', pal=40, maxcore=6000) -> SubmitResult:
+                    time_limit='48:00:00', pal=40, maxcore=6000,
+                    pre_inp_file=None) -> SubmitResult:
+        # The runner does the pre-run itself, before the main input, and
+        # stops the job if it fails -- the same order submit_delfin.sh
+        # keeps for the cluster.  Passing it as an env var rather than
+        # queueing two jobs keeps the pair in one directory and one log.
+        extra_env = {'DELFIN_PRE_INP_FILE': pre_inp_file} if pre_inp_file else None
         return self._enqueue(
             job_dir, 'orca', job_name, inp_file=inp_file,
             time_limit=time_limit, pal=pal, maxcore=maxcore,
+            extra_env=extra_env,
         )
 
     def submit_hyperpol_xtb(self, job_dir, job_name, xyz_file, label,

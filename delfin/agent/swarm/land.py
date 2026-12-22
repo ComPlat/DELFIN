@@ -10,12 +10,12 @@ cage (members never hold a forge credential) and refuses a branch unless:
   * it changes no path under ``agent.swarm.land_forbidden_paths`` (default: the
     ORCA knowledge cards, which need an expert pass first);
   * the test files the branch adds or changes pass on the test interpreter
-    (``agent.swarm.test_python``), run serially at low priority and in the
-    branch cage (``branch_cage``: no network, no credential, a fresh HOME,
-    the worktree the only writable tree) -- they are the member's code, and
-    where that cage cannot be built they are not run and the branch is refused.
-    The verdict is the JUnit report pytest writes to a directory of the
-    gate's, not the run's last printed line (``_pytest_run``);
+    (``agent.swarm.test_python``, per repository ``test_python_by_repo``), run
+    serially at low priority and in the branch cage (``branch_cage``: no network,
+    no credential, a fresh HOME, the worktree the only writable tree) -- they are
+    the member's code, and where that cage cannot be built they are not run and
+    the branch is refused. The verdict is the JUnit report pytest writes to a
+    directory of the gate's, not the run's last printed line (``_pytest_run``);
   * a model of a DIFFERENT family than the one that wrote the branch reviews
     the diff and finds nothing (``review_gate``). That reviewer must have
     passed the calibration corpus, or the branch is refused: the gate never
@@ -46,6 +46,12 @@ import time
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+#: The ONE whole-tree guard derivation, imported rather than copied: the
+#: precheck and the lander answer "which tests scan the tree as a whole" from
+#: the same function. Read as a module, not ``from ... import name``, so a
+#: test that patches the derivation patches it for both callers.
+from delfin.agent import pre_pr_check as _whole_tree_guards
+
 HOME = Path.home()
 
 
@@ -72,6 +78,7 @@ ROOT = _root()
 #: failure). Both default to this interpreter.
 PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
+from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -92,7 +99,8 @@ HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 #: this layer. A member branch has nobody to ask, which is the whole point.
 _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land.py",
-    "delfin/agent/swarm/branch_cage.py",
+    "delfin/agent/swarm/land_routes.py",
+    "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",
     "delfin/agent/swarm/member_files.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
@@ -116,12 +124,11 @@ _GATE_SELF_PATHS = (
     # reviewer looks at first. A branch that reported its own lines as covered
     # aimed the reviewer away from the code it changed.
     "delfin/agent/swarm/patch_coverage.py",
-    # The lander's self-check (merged from main, w174) -- it decides which
-    # configuration files count and how every caged run is pinned
-    # (``landcheck.is_config_path``, ``harness_pytest_args``) -- and the git
-    # rules the member's bash gate applies, the sibling-branch guard among
-    # them. Both were missing after main merged into w179.
+    # The lander's self-check (w174: config files, caged-run pins, the JUnit
+    # read, the mutation proof) and the member's git rules (sibling-branch guard).
     "delfin/agent/swarm/landcheck.py",
+    "delfin/agent/swarm/junit_cases.py",
+    "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
@@ -236,6 +243,131 @@ def _is_test_path(path: str) -> bool:
                 and Path(path).name.startswith("test_"))
 
 
+def _gitlinks_in(tree: str, rev: str = "") -> set[str]:
+    """The paths ``git ls-tree -r -z`` recorded as gitlinks (mode ``160000``).
+
+    Input: the NUL-separated output of ``git ls-tree -r -z --full-tree``, and
+    the revision it was read from (for the refusal sentence only). Output: the
+    set of paths whose mode is ``160000``.
+
+    Raises ``RuntimeError`` on a record that is not ``<mode> SP <type> SP
+    <sha>``. git always writes three fields, so any other count is a record
+    that was cut short (a closed pipe, a truncated buffer) -- and skipping it
+    would answer "this tree carries no nested repository" about a tree that
+    was never read, when a gitlink cut before its mode is exactly what this
+    search exists to find. The caller turns the raise into "is NOT known".
+
+    Split out of ``_added_or_nested_refusal``'s closure so the parse can be
+    driven on its own: a closure inside a function is reachable only by making
+    git produce malformed output, and a fake git proves the fake, not the git
+    that a branch runs against.
+    """
+    found: set[str] = set()
+    for record in tree.split("\0"):
+        if not record.strip():
+            continue
+        meta, _, path = record.partition("\t")
+        try:
+            mode, _kind, _sha = meta.split(" ")
+        except ValueError:
+            raise RuntimeError(
+                f"git ls-tree {rev or '?'} returned a record that is not "
+                f"<mode> <type> <sha> ({meta.strip()[:60]!r})") from None
+        if mode == "160000" and path:
+            found.add(path)
+    return found
+
+
+def _added_or_nested_refusal(wt: Path, base: str) -> str:
+    """Why the branch ADDS a path `.gitignore` covers or a nested repository,
+    or "".
+
+    Input: the member's worktree and its base. Output: one refusal sentence
+    naming EVERY such path, or "".
+
+    Two field cases, one mechanism (2026-12-07). A member committed
+    ``scratch/PR.md`` and ``realrun.json`` although ``scratch/`` is in
+    ``.gitignore`` -- a force-add -- and another created full repository
+    copies inside its worktree (``baseref/``, ``baserepo/``), which arrive
+    either as a gitlink (``git add`` of a directory that holds a ``.git``)
+    or as an ordinary directory whose ``.git`` came along.
+
+    Asked of git, not of the paths: ``check-ignore --no-index`` answers what
+    the ignore rules say about a path that is ALREADY tracked (a plain
+    ``check-ignore`` answers nothing for one), so a force-added file is
+    still named. A gitlink is the ``160000`` mode in the raw diff -- the
+    entry git records for a nested repository -- and it is what the tree
+    carries whether the inner ``.git`` was committed or not.
+
+    Only ADDED paths: a file already on main is not this branch's to answer
+    for, and DELFIN's own tree has tracked files under ignored directories.
+    """
+    diff = git(["diff", "--name-only", "--diff-filter=A", "-z", f"{base}...HEAD"],
+               wt)
+    # A nested repository is a `160000` gitlink in the tree git records --
+    # read from `ls-tree`, NOT from a diff: `safe_git` appends
+    # `--ignore-submodules=all` to every `diff`, so a diff here shows neither
+    # the gitlink nor the path (measured on the base: the gitlink was absent
+    # from `git diff --name-only` while `ls-tree` listed
+    # `160000 commit <sha>\t<path>`). The two trees are compared instead of
+    # the diff, so a repository copy that was ALREADY on main is not this
+    # branch's to answer for.
+    def _links(rev: str) -> set[str]:
+        tree = git(["ls-tree", "-r", "-z", "--full-tree", rev], wt)
+        if tree.returncode != 0:
+            raise RuntimeError(
+                f"git ls-tree {rev} failed ({tree.returncode}: "
+                f"{(tree.stderr or '').strip()[:120]})")
+        return _gitlinks_in(tree.stdout or "", rev)
+
+    try:
+        links = _links("HEAD") - _links(base)
+    except RuntimeError as exc:
+        # Fail closed: a tree that cannot be read is not a tree without a
+        # nested repository.
+        return (f"{exc}, so whether the branch carries a nested repository "
+                "is NOT known")
+    if diff.returncode != 0:
+        # Fail closed: a list git could not give is not an empty list.
+        return (f"git diff {base}...HEAD could not list the added paths "
+                f"({diff.returncode}: {(diff.stderr or '').strip()[:120]}), so "
+                "whether the branch adds an ignored path is NOT known")
+    added = [p for p in (diff.stdout or "").split("\0") if p.strip()]
+    if added:
+        check = git(["check-ignore", "--no-index", "-z", "--stdin"], wt,
+                    input="\0".join(added) + "\0")
+        if check.returncode not in (0, 1):
+            # Fail closed: a git that cannot answer is not a tree with
+            # nothing to answer for. (1 is "none of them is ignored", git's
+            # own no.)
+            return (f"git check-ignore could not answer ({check.returncode}: "
+                    f"{(check.stderr or '').strip()[:120]}), so whether the "
+                    "branch adds an ignored path is NOT known")
+        # `-z` without `-v`: the answer is the ignored paths themselves, one
+        # per NUL. With `-v` it would be four NUL-separated fields per match,
+        # and a path containing a tab would be split by that parsing instead.
+        ignored = {p for p in (check.stdout or "").split("\0") if p.strip()}
+    else:
+        ignored = set()
+    named: list[str] = []
+    # A gitlink is invisible to the diff (see above), so the paths the TREE
+    # comparison found are judged beside the ones the diff lists.
+    for path in list(dict.fromkeys(added + sorted(links))):
+        why = []
+        if path in ignored:
+            why.append("is ignored by .gitignore")
+        if path in links:
+            why.append("is a nested repository (a gitlink, not its files)")
+        if why:
+            named.append(f"{path} ({', '.join(why)})")
+    if not named:
+        return ""
+    return ("adds paths that cannot be reviewed as ordinary files: "
+            + "; ".join(named)
+            + " -- un-ignore and commit the real files, or drop the copy; "
+            "a person lands a branch that changes .gitignore, not a member")
+
+
 def _hook_refusal(added: str) -> str:
     """Why the branch's ADDED lines plant a pytest hook, or "".
 
@@ -323,14 +455,14 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
-def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), setenv=None):
     """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
 
     Input: an argv list (a test interpreter and its arguments, a grader
     script), the directory it runs in (the member's worktree or an archive
     of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
-    a timeout and ``write``, further directories the command may write
-    (a report directory of the gate's). Output: the ``CompletedProcess``
+    a timeout, ``write``, further directories the command may write (a
+    report directory of the gate's), ``read`` paths it may read, ``setenv``. Output: the ``CompletedProcess``
     with text output.
 
     The one way this gate executes what a member wrote: through
@@ -341,7 +473,7 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
     a refusal, never into an uncaged run."""
     from . import branch_cage
     return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
-                           write=list(write),
+                           write=list(write), read=list(read), setenv=setenv,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
 
@@ -401,7 +533,7 @@ def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
 
 
 def _pytest_run(python: str, tree: Path, tests, *, env=None,
-                timeout: int = 1800) -> tuple[bool, str]:
+                timeout: int = 1800, **cage) -> tuple[bool, str]:
     """Run ``tests`` in ``tree`` on ``python`` the way this gate runs tests:
     ``(green, one line)``.
 
@@ -447,7 +579,7 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
                              *harness_pytest_args(report_dir, tree),
                              f"--junitxml={report}", *[str(t) for t in tests]],
                             tree, env=env, timeout=timeout,
-                            write=[report_dir])
+                            write=[report_dir], **cage)
         tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
         counts, why = _junit_counts(report)
     finally:
@@ -467,27 +599,15 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     return True, said
 
 
-#: The repo-wide invariant suites: each reads the WHOLE tree and imports
-#: nothing from any changed module, so the diff-consumption scan below can
-#: never select one, however large the diff. Field case (PR #969,
-#: 2026-12-01): the new lander's targeted duty was green and CI then failed
-#: on tests/test_the_unmounted_ledger_points_at_live_code.py -- land.py had
-#: grown by 187 lines and a ledger row in
-#: tests/fixtures/unmounted_capabilities.txt still named the old line. A
-#: consumer search cannot find that suite (it imports nothing of land.py),
-#: so the lander runs these always, on top of whatever the diff selects.
-#: Only the ones the branch's own tree holds are added (an archived or
-#: older base may lack one); the list lives HERE, in the product, not in a
-#: brief a lander could skim past.
-INVARIANT_SUITES = (
-    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
-    "tests/test_every_capability_has_a_caller.py",             # reachability
-    "tests/test_no_personal_data_is_committed.py",             # personal data
-    "tests/test_tool_schema_budget.py",                        # schema budget
-    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
-    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
-    "tests/test_license_guard.py",
-)
+#: The repo-wide invariant suites, as a NAME SET only: the derivation is
+#: :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests`, and this module
+#: re-exports the same tuple so a reader of the lander finds the floor where
+#: the lander runs it. There is deliberately no second selection here -- a
+#: hand list was measured incomplete (PR #969: ``land.py`` grew by 187 lines,
+#: a ledger row in ``tests/fixtures/unmounted_capabilities.txt`` still named
+#: the old line, and the lander stayed green while CI went red on
+#: ``tests/test_the_unmounted_ledger_points_at_live_code.py``).
+INVARIANT_SUITES = _whole_tree_guards.INVARIANT_SUITES
 
 
 #: The repo's ENUMERATOR convention, selected mechanically from the branch's
@@ -519,10 +639,13 @@ INVARIANT_SUITES = (
 ENUMERATOR_GLOB = "tests/test_every_*.py"
 
 
-def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
+def consuming_tests(wt: Path, base: str = "origin/main",
+                    rev: str = "HEAD") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
-    Input: the member's worktree and its base. Output: ``(tests, why)``
+    Input: the member's worktree, its base, and the tip to measure (``rev``:
+    ``HEAD`` for the member's own worktree, another ref for a replay of a
+    landed branch). Output: ``(tests, why)``
     where ``tests`` are paths of ``tests/*.py`` relative to the worktree,
     sorted, and ``why`` is "" or one sentence saying what could not be read
     (then ``tests`` is empty, because a partial duty run would report green
@@ -549,7 +672,7 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     """
     import re
     from . import member_files
-    files = git(["diff", "--name-only", f"{base}...HEAD"], wt).stdout.split()
+    files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
         return [], "the branch changes nothing beyond its base"
     changed_tests = sorted(f for f in files
@@ -557,7 +680,8 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
     try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
+        listing = git(["ls-tree", "-r", "--name-only", rev, "tests/"],
+                      wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
     # Item 11: the invariant lists are taken from the BASE's listing, not the
@@ -574,9 +698,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         base_listing = listing
     invariants = set(INVARIANT_SUITES) | set(listing) | set(base_listing)
     # What the needle scan below CANNOT find: the repo-wide invariants, and
-    # the enumerators that count the tree. Both are added here,
-    # existence-guarded on the branch's own listing (an older base may lack
-    # one, and a name in a constant is not a file in this worktree).
+    # the enumerators that count the tree. BOTH come from the one derivation,
+    # :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests`, the same
+    # function ``delfin-dev precheck`` runs -- a second selection here was
+    # measured weaker (its 7 names + one glob left 208 scanners out; see the
+    # note on ``INVARIANT_SUITES``). Only the files the branch's tree HAS are
+    # added (an older base may lack a suite, and a name in a constant is not a
+    # file in this worktree).
     import fnmatch
     # The RULE comes from the base's listing (item 11): a suite main has is one
     # the branch is measured on, even if the branch would rather not list it.
@@ -584,10 +712,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     # file makes pytest abort the whole selection ("file not found"), which is
     # why the removal is a finding of its own (landcheck.removed_invariants)
     # rather than a path handed to a run that cannot collect it.
+    derived = _whole_tree_guards.whole_tree_guard_tests(  # the listed files wt HAS
+        str(wt), listing=[t for t in listing if (Path(wt) / t).is_file()],
+        read=lambda rel: member_files.read_text(wt, rel, limit=1 << 22))
     wanted = set(INVARIANT_SUITES) | {t for t in invariants
                                       if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
                                       and t.endswith(".py")}
-    tests = {t for t in wanted if t in listing}
+    tests = {t for t in wanted if t in listing} | set(derived)
     needles: list[str] = []
     for f in product:
         p = Path(f)
@@ -600,7 +731,22 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # unrelated suites -- on the w85 diff the loose form selected 110
         # of 575 files, the suite by another name.
         rel = f[len("delfin/"):] if f.startswith("delfin/") else f
-        needles.append(re.escape(rel[:-3]))                 # agent/swarm/land
+        # A NESTED module ("agent/swarm/land") trims to a path fragment no prose
+        # carries. A TOP-LEVEL one ("cli.py") trims to the bare word "cli":
+        # measured on this tree, 1790 of 3697 test modules contain it, so a
+        # bundle touching delfin/cli.py selected 1830 files and the duty ran out
+        # of budget without measuring ("NOT measured, not green"). That is the
+        # loose form the note above says was removed -- it was removed for
+        # nested modules only, and the w85 diff had no top-level one. A
+        # top-level module is consumed by its dotted path, its
+        # ``from delfin import <stem>`` form, or its literal file path.
+        if "/" in rel[:-3]:
+            needles.append(re.escape(rel[:-3]))             # agent/swarm/land
+        else:
+            needles.append(rf"\bdelfin\.{re.escape(stem)}\b")
+            needles.append(
+                rf"\bfrom\s+delfin\s+import\s+[^#\n]*\b{re.escape(stem)}\b")
+            needles.append(re.escape(f))
         parts = [x for x in p.with_suffix("").parts
                  if x not in ("delfin", "__init__")]
         for i in range(len(parts) - 1):
@@ -625,8 +771,19 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
             tests.add(t)
             continue
         try:
-            text = member_files.read_text(wt, t, limit=1 << 22)
-        except OSError as exc:
+            if rev == "HEAD":
+                text = member_files.read_text(wt, t, limit=1 << 22)
+            else:
+                # A replay measures another tip, so the TEXT has to come from
+                # that tip too -- reading the worktree's copy would mix two
+                # trees into one selection. Read through the one reader of a
+                # revision's files (`quality.rev_blobs`).
+                from delfin.agent.quality import rev_blobs
+                got = rev_blobs(wt, rev, lambda p: p == t)
+                if not got:
+                    continue
+                text = got[0][1].decode("utf-8", "replace")
+        except (OSError, ValueError) as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
             tests.add(t)
@@ -644,13 +801,17 @@ def _is_test_module(path: str) -> bool:
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def git(args, cwd, timeout=1800, text=True):
+def git(args, cwd, timeout=1800, text=True, input=None):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
     would run here, outside the member's cage, with the person's rights.
-    ``text=False`` returns bytes (a patch of a binary file is not UTF-8)."""
+    ``text=False`` returns bytes (a patch of a binary file is not UTF-8).
+    ``input`` feeds stdin -- it is how a path list reaches
+    ``git check-ignore --stdin``, which keeps a NUL-separated list from
+    becoming a command line whose length the branch decides."""
     from delfin.agent import safe_git
-    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text)
+    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text,
+                        input=input)
 
 
 def _published_text(args, cwd):
@@ -780,7 +941,7 @@ def proof_rows(pr_text: str) -> list[dict]:
     return rows
 
 
-def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
+def _pytest_verdict(python: str, tree: Path, test: str, **cage) -> tuple[bool, str]:
     """Whether ``test`` passes in ``tree``, run the way this gate runs tests.
 
     Returns ``(passed, one line of output)``. A test file absent from the tree
@@ -792,7 +953,7 @@ def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
     # Caged, with the JUnit report as the verdict (``_pytest_run``);
     # ``branch_cage.CageUnavailable`` goes to the caller, because "could
     # not be run" must never read as "red on the base".
-    return _pytest_run(python, Path(tree), [test], timeout=1800)
+    return _pytest_run(python, Path(tree), [test], timeout=1800, **cage)
 
 
 def _archive_tree(repo: Path, ref: str, dest: Path) -> None:
@@ -964,7 +1125,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(PYCI, Path(wt), test)
+            passed, said = _pytest_verdict(test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
@@ -974,7 +1135,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(PYCI, Path(base_tree), test)
+            on_base, said = _pytest_verdict(test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -996,8 +1157,27 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     return ""
 
 
+def _resolved_base(wt: Path, base: str = "origin/main", *, run: str = "",
+                   repo=None) -> dict:
+    """The base this duty measures against, resolved ONCE (its one home).
+
+    Every duty of the land stage -- :func:`test_duty` and
+    :func:`land_check` -- starts here, so the wave's two phases cannot fetch
+    the same ref separately and disagree about what "main" was: they share one
+    resolution, one ``refreshed`` record and one SHA.
+
+    Output: :func:`landcheck.resolve_base`'s dict -- ``sha`` the commit, or
+    ``ok`` False with ``why`` for a ref that never resolved (the caller
+    REFUSES; a fall-back to the ref NAME would measure in the member's own
+    worktree after all, which is the defect this exists for). A value that is
+    not a git ref raises ``ValueError`` from :func:`landcheck.check_base`.
+    """
+    from . import landcheck
+    return landcheck.resolve_base(wt, base, run=run, repo=repo)
+
+
 def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-              timeout: int = 7200) -> dict:
+              timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's test phase: the CONSUMING tests, both trees, once each.
 
     The land stage's test duty, as code the land stage provides and the
@@ -1030,6 +1210,27 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     import tempfile
     import xml.etree.ElementTree as ET
     started = time.monotonic()
+    # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
+    # member's own ``config.worktree`` chose what "origin/main" meant (measured
+    # 2026-12-06: a bundle fetched ITS main and measured clean against itself).
+    # Resolved ONCE, in the OPERATOR's repository, through the helper this duty
+    # shares with :func:`land_check` -- so the two phases of one landing measure
+    # against the same commit and neither re-fetches the ref.
+    try:
+        resolved = resolved or _resolved_base(wt, base, run=run)
+    except ValueError as exc:
+        return {"ok": False, "why": f"the base is not usable: {exc}", "tests": [],
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    # A ref that never resolved names no commit at all. Falling back to the NAME
+    # would hand the unresolved name to every call below, i.e. measure against
+    # the member's own main after all. Refuse instead.
+    if not resolved.get("sha"):
+        return {"ok": False,
+                "why": f"the base is not usable: {resolved.get('why')}",
+                "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    base = str(resolved["sha"])
     tests, why = consuming_tests(wt, base)
     if why:
         return {"ok": False, "why": why, "tests": [], "seconds": 0.0,
@@ -1038,6 +1239,46 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         return {"ok": False, "why": ("the branch adds or changes no test, and "
                                      "no test consumes what it changed"),
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+
+    # The SELECTION keeps a file the branch DELETED: that is what names the
+    # removal to a reader, and ``landcheck.removed_invariants`` reports it as a
+    # finding of its own. The RUN cannot take it -- pytest aborts the whole
+    # selection with exit 4 ("file or directory not found"), and the duty then
+    # reports no verdict rather than a measured one. Measured on a tests-only
+    # bundle that replaces one invariant suite with another: "the report has no
+    # test case for a selection of 51 (exit 4); nothing was measured". So the
+    # argv is what gets the guard, not the selection.
+    #
+    # The guard asks whether the BRANCH DELETED the path, not whether the file
+    # is absent from ``wt``: a caller may hand a tree that holds none of the
+    # selection yet (a bare directory in a test, a tree mid-archive), and
+    # dropping every such name left argv empty and returned before the cage --
+    # which is the run path ``test_rt_39`` pins. Only a path git records as
+    # deleted is unmeasurable, and only it is dropped; anything else is handed
+    # to pytest, whose verdict step (``landcheck.report_verdict``) refuses a
+    # run that collected nothing. Fail closed either way.
+    deleted: set[str] = set()
+    try:
+        gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
+        # An error EXIT (``git`` returns it, it does not raise) leaves the
+        # listing empty and the selection whole. That stays closed: a deleted
+        # path left in the argv is pytest's exit 4, which the verdict step
+        # below refuses. Refusing here instead would refuse every caller that
+        # hands a tree with no repository (``test_rt_39`` pins one).
+        deleted = set((gone.stdout or "").split())
+    except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
+        return {"ok": False, "why": ("the deleted paths cannot be listed, so "
+                                     "the run cannot be trusted to hold only "
+                                     f"measurable files ({exc})"), "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    runnable = [t for t in tests if t not in deleted]
+    if not runnable:
+        return {"ok": False, "why": ("every selected test file is one the branch "
+                                     "deleted, so there is nothing to run"),
+                "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
     def cases(report: Path) -> dict[str, str]:
@@ -1059,10 +1300,10 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
-                         f"--junitxml={branch_report}", *tests],
-                        wt, timeout=timeout, write=[report_dir])
+                         f"--junitxml={branch_report}", *runnable],
+                        wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
                     "why": f"the branch run left no verdict: {_junit_counts(branch_report)[1]}",
@@ -1072,16 +1313,28 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         try:
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
-            run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             *harness_pytest_args(report_dir, base_tree),
-                             f"--junitxml={base_report}", *tests],
-                            base_tree, timeout=timeout, write=[report_dir])
-            if not _junit_counts(base_report)[0]:
-                return {"ok": False,
-                        "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
-                        "tests": tests, "seconds": round(time.monotonic() - started, 1),
-                        "pre_existing": [], "own": [], "recorded": False}
-            on_branch, on_base = cases(branch_report), cases(base_report)
+            # The base tree is its own archive: a file the branch deleted is
+            # still THERE, and measuring it there is the control that says the
+            # removal changed an outcome. So each side is filtered by its own
+            # tree, not by the branch's.
+            on_base_side = [t for t in tests if (Path(base_tree) / t).is_file()]
+            # Every selected file new on the branch leaves the base side
+            # nothing to run, and pytest given no path collects the WHOLE
+            # suite of the base tree. Not run then: a branch failure with no
+            # base result already counts as the branch's own.
+            on_base: dict[str, str] = {}
+            if on_base_side:
+                run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                 *harness_pytest_args(report_dir, base_tree),
+                                 f"--junitxml={base_report}", *on_base_side],
+                                base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
+                if not _junit_counts(base_report)[0]:
+                    return {"ok": False,
+                            "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
+                            "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                            "pre_existing": [], "own": [], "recorded": False}
+                on_base = cases(base_report)
+            on_branch = cases(branch_report)
             own = sorted(n for n, s in on_branch.items()
                          if s == "fail" and on_base.get(n) != "fail")
             pre_existing = sorted(n for n, s in on_branch.items()
@@ -1110,7 +1363,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
 
 
 def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-               timeout: int = 7200) -> dict:
+               timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's SELF-CHECK: the four measurements a brief cannot make.
 
     The one entry the CLI (``delfin-agent swarm wave land-test``), the MCP tool
@@ -1134,10 +1387,16 @@ def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str =
     Kept separate from :func:`test_duty` rather than folded into it, because the
     two answer different questions: ``test_duty`` is "do the tests that consume
     this change pass", this one is "would this bundle have survived the review
-    that refused the last two". A caller that needs both (the stage) runs both.
+    that refused the last two". A caller that needs both (the stage) runs both,
+    and both start from :func:`_resolved_base`.
+
+    ``resolved`` is :func:`_resolved_base`'s answer when the caller already has
+    it: the two duties then measure against the SAME commit and the ref is
+    fetched once per landing, not once per phase.
     """
     from . import landcheck
-    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout)
+    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout,
+                         resolved=resolved)
 
 
 
@@ -2176,6 +2435,11 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     hit = [f for f in files if f.startswith(FORBIDDEN_PREFIXES)]
     if hit:
         return False, f"changes {hit[0]} (agent.swarm.land_forbidden_paths: an expert pass first)"
+    # A force-added ignored path and a nested repository: the branch would
+    # carry what a reviewer cannot read as a file (2026-12-07 field report).
+    smuggled = _added_or_nested_refusal(wt, base)
+    if smuggled:
+        return False, smuggled
     # THE GATE ITSELF. A branch that edits the cage, the reader, the push, the
     # review, or the suite that pins them is judged by the code it changed --
     # and the agent's own write gate refuses those paths for the same reason,
@@ -2257,13 +2521,14 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    for py, group, env in ((PYCI, main_tests, None), (PYOPI, opi, {"DELFIN_OPI_REQUIRED": "1"})):
+    for py, group, cage in ((test_python(wt, run), main_tests, lambda: test_cage(wt, run)),
+                            (PYOPI, opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
         # the verdict is the JUnit report, not a printed line (_pytest_run).
         try:
-            green, said = _pytest_run(py, wt, group, env=env, timeout=3600)
+            green, said = _pytest_run(py, wt, group, timeout=3600, **cage())
         except CageUnavailable as exc:
             return False, f"the branch's tests were not run: {exc}"
         if not green:
@@ -2312,10 +2577,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
 # BESIDE its absolute counts, and the calibration state, as diagnosis only.
 # Do not add a review counter here, and do not make any of these a target.
 
-#: The reviewer's endpoint: an OpenAI-compatible chat API. The default is the
-#: local KIT gateway, because an external provider would send this
-#: repository's diffs to a third party, a decision nobody made for a gate
-#: that runs unattended.
+#: The KIT reviewer's endpoint (OpenAI-compatible). Other ids go where their
+#: provider serves them, never to a per-token one (``land_routes.review_route``).
 def _kit_base_url() -> str:
     from delfin.agent.model_capabilities import _KIT_BASE_URL
     return _KIT_BASE_URL
@@ -2347,6 +2610,22 @@ def _corpus_read(name: str) -> bytes:
         raise FileNotFoundError(f"{name} is not in the shipped calibration corpus")
     return _corpus_cache[name]
 
+
+def case_diff(case: dict) -> str:
+    """One case's diff text, from the shipped corpus or from an external one.
+
+    Tested by value: an absolute path (what ``review_recall.load_corpus``
+    writes, and what ``--corpus``/``--corpus-module`` materialise) is read
+    from disk; a bare name is read from the corpus ``land`` has open. ONE
+    read, so an external corpus and the shipped one cannot drift into two
+    behaviours -- and so a scorer that walks either population reads its
+    diff the same way ``calibrate`` always has.
+    """
+    name = case["diff"]
+    if Path(name).is_absolute():
+        return Path(name).read_text(errors="surrogateescape")
+    return _corpus_read(name).decode("utf-8", "surrogateescape")
+
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"
 #: A calibration result older than this is not evidence about the model that
@@ -2363,6 +2642,13 @@ REVIEW_TIMEOUT_S = float(os.environ.get("DELFIN_REVIEW_TIMEOUT_S", 300))
 #: "unusable" for that alone, which is the gate blaming the model for its own
 #: token limit.
 REVIEW_MAX_TOKENS = int(os.environ.get("DELFIN_REVIEW_MAX_TOKENS", 16000))
+#: How many times ``review_diff`` may ask the SAME model about the SAME diff.
+#: One answer that parses and names a place is the answer; the second attempt
+#: exists only for a reply with no verdict object or a refusal that names no
+#: file and line, both of which are the endpoint's failure and not the model
+#: reading code. It is a constant here so a cost estimate can read the real
+#: number instead of assuming one call per case.
+REVIEW_ATTEMPTS = 2
 #: A diff longer than this is refused rather than truncated: a review of half
 #: a diff that reports on all of it is the instrument this gate exists against.
 MAX_REVIEW_DIFF = 160_000
@@ -2570,32 +2856,32 @@ def independent_candidates(authors: list[str]) -> tuple[list[str], str]:
     return cands, ""
 
 
-def kit_key() -> str:
-    """The KIT key, from the environment or the product's own credential store.
-
-    Read only. Nothing here writes to the store.
+def kit_key(name: str = "") -> str:
+    """The reviewer's key (``name``, default the KIT one), from the environment
+    or the product's own credential store. Read only; nothing writes the store.
     """
-    k = os.environ.get(REVIEW_KEY_NAME, "").strip()
+    name = name or REVIEW_KEY_NAME
+    k = os.environ.get(name, "").strip()
     if k:
         return k
     try:
         from delfin.agent.credentials import load_credential
-        return (load_credential(REVIEW_KEY_NAME) or "").strip()
+        return (load_credential(name) or "").strip()
     except Exception:  # fail-closed: '' means no reviewer can be reached, so the review is refused
         return ""
 
 
 def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:
-    """One chat completion against the KIT gateway. Raises on anything else."""
+    """One chat completion where ``model`` is served (``review_route``); raises otherwise."""
     import urllib.request
-
-    key = kit_key()
+    base_url, key_name = review_route(model)
+    key = kit_key(key_name)
     if not key:
-        raise RuntimeError(f"no {REVIEW_KEY_NAME} available")
+        raise RuntimeError(f"no {key_name} available")
     body = json.dumps({"model": model, "messages": messages, "temperature": 0,
                        "max_tokens": REVIEW_MAX_TOKENS}).encode()
     req = urllib.request.Request(
-        KIT_BASE_URL + "/chat/completions", data=body,
+        base_url + "/chat/completions", data=body,
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout or REVIEW_TIMEOUT_S) as r:
         data = json.loads(r.read())
@@ -2899,7 +3185,7 @@ def verified_findings(verdict: dict, diff: str) -> tuple[list[dict], list[dict]]
     return reported, held
 
 
-def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
+def review_diff(model: str, diff: str, brief: str, attempts: int | None = None,
                 coverage: str = "") -> dict:
     """Ask ``model`` for a verdict on ``diff``. Never raises.
 
@@ -2911,7 +3197,13 @@ def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
     A refusal counts only on a finding whose FILE the diff confirms
     (``verified_findings``); the refusal line then carries both sets, so what
     the reviewer said and what could be checked are never conflated.
+
+    ``attempts`` defaults to :data:`REVIEW_ATTEMPTS`, read at call time so a
+    cost estimate quoting that constant and this function asking that often
+    cannot disagree.
     """
+    if attempts is None:
+        attempts = REVIEW_ATTEMPTS
     messages = build_review_prompt(diff, brief, coverage=coverage)
     notes: list[str] = []
     calls = 0
@@ -3032,6 +3324,8 @@ def _write_calibration(cache: dict) -> None:
     calibrated".
     """
     tmp = REVIEW_CALIBRATION.with_suffix(".json.tmp")
+    # A host without a waves directory yet would lose a whole measured run here.
+    tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(cache, indent=1) + "\n")
     tmp.replace(REVIEW_CALIBRATION)
 
@@ -3159,6 +3453,17 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     A positive control is only caught when the refusal points at a file the
     control is about (and, where the case names one, says the thing). A
     reviewer that refuses everything would otherwise score every positive.
+
+    ``expect_claim_any`` is the "any one of these" form, and it is the form a
+    corpus of REAL defects needs: ``review_defects`` writes a list of ten
+    mechanism phrases a review that caught the defect might have used, of
+    which a correct review says one. Scoring that list as
+    ``expect_claim`` (the shipped corpus's own meaning: every phrase must
+    appear) made the corpus unusable -- a finding naming the right file and
+    the mechanism returned "refused, but named none of <the other nine>".
+    Both keys may be present; ``expect_claim`` still means ALL, because the
+    hand-written cases were labelled that way and changing their meaning
+    would re-score a corpus behind its own manifest.
     """
     want = case["expect"]
     got = result["verdict"]
@@ -3175,6 +3480,10 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     missing = [k for k in case.get("expect_claim") or [] if k not in claims]
     if missing:
         return False, "refused, but named none of " + ", ".join(missing)
+    any_of = list(case.get("expect_claim_any") or [])
+    if any_of and not any(k in claims for k in any_of):
+        return False, ("refused about the right file, but named none of the "
+                       "mechanisms: " + ", ".join(any_of))
     return True, "caught it"
 
 
@@ -3468,6 +3777,41 @@ def pair_calibration_record(model_a: str, model_b: str):
     return rec
 
 
+def _score_cases(model: str, cases: list[dict], brief_for, ask) -> dict:
+    """Put every case in ``cases`` to ``model`` once, and score each answer.
+
+    Input: the population, a callable giving the brief for one case, and the
+    callable that asks (``review_diff`` live). Output: ``{"rows", "calls"}``
+    with one row per case in population order, each carrying ``counted`` --
+    ``scores_for``'s verdict, so a case a model reported itself is RUN and
+    RECORDED with ``counted: False`` rather than dropped. Dropping it would
+    silently shrink the denominator of every rate computed from these rows.
+
+    This is the ONE loop over a corpus, and it lives here because there were
+    two: ``calibrate`` scored a model on the shipped corpus under each case's
+    own brief, and ``review_recall.measure`` scored it on the same population
+    under a role's brief, with its own copy of this loop -- a second
+    implementation of one mechanism, and the copy had already drifted (it
+    dropped ``found_by`` cases and omitted ``why``). A caller that wants a
+    role's instruction passes a ``brief_for`` that returns it; nothing else
+    differs between the two callers.
+    """
+    rows = []
+    calls = 0
+    for case in cases:
+        # The BRIEF first: it is the question, and building it is where an
+        # unknown role is refused -- before a case's diff is read at all.
+        brief = brief_for(case)
+        res = ask(model, case_diff(case), brief)
+        calls += res["calls"]
+        ok, why = _case_caught(case, res)
+        rows.append({"case": case["id"], "expect": case["expect"],
+                     "verdict": res["verdict"], "ok": ok, "why": why,
+                     "counted": scores_for(case, model),
+                     "findings": res["findings"][:3], "notes": res["notes"]})
+    return {"rows": rows, "calls": calls}
+
+
 def calibrate(models, out=print) -> dict:
     """Run the corpus against each model and record who passed, when, on what.
 
@@ -3483,27 +3827,19 @@ def calibrate(models, out=print) -> dict:
     cache = _read_calibration()  # raises on a corrupt file rather than erasing it
     results = {}
     for model in models:
-        rows = []
-        calls = 0
         scored = [c for c in cases if scores_for(c, model)]
         out(f"calibrating {model} on {len(cases)} cases "
             f"({sum(c['expect'] == 'refuse' for c in cases)} positive, "
             f"{sum(c['expect'] == 'pass' for c in cases)} negative"
             + (f"; {len(cases) - len(scored)} run but not scored for this model, "
                "it reported them" if len(scored) != len(cases) else "") + ")")
-        for case in cases:
-            diff = _corpus_read(case["diff"]).decode()
-            brief = _corpus_read(case["brief"]).decode()
-            res = review_diff(model, diff, brief)
-            calls += res["calls"]
-            ok, why = _case_caught(case, res)
-            counted = scores_for(case, model)
-            rows.append({"case": case["id"], "expect": case["expect"],
-                         "verdict": res["verdict"], "ok": ok, "why": why,
-                         "counted": counted,
-                         "findings": res["findings"][:3], "notes": res["notes"]})
-            out(f"  {case['id']}: expect {case['expect']} -> {res['verdict']} "
-                f"[{'ok' if ok else 'FAIL'}{'' if counted else ', not scored'}] {why}")
+        scored_run = _score_cases(
+            model, cases, lambda c: _corpus_read(c["brief"]).decode(), review_diff)
+        rows, calls = scored_run["rows"], scored_run["calls"]
+        for r in rows:
+            out(f"  {r['case']}: expect {r['expect']} -> {r['verdict']} "
+                f"[{'ok' if r['ok'] else 'FAIL'}"
+                f"{'' if r['counted'] else ', not scored'}] {r['why']}")
         counted_rows = [r for r in rows if r["counted"]]
         # A direction with no scored case left cannot be measured, and a
         # "pass" over one direction only is the rubber stamp this corpus
@@ -3637,7 +3973,7 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     coverage_block, coverage_why = "", ""
     try:
         coverage_block, coverage_why = patch_coverage.measure(
-            wt, base, timeout=PATCH_COVERAGE_TIMEOUT)
+            wt, base, timeout=PATCH_COVERAGE_TIMEOUT, run=run)
     except Exception as exc:
         # A hint that cannot be produced is an abstention, never a refusal
         # and never a traceback that would stop the review.

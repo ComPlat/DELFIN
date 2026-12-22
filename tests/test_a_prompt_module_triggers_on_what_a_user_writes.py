@@ -397,6 +397,17 @@ _WITNESS: dict[str, str] = {
     "stunden": "Das braucht Stunden.",
     "nebenbei": "Mach das nebenbei.",
     "weiterarbeiten": "Ich will weiterarbeiten.",
+    "pubchem": "Hol die Molmasse aus PubChem.",
+    "crossref": "Prüf den Titel bei Crossref.",
+    "doi:": "Das Paper hat doi:10.1021/ja01596a017.",
+    "doi.org": "Öffne doi.org/10.1021/ja01596a017 für mich.",
+    " doi ": "Welche DOI hat das Paper?",
+    " dois": "Gib mir die DOIs dazu.",
+    "cas-nummer": "Welche CAS-Nummer hat Benzaldehyd?",
+    "cas number": "What is the CAS number of benzaldehyde?",
+    "literatur": "Such Literatur zu der Reaktion.",
+    "zitier": "Wie zitiere ich das richtig?",
+    "citation": "Add a citation for this value.",
 }
 
 _ALL_TRIGGERS = [(module, trigger)

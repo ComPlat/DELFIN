@@ -218,7 +218,9 @@ def test_the_form_opens_at_home_with_the_home_in_the_address_bar(
     # and the line above Start says so.
     assert os.path.realpath(form["workdir"].value) == str(me)
     assert "Start in" in form["folder_target"].value
-    assert form["folder_use"].disabled          # the shown folder is in use
+    # No "Open" or "Use this folder" button: a click, a second tap and a
+    # crumb do what they did.
+    assert "folder_go" not in form and "folder_use" not in form
     # Quick access: the known folders, the shared checkout among them --
     # shortcuts only.
     quick = [b.tooltip for b in form["folder_quick"].children
@@ -538,20 +540,21 @@ def test_a_typed_hidden_folder_outside_the_home_is_refused(
     assert form["folder_at"]() != str(git.resolve())
 
 
-# -- Open: going in without a double-click ---------------------------------------
+# -- going in without a double-click (touch): a second tap ------------------------
 
-def test_open_goes_into_the_selected_folder(tmp_path, monkeypatch, homes):
+def test_a_second_tap_on_the_selected_folder_goes_into_it(tmp_path, monkeypatch, homes):
     _refs, form = _form(tmp_path, monkeypatch, homes)
     me = homes["me"].resolve()
-    go = form.get("folder_go")
-    assert go is not None, "no Open button"
-    _rows(form)[str(me / "projects")].click()
-    assert not go.disabled
-    go.click()
+    _rows(form)[str(me / "projects")].click()          # selects
+    assert form["folder_at"]() == str(me)
+    assert os.path.realpath(form["workdir"].value) == str(me / "projects")
+    _rows(form)[str(me / "projects")].click()          # the same row again
     assert form["folder_at"]() == str(me / "projects")
-    assert go.disabled                       # nothing selected inside yet
+    assert os.path.realpath(form["workdir"].value) == str(me / "projects")
+    # A tap on another row only selects it.
     _rows(form)[str(me / "projects" / "nmr")].click()
-    assert not go.disabled
+    assert form["folder_at"]() == str(me / "projects")
+    assert os.path.realpath(form["workdir"].value) == str(me / "projects" / "nmr")
 
 
 def test_enter_on_a_folder_row_goes_into_it():
@@ -662,11 +665,11 @@ def test_start_uses_what_the_line_above_it_says(tmp_path, monkeypatch, homes):
     _double_click(form, me / "projects")
     _rows(form)[str(me / "projects" / "nmr")].click()     # a row selected
     assert "~/projects/nmr" in form["folder_target"].value
-    assert not form["folder_use"].disabled
-    form["folder_use"].click()                            # the shown folder
-    assert form["workdir"].value == str(me / "projects")
+    crumbs = {c.description: c for c in form["folder_bar"].children
+              if "delfin-folder-crumb" in c._dom_classes}
+    crumbs["projects"].click()                            # the shown folder
+    assert form["workdir"].value.rstrip("/") == str(me / "projects")
     assert "~/projects<" in form["folder_target"].value
-    assert form["folder_use"].disabled
     assert not any("delfin-folder-selected" in r._dom_classes
                    for r in _rows(form).values())
     assert _started(refs, form) == [str(me / "projects")]
@@ -774,7 +777,8 @@ def test_the_browser_carries_list_box_roles_and_a_focus_ring():
     assert "aria-label', 'Folders'" in js
     css = AS._SIDEBAR_CSS
     assert ".delfin-folder-row:focus-visible" in css
-    assert ".delfin-folder-use" in css and ".delfin-folder-status" in css
+    assert ".delfin-folder-target" in css and ".delfin-folder-status" in css
+    assert ".delfin-folder-use" not in css and ".delfin-folder-go" not in css
 
 
 # -- Enter in the box opens the typed folder; Start only by its button ----------

@@ -33,13 +33,14 @@ from typing import Optional, Sequence, Union
 import numpy as np
 
 import delfin.orca_read as orca_read
+from delfin.common.units import HARTREE_TO_EV
 
 # ---------------------------------------------------------------------------
 # units
 # ---------------------------------------------------------------------------
 
-#: eV per Hartree (NIST 2018).
-EV_PER_HARTREE = 27.211386245988
+#: eV per Hartree, from ``delfin.common.units`` (NIST 2018).
+EV_PER_HARTREE = HARTREE_TO_EV
 #: Angstrom per Bohr (NIST 2018).
 BOHR_TO_ANGSTROM = 0.529177210903
 #: Eh/bohr -> eV/A  =  EV_PER_HARTREE / BOHR_TO_ANGSTROM.
