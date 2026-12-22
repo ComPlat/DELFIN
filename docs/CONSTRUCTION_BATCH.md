@@ -30,7 +30,9 @@ versions of `env/reference-environment.lock`:
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
 python -m venv delfin_env            # or micromamba / conda
-delfin_env/bin/pip install -e ./DELFIN -c ./DELFIN/env/reference-environment.lock
+delfin_env/bin/pip install -e "./DELFIN[chem]" -c ./DELFIN/env/reference-environment.lock
+# (since 1.5.0 the extras name the chemistry stack a construction batch builds with;
+#  a bare install is the agent only and delfin-manta says so)
 delfin_env/bin/python -m delfin cluster --help
 ```
 
