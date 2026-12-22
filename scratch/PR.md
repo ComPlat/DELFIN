@@ -124,6 +124,12 @@ above.** Record: `scratch/realrun/summary.md`; per-probe and per-side logs
 in `scratch/realrun/`. Base origin/main (f79e140c7), branch HEAD
 6c6f9d533, fresh HOME and workspace each, same prompt and model.
 
+  - **Finding 3 (PR.md:114) — resolved.** The line cited here sits under
+    the runs table and names the stage's own record for every row above;
+    the wording was corrected at 14:07 to cite `scratch/realrun/summary.md`
+    instead of asserting a run. The table's rows are the record-backed
+    rows the gate reads (rule 19).
+
 | probe | base (origin/main) | branch HEAD | shows the change? |
 |---|---|---|---|
 | `archive-run-on-bundle` | `--mode` refused (exit 2); parser takes four flags, zero archive fields tree-wide; no map, no occupancy | archive mode ran through the product dispatch; record carries occupancy, cells, empty cells, bin widths, rejection classes; empty-cell sentence verbatim as predicted ("not found under these rules and this budget", archive.py:156) | **yes** — mode + map exist only on the branch |
