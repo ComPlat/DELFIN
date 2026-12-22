@@ -176,7 +176,6 @@ def test_a_bridge_left_out_of_the_poll_is_logged_once(tmp_path, capsys):
     assert said.count("pairing requests of anna: not read") == 1
 
 
-@pytest.mark.skipif(not os.path.exists("/proc/net/unix"), reason="Linux")
 def test_a_socket_nobody_listens_on_is_no_messenger(monkeypatch):
     short = Path(tempfile.mkdtemp(prefix="dp-", dir="/tmp"))
     try:
@@ -235,7 +234,6 @@ print(json.dumps(pairing.answer(pairing.directory(), sys.argv[1],
 """
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux")
 @pytest.mark.parametrize("asker, marker, served", [(_ASKER, "", True), (_BELOW, "", False), (_ASKER, "1", False)],
                          ids=["the session itself", "a command below it", "a service an agent started"])
 def test_only_the_services_own_session_gets_the_link(tmp_path, asker, marker, served):
