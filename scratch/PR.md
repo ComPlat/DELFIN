@@ -79,10 +79,11 @@ after the last revert shows only the 24/3-line calibration diff; suite back to
 - Consuming suites (import `benchmark_baseline` / `compare_to_baseline`):
   `test_isomer_benchmark.py`, `test_office_baseline_gate.py`,
   `test_the_foundation_gate_decides_a_landing.py` + the new calibration suite
-  -> **55 passed, 1 error** in 360.50s. The error is the checkout-leak teardown
-  catching `scratch/realrun.json`, which I wrote WHILE the run was live — a
-  rule-12-class process mistake of mine, not a product defect. The guard ran
-  unmodified and was respected, not weakened.
+  -> **55 passed, 1 error** in 360.50s (job 105826e7). The error was the
+  checkout-leak teardown catching `scratch/realrun.json`, written WHILE the
+  run was live — a rule-12-class process mistake, not a product defect.
+  Clean re-run with the file present beforehand: **6 passed, 0 errors**
+  (calibration suite). The guard ran unmodified and was respected.
 - Repository-wide: `pytest -q -m "not slow" tests/` running in background
   (job ad54f0c0) -> `scratch/full_suite.log`; numbers filled in when it ends.
 - Control on origin/main BEFORE any edit: **3 failed, 302 passed, 88.13s** — the 3
