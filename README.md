@@ -654,10 +654,11 @@ the swarm is the development process behind it and runs through
   findings are fixed before the merge, sometimes by hand, or the pull
   request is closed. They are also recorded per pull request
   (`swarm wave review-record`).
-- **Scale (2026-12-22).** In the 30 days before this date, 414 pull requests
-  were merged into main. 151 of them came from swarm waves; the others were
-  written by people or by an interactive agent session. The CI suite
-  collects about 69,000 tests.
+- **Scale (2026-12-22).** In the 30 days before this date, 415 pull requests
+  were merged into main. 189 of them came from swarm waves (single waves and
+  bundles of waves), and they carried about 60 % of the added lines,
+  counting tests and data. The others were written by people or by an
+  interactive agent session. The CI suite collects about 69,000 tests.
 
 How the operators run waves well is described in
 [`docs/SWARM_PRACTICE.md`](docs/SWARM_PRACTICE.md), and what the tick does
