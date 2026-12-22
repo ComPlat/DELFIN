@@ -34,7 +34,14 @@ __all__ = ["bench_command"]
 
 
 def bench_command(args: Any) -> int:
-    """Run one bench mode and print it; returns the CLI exit code."""
+    """Run one bench mode and print it; returns the CLI exit code.
+
+    Prior art: ``delfin/agent/cli.py:6725 build_parser`` is the argument
+    parser builder; this function is the verb body the parsed
+    ``chemdarwin_action`` dispatches to -- a handler, not a second
+    parser.  Different layer, different job: not a duplicate, and it
+    reuses ``build_parser``'s product rather than redefining it.
+    """
     from . import benchmark as _bench
     action = getattr(args, "chemdarwin_action", "") or ""
     if action != "bench":
