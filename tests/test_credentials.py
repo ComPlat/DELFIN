@@ -207,7 +207,10 @@ def test_api_client_kit_lookup_consults_credential_store():
     assert idx > 0
     snippet = text[idx: idx + 800]
     assert "load_credential" in snippet
-    assert 'KIT_TOOLBOX_API_KEY' in snippet
+    # The variable name lives in the provider table, read here by key.
+    assert 'PROVIDERS["kit"]' in snippet and ".key_env" in snippet
+    from delfin.agent import provider_table
+    assert provider_table.PROVIDERS["kit"].key_env == "KIT_TOOLBOX_API_KEY"
 
 
 def test_api_client_openai_lookup_consults_credential_store():
@@ -218,7 +221,9 @@ def test_api_client_openai_lookup_consults_credential_store():
     assert idx > 0
     snippet = text[idx: idx + 800]
     assert "load_credential" in snippet
-    assert "OPENAI_API_KEY" in snippet
+    assert 'PROVIDERS["openai"]' in snippet and ".key_env" in snippet
+    from delfin.agent import provider_table
+    assert provider_table.PROVIDERS["openai"].key_env == "OPENAI_API_KEY"
 
 
 def test_tab_agent_uses_provider_key_helper():
