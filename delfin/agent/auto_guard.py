@@ -374,18 +374,42 @@ def _unwrapped(cmd: str) -> str:
 
 
 def _norm(path: Any, workspace: str) -> str:
-    """*path* relative to the workspace, posix, without ./; '' if outside."""
+    """*path* relative to the workspace, posix, without ./.
+
+    A path outside the workspace is answered absolute and resolved (``~``
+    and a leading ``$HOME`` expanded, links followed), so a measure entry
+    that lies outside -- a loop's own file in the workspace's state
+    directory -- and a write naming it in another spelling compare equal.
+    """
     s = str(path or "").strip()
     if not s:
         return ""
+    s = _expand_home(s)
     p = PurePosixPath(s.replace("\\", "/"))
     if p.is_absolute():
         try:
             p = p.relative_to(PurePosixPath(str(workspace).rstrip("/") or "/"))
         except ValueError:
-            return s           # outside: compare as given
+            return _outside(s)
     parts = [x for x in p.parts if x not in (".", "")]
     return "/".join(parts)
+
+
+def _expand_home(s: str) -> str:
+    for var in ("${HOME}", "$HOME"):
+        if s == var or s.startswith(var + "/"):
+            return str(Path.home()) + s[len(var):]
+    if s == "~" or s.startswith("~/"):
+        return str(Path.home()) + s[1:]
+    return s
+
+
+def _outside(s: str) -> str:
+    """An absolute path outside the workspace, resolved, posix."""
+    try:
+        return Path(s).resolve().as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return s
 
 
 def _covers(prefix: str, rel: str) -> bool:
@@ -592,7 +616,7 @@ def measure_findings(changes: dict, *, measure: Iterable[str] = (),
     outside the diff's view) -- made workspace-relative and de-duplicated
     by (path, kind). Without it, the built-in rules."""
     global _last_source
-    declared = [str(m).rstrip("/") for m in measure or ()]
+    declared = [_norm(m, workspace).rstrip("/") for m in measure or ()]
     try:
         from . import edit_signals as _es
         classify = getattr(_es, "classify", None)

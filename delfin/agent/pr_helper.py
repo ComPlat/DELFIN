@@ -10,7 +10,8 @@ session journal. This module gives that skill a body that actually captures
 what the session did and why.
 
 ``body(workspace, base)`` turns two data sources — one session's tasks in
-the workspace task list (``<workspace>/.delfin/session_tasks.json``) and the
+the workspace task list (``session_tasks.json`` in the workspace's state
+directory, ``workspace_state.state_file``) and the
 non-merge commits ``base..HEAD`` — into a PR body with what, why, how tested
 (the ``Control:`` lines), and open points (blocked tasks). The task loader
 and the git reader are injectable, so tests drive it with a fake repository.
@@ -197,7 +198,8 @@ def body(
     """Compose a PR body from the journal and ``git log base..HEAD``.
 
     ``workspace`` is the checkout the session ran in (its task journal lives
-    under ``<workspace>/.delfin/session_tasks.json``). ``base`` is the branch
+    in ``session_tasks.json`` of the workspace's state directory, outside
+    the checkout). ``base`` is the branch
     the PR opens into. ``head`` defaults to the current branch.
     ``session_id`` selects this session's tasks in the shared journal
     (``task_list`` shows it); without it only unowned tasks are read.
