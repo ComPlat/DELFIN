@@ -68,6 +68,9 @@ INVITE_WINDOW_S = 600
 POLL_PER_PERSON = 3
 #: The confirmation code the phone receives.
 CODE_DIGITS = 6
+#: How far ahead of the reader's clock a request may be dated: written while
+#: the directory was being read, or before the clock was set back.
+CLOCK_SLACK_S = 60
 MAX_ATTEMPTS = 3
 
 KINDS = frozenset({"pair", "verify", "phones", "revoke", "cancel"})
@@ -130,6 +133,41 @@ def _peer_is_agent(sock) -> bool:
         return False
     identity = SimpleNamespace(sessions={}, starting=[SimpleNamespace(proc=SimpleNamespace(pid=os.getpid()))])
     return Supervisor._from_an_agent(identity, pid)
+
+
+def _peer_is_a_session(sock, root: Path) -> bool:
+    """Whether the peer of ``sock`` is a session of the person's own agent
+    service (``/pair`` typed in ``delfin-agent tui``). Such a worker holds
+    the model's key and makes itself unreadable (process_guard), so
+    :func:`_peer_is_agent` cannot tell and says yes.
+
+    What tells it apart is its parent: the process that serves
+    ``root/agent.sock`` (SO_PEERCRED). The service starts its workers
+    itself; an agent's command runs below a worker, and one it detaches
+    goes to that worker or to init (the service is no subreaper), never to
+    the service. As for a dashboard kernel, a parent that carries the agent
+    marker was started by an agent. A readable process is not judged here: its environment
+    already said what it is."""
+    from delfin.agent.service import supervisor
+    from delfin.agent.service.rundir import _looks_like_the_service
+    pid = _peer_pid(sock)
+    if pid <= 1 or supervisor._environ_of(pid) is not None:
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(2)
+            probe.connect(str(Path(root) / "agent.sock"))
+            if _peer_uid(probe) != os.getuid():
+                return False
+            service = _peer_pid(probe)
+    except OSError:
+        return False
+    from delfin.agent.approval_guard import ENV_MARKER
+    if f"{ENV_MARKER}=".encode() in (supervisor._environ_of(service) or b""):
+        return False                      # a service an agent's command started
+    return (service > 1 and _looks_like_the_service(service)
+            and supervisor._ppid(pid) == service
+            and b"delfin.agent.service.worker" in supervisor._cmdline_of(pid))
 
 
 def _start_time(pid) -> str | None:
@@ -212,20 +250,29 @@ class Door:
 
 
 def deliver(door: str, root: Path | None, rid: str, fields: dict, *,
-            pid=None, start=None) -> bool:
+            pid=None, start=None, why: list | None = None) -> bool:
     """The bridge's side: hand ``fields`` to the door ``door`` of request
     ``rid``. Only a socket inside ``root`` (the person's own runtime
     directory), owned by this uid, whose listening process (SO_PEERCRED)
     runs as this uid, is the process the request names (``pid`` and, where
     /proc says, its ``start`` time), and is not an agent's process. True
-    when the door took them."""
+    when the door took them; else ``why`` gets the reason for the person,
+    where it is another than a window that is gone."""
+    def no(reason: str) -> bool:
+        if why is not None:
+            why.append(reason)
+        return False
+
     if root is None or not door or not pid:
         return False
     try:
         real = Path(door).resolve()
         real.relative_to(Path(root).resolve())
         info = os.lstat(door)
-    except (OSError, ValueError):
+    except ValueError:
+        return no("the asking session uses another runtime folder than your messenger "
+                  "bridge (DELFIN_RUNTIME_DIR)")
+    except OSError:
         return False
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or real.parent != Path(root).resolve():
         return False
@@ -233,8 +280,12 @@ def deliver(door: str, root: Path | None, rid: str, fields: dict, *,
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(5)
             sock.connect(str(real))
-            if _peer_uid(sock) != os.getuid() or _peer_is_agent(sock):
+            if _peer_uid(sock) != os.getuid():
                 return False
+            if _peer_is_agent(sock) and not _peer_is_a_session(sock, Path(root)):
+                return no("it cannot be told that a person's window asked, and an agent may not "
+                          "pair a phone. Use the dashboard, or in a terminal: "
+                          "delfin-agent messenger pair")
             listener = _peer_pid(sock)
             if listener != int(pid):
                 return False
@@ -364,9 +415,13 @@ def begin(requester: str, *, directory: Path | None = None) -> str:
     rid = secrets.token_hex(16)
     forget(requester)
     door = Door(rid, _door_dir(directory))
-    submit("pair", {"requester": str(requester)[:80], "nonce_sha": _sha(nonce),
-                    "door": door.path, "pid": os.getpid(), "start": _start_time(os.getpid())},
-           directory=directory, rid=rid)
+    try:
+        submit("pair", {"requester": str(requester)[:80], "nonce_sha": _sha(nonce),
+                        "door": door.path, "pid": os.getpid(), "start": _start_time(os.getpid())},
+               directory=directory, rid=rid)
+    except BaseException:
+        door.close()
+        raise
     with _OPEN_LOCK:
         _OPEN[str(requester)] = (rid, nonce, door)
     return rid
@@ -390,10 +445,15 @@ def confirm(requester: str, code: str, *, directory: Path | None = None) -> str 
                   directory=directory)
 
 
-def forget(requester: str) -> None:
-    """Drop this process's pairing for ``requester`` and close its door."""
+def forget(requester: str, rid: str | None = None) -> None:
+    """Drop this process's pairing for ``requester`` and close its door.
+    With ``rid`` only that one: a wait that ends late must not close the
+    door of the pairing started after it."""
     with _OPEN_LOCK:
-        entry = _OPEN.pop(str(requester), None)
+        entry = _OPEN.get(str(requester))
+        if entry is None or (rid is not None and entry[0] != rid):
+            return
+        del _OPEN[str(requester)]
     if entry is not None and entry[2] is not None:
         entry[2].close()
 
@@ -467,11 +527,49 @@ def state_text(res: dict | None) -> str:
         reason = {"limit": f"at most {MAX_PHONES} phones per person: /pair revoke LABEL first",
                   "rate": "too many invitations; wait ten minutes",
                   "store": "the gateway's pairing store is refused; ask the admin",
+                  "error": "the messenger gateway failed at this request (its log says "
+                           "why); try again in a minute",
+                  "again": "the gateway was interrupted at this request; type /pair again",
                   }.get(str(res.get("reason") or ""), str(res.get("reason") or "refused"))
         return "Pairing refused: " + reason + "."
     if state == "none":
         return "No connected phone waits for a code. Start with /pair."
     return "Pairing: " + str(state or "?")
+
+
+def picked_up(rid: str, *, directory: Path | None = None) -> bool:
+    """Whether a bridge has handed request ``rid`` to the gateway."""
+    return bool(_ID.fullmatch(str(rid or ""))) and os.path.lexists(
+        (directory or _DIR) / f"seen-{rid}")
+
+
+def withdraw(rid: str, *, directory: Path | None = None) -> None:
+    """Take back a request nobody waits for any more."""
+    if _ID.fullmatch(str(rid or "")):
+        try:
+            os.unlink((directory or _DIR) / f"req-{rid}.json")
+        except OSError:
+            pass
+
+
+def no_answer_text(rid: str, *, directory: Path | None = None) -> str:
+    """Which side did not answer request ``rid``."""
+    if picked_up(rid, directory=directory):
+        return ("The messenger gateway has the request but did not answer it in time. Try again; "
+                "if it stays so, its log says why (admin: journalctl -u delfin-messenger-gateway).")
+    return ("No answer: nothing picked the request up. Your messenger bridge or the gateway is "
+            "not working (systemctl status delfin-messenger-gateway 'delfin-messenger-bridge*').")
+
+
+def _wait_offer(rid: str, *, timeout: float, directory: Path | None = None) -> dict | None:
+    """The first answer to pair request ``rid``. One that was picked up is
+    waited for longer: SimpleX may take its time to make an invitation."""
+    def done(r):
+        return r.get("state") in FINAL_STATES | {"offered"}
+    res = wait(rid, done, timeout=timeout, directory=directory)
+    if res is None and picked_up(rid, directory=directory):
+        res = wait(rid, done, timeout=2 * timeout, directory=directory)
+    return res
 
 
 def _spawn(fn) -> None:
@@ -486,8 +584,41 @@ def _unavailable() -> str:
     return pairing_unavailable()
 
 
+def terminal_command(args: str, *, requester: str, show) -> str:
+    """``/pair`` of the terminal chat. That process holds the model's key and
+    hides its environment, so the bridge cannot tell it from an agent's and
+    gives it no link: said here, before anything is asked for."""
+    from delfin.agent import process_guard
+    if str(args or "").strip().lower() in {"", "new", "neu", "start"} and process_guard.is_protected():
+        return ("A phone is not paired from this chat. In another terminal: delfin-agent messenger pair "
+                "(or /pair in the dashboard or delfin-agent tui).")
+    return session_command(args, requester=requester, show=show)
+
+
 def session_command(args: str, *, requester: str, show, spawn=_spawn,
                     directory: Path | None = None, timeout: float = 30.0) -> str:
+    """:func:`_session_command`, and nothing of it ends without a word: what
+    fails here (an unsafe runtime directory, a full or read-only home) or
+    later in the waiting thread is said where ``/pair`` was typed."""
+    def failed(exc) -> str:
+        return f"Pairing failed here: {mask(exc)[:300] or type(exc).__name__}"
+
+    def guarded(fn):
+        def run():
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                show(failed(exc))
+        spawn(run)
+    try:
+        return _session_command(args, requester=requester, show=show, spawn=guarded,
+                                directory=directory, timeout=timeout)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return failed(exc)
+
+
+def _session_command(args: str, *, requester: str, show, spawn,
+                     directory: Path | None, timeout: float) -> str:
     """``/pair [CODE | status | phones | revoke LABEL|all | cancel]`` in a session.
 
     Returns the immediate answer; ``show(text)`` is called later from a
@@ -502,10 +633,16 @@ def session_command(args: str, *, requester: str, show, spawn=_spawn,
     head = head.lower()
     if not requester:
         return "Start a session first, then /pair."
+
+    def tell(rid):
+        res = wait(rid, lambda r: True, timeout=timeout, directory=directory)
+        show(state_text(res) if res else no_answer_text(rid, directory=directory))
+
     if re.fullmatch(r"[\d\s-]+", words) and digits(words):
         why = _unavailable()
         if why:
             return why
+        pair = open_request(requester)
         rid = confirm(requester, words, directory=directory)
         if rid is None:
             return "This session started no pairing. Start with /pair."
@@ -513,9 +650,9 @@ def session_command(args: str, *, requester: str, show, spawn=_spawn,
         def after_verify():
             res = wait(rid, lambda r: r.get("state") in FINAL_STATES | {"wrong", "none"},
                        timeout=timeout, directory=directory)
-            show(state_text(res))
+            show(state_text(res) if res else no_answer_text(rid, directory=directory))
             if res and res.get("state") in FINAL_STATES:
-                forget(requester)
+                forget(requester, pair)
         spawn(after_verify)
         return "Code sent to the gateway; the answer follows in a few seconds."
     if head in {"phones", "status", "list"}:
@@ -523,8 +660,7 @@ def session_command(args: str, *, requester: str, show, spawn=_spawn,
         if why:
             return why
         rid = submit("phones", {}, directory=directory)
-        spawn(lambda: show(state_text(wait(rid, lambda r: True, timeout=timeout,
-                                            directory=directory))))
+        spawn(lambda: tell(rid))
         return "Asking the gateway for your phones ..."
     if head in {"revoke", "unpair"}:
         label = rest.strip()
@@ -534,8 +670,7 @@ def session_command(args: str, *, requester: str, show, spawn=_spawn,
         if why:
             return why
         rid = submit("revoke", {"label": label[:64]}, directory=directory)
-        spawn(lambda: show(state_text(wait(rid, lambda r: True, timeout=timeout,
-                                            directory=directory))))
+        spawn(lambda: tell(rid))
         return "Unpairing ..."
     if head == "cancel":
         old = open_request(requester)
@@ -551,19 +686,28 @@ def session_command(args: str, *, requester: str, show, spawn=_spawn,
         return why
     rid = begin(requester, directory=directory)
 
+    def superseded():
+        # A newer /pair of this window has its own wait: this one neither
+        # clears its QR code nor closes its door.
+        return open_request(requester) not in (None, rid)
+
     def after_pair():
-        offered = opened(wait(rid, lambda r: r.get("state") in FINAL_STATES | {"offered"},
-                              timeout=timeout, directory=directory), requester)
+        offered = opened(_wait_offer(rid, timeout=timeout, directory=directory), requester)
+        if superseded():
+            return
         if offered is None or offered.get("state") != "offered" or not offered.get("link"):
-            show(state_text(offered))
-            forget(requester)
+            show(state_text(offered) if offered else no_answer_text(rid, directory=directory))
+            withdraw(rid, directory=directory)
+            forget(requester, rid)
             return
         show(offer_text(offered))
         connected = opened(wait(rid, lambda r: r.get("state") != "offered",
                                 timeout=INVITATION_TTL_S + 30, directory=directory), requester)
+        if superseded():
+            return
         show(state_text(connected))
         if connected is None or connected.get("state") in FINAL_STATES:
-            forget(requester)
+            forget(requester, rid)
     spawn(after_pair)
     return "Asking the messenger gateway for a one-time invitation ..."
 
@@ -618,7 +762,7 @@ def cli_main(argv: list[str], *, ask=input, out=print, timeout: float = 30.0) ->
     if head == "phones":
         rid = submit("phones", {})
         res = wait(rid, lambda r: True, timeout=timeout)
-        out(state_text(res))
+        out(state_text(res) if res else no_answer_text(rid))
         for item in notes()[-5:]:
             out(time.strftime("  %Y-%m-%d %H:%M ", time.localtime(float(item.get("ts") or 0)))
                 + str(item.get("text") or ""))
@@ -628,12 +772,16 @@ def cli_main(argv: list[str], *, ask=input, out=print, timeout: float = 30.0) ->
         if not label:
             out("delfin-agent messenger unpair LABEL|all (labels: delfin-agent messenger phones)")
             return 2
-        res = wait(submit("revoke", {"label": label[:64]}), lambda r: True, timeout=timeout)
-        out(state_text(res))
+        rid = submit("revoke", {"label": label[:64]})
+        res = wait(rid, lambda r: True, timeout=timeout)
+        out(state_text(res) if res else no_answer_text(rid))
         return 0 if res and res.get("revoked") else 1
     requester = f"cli:{os.getpid()}:{secrets.token_hex(4)}"
     try:
         return _cli_pair(requester, ask=ask, out=out, timeout=timeout)
+    except (OSError, RuntimeError) as exc:
+        out(f"Pairing failed here: {mask(exc)[:300]}")
+        return 1
     finally:
         forget(requester)
 
@@ -641,10 +789,10 @@ def cli_main(argv: list[str], *, ask=input, out=print, timeout: float = 30.0) ->
 def _cli_pair(requester: str, *, ask, out, timeout: float) -> int:
     rid = begin(requester)
     out("Asking the messenger gateway for a one-time invitation ...")
-    res = opened(wait(rid, lambda r: r.get("state") in FINAL_STATES | {"offered"},
-                      timeout=timeout), requester)
+    res = opened(_wait_offer(rid, timeout=timeout), requester)
     if res is None or res.get("state") != "offered" or not res.get("link"):
-        out(state_text(res))
+        out(state_text(res) if res else no_answer_text(rid))
+        withdraw(rid)
         return 1
     out(offer_text(res))
     out("waiting for the phone to connect ...")
@@ -681,7 +829,12 @@ def collect(path: Path, *, now: float | None = None) -> list[dict]:
     uid, a malformed one and a verify whose nonce does not match its pair
     request are removed (a verify that failed this check is answered
     ``refused`` so the asking process is told). The answer files of
-    finished requests are removed after REQUEST_TTL_S too."""
+    finished requests are removed after REQUEST_TTL_S too.
+
+    Every request handed out (:func:`mark_picked_up`) leaves a ``seen-<id>`` file, so the person can
+    be told which side did not answer; the ones not handed out before come
+    first (the gateway takes a few per poll, and an invitation waiting for
+    its phone stays open for ten minutes)."""
     now = time.time() if now is None else now
     try:
         names = sorted(os.listdir(path))
@@ -690,7 +843,7 @@ def collect(path: Path, *, now: float | None = None) -> list[dict]:
     requests: dict[str, dict] = {}
     for name in names:
         full = path / name
-        if name.startswith("res-") and name.endswith(".json"):
+        if (name.startswith("res-") and name.endswith(".json")) or name.startswith("seen-"):
             try:
                 if now - os.lstat(full).st_mtime > REQUEST_TTL_S:
                     full.unlink()
@@ -704,7 +857,7 @@ def collect(path: Path, *, now: float | None = None) -> list[dict]:
         ok = (data is not None and _ID.fullmatch(rid) and data.get("id") == rid
               and data.get("kind") in KINDS
               and isinstance(data.get("created"), (int, float))
-              and 0 <= now - float(data["created"]) <= REQUEST_TTL_S)
+              and -CLOCK_SLACK_S <= now - float(data["created"]) <= REQUEST_TTL_S)
         if not ok:
             try:
                 full.unlink()
@@ -735,7 +888,27 @@ def collect(path: Path, *, now: float | None = None) -> list[dict]:
         elif kind == "cancel":
             item["pair"] = str(data.get("pair") or "")
         out.append(item)
+    out.sort(key=lambda item: picked_up(item["id"], directory=path))    # stable: oldest first
     return out
+
+
+def hand_on(directory: Path) -> list[dict]:
+    """The next requests for the gateway, noted as picked up."""
+    found = collect(directory)[:POLL_PER_PERSON]
+    for item in found:
+        mark_picked_up(directory, item["id"])
+    return found
+
+
+def mark_picked_up(path: Path, rid: str) -> None:
+    """Note that request ``rid`` was handed to the gateway. Never raises."""
+    if not _ID.fullmatch(str(rid or "")):
+        return
+    try:
+        os.close(os.open(path / f"seen-{rid}", os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600))
+    except OSError:
+        pass
 
 
 def answer(path: Path, rid: str, value: dict, *, door_root: Path | None = None) -> dict:
@@ -759,12 +932,13 @@ def answer(path: Path, rid: str, value: dict, *, door_root: Path | None = None) 
     private = {k: str(value.pop(k)) for k in DOOR_FIELDS if k in value}
     delivered = None
     if private:
+        why: list = []
         delivered = data["kind"] == "pair" and deliver(
             str(data.get("door") or ""), door_root, rid, private,
             pid=data.get("pid") if isinstance(data.get("pid"), int) else None,
-            start=data.get("start"))
+            start=data.get("start"), why=why)
         if not delivered and "link" in private:
-            value.update(state="refused", reason="the asking window is gone")
+            value.update(state="refused", reason=why[0] if why else "the asking window is gone")
     _write(path / f"res-{rid}.json", value)
     final = data["kind"] != "pair" or value.get("state") in FINAL_STATES
     if final:

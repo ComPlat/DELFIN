@@ -871,6 +871,7 @@ delfin doctor --scratch /path/to/scratch
 delfin-voila                     # starts on 127.0.0.1:8866, in the background
 delfin-voila status              # running? URL, uptime, kept dashboards, kept agent sessions
 delfin-voila stop                # end the server, as Ctrl+C did
+delfin-voila restart             # after an update: same port, address and token, new code
 delfin-voila --port 9000         # custom port
 delfin-voila --dark              # dark theme
 delfin-voila --keep              # every window starts with Keep dashboard on
@@ -901,6 +902,17 @@ judged by process id and start time) and opens it instead of starting another.
 dashboard with its return address and last activity, and the number of kept
 agent sessions. `delfin-voila stop` ends it the way Ctrl+C did: the dashboards
 end, and agent sessions with Keep session on go on in the agent service.
+
+**After an update.** A deploy that writes a `DEPLOYED_VERSION` file into the
+installed tree (the Pi's does) is noticed by what was already running:
+`delfin-voila status` and a bar in the dashboard name the build it runs and the
+installed one. `delfin-voila restart`, or **Restart now** in the bar, starts the
+server again in place, with the same port, address and token; kept agent
+sessions go on, open dashboards start afresh. It is refused, and nothing is
+stopped, while an agent turn, a background shell or a subagent runs. A dashboard
+started by a version without this command needs `delfin-voila stop` and a new
+start once. An idle agent service moves to the installed build by itself; a busy
+one stays until it is idle.
 
 **Several dashboards.** Each window is a dashboard of its own. The header's
 **Dashboards** menu lists the kept ones: **Open** brings one back in a new tab

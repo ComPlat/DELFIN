@@ -15497,11 +15497,11 @@ def create_tab(ctx):
                     render=_render, say=_append_system_message, on_stage=_stage)
             if text[5:].strip().lower() == "cancel":
                 _panel.clear()
-            _sid = str(getattr(state.get("engine"), "session_id", "")
-                       or state.get("active_session_id") or "")
+            # This tab asks, not a session: it works without one and after a switch.
+            _asker = state.setdefault("_messenger_pair_asker",
+                                      "dashboard:" + os.urandom(8).hex())
             _append_system_message(_pairing.session_command(
-                text[5:].strip(), requester="dashboard:" + _sid if _sid else "",
-                show=_panel.show))
+                text[5:].strip(), requester=_asker, show=_panel.show))
             return True
         if cmd == "/plans" or cmd.startswith("/plans "):
             from delfin.agent.memory_store import (

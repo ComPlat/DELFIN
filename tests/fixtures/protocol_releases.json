@@ -1,6 +1,9 @@
 {
  "1": {
   "sha256": "dfe5db52e8ec7e40e39a76638940a7be2aa2616954d71fc5bf8a1fd23288e657",
-  "additions": []
+  "additions": [
+   "service.results.hello: optional field added: build",
+   "service.results.hello: optional field added: installRoot"
+  ]
  }
 }

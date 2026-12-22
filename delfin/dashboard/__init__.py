@@ -7,7 +7,7 @@ Usage::
 """
 
 import base64
-from . import output_guard
+from . import output_guard, server_restart as _server_restart
 import contextlib
 import fcntl
 import importlib
@@ -1359,7 +1359,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         + ([branch_panel.row] if branch_panel is not None else []),
         [busy_indicator, ctx.agent_status_html],
         _status_group)
-    _header_root = _PageRoot(([_returning] if _returning else [])
+    _header_root = _PageRoot(([_returning] if _returning else []) + _server_restart.notice_boxes(ctx, _in_preview)
                                 + ([_closing_beacon] if _closing_beacon else [])
                                 + [
         busy_css,

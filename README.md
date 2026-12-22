@@ -288,6 +288,7 @@ Some tabs are hidden by default and are enabled in Settings.
 delfin-voila                 # 127.0.0.1:8866, prints a URL with an access token
 delfin-voila status          # is it running, its URL, the kept dashboards
 delfin-voila stop            # end it (kept agent sessions go on in the agent service)
+delfin-voila restart         # after an update: same port, address and token, new code
 delfin-voila --port 9000     # custom port
 delfin-voila --dark          # dark theme
 delfin-voila --keep          # every window starts with Keep dashboard on
