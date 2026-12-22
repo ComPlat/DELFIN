@@ -222,9 +222,9 @@ STEER_BUDGET = 0.06         #: seconds of walking per answer
 STEER_MOST_STEPS = 30       #: and at most this many steps
 STEER_MEMORY = 20           #: curvature pairs kept
 STEER_FMAX = 1e-3           #: Hartree/Bohr per atom: the walk has arrived
-#: The first guess at the curvature, Hartree/Bohr^2 (70 eV/A^2, the usual
-#: starting value of a Cartesian L-BFGS).
-STEER_ALPHA = 0.72
+#: The live_hand module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .live_hand import STEER_ALPHA, _without_rigid_motion, SteerMemory, _lbfgs_step, STEER_COORD_K, _coordinate_value, _coordinate_gradient  # noqa: F401
 
 #: A force in kcal/mol/Angstrom as one in Hartree/Bohr, which is what the
 #: steered step's ``max_force`` is in.  A bond gives at
@@ -233,12 +233,9 @@ STEER_ALPHA = 0.72
 #: same yardstick the pull is set against.
 FORCE_KCAL_PER_A_IN_AU = BOHR / HARTREE_IN_KCAL
 
-#: ORCA's ``TolMaxG`` and ``TolRMSG``, in Hartree per Bohr.  Converging on the
-#: same numbers as the button next door means the two can be compared at all.
-#: 3e-4 on the largest gradient component is also Baker's own and Gaussian's,
-#: so it is the one number the field agrees on.
-GRADIENT_MAX = 3.0e-4
-GRADIENT_RMS = 1.0e-4
+#: The climb_words module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .climb_words import GRADIENT_MAX, GRADIENT_RMS, _contact, _named_landing, _on_a_slope, _why_not, _closest, _pair_named, _bonds_said, _SPELT, _many, _pieces_said  # noqa: F401
 
 #: How much of the mode it was climbing a step may leave behind before the step
 #: is taken back rather than accepted.  Following a mode the structure has
@@ -804,45 +801,13 @@ class _CommandLine:
         return energy, grad @ turn
 
 
-def _lies_along_an_axis(bohr, within: float = 1e-5) -> bool:
-    """Whether two atoms differ in only one Cartesian coordinate.
-
-    Measured on the water of _GENERIC_TURN, the wrong gradient is there at a
-    1e-8 Bohr offset and gone at 1e-6; the margin is a factor of ten more.
-    """
-    x = np.asarray(bohr, dtype=float)
-    apart = np.abs(x[:, None, :] - x[None, :, :]) < within
-    same = apart.sum(axis=-1) >= 2
-    np.fill_diagonal(same, False)
-    return bool(same.any())
+#: The axis_turn module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .axis_turn import _lies_along_an_axis, _generic_turn, _GENERIC_TURN  # noqa: F401
 
 
-def _generic_turn() -> np.ndarray:
-    """A fixed rotation that lines no simple direction up with an axis."""
-    axis = np.array([0.37, -0.61, 0.70])
-    axis /= np.linalg.norm(axis)
-    angle = 0.7853
-    k = np.array([[0.0, -axis[2], axis[1]],
-                  [axis[2], 0.0, -axis[0]],
-                  [-axis[1], axis[0], 0.0]])
-    return np.eye(3) + np.sin(angle) * k + (1.0 - np.cos(angle)) * (k @ k)
 
 
-#: xtb 6.7.1 --grad answers a wrong gradient wherever two atoms (a heavy atom
-#: among them) lie on a line parallel to a Cartesian axis -- measured: a water
-#: with one O-H along x is 1.1e-2 Hartree/Bohr off the derivative of xtb's own
-#: energy, with a net torque on a free molecule; the same water turned in the
-#: plane is right to 3e-7, and a y offset of 1e-6 Bohr already clears it.
-#: The energy is right, xtb 6.8.0 and tblite are right, and ideal polyhedra,
-#: linear molecules and drawn structures are exactly the inputs that line up.
-#: Energy and gradient are invariant under a rotation, so the command line is
-#: handed the structure turned once by this fixed rotation and the gradient is
-#: turned back: the same numbers on every xtb, the wrong one never reached.
-#: Only such structures are turned: a climb is sensitive to the last digits of
-#: its gradient (a 1e-7 change, at the level of xtb's own convergence, moves
-#: where some of them end), so a structure that never met the error is handed
-#: over exactly as before.
-_GENERIC_TURN = _generic_turn()
 
 
 def _read_turbomole_gradient(path: Path, count: int):
@@ -891,76 +856,10 @@ def _make_gradients(numbers, bohr, method, charge, uhf, solvent, cores,
                         etemp=etemp)
 
 
-def _without_rigid_motion(force, bohr):
-    """*force* with the whole molecule's translation and rotation taken out.
-
-    A force on one atom of a free molecule moves the molecule: pulled with a
-    constant force it simply follows the cursor bodily, and there is no
-    equilibrium at all.  What a hand on an atom is asking about is how the
-    molecule gives -- a torsion, a bond, an angle -- so the six rigid motions
-    are removed and only the internal response is walked.  Turning or moving
-    the whole structure is what the viewer's own rotate and move are for.
-    """
-    centred = bohr - bohr.mean(axis=0)
-    basis = []
-    for axis in range(3):
-        one = np.zeros_like(bohr)
-        one[:, axis] = 1.0
-        basis.append(one)
-    for axis in range(3):
-        unit = np.zeros(3)
-        unit[axis] = 1.0
-        basis.append(np.cross(unit, centred))
-    kept = []
-    for vector in basis:
-        vector = vector.copy()
-        for done in kept:
-            vector -= float((vector * done).sum()) * done
-        size = float(np.sqrt((vector * vector).sum()))
-        if size > 1e-8:                 # a linear molecule has one rotation fewer
-            kept.append(vector / size)
-    for done in kept:
-        force = force - float((force * done).sum()) * done
-    return force
 
 
-class SteerMemory:
-    """What the live hand's follower knows between the answers of one drag.
-
-    The curvature it has learnt (L-BFGS pairs) and where it last stood.  It is
-    only valid for the walk it was learnt on: an answer that starts anywhere
-    else -- a new drag, a structure edited on the page, another atom held --
-    starts afresh, so a caller can keep one for as long as it likes.
-    """
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.pairs = []
-        self.where = None
-        self.force = None
-        self.held = None
-
-    def follows(self, bohr, held):
-        return (self.where is not None and self.held == tuple(held)
-                and self.where.shape == bohr.shape
-                and float(np.abs(self.where - bohr).max()) < 1e-4)
 
 
-def _lbfgs_step(force, pairs, alpha=STEER_ALPHA):
-    """The L-BFGS move for *force* (flattened), from the pairs (s, y, rho)."""
-    q = -force.copy()
-    coefficients = []
-    for s, y, rho in reversed(pairs):
-        a = rho * float(s @ q)
-        coefficients.append(a)
-        q -= a * y
-    z = q / alpha
-    for (s, y, rho), a in zip(pairs, reversed(coefficients)):
-        b = rho * float(y @ z)
-        z += s * (a - b)
-    return -z
 
 
 def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
@@ -1107,61 +1006,10 @@ def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
             'energy': energy, 'calls': int(getattr(grad, 'calls', 0))}
 
 
-#: How stiff the restraint is that drives a chosen coordinate, per unit of it
-#: -- see :func:`steer_coordinate`.  A distance is in Hartree/Bohr^2, an angle
-#: and a torsion in Hartree/radian^2.  Stiff enough to hold the coordinate
-#: near its target even where the surface pushes back hardest -- a C=C torsion's
-#: own curvature at the twisted top is about 0.04 Hartree/rad^2, so this clears
-#: it -- and the ceiling on the force it may apply is what keeps it a hand
-#: rather than a clamp.
-STEER_COORD_K = {'distance': 0.6, 'angle': 0.5, 'dihedral': 0.5}
 
 
-def _coordinate_value(bohr, kind, atoms):
-    """A distance (Bohr), angle or dihedral (radians) off the coordinates."""
-    p = [np.asarray(bohr[int(a)], dtype=float) for a in atoms]
-    if kind == 'distance':
-        return float(np.linalg.norm(p[0] - p[1]))
-    if kind == 'angle':
-        u = p[0] - p[1]
-        v = p[2] - p[1]
-        cos = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v)
-                                    + 1e-12))
-        return math.acos(max(-1.0, min(1.0, cos)))
-    # dihedral, the same atan2 the rest of the editor measures it with
-    b0 = p[0] - p[1]
-    b1 = p[2] - p[1]
-    b2 = p[3] - p[2]
-    b1 = b1 / (np.linalg.norm(b1) + 1e-12)
-    v = b0 - np.dot(b0, b1) * b1
-    w = b2 - np.dot(b2, b1) * b1
-    return math.atan2(float(np.dot(np.cross(b1, v), w)), float(np.dot(v, w)))
 
 
-def _coordinate_gradient(bohr, kind, atoms):
-    """d(coordinate)/d(positions), by finite difference over its own atoms.
-
-    Only the two-to-four atoms the coordinate names move, so this is a handful
-    of pure-geometry evaluations -- microseconds, no xtb -- and it is robust
-    where an analytic dihedral gradient is fiddly at the degeneracies.  A
-    dihedral wraps, so the difference is taken the short way round.
-    """
-    grad = np.zeros_like(np.asarray(bohr, dtype=float))
-    step = 1e-5
-    for a in atoms:
-        a = int(a)
-        for k in range(3):
-            up = np.array(bohr, dtype=float)
-            up[a, k] += step
-            down = np.array(bohr, dtype=float)
-            down[a, k] -= step
-            hi = _coordinate_value(up, kind, atoms)
-            lo = _coordinate_value(down, kind, atoms)
-            diff = hi - lo
-            if kind in ('angle', 'dihedral'):
-                diff = (diff + math.pi) % (2 * math.pi) - math.pi
-            grad[a, k] = diff / (2 * step)
-    return grad
 
 
 def steer_coordinate(start_xyz, kind, atoms, target, *, method='gfn2',
@@ -2174,106 +2022,12 @@ def climb_to_saddle(xyz_text: str, method: str = 'gfn2', *,
         walk.close()
 
 
-def _contact(symbols: Sequence[str], held: Optional[Sequence[int]]) -> str:
-    """The pair the hand held, written the way the viewer numbers atoms.
-
-    Zero-based, because that is what the ``#`` button draws on the atoms --
-    ``addLabel(String(i))`` over ``selectedAtoms``, counting from nought -- and
-    a sentence that numbers them differently from the picture is worse than
-    one that does not number them at all.
-    """
-    if held is None:
-        return 'the contact you dragged'
-    one, two = int(held[0]), int(held[1])
-    return f'{symbols[one]}{one}-{symbols[two]}{two}'
 
 
-def _named_landing(shape: Optional[Dict[str, Any]]) -> str:
-    """What a Hessian found, in a phrase that can be put inside a sentence."""
-    if not shape:
-        return 'what it reached could not be checked'
-    if shape.get('still') is False:
-        return _on_a_slope(shape, short=True)
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    if count == 0:
-        return 'it converged onto a minimum'
-    if count == 1:
-        return ('it converged onto a different saddle, at '
-                f'{modes[0]:.0f} cm-1')
-    return (f'it converged onto a saddle of order {count} ('
-            + ', '.join(f'{one:.0f}' for one in modes[:3]) + ' cm-1)')
 
 
-def _on_a_slope(shape: Dict[str, Any], short: bool = False) -> str:
-    """A Hessian taken where nothing was standing still, said plainly.
-
-    The modes are still computed and still reported -- they are what the walk
-    was following, and hiding them would leave the user with nothing to read.
-    What is not said is that they are the modes of a saddle or of a minimum,
-    because at a point on a slope they are the modes of neither.
-
-    *short* is for the second place in a sentence that has already said this
-    once: the ladder prefixes every later line with why the first rung missed,
-    so the long form twice over is one line saying one thing twice.
-    """
-    largest = shape.get('gmax')
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    deepest = f'{modes[0]:.0f} cm-1' if count else ''
-    if short:
-        said = 'it too ran out of tries before anything stood still'
-        if deepest:
-            said += f', at {deepest}'
-        if largest is not None:
-            said += f' with the gradient still {largest:.1e}'
-        return said
-    said = ('it stopped where it had run out of tries rather than where the '
-            'structure had stopped moving')
-    if largest is not None:
-        said += (f' -- the gradient there is still {largest:.1e} Hartree per '
-                 f'Bohr against the {GRADIENT_MAX:.0e} it converges on')
-    if count == 1:
-        said += f', so the {deepest} there is not a saddle\'s'
-    elif count:
-        said += (', so the ' + ', '.join(f'{one:.0f}' for one in modes[:3])
-                 + " cm-1 there are not a saddle's")
-    else:
-        said += ', so nothing there says it is a minimum'
-    return said
 
 
-def _why_not(shape: Dict[str, Any], contact: str,
-             advise: bool = True) -> str:
-    """Why the climb's answer was not taken, said in one sentence.
-
-    *advise* is off when the ladder has rungs left to try: this sentence is
-    prefixed to every later one, and advice inside it would be repeated
-    against whatever the last rung ends up saying.
-    """
-    if shape.get('still') is False:
-        return ('The climb did not converge: ' + _on_a_slope(shape) + '.'
-                + (' Pressing again starts a fresh climb from where it got '
-                   'to, with its tries counted from nought.' if advise
-                   else ''))
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    if count == 0:
-        return ('The climb settled somewhere with no mode going the wrong '
-                'way, so it is a minimum and not a transition state.')
-    if count > 1:
-        return (f'The climb settled on a saddle of order {count} ('
-                + ', '.join(f'{one:.0f}' for one in modes[:3])
-                + ' cm-1), and a transition state has exactly one mode going '
-                  'the wrong way.')
-    if shape.get('share') is None:
-        return (f'The climb reached a saddle at {modes[0]:.0f} cm-1, but '
-                'nothing named the contact you were dragging, so there is no '
-                'way to tell whether it is the reaction you were pointing at.')
-    return (f'The climb reached a saddle at {modes[0]:.0f} cm-1, but its '
-            f'imaginary mode is only {shape["share"]:.2f} of the {contact} '
-            'stretch -- it is a different reaction from the one you pointed '
-            'at.')
 
 
 def _checked(xyz_text: Optional[str], method: str, *,
@@ -2628,23 +2382,6 @@ def reach_the_reaction(xyz_text: str, method: str = 'gfn2', *,
     return best
 
 
-def _closest(tried: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Of the attempts that all missed, the one worth leaving on screen.
-
-    A first-order saddle beats anything else even when it is the wrong
-    reaction -- it is at least a structure the user can look at and move on
-    from -- and the earliest attempt keeps a tie, because that is the one that
-    was drawn while it walked.
-    """
-    def rank(got: Dict[str, Any]) -> int:
-        return 1 if int((got.get('imaginary') or {}).get('count') or 0) == 1 \
-            else 0
-
-    best = tried[0]
-    for got in tried[1:]:
-        if got.get('xyz') and rank(got) > rank(best):
-            best = got
-    return best
 
 
 # -- what to do with the saddle once you have one ----------------------
@@ -2930,45 +2667,14 @@ def turned_onto(here: Any, there: Any) -> float:
     return float(np.sqrt(((one @ turn - two) ** 2).sum() / len(one)))
 
 
-def _pair_named(symbols: Sequence[str], pair: Sequence[int],
-                angstrom: Any) -> str:
-    """One bond, named the way the viewer numbers its atoms and measured.
-
-    Zero-based, for the reason :func:`_contact` gives: the ``#`` button draws
-    the index on the atom counting from nought, and a sentence that numbers
-    them differently from the picture is worse than one that does not number
-    them at all.
-    """
-    one, two = int(pair[0]), int(pair[1])
-    rows = np.asarray(angstrom, dtype=float)
-    apart = float(np.linalg.norm(rows[one] - rows[two]))
-    return f'{symbols[one]}{one}-{symbols[two]}{two} at {apart:.2f} A'
 
 
-def _bonds_said(symbols: Sequence[str], changed: Sequence[Sequence[int]],
-                angstrom: Any, most: int = 3) -> str:
-    """A list of bonds, as a phrase, with the long tail counted rather than
-    printed."""
-    listed = [_pair_named(symbols, pair, angstrom)
-              for pair in list(changed)[:most]]
-    rest = len(list(changed)) - len(listed)
-    return ', '.join(listed) + (f' and {rest} more' if rest > 0 else '')
 
 
-#: Small counts written out, because a sentence with a digit in the middle of
-#: it reads as a measurement and these are not measurements.
-_SPELT = ('no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven',
-          'eight', 'nine', 'ten')
 
 
-def _many(count: int) -> str:
-    """A small number in words, and a large one as itself."""
-    return _SPELT[count] if 0 <= int(count) < len(_SPELT) else str(int(count))
 
 
-def _pieces_said(count: int) -> str:
-    """How many separate structures this is, as a phrase."""
-    return 'one piece' if int(count) == 1 else f'{_many(count)} separate pieces'
 
 
 def _end_said(end: Dict[str, Any], symbols: Sequence[str], which: str) -> str:

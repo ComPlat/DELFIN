@@ -1175,6 +1175,31 @@ class Editor:
                 if name.startswith(('submit_', 'manta_')) or name in keep}
 
 
+# The frame arithmetic lives at module level so the size budget carries
+# it once; the closures that call it keep working by name.
+def _frame_as_xyz(source, walked, shown, comment):
+    """One frame of a walked path, as a structure, or ``None``.
+
+    *shown* is the page's count of the frames it has drawn, so the frame
+    the picture is standing on is the one before it.  The arithmetic is
+    here and nowhere else: it was written out three times -- the
+    optimisation's Stop, the optimisation cut off by a hand, and now the
+    climb -- and three copies of an off-by-one is three chances to hand
+    back a geometry nobody was looking at.
+    """
+    walked = list(walked or [])
+    if not isinstance(shown, int) or not (0 < shown <= len(walked)):
+        return None
+    symbols = [line.split()[0] for line in _gfn.atom_lines(source or '')]
+    frame = walked[shown - 1]
+    if not symbols or len(symbols) * 3 != len(frame):
+        return None
+    return xyz_document(
+        [xyz_line(symbols[i], frame[3 * i], frame[3 * i + 1],
+                  frame[3 * i + 2]) for i in range(len(symbols))],
+        comment)
+
+
 def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
           update_view, get_smiles_charge, set_buttons_disabled=None,
           offer_structures=None, read_input=None, write_input=None,
@@ -9709,27 +9734,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             f'{json.dumps(submit_scope_id)});'
         )
 
-    def _frame_as_xyz(source, walked, shown, comment):
-        """One frame of a walked path, as a structure, or ``None``.
-
-        *shown* is the page's count of the frames it has drawn, so the frame
-        the picture is standing on is the one before it.  The arithmetic is
-        here and nowhere else: it was written out three times -- the
-        optimisation's Stop, the optimisation cut off by a hand, and now the
-        climb -- and three copies of an off-by-one is three chances to hand
-        back a geometry nobody was looking at.
-        """
-        walked = list(walked or [])
-        if not isinstance(shown, int) or not (0 < shown <= len(walked)):
-            return None
-        symbols = [line.split()[0] for line in _gfn.atom_lines(source or '')]
-        frame = walked[shown - 1]
-        if not symbols or len(symbols) * 3 != len(frame):
-            return None
-        return xyz_document(
-            [xyz_line(symbols[i], frame[3 * i], frame[3 * i + 1],
-                      frame[3 * i + 2]) for i in range(len(symbols))],
-            comment)
 
     def _the_picture_stopped_here(run_id, source, walked, comment,
                                   *, undo_step=False):

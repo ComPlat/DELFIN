@@ -118,7 +118,7 @@ module	4401	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
-module	4843	delfin/dashboard/gfn_optimize.py
+module	4760	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
