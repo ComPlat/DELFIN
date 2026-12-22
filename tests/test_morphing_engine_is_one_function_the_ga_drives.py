@@ -58,26 +58,23 @@ def test_dashboard_tab_delegates_to_the_library_engine():
 
 
 def test_control_shipped_operators_still_load():
-    """CONTROL: passes on base and branch -- the shipped operators load.
+    """CONTROL (red on origin/main): the shipped operators load AND the
+    lifted morphing operator is registered beside them at arity 3.
 
-    Without this control a red import error could hide a broken test
-    environment rather than the missing lift it claims to measure.
-    Operators register on import of ``delfin.chemdarwin.operators``.
+    Red on base for the reason the last assertion names: no morphing
+    module exists there, so ``morphing:ruleset`` is never registered and
+    ``get_operator`` raises. The shipped-operator half is the control the
+    mutation gate requires: it passes on BOTH sides through the same
+    registry the lift extends, so a broken environment cannot hide
+    behind the red import error.
     """
     import delfin.chemdarwin.operators  # noqa: F401  (registers)
     from delfin.chemdarwin.registry import get_operator
 
     assert get_operator("crossover:biaryl") is not None
     assert get_operator("crossover:biaryl").arity == 2
-    import delfin.chemdarwin.operators as ops_mod
 
-    op = get_operator("morphing:ruleset") if _has_morphing() else None
-    assert op is None or op.arity == 3
+    op = get_operator("morphing:ruleset")
+    assert op is not None
+    assert op.arity == 3
 
-
-def _has_morphing():
-    try:
-        import delfin.chemdarwin.morphing  # noqa: F401
-    except ModuleNotFoundError:
-        return False
-    return True
