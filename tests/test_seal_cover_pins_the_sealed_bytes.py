@@ -326,3 +326,76 @@ def test_seal_cover_full_span_after_the_window_doubles(tmp_path: Path) -> None:
     assert offset == 0                       # vouches for no prefix bytes
     assert digest == hashlib.sha256(b"").hexdigest()
     assert len(digest) == 64
+
+
+def test_rotate_takes_the_exclusive_lock_and_leaves_it_locked(
+        tmp_path, monkeypatch) -> None:
+    """``rotate`` takes the exclusive evidence lock before sealing
+    (line-298 kill).
+
+    ``_lock`` guards the seal with ``fcntl.flock(fd, LOCK_EX)`` behind
+    ``if fcntl is not None``. The ``negate_condition`` mutant skips the
+    branch, so the seal is written with no lock held -- two concurrent
+    ``rotate`` calls could then interleave their seals. The kill spies on
+    ``fcntl.flock`` in the audit module's own namespace: the rotation
+    must record an ``LOCK_EX`` acquisition on the ``<log>.lock`` file,
+    which the mutant never produces. Red on the base: the module is
+    absent there. Control half: a rotate that takes the lock still
+    seals and starts the fresh chain, so the spy refutes only the
+    mutated guard, not the working seal.
+    """
+    _require_bundle()
+    import fcntl as fcntl_mod
+
+    from delfin.agent import audit_log as AL, trust_store
+    # the same harness test_audit_rotate uses: a person's terminal (no
+    # session marker) with the trust store redirected beside tmp_path, so
+    # the account key exists and rotate reaches the seal.
+    monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    monkeypatch.setattr(trust_store, "store_dir",
+                        lambda: tmp_path / "trust_store")
+    trust_store.forget_cached_keys()
+    import pathlib
+    home = tmp_path / "home"
+    (home / ".delfin").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(pathlib.Path, "home",
+                        classmethod(lambda cls: home))
+    monkeypatch.setattr(AL, "_default_log_path", lambda: home / ".delfin" / "audit.log")
+    log = tmp_path / "rotlock.log"
+    AL.append(AL.make_record(tool="bash", decision="auto",
+                            command="echo one"), log_path=log)
+    AL.append(AL.make_record(tool="bash", decision="auto",
+                            command="echo two"), log_path=log)
+
+    calls = []
+    real_flock = fcntl_mod.flock
+    lock_stat = Path(str(log) + ".lock").stat()
+
+    def spy_flock(fd, operation):
+        # the inode is read HERE, while rotate still holds the fd open:
+        # rotate closes the lock fd on return, so a check after the call
+        # would read a recycled descriptor.
+        calls.append((os.fstat(fd), operation))
+        return real_flock(fd, operation)
+
+    monkeypatch.setattr("delfin.agent.audit_cmd.fcntl.flock", spy_flock)
+
+    rc = audit_cmd.rotate(log, reason="lock spy")
+    # the kill: ``<log>.lock`` is flocked TWICE in a real rotation --
+    # once by ``_append_chained``'s chain lock around the seal record,
+    # once by ``_lock`` for the rename critical section (the docstring
+    # at the seal: the outer lock must not be held during the append,
+    # because flock is not re-entrant on a second fd). The
+    # ``negate_condition`` mutant skips ``_lock``'s flock, so the seal
+    # runs with no outer hold and the critical section -- the rename
+    # that moves the head and anchor -- is unprotected. Both acquisitions
+    # sit on the same inode: the match refuses flock calls on other
+    # files, and the count refuses the mutant's single acquisition.
+    locked = [(st, op) for st, op in calls
+              if op == fcntl_mod.LOCK_EX
+              and st.st_ino == lock_stat.st_ino
+              and st.st_dev == lock_stat.st_dev]
+    assert len(locked) == 2, calls
+    assert rc.get("ok"), rc
+    assert AL.verify(log)["ok"]
