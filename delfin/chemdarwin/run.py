@@ -205,27 +205,28 @@ class Run:
             return self.record()
         index = 0
         while not self.oracle.exhausted:
-            children, proposed, attempts = self._breed_with_retries()
+            children, proposed, attempts, parents = self._breed_with_retries()
             if not children:
                 # Every retry was empty. Recording why is the point: a run
                 # that stops early must say so, and say how hard it tried.
                 self.generations.append({
                     "index": index,
                     "children_proposed": proposed,
-                    "children_valid": 0,
+                                 "children_valid": 0,
                     "oracle_calls_in_generation": 0,
                     "scored": [],
-                    "best_smiles": self.population[0][0].smiles
-                    if self.population else "",
+                                 "best_smiles": self.population[0][0].smiles
+                                 if self.population else "",
                     "best_score": self.population[0][1]
                     if self.population else None,
                     "retries_used": attempts - 1,
-                    "stopped": "no valid offspring",
+                                 "stopped": "no valid offspring",
                 })
                 self.stopped = "no_valid_offspring"
                 break
             try:
-                record = self._score_generation(index, children, proposed)
+                record = self._score_generation(index, children, proposed,
+                                                parents)
             except OracleUnavailable as exc:
                 # This machine (or the policy) cannot measure anything: not a
                 # verdict on the operators, so it is not "no valid offspring".
@@ -241,23 +242,28 @@ class Run:
             self.stopped = "budget_exhausted"
         return self.record()
 
-    def _breed_with_retries(self) -> tuple[list[Candidate], int, int]:
+    def _breed_with_retries(self) -> tuple[list[Candidate], int, int,
+                                           list[str]]:
         """Breed, re-drawing parents while the proposal comes back empty.
 
-        Returns the valid children, the raw product count, and how many
-        attempts it took (1 when the first draw bred something). Nothing is
-        appended to the population here, so a failed attempt costs no budget.
+        Returns the valid children, the raw product count, how many
+        attempts it took (1 when the first draw bred something), and the
+        parents the selector drew across those attempts -- the lineage the
+        evidence records per generation. Nothing is appended to the
+        population here, so a failed attempt costs no budget.
         """
         proposed = 0
         attempts = 0
         limit = max(1, self.config.breed_retries)
+        parents_total: list[str] = []
         while attempts < limit:
             attempts += 1
-            children, this_round = self._breed()
-            proposed += this_round
+            children, proposed_round, parents = self._breed()
+            proposed += proposed_round
+            parents_total.extend(parents)
             if children:
-                return children, proposed, attempts
-        return [], proposed, attempts
+                return children, proposed, attempts, parents_total
+        return [], proposed, attempts, parents_total
 
     def _seed_population(self) -> None:
         for smiles in self.config.seeds:
@@ -269,16 +275,18 @@ class Run:
                 continue
             self._evaluate(Candidate(canon, ("seed",)))
 
-    def _breed(self) -> tuple[list[Candidate], int]:
+    def _breed(self) -> tuple[list[Candidate], int, list[str]]:
         """Propose offspring from the current population.
 
-        Returns the valid children and how many raw products the operators
-        produced. Children are de-duplicated against each other and against
+        Returns the valid children, how many raw products the operators
+        produced, and the parents selected -- the lineage half of the
+        evidence record, which reads the parents back per generation.
+        Children are de-duplicated against each other and against
         every candidate already scored, so the population cannot fill with
         copies of one molecule.
         """
         if not self.population:
-            return [], 0
+            return [], 0, []
         # Two different numbers, which the base conflated: how many parents a
         # generation selects, and how many proposals it attempts.
         # ``parents_per_generation`` had no reader before this.
@@ -309,10 +317,10 @@ class Run:
                 continue
             known.add(pick.smiles)
             children.append(pick)
-        return children, proposed
+        return children, proposed, [p.smiles for p in parents]
 
     def _score_generation(self, index: int, children: list[Candidate],
-                          proposed: int) -> dict:
+                          proposed: int, parents: list[str]) -> dict:
         scored: list[dict] = []
         calls_before = self.oracle.used
         for child in children:
@@ -334,6 +342,9 @@ class Run:
             "scored": scored,
             "best_smiles": best[0].smiles if best else "",
             "best_score": best[1] if best else None,
+            # The parents the selector drew this generation: the lineage the
+            # evidence reads back. Empty for the seed population alone.
+            "parents": parents,
         }
 
     def _evaluate(self, candidate: Candidate) -> bool:
@@ -373,6 +384,11 @@ class Run:
             "stopped": self.stopped,
             "cache_hits": self.oracle.hits,
             "oracle": self.oracle.name,
+            # Which property the score is a measurement OF, read off the
+            # wrapped oracle. The evidence record derives the score from
+            # this: a number alone does not say what was measured.
+            "property_name": getattr(self.oracle.oracle, "property_name",
+                                    None),
             "selector": self.selector.name,
             "operators": self.operator_names,
             "population_size": len(self.population),
