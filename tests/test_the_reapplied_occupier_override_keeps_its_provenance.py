@@ -206,3 +206,62 @@ def test_the_rewrite_reports_a_failed_read_as_read_failed(tmp_path):
     assert result == cli._OCC_REWRITE_READ_FAILED, (
         "a rewrite that could not read the file must report the failure: "
         "the caller refuses the override on this code")
+
+
+def test_the_original_preferred_capture_chain_retags_the_right_entry(tmp_path):
+    """The capture chain behind ``original_preferred`` is load-bearing.
+
+    Three ways the rewrite can learn which entry WAS preferred, each with a
+    distinct observable retag:
+
+    * the FSPE ``<-- PREFERRED VALUE`` tag (cli.py, ``_orig_marker`` branch),
+    * the ``Preferred Index:`` line fallback (``original_preferred is None``
+      branch, ``_orig_idx_match``),
+    * neither -- then no ``was PREFERRED`` retag may fire at all.
+
+    A mutant that negates any of the three conditions retags the wrong
+    entry, or none; these assertions name the exact retag each source must
+    produce so every negation changes the outcome.
+    """
+    # Scenario 1: FSPE tag present AND the Preferred Index line disagrees
+    # (line says 2, tag says 1).  Only the FSPE-tag capture gives
+    # ``original_preferred = 1``; skipping it makes the fallback answer 2 and
+    # the wrong entry carries the ``was PREFERRED`` retag.
+    tagged = OCCUPIER_TXT.replace("(Preferred Index: 1)", "(Preferred Index: 2)")
+    occ_path = tmp_path / "disagreement" / "OCCUPIER.txt"
+    occ_path.parent.mkdir(parents=True, exist_ok=True)
+    occ_path.write_text(tagged, encoding="utf-8")
+
+    result = cli._rewrite_occupier_preferred_index(
+        occ_path, 3, "disagreement", "test")
+    assert result == cli._OCC_REWRITE_OK
+    out = occ_path.read_text(encoding="utf-8")
+    assert "(1)   = -1.000 (H) <-- was PREFERRED (pre-override)" in out, (
+        "the FSPE tag names entry 1 as originally preferred -- a rewrite "
+        "that retags entry 2 instead took the fallback over the tag")
+    assert "(Manual Override Applied: Index 3" in out
+    assert "(Preferred Index: 3)" in out
+    # Entry 2 is neither the override target nor the original preferred:
+    # the retag must leave it bare.  A mutant that flips the capture chain
+    # moves the "was PREFERRED" tag onto entry 2 -- this line catches that.
+    assert "(2)   = -0.900 (H)\nmultiplicity 1, BrokenSym 1,1" in out
+
+    # Scenario 2: FSPE tag absent -- the Preferred Index line is the only
+    # source.  Skipping the fallback capture (or dropping its result) leaves
+    # ``original_preferred`` unset, and the ``was PREFERRED`` retag never
+    # fires even though the file says which entry was preferred before.
+    untagged = OCCUPIER_TXT.replace(
+        "FINAL SINGLE POINT ENERGY (1)   = -1.000 (H) <-- PREFERRED VALUE",
+        "FINAL SINGLE POINT ENERGY (1)   = -1.000 (H)")
+    occ_path2 = tmp_path / "tagless" / "OCCUPIER.txt"
+    occ_path2.parent.mkdir(parents=True, exist_ok=True)
+    occ_path2.write_text(untagged, encoding="utf-8")
+
+    result2 = cli._rewrite_occupier_preferred_index(
+        occ_path2, 3, "tagless", "test")
+    assert result2 == cli._OCC_REWRITE_OK
+    out2 = occ_path2.read_text(encoding="utf-8")
+    assert "(1)   = -1.000 (H) <-- was PREFERRED (pre-override)" in out2, (
+        "without an FSPE tag the Preferred Index line is the only record of "
+        "the original choice -- a rewrite that skips the fallback capture "
+        "loses the retag silently")
