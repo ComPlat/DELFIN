@@ -1710,7 +1710,9 @@ def main(argv=None):
     if not _voila_is_available():
         print(
             "Error: voila is not installed.\n"
-            f"Install it with:  {sys.executable} -m pip install voila",
+            f"Install it with:  {sys.executable} -m pip install voila\n"
+            "  (the dashboard's server ships with delfin-complat[chem] or "
+            "[full] since 1.5.0 -- a bare install is the agent only)",
             file=sys.stderr,
         )
         sys.exit(1)

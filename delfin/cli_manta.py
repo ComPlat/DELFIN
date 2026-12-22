@@ -709,6 +709,16 @@ def _charge_for_opt(smiles, cli_charge):
 def main(argv=None) -> int:
     args = _build_parser().parse_args(argv)
 
+    # Agent-only install: the construction needs the chemistry stack, which
+    # is the [chem] extra since 1.5.0. Answer with the install command before
+    # the build subprocess fails on its first rdkit import.
+    from delfin.main import CHEM_EXTRA_HINT, _stack_member_absent
+    if _stack_member_absent():
+        print("delfin-manta: the construction needs delfin-complat[chem].\n"
+              f"  Install it with:  {CHEM_EXTRA_HINT}  (or [full])",
+              file=sys.stderr)
+        return 3
+
     # The build runs through the SAME runner as the dashboard's MANTA button
     # (delfin.common.manta_build): a fresh subprocess that gets this build's
     # construction env and PYTHONHASHSEED=0, and nothing else from this process

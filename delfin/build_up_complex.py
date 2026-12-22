@@ -25,7 +25,26 @@ from typing import Optional, Tuple, List, Dict
 
 from delfin.common.logging import configure_logging, get_logger
 from delfin.orca import run_orca, find_orca_executable
-from delfin.smiles_converter import RDKIT_AVAILABLE, contains_metal, _METALS, _METAL_SET
+try:
+    from delfin.smiles_converter import RDKIT_AVAILABLE, contains_metal, _METALS, _METAL_SET
+except ImportError as _exc:
+    # Agent-only install (roadmap P5.0, pyproject 1.5.0): the chemistry stack
+    # lives in the [chem] extra, and delfin.smiles_converter re-exports rdkit
+    # names (AllChem via delfin.manta.ml_tables) that its guarded import
+    # binds only when rdkit is present -- so the module cannot be imported at
+    # all without it. Without this fallback the `delfin-build` console script
+    # died at import with an ImportError traceback (owner condition 4). The
+    # builder's own RDKIT_AVAILABLE checks already carry every feature;
+    # main() answers with the [chem] instruction. The metal tables are pure
+    # Python but unreachable through a module that needs rdkit to import, so
+    # empty fallbacks: an agent-only build never gets past the hint anyway.
+    get_logger(__name__).debug("smiles_converter unavailable: %s", _exc)
+    RDKIT_AVAILABLE = False
+    _METALS = frozenset()
+    _METAL_SET = frozenset()
+
+    def contains_metal(_smiles: str) -> bool:  # type: ignore[no-redef]
+        return False
 from delfin.xyz_io import _load_covalent_radii, _COVALENT_RADII_FALLBACK
 
 if RDKIT_AVAILABLE:
@@ -1475,6 +1494,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+
+    # Agent-only install (owner condition 4): answer the absent chemistry stack
+    # with the [chem] instruction HERE, at the console-script entry point,
+    # before the SMILES is read -- with the import fallback above, a stub
+    # contains_metal() would otherwise answer "does not appear to contain a
+    # metal complex" for a perfectly good metal SMILES.
+    if not RDKIT_AVAILABLE:
+        print(
+            "delfin-build: the structure builder needs delfin-complat[chem].\n"
+            '  Install it with:  pip install "delfin-complat[chem]"  '
+            '(or [full])',
+            file=sys.stderr,
+        )
+        return 3
 
     # Configure logging
     configure_logging(level=logging.DEBUG if args.verbose else logging.INFO)
