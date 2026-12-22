@@ -114,10 +114,10 @@ def test_the_time_share_kill_keeps_the_finished_isomers_of_that_shape(tmp_path, 
     next shape numbers its isomers after all of the stopped shape's isomers."""
     seen_iso0 = str(tmp_path / "iso0.txt")
 
-    def fake_one_shape(_masm, _mol, _setting, label, iso0, _opts, out_path):
+    def fake_one_shape(_masm, _mol, _setting, prefix, iso0, _opts, out_path):
         with open(seen_iso0, "a") as fh:
-            fh.write("%s %d\n" % (label, iso0))
-        if label == "slow":
+            fh.write("%s %d\n" % (prefix, iso0))
+        if prefix == "slow-":
             _masm_write_progress(out_path, 4, 1)
             time.sleep(60)
         _masm_write_progress(out_path, 1, 1)
@@ -136,7 +136,107 @@ def test_the_time_share_kill_keeps_the_finished_isomers_of_that_shape(tmp_path, 
     assert per["fast"] == "1 isomers, 1 frames"
     assert extra["n_isomers"] == 5
     with open(seen_iso0) as fh:
-        assert fh.read().split() == ["slow", "0", "fast", "4"]
+        assert fh.read().split() == ["slow-", "0", "fast-", "4"]
+
+
+def test_a_single_shape_is_forked_and_keeps_its_finished_isomers_when_killed(tmp_path, monkeypatch):
+    """shapes='default' (or a site count with one shape) runs through the same child with the
+    whole time left as its share: a distance geometry that hangs on a feedback leaf costs that
+    isomer, not the ones before it.  Labels carry no shape prefix there."""
+    seen = str(tmp_path / "prefix.txt")
+
+    def fake_one_shape(_masm, _mol, _setting, prefix, _iso0, _opts, out_path):
+        with open(seen, "w") as fh:
+            fh.write(repr(prefix))
+        _masm_write_progress(out_path, 3, 2)
+        time.sleep(60)
+
+    monkeypatch.setattr(st, "_masm_one_shape", fake_one_shape)
+    t0 = time.time()
+    frames, extra = st._masm_all_shapes(None, None, [("octahedron", {})], str(tmp_path), {"wall_s": 3})
+    assert time.time() - t0 < 30
+    assert [f["label"] for f in frames] == ["s-iso0-conf0", "s-iso1-conf0"]
+    assert extra["per_geometry"]["octahedron"].endswith("(embedded 2 of 3 isomers)")
+    with open(seen) as fh:
+        assert fh.read() == "''"
+
+
+# -- masm_enumerate on a stand-in molecule (no Molassembler needed) ------------------------
+
+class _IndexedPerm:
+    def __init__(self, mol, i):
+        self.assigned, self.num_assignments, self.placement = mol.assigned[i], mol.n[i], i
+
+
+class _FakePerms:
+    def __init__(self, mol):
+        self._mol = mol
+
+    def atom_stereopermutators(self):
+        return [_IndexedPerm(self._mol, i) for i in range(len(self._mol.n))]
+
+    def bond_stereopermutators(self):
+        return []
+
+    def option(self, placement):
+        return _IndexedPerm(self._mol, placement)
+
+
+class _FakeMol:
+    """Stereopermutators 0..k-1 (``n[i]`` assignments each), with Molassembler's interface as
+    masm_enumerate uses it.  ``needs``: stereopermutator i can only be assigned once
+    stereopermutator ``needs[i]`` holds assignment 1 (else assigning it hands the molecule back
+    unchanged -- a ranking feedback).  ``meso``: the canonical form sorts the assignments, so
+    (0, 1) and (1, 0) are one isomer."""
+
+    def __init__(self, n, assigned=None, needs=None, meso=False):
+        self.n, self.needs, self.meso = list(n), dict(needs or {}), meso
+        self.assigned = list(assigned) if assigned is not None else [None] * len(n)
+        self.stereopermutators = _FakePerms(self)
+
+    def __copy__(self):
+        return _FakeMol(self.n, self.assigned, self.needs, self.meso)
+
+    def assign_stereopermutator(self, i, k):
+        j = self.needs.get(i)
+        if j is None or self.assigned[j] == 1:
+            self.assigned[i] = k
+
+    def canonicalize(self):
+        if self.meso and None not in self.assigned:
+            self.assigned.sort()
+        return list(range(len(self.n)))
+
+    def hash(self):
+        return hash(tuple(self.assigned))
+
+    def __eq__(self, other):
+        return self.assigned == other.assigned
+
+    __hash__ = None
+
+
+def test_masm_enumerate_lists_every_combination_depth_first_and_caps_in_that_order():
+    isomers, stats = st.masm_enumerate(_FakeMol([2, 2]), 10)
+    assert [m.assigned for m in isomers] == [[0, 0], [0, 1], [1, 0], [1, 1]]
+    assert stats["capped"] is False and stats["loop_children"] == 0
+    first3, stats = st.masm_enumerate(_FakeMol([2, 2]), 3)
+    assert [m.assigned for m in first3] == [[0, 0], [0, 1], [1, 0]] and stats["capped"] is True
+
+
+def test_masm_enumerate_counts_a_meso_form_once():
+    isomers, _stats = st.masm_enumerate(_FakeMol([2, 2], meso=True), 10)
+    assert sorted(tuple(m.assigned) for m in isomers) == [(0, 0), (0, 1), (1, 1)]
+
+
+def test_masm_enumerate_ends_on_a_ranking_feedback_and_embeds_the_feedback_leaf_last():
+    """Stereopermutator 1 only holds once 0 is 1: under 0 = 0 every assignment of 1 hands the
+    molecule back unchanged.  The recursive enumeration re-assigned it until RecursionError;
+    v3 drops those children as loops and keeps (0, unassigned) as a feedback leaf."""
+    isomers, stats = st.masm_enumerate(_FakeMol([2, 2], needs={1: 0}), 10)
+    assert [m.assigned for m in isomers] == [[0, None], [1, 0], [1, 1]]
+    assert stats["loop_children"] == 2 and stats["feedback_leaves"] == 1
+    assert [m.assigned for m in st._masm_embedding_order(isomers)] == [[1, 0], [1, 1], [0, None]]
 
 
 # -- the real builds, where Molassembler is -----------------------------------------------

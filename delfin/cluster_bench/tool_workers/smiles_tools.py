@@ -442,23 +442,15 @@ def _masm_embed_one(masm, iso, k, opts, label, cfg):
     return frames, n_err
 
 
-def _masm_embed(masm, isomers, opts, iso0, label):
-    cfg = masm.dg.Configuration()
-    frames, n_err = [], 0
-    for i, iso in enumerate(isomers):
-        got, err = _masm_embed_one(masm, iso, iso0 + i, opts, label, cfg)
-        frames.extend(got)
-        n_err += err
-    return frames, n_err
+def _masm_one_shape(masm, mol, setting, prefix, iso0, opts, out_path):
+    """In a forked child: one shape combination, enumerated and embedded; frame labels
+    ``<prefix>iso<k>-conf<j>``.
 
-
-def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
-    """In a forked child: one shape combination, enumerated and embedded.
-
-    Written as it goes, so that a child stopped by its time share keeps every isomer it
-    finished (the paper benchmark's v3 runner keeps them the same way): ``out_path + '.jsonl'``
-    gets the enumeration's result as its first line, then one line per embedded isomer, each
-    flushed; *out_path* (JSON) is written at the end, ``{"done": true}`` or ``{"error": ...}``.
+    Written as it goes: ``out_path + '.jsonl'`` gets the enumeration's result as its first line,
+    then one line per embedded isomer, each flushed; *out_path* (JSON) is written at the end,
+    ``{"done": true}`` or ``{"error": ...}``.  A child KILLED by its time share (or one that
+    died without writing *out_path*) keeps the isomers it had finished; a child that raised
+    keeps nothing of its shape -- both as the paper benchmark's v3 runner does.
     """
     import json
 
@@ -473,7 +465,7 @@ def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
             log.write(json.dumps(dict(stats, isomers=len(isomers))) + "\n")
             log.flush()
             for i, iso in enumerate(_masm_embedding_order(isomers)):
-                frames, n_err = _masm_embed_one(masm, iso, iso0 + i, opts, label + "-", cfg)
+                frames, n_err = _masm_embed_one(masm, iso, iso0 + i, opts, prefix, cfg)
                 log.write(json.dumps({"frames": frames, "n_dg_errors": n_err}) + "\n")
                 log.flush()
     except Exception as exc:  # noqa: BLE001 - a failing shape is a result, never the others' end
@@ -518,10 +510,12 @@ def _masm_shape_result(out_path):
 
 
 def _masm_all_shapes(masm, mol, combos, work, opts):
-    """Every shape combination, each in a forked child with an equal share of the time left
-    (``wall_s``; unused time carries over), as the benchmark's v3 runner does: Molassembler's
-    distance geometry can run without end on some shapes, and one such shape must not cost the
-    others their frames, and a shape stopped by its share keeps the isomers it finished."""
+    """Every shape combination -- one with ``shapes='default'`` or a site count with one shape --
+    each in a forked child with an equal share of the time left (``wall_s``; unused time carries
+    over), as the benchmark's v3 runner does: Molassembler's distance geometry can run without end
+    on some shapes (a feedback leaf), and one such shape must not cost the others their frames.  A
+    shape killed at its share keeps the isomers it had finished.  Labels are
+    ``<shape>-iso<k>-conf<j>`` with several combinations, ``iso<k>-conf<j>`` with one."""
     import signal
     import time
 
@@ -531,10 +525,11 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
     for idx, (label, setting) in enumerate(combos):
         out_path = os.path.join(work, "masm_shape%d.json" % idx)
         share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
+        prefix = label + "-" if len(combos) > 1 else ""
         pid = os.fork()
         if pid == 0:
             try:
-                _masm_one_shape(masm, mol, setting, label, n_iso, opts, out_path)
+                _masm_one_shape(masm, mol, setting, prefix, n_iso, opts, out_path)
             finally:
                 os._exit(0)
         t_end = time.time() + share if share is not None else None
@@ -572,9 +567,10 @@ def run_molassembler(smiles, work, options=None):
     """Molassembler's build of *smiles*.
 
     ``shapes``: ``'default'`` (the default here, and the cluster batch's mode) is the shape
-    Molassembler infers per centre, exactly as before; ``'all'`` is every shape combination per
-    metal centre (:func:`masm_shape_combos`), each enumerated and embedded on its own, at most
-    ``max_isomers`` isomers per shape (the first ones in enumeration order).
+    Molassembler infers per centre; ``'all'`` is every shape combination per metal centre
+    (:func:`masm_shape_combos`).  Either way each combination is enumerated and embedded on its
+    own (:func:`_masm_all_shapes`), at most ``max_isomers`` isomers per shape: the first ones in
+    enumeration order, the shape marked capped, as the paper benchmark's v3 runner keeps them.
     """
     if "->" in smiles or "<-" in smiles:
         raise NotExpressible("Molassembler's SMILES reader does not parse dative bonds (->); "
@@ -590,19 +586,10 @@ def run_molassembler(smiles, work, options=None):
     with_metal = [m for m in mols
                   if any(_masm_element(m, i) in _ST_METALS for i in range(m.graph.V))]
     mol = max(with_metal or mols, key=lambda x: x.graph.V)
-    combos = masm_shape_combos(masm, mol, "all") if opts.get("shapes", "default") == "all" else []
-    if len(combos) > 1:
-        frames, extra = _masm_all_shapes(masm, mol, combos, work, opts)
-        extra["n_components"] = len(mols)
-        return frames, extra
-    # One shape only (no metal centre, or a site count with one shape): the build as before.
-    cap = int(opts["max_isomers"])
-    isomers, _stats = masm_enumerate(mol, cap + 1)
-    if len(isomers) > cap:
-        raise NotExpressible("more than %d stereoisomers" % cap)
-    frames, n_err = _masm_embed(masm, _masm_embedding_order(isomers), opts, 0, "")
-    return frames, {"n_isomers": len(isomers), "n_dg_errors": n_err,
-                    "n_components": len(mols)}
+    mode = "all" if opts.get("shapes", "default") == "all" else "default"
+    frames, extra = _masm_all_shapes(masm, mol, masm_shape_combos(masm, mol, mode), work, opts)
+    extra["n_components"] = len(mols)
+    return frames, extra
 
 
 # ---------------------------------------------------------------------------
