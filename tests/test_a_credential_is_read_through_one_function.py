@@ -321,9 +321,9 @@ def test_a_caller_who_refused_the_environment_gets_no_environment_value(store,
     The ``except`` branch decides where "the store failed" reads its spare
     value from: with ``env_fallback`` the call site keeps its old answer (the
     environment), without it the site means "absent". A call site that
-    *refused* the fallback is a promise to the audit paths -- doctor's
-    ``_stored_key`` among them -- that a broken store cannot be quietly
-    papered over by whatever the environment carries. If the branch were
+    *refused* the fallback is a promise -- ``web_tools._credential`` and the
+    swarm's provider and grant reads among them -- that a broken store cannot
+    be quietly papered over by whatever the environment carries. If the branch were
     flipped (``if env_fallback:`` answering the environment for ``False``),
     a refusal would turn into a silent environment read. Asserted through
     ``read_credential`` with the store broken and an environment value
@@ -338,3 +338,70 @@ def test_a_caller_who_refused_the_environment_gets_no_environment_value(store,
                            env_fallback=True) == "from-the-environment"
     assert read_credential("BRAVE_SEARCH_API_KEY",
                            env_fallback=False) == ""
+
+
+def test_a_store_module_that_cannot_be_imported_does_not_raise(store,
+                                                              monkeypatch):
+    """The call sites this reader replaced wrapped the IMPORT in their ``try``.
+
+    ``doctor._stored_key``, ``model_setup._key``, ``job_monitor`` and the
+    dashboard answered the environment when the store module could not be
+    imported; a reader that let the ``ImportError`` out would turn that into
+    a crash of the doctor or of the dashboard build. With the module made
+    unimportable: ``env_fallback`` answers the (trimmed, when asked)
+    environment value, without it the answer is absent, and store-only never
+    reads the environment.
+    """
+    read_credential = _reader()
+    monkeypatch.setitem(sys.modules, "delfin.agent.credentials", None)
+    monkeypatch.setenv("KIT_TOOLBOX_API_KEY", "  from-the-environment \n")
+
+    assert read_credential("KIT_TOOLBOX_API_KEY") == ""
+    assert read_credential("KIT_TOOLBOX_API_KEY", env_fallback=True,
+                           strip=True) == "from-the-environment"
+    assert read_credential("KIT_TOOLBOX_API_KEY", env_fallback=True,
+                           store_only=True) == ""
+
+
+def test_web_tools_keeps_its_empty_answer_to_a_raising_store(store,
+                                                           monkeypatch):
+    """``web_tools._credential`` answered ``""`` when the store raised.
+
+    Control (green on the base too): the rewiring must not turn this call
+    site's refusal into an environment read.
+    """
+    from delfin.agent import web_tools
+    monkeypatch.setattr(cred, "load_credential",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("broken")))
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "from-the-environment")
+    assert web_tools._credential("BRAVE_SEARCH_API_KEY") == ""
+
+
+def test_no_module_reads_the_store_beside_the_one_reader():
+    """The merge's claim, measured over the whole package.
+
+    Outside the store module and the reader, no module under ``delfin/``
+    imports ``load_credential`` or ``_stored_value`` or calls either as an
+    attribute. A call site added later that reads the store itself fails
+    here, by file and line. Red on the base: the chat client factory, the
+    swarm roster, the dashboard tabs and the drivers all imported the
+    lookup directly there.
+    """
+    import ast
+
+    root = Path(__file__).resolve().parents[1] / "delfin"
+    allowed = {root / "agent" / "credentials.py",
+               root / "agent" / "credential_read.py"}
+    lookups = {"load_credential", "_stored_value"}
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if path in allowed:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if any(a.name in lookups for a in node.names):
+                    found.append(f"{path.relative_to(root.parent)}:{node.lineno}")
+            elif isinstance(node, ast.Attribute) and node.attr in lookups:
+                found.append(f"{path.relative_to(root.parent)}:{node.lineno}")
+    assert found == [], found

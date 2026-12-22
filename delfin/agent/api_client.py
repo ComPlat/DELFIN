@@ -958,7 +958,7 @@ class APIClient(_BaseClient):
         except ImportError:
             _auto_install("anthropic", "anthropic>=0.40")
             import anthropic  # noqa: F401
-        from .credentials import load_credential as _load_cred_anth
+        from .credential_read import read_credential as _load_cred_anth
         resolved_key = api_key or _load_cred_anth("ANTHROPIC_API_KEY")
         if not resolved_key:
             raise ValueError(
@@ -33959,7 +33959,7 @@ class OpenAIClient(_BaseClient):
         except ImportError:
             _auto_install("openai", "openai>=1.0")
             import openai  # noqa: F401
-        from .credentials import load_credential as _load_cred_oai
+        from .credential_read import read_credential as _load_cred_oai
         resolved_key = api_key or _load_cred_oai(key_env_var)
         if not resolved_key:
             raise ValueError(
@@ -38716,7 +38716,7 @@ def create_client(
         from .model_capabilities import best_model as _best_model
         model = _best_model(provider)
     if provider == "kit":
-        from .credentials import load_credential as _load_cred
+        from .credential_read import read_credential as _load_cred
         from .model_capabilities import _KIT_BASE_URL as _kit_base_url
         kit_key = api_key or _load_cred("KIT_TOOLBOX_API_KEY")
         kit_perms = _kit_sandbox(
@@ -38735,7 +38735,7 @@ def create_client(
         # so it is the same client and the same sandbox as the other chat
         # APIs -- a second implementation would be a second place for the
         # tool gate to be forgotten. Only the endpoint and the key differ.
-        from .credentials import load_credential as _load_cred_bla
+        from .credential_read import read_credential as _load_cred_bla
         from .model_capabilities import _BLABLADOR_BASE_URL as _bla_base_url
         bla_key = api_key or _load_cred_bla("BLABLADOR_API_KEY")
         return OpenAIClient(
@@ -38752,7 +38752,7 @@ def create_client(
         if backend == "cli":
             return CodexCLIClient(model=model, cwd=cwd,
                                   permission_mode=permission_mode)
-        from .credentials import load_credential as _load_cred_openai
+        from .credential_read import read_credential as _load_cred_openai
         openai_key = api_key or _load_cred_openai("OPENAI_API_KEY")
         # The same sandbox as the other chat-API paths. Built without one,
         # this client offered read_file on any absolute path, with no

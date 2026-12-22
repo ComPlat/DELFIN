@@ -1069,12 +1069,12 @@ def _credential(name: str) -> str:
     engines below name one seam, and the reading itself is
     :func:`delfin.agent.credential_read.read_credential`. Best effort by
     contract -- it decides which keyed engine runs, not whether a request
-    may leave; the egress gate runs regardless. ``env_fallback`` keeps this
-    call site's own answer to a broken store: it has always read the
-    environment rather than fail.
+    may leave; the egress gate runs regardless. No ``env_fallback``: this
+    call site has always answered ``""`` to a store that raised, and it
+    keeps that answer.
     """
     from .credential_read import read_credential
-    return read_credential(name, strip=True, env_fallback=True)
+    return read_credential(name, strip=True)
 
 
 #: The engines a person set up, in the order ``auto`` tries them: Tavily,

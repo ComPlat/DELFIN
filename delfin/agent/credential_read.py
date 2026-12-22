@@ -81,17 +81,12 @@ def read_credential(name: str, *, path: Path | None = None,
     # suites and ``conftest.child_env`` redirect it by patching the module
     # attribute. A call-time lookup is what honours that patch -- and it is
     # what lets a test replace ``credential_read.read_credential`` itself
-    # and have every member see the replacement.
-    import delfin.agent.credentials as credentials
-
-    load_credential = getattr(credentials, "load_credential", None)
-    # ``_stored_value`` is the store-only half of the private surface; a
-    # stand-in store module (the doctor suite's seam) carries only the
-    # public ``load_credential``, so the store-only path falls back to it.
-    stored_value = getattr(credentials, "_stored_value", None)
-    if stored_value is None:
-        stored_value = load_credential
-
+    # and have every member see the replacement. The import sits INSIDE the
+    # guarded block: the call sites this reader replaced wrapped the import
+    # in their ``try`` too, so a store module that cannot be imported is a
+    # broken store (absent, or the environment where the call site asked
+    # for it), never an ``ImportError`` out of a "never raises" reader.
+    #
     # The store path is passed only when this call site named one. Every
     # reader here used to be called as ``load_credential(name)``, and sixteen
     # places in the suites replace that name with a stand-in -- three of them
@@ -101,6 +96,15 @@ def read_credential(name: str, *, path: Path | None = None,
     # `tests/test_the_doctor_asks_whether_the_model_answers.py` went from
     # green to 7 failed, every one reporting a key that was missing.
     try:
+        import delfin.agent.credentials as credentials
+
+        load_credential = getattr(credentials, "load_credential", None)
+        # ``_stored_value`` is the store-only half of the private surface; a
+        # stand-in store module (the doctor suite's seam) carries only the
+        # public ``load_credential``, so the store-only path falls back to it.
+        stored_value = getattr(credentials, "_stored_value", None)
+        if stored_value is None:
+            stored_value = load_credential
         if store_only:
             value = (stored_value(name) if path is None
                      else stored_value(name, path))
@@ -108,10 +112,10 @@ def read_credential(name: str, *, path: Path | None = None,
             value = (load_credential(name) if path is None
                      else load_credential(name, path=path))
     except Exception:  # noqa: BLE001 -- any failure is "absent"; a raise here could carry the value
-        if env_fallback:
-            import os
-            return os.environ.get(name, "")
-        return ""
+        if not env_fallback or store_only:
+            return ""
+        import os
+        value = os.environ.get(name, "")
     if not isinstance(value, str):
         return ""
     return value.strip() if strip else value
