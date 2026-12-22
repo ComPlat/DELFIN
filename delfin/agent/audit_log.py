@@ -92,7 +92,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import audit_snapshot
+from . import audit_ownership, audit_snapshot
 from .lab_tools_registry import DEVICE_WRITE_TOOLS as _LAB_DEVICE_WRITES
 
 _LOG_LOCK = threading.Lock()
@@ -439,8 +439,9 @@ def _append_locked(path: Path, enriched: dict, link: Optional[str]
                     "head_last": head.get("last"),
                     "head_size": head.get("size"), "found_size": size}
         rec["prev"] = prev
-        line = _sign_line(json.dumps(rec, ensure_ascii=False),
-                          _audit_key())
+        key = _audit_key()
+        audit_ownership.stamp_kid(rec, key)
+        line = _sign_line(json.dumps(rec, ensure_ascii=False), key)
         data = line.encode("utf-8") + b"\n"
         if size and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data     # a torn line stays on its own line
@@ -511,6 +512,8 @@ def append(
     ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
+    if note := audit_ownership.refusal_note(path):
+        return _note_once((str(path), "refused"), note)
     now = _now()
     enriched = {"ts": _iso(now), **record}
     if session_id and not enriched.get("session_id"):
@@ -795,11 +798,7 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
                  "notes": [], "verified_from": 0, "bytes_checked": 0}
-    try:
-        from . import trust_store
-        key = trust_store.derived_key(_PURPOSE, create=False)
-    except Exception:
-        key = None
+    key = audit_ownership.reader_key(_PURPOSE)
 
     base = 0                    # the offset the bytes read below start at
     base_lines = 0              # how many lines end before ``base``
@@ -902,8 +901,7 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
                     hmac.new(key, raw[:m.start()] + b"}",
                              hashlib.sha256).hexdigest(),
                     m.group(1).decode()):
-                problem(i, "mac", "the signature does not match: the record "
-                        "was changed by a process without the account key")
+                problem(i, "mac", audit_ownership.mac_problem_note(rec, key))
         elif keyed_seen:
             rep["unkeyed"] += 1
             problem(i, "unkeyed", "a record without a signature after the "
