@@ -282,3 +282,75 @@ def test_a_granted_real_hardware_write_consumes_and_audits(lab):
     assert not third.get("ok"), third
     assert third.get("code") == "approval", third
     assert "already used" in third.get("reason", ""), third
+
+
+# review fixes ----------------------------------------------------------------
+
+def _demo_doc_with(device_id: str, **fields):
+    from delfin.lab import manifest as M
+    doc = yaml.safe_load(M.demo_text())
+    for module in doc["modules"]:
+        for device in module["devices"]:
+            if device["id"] == device_id:
+                device.update(fields)
+                for key, value in list(fields.items()):
+                    if value is None:
+                        device.pop(key)
+    return doc
+
+
+def test_a_hardware_driver_cannot_be_declared_simulated():
+    """`simulated: true` on a hardware driver is refused, not trusted.
+
+    Red before the fix: the field alone decided, so a tasmota stirrer
+    declared simulated reached its driver with no person's grant.
+    """
+    from delfin.lab import manifest as M
+    doc = _demo_doc_with("stirrer", driver="tasmota", simulated=True)
+    with pytest.raises(M.ManifestError) as excinfo:
+        M.parse_document(doc)
+    assert "only the simulator driver" in str(excinfo.value)
+
+
+def test_a_quoted_false_is_refused_not_read_as_true():
+    """`simulated: "false"` is a ManifestError; bool("false") is True."""
+    from delfin.lab import manifest as M
+    doc = _demo_doc_with("stirrer", simulated="false")
+    with pytest.raises(M.ManifestError) as excinfo:
+        M.parse_document(doc)
+    assert "simulated must be true or false" in str(excinfo.value)
+
+
+def test_a_device_that_does_not_declare_simulated_is_hardware(lab):
+    """No `simulated:` key means hardware: the kernel asks a person."""
+    from delfin.lab import manifest, store
+    from delfin.lab.safety import Actor, Kernel, pin
+    path = store.manifest_path()
+    out, inside = [], False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("- id:"):
+            inside = line.split(":", 1)[1].strip() == "stirrer"
+        if inside and line.strip() == "simulated: true":
+            continue
+        out.append(line)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    pin(manifest.load(path), by="alice")
+    assert manifest.load(path).devices["stirrer"].simulated is False
+    res = Kernel.load().set(Actor.here("s1"), "stirrer", "power", "on")
+    assert res.get("code") == "approval_required", res
+
+
+def test_the_registry_exports_every_set_the_api_client_patch_reads():
+    """The shipped api_client patch reads ROLE_REPORTING_TOOLS from here.
+
+    Red before the fix: applying the patch made `import api_client` raise
+    AttributeError, because the registry did not export it.
+    """
+    import re
+    from delfin.agent import lab_tools_registry as R
+    from delfin.lab import tools
+    patch = (Path(__file__).resolve().parents[1] / "patches"
+             / "api_client.lab-gate-one-list.patch").read_text(encoding="utf-8")
+    for name in set(re.findall(r"_lab_registry\.([A-Za-z_]+)", patch)):
+        assert hasattr(R, name), name
+    assert R.ROLE_REPORTING_TOOLS == tools.ROLE_REPORTING_TOOLS

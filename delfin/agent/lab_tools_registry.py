@@ -34,6 +34,9 @@ TOOLS: frozenset[str] = _lab_tools.TOOL_NAMES
 #: The lab tools that only report state.
 REPORTING_TOOLS: frozenset[str] = _lab_tools.REPORTING_TOOLS
 
+#: The reports a read-only role may still call (no emergency stop).
+ROLE_REPORTING_TOOLS: frozenset[str] = _lab_tools.ROLE_REPORTING_TOOLS
+
 #: The lab tools that write to a device.
 DEVICE_WRITE_TOOLS: frozenset[str] = _lab_tools.DEVICE_WRITE_TOOLS
 

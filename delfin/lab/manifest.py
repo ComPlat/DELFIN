@@ -68,6 +68,7 @@ _SECRET_KEY = re.compile(r"(pass|secret|token|key|auth|cred)", re.I)
 _SECRET_REF = re.compile(r"^cred:[A-Za-z0-9_.-]{1,64}$")
 #: Derived from the single driver declaration, never a second list.
 DRIVERS_IMPLEMENTED = _declared.implemented()
+DRIVERS_SIMULATED = _declared.simulated()
 #: Named in the interface and the design doc; refused until written.
 DRIVERS_PLANNED = _declared.planned()
 
@@ -140,6 +141,11 @@ class Device:
     #: happens to read ``simulator`` says nothing about whether the write
     #: lands on a real hotplate.
     simulated: bool = False
+
+    @property
+    def is_simulated(self) -> bool:
+        """Declared simulated AND on the simulator driver: both, or hardware."""
+        return self.simulated and self.driver in DRIVERS_SIMULATED
 
     def channel(self, name: str) -> Optional[Channel]:
         return self.writes.get(name) or self.reads.get(name)
@@ -338,12 +344,21 @@ def parse_document(doc: Any) -> Manifest:
                                 "implemented in this release")
             elif driver not in DRIVERS_IMPLEMENTED:
                 problems.append(f"{where}: unknown driver {driver!r}")
-            # A boolean the operator declares, never a guess at the
-            # driver's name. bool() so a YAML `simulated: "false"` stays
-            # the string it is -- and reads True, which is what a quoted
-            # false means to every other boolean field here; an operator
-            # who means hardware writes `false`, not `"false"`.
-            simulated = bool(d.get("simulated", False))
+            # A boolean the operator declares. Anything but a YAML bool is
+            # refused, not coerced: bool("false") is True, and a quoted
+            # false must not exempt a device from the person's grant. A
+            # device on a hardware driver cannot be declared simulated --
+            # its writes reach a real instrument whatever the field says.
+            simulated = d.get("simulated", False)
+            if not isinstance(simulated, bool):
+                problems.append(f"{where}: simulated must be true or false, "
+                                f"not {simulated!r}")
+                simulated = False
+            elif simulated and driver not in DRIVERS_SIMULATED:
+                problems.append(f"{where}: simulated: true on driver "
+                                f"{driver!r}; only the simulator driver can "
+                                "be declared simulated")
+                simulated = False
             reads = {k: _channel(k, v, f"{where}.reads.{k}", False, problems)
                      for k, v in (d.get("reads") or {}).items()}
             writes = {k: _channel(k, v, f"{where}.writes.{k}", True, problems)
