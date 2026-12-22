@@ -44,7 +44,7 @@ def _rows(**tasks: tuple[int, int]) -> list[dict]:
             "task_id": tid,
             "n_samples": n,
             "per_run_success": [True] * p + [False] * (n - p),
-            "success_rate": p / n,
+            "success_rate": p / n if n else 0.0,
         }
         for tid, (p, n) in tasks.items()
     ]
@@ -155,3 +155,35 @@ def test_one_sample_per_task_candidate_is_judged_on_its_counts():
     result = compare_to_baseline(candidate, ref)
     assert result["verdict"] == "pass", result["regressions"]
     assert "suite_p_value" in result["summary"], result["summary"]
+
+
+def test_alpha_boundary_pExactly005_suite_rule_stays_silent():
+    """MUTANT KILL (alpha swap): ``suite_p < _SIG_ALPHA`` at p == alpha.
+
+    Reference pooled 1/1 vs candidate 0/17 gives a two-sided Fisher p of
+    exactly 0.05 -- the ``<`` excludes equality, so the suite rule must NOT
+    fire (the verdict's ``regressed`` comes from the per-task outright-death
+    rule alone). The ``<=`` mutant adds a suite regression line at this
+    boundary; the assertion on the regression LIST (not the verdict) flips.
+    """
+    ref = _reference(**dict(t1=(1, 1), t2=(0, 0), t3=(0, 0)))
+    candidate = _rows(**dict(t1=(0, 17), t2=(0, 0), t3=(0, 0)))
+    result = compare_to_baseline(candidate, ref)
+    assert result["summary"]["suite_p_value"] == 0.05, result["summary"]
+    suite_lines = [r for r in result["regressions"] if "beyond sampling" in r]
+    assert suite_lines == [], suite_lines
+
+
+def test_direction_boundary_equal_counts_suite_rule_stays_silent():
+    """MUTANT KILL (direction swap): ``cand_passed <= ref_passed`` at equality.
+
+    Pooled reference 2/2 vs candidate 2/16 (p = 0.039 < _SIG_ALPHA): the
+    candidate matches the reference's pass count exactly, so ``cand_passed
+    < ref_passed`` is False and the shipped suite rule stays silent (verdict
+    ``pass``). The ``<=`` mutant crosses the equality boundary and fires.
+    """
+    ref = _reference(**dict(t1=(1, 1), t2=(1, 1), t3=(0, 0)))
+    candidate = _rows(**dict(t1=(1, 8), t2=(1, 8), t3=(0, 0)))
+    result = compare_to_baseline(candidate, ref)
+    assert result["summary"]["suite_p_value"] < 0.05, result["summary"]
+    assert result["regressions"] == [], result["regressions"]
