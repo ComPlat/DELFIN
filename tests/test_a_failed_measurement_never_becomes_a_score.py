@@ -437,3 +437,200 @@ def test_control_a_healthy_campaign_still_completes_on_budget(
     assert result["n_evaluations"] == 4
     assert result["stopped_by"] in ("budget", "stagnation")
     assert result["best"]["value"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Mutation-kill pinning: the retry bookkeeping and the halt wake reason.
+# Each test asserts the EXACT value a mutant flips, so a mutant that
+# changes when a candidate is burned into ``self.failed`` (or what the
+# wake reason names) fails the assertion. campaign.py:485 (halt wake),
+# 660 (refusal burns), 662 (max_attempts boundary), 704 (adapter skip
+# burn boundary).
+# ---------------------------------------------------------------------------
+
+def _wake_rows(summary):
+    """The WAKE decisions from the run's own decision log (product path:
+    the workflow calls report_to_scheduler on every run)."""
+    from delfin.agent.campaign import DecisionLog
+    return [r for r in DecisionLog.entries(summary["decision_log"])
+            if r["kind"] == "wake"]
+
+
+def test_a_halted_campaign_wakes_with_reason_exact_halt(
+        tmp_path, monkeypatch):
+    # Kill campaign.py:485 negate_condition: if the halted branch is
+    # flipped, _wake_reason falls through to budget/stagnation and the
+    # WAKE decision names the WRONG reason. The exact value is pinned:
+    # a halted run wakes "halt", never "budget".
+    from delfin.agent.campaign import DecisionReason
+    gaps = {i: (None if i in (1, 3, 4, 9) else 2.0 + 0.1 * i)
+            for i in range(12)}
+    summary = _run_campaign(tmp_path, monkeypatch, gaps)
+    assert summary["halted"] is True
+    wakes = _wake_rows(summary)
+    assert wakes, "a halted campaign must record a wake decision"
+    # The loop logs a WAKE per failed candidate (reason "failure"); the
+    # FINAL wake comes from report_to_scheduler after the loop. Under
+    # the mutant the fall-through names budget/stagnation instead.
+    assert wakes[-1]["reason"] == DecisionReason.HALT, wakes[-1]
+
+
+def test_a_gate_refusal_burns_a_skipped_candidate_is_retried(
+        tmp_path, monkeypatch):
+    # Kill campaign.py:660 negate_condition (if kind != SKIPPED → if
+    # kind == SKIPPED): a policy-refused candidate must land in
+    # self.failed (burned, never re-proposed), and a gate-skipped one
+    # must NOT (its chemistry is unknown, so the retry allowance
+    # applied. The flip inverts which candidate burns — the table's
+    # skipped/retries split moves to exact values.
+    gaps = {i: 2.0 + 0.1 * i for i in range(12)}
+    _install_fake_xtb(monkeypatch, gaps)
+    # The real policy gate admits the fake geometry; the fixture needs
+    # a refusal, so the seam is monkeypatched to refuse (fail-closed
+    # wording the classifier maps to POLICY_DENIAL).
+    import delfin.agent.campaign_failures as cf
+    monkeypatch.setattr(cf, "calc_policy_gate",
+                        lambda smiles, work: "not admitted by the calculation policy")
+    (tmp_path / "CAMPAIGN.json").write_text(json.dumps({
+        "space": [f"cand{i}" for i in range(12)],
+        "target_gap_eV": 2.0, "max_evaluations": 6,
+        "stagnation_rounds": 99, "halt_gate": False,
+        "calc_policy_gate": True}))
+    wf = get_workflow("campaign")
+    summary = wf.run(config={}, campaign_dir=str(tmp_path))
+    o = summary["failure_table"]["overall"]
+    # Exact denominators: the gate refuses EVERY candidate (it cannot
+    # resolve the fake geometry), so every launch is a SKIP with the
+    # policy wording. A refused candidate is BURNED (campaign.py:660
+    # adds it to self.failed), so it is never re-proposed: with budget
+    # 6 over 12 candidates the loop makes exactly 6 launched attempts,
+    # one per candidate, and retries == 0. Under the mutant (never
+    # burned) the loop re-proposes the same candidates and the attempt
+    # count climbs past the budget: launched > 6, retries > 0.
+    assert o["skipped"] > 0, o
+    assert o["success"] == 0, o
+    assert o["requested"] == o["success"] + o["skipped"] + o["failed"] \
+        + o["unlaunched"], o
+    assert o["skip_reasons"], o
+    assert all("policy" in r or "admitted" in r
+               for r in o["skip_reasons"]), o
+    assert o["launched"] == 6, o
+    assert o["retries"] == 0, o
+def test_a_gate_skipped_candidate_is_burned_exactly_at_max_attempts(
+        tmp_path, monkeypatch):
+    # Kills campaign.py:662 negate_condition AND swap_operator, and
+    # campaign.py:660 negate_condition: with max_attempts = 2, a gate-
+    # skipped candidate is re-proposed ONCE (attempt 2 burns it); with
+    # the mutant, either it never burns (negation: the loop re-proposes
+    # it forever, retries exceed the allowance) or it burns on the
+    # FIRST attempt (swap: retries == 0, the second try never happens).
+    # The exact retries count pins the boundary: exactly one retry.
+    gaps = {i: 2.0 + 0.1 * i for i in range(12)}
+    _install_fake_xtb(monkeypatch, gaps)
+    # Refusing seam (see the refusal test): every launch is a gate
+    # SKIP, so the max_attempts boundary decides re-proposal.
+    import delfin.agent.campaign_failures as cf
+    monkeypatch.setattr(cf, "calc_policy_gate",
+                        lambda smiles, work: "not admitted by the calculation policy")
+    (tmp_path / "CAMPAIGN.json").write_text(json.dumps({
+        "space": ["c0", "c1", "c2"],
+        "target_gap_eV": 2.0, "max_evaluations": 12,
+        "stagnation_rounds": 99, "halt_gate": False,
+        "calc_policy_gate": True}))
+    wf = get_workflow("campaign")
+    summary = wf.run(config={}, campaign_dir=str(tmp_path))
+    o = summary["failure_table"]["overall"]
+    assert o["skipped"] > 0, o
+    assert o["requested"] == o["success"] + o["skipped"] + o["failed"] \
+                                + o["unlaunched"], o
+    # The retry boundary with room to show it: budget 12 over 3
+    # candidates, all refused. Correct behaviour burns a gate-skipped
+    # candidate at attempt 2 (max_attempts = 2): 3 first attempts + 3
+    # second attempts = launched 6, retries 3, then the loop stops
+    # (every candidate is burned). Under the never-burns mutant the
+    # loop re-proposes past the allowance: launched 12, retries 9 —
+    # the exact numbers differ, so the mutant dies here.
+    assert o["launched"] == 6, o
+    assert o["retries"] == 3, o
+    assert o["retries"] == o["launched"] - (o["success"] + o["skipped"]
+                                       + o["failed"] + o["unlaunched"]), o
+    assert o["launched"] <= 12, o
+
+def test_an_adapter_skipped_candidate_is_burned_at_max_attempts(
+        tmp_path, monkeypatch):
+    # Kills campaign.py:704 swap_operator (>= -> > or <=) on the NON-
+    # refusal path: the adapter answers the binary-missing wording (a
+    # SKIP at the classifier), and the candidate is set aside only when
+    # its retry allowance is spent. Flip >= and the candidate burns on
+    # the FIRST attempt (retries == 0 — the second try never happens)
+    # or never burns (the loop re-proposes it forever).
+    gaps = {i: ("SKIP" if i in (0, 6) else 2.0 + 0.1 * i)
+            for i in range(12)}
+    _install_fake_xtb(monkeypatch, gaps)
+    (tmp_path / "CAMPAIGN.json").write_text(json.dumps({
+        "space": [f"cand{i}" for i in range(12)],
+        "target_gap_eV": 2.0, "max_evaluations": 6,
+        "stagnation_rounds": 99, "halt_gate": False}))
+    wf = get_workflow("campaign")
+    summary = wf.run(config={}, campaign_dir=str(tmp_path))
+    o = summary["failure_table"]["overall"]
+    # The skipped candidates were re-proposed exactly once each (the
+    # allowance is max_attempts = 2 attempts), so retries is exactly
+    # the skipped count. A mutant that burns on attempt 1 gives
+    # retries == 0; one that never burns gives retries > skipped.
+    assert o["skipped"] >= 1, o
+    assert o["requested"] == o["success"] + o["skipped"] + o["failed"] \
+        + o["unlaunched"], o
+    assert o["retries"] == o["skipped"], o
+    assert o["skip_reasons"], o
+    # The classifier's reason code, not the raw error text: the fake
+    # adapter answers the binary-missing wording, classified as
+    # executable_unavailable.
+    from delfin.agent.campaign_failures import EXECUTABLE_UNAVAILABLE
+    assert set(o["skip_reasons"]) == {EXECUTABLE_UNAVAILABLE}, o
+
+
+def test_a_halted_run_wakes_halt_and_not_budget_in_the_log(
+        tmp_path, monkeypatch):
+    # Second kill for campaign.py:485 negate_condition, pinned through
+    # the workflow summary's stop reason: a halted run's terminal
+    # condition is "halt", and the decision log's WAKE carries it. With
+    # the mutant the wake reason falls through to budget (budget is
+    # spent by the time the gate trips) — the exact value differs.
+    gaps = {i: (None if i in (1, 3, 4, 9) else 2.0 + 0.1 * i)
+            for i in range(12)}
+    summary = _run_campaign(tmp_path, monkeypatch, gaps)
+    assert summary["halted"] is True
+    assert summary["stopped_by"] == "halt"
+    wakes = _wake_rows(summary)
+    assert wakes, "the halted run must record its wake decision"
+    # The loop wakes "failure" per failed candidate; the FINAL wake is
+    # the workflow's own report_to_scheduler — under the mutant it
+    # falls through to budget/stagnation, so pin the exact last value.
+    assert wakes[-1]["reason"] == "halt", wakes[-1]
+    assert wakes[-1]["reason"] != "budget", wakes[-1]
+
+
+def test_a_gate_refusal_classified_failed_burns_immediately(
+        tmp_path, monkeypatch):
+    # Kills campaign.py:660 negate_condition: a FAILED-classified
+    # refusal burns the candidate immediately, so the loop never
+    # re-proposes it. Under the mutant the candidate stays in the
+    # pool and the launch count climbs past the budget.
+    gaps = {i: 2.0 + 0.1 * i for i in range(3)}
+    _install_fake_xtb(monkeypatch, gaps)
+    import delfin.agent.campaign_failures as cf
+    monkeypatch.setattr(
+        cf, 'calc_policy_gate',
+        lambda s, w: 'the run hit its wall-time bound: timeout')
+    (tmp_path / 'CAMPAIGN.json').write_text(json.dumps({
+        'space': ['c0', 'c1', 'c2'],
+        'target_gap_eV': 2.0, 'max_evaluations': 12,
+        'stagnation_rounds': 99, 'halt_gate': False,
+        'calc_policy_gate': True}))
+    wf = get_workflow('campaign')
+    summary = wf.run(config={}, campaign_dir=str(tmp_path))
+    o = summary['failure_table']['overall']
+    assert o['failed'] == 3, o
+    assert o['launched'] == 3, o
+    assert o['retries'] == 0, o
