@@ -22,7 +22,23 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from delfin.agent import cli
+
+
+@pytest.fixture(autouse=True)
+def _seam():
+    """Every test here stands on the bundle's seam: ``cli.cmd_bench``
+    resolves to the moved ``cli_bench`` body, not to main's own.
+
+    Red on the base: origin/main's bench body lives in
+    ``delfin.agent.cli``, so this assertion fails there -- each test in
+    this file is red on the base for the reason the module docstring
+    states, not only for the file being absent.
+    """
+    assert cli.cmd_bench.__module__ == "delfin.agent.cli_bench", (
+        "cli.cmd_bench is not the moved cli_bench body")
 
 
 def _write_run(path, tasks=2, header=True):
@@ -188,6 +204,31 @@ def test_latest_with_empty_runs_dir_says_no_runs(tmp_path, capsys,
     rc = cli.main(["bench", "latest"])
     assert rc == 0
     assert "No runs yet" in capsys.readouterr().out
+
+
+def test_latest_lists_a_run_file_when_the_dir_has_one(
+        tmp_path, capsys, monkeypatch):
+    """`bench latest` with a runs dir that holds a run (line 119 taken):
+    the listing prints the run's name and task count, not the hint.
+
+    This kills the surviving mutant at line 119 (`negate_condition` on
+    ``rd.exists()``): negated, the verb takes the hint branch even when the
+    dir exists and holds files, so this assertion -- the listing appears,
+    the hint does not -- fails on the mutant and passes on the real body.
+    The two guards' tests above cover the absent/empty dir, where the
+    mutant's output happens to match; the populated dir is the input the
+    mutant cannot hide from."""
+    from delfin.agent import benchmark as benchmark
+
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    _write_run(runs / "kept.jsonl")
+    monkeypatch.setattr(benchmark, "_DEFAULT_RUNS_DIR", runs)
+    rc = cli.main(["bench", "latest"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "kept.jsonl" in out, f"the listing was not printed: {out!r}"
+    assert "No runs yet" not in out, "the hint and the listing both printed"
 
 
 # --- cli_bench.py:142 -- the history/trend/diff/schedule delegation ---
