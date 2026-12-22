@@ -46,8 +46,11 @@ _TEST = ("import project_only_lib\n\n\n"
 
 
 def _git(*args, cwd) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True,
-                       text=True, check=True)
+    # A CI runner has no git identity: name one here, or commit fails.
+    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *args],
+                       cwd=str(cwd), capture_output=True, text=True,
+                       check=True)
     return r.stdout.strip()
 
 
