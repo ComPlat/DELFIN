@@ -409,6 +409,20 @@ def _global_opt_method_label(control: Dict[str, Any]) -> str:
         plugin = method.split(":", 1)[1]
         name = _MLIP_REPORT_NAMES.get(plugin, plugin)
         return f"the {name} machine-learned potential (orca-mlips, ORCA ExtOpt)"
+    # global_opt_method can itself name an ORCA xTB keyword (XTB2/XTB1/
+    # XTB0/XTBFF/GXTB) — the GOAT input writes that keyword instead of
+    # xTB_method, so the label reads it before falling back to xTB_method.
+    method_upper = str(control.get("global_opt_method") or "").strip().upper()
+    if method_upper == "XTB2":
+        return "GFN2-xTB"
+    if method_upper == "XTB1":
+        return "GFN1-xTB"
+    if method_upper == "XTB0":
+        return "GFN0-xTB"
+    if method_upper == "XTBFF":
+        return "GFN-FF"
+    if method_upper == "GXTB":
+        return "g-xTB"
     xtb_method_raw = str(control.get("xTB_method", "")).strip().upper()
     if xtb_method_raw == "XTB2":
         return "GFN2-xTB"

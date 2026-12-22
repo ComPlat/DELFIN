@@ -1,0 +1,34 @@
+"""F1 red test: the AUTO tooltip must say what the preview really builds.
+
+The preview in the dashboard is a best-MANTA manifold; the funnel pair
+runs in the job (smiles_converter=AUTO).  The old tooltip promised the
+preview was the pair -- preview != job.
+
+Run: nice -n 15 ~/micromamba/envs/delfin-ci/bin/python -m pytest
+     tests/test_auto_best_tooltip_honest.py -q
+"""
+import inspect
+
+import pytest
+
+se = pytest.importorskip("delfin.dashboard.structure_editor")
+
+SOURCE = inspect.getsource(se)
+
+
+def test_auto_tooltip_names_the_preview_and_the_job():
+    assert "Press BUILD for" in SOURCE, (
+        "the AUTO tooltip must say what BUILD previews")
+    assert "best MANTA of that pair" in SOURCE, (
+        "the AUTO tooltip must name the preview as a best-MANTA manifold")
+    assert "The preview here draws" in SOURCE, (
+        "the AUTO tooltip must separate the dashboard preview from the job build")
+    assert "build the SMILES with the measured builder pair" not in SOURCE, (
+        "the tooltip must not promise the preview builds the funnel pair")
+
+
+def test_best_tooltip_stays_honest():
+    # BEST builds the resolver's MANTA both in the preview and in the job;
+    # its tooltip already said so and stays pinned.
+    assert "best MANTA DELFIN ships" in SOURCE
+    assert "smiles_converter=BEST" in SOURCE

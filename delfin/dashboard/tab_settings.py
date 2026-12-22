@@ -44,6 +44,7 @@ from delfin.runtime_setup import (
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
 from delfin.dashboard.widget_lifecycle import replace_children
 from delfin.dashboard.settings_sections import optional_section as _optional_section
+from delfin.dashboard import tool_updates as _tool_updates
 from delfin.user_settings import (
     carry_runtime_sections,
     get_settings_defaults_path,
@@ -4506,7 +4507,11 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     tools_accordion.selected_index = None  # all collapsed by default
 
     tools_section = widgets.VBox(
-        [tools_accordion],
+        [tools_accordion,
+         # 'Tools: versions and updates' — the same panel the Submit tab
+         # used to host beside the builder buttons; the user asked for it
+         # to live only here.  One row per tool, Update all, a status line.
+         _tool_updates.panel()],
         layout=_section_layout,
     )
 

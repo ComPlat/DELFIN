@@ -93,7 +93,7 @@ tomlkit==0.15.1
 coverage==7.16.2
 
 # slow-tests.yml: the nightly applies this file to the PACKAGE install
-# (`pip install -c ... -e ".[agent,docs,dev]"`), not just to pip as the fast
+# (`pip install -c ... -e ".[full,dev]"`), not just to pip as the fast
 # job does. The seven MANTA construction tests it runs (UFF soft determinism,
 # multihapto, metal isomer, isomer benchmark, chelate backbone) are sensitive
 # to the RDKit / Open Babel / numpy / scipy release: left unconstrained the
