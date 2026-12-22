@@ -27,6 +27,11 @@ CIF -- and wants it on a sample or reaction in the ELN.
   means.
 - A path that cannot be read answers `bad_path`; quote it, do not retry a
   spelling you invented.
+- Several files, a kind ("1H NMR", "IR", "MS") or an interpretation: use
+  `eln_change` with `action: add_analysis`, `element`, `id`, `files` and
+  `fields` (`name`, `kind`, `text`, `status`, `instrument`) instead. The
+  text is what the person said about the spectrum, never your own reading
+  presented as theirs.
 - Know what the file is (size at least) -- it appears in the approval
   request the person will read.
 
@@ -48,8 +53,9 @@ CIF -- and wants it on a sample or reaction in the ELN.
   exact body -- changing file, element or name voids it.
 - `eln_approve` as a tool always refuses: approving is the person's
   terminal command, and no call of yours can stand in for it.
-- Report the created attachment's id from the successful answer, or the
-  server's refusal in its own words.
+- The file arrives as a new analysis. Read `not_confirmed` in the answer:
+  empty means a fresh read showed the analysis with its files. Otherwise
+  quote it, or the server's refusal in its own words.
 
 ## Reading back
 

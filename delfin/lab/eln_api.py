@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -102,9 +103,17 @@ UNVERIFIED = {
                        "without them",
     "sample.create": "the container/analyses nesting a fresh sample needs; "
                      "a draft is written with name + collection only",
-    "attachment.attach": "the body that maps uploaded keys onto an element "
-                         "(modelled from the official client, not from the "
-                         "route)",
+    "attachment.attach": "a new analysis with an uploaded file under an "
+                         "element's container (PUT /containers/container)",
+    "sample.update": "PUT /samples/:id, which resets some fields the body "
+                     "leaves out",
+    "reaction.update": "PUT /reactions/:id, which deletes the materials the "
+                       "body leaves out",
+    "research_plan.create": "POST /research_plans with body blocks",
+    "research_plan.update": "PUT /research_plans/:id, which replaces the body",
+    "collection.add": "POST /collection_elements with the selected ids",
+    "collection.remove": "DELETE /collection_elements/:collection_id with "
+                         "the selected ids",
 }
 
 #: The default per-request timeout, seconds. The server has no rate limit
@@ -396,15 +405,18 @@ class Client:
         return self._transfer(method, path, query=query, body=body)
 
     def send_approved(self, method: str, path: str, *, digest: str,
-                      body: Any = None) -> Answer:
+                      body: Any = None, form: Optional[dict] = None,
+                      files: Any = ()) -> Answer:
         """Send one WRITE that a person has already approved.
 
         ``digest`` is the approval's digest, and it is required: a caller
         that has not consumed a grant for this exact request has no digest
         to pass, so this method cannot be reached from a fresh
         conversation, from a tool argument, or from a permission mode.
-        :func:`delfin.lab.eln_write.create_draft` is its only caller, and
-        it passes the digest it just consumed.
+        Its callers (:func:`delfin.lab.eln_write.create_draft`,
+        :func:`delfin.lab.eln_work.submit`, :mod:`delfin.lab.eln_upload`)
+        pass the digest they just consumed. ``form`` and ``files`` send a
+        multipart request, the one form the upload route takes.
 
         A route the table marks ``person_only`` -- a delete, or the
         collection a probe creates to hold what it creates -- is refused
@@ -443,10 +455,11 @@ class Client:
                 "through the API), so it goes through "
                 "`delfin-agent eln probe` in the person's own terminal",
                 route=f"{method} {path}")
-        return self._transfer(method, path, body=body)
+        return self._transfer(method, path, body=body, form=form, files=files)
 
     def send_as_person(self, method: str, path: str, *, body: Any = None,
-                       ticket: Any = None) -> Answer:
+                       ticket: Any = None, form: Optional[dict] = None,
+                       files: Any = ()) -> Answer:
         """Send one write a PERSON'S OWN PROCESS makes, with its ticket.
 
         This is the probe's path (:mod:`delfin.lab.eln_probe`): a person runs
@@ -475,7 +488,7 @@ class Client:
             ticket = person_ticket(base_url=self.base_url, method=method,
                                    path=path, body=body)
         self._demand_ticket(method, path, body=body, ticket=ticket)
-        return self._transfer(method, path, body=body)
+        return self._transfer(method, path, body=body, form=form, files=files)
 
     def _demand_ticket(self, method: str, path: str, *, body: Any,
                        ticket: Any) -> None:
@@ -499,7 +512,8 @@ class Client:
                 route=f"{method} {path}")
 
     def _transfer(self, method: str, path: str, *, query: dict | None = None,
-                  body: Any = None) -> Answer:
+                  body: Any = None, form: Optional[dict] = None,
+                  files: Any = ()) -> Answer:
         """Put one already-decided request on the wire and parse the answer."""
         url = self.base_url + path
         if query:
@@ -509,6 +523,8 @@ class Client:
         if body is not None:
             payload = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        if files:
+            payload, headers["Content-Type"] = multipart(form or {}, files)
         # Every route the gate allows is an authenticated read: the table
         # carries no unauthenticated entry (even the token mint it refuses
         # is a write). So the bearer header goes on, or the call does not.
@@ -623,42 +639,70 @@ class Client:
         return rows
 
     def element(self, element: str, element_id: Any) -> dict:
-        """One element by id, from the search endpoint (a VERIFIED route).
+        """One element by id, in full: ``GET /api/v1/<element>/<id>``.
 
-        ``GET /api/v1/<element>/<id>`` is NOT used: no per-id sample read is
-        established from the API source, and a path that 404s on the real
-        server is worse than a slower one that works. The search body
-        carries the ids (``search_api.rb``'s ``:search_params`` are the
-        ``ui_state`` shape -- ``checkedIds``/``included_ids`` -- so a
-        search scoped to one id is a read the table already allows), and
-        the row is taken from that answer.
-
-        Raises :class:`ClientError` when the id is not in the answer: an
-        empty dict returned as if it were an element is how "no analyses"
-        gets reported for a sample that was never read.
+        Not the search: a search row is the LIST form, in which a reaction
+        has no materials, no description and no container whatever it holds
+        (``reaction_entity.rb``: ``displayed_in_list? ? [] : ...``). Read as
+        an element it says "no reactants" of a reaction that has them.
         """
         element = _element_name(element)
         wanted = _as_int(element_id)
         if wanted is None:
             raise ClientError(f"element id must be an integer, not "
-                              f"{element_id!r}", route=f"search {element}")
-        # The id selection rides in ``selection.included_ids``: that is the
-        # shape ``:search_params`` declares for it, and the top-level
-        # ``included_ids`` a bare body used to carry is not a key the route
-        # validates. Both spellings are read by ``Usecases::Search::ByIds``
-        # on the server side; the nested one is the one that validates.
-        body = search_body(query={"selection": {
-            "included_ids": [wanted], "excluded_ids": [],
-            "checkedIds": [wanted], "uncheckedIds": [],
-            "checkedAll": False}})
-        page = self.search(element, body, per_page=MAX_PER_PAGE)
-        for row in page.rows:
-            if _as_int(row.get("id")) == wanted:
-                return row
-        raise ClientError(
-            f"no {_singular(element)} with id {wanted} in the answer; it may "
-            "not exist, or this account may not read it",
-            status=404, route=f"search {element}")
+                              f"{element_id!r}", route=f"GET {element}")
+        answer = self._send("GET", f"/api/v1/{element}/{wanted}")
+        body = answer.body if isinstance(answer.body, dict) else {}
+        row = body.get(_singular(element))
+        if not isinstance(row, dict) or _as_int(row.get("id")) != wanted:
+            raise ClientError(
+                f"no {_singular(element)} with id {wanted} in the answer; it "
+                "may not exist, or this account may not read it",
+                status=404, route=answer.route)
+        return row
+
+    def research_plans(self, collection_id: Any, *,
+                       max_pages: int = 20) -> list:
+        """The research plans of one collection.
+
+        ``search_api.rb`` has no route for them; this list is the one way.
+        """
+        rows: list = []
+        for page in range(1, max(1, int(max_pages)) + 1):
+            answer = self._send("GET", "/api/v1/research_plans", query={
+                "collection_id": collection_id, "page": page,
+                "per_page": MAX_PER_PAGE})
+            body = answer.body if isinstance(answer.body, dict) else {}
+            got = [r for r in body.get("research_plans") or []
+                   if isinstance(r, dict)]
+            rows += got
+            if (len(got) < MAX_PER_PAGE
+                    or (answer.total is not None and len(rows) >= answer.total)):
+                break
+        return rows
+
+
+def multipart(form: dict, files: Any) -> tuple:
+    """``(body, content type)`` of a multipart form with files.
+
+    ``files`` is ``[(field, filename, bytes)]``. A quote or a line break in
+    a name would end its header early, so those characters are replaced.
+    """
+    def clean(text: Any) -> str:
+        return re.sub(r'[\r\n"\\]', "_", str(text))
+
+    boundary = "delfin" + uuid.uuid4().hex
+    parts: list = []
+    for key, value in form.items():
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; '
+                      f'name="{clean(key)}"\r\n\r\n{value}\r\n').encode())
+    for key, name, data in files:
+        parts += [(f'--{boundary}\r\nContent-Disposition: form-data; '
+                   f'name="{clean(key)}"; filename="{clean(name)}"\r\n'
+                   "Content-Type: application/octet-stream\r\n\r\n").encode(),
+                  bytes(data), b"\r\n"]
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def search_body(*, collection_id: Any = None, query: Any = None,

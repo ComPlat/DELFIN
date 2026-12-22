@@ -41,8 +41,11 @@ product 5a?". One procedure, four steps; every step names the call it is.
 - A SMILES the tool cannot read is refused rather than searched -- report
   the refusal as given, and do not retry the same string as a name.
 - "has no analysis" is NOT a query key: search the collection, then read
-  each row's `has_analysis` (true/false) in the answer. The tool condenses
-  rows for exactly this.
+  with `in_full: true` and read each row's `has_analysis` (true/false). A
+  plain list says nothing about analyses or a reaction's materials and
+  answers `null` there, which is "not known", not "none".
+- Research plans: `element: research_plans` with a `collection` lists them;
+  the server has no search for them.
 - A `query` must be a JSON object; a string is refused with an error
   naming what it got.
 

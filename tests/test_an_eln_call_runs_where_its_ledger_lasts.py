@@ -147,6 +147,26 @@ def test_a_file_the_agent_may_not_read_is_not_attached(eln, how):
     out, registry = eln.call("eln_attach", dict(ATTACH, path=path))
     assert "denied" in out or "refused_path" in out, out
     assert eln_write.pending() == [] and registry.sent == []
+    # The same file among others, through the tool that takes a list.
+    (ws / "mine.csv").write_text("t,y\n")
+    out, registry = eln.call("eln_change", {
+        "action": "add_analysis", "element": "sample", "id": "11",
+        "files": json.dumps(["mine.csv", path])})
+    assert "denied" in out or "refused_path" in out, out
+    assert eln_write.pending() == [] and registry.sent == []
+
+
+def test_files_of_the_workspace_reach_an_analysis(eln):
+    from delfin.lab import eln_write
+    (eln.tmp / "ws" / "a.csv").write_text("t,y\n")
+    (eln.tmp / "ws" / "b.csv").write_text("t,z\n")
+    out, _ = eln.call("eln_change", {
+        "action": "add_analysis", "element": "sample", "id": "11",
+        "fields": '{"kind": "IR"}', "files": '["a.csv", "b.csv"]'})
+    assert "needs_approval" in out and eln.writes == [], out
+    (rec,) = eln_write.pending()
+    said = " ".join(rec["changes"])
+    assert str(eln.tmp / "ws" / "a.csv") in said and "b.csv" in said
 
 
 def test_an_unknown_argument_is_refused(eln):
@@ -213,7 +233,7 @@ def test_the_person_sees_which_file_an_attachment_carries(eln):
     (rec,) = eln_write.pending()
     what = eln_write.describe(rec["element"], {
         "name": rec["name"], "collection_id": rec.get("collection_id"),
-        "attachment": rec.get("attachment")})
+        "changes": rec.get("changes")})
     assert "notes.txt" in what and f"{len(body)} bytes" in what
     assert hashlib.sha256(body).hexdigest()[:12] in what
     assert "ir_spectrum.csv" in what

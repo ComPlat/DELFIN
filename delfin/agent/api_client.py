@@ -7566,7 +7566,7 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     # so a chemist's read question could not be answered at all.
     #
     # The writes stay off this list on purpose. ``eln_draft``,
-    # ``eln_attach`` and ``eln_approve`` each need one person's approval,
+    # ``eln_change``, ``eln_attach``, ``eln_approve`` each need an approval,
     # and ``eln_approve`` exists so the agent cannot give that approval.
     "eln_find", "eln_read", "eln_pending",
     # --- MCP resource/prompt meta-tools (not namespaced, so they answer
@@ -9470,12 +9470,14 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
             or list(srv.args) != list(builtin["args"])):
         return None
     args = dict(arguments or {})
-    if base == "eln_attach" and str(args.get("path") or "").strip():
-        # This process can open files the namespace hid, so the native read
-        # gate decides. The file it resolved is the file that is read.
-        path = Path(str(args["path"]).strip()).expanduser()
-        if not path.is_absolute():
-            path = Path(permissions.workspace) / path
+    from delfin.ops_server import server as _ops
+    named = _ops._list_argument(args["files"]) if args.get("files") else []
+    named += [args["path"]] if str(args.get("path") or "").strip() else []
+    opened = []
+    for item in named:
+        # This process can open files the namespace hid: the native read gate
+        # decides, and the file it resolved is the file that is read.
+        path = Path(permissions.workspace) / Path(str(item).strip()).expanduser()
         try:
             path = path.resolve()
         except (OSError, RuntimeError) as exc:
@@ -9484,10 +9486,12 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
                                                   outward=True)
         if refused:
             return json.dumps({"error": refused, "code": "refused_path"})
-        args["path"] = str(path)
-        args.setdefault("filename", path.name)
+        opened.append(str(path))
+    if args.get("files"):
+        args["files"] = opened
+    elif opened:
+        args.update(path=opened[0], filename=args.get("filename") or path.name)
     import inspect
-    from delfin.ops_server import server as _ops
     fn = getattr(_ops, f"tool_{base}")
     unknown = sorted(set(args) - set(inspect.signature(fn).parameters))
     if unknown:

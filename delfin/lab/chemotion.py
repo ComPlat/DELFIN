@@ -638,6 +638,8 @@ def request_sequence(model: dict,
         "name": model["element"]["name"],
         "body": model["element"]["body"],
         "collection_id": collection_id,
+        # research_plan_api.rb: ``requires :container``.
+        "container": root_container(fresh_id=False),
     })]
     for r in model.get("reactions") or []:
         seq.append(HttpRequest("POST", "/api/v1/reactions", kind="json", data={
@@ -664,6 +666,9 @@ def request_sequence(model: dict,
             "external_label": s.get("external_label"),
             "collection_id": collection_id,
             "container": s.get("container") or {},
+            # sample_api.rb reads params[:xref][:inventory_label] (a missing
+            # xref is a 500) and wants a structure or this flag.
+            "xref": {}, "decoupled": True,
         }))
     keys = []
     for a in model["attachments"]:

@@ -237,6 +237,24 @@ ELN_ROUTES: tuple = (
     Route("GET", "/api/v1/collections", writes=False,
           reason="lists the collections this account may read; a read",
           source="@main 2026-11-24"),
+    # -- one element in full, and the research plans of a collection. The
+    # list form a search answers leaves out a reaction's materials, texts and
+    # analyses, and research plans have no search route.
+    Route("GET", "/api/v1/samples/*", writes=False,
+          reason="one sample in full (route_param :id, get)",
+          source="@main 2026-12-21"),
+    Route("GET", "/api/v1/reactions/*", writes=False,
+          reason="one reaction in full, with its materials",
+          source="@main 2026-12-21"),
+    Route("GET", "/api/v1/research_plans/*", writes=False,
+          reason="one research plan in full", source="@main 2026-12-21"),
+    Route("GET", "/api/v1/wellplates/*", writes=False,
+          reason="one wellplate in full", source="@main 2026-12-21"),
+    Route("GET", "/api/v1/screens/*", writes=False,
+          reason="one screen in full", source="@main 2026-12-21"),
+    Route("GET", "/api/v1/research_plans", writes=False,
+          reason="the research plans of one collection (collection_id in the "
+                 "query)", source="@main 2026-12-21"),
     # -- writes: everything below changes state. All refused at this gate.
     Route("POST", "/api/v1/authentication/token", writes=True,
           reason="mints an API token for the account (and the token has no "
@@ -271,6 +289,24 @@ ELN_ROUTES: tuple = (
           reason="maps uploaded keys onto an element (the element is named "
                  "in the body)",
           source="exporter"),
+    Route("PUT", "/api/v1/samples/*", writes=True,
+          reason="changes one sample; some fields left out are reset",
+          source="@main 2026-12-21"),
+    Route("PUT", "/api/v1/reactions/*", writes=True,
+          reason="changes one reaction; materials left out are destroyed",
+          source="@main 2026-12-21"),
+    Route("PUT", "/api/v1/research_plans/*", writes=True,
+          reason="changes one research plan; the body is replaced",
+          source="@main 2026-12-21"),
+    Route("PUT", "/api/v1/containers/container", writes=True,
+          reason="adds an analysis under the container named in the body",
+          source="@main 2026-12-21"),
+    Route("POST", "/api/v1/collection_elements", writes=True,
+          reason="puts the selected elements into a collection",
+          source="@main 2026-12-21"),
+    Route("DELETE", "/api/v1/collection_elements/*", writes=True,
+          reason="takes the selected elements out of one collection; they "
+                 "stay in 'All'", source="@main 2026-12-21"),
     Route("DELETE", "/api/v1/ui_state", writes=True, needs_body=True,
           scope_fields=("currentCollection.id",),
           reason="DELETE ui_state without currentCollection.id in the body "
