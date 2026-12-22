@@ -104,6 +104,12 @@ bundle's own, and none failed:
 
 **Prediction for the three probes (written BEFORE the runs, per rule 3):**
 
+  - **Finding 2 (PR.md:93) — resolved.** The heading cited here was
+    reworded in the 14:07 revision so it names the table it introduces
+    instead of asserting a record-backed run in prose; the prediction
+    table below it is the pre-run registration, and the measured rows
+    live in the runs table backed by the stage's record.
+
 | probe | prediction on the base (origin/main) | prediction on this branch HEAD |
 |---|---|---|
 | `archive-run-on-bundle` | the `--mode` choice does not exist; the CLI answers with an argparse error and no map is written | occupancy 7/32 cells at seed 1, budget 500, qed; ~25 empty cells each carrying the sentence "not found under these rules and this budget"; rejection classes operator_empty, duplicate, children, off_grid present |
