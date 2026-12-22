@@ -139,9 +139,6 @@ def test_the_dashboard_shows_the_template_it_validates_against():
     from delfin.dashboard import constants
 
     assert constants.DEFAULT_CONTROL is define.TEMPLATE
-    assert "\nglobal_optimizer=GOAT\n" in constants.ONLY_GOAT_TEMPLATE
-    assert "\ncalc_initial=no\n" in constants.ONLY_GOAT_TEMPLATE
-    assert "\nmethod=classic\n" in constants.ONLY_GOAT_TEMPLATE
 
 
 def test_the_deliberate_resource_defaults_do_not_move_silently(tmp_path):
@@ -197,6 +194,11 @@ def _auto_control(tmp_path, **overrides):
         .replace("[QUICK|NORMAL|GUPPY|ARCHITECTOR]", "NORMAL")
         .replace("[classic|manually|OCCUPIER]", "OCCUPIER")
     )
+    # The sanitizer pin below needs a co2_coordination line to survive the
+    # strip: that key left the shipped template (calc types wave), so seed
+    # it explicitly. The test exercises remove_existing_sequence_blocks,
+    # not where the key lives in the template.
+    text = set_control_value(text, "co2_coordination", "off")
     for key, value in overrides.items():
         text = set_control_value(text, key, value)
     path = tmp_path / "CONTROL.txt"

@@ -92,6 +92,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL
 from delfin.dashboard.thermal import _THERMAL_SECONDS, thermal_ceiling
 
 #: The document format.  Written into every graph, checked on every load, and
@@ -110,7 +111,7 @@ RUNS = 'runs'
 HISTORY = 'history.jsonl'
 
 #: Hartree to kcal/mol, so a barrier can be quoted in the unit a chemist reads.
-HARTREE_TO_KCAL = 627.5094740631
+HARTREE_TO_KCAL = HARTREE_TO_KCAL_MOL
 
 _ID = re.compile(r'^([a-z]+)(\d+)$')
 _UNSAFE = re.compile(r'[^A-Za-z0-9._-]+')

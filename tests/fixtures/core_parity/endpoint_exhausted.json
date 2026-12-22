@@ -1,0 +1,211 @@
+{
+  "dispatches": [],
+  "error": "APITimeoutError",
+  "events": [
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "notice"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "notice"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "notice"
+    }
+  ],
+  "requests": [
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "role": "system",
+      "text": "sys",
+      "text_len": 3
+    },
+    {
+      "role": "user",
+      "text": "go",
+      "text_len": 2
+    }
+  ]
+}

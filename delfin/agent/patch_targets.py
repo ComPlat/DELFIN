@@ -32,6 +32,16 @@ import re
 import shlex
 from pathlib import Path
 
+# One Solution, One Place: ``_git_subcommand`` -- "which subcommand does this
+# git argument list run" -- is the leaf parser in ``shell_words``, the module
+# that imports nothing else from ``delfin.agent``. This module and
+# ``readonly_pipeline`` each grew their own copy, and the copies disagreed:
+# only ``shell_words``' resolves a ``-c alias.c=clone`` on the same line and
+# treats a value-carrying option the same way. Re-imported under the name the
+# rest of this file uses, so no caller changed.
+from .shell_words import _git_subcommand  # noqa: F401
+from .shell_words import _strip_redirections
+
 
 class _Unknowable:
     """Sentinel for 'the write targets cannot be read from the command text'."""
@@ -113,20 +123,88 @@ def _targets_for_command(command: str, base: Path) -> object:
     (the caller refuses it): a pipe whose writer reads stdin cannot be told
     what it would write by listing the other segment's targets."""
     collected: list[str] = []
-    for segment in _split_segments(command):
-        result = _targets_for_segment(segment, base)
-        if result is UNKNOWABLE:
+    here: Path | None = base
+    # A cd is followed only where the text proves it ran and the rest
+    # depends on it: at the start or after `;`/`&&`, followed by `&&` (or
+    # nothing), into a directory that exists now, with no CDPATH and no
+    # here-document (whose lines would read as commands) in the command.
+    # Any other dir change leaves the directory unknown.
+    trusted = not re.search(r"<<(?!<)|CDPATH", command)
+    pieces = _OPERATOR.split(command)
+    prev_op = ";"
+    for i in range(0, len(pieces), 2):
+        segment = pieces[i]
+        next_op = pieces[i + 1] if i + 1 < len(pieces) else None
+        if not segment.strip():
+            prev_op = next_op or prev_op
+            continue
+        moved = _cd_target(segment, here)
+        if moved is not False:
+            here = moved if (
+                trusted and moved is not None and moved.is_dir()
+                and prev_op in (";", "&&", "\n")
+                and next_op in ("&&", None)) else None
+            # Bash's cd is logical (`cd l/..` is `.` however l points), a
+            # path is resolved on disk: followed only where both agree.
+            here = _logical_is_real(here)
+            prev_op = next_op
+            continue
+        prev_op = next_op
+        result = _targets_for_segment(
+            segment, here if here is not None else base)
+        if result is UNKNOWABLE or (here is None and result):
+            # After a cd the text cannot follow, a patch's files are not
+            # where they would be read from here.
             return UNKNOWABLE
         collected.extend(result)
     return _dedup(collected)
 
 
-def _split_segments(command: str) -> list[str]:
-    """Split a shell command on statement separators/``&&``/``||``/newline,
-    losing nothing. ``|`` is intentionally NOT a split point: a pipeline
-    ``git show x | git apply`` must stay one segment so the writer half is
-    seen as reading stdin (unknowable), not as a standalone command."""
-    return [s for s in re.split(r"[;&]{1,2}|\n", command) if s.strip()]
+def _logical_is_real(path: "Path | None") -> "Path | None":
+    """*path* when it is absolute and bash's logical spelling of it is the
+    directory on disk (no link, no ``..`` across one); else None."""
+    if path is None or not os.path.isabs(path):
+        return None
+    logical = os.path.normpath(path)
+    return Path(logical) if os.path.realpath(path) == logical else None
+
+
+_OPERATOR = re.compile(r"(\|\||&&|;|(?<![<>])&(?!>)|\n)")
+_DIR_CHANGE = re.compile(r"(?:^|[\s({!])(?:cd|pushd|popd)(?:[\s;)]|$)")
+_LEAD_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do",
+                         "!", "{", "(", "time", "command", "builtin"})
+
+
+def _cd_target(segment: str, here: "Path | None") -> "Path | None | bool":
+    """Where a ``cd`` segment leads: the new directory, None when it cannot
+    be read from the text (a variable, a substitution, ``cd -``, a cd in a
+    subshell or a pipeline, pushd/popd), or False when *segment* does not
+    change the directory. A cd from an unknown directory stays unknown,
+    unless it names an absolute path. Followed so that ``cd sub && git
+    apply ../x.diff`` reads the patch it applies, not ``./../x.diff``."""
+    if not _DIR_CHANGE.search(segment):
+        return False
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return None
+    words = list(argv)
+    while words and words[0] in _LEAD_WORDS:
+        words = words[1:]
+    if not words or words[0].lstrip("({") not in ("cd", "pushd", "popd"):
+        return False
+    lead = argv[:len(argv) - len(words)]
+    if (len(words) != 2 or words[0] != "cd" or "|" in segment
+            or any(w not in ("command", "builtin") for w in lead)
+            or any(c in segment for c in "$`()")
+            or words[1] in ("-", "--") or words[1].startswith(("~+", "~-"))
+            or (os.environ.get("CDPATH") and not words[1].startswith(
+                ("/", "./", "../", "~")) and words[1] not in (".", ".."))):
+        return None
+    dest = os.path.expanduser(words[1])
+    if os.path.isabs(dest):
+        return Path(dest)
+    return None if here is None else here / dest
 
 
 def _targets_for_segment(segment: str, base: Path) -> object:
@@ -163,40 +241,19 @@ def _targets_for_segment(segment: str, base: Path) -> object:
     return []
 
 
-#: A redirection word as shlex leaves it: ``2>&1``, ``2>/dev/null``, ``>``,
-#: ``<a.diff``, ``<<EOF``. Group 1 is the operator, group 2 an attached
-#: operand.
-_REDIRECTION = re.compile(r"^(?:\d*|&)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
-
-
 def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
     """*argv* without its redirection words, and what stdin is.
 
     Returns ``(argv, stdin)``: ``stdin`` is the file a ``< file`` names,
     False for a here-document or here-string (a patch in the command text
     that this module does not read), else None. Without this ``git apply
-    a.diff 2>&1`` read ``2>`` as a second patch file and was refused."""
-    out: list[str] = []
-    stdin: object = None
-    i = 0
-    while i < len(argv):
-        m = _REDIRECTION.match(argv[i])
-        if not m:
-            out.append(argv[i])
-            i += 1
-            continue
-        fd = argv[i][:m.start(1)]
-        op, operand = m.group(1), m.group(2)
-        if not operand and i + 1 < len(argv):
-            operand = argv[i + 1]
-            i += 1
-        if fd in ("", "0"):
-            if op.startswith("<<"):
-                stdin = False
-            elif op in ("<", "<>"):
-                stdin = operand
-        i += 1
-    return out, stdin
+    a.diff 2>&1`` read ``2>`` as a second patch file and was refused.
+
+    The walk and the redirection pattern (``shell_words._REDIRECTION``, the
+    same pattern this module had) are ``shell_words._strip_redirections``;
+    this function was a second copy of that walk.
+    """
+    return _strip_redirections(argv)
 
 
 #: Commands that run the rest of their argument list as a command, with the
@@ -306,26 +363,6 @@ def _dedup(paths: list[str]) -> list[str]:
             seen.add(p)
             out.append(p)
     return out
-
-
-def _git_subcommand(rest: list[str]) -> str:
-    """The git subcommand in *rest* (after ``git``), skipping global options
-    that carry a value (``-C dir``, ``-c k=v``, ``--git-dir=``…)."""
-    i = 0
-    value_opts = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
-                  "--exec-path", "--super-prefix"}
-    while i < len(rest):
-        arg = rest[i]
-        if not arg.startswith("-"):
-            return arg
-        if "=" in arg:
-            i += 1
-            continue
-        if arg in value_opts:
-            i += 2
-        else:
-            i += 1
-    return ""
 
 
 def _git_tree(rest: list[str], base: Path,
@@ -690,16 +727,19 @@ def _targets_patch(rest: list[str], base: Path, *,
     patch_file = opts.get("input")
     if patch_file is None and len(positionals) >= 2:
         patch_file = positionals[1]
-    if patch_file is None or patch_file == "-":
+    from_stdin = patch_file is None or patch_file == "-"
+    if from_stdin:
         if not isinstance(stdin, str):
             # Patch read from a pipe, here-document or terminal.
             return UNKNOWABLE
         patch_file = stdin
     directory = opts.get("directory")
-    # GNU patch changes into -d DIR before it reads anything.
+    # GNU patch changes into -d DIR before it reads anything; the shell
+    # opened a `< file` before patch ran, where the command started.
     work = Path(_resolve(directory, base)) if directory else base
     result = _targets_from_gnupatch(
-        _resolve(patch_file, work), strip=strip, directory=None)
+        _resolve(patch_file, base if from_stdin else work), strip=strip,
+        directory=None)
     if result is UNKNOWABLE:
         return UNKNOWABLE
     found = list(result)
@@ -838,6 +878,29 @@ def _header_names(lines: list[str]) -> tuple[list[str], list[str]]:
     return keep, [n for n in full if n and n != "/dev/null"]
 
 
+def _targets_from_file(patch_file: str, *, strip: int, prefix: str | None,
+                       strip_full: bool) -> object:
+    """The paths a patch reader of *patch_file* would write.
+
+    The ONE reader behind :func:`_targets_from_patch` and
+    :func:`_targets_from_gnupatch`, which the census recorded as a 62-node
+    clone pair. ``strip_full`` is the difference, and it is the readers':
+    ``git apply`` applies a ``rename from``/``copy from`` path AS WRITTEN, so
+    ``-p`` does not strip it, while GNU ``patch`` reads those names like any
+    other header and does strip them. UNKNOWABLE when unreadable.
+    """
+    lines = _read_patch(patch_file)
+    if lines is None:
+        return UNKNOWABLE
+    names, full = _header_names(lines)
+    stripped = [_strip_component(n, strip) for n in names]
+    found = stripped + (full if not strip_full else
+                        [_strip_component(n, strip) for n in full])
+    if prefix:
+        found = [f"{prefix.rstrip('/')}/{t.lstrip('/')}" for t in found]
+    return _dedup([t for t in found if t])
+
+
 def _targets_from_patch(patch_file: str, *, strip: int,
                         prefix: str | None) -> object:
     """The paths a ``git apply`` of *patch_file* would add/change/delete.
@@ -847,25 +910,18 @@ def _targets_from_patch(patch_file: str, *, strip: int,
     names of every header are listed -- a delete removes the old name, a
     modify/add writes the new one, a rename touches both -- and the
     ``rename``/``copy`` lines, which git applies as written."""
-    lines = _read_patch(patch_file)
-    if lines is None:
-        return UNKNOWABLE
-    names, full = _header_names(lines)
-    found = [_strip_component(n, strip) for n in names] + full
-    if prefix:
-        found = [f"{prefix.rstrip('/')}/{t.lstrip('/')}" for t in found]
-    return _dedup([t for t in found if t])
+    return _targets_from_file(patch_file, strip=strip, prefix=prefix,
+                              strip_full=False)
 
 
 def _targets_from_gnupatch(patch_file: str, *, strip: int,
                            directory: str | None) -> object:
     """The paths a GNU ``patch`` of *patch_file* would write, from every
-    header name (see :func:`_header_names`). UNKNOWABLE when unreadable."""
-    lines = _read_patch(patch_file)
-    if lines is None:
-        return UNKNOWABLE
-    names, full = _header_names(lines)
-    found = [_strip_component(n, strip) for n in names + full]
-    if directory:
-        found = [f"{directory.rstrip('/')}/{t.lstrip('/')}" for t in found]
-    return _dedup([t for t in found if t])
+    header name (see :func:`_header_names`). UNKNOWABLE when unreadable.
+
+    ``patch`` reads a ``rename``/``copy`` name like any other header, so the
+    whole name list goes through ``-p`` -- unlike ``git apply``, which
+    applies those paths as written.
+    """
+    return _targets_from_file(patch_file, strip=strip, prefix=directory,
+                              strip_full=True)

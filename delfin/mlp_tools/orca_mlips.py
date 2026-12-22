@@ -105,7 +105,9 @@ def _env_dists(python: str):
 
     Metadata only, read from the files; that interpreter is never started.
     """
-    prefix = Path(python).resolve().parent.parent
+    # Not resolved: a venv's bin/python is a link to the base interpreter,
+    # and the base interpreter's prefix does not hold the venv's packages.
+    prefix = Path(python).absolute().parent.parent
     sites = [str(site) for site in sorted(prefix.glob("lib/python*/site-packages"))]
     if not sites:
         return []
@@ -442,27 +444,86 @@ def mlips_backend_status(environ: Optional[Mapping[str, str]] = None) -> dict:
     return out
 
 
+def configured_progext(name: str,
+                       environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """The ``orca-mlips-<backend>`` command set in DELFIN's settings, or None.
+
+    ``runtime.tool_binaries`` with the key ``orca-mlips-uma`` (or ``-orb``,
+    ``-mace``, ``-aimnet2``) reaches this process and every job as
+    ``DELFIN_ORCA_MLIPS_<BACKEND>_BINARY`` (runtime_setup and the SLURM
+    backend export each tool_binaries entry that way).  A path that is not
+    an executable file is ignored, and the next source is used.
+    """
+    import os
+
+    from delfin.qm_runtime import binary_env_var_name
+
+    env = os.environ if environ is None else environ
+    value = (env.get(binary_env_var_name(name)) or "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if path.is_file() and os.access(path, os.X_OK):
+        return str(path)
+    return None
+
+
+def xtb_command() -> Optional[str]:
+    """DELFIN's xtb as an absolute path for ``--xtb-cmd``, or None.
+
+    orca-mlips runs ``xtb`` for the implicit-solvent correction and, by
+    default, takes the one on the PATH of the process ORCA starts it from,
+    which on a compute node need not be the one DELFIN uses.  This is the
+    xtb DELFIN resolves (``runtime.tool_binaries`` ``xtb``, the qm_tools
+    root, the PATH; delfin.qm_runtime.resolve_tool).  ORCA hands
+    Ext_Params to the plugin split at blanks, so a path with a blank is not
+    passed and the plugin keeps its default.
+    """
+    from delfin.qm_runtime import find_tool_executable
+    from delfin.common.staged_paths import remap_staged
+
+    try:
+        found = find_tool_executable("xtb")
+    except Exception:
+        return None
+    if not found or any(ch.isspace() for ch in str(found)):
+        return None
+    # The staged copy on the node-local SSD, not the HOME tree: the job
+    # script exports DELFIN_STAGED_PATH_MAP when the xtb env was staged,
+    # and --xtb-cmd is what carries the path into ORCA's Ext_Params.
+    return remap_staged(str(Path(found).absolute()))
+
+
 def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -> str:
     """What ExtOpt's ``ProgExt`` names for an orca-mlips plugin.
 
-    The absolute ``orca-mlips-<backend>`` of the environment that holds the
+    The command set in DELFIN's settings (``runtime.tool_binaries``, key
+    ``orca-mlips-<backend>``; :func:`configured_progext`), else the absolute
+    ``orca-mlips-<backend>`` of the environment that holds the
     plugin's model stack (UMA's own, :data:`MLIPS_ENVS`), else that of the
     installed orca-mlips environment, else the command found on this
     ``PATH`` (absolute), else the bare name -- which ORCA then has to find
     on the ``PATH`` of the node it runs on.  ORCA starts ``ProgExt`` from
     its own process, and a bare name was "not found" on a GPU node whose
     ``PATH`` did not hold the environment (docs/MLIP_GOAT_GPU.md, D3).
+    Staged copy: DELFIN_STAGED_PATH_MAP (submit_delfin.sh) redirects the
+    path to the node-local unpack of the venv when the job staged it.
     """
+    from delfin.common.staged_paths import remap_staged
+
     (name,) = mlips_progext_names([backend])
     plugin = name[len("orca-mlips-"):]
+    configured = configured_progext(name, environ)
+    if configured:
+        return remap_staged(configured)
     ready = mlips_backend_status(environ).get(plugin, {})
     mine = ready.get("by_provider", {}).get("orca-mlips")
     if mine and mine.get("command"):
-        return mine["command"]
+        return remap_staged(mine["command"])
     found = detect_orca_mlips(environ).get("progext_paths", {})
     path = found.get(plugin)
     if path:
-        return path
+        return remap_staged(path)
     on_path = shutil.which(name)
     return str(Path(on_path).absolute()) if on_path else name
 
@@ -476,12 +537,16 @@ def ext_params_for(
     solvent_model: str = "alpb",
     precision: Optional[str] = None,
     extra: Sequence[str] = (),
+    xtb_cmd: Optional[str] = None,
 ) -> str:
     """The ``Ext_Params`` argument string forwarded to the orca-mlips command.
 
     Options per OPTIONS.md (github.com/t-0hmura/orca-mlips): --model,
     --device auto|cpu|cuda, --solvent <name|none>, --solvent-model
     alpb|cpcmx, --dump-hessian <path>, --precision (ORB) / --dtype (MACE).
+    ``xtb_cmd`` becomes ``--xtb-cmd`` (orca-mlips runner_orca.py: the xTB
+    executable for the solvent correction, default ``xtb``) and is written
+    only with a solvent.
     """
     name = backend.strip().lower()
     if name not in _MLIPS_BACKENDS:
@@ -503,6 +568,8 @@ def ext_params_for(
     # and no plugin accepts that option -- argparse stops the plugin with
     # "unrecognized arguments" and ORCA reports "external program failed"
     # (docs/MLIP_GOAT_GPU.md, D4).
+    from delfin.common.staged_paths import remap_staged
+
     parts: list[str] = []
     if model:
         parts.append(f"--model {model}")
@@ -510,6 +577,14 @@ def ext_params_for(
     if solvent is not None:
         parts.append(f"--solvent {solvent}")
         parts.append(f"--solvent-model {solvent_model}")
+        if xtb_cmd and str(solvent).strip().lower() != "none":
+            # Remapped here as well as in xtb_command(): that function stages
+            # the path it resolves, but this one is also reached with an
+            # xtb_cmd chosen elsewhere (a caller, a configured command), and
+            # the INP is the only place the staged copy can take effect.
+            # remap_staged leaves a path that is not under a staged src as it
+            # is, so a staged path passes through unchanged.
+            parts.append(f"--xtb-cmd {remap_staged(xtb_cmd)}")
     if precision:
         parts.append(f"--precision {precision}")
     parts.extend(extra)
@@ -750,6 +825,7 @@ def build_orca_mlips_input(
     ext_params = ext_params_text if ext_params_text is not None else ext_params_for(
         name, model=model, device=device, solvent=solvent,
         solvent_model=solvent_model, precision=precision, extra=extra_ext,
+        xtb_cmd=xtb_command() if solvent is not None else None,
     )
 
     geom_block: Optional[list[str]] = None

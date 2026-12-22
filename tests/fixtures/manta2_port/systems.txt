@@ -1,0 +1,38 @@
+# The MANTA2 rebuild test systems (tests/test_manta2_port.py).  'SMILES<TAB>tags'; '#' comments.
+# reference_<slug>.xyz is the MANTA ensemble of the system (the rebuild's input), built on main with the
+# option off by delfin.common.manta_build.run_isomers_isolated(deterministic, quality normal), 4 workers.
+# rebuilt_sha256.tsv holds the sha256 of the rebuild of that input by the unchanged prototype.
+#
+# par  = rebuild parity against rebuilt_sha256.tsv (every system)
+# fast = small: parity and determinism in the fast CI gate
+# off  = option off: a fresh MANTA build is byte-identical to reference_<slug>.xyz (slow tier)
+
+[Cl][Cu]Cl	par,fast,off
+CO[Cu]	par,fast,off
+[OH][Cu]	par,fast,off
+[Cl][Sn]([Cl])([Cl])[Ir]	par,fast,off
+Cl[Co+3](Cl)([NH3])([NH3])([NH3])[NH3]	par,fast,off
+[Cl][Co+3]([Cl])([Cl])[NH3]	par,fast,off
+[Cu+](O)(O)(O)(O)O	par,fast,off
+[Fe](C1=CC=CC=C1)(C2=CC=CC=C2)	par,fast,off
+[Ni+2](N)(N)(N)N	par,fast,off
+[Pt+2](P)(P)(P)(P)P	par,fast,off
+O#[C+][Fe-3]([C+]#O)(C1=[N+](C)C=CN1C)([C+]#O)C2=[N+](C)C=CN2C	par,fast,off
+C12=C3C4=C1[Fe]234	par,fast,off
+[Pt](Cl)(Cl)(N)N	par,off
+[Cu](N)(N)(N)(N)	par,off
+[Co](N)(N)(N)(Cl)	par,off
+[Cl][Cd-3]([Cl])[N+]1=CC=CC=C1	par,off
+[Cl][Zn]([Cl])[N+]1=CC=CC=C1	par,off
+[O+]#[C][Cr-6]([C]#[O+])([C]#[O+])([C]#[O+])([C]#[O+])[C]#[O+]	par,off
+NCCN[Pt]1NCCN1	par,off
+[Pt](Cl)(Cl)(NCCN)NCCN	par,off
+[Pt](NCCN)(Cl)Cl	par,off
+COC1=CC=CC=[N+]1[Fe-4](C#[O+])(C#[O+])(C#[O+])(SC2=C(C=CC=C2C3=C(C=C(C=C3C)C)C)C4=C(C=C(C=C4C)C)C)Br	par,off
+CC1=CC(C)=[C]([Mo+2]([O-])([O-])[C]2=C(C)C=C(C)C=C2C)C(C)=C1	par,off
+C1CN2CCN3CCN4CCN1[Ni-4]234	par
+CCN1C=CN2C3=NC=CC=[N+]3[Pd-3]3([Cl])([C+]12)[C+]1N(CC)C=CN1C1=NC=CC=[N+]13	par
+Cl[Co+]123(Cl)[NH2]CC[NH]1CC[NH]2CC[NH2]3	par
+[PdH](Cl)(P(C)(C)C)P(C)(C)C	par
+[Fe](C#[O+])(C#[O+])(C#[O+])(C#[O+])C#[O+]	par
+[Cu](Cl)(Cl)Cl	par

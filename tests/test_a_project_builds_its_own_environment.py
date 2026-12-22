@@ -18,6 +18,7 @@ import tempfile
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import egress_proxy as EP
 from delfin.agent import caged_test_runners as ctr
 from delfin.agent import landlock_exec as LL
@@ -102,7 +103,7 @@ def test_every_cage_gives_each_cache_a_writable_home(monkeypatch, tmp_path):
     # The cage as it is where it holds: the environment it builds is the
     # question here, not whether this host's kernel has Landlock (the
     # Raspberry Pi OS kernel does not, and refuses the cage instead).
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     p = A.KitToolPermissions(workspace=tmp_path, mode="default")
     argv = A._bash_isolation_argv("true", tmp_path, p, caged_unasked=True)
     env = {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv)

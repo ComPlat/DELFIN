@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../delfin/dashboard/tab_agent.py'), 'utf8');
+const pageSource = fs.readFileSync(path.join(__dirname, '../delfin/dashboard/tab_agent.py'), 'utf8');
+assert.ok(pageSource.includes('_AGENT_PAGE_JS.replace("/* DELFIN_BIO_CHAT_STYLE */", _BIO_CHAT_STYLE_JS)'));
+const source = pageSource + fs.readFileSync(path.join(__dirname, '../delfin/dashboard/bio_viewer.py'), 'utf8');
 function extract(name) {
   const start = source.indexOf('function ' + name + '(');
   assert.ok(start >= 0, name);

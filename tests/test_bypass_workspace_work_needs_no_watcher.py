@@ -73,7 +73,7 @@ def test_caged_workspace_work_runs_without_the_model(tmp_path, monkeypatch, cmd)
 
 
 @pytest.mark.parametrize("cmd", [
-    "rm -rf build",                                      # high-risk class
+    "rm -rf ../build",                                   # delete outside the roots
     "curl -s https://example.org/x -o x.html",           # network
     "git push origin topic",                             # publishing
 ])

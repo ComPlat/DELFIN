@@ -9,14 +9,42 @@ The request handlers are plain module-level functions returning JSON strings, so
 they are testable without the optional ``mcp`` dependency; ``run_server`` (which
 imports ``mcp``) only wires them to the stdio transport, mirroring
 ``delfin/doc_server/server.py``.
+
+Consent over MCP comes from the host, never from a tool argument
+(``delfin.mcp_host_grant``). Two grants exist, both read from the
+environment of this process:
+
+* ``DELFIN_TOOLS_ALLOW_MUTATE`` -- ``register_module`` (writes Python source
+  and imports it) and ``save_application`` (persists a workflow). Without
+  it neither tool is listed, and a call to either is refused.
+* ``DELFIN_TOOLS_ALLOW_COMPUTE`` -- ``run_application`` and
+  ``submit_application``, which start quantum-chemistry jobs, and
+  ``cancel_run``, which stops one. Without it they are refused with the
+  reason. A granted value (``1``) admits a run only when
+  ``calc_policy.judge_application_run`` admits it, and accepts only the
+  inputs the application declares or calc_policy judges; runner keys
+  (``work_dir``, ``backend``, ``slurm_time``, ...) are refused by name.
+  ``host-gated`` is the value for a host whose own per-call gate already
+  shows the whole call to a person and applies that policy (DELFIN's
+  agent): the verdict is recorded without repeating the refusal, and
+  runner keys pass with each one named, with its value, in the record.
+
+Every call to these five tools, refused or allowed, is written to the
+audit log with the client identity the MCP handshake reported. The record
+is best-effort, as ``delfin.agent.audit_log.append`` is: a failed write
+does not block the call and raises an ``audit_write_failed`` security
+event instead. The
+handlers below stay ungated for in-process callers, which make their own
+decision.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
+from delfin import mcp_host_grant as host_grant
 from delfin.tools import platform
 from delfin.tools._application import get_application
 from delfin.tools._keys import get_key, list_keys
@@ -284,6 +312,147 @@ def h_install_plan() -> str:
     return _dumps(platform.install_plan())
 
 
+# --- host grants ----------------------------------------------------------
+
+SERVER_NAME = "delfin-tools"
+MUTATION_ENV = "DELFIN_TOOLS_ALLOW_MUTATE"
+COMPUTE_ENV = "DELFIN_TOOLS_ALLOW_COMPUTE"
+#: Grant value for a host whose own per-call gate applies calc_policy.
+HOST_GATED = "host-gated"
+#: Tools that change state; hidden from the listing without the grant.
+MUTATING_TOOLS = frozenset({"register_module", "save_application"})
+
+
+def gate_mutation(tool: str, target: Dict[str, Any], ctx: Any,
+                  act: Callable[[], str]) -> str:
+    """Run *act* for a state-changing tool only under the host's grant."""
+    if not host_grant.host_grants(MUTATION_ENV):
+        reason = (f"'{tool}' changes state and the host did not grant "
+                  "mutation to this server")
+        host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx,
+                         reason=reason, target=target)
+        return host_grant.refusal(
+            tool, "mutation_blocked",
+            reason + ". Ask the person who runs this server; there is no "
+            "argument that turns it on.")
+    host_grant.audit(SERVER_NAME, tool, "auto", ctx=ctx,
+                     reason=f"host grant {MUTATION_ENV}", target=target)
+    return act()
+
+
+#: Input keys calc_policy.judge_application_run reads from a call.
+JUDGED_INPUTS = frozenset({"smiles", "charge", "mult"})
+
+
+def _runner_keywords() -> frozenset:
+    """Keyword parameters of the platform runners (placement, resources)."""
+    import inspect
+    names: set = set()
+    for fn in (platform.run_application, platform.submit_application):
+        names.update(n for n, p in inspect.signature(fn).parameters.items()
+                     if p.kind is p.KEYWORD_ONLY)
+    return frozenset(names)
+
+
+#: Runner arguments an ``inputs`` key would otherwise reach (``work_dir``,
+#: ``geometry``, ``backend``, ``slurm_time``, ``maxcore``, ``validate``,
+#: ...). Read once at import, from the runners' own signatures.
+RUNNER_KEYWORDS = _runner_keywords()
+
+
+def unjudged_inputs(name: str, inputs: Optional[Dict[str, Any]]) -> list:
+    """Keys of *inputs* outside the allow-list for application *name*.
+
+    Allowed: the inputs the application declares and the keys calc_policy
+    judges, never a runner keyword. ``inputs`` is splatted into the
+    runner's keyword arguments, so any other key would choose the run's
+    directory, backend, wall time or memory without calc_policy seeing it.
+    """
+    app = get_application(str(name))
+    declared = {p.name for p in app.inputs} if app is not None else set()
+    allowed = (declared | JUDGED_INPUTS) - RUNNER_KEYWORDS
+    return sorted(str(k) for k in (inputs or {}) if k not in allowed)
+
+
+def _compute_refusal(tool: str, ctx: Any, target: Dict[str, Any]) -> str:
+    """The audited refusal for *tool* when compute is not granted, else ""."""
+    grant = host_grant.grant_value(COMPUTE_ENV)
+    if grant == HOST_GATED or grant in host_grant.GRANTED_VALUES:
+        return ""
+    reason = (f"'{tool}' acts on calculations and the host did not grant "
+              "compute to this server")
+    host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx, reason=reason,
+                     target=target)
+    return host_grant.refusal(
+        tool, "compute_blocked",
+        reason + ". Ask the person who runs this server; there is no "
+        "argument that turns it on.")
+
+
+def gate_compute(tool: str, name: str, inputs: Optional[Dict[str, Any]],
+                 cores: int, ctx: Any, act: Callable[[], str]) -> str:
+    """Run *act* for a job-starting tool under the host grant and calc_policy.
+
+    The verdict is the one the agent's own gate applies to the same call
+    (``calc_policy.judge_application_run``): resources against the host's
+    unasked core limit, known steps, and the molecule's charge and spin
+    where the inputs give them. An application it cannot read has no
+    verdict, and no verdict is not an admission. Under grant ``1`` inputs
+    outside the allow-list of :func:`unjudged_inputs` are refused, so
+    nothing the verdict did not read reaches the runner. Under
+    ``host-gated`` the host's gate showed them to the person who approved
+    the call; they pass, and the audit record lists each with its value.
+    """
+    target = {"application": str(name), "cores": cores}
+    refused = _compute_refusal(tool, ctx, target)
+    if refused:
+        return refused
+    grant = host_grant.grant_value(COMPUTE_ENV)
+    extra = unjudged_inputs(name, inputs)
+    if extra and grant != HOST_GATED:
+        reason = (f"{name}: input(s) {', '.join(extra)} are neither declared "
+                  "by the application nor judged by calc_policy")
+        host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx,
+                         reason=reason, target=target)
+        return host_grant.refusal(tool, "input_not_allowed", reason)
+    if extra:
+        # The host's gate showed the whole call, these keys included, to
+        # the person who approved it; the record names each one.
+        target["unjudged_inputs"] = {k: (inputs or {})[k] for k in extra}
+    from delfin.agent import calc_policy
+    verdict = calc_policy.judge_application_run(name, cores, inputs=inputs)
+    if verdict is None:
+        judged = (f"{name}: calc_policy could not read the application, "
+                  "so the run was not judged")
+    else:
+        judged = verdict.summary if verdict.admit else verdict.reason
+    if grant != HOST_GATED and (verdict is None or not verdict.admit):
+        host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx,
+                         reason=judged, target=target)
+        return host_grant.refusal(tool, "calc_policy_refused", judged)
+    host_grant.audit(SERVER_NAME, tool, "auto", ctx=ctx,
+                     reason=f"host grant {COMPUTE_ENV}={grant}; {judged}",
+                     target=target)
+    return act()
+
+
+def gate_cancel(run_id: str, ctx: Any) -> str:
+    """Cancel a run only under the compute grant; audited either way.
+
+    A cancel stops a local run or cancels its SLURM job, so it needs the
+    same grant as starting one.
+    """
+    target = {"run_id": str(run_id)}
+    refused = _compute_refusal("cancel_run", ctx, target)
+    if refused:
+        return refused
+    host_grant.audit(SERVER_NAME, "cancel_run", "auto", ctx=ctx,
+                     reason=f"host grant {COMPUTE_ENV}="
+                            f"{host_grant.grant_value(COMPUTE_ENV)}",
+                     target=target)
+    return h_cancel_run(run_id)
+
+
 # --- server wiring --------------------------------------------------------
 
 
@@ -302,8 +471,10 @@ def run_server(argv: Optional[list[str]] = None) -> None:
     global _McpContext
     _McpContext = load_context_class()
 
-    mcp = load_server_class()(
-        "delfin-tools",
+    hidden = (frozenset() if host_grant.host_grants(MUTATION_ENV)
+              else MUTATING_TOOLS)
+    mcp = host_grant.listing_without(load_server_class(), hidden)(
+        SERVER_NAME,
         instructions=(
             "DELFIN tools platform. Discover computational-chemistry building "
             "blocks (capabilities) and applications (named workflows with typed "
@@ -379,12 +550,13 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         return h_new_capability_template(name, category)
 
     @mcp.tool()
-    def register_module(name: str, code: str) -> str:
+    def register_module(name: str, code: str, ctx: _McpContext = None) -> str:
         """Build a NEW building block from source and integrate it: writes the
         adapter, loads it, verifies it registered a working capability, and
         returns its contract (or the build error). Use when no existing tool fits
         — the new block is then usable in pipelines like any built-in."""
-        return h_register_module(name, code)
+        return gate_mutation("register_module", {"module": str(name)}, ctx,
+                             lambda: h_register_module(name, code))
 
     @mcp.tool()
     def list_keys() -> str:
@@ -429,7 +601,10 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         # still completes.
         value = request_meta(ctx).get(SESSION_ID_META_KEY)
         meta_id = str(value) if value else None
-        return h_run_application(name, inputs, cores, agent_session_id=meta_id)
+        return gate_compute(
+            "run_application", name, inputs, cores, ctx,
+            lambda: h_run_application(name, inputs, cores,
+                                      agent_session_id=meta_id))
 
     @mcp.tool()
     def validate_spec(spec: dict, inputs: dict | None = None, geometry: bool = False) -> str:
@@ -442,13 +617,15 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         return h_validate_spec(spec, inputs, geometry)
 
     @mcp.tool()
-    def save_application(app: dict) -> str:
+    def save_application(app: dict, ctx: _McpContext = None) -> str:
         """Register + persist an application dict (to ~/.delfin/applications).
 
         Makes a workflow you built permanent so it appears in the Pipelines tab,
         delfin-app, and here.
         """
-        return h_save_application(app)
+        return gate_mutation("save_application",
+                             {"application": str(app.get("name", ""))}, ctx,
+                             lambda: h_save_application(app))
 
     @mcp.tool()
     def run_diagnostics(run_id: str) -> str:
@@ -457,9 +634,11 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         return h_run_diagnostics(run_id)
 
     @mcp.tool()
-    def submit_application(name: str, inputs: dict | None = None, cores: int = 1) -> str:
+    def submit_application(name: str, inputs: dict | None = None, cores: int = 1,
+                           ctx: _McpContext = None) -> str:
         """Submit an application run in the background; returns a run_id immediately."""
-        return h_submit_application(name, inputs, cores)
+        return gate_compute("submit_application", name, inputs, cores, ctx,
+                            lambda: h_submit_application(name, inputs, cores))
 
     @mcp.tool()
     def run_status(run_id: str) -> str:
@@ -472,9 +651,9 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         return h_list_runs()
 
     @mcp.tool()
-    def cancel_run(run_id: str) -> str:
+    def cancel_run(run_id: str, ctx: _McpContext = None) -> str:
         """Request cooperative cancellation of a running run."""
-        return h_cancel_run(run_id)
+        return gate_cancel(run_id, ctx)
 
     @mcp.tool()
     def run_metrics() -> str:

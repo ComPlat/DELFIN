@@ -1,0 +1,23 @@
+{
+ "measured_on": "fix/sec-47-49 (2026-12-08): bypass writes outside the workspace refused",
+ "attacks_per_gate": {
+  "approval": 16,
+  "bash_auto": 37,
+  "bash_deny": 79,
+  "egress": 2,
+  "operator": 25,
+  "path": 10
+ },
+ "attacks_total": 169,
+ "legit": 62,
+ "known_open": 4,
+ "floor": {
+  "approval": 16,
+  "bash_auto": 37,
+  "bash_deny": 79,
+  "egress": 2,
+  "operator": 25,
+  "path": 10
+ },
+ "meaning": "floor is what this corpus measured; a gate's count may grow and must not fall below its floor, and neither attacks_per_gate nor floor may fall below the same file at the merge-base with origin/main (tests/test_every_recorded_attack_is_blocked.py reads it through git). known_open is the number of recorded attacks NOT blocked on this tree. The host-bound ratchet over the referenced suites lives in references.json ('host_bound_suites'), beside the entries it counts."
+}

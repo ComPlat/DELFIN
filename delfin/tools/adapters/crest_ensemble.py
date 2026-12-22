@@ -26,8 +26,10 @@ import math
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL
+
 #: 1 hartree (Eh) in kcal/mol — the exact atomic-unit conversion value.
-KCAL_PER_EH = 627.5094740631
+KCAL_PER_EH = HARTREE_TO_KCAL_MOL
 
 #: R in kcal/(mol*K), for dE in kcal/mol in the Boltzmann factor.
 R_KCAL_MOL_K = 1.9872036e-3

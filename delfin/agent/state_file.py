@@ -65,13 +65,23 @@ def read_json(path: str | Path, *, default: Any = None,
         return default
     try:
         text = p.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # Bytes that are not UTF-8 are as unreadable as a file that cannot
+        # be opened: a caller that catches StateFileUnreadable must not be
+        # crashed by a different exception for the same damage.
         if strict:
             raise StateFileUnreadable(
                 f"{p} cannot be read ({exc.__class__.__name__})") from None
         return default
     try:
         return json.loads(text)
+    except RecursionError:
+        # Nesting deeper than the parser's recursion limit: valid JSON in
+        # principle, unreadable in practice, and no state this package writes.
+        if strict:
+            raise StateFileUnreadable(f"{p} is nested too deeply to read") \
+                from None
+        return default
     except json.JSONDecodeError as exc:
         if strict:
             raise StateFileUnreadable(f"{p} is not readable JSON: {exc}") \
@@ -222,6 +232,25 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
             pass
     if fsync_dir:
         _fsync_dir(p.parent)
+
+
+def copytree_atomic(src: str | Path, dst: str | Path) -> None:
+    """Copy the directory *src* to *dst* so *dst* appears whole or not at
+    all: the copy is staged in a sibling temp directory and renamed into
+    place. A failed copy leaves no partial *dst* and never touches *src*;
+    symlinks are copied as links. *dst* must not exist."""
+    import shutil
+    d = Path(dst)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{d.name}.", suffix=".tmp",
+                                  dir=str(d.parent)))
+    try:
+        stage.rmdir()               # copytree creates it
+        shutil.copytree(src, stage, symlinks=True)
+        os.replace(stage, d)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
 
 
 def _unlink_quietly(path: Path) -> None:

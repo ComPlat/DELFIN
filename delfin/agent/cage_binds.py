@@ -150,3 +150,66 @@ def _ensure_file(path: str) -> bool:
         return True
     except OSError:
         return False
+
+
+def mount_pins(paths, mount_roots) -> tuple[list[str], list[str]]:
+    """(Moved from ``api_client._mount_pins``, which still names it.)
+
+    The directories to bind onto themselves so that a read-only bind of
+    each of ``paths`` holds as a path, not only as the inode it covers.
+
+    Input: the paths a bubblewrap argv binds read-only, and the paths that
+    are mount points in that namespace (the write roots, the extra write
+    directories and the git metadata roots). Output: ``(pins, unpinned)``.
+    ``pins`` lists, shallow first and once each, every directory strictly
+    between a path and the deepest mount root that holds it; bound onto
+    itself (``--bind-try d d``) each is a mount point, which rename(2) and
+    rmdir(2) refuse with EBUSY. Without it a read-only file two levels
+    deep is replaced by renaming its parent away and recreating the path
+    (measured: ``mv .delfin x; mkdir .delfin`` gave a writable
+    ``.delfin/settings.json``). ``unpinned`` lists the paths whose chain
+    holds something that is not a plain directory (a symlink, a vanished
+    entry): a caller keeps those carved out of the Landlock write grant.
+    A path under no mount root is in neither list -- nothing beneath a
+    read-only mount is writable there. Real paths. Never raises.
+
+    Cost: a rename between a pinned directory and its parent crosses a
+    mount and answers EXDEV (``mv`` copies instead); removing a pinned
+    directory answers EBUSY. Only directories on the way to a protected
+    path are pinned.
+
+    Rejected: carving each path out of the Landlock write grant (what was
+    done): Landlock only grants, so the write root and every directory on
+    the way were granted entry by entry and could take no new entry --
+    no file could be created at the top of a git workspace.
+    """
+    pins: list[str] = []
+    unpinned: list[str] = []
+    try:
+        roots = sorted({os.path.realpath(str(r)) for r in mount_roots if r},
+                       key=len, reverse=True)
+    except Exception:
+        roots = []
+    seen: set[str] = set()
+    for p in paths:
+        try:
+            rp = os.path.realpath(str(p))
+            enclosing = next((r for r in roots if rp != r and
+                              rp.startswith(r.rstrip("/") + "/")), None)
+            if enclosing is None:
+                continue
+            chain: list[str] = []
+            d = os.path.dirname(rp)
+            while d != enclosing:
+                if os.path.islink(d) or not os.path.isdir(d):
+                    raise OSError(d)
+                chain.append(d)
+                d = os.path.dirname(d)
+        except Exception:
+            unpinned.append(str(p))
+            continue
+        for c in reversed(chain):
+            if c not in seen:
+                seen.add(c)
+                pins.append(c)
+    return pins, unpinned

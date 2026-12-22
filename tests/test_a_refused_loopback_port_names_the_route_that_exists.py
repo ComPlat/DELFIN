@@ -168,17 +168,20 @@ def _through(p: EP.EgressProxy, url: str) -> str:
             conn.close()
             return
         pair = [conn, up]
-        while True:
+        # Until one side closes. The end of either stream ends the pipe, so
+        # the client sees the proxy's "Connection: close" as a close; a pipe
+        # that kept selecting left the client in its 15 s read timeout.
+        closed = False
+        while not closed:
             r, _, _ = select.select(pair, [], [], 10)
             if not r:
                 break
             for s in r:
                 d = s.recv(65536)
                 if not d:
+                    closed = True
                     break
                 (up if s is conn else conn).sendall(d)
-            if not r:
-                break
         for s in pair:
             try:
                 s.close()

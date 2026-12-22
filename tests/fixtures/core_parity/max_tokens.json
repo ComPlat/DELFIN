@@ -1,0 +1,165 @@
+{
+  "dispatches": [],
+  "error": "",
+  "events": [
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "text_delta"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "text_delta"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": "end_turn",
+      "tool": "",
+      "type": "message_delta"
+    }
+  ],
+  "requests": [
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "go",
+          "text_len": 2
+        },
+        {
+          "role": "assistant",
+          "text": "the first half",
+          "text_len": 14
+        },
+        {
+          "role": "user",
+          "text": "[Continue] Your answer was cut at the output limit. Continue from where it stopped; do not repeat what you already wrote.",
+          "text_len": 121
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "role": "system",
+      "text": "sys",
+      "text_len": 3
+    },
+    {
+      "role": "user",
+      "text": "go",
+      "text_len": 2
+    },
+    {
+      "role": "assistant",
+      "text": "the first half",
+      "text_len": 14
+    },
+    {
+      "role": "user",
+      "text": "[Continue] Your answer was cut at the output limit. Continue from where it stopped; do not repeat what you already wrote.",
+      "text_len": 121
+    }
+  ]
+}

@@ -22,14 +22,15 @@ def test_the_doctor_names_a_switched_off_isolation(monkeypatch):
 
 def test_the_doctor_reports_what_isolates_commands(monkeypatch):
     import delfin.agent.api_client as A
+    from delfin.agent import shell_sandbox
     import delfin.agent.socket_guard as SG
     monkeypatch.setattr("delfin.user_settings.load_settings",
                         lambda *a, **k: {"agent": {"bash_isolation": "auto"}})
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(SG, "available", lambda: True)
     assert D.check_command_isolation().status == D.OK
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     r = D.check_command_isolation()
     assert r.status == D.MISSING and "Landlock unavailable" in r.detail
 
@@ -39,7 +40,7 @@ def test_an_exported_key_is_named_never_shown(monkeypatch):
     r = D.check_no_exported_key()
     assert r.status == D.MISSING and "KIT_TOOLBOX_API_KEY" in r.detail
     assert "value-that-must-not-appear" not in r.detail + r.fix_hint
-    assert "credentials set" in r.fix_hint
+    assert "credentials take-exported" in r.fix_hint
     monkeypatch.delenv("KIT_TOOLBOX_API_KEY")
     for name in PG.PROVIDER_KEYS:
         monkeypatch.delenv(name, raising=False)
