@@ -20691,33 +20691,33 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 schedule_ui_update(_enable_live_forcefield)
             return
 
-        if pulling and lit and int(state.get('gfn_follow_steps') or 0):
-            # A wall is switched on and is not holding, and something has been
-            # answering.  What has answered owns the box.
+        live = released and _hand_is_live() and not lit and state.get('gfn_follow')
+        if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):
+            # A wall is switched on and is not holding, or the live hand is
+            # letting go, and something has been answering.  What has answered
+            # owns the box.
             #
             # The branch above decides *which* geometry a standing wall keeps.
-            # This is the narrower case underneath it: a wall the user has
-            # switched on and that is not in force.  The page's payload is
+            # This is the narrower case underneath it: the page's payload is
             # where the cursor was and nothing priced it, and the release is
             # the one message that carries it with no answer on its way to
             # overwrite it -- so one frame undid every relaxed answer the drag
-            # had made, under a lit button.
+            # had made, under a lit button.  Measured on an ethane with the
+            # budget lit and out of force (GFN2 -> GFN-FF after Set): the box
+            # held answers all through the drag -- asked x=-0.744, held -1.076
+            # -- and at the release -0.206, the wish to the digit.
             #
-            # Measured on an ethane with the budget lit and the engine moved
-            # from GFN2 to GFN-FF after Set, which takes the anchor out of
-            # force and leaves the switch on: through the whole drag the box
-            # held answers -- the hand asked x=-0.744 and the box held -1.076,
-            # asked -0.306 and held -0.606 -- and at the release it held
-            # -0.206, the wish to the digit.
-            #
-            # Narrow on purpose, and each half was measured.  With no wall
-            # switched on at all the release is *meant* to leave the structure
-            # where the hand put it, and the next grab carries on from there;
-            # refusing it there put the second grab back 0.29 A behind the
-            # first.  Under a placing hand the answer is laid back onto the
-            # cursor, so the box has to follow the hand or the drag does
-            # nothing.  And a follow that has answered nothing is the one case
-            # where the page's geometry is all there is.
+            # The live hand's spring holds the atom short of the cursor: 0.74
+            # A on a butane at the default hand, where the page's model had a
+            # C-C of 2.17 A against the answer's 1.56 and the next grab tore
+            # it (viewer bench, drag2).  Its answer is drawn as well as kept.
+            if live:
+                _keep_this_geometry(state['thermal_was'], 'Where the hand let go')
+            # Narrow otherwise, and each half was measured.  With no wall on,
+            # the pull's release is *meant* to leave the structure where the
+            # hand put it (refused, the next grab started 0.29 A behind), and
+            # a placing hand's box follows the cursor.  A follow that has
+            # answered nothing is the one case where the page's model is all.
             if state.pop('poly_recheck', False):
                 schedule_ui_update(_enable_live_forcefield)
             return
