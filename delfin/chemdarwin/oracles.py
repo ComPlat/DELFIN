@@ -163,6 +163,9 @@ class XtbGapOracle:
                 "go there, and defaulting to the current directory scattered "
                 "them into the caller's checkout")
         self.work_root = Path(work_root)
+        # Stored so the run record can name which property the score is a
+        # measurement of (``Run.record`` reads it back for the evidence).
+        self.property_name = property_name
         self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
                               method=method, property_name=property_name,
                               cores=cores, timeout_s=timeout_s)
