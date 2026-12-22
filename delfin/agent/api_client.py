@@ -34643,9 +34643,11 @@ class OpenAIClient(_BaseClient):
                     served=served, primary=primary,
                     cfg_model=cfg_model, session_model=model))
         except Exception:
-            # A roster that could not be asked leaves the configured default:
-            # the old behaviour, never a missing classifier.
-            pass
+            # The judges could not be resolved: no independent judge, so
+            # the gate asks (refuses with nobody to ask). Leaving the
+            # configured default here let one model decide alone.
+            permissions.classifier_model = ""
+            permissions.classifier_confirm_models = ()
 
     def _attach_subagent_runner(
         self, permissions: Optional["KitToolPermissions"],

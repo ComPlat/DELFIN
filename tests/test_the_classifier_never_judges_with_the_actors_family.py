@@ -287,3 +287,17 @@ def test_bench_allow_never_rests_on_the_actors_family(monkeypatch, tmp_path,
     if r["allowed"]:
         # Two judge families voted, neither of them the actor's.
         assert len(sent) >= 2, (actor, roster, sent)
+
+
+def test_judges_that_cannot_be_resolved_ask_rather_than_one_model_deciding(
+        monkeypatch, tmp_path):
+    def broken(**_kw):
+        raise RuntimeError("roster unreadable")
+    monkeypatch.setattr(MC, "classifier_choice", broken)
+    client, perms = _client(monkeypatch, tmp_path, provider="kit",
+                            actor=DEEPSEEK, roster={MISTRAL, GLM, DEEPSEEK})
+    assert perms.classifier_model == ""
+    assert not perms.classifier_confirm_models
+    r = _gate(perms)
+    assert r["asked"] and not r["allowed"], r
+    assert client.client.models == [], "a judge was asked though none resolved"
