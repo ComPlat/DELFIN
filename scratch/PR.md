@@ -150,3 +150,54 @@ arithmetic the model had to re-derive.
 
 ---
 **VERDICT: SHOULD LAND** — one calibrated decider, red-on-main shown in a base copy with named reasons, 3 mutants killed, consuming suites green, and the real-run pair confirms the change: base passes a total failure (gate does not fire), branch fires the Fisher rule at `benchmark_baseline.py:384` (p = 0.01906) on the same prompt.
+
+## Land-gate proof round 2 (mutation boundary closed)
+
+The gate's swap_operator mutants on the fire line
+(`delfin/agent/benchmark_baseline.py:384`) survived round 1: no test sat
+on the equality boundary where `<` and `<=` differ. Two tests close it,
+both driving the real `compare_to_baseline` through the product types:
+
+- `test_alpha_boundary_pExactly005_suite_rule_stays_silent` — pooled
+  reference 1/1 vs candidate 0/17 gives a two-sided Fisher p of exactly
+  0.05 (`suite_p_value == 0.05` asserted); the shipped `<` keeps the
+  suite rule silent, the `<=` mutant adds a suite regression line and
+  fails the test. Found by an exact rational search (Fraction over
+  math.comb): 9 integer 2x2 tables hit 1/20 exactly; this one is
+  reachable through the product's overlap>=3 path with zero-sample
+  reference tasks.
+- `test_direction_boundary_equal_counts_suite_rule_stays_silent` —
+  pooled reference 2/2 vs candidate 2/16, p = 0.039 < alpha: the
+  candidate's pass count equals the reference's, so the shipped
+  direction `<` stays silent; the `<=` mutant fires. 1010 equality
+  shapes with p strictly below alpha exist (rational search); this one
+  runs through the real decider.
+
+$ python -m pytest -q tests/test_the_bench_gate_nightly_ratchet_is_calibrated.py
+-> **8 passed** on the branch.
+
+Mutant re-runs (each applied to line 384, suite run, then
+`git checkout HEAD --` to restore):
+
+| mutant | line 384 becomes | suite result | killed by |
+|---|---|---|---|
+| alpha swap | `suite_p <= _SIG_ALPHA` | 1 failed, 7 passed | test_alpha_boundary_pExactly005 |
+| direction swap | `cand_passed <= ref_passed` | 1 failed, 7 passed | test_direction_boundary_equal_counts |
+| direction inverted | `cand_passed >= ref_passed` | 4 failed, 4 passed | four tests |
+| shipped (restored) | `<` / `<` | 8 passed | — |
+
+Red on the base, shown in a fresh `git archive origin/main` copy
+(`scratch/rqgc-base3`): both boundary tests FAIL with KeyError on
+`suite_p_value` — the calibrated summary field does not exist on main,
+which is exactly the reason they name. `$ BASE_EXIT=1`.
+
+$ python -m pytest -q tests/test_office_baseline_gate.py -> **24 passed**
+(pinned contracts intact, including the shaky-task stays-pass pin at
+`test_office_baseline_gate.py:138` — compatible with the Fisher rule: a
+2/3-on-one-task candidate stays pass at p ~= 0.104).
+
+The `_rows` helper gained a zero-sample guard (`p / n if n else 0.0`): a
+ZeroDivisionError fix for the boundary shapes, which need 0-sample
+reference tasks to reach the >=3-overlap path with the pooled 2x2 the
+boundary requires. No expectation was weakened; the six original test
+assertions are untouched.
