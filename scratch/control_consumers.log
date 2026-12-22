@@ -1,0 +1,105 @@
+........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 13%]
+........................................................................ [ 17%]
+........................................................................ [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 30%]
+........................................................................ [ 35%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 48%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 61%]
+........................................................................ [ 65%]
+........................................................................ [ 70%]
+........................................................................ [ 74%]
+........................................................................ [ 78%]
+........................................................................ [ 83%]
+........................................................................ [ 87%]
+........................................................................ [ 91%]
+........................................................................ [ 96%]
+.............................................................E           [100%]
+==================================== ERRORS ====================================
+_ ERROR at teardown of test_the_recording_door_still_writes_when_the_number_falls _
+
+    @pytest.fixture(scope="session", autouse=True)
+    def _the_suite_does_not_write_into_the_checkout():
+        """Fail the run when new paths appeared in the checkout.
+    
+        Known limit, stated rather than implied: this compares the SET of
+        paths, not their contents. A leak that already ran once in this
+        checkout writes the same paths again and is not re-reported until the
+        tree is cleaned. On a fresh clone -- which is what CI is -- every leak
+        is a new path, so nothing escapes there. Comparing contents instead
+        would mean hashing the tree twice per run, and would false-fail on
+        every file the package legitimately rewrites.
+    
+        That limit is no longer hypothetical, and the instance says how to
+        read it. ``censo.log`` had sat in one developer's checkout since June,
+        matched ``.gitignore``'s ``*.log``, and was therefore invisible to
+        both this guard and ``git status`` on that machine -- for months,
+        while the same run reported it on a checkout that did not have it yet.
+        Two people looking at one leak saw different things, and the one who
+        had lived with it longest saw nothing.
+    
+        So: a checkout that has run the suite before is a WEAKER instrument
+        than a fresh one. When this guard is silent and something still looks
+        wrong, clean the tree (``git clean -xdn`` first, to read before
+        deleting) rather than trusting the silence.
+        """
+        before = _checkout_entries()
+        before_generated = _unexpected_under_a_generated_root()
+        yield
+        new = _teardown_new_paths(before, before_generated)
+        # The last test of the run has nothing after it, so no later setup ever
+        # sees what it left -- and the leak this was written for was exactly
+        # that: the last test in its file. One more comparison here closes the
+        # gap the per-start check cannot.
+        if _CHECKOUT_TOP_LAST is not None:
+            for name in _checkout_top() - _CHECKOUT_TOP_LAST:
+                _CHECKOUT_TOP_BLAME.setdefault(name, _CHECKOUT_TOP_LAST_NODE)
+    
+        def _named(path) -> str:
+            import os
+            who = _CHECKOUT_TOP_BLAME.get(os.path.basename(str(path).rstrip("/")))
+            return f"{path} (after {who})" if who else str(path)
+    
+>       assert not new, (
+            f"{len(new)} path(s) appeared in the checkout during the run; "
+            "a git ignore rule may make them invisible to `git status`: "
+            + ", ".join(_named(p) for p in new[:20])
+        )
+E       AssertionError: 1 path(s) appeared in the checkout during the run; a git ignore rule may make them invisible to `git status`: /home/qmchem_max/delfin-swarm/r-w201/r-w201-a1/scratch/populate_diff.txt
+E       assert not ['/home/qmchem_max/delfin-swarm/r-w201/r-w201-a1/scratch/populate_diff.txt']
+
+tests/conftest.py:701: AssertionError
+----------------------------- Captured stdout call -----------------------------
+recorded /tmp/delfin-cmd-tmp-uokp3ed3/scratch-jw8ddmpb/pytest-of-qmchem_max/pytest-0/t36/test_the_recording_door_still_0/seeded/tests/fixtures/duplication_census.txt
+recorded /tmp/delfin-cmd-tmp-uokp3ed3/scratch-jw8ddmpb/pytest-of-qmchem_max/pytest-0/t36/test_the_recording_door_still_0/seeded/tests/fixtures/duplication_census.txt
+=============================== warnings summary ===============================
+tests/test_a_structure_review_rates_every_frame_and_resumes.py::test_the_tab_rates_by_key_and_by_button
+  /home/qmchem_max/micromamba/envs/delfin-ci/lib/python3.11/site-packages/IPython/paths.py:60: UserWarning: IPython dir '/home/qmchem_max/.ipython' is not a writable location, using a temp directory.
+    warn("IPython dir '{}' is not a writable location,"
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================== 5 test(s) left a DELFIN_* flag behind =====================
+Restored automatically, so the run is unaffected. These are the tests to convert to monkeypatch.setenv:
+  tests/test_a_forced_recalc_keeps_a_good_output.py::test_a_failed_forced_rerun_keeps_the_output_of_the_finished_job
+      DELFIN_FFFREE_INTERLIG_PAIR_GATE: <unset> -> 1
+      DELFIN_FFFREE_RIGID_HAPTO: <unset> -> 1
+      DELFIN_MIRROR_STEREO_GATE: <unset> -> 1
+      DELFIN_FFFREE_D8_SQ_ADD: <unset> -> 1
+  tests/test_pipeline_prepare_writes_where_it_was_told.py::test_a_bare_control_name_is_still_the_workspace
+      DELFIN_RECALC: <unset> -> 0
+  tests/test_pipeline_prepare_writes_where_it_was_told.py::test_the_api_writes_the_template_at_the_named_path
+      DELFIN_RECALC: <unset> -> 0
+  tests/test_pipeline_prepare_writes_where_it_was_told.py::test_the_input_file_is_still_created_beside_the_template
+      DELFIN_RECALC: <unset> -> 0
+  tests/test_pipeline_prepare_writes_where_it_was_told.py::test_the_mcp_tool_writes_it_there_and_says_so
+      DELFIN_RECALC: <unset> -> 0
+=========================== short test summary info ============================
+ERROR tests/test_the_dup_command_is_the_door_beside_the_ratchet.py::test_the_recording_door_still_writes_when_the_number_falls
+1645 passed, 31 deselected, 1 warning, 1 error in 235.47s (0:03:55)
+PYTEST_EXIT=1
