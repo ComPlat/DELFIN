@@ -38,6 +38,13 @@ from delfin.common.units import BOHR_TO_ANGSTROM
 
 from . import solvents as _solvents
 
+# The thermo reading and the imaginary modes beside it live in their own
+# module; these names are re-exported here because tests read them as
+# ``gfn._ZPE_RE`` and saddle.py calls ``_gfn.lowest_real_modes``.
+from .gfn_thermo import _EIGVAL_RE, _FREE_ENERGY_RE, _IMAGINARY_RE, \
+    _ENTHALPY_RE, _ZPE_RE, _TRIVIAL_MODE, lowest_real_modes  # noqa: F401
+from . import gfn_thermo as _thermo
+
 __all__ = ['GFN_METHODS', 'as_pushes', 'atom_lines', 'bond_graph',
            'bond_order_between', 'bond_order_note', 'read_bond_orders',
            'read_charges', 'not_a_stationary_point', 'rms_gradient',
@@ -116,21 +123,6 @@ WATCH_INTERVAL = 0.01
 FRAME_READ_INTERVAL = 0.05
 
 _ENERGY_RE = re.compile(r'TOTAL ENERGY\s+(-?\d+\.\d+)')
-#: What xtb prints when it has been given a Hessian to work from.  The msRRHO
-#: free energy at whatever temperature the $thermo block asked for.
-_FREE_ENERGY_RE = re.compile(r'TOTAL FREE ENERGY\s+(-?\d+\.\d+)')
-#: The rest of the same block, which was being thrown away.
-#:
-#: A Hessian is what a free energy costs, and once it has been paid for the
-#: enthalpy and the zero-point energy are printed beside G in the same summary
-#: -- reading three lines instead of one is free.  The entropy is not printed
-#: as a total anywhere useful (xtb writes it per contribution, in cal/K/mol,
-#: in a table whose columns move), so it is taken as ``T*S = H - G``: measured
-#: on a methane at 298.15 K, H - G is 0.021114216337 Eh against the
-#: 0.211142E-01 the table prints for T*S -- the same number to every digit
-#: xtb gives.
-_ENTHALPY_RE = re.compile(r'TOTAL ENTHALPY\s+(-?\d+\.\d+)')
-_ZPE_RE = re.compile(r'zero point energy\s+(-?\d+\.\d+)')
 #: How steep it is where the answer was taken, in Hartree per Bohr.
 #:
 #: This is what says whether a Hessian describes a stationary point or a point
@@ -138,15 +130,6 @@ _ZPE_RE = re.compile(r'zero point energy\s+(-?\d+\.\d+)')
 #: asked for on a structure somebody had dragged into shape -- which is
 #: precisely the geometry where it is not safe to assume.
 _GRADIENT_RE = re.compile(r'GRADIENT NORM\s+(-?\d+\.\d+)')
-#: How many modes go the wrong way, which is what says whether a structure is
-#: a minimum, a transition state, or neither.  xtb counts them itself, against
-#: a cutoff of its own, so this is read rather than worked out again.
-#:
-#: The cutoff is printed beside the count and is -20 cm-1 in 6.7.1, so a mode
-#: at -11 is listed among the frequencies and not among the imaginary ones.
-#: That is why both are handed on: the count is the engine's own answer, and
-#: the modes are what it was counting.
-_IMAGINARY_RE = re.compile(r'#\s*imaginary freq\.\s+(\d+)')
 #: How many electrons are not in a closed shell, which is the frontier gap's
 #: question asked so that it has a number rather than a proxy.
 #:
@@ -232,8 +215,8 @@ _FODPOP_RE = re.compile(r'^\s*(\d+)([A-Za-z]{1,2})\s+(-?\d+\.\d+)')
 #: relaxed one.  Taking the last reproduces what this matched before, to every
 #: digit, for GFN2, GFN1 and GFN-FF across all four run types -- and gives
 #: g-xTB the number it was missing.
+#: g-xTB the number it was missing.
 _GAP_RE = re.compile(r'HOMO-LUMO\s+gap\s+(-?\d+\.\d+)', re.IGNORECASE)
-_EIGVAL_RE = re.compile(r'eigval\s*:\s*(.+)')
 _VERSION_RE = re.compile(r'xtb version\s+([0-9.]+)')
 # What the run says it did, taken from its own output rather than from the
 # flags we passed: an xtb that ignored a flag would otherwise be indisting-
@@ -618,47 +601,8 @@ def _said_version(output: Any) -> str:
     return found.group(1) if found else ''
 
 
-#: Below this a printed frequency is one of the six xtb projects out.
-#:
-#: The translations and the rotations come out of the Hessian as zero and are
-#: printed as ``-0.00`` and ``0.00`` exactly, so a cut this fine separates
-#: them from anything that is a vibration -- including a very soft one, which
-#: is the case that matters here: a real mode of a few wavenumbers is what
-#: says a stationary point is nearly flat in that direction, and rounding it
-#: away with the trivial modes would throw out the very thing being looked
-#: for.
-_TRIVIAL_MODE = 0.005
 
 
-def lowest_real_modes(output: Any, most: int = 4) -> List[float]:
-    """The softest genuine vibrations of the last Hessian in *output*.
-
-    The last one, because a run that took several -- a saddle search
-    recalculates as it goes -- has left the geometries the earlier ones
-    describe.
-
-    Real rather than imaginary, because how flat a stationary point is in its
-    remaining directions is a separate question from how many of them go the
-    wrong way, and one that published searches ask: AutoMeKin, with its
-    default ``tight_ts``, refuses a transition state when the two lowest real
-    frequencies sum to less than 10 cm-1.  A structure that flat is on the
-    edge of being a saddle point of higher order, and the number that says so
-    is here rather than among the imaginary modes.
-    """
-    text = str(output or '')
-    block = text.split('projected vibrational frequencies')[-1]
-    seen: List[float] = []
-    for row in _EIGVAL_RE.finditer(block):
-        for word in row.group(1).split():
-            try:
-                seen.append(float(word))
-            except ValueError:
-                pass
-        # The list is printed lowest first, so the soft end is at the front
-        # and a big molecule's three hundred modes need not all be read.
-        if len(seen) > 200:
-            break
-    return sorted(one for one in seen if one > _TRIVIAL_MODE)[:max(0, int(most))]
 
 
 def _read_fod(output: Any) -> Optional[Dict[str, Any]]:
@@ -4385,71 +4329,7 @@ def optimize_with_gfn(
         wrong_way = None
         thermo = None
         if free_energy:
-            told = _FREE_ENERGY_RE.search(output)
-            if told:
-                try:
-                    free = float(told.group(1))
-                except ValueError:
-                    free = None
-            # And the rest of what the Hessian paid for.  H and the
-            # zero-point energy are printed in the same block as G and were
-            # being read past; T*S is the difference of the two totals, which
-            # is what it is by definition and what xtb's own table agrees
-            # with to every digit it prints.
-            told_enthalpy = _ENTHALPY_RE.search(output)
-            told_zpe = _ZPE_RE.search(output)
-            enthalpy = zpe = None
-            try:
-                enthalpy = float(told_enthalpy.group(1)) if told_enthalpy else None
-            except ValueError:
-                enthalpy = None
-            try:
-                zpe = float(told_zpe.group(1)) if told_zpe else None
-            except ValueError:
-                zpe = None
-            if free is not None or enthalpy is not None or zpe is not None:
-                warmth = float(thermo_kelvin) if thermo_kelvin else 0.0
-                ts = (enthalpy - free
-                      if (enthalpy is not None and free is not None) else None)
-                thermo = {
-                    'kelvin': warmth,
-                    'free_energy': free,
-                    'enthalpy': enthalpy,
-                    'zpe': zpe,
-                    'ts': ts,
-                    # In Hartree per Kelvin, so every energy this module hands
-                    # back is in one unit and whoever shows it decides what a
-                    # chemist reads.
-                    'entropy': (ts / warmth if (ts is not None and warmth > 0)
-                                else None),
-                }
-            counted = _IMAGINARY_RE.search(output)
-            if counted:
-                # And the modes themselves, most negative first: "one
-                # imaginary frequency" is what a transition state has, and
-                # *which* one is what says it is the right transition state.
-                seen = []
-                for row in _EIGVAL_RE.finditer(output):
-                    for word in row.group(1).split():
-                        try:
-                            seen.append(float(word))
-                        except ValueError:
-                            pass
-                # Distinct values: xtb prints the list more than once, and
-                # the same mode twice reads as two of them.  How many there
-                # are is xtb's own count against its own cutoff, and is not
-                # worked out again here.
-                wrong_way = {
-                    'count': int(counted.group(1)),
-                    'modes': sorted({one for one in seen if one < -5.0})[:4],
-                    # And the softest real ones, which say how flat what is
-                    # left is.  One imaginary mode makes a transition state
-                    # only if the directions around it are directions; a
-                    # stationary point with a real mode of a few wavenumbers
-                    # is on the edge of being a saddle of higher order, and
-                    # published searches refuse it for that reason.
-                    'real': lowest_real_modes(output),
-                }
+            free, thermo, wrong_way = _thermo.read_thermo(output, thermo_kelvin)
         seconds = time.perf_counter() - started
 
         if relaxed is None:
