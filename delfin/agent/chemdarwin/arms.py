@@ -706,6 +706,12 @@ class RandomNeighbourhoodStrategy:
     memory of what scored well.  This is what enumerate-and-score costs:
     the budget buys samples, not search.  The reporting archive is built
     from observe, exactly like every other arm.
+
+    Prior art: ``benchmark.RandomMutationStrategy`` is the benchmark's
+    hill-climb control (one bit of the current best, then measure); this
+    arm has no current best and no selection at all -- a frozen
+    distribution over a fixed pool.  Different mechanism, different
+    question, not a duplicate and not a candidate for reuse here.
     """
 
     name = RANDOM_NEIGHBOURHOOD
