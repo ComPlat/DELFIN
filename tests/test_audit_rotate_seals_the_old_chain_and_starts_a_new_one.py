@@ -46,7 +46,12 @@ MARKER = "DELFIN_AGENT_SESSION"
 def store(tmp_path, monkeypatch):
     monkeypatch.delenv(MARKER, raising=False)
     from delfin.agent import trust_store
+    # The account's store and this process's store are the same directory:
+    # a person's terminal. ``audit_ownership.refusal_note`` refuses a write
+    # into the account's log when the two differ.
     monkeypatch.setattr(trust_store, "store_dir",
+                        lambda: tmp_path / "trust_store")
+    monkeypatch.setattr(trust_store, "home_store_dir",
                         lambda: tmp_path / "trust_store")
     trust_store.forget_cached_keys()
     SE.clear()
