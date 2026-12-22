@@ -265,8 +265,25 @@ def test_the_sentence_names_both_currencies_and_the_factor():
     anchor = _thermo_from_xtb_text(METHANE_BLOCK, T_ROOM)
     top = _thermo_from_xtb_text(_top_block(), T_ROOM)
     said = free_energy_sentence(anchor, top, stationary=True, imag_cm=-1000.0)
-    assert said == ('dG‡ = 25.1 kcal/mol at 298.15 K (dH‡ = 18.1); '
-                    'tunnelling factor (Wigner) 1.97')
+    assert said == ('dG‡ = 25.1 kcal/mol at 298.15 K, 1 atm (dH‡ = 18.1); '
+                    'tunnelling factor (Bell) 3.6')
+
+
+def test_the_tunnelling_clause_says_which_estimate_and_where_none_holds():
+    """Wigner only while u <= 3 (it is the first term of Bell's series and
+    drifts past that), Bell to u = 2 pi, nothing numeric beyond; and a
+    linear molecule is named, since xtb's thermo for linear HCN and HCCH
+    was 3-4 kcal/mol off ORCA's on the same geometries."""
+    from delfin.dashboard.thermal import free_energy_sentence
+    anchor = {'kelvin': 298.15, 'free_energy': -10.0, 'enthalpy': -9.99}
+    top = {'kelvin': 298.15, 'free_energy': -9.96, 'enthalpy': -9.951}
+    soft = free_energy_sentence(anchor, top, stationary=True, imag_cm=-500.0)
+    assert 'Wigner' in soft and 'Bell' not in soft
+    hard = free_energy_sentence(anchor, top, stationary=True, imag_cm=-2000.0)
+    assert 'large' in hard and 'Wigner' not in hard and 'Bell' not in hard
+    assert 'linear' in free_energy_sentence(anchor, top, stationary=True,
+                                            linear=True)
+    assert 'linear' not in soft
 
 
 def test_the_sentence_is_silent_for_a_structure_on_a_slope():
@@ -298,7 +315,7 @@ def test_the_sentence_drops_the_clause_without_a_mode():
     anchor = _thermo_from_xtb_text(METHANE_BLOCK, T_ROOM)
     top = _thermo_from_xtb_text(_top_block(), T_ROOM)
     bare = free_energy_sentence(anchor, top, stationary=True)
-    assert bare == 'dG‡ = 25.1 kcal/mol at 298.15 K (dH‡ = 18.1)'
+    assert bare == 'dG‡ = 25.1 kcal/mol at 298.15 K, 1 atm (dH‡ = 18.1)'
     real_mode = free_energy_sentence(anchor, top, stationary=True,
                                      imag_cm=+500.0)
     assert 'tunnelling' not in real_mode

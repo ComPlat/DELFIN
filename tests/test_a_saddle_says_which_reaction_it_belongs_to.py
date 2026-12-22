@@ -87,3 +87,47 @@ def test_a_structure_with_no_imaginary_mode_is_not_checked():
                                  modes_of=lambda *a, **k: None,
                                  relax=_relax(HNC, HCN))
     assert none['joins'] == 'unknown'
+
+
+def _doc(rows, symbols):
+    return f'{len(rows)}\nx\n' + ''.join(
+        f'{s} {x:.5f} {y:.5f} {z:.5f}\n' for s, (x, y, z) in zip(symbols, rows))
+
+
+_CHIRAL = ['C', 'H', 'F', 'Cl', 'Br']
+_TETRA = np.array([[0, 0, 0], [0.63, 0.63, 0.63], [-0.78, -0.78, 0.78],
+                   [-1.03, 1.03, -1.03], [1.11, -1.11, -1.11]])
+
+
+def test_the_wrong_mirror_image_is_not_the_marked_product():
+    """Same bonds, other hand: an inverted centre is a different product.
+
+    The bond graph of CHFClBr and of its mirror image are the same set, so a
+    graph-only check called a saddle leading to the wrong enantiomer (or an
+    exo adduct instead of the endo one) 'the transition state between them'.
+    """
+    apart = _TETRA.copy()
+    apart[1] = [3.5, 3.5, 3.5]                       # H not yet bonded
+    reactant = _doc(apart, _CHIRAL)
+    product = _doc(_TETRA, _CHIRAL)
+    mirror = _doc(_TETRA * np.array([-1, 1, 1]), _CHIRAL)
+    assert saddle_joins.judged([reactant, product], reactant, product) == 'both'
+    assert saddle_joins.judged([reactant, mirror], reactant, product) == 'one'
+
+
+def test_a_methyl_turned_a_third_of_a_circle_is_the_same_minimum():
+    """Indexed over the hydrogens, a methyl turned by 120 degrees moves
+    every hydrogen by about 1.7 A; it is the same structure, and the shape
+    check for reactions that change no bond goes by the heavy atoms."""
+    def ethane(turn):
+        rows = [[0, 0, 0.765], [0, 0, -0.765]]
+        for k in range(3):
+            a = np.radians(120 * k + turn)
+            rows.append([1.02 * np.cos(a), 1.02 * np.sin(a), 1.16])
+        for k in range(3):
+            a = np.radians(120 * k + 60)
+            rows.append([1.02 * np.cos(a), 1.02 * np.sin(a), -1.16])
+        return _doc(np.array(rows), ['C', 'C'] + ['H'] * 6)
+    staggered, turned = ethane(0), ethane(120)
+    assert saddle_joins.judged([turned, staggered], staggered,
+                               staggered) == 'both'

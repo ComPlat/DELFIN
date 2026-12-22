@@ -76,30 +76,91 @@ def connects(saddle_xyz: str, reactant: str, product: str,
     return _out(judged(ends, reactant, product), ends)
 
 
-def judged(ends, reactant: str, product: str) -> str:
-    """'both', 'one' or 'neither' for two minima against two marks."""
-    marks = [_gfn.bond_graph(reactant), _gfn.bond_graph(product)]
-    if marks[0] == marks[1]:
-        # Nothing bonds or breaks: a rotation, an inversion.  Shape decides.
-        from . import climb as _climb
+def _rows(xyz: str) -> np.ndarray:
+    return np.asarray(_gfn.coordinates_of(xyz), float).reshape(-1, 3)
 
-        def same(a, b):
-            here = np.asarray(_gfn.coordinates_of(a), float).reshape(-1, 3)
-            there = np.asarray(_gfn.coordinates_of(b), float).reshape(-1, 3)
-            return _climb.turned_onto(here, there) <= SAME_SHAPE
-        if any(_gfn.bond_graph(e) != marks[0] for e in ends):
-            hit = [any(same(e, m) for m in (reactant, product)) and
-                   _gfn.bond_graph(e) == marks[0] for e in ends]
-        else:
-            if ((same(ends[0], reactant) and same(ends[1], product))
-                    or (same(ends[0], product) and same(ends[1], reactant))):
-                return 'both'
-            hit = [any(same(e, m) for m in (reactant, product)) for e in ends]
-        return 'one' if any(hit) else 'neither'
-    got = [_gfn.bond_graph(e) for e in ends]
-    if sorted(map(sorted, got)) == sorted(map(sorted, marks)):
+
+def stereo(xyz: str) -> Dict[Any, int]:
+    """The handedness a bond graph cannot see: endo/exo, E/Z, inversion.
+
+    For every atom with four bonded neighbours, the sign of the volume they
+    span (neighbours in index order); for every bond between two atoms with
+    three neighbours each, cis or trans of the lowest-numbered substituents.
+    Only clear cases are kept -- a volume under 0.3 A^3 or a dihedral more
+    than 35 degrees from 0 or 180 is no statement -- so a nearly planar
+    centre cannot flip the verdict.
+    """
+    graph = _gfn.bond_graph(xyz)
+    rows = _rows(xyz)
+    near: Dict[int, list] = {}
+    for i, j in graph:
+        near.setdefault(i, []).append(j)
+        near.setdefault(j, []).append(i)
+    out: Dict[Any, int] = {}
+    for c, around in near.items():
+        if len(around) == 4:
+            a, b, d = (rows[k] - rows[c] for k in sorted(around)[:3])
+            volume = float(np.dot(a, np.cross(b, d)))
+            if abs(volume) > 0.3:
+                out[('centre', c)] = 1 if volume > 0 else -1
+    for i, j in graph:
+        if len(near.get(i, ())) == 3 and len(near.get(j, ())) == 3:
+            a = min(k for k in near[i] if k != j)
+            b = min(k for k in near[j] if k != i)
+            b0, b1, b2 = rows[i] - rows[a], rows[j] - rows[i], rows[b] - rows[j]
+            n1, n2 = np.cross(b0, b1), np.cross(b1, b2)
+            norm = np.linalg.norm(n1) * np.linalg.norm(n2)
+            if norm < 1e-9:
+                continue
+            cosine = float(np.dot(n1, n2) / norm)
+            if abs(cosine) > np.cos(np.radians(35.0)):
+                out[('bond', i, j)] = 1 if cosine > 0 else -1
+    return out
+
+
+def _same_stereo(one: str, other: str) -> bool:
+    """No centre or double bond that both state clearly disagrees."""
+    a, b = stereo(one), stereo(other)
+    return all(a[key] == b[key] for key in a.keys() & b.keys())
+
+
+def _shape_rmsd(one: str, other: str) -> float:
+    """Aligned RMSD on the heavy atoms when there are two or more -- a
+    methyl turned by a third of a circle is the same minimum with its
+    hydrogens renumbered, which an indexed RMSD over them would deny."""
+    from . import climb as _climb
+    a, b = _rows(one), _rows(other)
+    heavy = [n for n, line in enumerate(_gfn.atom_lines(one))
+             if line.split()[0].upper() not in ('H', 'D')]
+    if len(heavy) >= 2:
+        a, b = a[heavy], b[heavy]
+    return _climb.turned_onto(a, b)
+
+
+def judged(ends, reactant: str, product: str) -> str:
+    """'both', 'one' or 'neither' for two minima against two marks.
+
+    A minimum is a mark when it has the mark's bond graph and none of its
+    clear stereocentres or double bonds disagrees; when the two marks share
+    one graph (a rotation, an inversion), when the aligned shape is within
+    :data:`SAME_SHAPE` instead.
+    """
+    marks = (reactant, product)
+    graphs = [_gfn.bond_graph(m) for m in marks]
+    if graphs[0] == graphs[1]:
+        def matches(end, mark):
+            return (_gfn.bond_graph(end) == graphs[0]
+                    and _shape_rmsd(end, mark) <= SAME_SHAPE)
+    else:
+        def matches(end, mark):
+            return (_gfn.bond_graph(end) == _gfn.bond_graph(mark)
+                    and _same_stereo(end, mark))
+    if ((matches(ends[0], reactant) and matches(ends[1], product))
+            or (matches(ends[0], product) and matches(ends[1], reactant))):
         return 'both'
-    return 'one' if any(g in marks for g in got) else 'neither'
+    if any(matches(e, m) for e in ends for m in marks):
+        return 'one'
+    return 'neither'
 
 
 def checked(found: Dict[str, Any], ends, method: str, **ask) -> Any:
@@ -122,9 +183,10 @@ def sentence(found: Dict[str, Any]) -> str:
     joins = found.get('joins')
     took = f' (checked in {found.get("seconds", 0.0):.1f} s)'
     if joins == 'both':
-        return ('Stepping down both sides of its imaginary mode reaches the '
-                'two marked structures: it is the transition state between '
-                'them' + took + '.')
+        return ('Stepping down both sides of its imaginary mode relaxes to '
+                'the two marked structures (their bonds and stereochemistry), '
+                'so it is taken as the transition state between them -- a '
+                'relaxation, not an IRC' + took + '.')
     if joins == 'one':
         return ('Only one side of its imaginary mode leads to a marked '
                 'structure: this is a saddle of another step, not the '

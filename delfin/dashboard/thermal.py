@@ -327,7 +327,7 @@ def _barrier_parts(anchor_thermo, top_thermo):
 
 
 def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
-                         imag_cm=None):
+                         imag_cm=None, linear=False):
     """What the barrier is at the temperature it was measured at, or ''.
 
     The one line a user of the wall needs when the structure is standing
@@ -371,9 +371,22 @@ def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
     barrier = parts[0] * HARTREE_TO_KCAL_MOL
     rise_e = parts[1] * HARTREE_TO_KCAL_MOL
     warmth = float(top_thermo['kelvin'])
-    said = (f'dG‡ = {barrier:.1f} kcal/mol at {warmth:g} K '
+    # 1 atm standard state (xtb's); a bimolecular step quoted at 1 M is
+    # 1.89 kcal/mol lower at 298 K.
+    said = (f'dG‡ = {barrier:.1f} kcal/mol at {warmth:g} K, 1 atm '
             f'(dH‡ = {rise_e:.1f})')
-    kappa = wigner_kappa(imag_cm, warmth)
-    if kappa is not None:
-        said += f'; tunnelling factor (Wigner) {kappa:.2f}'
+    if linear:
+        # Measured against ORCA's QRRHO on the same geometries: xtb's
+        # thermo for linear HCN and HCCH is 3.7 and 3.0 kcal/mol off, where
+        # every bent structure of the Baker-Chan set agrees within 0.6.
+        said += ('; a linear molecule is involved, for which xtb\'s free '
+                 'energy is off by about 3-4 kcal/mol')
+    u = _dimensionless(imag_cm, warmth)
+    if u is not None and u <= 3.0:
+        said += f'; tunnelling factor (Wigner) {wigner_kappa(imag_cm, warmth):.1f}'
+    elif u is not None and u < 2.0 * math.pi:
+        said += f'; tunnelling factor (Bell) {bell_kappa(imag_cm, warmth):.1f}'
+    elif u is not None:
+        said += ('; tunnelling is large here, past what a parabolic '
+                 'barrier estimate can give')
     return said
