@@ -25,6 +25,7 @@ exist and the first test below fails importing it.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -178,9 +179,11 @@ def test_pressing_check_tools_writes_a_health_report(tmp_path, monkeypatch):
     # The moved `_health_html` draws one marked line per tool of the QM set, so
     # a real report is made of marked lines; an exception message would not be.
     # Which tools are installed differs per machine, so the assertion counts
-    # marked lines and does not name a tool -- naming one would pass or fail on
-    # what this host happens to have installed.
-    marked = report.count("&#10003;") + report.count("&#10007;")
+    # marked lines of every level (ok, warn, fail, absent) and does not name a
+    # tool or a level -- a runner with only xtb draws one check mark and the
+    # rest as absent dashes, which is still a full report.
+    marked = len(re.findall(
+        r'font-weight:600;">(?:&#10003;|!|&#10007;|&ndash;|\?) ', report))
     assert marked >= 3, (
         "the pane does not read like a tool health report (no marked tool "
         "lines in it): " + report[:500])
