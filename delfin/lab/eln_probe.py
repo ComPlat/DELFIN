@@ -271,7 +271,11 @@ def _secrets_of(client: "eln_api.Client") -> list:
         pass                                            # no credential: no needle
     try:
         from . import store
-        found.append(store.person())
+        person = store.person()
+        # A shared account named after the program: that word is in every
+        # record this module writes and names nobody.
+        if person.lower() != "delfin":
+            found.append(person)
     except Exception:                                   # noqa: BLE001
         pass
     return [s for s in found if s]

@@ -357,6 +357,19 @@ def test_the_creates_happen_in_the_probes_own_collection_and_are_removed(
         assert got["server_version"] == SERVER
 
 
+@pytest.mark.parametrize("name, runs", [("delfin", True), ("probe", False)])
+def test_an_account_named_like_the_program_can_probe(person, monkeypatch,
+                                                     name, runs):
+    """Its name is in every record ("delfin-probe-..."), and names nobody.
+    Any other name the record would carry is still refused."""
+    monkeypatch.setenv("DELFIN_PERSON", name)
+    if runs:
+        assert _capture_files(_eln_fake.seed_captures(person / "own"))
+    else:
+        with pytest.raises(RuntimeError, match="refusing to write"):
+            _eln_fake.seed_captures(person / "own")
+
+
 def test_what_the_probe_could_not_remove_is_listed_and_printed(
         served, tmp_path, monkeypatch, capsys):
     """A refused delete is reported, not claimed as a cleanup.
