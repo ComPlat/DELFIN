@@ -43,5 +43,4 @@ def main() -> None:
     print("cli.py restored to HEAD")
 
 
-if __name__ == "__main__":
-    main()
+main()

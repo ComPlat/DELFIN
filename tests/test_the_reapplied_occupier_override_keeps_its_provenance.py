@@ -157,12 +157,14 @@ def test_the_reapplied_override_keeps_its_marker_and_retag(
 def test_an_unreadable_occupier_file_fails_the_override(
     tmp_path, fake_orca, monkeypatch
 ):
-    """GREEN on the branch; RED where the read-failure reports OK.
+    """GREEN on the branch; RED on origin/main for the named reason.
 
-    ``_apply_occupier_overrides`` must treat an unreadable OCCUPIER.txt as a
-    failed override and say so -- the caller answers with a nonzero exit.  A
-    mutant of the fold that returns ``ok`` on read failure lets the override
-    silently pretend it applied.
+    ``_rewrite_occupier_preferred_index`` must answer
+    ``_OCC_REWRITE_READ_FAILED`` when OCCUPIER.txt cannot be read, and
+    ``_apply_occupier_overrides`` must carry that refusal into a nonzero
+    exit. On origin/main neither the function nor the result constants
+    exist -- the test is red there because the contract is missing, not
+    because the file reads.
     """
     ws = _workspace(tmp_path / "ws")
     occ_path = ws / "initial_OCCUPIER" / "OCCUPIER.txt"
@@ -185,6 +187,12 @@ def test_an_unreadable_occupier_file_fails_the_override(
     assert exit_code != 0, (
         "an unreadable OCCUPIER.txt must fail the override: the caller "
         "cannot report success for a rewrite that never read the file")
+    rewrite = cli._rewrite_occupier_preferred_index(
+        occ_path, 2, "initial_OCCUPIER", "test")
+    assert rewrite == cli._OCC_REWRITE_READ_FAILED, (
+        f"the rewrite must report READ_FAILED on an unreadable file, "
+        f"got {rewrite!r}: a mutant returning ok on read failure lets the "
+        "override pretend it applied")
 
 
 def test_the_rewrite_reports_a_failed_read_as_read_failed(tmp_path):
