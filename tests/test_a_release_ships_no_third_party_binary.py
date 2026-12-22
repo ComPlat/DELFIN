@@ -39,11 +39,28 @@ ELF = b"\x7fELF\x02\x01\x01" + b"\x00" * 64
 DIST = "delfin_complat-9.9.9"
 
 
+def _declared_requirements() -> list[str]:
+    """The Requires-Dist a real build writes, taken from ``pyproject.toml``.
+
+    Derived rather than copied: ``check_distribution`` now holds a wheel to its
+    dependency declaration, so a fixture that emitted no requirements would
+    model a wheel pip never builds. Reading the project's own file keeps the
+    fixture honest without a second copy of the list to drift.
+    """
+    project = _pyproject()["project"]
+    lines = [f"Requires-Dist: {req}" for req in project["dependencies"]]
+    for extra, reqs in project.get("optional-dependencies", {}).items():
+        lines += [f'Requires-Dist: {req} ; extra == "{extra}"' for req in reqs]
+        lines.append(f"Provides-Extra: {extra}")
+    return lines
+
+
 def _metadata(expression: str = CD.LICENSE_EXPRESSION,
               files: tuple[str, ...] = CD.REQUIRED_LICENCE_FILES) -> str:
     lines = ["Metadata-Version: 2.4", "Name: delfin-complat", "Version: 9.9.9",
              f"License-Expression: {expression}"]
     lines += [f"License-File: {f}" for f in files]
+    lines += _declared_requirements()
     return "\n".join(lines) + "\n\n"
 
 
@@ -273,3 +290,36 @@ def test_the_packaging_workflow_builds_and_runs_the_checker():
     pins = (REPO / ".github" / "ci" / "release-requirements.txt").read_text()
     for tool in ("build", "setuptools", "wheel"):
         assert re.search(rf"^{tool}==\d", pins, re.M), tool
+
+
+def test_the_declaration_is_held_to_what_a_bare_install_needs(tmp_path):
+    """The 1.4.x declaration, in the form pip reads it, must be refused.
+
+    ``check_distribution`` now holds a wheel's METADATA to its dependency
+    declaration. This asserts the check has teeth: the same minimal wheel,
+    with the chemistry stack as a plain requirement instead of behind an
+    extra, must be refused. Without this case the derived fixture above would
+    leave the check unfalsifiable.
+    """
+    old = _metadata()
+    # Everything behind an extra becomes a plain requirement, as it was in
+    # 1.4.x, and the chem extra disappears.
+    old = "\n".join(
+        "Requires-Dist: " + line.split(": ", 1)[1].split(" ; ")[0]
+        if line.startswith("Requires-Dist: ") and " ; extra ==" in line
+        else line
+        for line in old.splitlines()
+        if line != "Provides-Extra: chem"
+    ) + "\n\n"
+    assert old != _metadata()
+
+    findings = CD.check(_wheel(tmp_path, metadata=old))
+    assert any("rdkit" in f and "bare install" in f for f in findings), findings
+    assert any("Provides-Extra has no 'chem'" in f for f in findings), findings
+
+
+@pytest.mark.parametrize("extra", ["chem", "full"])
+def test_every_extra_the_readme_names_is_installable(extra):
+    """``pip install "delfin-complat[chem]"`` resolves only if it exists."""
+    assert extra in _pyproject()["project"]["optional-dependencies"]
+    assert f"Provides-Extra: {extra}" in _metadata()
