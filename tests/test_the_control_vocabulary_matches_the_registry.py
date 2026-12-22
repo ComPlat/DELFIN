@@ -21,10 +21,11 @@ What is pinned here:
     (28 vs 98, 70 absent) and green on the branch.
   every alias resolves to the same ref key on both sides -> red on main
     (the literal carries aliases only and omits 70 of them), green on the
-    branch once the protected-file patch is applied; until then this and the
-    test above fail by ONE alias, ``orca-convert-btn``, which the registry
-    maps to ``orca_convert_smiles_btn`` and no tab publishes. That is the
-    same drift seen from the other side: the patch removes the dead alias.
+    branch. ``orca-convert-btn`` is gone: the registry mapped it to
+    ``orca_convert_smiles_btn``, which no tab publishes.
+  the registry reads the table rather than a copy of it: a row added to the
+    table alone is offered by ``/ui list`` -> red on main (the registry kept
+    its own four literals), green on the branch.
   asking for the options of a control the catalogue omitted returns its
     values instead of [] -> red on main (``calc-options`` was absent, so
     ``get_widget_options('calc-options')`` answered [] while the registry
@@ -54,12 +55,19 @@ def _walk(widget, seen=None, depth=0):
         yield from _walk(child, seen, depth + 1)
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture()
 def dashboard(tmp_path_factory):
-    """A real dashboard: the four tabs the registry reads, built headlessly."""
+    """A real dashboard: the four tabs the registry reads, built headlessly.
+
+    Function-scoped so the suite's autouse offline model-list patch is already
+    in place when the Agent tab is built: a module-scoped build ran before it
+    and the tab's model-list fetch met the network tripwire."""
     pytest.importorskip('ipywidgets')
     from delfin.dashboard import (
-        tab_agent, tab_calculations_browser, tab_orca_builder, tab_submit,
+        tab_agent,
+        tab_calculations_browser,
+        tab_orca_builder,
+        tab_submit,
     )
     from delfin.dashboard.context import DashboardContext
 
@@ -79,7 +87,7 @@ def dashboard(tmp_path_factory):
     return tab, refs
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture()
 def registry(dashboard):
     """The aliases ``/ui`` will accept, read from the product's own answer.
 
@@ -132,7 +140,7 @@ def test_the_catalogue_names_every_control_the_registry_drives(registry):
         f'catalogue the agent reads: {absent[:8]}')
 
 
-def test_the_catalogue_invents_no_control_the_registry_cannot_drive():
+def test_the_catalogue_invents_no_control_the_registry_cannot_drive(tmp_path):
     """The other direction: a name the catalogue offers must be clickable.
 
     Checked against the alias vocabulary the registry resolves, not against a
@@ -145,8 +153,7 @@ def test_the_catalogue_invents_no_control_the_registry_cannot_drive():
     the catalogue advertises. ``orca-convert-btn`` was exactly that.
     """
     from delfin import api
-    from delfin.dashboard import control_vocabulary
-    from delfin.dashboard import tab_orca_builder
+    from delfin.dashboard import control_vocabulary, tab_orca_builder
 
     named = {entry['name'] for entry in api.list_dashboard_widgets()}
     advertised_but_dead = sorted(named - set(control_vocabulary.aliases()))
@@ -157,16 +164,12 @@ def test_the_catalogue_invents_no_control_the_registry_cannot_drive():
     # The find above only means something if the registry really skips a key it
     # cannot resolve, so the tab that publishes the refs still has to be asked
     # for the ones it is expected to publish.
-    import tempfile
-    from pathlib import Path
-
     from delfin.dashboard.context import DashboardContext
 
     pytest.importorskip('ipywidgets')
     ctx = DashboardContext(
-        calc_dir=Path(tempfile.mkdtemp()) / 'calc',
-        archive_dir=Path(tempfile.mkdtemp()) / 'archive',
-        office_dir=Path(tempfile.mkdtemp()) / 'office')
+        calc_dir=tmp_path / 'calc', archive_dir=tmp_path / 'archive',
+        office_dir=tmp_path / 'office')
     ctx.run_js = lambda _script: None
     _tab, refs = tab_orca_builder.create_tab(ctx)
     unpublished = [ref for alias, tab, ref
@@ -185,17 +188,17 @@ def test_the_live_registry_is_the_vocabulary(tmp_path):
     no widget at all -- is caught here, whether the registry reads a literal or
     the shared table.
     """
-    import tempfile
-    from pathlib import Path
-
     pytest.importorskip('ipywidgets')
     from delfin.dashboard import (
-        tab_agent, tab_calculations_browser, tab_orca_builder, tab_submit,
+        control_vocabulary,
+        tab_agent,
+        tab_calculations_browser,
+        tab_orca_builder,
+        tab_submit,
     )
-    from delfin.dashboard import control_vocabulary
     from delfin.dashboard.context import DashboardContext
 
-    root = Path(tempfile.mkdtemp())
+    root = tmp_path
     ctx = DashboardContext(
         calc_dir=root / 'calc', archive_dir=root / 'archive',
         office_dir=root / 'office')
@@ -292,3 +295,46 @@ def test_the_tab_filter_still_splits_the_catalogue(tmp_path):
         assert all(entry['tab'] == tab for entry in subset)
         assert len(subset) < len(everything)
     assert api.list_dashboard_widgets('no-such-tab') == []
+
+
+def test_a_row_added_to_the_table_alone_reaches_ui_list(tmp_path, monkeypatch):
+    """One place: the registry is built from the table, not from a copy.
+
+    A probe alias is added to ``control_vocabulary.CONTROLS`` only, pointing at
+    a control the Calculations Browser publishes. If the registry still carried
+    its own literals the probe would be absent from ``/ui list``.
+    """
+    pytest.importorskip('ipywidgets')
+    import ipywidgets as widgets
+
+    from delfin.dashboard import control_vocabulary, tab_agent, tab_calculations_browser
+    from delfin.dashboard.context import DashboardContext
+
+    probe = ('calc-path-probe', 'calc', 'calc_path_input')
+    monkeypatch.setattr(control_vocabulary, 'CONTROLS',
+                        control_vocabulary.CONTROLS + (probe,))
+    ctx = DashboardContext(
+        calc_dir=tmp_path / 'calc', archive_dir=tmp_path / 'archive',
+        office_dir=tmp_path / 'office')
+    ctx.run_js = lambda _script: None
+    _w, ctx.calc_browser_refs = tab_calculations_browser.create_tab(ctx)
+    assert probe[2] in ctx.calc_browser_refs, 'the probe must name a published ref'
+    tab, refs = tab_agent.create_tab(ctx)
+
+    everything = list(_walk(tab))
+    textarea = next(
+        w for w in everything
+        if isinstance(w, widgets.Textarea)
+        and 'Ask anything' in (getattr(w, 'placeholder', '') or ''))
+    send = [w for w in everything
+            if isinstance(w, widgets.Button)
+            and (w.description or '') == 'Send'][-1]
+    textarea.value = '/ui list'
+    send.click()
+    answer = next(
+        (str(m.get('content') or '') for m in (refs['state'].get('chat_messages') or [])
+         if 'Available widgets' in str(m.get('content') or '')), '')
+    assert answer, 'the tab did not answer /ui list'
+    assert re.search(r'^  calc-path-probe \(', answer, re.M), (
+        'a row added to the control table is not offered by /ui list: the '
+        'registry still reads a copy of the table')

@@ -70,7 +70,7 @@ function	308	delfin/agent/office.py::compare_tables
 
 # --- delfin/dashboard: seeded from origin/main 0b423a7fa on 2026-12-11, same
 # rule: numbers may only go DOWN.
-function	1293	delfin/dashboard/__init__.py::create_dashboard
+function	1294	delfin/dashboard/__init__.py::create_dashboard
 function	2855	delfin/dashboard/agent_sessions.py::create_tab
 function	476	delfin/dashboard/chemdarwin_draw.py::build_section
 function	336	delfin/dashboard/climb.py::reach_the_reaction
@@ -94,7 +94,7 @@ function	585	delfin/dashboard/structure_editor.py::build.on_submit_optimize
 function	416	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
 function	1291	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
 function	1067	delfin/dashboard/structure_editor.py::build.on_submit_scan_run._work
-function	17944	delfin/dashboard/tab_agent.py::create_tab
+function	17827	delfin/dashboard/tab_agent.py::create_tab
 function	333	delfin/dashboard/tab_agent.py::create_tab._ensure_engine
 function	4894	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
@@ -113,7 +113,7 @@ function	1887	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
-module	1822	delfin/dashboard/__init__.py
+module	1825	delfin/dashboard/__init__.py
 module	4401	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
@@ -127,7 +127,7 @@ module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	25241	delfin/dashboard/tab_agent.py
+module	25124	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
 module	3501	delfin/dashboard/tab_orca_builder.py

@@ -7,7 +7,7 @@ Usage::
 """
 
 import base64
-from . import first_show, output_guard
+from . import output_guard
 import contextlib
 import fcntl
 import importlib
@@ -42,6 +42,7 @@ from delfin.runtime_setup import (
 from delfin.dashboard import session as _session
 from delfin.quota import home_usage
 from delfin.user_settings import load_remote_archive_enabled, load_settings
+
 
 def agent_tab_with_session_list(ctx, sessions=None, single=None, *, solo=""):
     """The Agent tab: the session list (``agent_sessions.create_tab``), or,
@@ -922,7 +923,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
                 getter = refresh_job_list_holder['getter']
                 if callable(getter):
                     getter()
-            first_show.tell(ctx, title)
+
         ctx.tabs_widget.observe(_on_tab_change, names='selected_index')
         _tab_change_state['handler'] = _on_tab_change
 
@@ -962,6 +963,8 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
             ctx.tabs_widget.add_class(DASHBOARD_TABS_CLASS)
             for i, title in enumerate(titles):
                 ctx.tabs_widget.set_title(i, title)
+            if selected_index is not None:
+                ctx.tabs_widget.selected_index = selected_index
         else:
             hand_over_tabs(ctx.tabs_widget, children, titles, selected_index)
         ctx.tab_indices = {title: i for i, title in enumerate(titles)}
@@ -971,7 +974,6 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         refresh_job_list_holder['getter'] = (
             ctx.job_status_refs or {}).get('refresh_job_list')
         _install_tab_observer()
-        first_show.tell_at_build(ctx, titles)  # the tab the bar opened on never "becomes" selected
 
     ctx.rebuild_dashboard_tabs = _rebuild_dashboard_tabs
 
