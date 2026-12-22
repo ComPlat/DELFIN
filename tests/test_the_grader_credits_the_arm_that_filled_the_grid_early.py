@@ -19,6 +19,7 @@ Nothing here runs xTB or ORCA: the archives are synthetic text files.
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 
@@ -327,6 +328,25 @@ def test_normalisation_maps_the_declared_window_and_clips_both_edges():
     assert wide.apply(15.0) == pytest.approx(0.5, abs=1e-12)
     assert wide.apply(20.0) == 1.0
     assert wide.apply(25.0) == 1.0
+
+    # The hi-edge clip is an exact 1.0, not a division that can degrade:
+    # a window whose span overflows to inf (both edges finite, hi > lo,
+    # accepted by load_manifest) must return exactly 1.0 at value == hi,
+    # never inf/inf. Kills the `>=` -> `>` swap on the hi comparison —
+    # under the mutant the boundary value falls through to the formula
+    # and yields nan, which differs from the promised 1.0.
+    overflow = Normalisation(lo=-1e308, hi=1e308)
+    assert overflow.apply(1e308) == 1.0
+    assert not math.isnan(overflow.apply(1e308))
+
+    # The lo edge returns a +0.0, never -0.0: an archive value of -0.0
+    # hits `value <= lo` and clips to exactly 0.0. Kills the `<=` -> `<`
+    # swap on the lo comparison — under the mutant -0.0 falls through to
+    # the formula, whose result carries the sign bit of -0.0, which
+    # ``copysign`` distinguishes from the promised +0.0.
+    signed = unit.apply(-0.0)
+    assert signed == 0.0
+    assert math.copysign(1.0, signed) == 1.0
 
 
 def test_load_manifest_refuses_each_malformed_branch_with_its_reason(tmp_path):
