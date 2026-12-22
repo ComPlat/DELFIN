@@ -200,11 +200,34 @@ def test_every_declared_skill_is_reachable_in_some_session(installed):
 
 
 def test_the_office_half_never_leaks_into_a_technical_turn(installed):
-    """The partition the product depends on, stated as sets."""
+    """The partition the product depends on, stated as sets.
+
+    The two halves share exactly the ``general`` playbooks (the disciplines
+    that apply wherever their tools are); everything else is on one side.
+    """
     office = {s.name for s in installed if s.applies_to(S.DOMAIN_OFFICE)}
     code = {s.name for s in installed if s.applies_to(S.DOMAIN_CODE)}
     assert office and code
-    assert office.isdisjoint(code)
+    shared = {s.name for s in installed
+              if not s.domains or "general" in sp.fold_domains(s.domains)}
+    assert office & code <= shared, sorted((office & code) - shared)
+    assert office - shared and code - shared
+
+
+def test_every_offered_skill_is_one_the_session_may_run(installed):
+    """Advertising never outruns execution.
+
+    The listing a session is offered and the gate the ``skill`` tool applies
+    must agree in one direction: a skill named in the listing has to load.
+    Measured before this test: an office session was offered the eight
+    ``general`` playbooks (``data-sanity-checks``, ``web-cite``, ...) and the
+    executor refused every one of them as "does not apply to this workspace".
+    """
+    stuck = sorted(
+        (d, s.name) for d in sp._OFFERED for s in installed
+        if sp.offered_in(d, s.domains) and not sp.applies_in(
+            d.split(":")[0], s.domains))
+    assert not stuck, f"offered but refused at execution: {stuck[:10]}"
 
 
 # ---------------------------------------------------------------------------

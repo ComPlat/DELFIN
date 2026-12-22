@@ -101,3 +101,17 @@ def test_the_skill_tool_still_executes_an_office_skill_in_an_office_session(
     client = A._DocToolExecutor.__new__(A._DocToolExecutor)
     out = json.loads(client._execute_skill({"name": "reconcile-tables"}, perms))
     assert out.get("status") == "ok", out
+
+
+def test_an_office_session_runs_the_general_playbook_it_is_offered(tmp_path):
+    """The office listing carries the ``general`` playbooks, so the ``skill``
+    tool has to load them there: ``data-sanity-checks`` is table work, the
+    office session's own kind, and was refused as "does not apply"."""
+    import json
+
+    from delfin.agent import api_client as A
+
+    perms = A.KitToolPermissions(workspace=tmp_path, agent_role="office_agent")
+    client = A._DocToolExecutor.__new__(A._DocToolExecutor)
+    out = json.loads(client._execute_skill({"name": "data-sanity-checks"}, perms))
+    assert out.get("status") == "ok", out

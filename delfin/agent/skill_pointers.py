@@ -89,12 +89,15 @@ _DOMAIN_ALIASES = {
     "workflows": DOMAIN_CHEMISTRY,
 }
 
-#: What a session may EXECUTE, by domain. Wider than what it is offered:
-#: a name said out loud is an instruction, and the technical half can follow
-#: a chemistry playbook it was not advertised (the tools are its tools).
+#: What a session may EXECUTE, by domain. Never narrower than what it is
+#: offered (an advertised skill the executor then refuses is a dead end), and
+#: wider for the technical half: a name said out loud is an instruction, and
+#: that half can follow a chemistry playbook it was not advertised (the tools
+#: are its tools). ``general`` runs everywhere; an office-declared skill runs
+#: only in an office session.
 _APPLICABLE = {
     "": SKILL_DOMAINS,
-    DOMAIN_OFFICE: (DOMAIN_OFFICE,),
+    DOMAIN_OFFICE: (DOMAIN_OFFICE, DOMAIN_GENERAL),
     DOMAIN_CODE: (DOMAIN_CODE, DOMAIN_CHEMISTRY, DOMAIN_GENERAL),
     DOMAIN_CHEMISTRY: (DOMAIN_CHEMISTRY, DOMAIN_CODE, DOMAIN_GENERAL),
 }
