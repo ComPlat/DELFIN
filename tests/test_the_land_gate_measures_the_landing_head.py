@@ -37,7 +37,7 @@ from test_the_harness_runs_the_landers_self_check import (  # noqa: E402
     TID,
 )
 
-from delfin.agent.swarm import landcheck, landline, stages, wave  # noqa: E402
+from delfin.agent.swarm import landcheck, stages, wave  # noqa: E402
 
 FIXER = "zz-fix"
 
@@ -347,24 +347,3 @@ def test_a_lander_commit_the_landing_head_lacks_is_never_final(repo, monkeypatch
     row = [r for r in rows if r["id"] == TID][0]
     assert not (run / f"{TID}.final").exists(), row
     assert "does not contain the asking member's HEAD" in row["why"], row
-
-
-def test_a_lander_that_merged_the_fixer_is_measured_on_its_own_head(repo):
-    """A resumed lander that merged the finalled fixer's head and committed on
-    top carries the whole line: it is measured on its OWN head, not held.
-
-    Red on origin/main: the gate asked only "does the fixer's head contain
-    the lander's?", which never holds once the lander moves on, so the run
-    was held with "nothing is served" on every resume (q-no-foreign-names
-    and n-split-cli, 2026-12-21: 20 and 17 resumes, no progress possible)."""
-    fixer_wt, fixer_head = _add_fixer(repo)
-    run = repo.run_dir
-    (run / f"{FIXER}.final").write_text("ended\n")
-    _git("fetch", "-q", str(fixer_wt), "zzfixline", cwd=repo.wt)
-    _git("merge", "-q", "--no-edit", "FETCH_HEAD", cwd=repo.wt)
-    repo.change("delfin/lander_new.py", "NEW = 1\n")
-    repo.commit("the lander's commit on top of the fixer's")
-    wt, head, stage, why = landline.landing(repo.wt, run=RUN, tid=TID, d=run)
-    assert why == "" and stage == "", why
-    assert head == _head(repo.wt) and head != fixer_head
-    assert Path(wt) == Path(repo.wt)

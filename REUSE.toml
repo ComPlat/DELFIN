@@ -80,3 +80,18 @@ SPDX-FileCopyrightText = [
     "Crystallography Open Database contributors (dedicated to the public domain)",
 ]
 SPDX-License-Identifier = "CC0-1.0"
+
+# The four-arm comparison module: DELFIN's driver, archive and domain
+# (LGPL like the rest) carrying operators ported from GB_GA (MIT), which
+# requires its notice to travel with substantial parts of the software.
+# The same mixed-file pattern as the vendored 3Dmol bundle above
+# (THIRD_PARTY_NOTICES.md, section 1.5).
+[[annotations]]
+path = "delfin/agent/chemdarwin/arms.py"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2025 Maximilian Hartmann",
+    "DELFIN contributors (see the git history)",
+    "2018 Jensen Group (ported graph-GA operators, jensengroup/GB_GA)",
+]
+SPDX-License-Identifier = "LGPL-3.0-or-later AND MIT"
