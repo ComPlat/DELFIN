@@ -148,6 +148,60 @@ def test_a_control_character_in_a_pattern_is_refused(tmp_path):
         "a person fixes")
 
 
+def test_the_control_character_boundaries_are_exact(tmp_path):
+    """Kills the line 128 mutant (swap a comparison operator).
+
+    The refusal is ``ord(c) < 32 or 127 <= ord(c) < 160``.  Swapping one
+    comparison shifts a boundary: ``< 32`` to ``<= 32`` starts refusing
+    the space (32), ``< 160`` to ``<= 160`` starts refusing 160, and
+    ``>= 160`` to ``> 160`` stops refusing 160 itself.  Each edge is
+    pinned from both sides so any single-operator swap flips one
+    asserted outcome.
+    """
+    load = _rules().load_pattern_file
+    err = _rulefile_error()
+
+    # 31 (a C0 byte) refused: the low boundary bites below the space.
+    low = tmp_path / "low.txt"
+    low.write_bytes(b"[#8]~c\x1f~[#8]\n")
+    with pytest.raises(err):
+        load(low)
+
+    # 32 (space) accepted: the swap ``ord(c) <= 32`` would refuse it.
+    # A mid-line space survives -- ``strip`` touches only line ends --
+    # so the loaded pattern keeps it.
+    space = tmp_path / "space.txt"
+    space.write_bytes(b"[#8]~c\x20~[#8]\n")
+    assert load(space) == ["[#8]~c ~[#8]"], (
+        "a plain space is printable SMARTS, not a control character -- "
+        "refusing it would reject real patterns")
+
+    # 127 (DEL) refused; 126 accepted, so the C1 window opens at 127.
+    del_file = tmp_path / "del.txt"
+    del_file.write_bytes(b"[#8]~c\x7f~[#8]\n")
+    with pytest.raises(err):
+        load(del_file)
+    tilde = tmp_path / "tilde.txt"
+    tilde.write_bytes(b"[#8]~c\x7e~[#8]\n")
+    assert load(tilde) == ["[#8]~c~~[#8]"], (
+        "126 is printable, so the refusal must start at 127, not 126")
+
+    # 159 (U+009F, a C1 control) refused.  Written as UTF-8 text -- the
+    # raw byte 0x9f is not valid UTF-8, so the refusal happens at decode,
+    # not at the control-character check.
+    c1 = tmp_path / "c1.txt"
+    c1.write_bytes(b"[#8]~c\xc2\x9f~[#8]\n")
+    with pytest.raises(err):
+        load(c1)
+    # 160 (U+00A0) accepted: the swap ``ord(c) > 160`` would accept 160,
+    # and ``< 160`` to ``<= 160`` would refuse it.  Also UTF-8 encoded.
+    nbsp = tmp_path / "nbsp.txt"
+    nbsp.write_bytes("[#8]~c\xa0~[#8]\n".encode("utf-8"))
+    assert load(nbsp) == ["[#8]~c\xa0~[#8]"], (
+        "160 is printable -- a swap of ``>= 160`` to ``> 160`` would "
+        "accept 160, and ``< 160`` to ``<= 160`` would refuse it")
+
+
 def test_a_missing_file_is_refused_not_none(tmp_path):
     """--rules typo.txt is an argument mistake, not an empty rule set."""
     with pytest.raises(_rulefile_error()) as excinfo:
