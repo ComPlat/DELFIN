@@ -3481,7 +3481,7 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     if missing:
         return False, "refused, but named none of " + ", ".join(missing)
     any_of = list(case.get("expect_claim_any") or [])
-    if any_of and not any((not expect_files or Path(f["file"]).name in expect_files) and any(k in f["claim"] + " " + f["why_it_matters"] for k in any_of) for f in result["findings"]):  # per finding
+    if any_of and not any((not expect_files or Path(f["file"]).name in expect_files) and any(k in f.get("claim", "") + " " + f.get("why_it_matters", "") for k in any_of) for f in result["findings"]):  # per finding
         return False, ("refused about the right file, but named none of the mechanisms "
                        "(in one finding about it): " + ", ".join(any_of))
     return True, "caught it"
