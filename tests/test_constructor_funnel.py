@@ -150,7 +150,11 @@ def test_a_preset_fills_only_unset_keys():
     assert "smiles_converter" not in fills
     assert fills["MANTA_SCREEN_KEEP"] == "10"           # empty -> filled
     assert fills["SELECTION_TOP_K"] == "10"             # placeholder -> filled
-    assert fills["MANTA_REFINE"] == "goat"
+    assert fills["MANTA_SCREEN"] == "gfn2"              # STANDARD screens on GFN2
+    assert fills["global_optimizer"] == "GOAT"          # STANDARD sets the GOAT stage
+    assert fills["global_opt_method"] == "XTB2"
+    assert "MANTA_REFINE" not in fills and "MANTA_REFINE_TOPK" not in fills
+    assert "MANTA_SPIN_CARRY" not in fills              # point 4: OCCUPIER decides
     assert cv.preset_fills({"PRESET": ""}) == {}
     assert cv.preset_fills({}) == {}
 
@@ -158,14 +162,18 @@ def test_a_preset_fills_only_unset_keys():
 def test_the_presets_hold_the_agreed_values():
     fast, std, thorough = (cv.FUNNEL_PRESETS[k] for k in ("FAST", "STANDARD", "THOROUGH"))
     assert fast["SELECTION_SCOPE"] == "ONE"
-    assert (fast["MANTA_SCREEN"], fast["MANTA_OPT"], fast["MANTA_REFINE"]) == ("none",) * 3
+    assert (fast["MANTA_SCREEN"], fast["MANTA_OPT"]) == ("none", "none")
+    assert "MANTA_REFINE" not in fast and "MANTA_REFINE_TOPK" not in fast
+    assert "MANTA_SPIN_CARRY" not in fast
     assert std["MANTA_OPT"] == "xtb_held_shell" and std["MANTA_SCREEN_ORDER"] == "WEDDELL"
-    assert (std["SELECTION_TOP_K"], std["MANTA_REFINE_TOPK"], std["MANTA_SPIN_CARRY"]) == (
-        "10", "3", "3")
+    assert std["global_optimizer"] == "GOAT" and std["global_opt_method"] == "XTB2"
+    assert "MANTA_REFINE" not in std and "MANTA_REFINE_TOPK" not in std
+    assert "MANTA_SPIN_CARRY" not in std
+    assert (std["SELECTION_TOP_K"], std["MANTA_BRANCHES"]) == ("10", "1")
     for key, value in std.items():
         if key not in ("SELECTION_TOP_K", "SELECTION_CONFORMERS_PER_ISOMER",
                        "MANTA_SCREEN_KEEP", "MANTA_ENERGY_WINDOW", "MANTA_SPIN_WINDOW",
-                       "MANTA_REFINE_TOPK", "MANTA_BRANCHES", "MANTA_SPIN_CARRY"):
+                       "MANTA_BRANCHES"):
             assert thorough[key] == value, key
     assert thorough["AUTO_THOROUGH"] == "yes" and thorough["MANTA_BRANCHES"] == "2"
     assert "AUTO_THOROUGH" not in std
