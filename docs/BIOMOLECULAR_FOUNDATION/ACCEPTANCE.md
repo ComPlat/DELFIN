@@ -102,15 +102,16 @@ unabhängig kuratierte Referenz nötig; dieses Werkzeug erzeugt keine Sollwerte 
 seinem eigenen Lauf. Der Ausgabeordner muss neu sein. Die Installation folgt der
 bestehenden nativen Bereitstellungspolitik des Plans.
 
-Die Referenz enthält genau:
+Neue Referenzen verwenden Schema 2:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "source": "Publikation oder dokumentierter unabhängiger Referenzlauf",
   "revision": "unveränderliche Referenzrevision",
   "plan_sha256": "Digest des nativen Plans",
   "inputs_sha256": {"complex": "SHA-256 der Eingabedatei"},
+  "settings_sha256": {"simulate": {}},
   "checks": [
     {"node": "simulate", "path": ["observable"], "expected": 0.0,
      "atol": 0.001, "unit": "Einheit des Adapterfelds"}
@@ -125,13 +126,48 @@ Einheit verwenden wie das konkrete Adapterfeld. Der Plan-Digest wird mit
 `delfin.tools.bio.acceptance.digest(plan)` gebildet. Alle Plan-Eingaben benötigen
 Hashes; sie werden vor und nach dem Lauf geprüft. Native Laufprotokolle erfassen
 zusätzlich Implementierungen, Laufzeitabhängigkeiten und verschachtelte Artefakte.
-Referenzvergleich von zusätzlichen Dateien in Einstellungen sowie strengere
-Umgebungsabnahme bleiben Aufgabe der jeweiligen kuratierten Referenz.
+Schema 2 enthält zusätzlich `settings_sha256`: für **jeden** Knoten eine
+Zuordnung aller explizit gesetzten, im nativen Adaptervertrag als `path`
+deklarierten Datei-Einstellungen zu ihren SHA-256-Werten. Auch Knoten ohne solche
+Dateien erhalten `{}`. Beispielsweise werden `charges_file`, `forcefield_file`,
+`assets_file` und `source_manifest` nach demselben Vertrag erfasst wie bei der
+nativen Ausführung. Fehlende, zusätzliche oder geänderte Einträge verweigern die
+Abnahme. Datei-Hashes werden blockweise gelesen.
+
+`python` bleibt als Laufzeitpfad im Plan-Digest enthalten, wird aber nicht als
+wissenschaftliche Eingabedatei gehasht. Indirekte Assets innerhalb von Manifesten
+werden weiterhin vom zuständigen Adapter validiert; die neue Prüfung ersetzt
+weder dessen Asset-Prüfungen noch eine strengere Umgebungsabnahme. Unbekannte
+Einstellungen und das Überschreiben gebundener Workflow-Eingaben werden bereits
+bei der Erstellung des Snapshots abgewiesen.
+
+Die Dateiidentitäten können ohne Engine-Start oder Runtime-Probe erzeugt werden:
+
+```sh
+python -m delfin.tools.bio.acceptance --plan plan.json --snapshot --output identities.json
+```
+
+Die Ausgabedatei muss neu sein. Dieser Snapshot enthält ausschließlich
+`schema_version`, `plan_sha256`, `inputs_sha256` und `settings_sha256`. Er ist noch
+keine ausführbare Referenz: `source`, `revision` und unabhängig bestimmte `checks`
+müssen ergänzt werden. Es werden keine Sollwerte aus einer Kandidatenrechnung
+abgeleitet. Alternativ liefert `input_snapshot(plan)` dieselben Identitäten.
+
+Bestehende Schema-1-Referenzen bleiben lesbar. Ihre Berichte tragen ausdrücklich
+`input_coverage: top_level_files_only`; Schema 2 meldet
+`declared_files_and_settings`. Für neue kuratierte Abnahmen wird Schema 2
+verwendet.
 
 Fehlende, nichtendliche oder außerhalb der Toleranz liegende Werte, blockierte
 Ausführung und fehlgeschlagene Knoten führen zum Status `failed` und CLI-Exitcode
 1. `plan.json`, `reference.json`, `execution.json` und `acceptance.json` bleiben
-zusammen erhalten. Ein bestandener Vergleich gilt ausschließlich für die
+zusammen erhalten. Die Eingaben werden auch nach der Ausführung erneut geprüft.
+Wenn sie sich während des Laufs ändern, bleibt das native Ausführungsprotokoll
+mit seinen Ergebnissen erhalten; nur die Abnahme wird mit
+`reference_validation_error` als fehlgeschlagen markiert. Ist der tatsächliche
+Ausführungsstatus nach einer Exception unbekannt, wird er nicht als sicher
+unausgeführt behauptet (`execution_performed: null`).
+Ein bestandener Vergleich gilt ausschließlich für die
 angegebenen Observablen. Reale Docking-/MD-/Parameter-Referenzfälle auf dem
 Zielcluster sind weiterhin ausstehend; die neuen automatisierten Tests prüfen
 nur den Abnahmevertrag ohne externe Engine.

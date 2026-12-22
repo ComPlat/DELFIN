@@ -129,3 +129,175 @@ def test_failed_execution_is_preserved(tmp_path, monkeypatch, reference_case, ra
     assert run_reference(plan, ref, output)["status"] == "failed"
     recorded = json.loads((output / "execution.json").read_text())
     assert recorded["status"] in {"blocked", "failed"}
+
+
+@pytest.fixture
+def settings_reference(tmp_path):
+    from delfin.tools.bio.acceptance import input_snapshot
+
+    ligand = tmp_path / "ligand.sdf"
+    charges = tmp_path / "charges.json"
+    forcefield = tmp_path / "forcefield.offxml"
+    ligand.write_text("synthetic identity fixture; no engine input")
+    charges.write_text('{"charges": [0.0]}')
+    forcefield.write_text('<SMIRNOFF version="0.3"/>')
+    plan = {
+        "schema_version": 1,
+        "inputs": {"ligand": {"type": "ligand", "path": str(ligand)}},
+        "nodes": [
+            {
+                "id": "md",
+                "backend": "ligand_parameterize",
+                "inputs": {"ligand": "inputs.ligand"},
+                "settings": {
+                    "charges_file": str(charges),
+                    "forcefield_file": str(forcefield),
+                    "python": "/runtime/not-required-for-snapshot",
+                },
+            }
+        ],
+    }
+    reference = {
+        **input_snapshot(plan),
+        "source": "synthetic identity regression",
+        "revision": "1",
+        "checks": [
+            {
+                "node": "md",
+                "path": ["energy"],
+                "expected": -10.0,
+                "atol": 0.1,
+                "unit": "kJ/mol",
+            }
+        ],
+    }
+    return plan, reference
+
+
+def test_snapshot_uses_declared_files_without_runtime_probe(
+    settings_reference, monkeypatch
+):
+    from delfin.tools.bio import execution
+    from delfin.tools.bio.acceptance import input_snapshot
+
+    monkeypatch.setattr(
+        execution,
+        "preflight_plan",
+        lambda *a, **k: pytest.fail("must not probe runtime"),
+    )
+    monkeypatch.setattr(
+        execution, "execute_plan", lambda *a, **k: pytest.fail("must not execute")
+    )
+    plan, ref = settings_reference
+    snapshot = input_snapshot(plan)
+    assert snapshot["settings_sha256"] == ref["settings_sha256"]
+    assert set(snapshot["settings_sha256"]["md"]) == {"charges_file", "forcefield_file"}
+    validate_reference(ref, plan)
+
+
+@pytest.mark.parametrize("parameter", ["charges_file", "forcefield_file"])
+def test_same_path_changed_settings_file_refused_before_execution(
+    settings_reference, tmp_path, monkeypatch, parameter
+):
+    from pathlib import Path
+
+    from delfin.tools.bio import execution
+
+    plan, ref = settings_reference
+    target = Path(plan["nodes"][0]["settings"][parameter])
+    target.write_text("{}" if target.suffix == ".json" else "changed forcefield")
+    monkeypatch.setattr(
+        execution,
+        "execute_plan",
+        lambda *a, **k: pytest.fail("changed input reached engine"),
+    )
+    with pytest.raises(ValueError, match="settings file identity"):
+        run_reference(plan, ref, tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "wrong"])
+def test_settings_reference_requires_exact_coverage(settings_reference, change):
+    plan, ref = settings_reference
+    if change == "missing":
+        del ref["settings_sha256"]["md"]["charges_file"]
+    elif change == "extra":
+        ref["settings_sha256"]["unknown_node"] = {}
+    else:
+        ref["settings_sha256"]["md"]["charges_file"] = "0" * 64
+    with pytest.raises(ValueError, match="settings file identity"):
+        validate_reference(ref, plan)
+
+
+def test_runtime_changes_are_covered_by_plan_identity(settings_reference):
+    plan, ref = settings_reference
+    plan["nodes"][0]["settings"]["python"] = "/different/runtime"
+    with pytest.raises(ValueError, match="plan identity"):
+        validate_reference(ref, plan)
+
+
+@pytest.mark.parametrize("parameter", ["typo_file", "ligand_file"])
+def test_snapshot_refuses_unknown_and_overridden_inputs(settings_reference, parameter):
+    from delfin.tools.bio.acceptance import input_snapshot
+
+    plan, _ = settings_reference
+    plan["nodes"][0]["settings"][parameter] = "/missing"
+    with pytest.raises(ValueError, match="unknown or input-overriding"):
+        input_snapshot(plan)
+
+
+def test_post_run_mismatch_keeps_native_execution_evidence(
+    settings_reference, tmp_path, monkeypatch
+):
+    import json
+    from pathlib import Path
+
+    from delfin.tools.bio import execution
+
+    plan, ref = settings_reference
+
+    def execute(*args, **kwargs):
+        Path(plan["nodes"][0]["settings"]["charges_file"]).write_text(
+            '{"charges": [1.0]}'
+        )
+        return manifest()
+
+    monkeypatch.setattr(execution, "execute_plan", execute)
+    output = tmp_path / "changed-during-run"
+    report = run_reference(plan, ref, output)
+    assert report["status"] == "failed"
+    assert "settings file identity" in report["reference_validation_error"]
+    recorded = json.loads((output / "execution.json").read_text())
+    assert recorded["execution_performed"] is True
+    assert recorded["steps"][0]["data"]["energy"] == -10.0
+
+
+def test_snapshot_cli_writes_no_reference_values_or_execution(
+    settings_reference, tmp_path, monkeypatch
+):
+    import json
+
+    from delfin.tools.bio import execution
+    from delfin.tools.bio.acceptance import main
+
+    plan, _ = settings_reference
+    source = tmp_path / "plan.json"
+    source.write_text(json.dumps({"plan": plan}))
+    target = tmp_path / "identities.json"
+    monkeypatch.setattr(
+        execution, "execute_plan", lambda *a, **k: pytest.fail("snapshot executed plan")
+    )
+    assert main(["--plan", str(source), "--snapshot", "--output", str(target)]) == 0
+    saved = json.loads(target.read_text())
+    assert saved["schema_version"] == 2
+    assert "checks" not in saved
+    assert "source" not in saved
+    with pytest.raises(FileExistsError):
+        main(["--plan", str(source), "--snapshot", "--output", str(target)])
+
+
+def test_v1_reports_limited_input_coverage(reference_case):
+    assert (
+        assess(manifest(), reference_case[1])["input_coverage"]
+        == "top_level_files_only"
+    )

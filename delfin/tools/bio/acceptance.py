@@ -25,6 +25,47 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def input_snapshot(plan):
+    """Fingerprint declared input files; no installation or engine execution.
+
+    This is identity evidence, not a source of reference observable values.
+    Nested assets remain subject to the owning adapter's manifest validation.
+    """
+    from delfin.tools._registry import get
+
+    from .artifacts import file_hash
+    from .execution import BINDINGS, settings_input_records
+    from .workflows import validate_plan
+
+    validation = validate_plan(plan)
+    if not validation["valid"]:
+        raise ValueError("invalid reference plan: " + "; ".join(validation["errors"]))
+    settings = {}
+    for node in plan["nodes"]:
+        binding = BINDINGS.get(node["backend"])
+        adapter = get(binding.adapter) if binding else None
+        if adapter is None:
+            raise ValueError(f"reference node has no executable binding: {node['id']}")
+        values = node.get("settings", {})
+        declared = {parameter.name for parameter in adapter.contract().params}
+        if set(values) - declared or set(values) & set(binding.inputs.values()):
+            raise ValueError(
+                f"unknown or input-overriding reference settings: {node['id']}"
+            )
+        records = settings_input_records(adapter, values)
+        settings[node["id"]] = {
+            name: record["sha256"] for name, record in records.items()
+        }
+    return {
+        "schema_version": 2,
+        "plan_sha256": digest(plan),
+        "inputs_sha256": {
+            name: file_hash(Path(item["path"])) for name, item in plan["inputs"].items()
+        },
+        "settings_sha256": settings,
+    }
+
+
 def validate_reference(reference, plan):
     required = {
         "schema_version",
@@ -34,10 +75,15 @@ def validate_reference(reference, plan):
         "inputs_sha256",
         "checks",
     }
-    if not isinstance(reference, dict) or set(reference) != required:
+    if not isinstance(reference, dict):
         raise ValueError("invalid reference fields")
-    if type(reference["schema_version"]) is not int or reference["schema_version"] != 1:
+    version = reference.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("unsupported reference schema")
+    if version == 2:
+        required.add("settings_sha256")
+    if set(reference) != required:
+        raise ValueError("invalid reference fields")
     for key in ("source", "revision"):
         if not isinstance(reference[key], str) or not reference[key].strip():
             raise ValueError(f"reference {key} required")
@@ -48,12 +94,19 @@ def validate_reference(reference, plan):
         raise ValueError("reference input hashes required")
     if set(inputs) != set(plan["inputs"]):
         raise ValueError("reference must cover every plan input")
+    from .artifacts import file_hash
+
+    snapshot = input_snapshot(plan) if version == 2 else None
     for name, checksum in inputs.items():
-        actual = hashlib.sha256(
-            Path(plan["inputs"][name]["path"]).read_bytes()
-        ).hexdigest()
+        actual = (
+            snapshot["inputs_sha256"][name]
+            if snapshot
+            else file_hash(Path(plan["inputs"][name]["path"]))
+        )
         if actual != checksum:
             raise ValueError(f"reference input identity mismatch: {name}")
+    if snapshot and reference["settings_sha256"] != snapshot["settings_sha256"]:
+        raise ValueError("reference settings file identity mismatch")
     checks = reference["checks"]
     if not isinstance(checks, list) or not checks:
         raise ValueError("reference checks required")
@@ -125,42 +178,46 @@ def assess(manifest, reference):
         "revision": reference["revision"],
         "checks": checks,
         "run_signature": manifest.get("signature"),
+        "input_coverage": "declared_files_and_settings"
+        if reference["schema_version"] == 2
+        else "top_level_files_only",
         "scope": "Only the declared observables, reference inputs and recorded runtime; not general scientific validation",
     }
 
 
 def run_reference(plan, reference, output, *, cores=1):
+    from .artifacts import write_json
     from .execution import execute_plan
 
     validate_reference(reference, plan)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
+    write_json(output / "reference.json", reference)
+    write_json(output / "plan.json", plan)
+    reference_error = None
     try:
         manifest = execute_plan(plan, output / "run", cores=cores)
-        validate_reference(reference, plan)
     except Exception as exc:
         manifest = {
             "status": "failed",
-            "execution_performed": False,
+            "execution_performed": None,
             "error": f"{type(exc).__name__}: {exc}",
             "steps": [],
         }
+    # Keep the native run evidence even if inputs changed during execution.
+    try:
+        validate_reference(reference, plan)
+    except (ValueError, OSError) as exc:
+        reference_error = f"{type(exc).__name__}: {exc}"
     report = assess(manifest, reference)
+    if reference_error is not None:
+        report.update(status="failed", reference_validation_error=reference_error)
     report["environment"] = {
         "python": platform.python_version(),
         "platform": platform.platform(),
     }
-    # Persist the complete source protocol and native execution result, including
-    # blocked preflight, so failure cannot masquerade as an absent run.
-    for name, value in (
-        ("reference", reference),
-        ("plan", plan),
-        ("execution", manifest),
-        ("acceptance", report),
-    ):
-        (output / f"{name}.json").write_text(
-            json.dumps(value, indent=2, allow_nan=False)
-        )
+    write_json(output / "execution.json", manifest)
+    write_json(output / "acceptance.json", report)
     return report
 
 
@@ -169,11 +226,23 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--reference", type=Path)
+    action.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="Write file identities only; do not execute the plan",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cores", type=int, default=1)
     args = parser.parse_args(argv)
     document = read_json(args.plan)
+    if args.snapshot:
+        snapshot = input_snapshot(document.get("plan", document))
+        with args.output.open("x", encoding="utf-8") as stream:
+            json.dump(snapshot, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+        return 0
     report = run_reference(
         document.get("plan", document),
         read_json(args.reference),

@@ -71,6 +71,16 @@ def _implementation_hash(adapter) -> str:
     return hashlib.sha256("".join(file_hash(p) for p in paths).encode()).hexdigest()
 
 
+def settings_input_records(adapter, settings):
+    """File-valued settings from the native contract, without runtime probing."""
+    return {
+        parameter.name: validate_artifact(Path(settings[parameter.name]), "file")
+        for parameter in adapter.contract().params
+        if parameter.type == "path" and parameter.name in settings
+        and parameter.name != "python"
+    }
+
+
 def preflight_plan(plan: dict, *, provision: bool = False) -> dict:
     from delfin.tools.bio.workflows import validate_plan, _INDEX
     from delfin.tools._registry import get
@@ -113,9 +123,7 @@ def preflight_plan(plan: dict, *, provision: bool = False) -> dict:
         dependencies, settings_inputs = {}, {}
         try:
             adapter.validate_params(**kwargs)
-            for parameter in contract.params:
-                if parameter.type == "path" and parameter.name in settings and parameter.name != "python":
-                    settings_inputs[parameter.name] = validate_artifact(Path(settings[parameter.name]), "file")
+            settings_inputs = settings_input_records(adapter, settings)
             for requirement in contract.requires_python:
                 if importlib.util.find_spec(requirement) is None:
                     errors.append(f"{node['id']}: Python dependency unavailable: {requirement}")
