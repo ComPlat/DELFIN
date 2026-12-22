@@ -32,6 +32,7 @@ What each test drives is the REAL component, not a copy of its logic:
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -84,11 +85,11 @@ def test_the_commit_path_appends_nothing_the_pr_step_refuses(tmp_path):
 
     tree = tmp_path / "tree"
     tree.mkdir()
-    tar = subprocess.run(
-        ["git", "archive", "HEAD", "delfin"], cwd=REPO,
-        capture_output=True, check=True)
-    subprocess.run(["tar", "-x", "-C", str(tree)], input=tar.stdout,
-                   check=True)
+    # The delfin/ tree copied from REPO: this test must run in a plain
+    # `git archive` copy too, where no git repository exists to archive
+    # from (git archive HEAD delfin exits 128 there). The tree the proof
+    # needs is the package source itself; copying it works in both shapes.
+    shutil.copytree(REPO / "delfin", tree / "delfin")
     # The patch a person applies, checked against the real file: if the
     # producer moves under it, this refuses loudly instead of rotting.
     subprocess.run(["git", "apply", "-p1", str(PATCH)], cwd=tree, check=True)
