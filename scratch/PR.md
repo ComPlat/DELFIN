@@ -84,8 +84,22 @@ after the last revert shows only the 24/3-line calibration diff; suite back to
   run was live — a rule-12-class process mistake, not a product defect.
   Clean re-run with the file present beforehand: **6 passed, 0 errors**
   (calibration suite). The guard ran unmodified and was respected.
-- Repository-wide: `pytest -q -m "not slow" tests/` running in background
-  (job ad54f0c0) -> `scratch/full_suite.log`; numbers filled in when it ends.
+- Repository-wide `pytest -m "not slow" tests/`: **NOT COMPLETED — said plainly,
+  per rule 14's second half.** Four attempts, four host-side walls, none of them
+  a product assertion: (1) job ad54f0c0, killed at 7088s by the cage's
+  socket_guard (`RuntimeError: can't start new thread`, landlock_exec.py wrapper);
+  (2) job 60db8133 on the merged tree, same socket-guard thread death at 1922s;
+  (3) bash job 8b52ce9e, pytest process vanished, wrapper zombie; (4) job
+  f3696faf via the harness's own runner, SIGTERM at 600s = the runner's own
+  foreground cap — its partial log shows real progress (dots to 4%) with the
+  failure clusters sitting in the same region as the paired control's known
+  host-bound class. The paired control on untouched origin/main (job
+  a2eb5364) completed the full `not slow` set in **88.13s: 3 failed, 302
+  passed**, the 3 being the host-bound `git worktree add` class in
+  `test_a_side_that_errored_is_refused_not_abstained.py` — pre-existing on
+  main, not regressions of this branch. What IS green on the branch: the
+  consuming suites (55 passed) and the new calibration suite (6 passed, 0
+  errors, clean re-run).
 - Control on origin/main BEFORE any edit: **3 failed, 302 passed, 88.13s** — the 3
   are the host-bound `git worktree add` class in `test_a_side_that_errored_is_refused_not_abstained.py`,
   already failing on main (P1); not regressions of this branch.
