@@ -340,17 +340,19 @@ def test_a_device_that_does_not_declare_simulated_is_hardware(lab):
     assert res.get("code") == "approval_required", res
 
 
-def test_the_registry_exports_every_set_the_api_client_patch_reads():
-    """The shipped api_client patch reads ROLE_REPORTING_TOOLS from here.
+def test_the_registry_exports_every_set_the_api_client_reads():
+    """api_client reads its lab sets from the registry, and each exists.
 
-    Red before the fix: applying the patch made `import api_client` raise
-    AttributeError, because the registry did not export it.
+    Red before the fix: api_client read ROLE_REPORTING_TOOLS, which the
+    registry did not export, so `import api_client` raised AttributeError.
     """
     import re
     from delfin.agent import lab_tools_registry as R
     from delfin.lab import tools
-    patch = (Path(__file__).resolve().parents[1] / "patches"
-             / "api_client.lab-gate-one-list.patch").read_text(encoding="utf-8")
-    for name in set(re.findall(r"_lab_registry\.([A-Za-z_]+)", patch)):
+    src = (Path(__file__).resolve().parents[1] / "delfin" / "agent"
+           / "api_client.py").read_text(encoding="utf-8")
+    names = set(re.findall(r"_lab_registry\.([A-Za-z_]+)", src))
+    assert names, "api_client no longer reads the lab registry"
+    for name in names:
         assert hasattr(R, name), name
     assert R.ROLE_REPORTING_TOOLS == tools.ROLE_REPORTING_TOOLS
