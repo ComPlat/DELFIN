@@ -1,11 +1,10 @@
 # Provider and model knowledge: the census
 
-Every `file:line` below was checked against this tree by parsing the file and
-matching the name at the head of a module-level assignment — not by grep, which
-also matches a mention in a comment.  To re-check one row: read that line and
-confirm the name on the left of the `:`.  A row whose line no longer holds the
-name is stale; the rule from the census this document records is that a row
-whose file is not in the tree at all is not a stale row but a wrong one.
+Every `file` below is checked by
+`tests/test_every_provider_list_comes_from_one_table.py`: the file must be in
+the tree and the name must stand at the head of a module-level assignment in
+it -- not merely be mentioned in a comment.  Rows cite the file, not a line:
+a line number goes stale with every edit above it, a name does not.
 
 ## The question this answers
 
@@ -17,36 +16,36 @@ in the module that measures it.
 
 ## The lists, and the property each one encodes
 
-Every file:line below is a module-level assignment that answered a
+Every row below names a module-level assignment that answered a
 provider-level question privately.  "Derived" means the name still exists and
 still has the value its callers import, but is now the table's answer.
 
-| # | list | file:line | property it encodes | now |
+| # | list | file | property it encodes | now |
 |---|---|---|---|---|
-| 1 | `GATED_PROVIDERS` | `delfin/agent/boundaries.py:70` | whether DELFIN's executor gate covers the provider | derived |
-| 2 | `_USAGE_REPORTING_PROVIDERS` | `delfin/agent/cli.py:462` | whether the endpoint reports token usage on every real answer (so a 0-token reply means no model ran) | derived |
-| 3 | `KEYED_PROVIDERS` | `delfin/agent/model_setup.py:45` | env var, provider id and menu label, in the order setup offers them | derived |
-| 4 | `LITELLM_PROVIDERS` | `delfin/agent/response_cache.py:59` | whether the endpoint is a LiteLLM gateway that honours the cache-off field (measured 2026-12-01) | derived |
-| 5 | `NON_BILLING_PROVIDERS` | `delfin/agent/pricing.py:135` | whether the provider bills USD per call (a fact, not a fallback) | derived |
-| 6 | `MODEL_PREFERENCE_BY_PROVIDER` | `delfin/agent/model_capabilities.py:181` | **per-model**: the ranked fallback roster per provider | kept per-model, see below |
-| 7 | `_LIVE_PROVIDERS` | `delfin/doctor.py:71` | endpoint and key name the live check probes | derived |
-| 8 | `provider_endpoint()` / `_FIXED_ENDPOINTS` | `delfin/agent/swarm/realrun.py:349`, `:103` | the URL a caged run must reach | endpoint from the table; argv key map from the table |
+| 1 | `GATED_PROVIDERS` | `delfin/agent/boundaries.py` | whether DELFIN's executor gate covers the provider | derived |
+| 2 | `_USAGE_REPORTING_PROVIDERS` | `delfin/agent/cli.py` | whether the endpoint reports token usage on every real answer (so a 0-token reply means no model ran) | derived |
+| 3 | `KEYED_PROVIDERS` | `delfin/agent/model_setup.py` | env var, provider id and menu label, in the order setup offers them | derived |
+| 4 | `LITELLM_PROVIDERS` | `delfin/agent/response_cache.py` | whether the endpoint is a LiteLLM gateway that honours the cache-off field (measured 2026-12-01) | derived |
+| 5 | `NON_BILLING_PROVIDERS` | `delfin/agent/pricing.py` | whether the provider bills USD per call (a fact, not a fallback) | derived |
+| 6 | `MODEL_PREFERENCE_BY_PROVIDER` | `delfin/agent/model_capabilities.py` | **per-model**: the ranked fallback roster per provider | kept per-model, see below |
+| 7 | `_LIVE_PROVIDERS` | `delfin/doctor.py` | endpoint and key name the live check probes | derived |
+| 8 | `_FIXED_ENDPOINTS` | `delfin/agent/swarm/realrun.py` | the URL a caged run must reach | **not yet derived**: still a literal, spelt `anthropic` where the table's id is `claude` |
 
 ### Lists the brief did not name, found by the census
 
 Five more copies of the same provider→key-name map, and three more provider
 facts, all in the same class:
 
-| list | file:line | property | now |
+| list | file | property | now |
 |---|---|---|---|
-| `PROVIDER_KEY_NAMES` | `delfin/agent/bench_ab.py:881` | env var per provider for a benchmark side's worker | derived (`run_key_names`) |
-| `_PROVIDER_KEY_NAMES` | `delfin/agent/job_monitor.py:1085` | env var for the job monitor's own client | derived (`key_names`) |
-| `PROVIDER_KEYS` | `delfin/agent/process_guard.py:222` | which provider keys are exported in this shell (hygiene check) | derived (`provider_key_names`) |
-| `_PROVIDER_KEYS` | `delfin/agent/doctor.py:46` | report label → credential name | derived (`provider_labels`) |
-| `_PROVIDER_ALIASES` | `delfin/agent/provider_profile.py:73` | spelling → provider id, for the profile store | derived (`provider_aliases`) |
-| `_PROVIDER_TIERS` | `delfin/agent/model_routing.py:41` | per-model: strong/cheap tier inside a provider | derived (`provider_tiers`) |
-| `_PROVIDER_HEADER` | `delfin/agent/swarm/realrun.py:127` | header the forwarder spends a key with | field (`header`) |
-| `PROVIDER_KEYS` | `delfin/agent/swarm/realrun.py:114` | env var per provider for a caged run | field (`key_env`) |
+| `PROVIDER_KEY_NAMES` | `delfin/agent/bench_ab.py` | env var per provider for a benchmark side's worker | derived (`run_key_names`) |
+| `_PROVIDER_KEY_NAMES` | `delfin/agent/job_monitor.py` | env var for the job monitor's own client | derived (`key_names`) |
+| `PROVIDER_KEYS` | `delfin/agent/process_guard.py` | which provider keys are exported in this shell (hygiene check) | derived (`provider_key_names`) |
+| `_PROVIDER_KEYS` | `delfin/agent/doctor.py` | report label → credential name | derived (`provider_labels`) |
+| `_PROVIDER_ALIASES` | `delfin/agent/provider_profile.py` | spelling → provider id, for the profile store | derived (`provider_aliases`) |
+| `_PROVIDER_TIERS` | `delfin/agent/model_routing.py` | per-model: strong/cheap tier inside a provider | derived (`provider_tiers`) |
+| `_PROVIDER_HEADER` | `delfin/agent/swarm/realrun.py` | header the forwarder spends a key with | **not yet derived**: the table carries the fact (`header`), the literal stays |
+| `PROVIDER_KEYS` | `delfin/agent/swarm/realrun.py` | env var per provider for a caged run | **not yet derived**: the table carries the fact (`key_env`), the literal stays |
 
 **The drift these copies had accumulated** — this is why the copies were the
 defect and not merely untidy:
@@ -67,11 +66,11 @@ defect and not merely untidy:
 
 | list | why |
 |---|---|
-| `model_capabilities._STATIC` (line 270) | per-model facts: context window, vision, reasoning effort.  Measured per model, large, and the roster/static table is the thing that would go stale if duplicated.  The record says only which providers *have* a roster (`roster` field). |
-| `_KIT_PREFERENCE`, `_BLABLADOR_PREFERENCE` (78, 166) | per-model ranked rosters, each carrying its measurement history in comments. |
-| `model_capabilities._PROVIDER_PREFIXES` (482) | model-*id* namespacing: the KIT gateway serves `azure.*` and `google.*` ids, so they are stripped before family matching.  Not a provider fact. |
+| `model_capabilities._STATIC` | per-model facts: context window, vision, reasoning effort.  Measured per model, large, and the roster/static table is the thing that would go stale if duplicated.  The record says only which providers *have* a roster (`roster` field). |
+| `_KIT_PREFERENCE`, `_BLABLADOR_PREFERENCE` | per-model ranked rosters, each carrying its measurement history in comments. |
+| `model_capabilities._PROVIDER_PREFIXES` | model-*id* namespacing: the KIT gateway serves `azure.*` and `google.*` ids, so they are stripped before family matching.  Not a provider fact. |
 | `pricing._NON_BILLING_MODEL_IDS`, `_BLABLADOR_ALIASES` | model ids and server-side model aliases, not providers. |
-| `output_guard._PROVIDER_API_KEY` (78) | a regex over *key shapes* (`sk-ant-…`, `AIza…`).  Different mechanism: it redacts any vendor's key, including vendors DELFIN does not drive. |
+| `output_guard._PROVIDER_API_KEY` | a regex over *key shapes* (`sk-ant-…`, `AIza…`).  Different mechanism: it redacts any vendor's key, including vendors DELFIN does not drive. |
 | `mlp_*/_BACKEND_ALIASES`, `quota._PROVIDERS`, `mcp_client._DELFIN_PROVIDER_KEYS` | MLP backends, cluster quota providers, and MCP server credentials: three different notions of "provider" in this product.  Migrating them into one table would be wrong, not tidy. |
 
 ## Branch sites (provider-name comparisons)
@@ -82,28 +81,27 @@ attribute strings (a key name, a model field) are not counted: those ask a
 fact the record already declares and are not the branches a new provider
 fails to reach.
 
-| tree | comparison sites | candidate tables |
-|---|---|---|
-| base `df3153409` | **37** | 45 |
-| this branch | **36** | 45 |
+| tree | comparison sites |
+|---|---|
+| base `df3153409` | **37** |
+| this branch, merged with current main, client patch applied | **34** |
 
-By module, after the migration:
+By module, on that tree:
 
 | sites | module | status |
 |---|---|---|
-| 15 | `delfin/dashboard/tab_agent.py` | **not migrated**: self-modification guard, patch route |
-| 6 | `delfin/agent/api_client.py` | **not migrated**: self-modification guard, patch route |
+| 15 | `delfin/dashboard/tab_agent.py` | **not migrated** |
+| 5 | `delfin/agent/api_client.py` | **not migrated**; the roster choice, the KIT and Blablador endpoints and the three key names in `create_client` now read the table |
 | 5 | `delfin/agent/model_setup.py` | a per-provider *setup hint* (`_connection_problem`), not a provider fact: it names the missing key or program in a sentence |
 | 4 | `delfin/agent/model_capabilities.py` | live-discovery branches: `ollama`'s `/api/show`, `kit`'s listing.  Endpoint behaviour, not provider identity |
-| 2 | `delfin/agent/engine.py` | **not migrated**: self-modification guard, patch route |
+| 1 | `delfin/agent/engine.py` | **not migrated** |
 | 1 | `delfin/agent/boundaries.py` | picks the KIT sandbox constructor; the set membership is already the table's |
 | 1 | `delfin/agent/cli.py` | `provider in ('', 'claude', 'anthropic')`, a CLI default |
 | 1 | `delfin/agent/pricing.py` | KIT's server-side model aliases |
 | 1 | `delfin/dashboard/agent_sessions.py` | a persisted-value guard |
 
-The ratchet test enforces 36 and prints every site.  The sixteen sites in the
-two guard-protected dashboard/client modules plus four in the engine are the
-next wave's work; they are listed in `scratch/PR.md`, not done here.
+The ratchet test enforces 34 and prints every site.  The sites marked not
+migrated, and the three swarm literals above, are the next step.
 
 ## The table
 

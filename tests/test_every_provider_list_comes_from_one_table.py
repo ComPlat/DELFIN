@@ -58,11 +58,11 @@ KNOWN_IDS = frozenset({
 #: backend), and counting it would demand a migration this table does not own.
 PROVIDERISH = ("provider", "prov")
 
-#: Measured on this branch after the migration, over the same tree with the
-#: same reader: 36.  The base it replaces measured 37.  The count may fall;
-#: it may not rise.  tab_agent (15), api_client (6) and engine (2) are the
-#: self-modification-guard modules, migrated by the next wave.
-MAX_PROVIDER_COMPARISONS = 36
+#: Measured on this branch merged with current main, the client's
+#: ``create_client`` reading the table: 34.  The base it replaces measured 37.
+#: The count may fall; it may not rise.  tab_agent (15), api_client (5) and
+#: engine (1) are the next step.
+MAX_PROVIDER_COMPARISONS = 34
 
 
 #: The cheap consumers that bind a derived list at import, and whether the
@@ -314,70 +314,55 @@ def test_the_record_is_frozen():
 
 
 def _documented_rows():
-    """Every ``| `NAME` | `path:LINE` |`` row in the census document."""
+    """Every ``| `NAME` | `path` |`` row in the census document."""
     import re
 
     doc = ROOT / "docs" / "PROVIDERS.md"
-    pattern = re.compile(r"\| `([A-Za-z_][A-Za-z0-9_]*)` \| `([^`:]+):(\d+)`")
+    pattern = re.compile(r"\| `([A-Za-z_][A-Za-z0-9_]*)` \| `(delfin/[^`:]+\.py)`")
     rows = []
     for line in doc.read_text(encoding="utf-8").splitlines():
         for match in pattern.finditer(line):
-            rows.append((match.group(1), match.group(2), int(match.group(3))))
+            rows.append((match.group(1), match.group(2)))
     return rows
 
 
-def test_every_line_the_census_document_cites_holds_its_name():
-    """The document's whole content is ``file:line`` claims; each must be true.
+def test_every_file_the_census_document_cites_declares_its_name():
+    """The document's content is ``name in file`` claims; each must be true.
 
-    The census this document records had 13 of its 15 row citations drift out
-    of date in the same change that moved the lines, and the document is what a
-    reader consults instead of the code.  A row is true when the name stands at
-    the head of a module-level assignment on that line — not merely somewhere in
-    the file, which is what grep would also accept from a comment.
+    A row is true when the file is in the tree and the name stands at the
+    head of a module-level assignment in it -- not merely somewhere in the
+    file, which is what grep would also accept from a comment. Rows cite no
+    line: a line number pinned in prose goes stale with every edit above it,
+    and a test that fails on an unrelated edit is a test people learn to
+    re-pin rather than read.
     """
     rows = _documented_rows()
-    assert rows, "the census document states no file:line row at all"
+    assert len(rows) >= 10, f"the census document states too few rows: {rows}"
 
-    # Where each module-level assignment actually stands.  The whole file is
-    # parsed, not the single cited line: a cited line is often only the head of
-    # a multi-line literal, and parsing it alone raises SyntaxError.
-    where = {}
+    declared: dict[str, set[str]] = {}
     for path in sorted({row[1] for row in rows}):
         source = ROOT / path
         assert source.is_file(), f"{path} is cited by the census document but is not in the tree"
-        # A blank line inserted above the file shifts every number without
-        # moving any code: strip leading blank lines before parsing, so the
-        # drift check's one inserted line reads as the same tree.  A citation
-        # inserted mid-file still shifts and still fails here -- that kind
-        # moves the code the document cites.
-        text = source.read_text(encoding="utf-8").lstrip("\n")
-        tree = ast.parse(text)
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        names: set[str] = set()
         for statement in tree.body:
             targets = []
             if isinstance(statement, ast.Assign):
                 targets = statement.targets
             elif isinstance(statement, ast.AnnAssign):
                 targets = [statement.target]
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    where[(path, target.id)] = statement.lineno
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+        declared[path] = names
 
-    wrong = []
-    for name, path, line_number in rows:
-        actual = where.get((path, name))
-        if actual != line_number:
-            wrong.append(
-                f"{path}:{line_number} should declare {name}, "
-                f"which stands at {path}:{actual}"
-            )
-
-    assert not wrong, "the census document cites lines that do not hold the name:\n" + "\n".join(wrong)
+    wrong = [f"{path} does not declare {name}"
+             for name, path in rows if name not in declared[path]]
+    assert not wrong, "the census document cites names its files do not declare:\n" + "\n".join(wrong)
 
 
 def test_ids_with_raises_the_table_error():
     """``ids_with`` raises ITS error for a misspelled field.
 
-    Kills the ``drop_raise`` mutant at ``provider_table.py:255``: the mutant
+    Kills the ``drop_raise`` mutant in ``ids_with``: the mutant
     removes the ``raise`` and falls through to ``getattr(name, attribute)``,
     whose own AttributeError carries a different message ("object has no
     attribute").  The message is the assertion, not just the type.
@@ -392,8 +377,8 @@ def test_ids_with_raises_the_table_error():
 def test_run_key_names_omits_the_keyless():
     """``run_key_names`` carries no provider without a key env.
 
-    Kills the ``negate_condition`` mutant at ``provider_table.py:329``: the
-    mutant flips ``if name.key_env`` to ``if not name.key_env``, which fills
+    Kills the ``negate_condition`` mutant in ``run_key_names``: the mutant
+    flips ``if name.key_env`` to ``if not name.key_env``, which fills
     the map with the keyless records (ollama, local, vllm, lmstudio,
     llamacpp) mapped to an empty string.  A caller that reads the map for a
     keyless provider would copy an empty credential.
@@ -408,11 +393,10 @@ def test_run_key_names_omits_the_keyless():
 def test_provider_key_names_deduplicates():
     """``provider_key_names`` returns each env var exactly once.
 
-    Kills the ``negate_condition`` mutant at ``provider_table.py:349``: the
-    mutant flips the ``not in names`` guard, so the tuple repeats the env
-    var of every alias (ANTHROPIC_API_KEY three times through
-    claude/anthropic/api).  ``process_guard`` treats the answer as a set of
-    exported keys, and duplicates would read as repeated exports.
+    Kills the mutant that flips the ``not in names`` guard (the tuple then
+    stays empty) and one that drops it (a key shared by two records would
+    repeat).  ``process_guard`` reads the answer as the provider keys a shell
+    may export.
     """
     from delfin.agent.provider_table import provider_key_names
 
@@ -424,8 +408,7 @@ def test_provider_key_names_deduplicates():
 def test_api_distill_refuses_a_non_anthropic_provider():
     """``_api_distill`` refuses a provider whose routes are not anthropic.
 
-    Kills the ``negate_condition`` mutant at ``context_distiller.py:163``:
-    the mutant turns the guard into ``record is None and record.routes
+    Kills the ``negate_condition`` mutant in ``_api_distill``: the mutant turns the guard into ``record is None and record.routes
     != "anthropic"`` -- with a record present, ``None != "anthropic"`` is
     True, so ``record is None`` is False and the ``and`` fails -- the guard
     passes and the engine builds a client for a provider it must refuse.

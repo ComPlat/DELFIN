@@ -1,6 +1,6 @@
 """The one table of provider facts -- adding a provider is adding a record.
 
-Measured on this branch's base (``scratch/provider_census.py``): the product
+Measured before this module existed (``docs/PROVIDERS.md``): the product
 compared a provider-name literal in **43** places and kept **15** separate
 provider tables, five of them a copy of the same provider->key-name map, with
 three different spellings (``api``, ``anthropic``, ``claude``) for the same
@@ -29,8 +29,11 @@ measured per model, they are large, and duplicating them here is how the
 copies drifted in the first place.  A record says only which providers *have*
 such a roster (``roster``); the roster itself is read where it is measured.
 
-Every list this module derives keeps the name and the value its callers
-already import, so no caller changes in this wave.
+Every list this module derives keeps the name its callers already import, so
+no caller changes.  Values are the old ones except where the copies had
+drifted: the job monitor's key map now answers for Blablador and for every
+spelling of a provider, the shell-hygiene check also looks for the Blablador
+key, and the credential report lists providers in table order.
 """
 
 from __future__ import annotations
