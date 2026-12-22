@@ -4,19 +4,12 @@ Moved verbatim out of delfin/agent/cli.py so that module shrinks; the
 verbs' argparse hunk and the dispatch wiring stay in build_parser, the
 bodies are owned and tested here (the `swarm`/cli_swarm pattern).
 
-The compatibility rule this module obeys is stricter than a plain
-re-export. delfin/agent/dev_map_docs.py rule 1: a ``from .cli_bench import
-X`` in cli.py keeps CALLERS working, but a test that patches a name on the
-OLD module path (``monkeypatch.setattr(agent_cli, "_cmd_bench_ab", ...)``)
-would stop biting silently, because the moved code resolves its globals in
-THIS module. So every intra-family call and the schedule-hint constant are
-resolved through :func:`_bench_symbol`, which honours a patch set on either
-module path (the old path wins when both are patched; the originals are
-recorded in :data:`_BENCH_ORIGINALS` so an unpatched re-export on cli.py
-does not shadow a patch on this module). The late ``sys.modules`` lookup
-is the idiom in doctor.py's ``_CHECK_ATTRS`` loop and subagents.py's preset
-rebuild. A patch on the old path still changes what the moved bodies do;
-unpatched, the call resolves here.
+cli.py re-exports every moved name, so old import paths and attribute
+lookups (``agent_cli.cmd_bench``, hpc_guard's ``func.__name__``) see the
+same objects. A test that patches a name the moved bodies call patches it
+HERE (``monkeypatch.setattr(cli_bench, "_cmd_bench_nightly", ...)``): the
+bodies resolve their globals in this module (delfin/agent/dev_map_docs.py,
+rule 1: move the patches with the code).
 
 This module imports nothing from delfin/agent/api_client.py and nothing
 from delfin.agent.cli at all -- not even deferred: the dependency runs in
@@ -34,30 +27,6 @@ import sys
 from pathlib import Path
 
 
-def _bench_symbol(name: str):
-    """The object behind ``name``, honouring a patch on either module path.
-
-    The moved bodies were globals of delfin/agent/cli.py before the cut, so
-    a test (or a caller) that patches such a name on the old path must
-    still reach them: an attribute on delfin.agent.cli that differs from
-    the original recorded in :data:`_BENCH_ORIGINALS` wins. A patch on THIS
-    module (the path the repository's own extraction rule tells a test
-    author to use) must bite as well; it is told apart from the unpatched
-    re-export by the same recorded originals, because cli.py's attribute is
-    the re-exported original and would otherwise shadow it. When both paths
-    are patched, the old path wins so existing patch sites keep working.
-    Unpatched, this module's own object answers.
-    """
-    own = globals()[name]
-    original = _BENCH_ORIGINALS.get(name)
-    cli = sys.modules.get("delfin.agent.cli")
-    if cli is not None:
-        alt = getattr(cli, name, None)
-        if alt is not None and (original is None or alt is not original):
-            return alt
-    return own
-
-
 def cmd_bench(args: argparse.Namespace) -> int:
     """Canned-task benchmark suite — run, list, or compare."""
     from . import benchmark as _bm
@@ -65,7 +34,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     action = getattr(args, "bench_action", "") or "run"
 
     if action == "ab":
-        return _bench_symbol("_cmd_bench_ab")(args)
+        return _cmd_bench_ab(args)
 
     if action == "list":
         tasks = _bm.load_tasks()
@@ -89,7 +58,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         from . import bench_gate as _bgate
         if action == "gate" and _bgate._is_branch_form(args):
             return _bgate.cli_gate(args)
-        return _bench_symbol("_cmd_bench_baseline")(args, action)
+        return _cmd_bench_baseline(args, action)
 
     if action == "audit":
         run_path = Path(getattr(args, "run", "")).expanduser().resolve()
@@ -110,7 +79,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             return 1
         entries = _bm.audit_run(records)
         print(_bm.format_audit_report(entries))
-        _bench_symbol("_print_behavior_rates")(_bm, records)
+        _print_behavior_rates(_bm, records)
         return 0
 
     if action == "latest":
@@ -142,7 +111,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 0
 
     if action == "nightly":
-        return _bench_symbol("_cmd_bench_nightly")(args)
+        return _cmd_bench_nightly(args)
 
     if action in ("history", "trend", "diff", "schedule"):
         # The kept-round read side and the opt-in installer. Delegated
@@ -157,7 +126,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if action == "compare" and (getattr(args, "model", "") or "").strip():
         # History mode: classify one run against the rolling per-task
         # baseline (bench_watch). Pure file comparison — no API spend.
-        return _bench_symbol("_cmd_bench_compare_history")(args)
+        return _cmd_bench_compare_history(args)
 
     if action == "compare":
         if not getattr(args, "baseline", "") or not getattr(args, "candidate", ""):
@@ -446,7 +415,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         if _v_gone:
             print("     An absent figure is usually not the model's "
                   "arithmetic — check the answer arrived before blaming it.")
-    _bench_symbol("_print_behavior_rates")(_bm, results)
+    _print_behavior_rates(_bm, results)
     print(f"\nWritten to: {path}")
     return 0
 
@@ -491,9 +460,9 @@ def _cmd_bench_baseline(args, action: str) -> int:
 
     raw_path = (getattr(args, "baseline_path", "") or "").strip()
     baseline_path = (Path(raw_path).expanduser() if raw_path
-                     else _bench_symbol("_default_baseline_path")())
+                     else _default_baseline_path())
 
-    run_path = _bench_symbol("_resolve_run_file")(args, _bm)
+    run_path = _resolve_run_file(args, _bm)
     if run_path is None:
         print("ERROR: no run file. Give one, or --model to take the newest.",
               file=sys.stderr)
@@ -574,7 +543,7 @@ _BENCH_SCHEDULE_HINT = (
 
 def _bench_schedule_hint(model: str, provider: str = "",
                          backend: str = "") -> str:
-    return _bench_symbol("_BENCH_SCHEDULE_HINT").format(
+    return _BENCH_SCHEDULE_HINT.format(
         model=model or "<model>",
         provider=f" --provider {provider}" if provider else "",
         backend=f" --backend {backend}" if backend and backend != "api" else "",
@@ -718,7 +687,7 @@ def _cmd_bench_nightly(args: argparse.Namespace) -> int:
     if summary.get("report_path"):
         print(f"\nReport: {summary['report_path']}")
     print()
-    print(_bench_symbol("_bench_schedule_hint")(model, provider, backend))
+    print(_bench_schedule_hint(model, provider, backend))
     return 0 if summary.get("ok") else 1
 
 
@@ -792,22 +761,3 @@ def _print_behavior_rates(_bm, records) -> None:
         r = rates.get(flag)
         if r:
             print(f"  {flag:<9} {r['rate']:>4.0%}  (n={r['n']})")
-
-
-#: The section's original objects, recorded once at import so
-#: :func:`_bench_symbol` can tell an unpatched re-export on cli.py from a
-#: real patch set there, and a patch set on THIS module from the original.
-_BENCH_ORIGINALS = {
-    name: globals()[name] for name in (
-        "_BENCH_SCHEDULE_HINT",
-        "_bench_schedule_hint",
-        "_cmd_bench_ab",
-        "_cmd_bench_baseline",
-        "_cmd_bench_compare_history",
-        "_cmd_bench_nightly",
-        "_default_baseline_path",
-        "_print_behavior_rates",
-        "_resolve_run_file",
-        "cmd_bench",
-    )
-}

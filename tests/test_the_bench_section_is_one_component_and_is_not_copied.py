@@ -18,8 +18,8 @@ implied by "the file got smaller":
    on a temporary tree built from the two real files.
 
 What this file does NOT re-test: that the old import paths resolve and that a
-monkeypatch on the old path still bites. That is
-``tests/test_the_moved_bench_bodies_keep_the_old_patch_path.py``, and it is
+monkeypatch on cli_bench bites through ``cli.main``. That is
+``tests/test_the_moved_bench_bodies_are_patched_where_they_live.py``, and it is
 red on ``origin/main`` because ``cli_bench`` does not exist there.
 """
 from __future__ import annotations
@@ -76,22 +76,12 @@ def _valueless_body(node: ast.AST) -> str:
     return "|".join(parts)
 
 
-#: The seam's own dispatch call. In ``cli_bench.py`` a cross-action call is
-#: spelled ``_bench_symbol("<name>")`` and named by a string literal, so a
-#: call graph that only follows ``Name`` callees sees nine unrelated
-#: functions -- which is why this file resolves the seam's literal too. The
-#: seam exists so an old-path monkeypatch still bites; the interface it
-#: defines is exactly these named edges.
-SEAM = "_bench_symbol"
-
-
 def _components(tree: ast.Module, names: set[str] | None = None
                 ) -> dict[str, set[str]]:
     """``{group: members}`` over the section, weakly joined by call edges.
 
-    A section move takes a component whole. Edges are a direct ``Name`` call
-    AND the seam's ``_bench_symbol("literal")`` form, because after the move
-    that form is how a handler reaches another handler.
+    A section move takes a component whole. Edges are direct ``Name`` calls
+    between the section's top-level functions.
     """
     top = {n.name for n in tree.body
            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -106,16 +96,6 @@ def _components(tree: ast.Module, names: set[str] | None = None
             fn = inner.func
             if isinstance(fn, ast.Name) and fn.id in top:
                 edges[node.name].add(fn.id)
-                continue
-            # The seam is called, then its result: ``_bench_symbol("x")(args)``,
-            # so the seam is the INNER call and the outer call's func.
-            if isinstance(fn, ast.Call):
-                seam = fn.func
-                if (isinstance(seam, ast.Name) and seam.id == SEAM
-                        and fn.args
-                        and isinstance(fn.args[0], ast.Constant)
-                        and isinstance(fn.args[0].value, str)):
-                    edges[node.name].add(fn.args[0].value)
     # Weakly connected components over the undirected call graph.
     undirected: dict[str, set[str]] = {name: set() for name in top}
     for caller, callees in edges.items():
@@ -181,9 +161,9 @@ def test_no_bench_handler_was_left_behind(cli_tree):
 def test_the_section_is_one_connected_component(bench_tree):
     """The nine names are one group connected by the section's own calls.
 
-    With the seam taken as the interface it is, every handler reaches its
-    siblings through ``_bench_symbol("name")``; a move that left one behind
-    -- or that brought a tenth, unrelated function -- splits this group.
+    Every handler reaches its siblings by a direct call; a move that left one
+    behind -- or that brought a tenth, unrelated function -- splits this
+    group.
     """
     groups = _components(bench_tree, SECTION)
     assert len(groups) == 1, (
@@ -201,8 +181,8 @@ def test_a_severed_dispatch_edge_splits_the_group():
     the moved file and requires exactly that: more than one group.
     """
     source = CLI_BENCH.read_text(encoding="utf-8")
-    severed = source.replace('_bench_symbol("_cmd_bench_nightly")',
-                             'globals()["_cmd_bench_nightly"]', 1)
+    severed = source.replace('return _cmd_bench_nightly(args)',
+                             'return globals()["_cmd_bench_nightly"](args)', 1)
     assert severed != source, "the seeded copy changed nothing"
     tree = ast.parse(severed)
     assert len(_components(tree, SECTION)) > 1, (

@@ -24,7 +24,7 @@ import json
 
 import pytest
 
-from delfin.agent import cli
+from delfin.agent import cli, cli_bench
 
 
 @pytest.fixture(autouse=True)
@@ -127,7 +127,7 @@ def test_gate_with_run_file_form_falls_through_to_baseline(
 
     calls = []
     monkeypatch.setattr(
-        cli, "_cmd_bench_baseline",
+        cli_bench, "_cmd_bench_baseline",
         lambda args, action: calls.append(action) or 0)
     rc = cli.main(["bench", "gate", str(run)])
     assert calls == ["gate"], f"baseline body not reached: {calls}"
@@ -271,7 +271,7 @@ def test_compare_with_model_routes_to_compare_history(monkeypatch):
     ``_cmd_bench_compare_history`` never runs."""
     seen = []
     monkeypatch.setattr(
-        cli, "_cmd_bench_compare_history",
+        cli_bench, "_cmd_bench_compare_history",
         lambda args: seen.append(args) or 5)
     rc = cli.main(["bench", "compare", "--model", "probe-model"])
     assert seen, "compare-history body was not reached with --model"
@@ -377,3 +377,27 @@ def test_compare_markdown_form_prints_a_table(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert rc == 0
     assert "|" in out, "markdown compare printed no table"
+
+
+# --- _cmd_bench_baseline -- the gate's exit code is the verdict ---
+
+@pytest.mark.parametrize("verdict, expected", [("regressed", 1),
+                                               ("held", 0)])
+def test_gate_on_a_run_file_exits_one_only_for_a_regression(
+        tmp_path, capsys, monkeypatch, verdict, expected):
+    """`bench gate <run file>` against a reference exits 1 for a regressed
+    run and 0 otherwise. A script reads only this code, so keying it on any
+    other verdict would let a regression land green."""
+    import delfin.agent.bench_gate as bgate
+    from delfin.agent import benchmark_baseline as bb
+
+    run = _write_run(tmp_path / "run.jsonl")
+    monkeypatch.setattr(bgate, "_is_branch_form", lambda args: False)
+    monkeypatch.setattr(bb, "load_baseline", lambda path: object())
+    monkeypatch.setattr(bb, "compare_to_baseline",
+                        lambda rows, baseline: {"verdict": verdict})
+    monkeypatch.setattr(bb, "format_baseline_report",
+                        lambda result, baseline: f"verdict {verdict}")
+    rc = cli.main(["bench", "gate", str(run)])
+    assert rc == expected, f"verdict {verdict!r} gave rc={rc}"
+    assert f"verdict {verdict}" in capsys.readouterr().out

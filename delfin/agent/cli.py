@@ -3440,17 +3440,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 # The `bench` bodies live in delfin/agent/cli_bench.py (package scl, first
 # cut out of this monolith; the `swarm`/cli_swarm pattern). This re-export
-# keeps EVERY old path working: ``from delfin.agent.cli import cmd_bench``,
+# keeps every old path working: ``from delfin.agent.cli import cmd_bench``,
 # ``agent_cli._cmd_bench_ab`` as an attribute, and hpc_guard's lookup of
-# ``func.__name__`` all see the same objects as before the move.
-#
-# It is stricter than a plain re-export in one way: a test that patches one
-# of these names on THIS module (``monkeypatch.setattr(agent_cli,
-# "_cmd_bench_ab", ...)``) still changes what the moved bodies do, because
-# cli_bench resolves every intra-family call through ``_bench_symbol``,
-# which honours a patch on either path (old path first when both are set).
-# A plain ``from new import X`` would have unbound those patches silently
-# (delfin/agent/dev_map_docs.py, the rule a move obeys).
+# ``func.__name__`` all see the same objects as before the move. A patch on
+# a name the bodies call goes on cli_bench (dev_map_docs.py, rule 1).
 from .cli_bench import (  # noqa: F401  re-exported: old import paths
     _BENCH_SCHEDULE_HINT,
     _bench_schedule_hint,
