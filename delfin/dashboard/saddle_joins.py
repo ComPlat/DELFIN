@@ -102,6 +102,21 @@ def judged(ends, reactant: str, product: str) -> str:
     return 'one' if any(g in marks for g in got) else 'neither'
 
 
+def checked(found: Dict[str, Any], ends, method: str, **ask) -> Any:
+    """:func:`connects` on what a saddle press *found* between the two
+    marks *ends*, or None when it handed back no structure.  Asked off the
+    page's thread: one imaginary mode alone does not say it is the saddle
+    between the marks."""
+    if not found.get('ok') or not found.get('xyz'):
+        return None
+    return connects(found['xyz'], ends[0], ends[1], method, **ask)
+
+
+def lines_for(joins: Any, first_order: bool) -> list:
+    """The status line for *joins*, only for a first-order saddle."""
+    return [sentence(joins)] if joins is not None and first_order else []
+
+
 def sentence(found: Dict[str, Any]) -> str:
     """What the status line says about *found*."""
     joins = found.get('joins')
