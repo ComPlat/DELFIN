@@ -31,18 +31,33 @@ class InterpreterUnavailable(RuntimeError):
     """The run names an interpreter its tests cannot be run on."""
 
 
-def for_run(run: str = "") -> str:
+def for_run(run: str = "", wt=None) -> str:
     """The interpreter ``run``'s tests run on: the run's own, else the gate's.
 
+    With a worktree ``wt`` the fallback is the per-repository answer
+    (``land.test_python``: the operator's mapping, else ``land.PYCI``), so the
+    interpreter a gate path checks is the one its run site then runs
+    (``recorded(run) or test_python(wt, run)``). Without ``wt`` it is
+    ``land.PYCI``.
+
     The default is READ FROM ``land`` at call time rather than bound here, so a
-    caller that replaces ``land.PYCI`` still decides it -- every lander test
-    does exactly that, and a module-level copy would have made those patches
-    silently ineffective.
+    caller that replaces ``land.PYCI`` or ``land.test_python`` still decides
+    it -- every lander test does exactly that, and a module-level copy would
+    have made those patches silently ineffective. A mapping that cannot be
+    resolved raises ``branch_cage.CageUnavailable`` as ``land.test_python``
+    does; the caller's "the tests were not run" channel takes it.
 
     ``run`` empty (a caller that names no run: a unit test, a replay) has no
     recorded choice and gets the default, which is today's behaviour.
     """
-    return _field(run, "test_python") or _default("PYCI")
+    own = _field(run, "test_python")
+    if own or wt is None:
+        return own or _default("PYCI")
+    from . import land
+    # Resolved with its cage, as at every run site: a cage setting that cannot
+    # be resolved refuses here exactly as it would where the tests run.
+    python, _cage = land.test_python(wt, run), land.test_cage(wt, run)
+    return str(python)
 
 
 def opi_for_run(run: str = "") -> str:
@@ -86,38 +101,37 @@ def refusal(python: str) -> str:
     return ""
 
 
-def resolved(run: str = "") -> tuple[str, str]:
+def resolved(run: str = "", wt=None) -> tuple[str, str]:
     """``(interpreter, "")`` this run's tests may run on, or ``("", why)``.
 
     The one call a gate path makes: the choice comes from the run
     (:func:`for_run`), and an interpreter that is missing or cannot import
     pytest comes back with its sentence instead of being swapped for another.
     """
-    python = for_run(run)
+    python = for_run(run, wt)
     return python, refusal(python)
 
 
 def recorded(run: str = "") -> str:
     """The interpreter ``run`` itself recorded, or ``""`` for none.
 
-    The composition point for a caller that also applies the per-repository
-    mapping (``land_routes.test_python``): the run's recorded choice wins,
-    the mapping decides when the run recorded none. Kept beside the refusal
-    so a caller composes both in one expression and never needs to import
-    this module's fallback layer twice.
+    The run sites compose it with the per-repository mapping
+    (``recorded(run) or land.test_python(wt, run)``), which is exactly what
+    :func:`for_run` answers with a worktree -- so the interpreter a path runs
+    is the one :func:`resolved` checked.
     """
     return _field(run, "test_python")
 
 
-def require(run: str = "") -> str:
-    """``for_run(run)``, or raise :class:`InterpreterUnavailable` naming it.
+def require(run: str = "", wt=None) -> str:
+    """``for_run(run, wt)``, or raise :class:`InterpreterUnavailable` naming it.
 
     For callers whose NOT MEASURED channel is an exception (``landcheck.run``
     already reports any exception from the duty as "no verdict: ... -- NOT
     measured"): raising puts the interpreter's name in that sentence without a
     branch of its own.
     """
-    python = for_run(run)
+    python = for_run(run, wt)
     why = refusal(python)
     if why:
         raise InterpreterUnavailable(why)

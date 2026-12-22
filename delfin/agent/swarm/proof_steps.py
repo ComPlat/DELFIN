@@ -58,17 +58,13 @@ def runner(wt, run: str, caged_pytest):
         if not tests:
             return {}
         # The interpreter is the RUN's first (the choice recorded where the
-        # run started, gate_python._field), else the per-repository mapping
-        # (``land.test_python``, which falls back to ``land.PYCI``) -- and a
-        # broken choice is refused, never swapped for another
-        # (gate_python.refusal). Interpreter and cage compose in one
-        # statement: the scan pins "a pytest run on the repository's
-        # interpreter without its variables" as the defect.
-        python, cage = (gate_python._field(run, "test_python") or land.test_python(wt, run),
-                        land.test_cage(wt, run))
-        why = gate_python.refusal(python)
-        if why:
-            raise gate_python.InterpreterUnavailable(why)
+        # run started), else the per-repository mapping (``land.test_python``,
+        # which falls back to ``land.PYCI``) -- and a broken choice is
+        # refused, never swapped for another (gate_python.require).
+        # Interpreter and cage compose in one statement: the scan pins "a
+        # pytest run on the repository's interpreter without its variables"
+        # as the defect.
+        python, cage = (gate_python.require(run, wt), land.test_cage(wt, run))
         got = caged_pytest(python, Path(tree), list(tests), tag=tag,
                            limit=limit, **cage)
         missing = [n for n in expect if not landcheck.subtree_case(got, n)]

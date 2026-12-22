@@ -1116,12 +1116,12 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     base_tree: str = ""
     # The RUN's interpreter ("red on the base, green here" needs it; a
     # repository's own env is not this host's): the run's recorded choice
-    # wins, else the per-repository mapping; refused, never swapped.
-    python, unusable = gate_python.resolved(run)
-    if unusable:
-        return f"proof not measured: {unusable}"
+    # wins, else the per-repository mapping; checked as run, never swapped.
     from .branch_cage import CageUnavailable
     try:
+        python, unusable = gate_python.resolved(run, wt)
+        if unusable:
+            return f"proof not measured: {unusable}"
         for r in rows:
             pkg, test = r["item"], r["test"]
             why_cell = _proof_cell_refusal(Path(wt), test)
@@ -1245,7 +1245,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # The RUN's interpreter, never swapped: a repository whose tests need its
     # own environment dies at collection on this host (measured 2026-12-11:
     # pytest exit 4, reported as the branch's own failure); recorded wins, else the mapping.
-    python, unusable = gate_python.resolved(run)
+    python, unusable = gate_python.resolved(run, wt)
     if unusable:
         return {"ok": False, "why": f"the tests were not run: {unusable}",
                 "tests": tests, "seconds": round(time.monotonic() - started, 1),
@@ -1335,9 +1335,9 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             on_base: dict[str, str] = {}
             if on_base_side:
                 run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                        *harness_pytest_args(report_dir, base_tree),
+                                 *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
-                        base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
+                                base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
                 if not _junit_counts(base_report)[0]:
                     return {"ok": False,
                             "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
@@ -2531,7 +2531,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    python, unusable = gate_python.resolved(run)
+    python, unusable = gate_python.resolved(run, wt)
     if unusable:
         return False, f"the branch's tests were not run: {unusable}"
     for py, group, cage in ((gate_python.recorded(run) or test_python(wt, run), main_tests, lambda: test_cage(wt, run)), (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):

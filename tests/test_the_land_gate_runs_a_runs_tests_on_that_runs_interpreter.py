@@ -515,3 +515,58 @@ def test_a_broken_recorded_interpreter_is_refused_by_every_gate_path(planted, tm
     assert called == [], (
         f"runner caged a pytest run anyway ({called}): a broken interpreter "
         "was used instead of refused")
+
+
+# -- a run that records none: the per-repository mapping is what is checked and run --
+#
+# ``land_routes.test_python`` maps a repository to its own interpreter
+# (``agent.swarm.test_python_by_repo``). A run that records no interpreter of
+# its own must be measured on THAT answer by every gate path, and the refusal
+# must be asked of the interpreter the path then runs -- not of ``land.PYCI``.
+
+
+def _mapped_run(planted, monkeypatch, interpreter: Path) -> None:
+    """A run with no recorded interpreter whose repository the mapping names."""
+    (planted["root"] / RUN).mkdir(parents=True, exist_ok=True)
+    st = {"repo": str(planted["repo"]),
+          "agents": {TID: {"worktree": str(planted["repo"]),
+                           "task": {"id": TID, "base": "origin/main"}}}}
+    (planted["root"] / RUN / "state.json").write_text(json.dumps(st))
+    monkeypatch.setitem(land._S, "test_python_by_repo",
+                        {str(planted["repo"]): str(interpreter)})
+
+
+def test_a_mapped_repository_is_measured_for_coverage_on_its_interpreter(
+        planted, capsys, monkeypatch):
+    """Failing input: a run that records no interpreter, in a repository the
+    operator's mapping names. Coverage must run on the mapped interpreter, as
+    it did before ``gate_python`` existed -- not on ``land.PYCI``."""
+    fake_py = _fake_interpreter(planted["root"] / "mapped-py")
+    _mapped_run(planted, monkeypatch, fake_py)
+    _branch(planted)
+    got = _land_pcov(capsys, monkeypatch, planted)
+    assert got["pytest_argv"], f"no coverage call ran at all: {got['seen']}"
+    wrong = [c[0] for c in got["pytest_argv"] if c[0] != str(fake_py)]
+    assert not wrong, (f"coverage ran on {wrong}, not on the mapped "
+                       f"interpreter {str(fake_py)!r}")
+
+
+def test_a_broken_mapped_interpreter_is_refused_not_run(planted, tmp_path,
+                                                         monkeypatch):
+    """Failing input: the mapping names an interpreter without pytest and the
+    run records none. ``check`` must refuse it by name ("not run"), never run
+    it and report the result as the branch's -- the refusal is asked of the
+    interpreter the path runs, not of ``land.PYCI``."""
+    no_pytest = tmp_path / "mapped-no-pytest"
+    no_pytest.write_text("#!/bin/sh\nexit 1\n")
+    no_pytest.chmod(0o755)
+    _mapped_run(planted, monkeypatch, no_pytest)
+    _branch(planted)
+    monkeypatch.setattr(land, "_swarm_settings",
+                        lambda: {"git_identity": {"email": "person@example.org"}})
+    ran: list[str] = []
+    monkeypatch.setattr(land, "_pytest_run",
+                        lambda py, wt, group, **kw: (ran.append(str(py)), (True, "ok"))[1])
+    ok, why = land.check(planted["repo"], "origin/main", run=RUN, tid=TID)
+    assert str(no_pytest) not in ran, f"the broken mapped interpreter was run: {ran}"
+    assert ok is False and str(no_pytest) in why and "not run" in why, (ok, why)

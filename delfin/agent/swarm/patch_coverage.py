@@ -411,7 +411,7 @@ def measure(wt: Path, base: str, *, run: str, timeout: int = 3600) -> tuple[str,
                                    timeout=timeout,
                                    run_branch_code=functools.partial(
                                        _land.run_branch_code, **_land.test_cage(wt, run)),
-                                   python=gate_python.require(run))
+                                   python=gate_python.require(run, wt))
         parsed = (None if cov is None
                   else report_block(uncovered_changed_lines(changed, cov),
                                     base, measured=True))
