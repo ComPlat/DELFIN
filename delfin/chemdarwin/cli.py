@@ -6,8 +6,12 @@ console script carries the other two ``chemdarwin`` verbs, ``oracle`` and
 ``bench``, and one entry point per verb is the rule — see
 ``docs/design/chemdarwin.md``.) This module owns the argument surface for the
 subcommand: ``--oracle`` (a registered oracle name), ``--budget`` (the hard
-call budget), ``--seed`` (the run's RNG seed) and ``--out`` (the output
-directory; ``run.json`` is written there).
+call budget), ``--seed`` (the run's RNG seed), ``--out`` (the output
+directory; ``run.json`` is written there) and ``--manifest`` (the campaign
+manifest of ``campaign.py``: validated without defaults, frozen as
+``campaign_freeze.json`` BEFORE the first measurement, its hash recorded in
+``run.json``; an incomplete manifest or one edited after the record was
+written refuses the run with exit code 4 and names the fields).
 
 The record written here is the package's ``run.json`` — the same schema
 ``tests/test_chemdarwin_conformance.py`` checks.
@@ -18,8 +22,11 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import sys
 from pathlib import Path
 
+from .campaign import (ManifestError, check_existing_record, freeze_manifest,
+                       manifest_from_file, manifest_hash, validate_manifest)
 from .run import Run, RunConfig, run_record
 
 
@@ -39,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    run.add_argument("--manifest", default=None,
+                     help="campaign manifest JSON file: validated field "
+                          "by field, frozen as campaign_freeze.json before "
+                          "the first measurement, and its hash recorded in "
+                          "run.json; a manifest that does not match the "
+                          "hash already recorded in --out refuses the run")
     return parser
 
 
@@ -46,6 +59,19 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    # The manifest is loaded and validated BEFORE anything is created or
+    # built: an incomplete or corrupt manifest refuses with exit 4 and
+    # names every missing field, and the refusal leaves no directory and no
+    # freeze behind -- a campaign that was never declared measured nothing.
+    campaign = None
+    campaign_digest = ""
+    if args.manifest is not None:
+        try:
+            campaign = validate_manifest(manifest_from_file(args.manifest))
+            campaign_digest = manifest_hash(campaign)
+        except ManifestError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 4
     # Made before the run, not after: an oracle that runs a binary writes the
     # geometry and its output into this directory while it measures, so
     # creating it at the end meant the first measurement had nowhere to go.
@@ -75,7 +101,26 @@ def run_cli(argv: list[str]) -> int:
     # Created only once the arguments were accepted: a refused command line
     # leaves no empty directory behind.
     out_dir.mkdir(parents=True, exist_ok=True)
+    # The campaign discipline, executed BEFORE the first measurement and in
+    # this order: an existing run record is vouched for first (a record
+    # written without the manifest cannot be overwritten), then the freeze
+    # file is written or verified. Both refusals exit 4 -- arguments that
+    # parse but describe a campaign that no longer matches its own record
+    # are not a usage mistake -- and both name the offending fields.
+    if campaign is not None:
+        try:
+            check_existing_record(out_dir, campaign, campaign_digest)
+            freeze_manifest(out_dir, campaign, campaign_digest)
+        except ManifestError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 4
     record = run.execute()
+    if campaign is not None:
+        # The record testifies to the manifest it ran under: the digest for
+        # byte comparison, the full manifest so a later refusal can NAME the
+        # field that moved. run_record sorts keys, so this stays deterministic.
+        record["campaign_manifest_hash"] = campaign_digest
+        record["campaign_manifest"] = campaign
     path = run_record(record, out_dir)
     # The evidence record behind each occupied cell: written by the run,
     # readable without it. A reader (or a later operator) takes the
@@ -90,7 +135,7 @@ def run_cli(argv: list[str]) -> int:
         # measure. Exit 3, the code the `oracle` verb uses for the same case.
         reason = next((f["reason"] for f in record.get("failures") or []
                        if f.get("stage") == "oracle"), "no measurement")
-        print(f"SKIPPED: {reason}", file=__import__("sys").stderr)
+        print(f"SKIPPED: {reason}", file=sys.stderr)
         return 3
     return 0
 
