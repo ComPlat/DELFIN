@@ -1,0 +1,63 @@
+{
+  "B3LYP": {
+    "summary": "Global hybrid GGA, the 0.25-exchange default for ground-state DFT; set with functional=B3LYP."
+  },
+  "PBE0": {
+    "summary": "Global hybrid PBE with 25% exact exchange; DELFIN's default functional.",
+    "aliases": ["default functional"]
+  },
+  "WB97X-D3BJ": {
+    "summary": "Range-separated hybrid with D3(BJ) dispersion; the range-separated pick for excited states and CT."
+  },
+  "CAM-B3LYP": {
+    "summary": "Long-range-corrected hybrid (0.65 HF at long range); holds charge-transfer states together."
+  },
+  "def2-SVP": {
+    "summary": "Split-valence double-zeta with polarization; DELFIN's default geometry basis.",
+    "aliases": ["default basis"]
+  },
+  "def2-TZVP": {
+    "summary": "Triple-zeta with polarization on the valence; the single-point default after SVP geometry."
+  },
+  "ma-def2-TZVP": {
+    "summary": "Minimal-Aug triple-zeta; diffuse functions for anions and dipole-bound states.",
+    "aliases": ["diffuse basis"]
+  },
+  "D3BJ": {
+    "summary": "D3 dispersion with Becke-Johnson damping; set with disp_corr=D3BJ.",
+    "aliases": ["dispersion"]
+  },
+  "D4": {
+    "summary": "D4(0) dispersion, charge-aware; set with disp_corr=D4."
+  },
+  "%scf": {
+    "summary": "SCF settings block: convergence strategy, damping, smearing; DELFIN merges it per job.",
+    "aliases": ["scf block", "convergence"]
+  },
+  "%geom": {
+    "summary": "Geometry block: coordinates, constraints, end; holds the opt/freq driver settings.",
+    "aliases": ["geometry block"]
+  },
+  "%pal": {
+    "summary": "Parallel block: ncores and each core's memory; DELFIN writes it from PAL and maxcore."
+  },
+  "%maxcore": {
+    "summary": "One-line memory setting (MB per core); DELFIN writes it from the CONTROL maxcore key.",
+    "aliases": ["memory", "ram"]
+  },
+  "%tddft": {
+    "summary": "TD-DFT block: nroots, tda, maxdim; the excited-state settings the Builder writes from ESD.",
+    "aliases": ["tddft block", "cis"]
+  },
+  "%eprnmr": {
+    "summary": "EPR/NMR block: g-tensors, shieldings, spin-spin couplings.",
+    "aliases": ["epr", "nmr"]
+  },
+  "%cpcm": {
+    "summary": "Conductor-like screening model block; DELFIN runs it when solvent is set (implicit solvation).",
+    "aliases": ["solvation", "cpcm block"]
+  },
+  "%elprop": {
+    "summary": "Property block: dipole, polarizability and second-order response settings."
+  }
+}

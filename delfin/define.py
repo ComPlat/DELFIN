@@ -118,11 +118,6 @@ ORCA base overrides (optional):
 keyword:basename=[]
 additions:basename=[]
 ---------------------------------
-CO2 Coordination:
-----------
-co2_coordination=off
-co2_species_delta=0
-------------------------------------------------------
 calc_prop_of_interest=no
 properties_of_interest=IP,EA
 reorganisation_energy=lambda_p,lambda_m
@@ -257,26 +252,6 @@ MANTA_ENERGY_WINDOW=25.0
 MANTA_PARALLEL_JOBS=auto
 MANTA_TIME_BUDGET=3600
 ------------------------------------------------------
-xTB Hyperpolarizability (sTD-DFT-xTB):
-----------
-hyperpol_xTB=no
-hyperpol_xTB_xyz=start.txt
-hyperpol_xTB_preopt=none
-hyperpol_xTB_engine=std2
-hyperpol_xTB_bfw=no
-hyperpol_xTB_wavelengths=
-hyperpol_xTB_energy_window=15.0
-------------------------------------------------------
-xTB TADF Screening:
-----------
-tadf_xTB=no
-tadf_xTB_xyz=start.txt
-tadf_xTB_preopt=none
-tadf_xTB_excited_method=stda
-tadf_xTB_bfw=no
-tadf_xTB_energy_window=10.0
-tadf_xTB_run_t1_opt=yes
-------------------------------------------------------
 Thermodynamics:
 ----------
 thermodynamics=no
@@ -394,11 +369,6 @@ ORCA base overrides (optional):
 keyword:basename=[]
 additions:basename=[]
 ---------------------------------
-CO2 Coordination:
-----------
-co2_coordination=off
-co2_species_delta=0
-------------------------------------------------------
 calc_prop_of_interest=no
 properties_of_interest=IP,EA
 reorganisation_energy=lambda_p,lambda_m
@@ -503,26 +473,6 @@ max_recovery_attempts=3
 enable_adaptive_parallelism=yes
 enable_performance_metrics=yes
 ------------------------------------------------------
-xTB Hyperpolarizability (sTD-DFT-xTB):
-----------
-hyperpol_xTB=no
-hyperpol_xTB_xyz=start.txt
-hyperpol_xTB_preopt=none
-hyperpol_xTB_engine=std2
-hyperpol_xTB_bfw=no
-hyperpol_xTB_wavelengths=
-hyperpol_xTB_energy_window=15.0
-------------------------------------------------------
-xTB TADF Screening:
-----------
-tadf_xTB=no
-tadf_xTB_xyz=start.txt
-tadf_xTB_preopt=none
-tadf_xTB_excited_method=stda
-tadf_xTB_bfw=no
-tadf_xTB_energy_window=10.0
-tadf_xTB_run_t1_opt=yes
-------------------------------------------------------
 Thermodynamics:
 ----------
 thermodynamics=no
@@ -541,6 +491,127 @@ thdy_preopt=[xtb|none|crest|goat]
 NEW_TEMPLATE_READY = False
 
 TEMPLATE = NEW_TEMPLATE if NEW_TEMPLATE_READY else TEMPLATE
+
+# ---------------------------------------------------------------------------
+# Small CONTROL templates for the independent calculation types.
+#
+# hyperpol_xTB and tadf_xTB run from their own block plus start.txt alone
+# (docs/CALC_TYPES_MAP.md): no method chain, so their dropdown entries get
+# a template of the structure steps 1-4, the block's own keys and the
+# resource keys, with method=none -- the value cli.py's method gate reads
+# to skip OCCUPIER/classic/manually (cli.py method_lower in
+# {'', 'none', 'esd'}).
+#
+# The blocks stay valid keys in the big templates above: an old CONTROL
+# that names hyperpol_xTB=yes next to method=OCCUPIER keeps running the
+# same way it always did.
+#: The structure head the small templates share: Solvation + steps 1-4,
+#: verbatim from NEW_TEMPLATE so the frames are built the same way.
+_SMALL_TEMPLATE_HEAD = """input_file=input.txt
+NAME=
+SMILES=
+charge=[CHARGE]
+------------------------------------------------------
+Solvation:
+----------
+implicit_solvation_model=CPCM
+solvent=[SOLVENT]
+------------------------------------------------------
+1) Structure: SMILES -> 3D frames
+----------
+PRESET=STANDARD
+smiles_converter=[AUTO|BEST|MANTA|RXEMBED|MOLASSEMBLER|ARCHITECTOR|MOLSIMPLIFY|MACE|METALLOGEN|MECOBI|QUICK|NORMAL]
+------------------------------------------------------
+2) WEDDELL: the judge picks the frames
+----------
+SELECTION=[WEDDELL|NONE]
+SELECTION_SCOPE=[ISOMERS_CONFORMERS|ONE|BEST_ISOMER|ALL_ISOMERS]
+SELECTION_TOP_K=
+SELECTION_CONFORMERS_PER_ISOMER=
+------------------------------------------------------
+3) GUPPY: xTB on the picked frames
+----------
+GUPPY_METHOD=[XTB2|GXTB|XTB1|XTB0|XTBFF|none]
+GUPPY_OPT=[held_shell|free|none]
+GUPPY_KEEP=
+------------------------------------------------------
+4) Global optimisation of the winner -> start.txt
+----------
+global_optimizer=[none|GOAT|CREST]
+global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+------------------------------------------------------
+5) Calculation
+------------------
+method=none
+------------------------------------------------------
+"""
+
+#: The resource keys both small templates carry (the block runners read PAL
+#: and maxcore through _resolve_pipeline_job_limits). PAL/maxcore name what
+#: the submit path actually runs (RESOURCE_DEFAULTS in
+#: delfin/dashboard/submit_form.py: 4 cores / 2000 MB -- the deliberate xTB
+#: default), so the shown CONTROL matches the submitted one instead of
+#: promising 48/4500 that _submit_single overwrites.
+_SMALL_TEMPLATE_RESOURCES = """------------------------------------------------------
+Resource Settings:
+----------
+PAL=4
+maxcore=2000
+parallel_workflows=yes
+pal_jobs=4
+orca_parallel_strategy=auto
+enable_job_timeouts=no
+job_timeout_hours=36
+------------------------------------------------------
+"""
+
+#: xTB Hyperpolarizability: the sTD-DFT-xTB run on start.txt.
+HYPERPOL_XTB_TEMPLATE = _SMALL_TEMPLATE_HEAD + """xTB Hyperpolarizability (sTD-DFT-xTB):
+----------
+hyperpol_xTB=yes
+hyperpol_xTB_xyz=start.txt
+hyperpol_xTB_preopt=none
+hyperpol_xTB_engine=std2
+hyperpol_xTB_bfw=no
+hyperpol_xTB_wavelengths=1064,532
+hyperpol_xTB_energy_window=15.0
+------------------------------------------------------
+""" + _SMALL_TEMPLATE_RESOURCES
+
+#: xTB TADF screening: the sTDA/sTD-DFT run on start.txt.
+TADF_XTB_TEMPLATE = _SMALL_TEMPLATE_HEAD + """xTB TADF Screening:
+----------
+tadf_xTB=yes
+tadf_xTB_xyz=start.txt
+tadf_xTB_preopt=none
+tadf_xTB_excited_method=stda
+tadf_xTB_bfw=no
+tadf_xTB_energy_window=10.0
+tadf_xTB_run_t1_opt=yes
+------------------------------------------------------
+""" + _SMALL_TEMPLATE_RESOURCES
+
+#: CO2 coordination: the FULL normal template with the CO2 keys as a block
+#: at the bottom (the CO2 workspace is recovered from the OCCUPIER chain's
+#: outputs, so the whole chain has to run). The normal template no longer
+#: carries the CO2 block -- the keys live only in this entry's template,
+#: appended as a block in the approved style. method becomes OCCUPIER
+#: because the CO2 setup reads spin and geometry artifacts only the
+#: OCCUPIER phase writes (.delfin_occ_auto_state.json,
+#: <species>_OCCUPIER/OCCUPIER.txt, job_dir/<species>.xyz); a classic run
+#: spends the whole DFT chain and still aborts the CO2 setup with "Could
+#: not determine multiplicity".
+CO2_COORDINATION_TEMPLATE = (NEW_TEMPLATE if NEW_TEMPLATE_READY else TEMPLATE)
+CO2_COORDINATION_TEMPLATE = re.sub(
+    r"(?m)^method=.*$", "method=OCCUPIER",
+    CO2_COORDINATION_TEMPLATE)
+CO2_COORDINATION_TEMPLATE += """
+CO2 Coordination:
+----------
+co2_coordination=on
+co2_species_delta=0
+------------------------------------------------------
+"""
 # -------------------------------------------------------------------------------------------------------
 def _is_coordinate_line(line: str) -> bool:
     """True if `line` looks like an XYZ atom row: 'El x y z' (≥3 numeric cols)."""

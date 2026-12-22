@@ -51,6 +51,23 @@ def labelled(label: str, is_edited: bool) -> str:
     return edited(label) if is_edited else unedited(label)
 
 
+def mark_edited_block(blocks_text: str, idx: int,
+                       parse: Callable[[str], list],
+                       render: Callable[[list], str]) -> str:
+    """Mark the block at *idx* edited, the Builder's frame path.
+
+    The Builder parses its named XYZ blocks and renders them back; this
+    writes ``edited()`` into the block's comment so the stepper reads it.
+    The parse/render pair stays with the tab -- the mark is what two tabs
+    share.
+    """
+    records = parse(blocks_text)
+    if not records or not 0 <= idx < len(records):
+        return blocks_text
+    records[idx]['comment'] = edited(str(records[idx].get('comment') or ''))
+    return render(records)
+
+
 def numbered(index: int, label: str) -> str:
     """A frame as the stepper names it, with its number in front."""
     return f'{index + 1}. {label or f"Isomer {index + 1}"}'
