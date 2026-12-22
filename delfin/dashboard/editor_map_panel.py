@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import ipywidgets as widgets
 
+from . import editor_saddle_press as _press
 from . import gfn_optimize as _gfn
 from . import relaxed_map as _relaxed_map
 
@@ -124,8 +125,7 @@ class MapPanel:
         method, charge, uhf, solvent = h['settings']()
         if not xyz or not can_map(legs, method, h['how']()):
             return
-        if any(state.get(key) for key in ('scan_run', 'band_run', 'chain_run',
-                                          'saddle_run', 'path_run')):
+        if _press.busy(state):
             h['say']('Something is already running on this structure; let it '
                      'finish or stop it first.')
             return

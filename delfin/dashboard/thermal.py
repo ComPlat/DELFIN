@@ -326,8 +326,20 @@ def _barrier_parts(anchor_thermo, top_thermo):
     return g_top - g_foot, h_top - h_foot
 
 
+def standard_state_shift(kelvin, molecules=2):
+    """kcal/mol a barrier of *molecules* coming together loses from 1 atm to 1 M.
+
+    Each reactant beyond the first takes ``RT ln(c° R T / p°)`` with it: the
+    molar volume of an ideal gas at 1 atm and *kelvin*, in litres (24.46 at
+    298.15 K, so 1.89 kcal/mol for a bimolecular step there).  Zero for one.
+    """
+    litres = 0.0820573661 * float(kelvin)
+    return (max(int(molecules), 1) - 1) * _GAS_CONSTANT * float(kelvin) \
+        * math.log(litres)
+
+
 def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
-                         imag_cm=None, linear=False):
+                         imag_cm=None, linear=False, molecules=1):
     """What the barrier is at the temperature it was measured at, or ''.
 
     The one line a user of the wall needs when the structure is standing
@@ -337,7 +349,10 @@ def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
         (Wigner) 1.97
 
     -- the Eyring number, the enthalpy rise beside it, and what tunnelling
-    takes back, in the order a chemist reads them.  The second number is
+    takes back, in the order a chemist reads them.  *molecules* is the
+    number of separate molecules the reactant side holds: for two or more the
+    sentence adds what the 1 M standard state would take off
+    (:func:`standard_state_shift`).  The second number is
     dH‡, not dE‡: the thermo dict carries H and G but no electronic energy,
     and an enthalpy labelled as the electronic rise would differ from it by
     the zero-point and heat terms without saying so.
@@ -371,10 +386,13 @@ def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
     barrier = parts[0] * HARTREE_TO_KCAL_MOL
     rise_e = parts[1] * HARTREE_TO_KCAL_MOL
     warmth = float(top_thermo['kelvin'])
-    # 1 atm standard state (xtb's); a bimolecular step quoted at 1 M is
-    # 1.89 kcal/mol lower at 298 K.
+    # 1 atm standard state (xtb's ideal gas).
     said = (f'dG‡ = {barrier:.1f} kcal/mol at {warmth:g} K, 1 atm '
             f'(dH‡ = {rise_e:.1f})')
+    if int(molecules) >= 2:
+        said += (f'; the standard state is 1 atm, and for these {molecules} '
+                 f'molecules coming together 1 M would lower dG‡ by '
+                 f'{standard_state_shift(warmth, molecules):.2f} kcal/mol')
     if linear:
         # Measured against ORCA's QRRHO on the same geometries: xtb's
         # thermo for linear HCN and HCCH is 3.7 and 3.0 kcal/mol off, where
