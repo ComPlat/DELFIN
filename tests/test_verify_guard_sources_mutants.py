@@ -40,6 +40,12 @@ TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec
 ENERGY_LINE = 3
 ANSWER = "The final energy is -1234.5678 Eh."
 
+#: The absolute-floor boundary: for a 0.0 Eh claim, reach = max(0 * 1e-4,
+#: 5e-3) = 0.005, and a tool returning exactly 0.005 sits at
+#: abs(0.005 - 0.0) == 0.005 in binary floating point.
+FLOOR_OUT = "FINAL SINGLE POINT ENERGY      0.005\n"
+FLOOR_ANSWER = "The final energy is 0.0 Eh."
+
 
 @pytest.fixture(autouse=True)
 def _module_required():
@@ -154,18 +160,25 @@ def test_place_matches_within_tolerance_and_none_outside(tmp_path):
     # out of tolerance: no placement
     assert module.place(-9999.0) is None
     assert module.place(-1234.567891234 + 0.5) is None
-    # boundary: diff == reach exactly. reach = max(|-1234.5678| * 1e-4,
-    # 5e-3) = 0.12345678; the mutant '<' refuses this figure and place()
-    # returns None, so the exact branch the operator flips is asserted.
-    boundary = -1234.5678 - 0.12345678
-    at_bound = module.place(boundary)
-    assert at_bound is not None, "boundary figure must place under <="
-    assert at_bound.value == -1234.567891234
-    assert at_bound.line == ENERGY_LINE
-    assert at_bound.where == "tol.out"
-    # just outside the reach by one 1e-9 step: must refuse under both
-    # spellings, so the assertion above is the boundary and not a slack one.
-    assert module.place(boundary - 1e-3) is None
+    # boundary: diff == reach exactly. place() takes reach from the CLAIM
+    # value, so equality lives on the absolute floor: a 0.0 Eh claim has
+    # reach = max(0 * 1e-4, 5e-3) = 0.005, and a tool that returned exactly
+    # 0.005 sits at abs(0.005 - 0.0) == 0.005. Under '<=' it places; the
+    # swap_operator mutant '<' refuses it and the answer says untraced.
+    floor_out = tmp_path / "floor.out"
+    floor_out.write_text(FLOOR_OUT)
+    floor_result, floor_call = _numbered(FLOOR_OUT, floor_out)
+    floor_answer = _turn(FLOOR_ANSWER, floor_result, tmp_path,
+                         call=floor_call)
+    assert "floor.out:1" in floor_answer, floor_answer
+    assert "untraced" not in floor_answer, floor_answer
+    at_floor = module.place(0.0)
+    assert at_floor is not None, "boundary figure must place under <="
+    assert at_floor.value == 0.005
+    assert at_floor.line == 1
+    # outside the reach by 0.001: refused under both spellings, so the
+    # assertion above is the boundary itself and not a slack one.
+    assert module.place(0.011) is None
 
 
 # ---------------------------------------------------------------------------
