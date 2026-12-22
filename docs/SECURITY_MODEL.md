@@ -808,7 +808,16 @@ Two guards complete the Linux mechanisms:
   every agent child gets an environment without provider keys and secrets
   (`api_client._scrubbed_bash_env`). MCP servers and hooks get the same
   environment plus only the variables their own entry names in `env`
-  (`api_client._configured_child_env`).
+  (`api_client._configured_child_env`). A stdio MCP server entry that also
+  declares where a credential is spent (`"inject": {"NAME": {"url": ...,
+  "header": ..., "form": ..., "routes": [...]}}`) gets a placeholder under
+  `NAME` instead of the value: the real-run cage's injecting forwarder
+  (`swarm.branch_cage`, the one injection mechanism) runs in the agent
+  process, the server's proxy variables lead to it, and it adds the
+  credential only on the declared destination's routes; every other
+  destination is refused there, and an answer carrying the value back is
+  not relayed (`mcp_credentials`). An entry it cannot hold does not start;
+  the value is never put into the server's environment instead.
 
 The credential store is the operating system's keyring (macOS Keychain,
 Secret Service, Windows Credential Manager, through the optional `keyring`
