@@ -45,6 +45,7 @@ from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
 from . import saddle_joins as _saddle_joins
+from . import editor_download as _editor_download
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -1163,11 +1164,10 @@ class Editor:
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
                 'weddell_stop_button',
                 'weddell_smiles', 'weddell_output',
-                'convert_smiles_button',
+                'convert_smiles_button', 'xyz_download_btn',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
-                'xyz_download_btn',
                 # The one-line constructor preview shown under the SMILES.
                 'constructor_preview_label',
                 # The way in for a drawing that came from somewhere else --
@@ -5825,10 +5825,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return None
         return max(0.5, share * _gfn.A_BOND_HOLDS)
 
-    #: What the live hand's follower has learnt about this structure's
-    #: curvature, kept between the answers of a drag.  It checks for itself
-    #: that an answer continues the walk it was learnt on and starts afresh
-    #: otherwise, so one per editor is enough -- see climb.SteerMemory.
+    #: The live hand's learnt curvature, one per editor (climb.SteerMemory).
     steer_memory = _climb.SteerMemory()
 
     def _live_force():
@@ -10299,11 +10296,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # it, not one of the frames along the way.  A round that carries the
         # same press on does not take a second one: Undo after it should reach
         # the geometry the user pressed on, not the round before last.
-        # A minimise the release itself started is the end of the drag, not
-        # an action of its own: the drag's step was taken at the grab, from
-        # the picture before the hand, and one Undo goes back there.  As a
-        # second step it made Undo stop half way -- on the strained geometry
-        # the hand had left, which nobody chose -- and needed a second press.
         if not carrying_on and not state.get('optimise_from_release'):
             _remember('an optimisation')
 
@@ -10415,16 +10407,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             xyz, method, charge=charge, should_stop=_stopped,
                             timeout=None, on_frames=_push_frames,
                             constraints=held, topology=perceived, solvent=wet,
-                            solvation_model=model,
-                            level=_gfn.OPTIMISE_LEVEL)
+                            solvation_model=model, level=_gfn.OPTIMISE_LEVEL)
                     elif gfn:
                         outcome = _gfn.optimize_with_gfn(
                             xyz, method, charge=charge, uhf=uhf,
                             should_stop=_stopped, timeout=None,
                             constraints=held, topology=perceived, solvent=wet,
-                            solvation_model=model,
-                            on_frames=_push_frames if position == 0 else None,
-                            level=_gfn.OPTIMISE_LEVEL)
+                            solvation_model=model, level=_gfn.OPTIMISE_LEVEL,
+                            on_frames=_push_frames if position == 0 else None)
                     else:
                         # The held values, in the only terms a force field
                         # here has.  RDKit's UFF takes AddFixedPoint and Open
@@ -11801,13 +11791,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # undoes everything since, and the earliest is what the user would
             # look for. Overwriting the name here lost "the structure as it
             # was loaded" the first time anything happened at all.
-            #
-            # Named after the first *and* the later ones, though: a drag
-            # straight after switching Settle on shares that switch's picture,
-            # and Undo then said "Took back: switching the continuous
-            # relaxation on" -- the switch stayed on and what came off was the
-            # drag, which the sentence did not mention.  The entry the
-            # structure arrived as keeps its own name: it is what Reset is.
             named = str(last.get('what') or '')
             if (same and not carrying_on and len(history) > 1
                     and str(what) not in named.split(' and ')):
@@ -17836,13 +17819,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('chain_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
-            # Which reaction the saddle belongs to, asked here off the page's
-            # thread: one imaginary mode alone does not say it is the one
-            # between the marks (see saddle_joins).
-            joins = (_saddle_joins.connects(
-                found['xyz'], ends[0], ends[1], method, charge=charge,
-                uhf=uhf, solvent=wet)
-                if found.get('ok') and found.get('xyz') else None)
+            joins = _saddle_joins.checked(found, ends, method, charge=charge,
+                                          uhf=uhf, solvent=wet)
 
             def _done():
                 state['chain_run'] = False
@@ -17879,8 +17857,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 lines.append(f'{found["status"]} '
                              f'{found["seconds"]:.1f} s for the pair.')
                 lines.extend(said['lines'])
-                if joins is not None and said['first_order']:
-                    lines.append(_saddle_joins.sentence(joins))
+                lines.extend(_saddle_joins.lines_for(joins, said['first_order']))
                 if rows:
                     # One step for the whole chain, which Undo takes back
                     # whole: two structures went in and one came out, and
@@ -18007,13 +17984,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('band_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
-            # Which reaction the saddle belongs to, asked here off the page's
-            # thread: one imaginary mode alone does not say it is the one
-            # between the marks (see saddle_joins).
-            joins = (_saddle_joins.connects(
-                found['xyz'], ends[0], ends[1], method, charge=charge,
-                uhf=uhf, solvent=wet)
-                if found.get('ok') and found.get('xyz') else None)
+            joins = _saddle_joins.checked(found, ends, method, charge=charge,
+                                          uhf=uhf, solvent=wet)
 
             def _done():
                 state['band_run'] = False
@@ -18039,8 +18011,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                   f'{found["reaction"]:+.1f} kcal/mol apart '
                                   'along it.')
                 lines.extend(said['lines'])
-                if joins is not None and said['first_order']:
-                    lines.append(_saddle_joins.sentence(joins))
+                lines.extend(_saddle_joins.lines_for(joins, said['first_order']))
                 if rows:
                     # One step for the whole band, which Undo takes back
                     # whole: two structures went in and one came out.
@@ -19344,14 +19315,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _THERMAL_QUANTITY_SHORT)
 
     def on_submit_thermal_question(change):
-        """Charge, multiplicity or solvent moved under a measured zero.
-
-        :func:`_thermal_budget` stops using the zero at once -- it was an
-        energy of another question -- but the line still said "Measuring from
-        this structure ... 22.3 kcal/mol to spend" until the next drag, so the
-        budget read as in force while it was not.  Said here, the moment the
-        box moves, with the way out.
-        """
+        """Say at once that a moved charge/mult/solvent voids the zero."""
         if change.get('name') != 'value' or not _thermal_live():
             return
         if state.get('thermal_e0') is None:
@@ -21134,19 +21098,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         layout=widgets.Layout(width='150px'), disabled=True,
     )
     xyz_copy_status = widgets.HTML(value='', layout=widgets.Layout(margin='0 0 0 6px'))
-    #: The same text Copy hands on, saved as a file by the browser (its usual
-    #: download folder).  It can be pressed exactly when Copy can: the one
-    #: follows the other's ``disabled``, so no place that enables or disables
-    #: Copy has to remember a second button.
-    xyz_download_btn = widgets.Button(
-        description='\u2b07 Download XYZ', button_style='success',
-        layout=widgets.Layout(width='150px'), disabled=True,
-        tooltip='Save the structure shown now as an .xyz file in the '
-                "browser's download folder",
-    )
-    xyz_copy_btn.observe(
-        lambda change: setattr(xyz_download_btn, 'disabled', change['new']),
-        names='disabled')
+    xyz_download_btn = _editor_download.download_button(
+        xyz_copy_btn, lambda: state['current_xyz_for_copy'].get('content'),
+        ctx.run_js, xyz_copy_status)
 
     isomer_prev_btn = widgets.Button(
         description='\u25c0', button_style='info',
@@ -21568,39 +21522,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         )
         ctx.run_js(js_code)
         xyz_copy_status.value = '<span style="color:#388e3c;">Copied to clipboard</span>'
-
-    def on_xyz_download(button):
-        """Hand the text Copy would copy to the browser as an .xyz file.
-
-        The name carries the local time to the second, so two downloads of
-        two states of the same molecule do not overwrite each other.
-        """
-        content = state['current_xyz_for_copy'].get('content')
-        if not content:
-            xyz_copy_status.value = '<span style="color:#d32f2f;">No XYZ to download</span>'
-            return
-        text = str(content)
-        if not text.endswith('\n'):
-            text += '\n'
-        js_code = (
-            "(function(){"
-            f"const text={json.dumps(text)};"
-            "const d=new Date();"
-            "const p=function(n){return String(n).padStart(2,'0');};"
-            "const name='delfin_structure_'+d.getFullYear()+p(d.getMonth()+1)"
-            "+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())"
-            "+p(d.getSeconds())+'.xyz';"
-            "const blob=new Blob([text],{type:'chemical/x-xyz'});"
-            "const url=URL.createObjectURL(blob);"
-            "const a=document.createElement('a');"
-            "a.href=url;a.download=name;a.style.display='none';"
-            "document.body.appendChild(a);a.click();"
-            "setTimeout(function(){document.body.removeChild(a);"
-            "URL.revokeObjectURL(url);},0);"
-            "})();"
-        )
-        ctx.run_js(js_code)
-        xyz_copy_status.value = '<span style="color:#388e3c;">Saved to downloads</span>'
 
     #: How the switches read on an editor that has just been built, taken from
     #: the widgets themselves rather than written down a second time. A
@@ -22311,7 +22232,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
 
     xyz_copy_btn.on_click(on_xyz_copy)
-    xyz_download_btn.on_click(on_xyz_download)
 
     convert_smiles_button.on_click(handle_convert_smiles)
     convert_smiles_quick_button.on_click(handle_convert_smiles_quick)
