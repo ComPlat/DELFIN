@@ -347,14 +347,22 @@ def test_findings_fail_closed_when_flags_missing():
 
 
 def test_stage_serve_path_reaches_serve_findings():
-    """The stage's serve path calls serve_findings: a caller, not a mention."""
+    """The stage's serve path calls serve_findings: a caller, not a mention.
+
+    The call is two hops since the budget extraction: ``_land_test_served``
+    calls ``selfreview.duty_findings`` (one line, stages.py's size row),
+    and ``duty_findings`` calls ``serve_findings``. Both hops asserted: a
+    mention of either name without the call would fail here.
+    """
     sr = _require_selfreview()
     import delfin.agent.swarm.stages as stages
     assert getattr(stages, "selfreview", None) is sr
     src = Path(stages.__file__).read_text()
-    assert "selfreview.serve_findings" in src
+    assert "selfreview.duty_findings" in src
     serve_src = src.split("def _land_test_served", 1)[1]
-    assert "serve_findings" in serve_src.split("def ", 1)[0]
+    assert "selfreview.duty_findings" in serve_src.split("def ", 1)[0]
+    sr_src = Path(sr.__file__).read_text()
+    assert "serve_findings(wt" in sr_src.split("def duty_findings", 1)[1].split("def ", 1)[0]
 
 
 def test_floor_is_a_tuple_of_suite_names():

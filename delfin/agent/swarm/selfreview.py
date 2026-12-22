@@ -574,6 +574,23 @@ def pre_floor() -> tuple[str, ...]:
     return tuple(pre_pr_check.INVARIANT_SUITES)
 
 
+def duty_findings(wt, got: dict, findings: list[str]) -> list[str]:
+    """Merge the final-tier lines into the duty's findings, fail-closed.
+
+    Extracted from ``stages._land_test_served`` (module budget: the ceiling
+    is not raised). A check that could not run arrives as a NOT-measured
+    line, never as silence; the base is the record's own -- the one the duty
+    measured against (``got["base"]``).
+    """
+    try:
+        findings.extend(serve_findings(wt, got.get("base") or "origin/main"))
+    except Exception as exc:
+        findings.append(f"the final-tier self-review could not run: "
+                        f"{type(exc).__name__}: {str(exc)[:200]}"
+                        " -- NOT measured, not clean")
+    return findings
+
+
 def serve_findings(wt, base: str, sources=None) -> list[str]:
     """The final-tier lines the stage merges into the duty's own findings.
 
