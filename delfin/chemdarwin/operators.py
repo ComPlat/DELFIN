@@ -212,6 +212,16 @@ class RuleSetMorphingOperator:
     rules: str = DEFAULT_RULES
     iterations = 3
     keep_rings = False
+    # How many products one proposal may produce before the engine stops.
+    # Not a taste: measured on this route with no ceiling, one proposal at
+    # iterations=3 produced 672033 raw products in 253 s for two usable
+    # children, and a budget-50 run spent its wall clock inside breeding
+    # instead of inside the oracle. The engine's heavy-atom cap bounds how
+    # big a product is, never how many there are, and every survivor of a
+    # round re-enters the next -- so the ceiling belongs here, where the
+    # run's work is paid for. The dashboard keeps no ceiling (None): a
+    # person waits for their own click, a GA run must not.
+    max_products = 200
 
     def apply(self, parents, rng):
         """Seed with parents[0], partner multi-reactant rules with the rest.
@@ -233,7 +243,8 @@ class RuleSetMorphingOperator:
         try:
             result = morphing.apply_rules(
                 seed.smiles, self.rules, iterations=self.iterations,
-                keep_rings=self.keep_rings, partners=partners_map)
+                keep_rings=self.keep_rings, partners=partners_map,
+                max_products=self.max_products)
         except ValueError as exc:
             raw = sum(getattr(exc, "counters", {}).values())
             return OperatorOutcome(raw=raw,

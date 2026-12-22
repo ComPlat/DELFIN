@@ -237,12 +237,23 @@ def _compile_filters(text, n_rules: int) -> list[list]:
     return compiled
 
 
+class _CeilingReached(Exception):
+    """Raised inside the morphing rounds when the product ceiling is hit.
+
+    Private: it never leaves :func:`apply_rules`, whose own ``except``
+    turns it back into a normal return. It exists because the ceiling must
+    stop the work and not only trim the answer, and the work happens four
+    loops deep.
+    """
+
+
 def apply_rules(
     seed_smiles: str, rxn_smarts: str, iterations: int = 1,
     keep_rings: bool = True, forbidden_patterns: str | None = None,
     protected_patterns: str | None = None, debug: bool = False,
     drop_fragmented: bool = True, drop_radicals: bool = True,
     max_growth_factor: float = 3.0, partners=None,
+    max_products: int | None = None,
 ) -> MorphingResult:
     """Apply the rule set to a seed, ``iterations`` rounds deep.
 
@@ -273,6 +284,18 @@ def apply_rules(
         drop_radicals: drop products with any radical electron.
         max_growth_factor: product heavy atoms capped at
             ``round(seed * factor)``; 0 or ``None`` disables the cap.
+        max_products: ceiling on how many surviving products one call may
+            produce. The heavy-atom cap bounds how BIG a product may get,
+            never how MANY there are, and every survivor of a round
+            re-enters the next one: measured on the GA route without a
+            ceiling, one proposal at ``iterations=3`` produced 672033 raw
+            products in 253 s for two usable children, so a run with a
+            budget of 50 spent its wall clock inside breeding instead of
+            inside the oracle and never finished. Reaching the ceiling ends
+            the call at once -- no further reaction is run -- and which
+            products come back is a function of the rule order alone, so
+            the run record stays reproducible. ``None`` (the dashboard's
+            behaviour) keeps every product, however long it takes.
         partners: optional mapping ``{rule line: (SMILES, ...)}``. For a
             rule that needs more reactants than one molecule supplies,
             each listed partner is run as second reactant against the
@@ -356,76 +379,91 @@ def apply_rules(
         "oversized": 0,
     }
 
+    cap = int(max_products) if max_products else None
+
     current = [base]
-    for _iter_num in range(max(1, int(iterations))):
-        next_round: list = []
-        for mol in current:
-            for rxn_idx, rxn in enumerate(rxns):
-                forb_comp = forbidden_compiled[rxn_idx] if rxn_idx < len(forbidden_compiled) else []
-                prot_comp = protected_compiled[rxn_idx] if rxn_idx < len(protected_compiled) else []
-                reactant_sets = [(Chem.Mol(mol),)]
-                reactant_sets += [(Chem.Mol(mol), Chem.Mol(pm))
-                                  for pm in partner_mols.get(rxn_idx, ())]
-                for reactants in reactant_sets:
-                    try:
-                        ps = rxn.RunReactants(reactants)
-                    except Exception:
-                        continue
-                    for p in ps:
-                        m = p[0]
+    try:
+        for _iter_num in range(max(1, int(iterations))):
+            next_round: list = []
+            for mol in current:
+                for rxn_idx, rxn in enumerate(rxns):
+                    forb_comp = forbidden_compiled[rxn_idx] if rxn_idx < len(forbidden_compiled) else []
+                    prot_comp = protected_compiled[rxn_idx] if rxn_idx < len(protected_compiled) else []
+                    reactant_sets = [(Chem.Mol(mol),)]
+                    reactant_sets += [(Chem.Mol(mol), Chem.Mol(pm))
+                                      for pm in partner_mols.get(rxn_idx, ())]
+                    for reactants in reactant_sets:
                         try:
-                            Chem.SanitizeMol(m)
+                            ps = rxn.RunReactants(reactants)
                         except Exception:
                             continue
-                        # Validity guards (relative to seed) – reject before
-                        # the product can enter next_round and seed the
-                        # following iteration.
-                        if drop_fragmented:
+                        for p in ps:
+                            m = p[0]
                             try:
-                                if len(Chem.GetMolFrags(m)) > seed_frags:
-                                    counters["fragmented"] += 1
-                                    continue
+                                Chem.SanitizeMol(m)
                             except Exception:
-                                pass
-                        if drop_radicals:
-                            try:
-                                if Descriptors.NumRadicalElectrons(m) > 0:
-                                    counters["radical"] += 1
-                                    continue
-                            except Exception:
-                                pass
-                        if max_heavy is not None:
-                            try:
-                                if m.GetNumHeavyAtoms() > max_heavy:
-                                    counters["oversized"] += 1
-                                    continue
-                            except Exception:
-                                pass
-                        # Dedup early via canonical SMILES (much faster than InchiKey)
-                        s = Chem.MolToSmiles(m, canonical=True, isomericSmiles=False)
-                        if s in seen:
-                            continue
-                        if forb_comp:
-                            if not check_forbidden_patterns(mol, m, None, debug=debug, _compiled=forb_comp):
-                                counters["filtered"] += 1
                                 continue
-                        if prot_comp:
-                            if not check_protected_patterns(mol, m, None, debug=debug, _compiled=prot_comp):
-                                counters["protected"] += 1
+                            # Validity guards (relative to seed) – reject before
+                            # the product can enter next_round and seed the
+                            # following iteration.
+                            if drop_fragmented:
+                                try:
+                                    if len(Chem.GetMolFrags(m)) > seed_frags:
+                                        counters["fragmented"] += 1
+                                        continue
+                                except Exception:
+                                    pass
+                            if drop_radicals:
+                                try:
+                                    if Descriptors.NumRadicalElectrons(m) > 0:
+                                        counters["radical"] += 1
+                                        continue
+                                except Exception:
+                                    pass
+                            if max_heavy is not None:
+                                try:
+                                    if m.GetNumHeavyAtoms() > max_heavy:
+                                        counters["oversized"] += 1
+                                        continue
+                                except Exception:
+                                    pass
+                            # Dedup early via canonical SMILES (much faster than InchiKey)
+                            s = Chem.MolToSmiles(m, canonical=True, isomericSmiles=False)
+                            if s in seen:
                                 continue
-                        if keep_rings:
-                            try:
-                                if (m.GetRingInfo().NumRings() != input_rings
-                                        or _count_aromatic_rings(m) != input_aromatic):
+                            if forb_comp:
+                                if not check_forbidden_patterns(mol, m, None, debug=debug, _compiled=forb_comp):
+                                    counters["filtered"] += 1
                                     continue
-                            except Exception:
-                                pass
-                        seen.add(s)
-                        out.append((s, m))
-                        next_round.append(m)
-        current = next_round
-        if not current:
-            break
+                            if prot_comp:
+                                if not check_protected_patterns(mol, m, None, debug=debug, _compiled=prot_comp):
+                                    counters["protected"] += 1
+                                    continue
+                            if keep_rings:
+                                try:
+                                    if (m.GetRingInfo().NumRings() != input_rings
+                                            or _count_aromatic_rings(m) != input_aromatic):
+                                        continue
+                                except Exception:
+                                    pass
+                            seen.add(s)
+                            out.append((s, m))
+                            next_round.append(m)
+                            # The ceiling, in the one place a product is
+                            # kept. Raised, not broken out of: the four
+                            # nested loops would need four breaks that all
+                            # say the same thing, and three of them could
+                            # be dropped without changing a single
+                            # returned product -- only the work spent
+                            # reaching it. One exception leaves the whole
+                            # nest at once, so no further reaction runs.
+                            if cap is not None and len(out) >= cap:
+                                raise _CeilingReached
+            current = next_round
+            if not current:
+                break
+    except _CeilingReached:
+        pass
 
     if not out:
         reasons = []
