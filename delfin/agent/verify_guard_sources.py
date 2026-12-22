@@ -129,17 +129,26 @@ def record_number_sources(output, *, source: str = "",
         added = 0
         for index, raw_line in enumerate(str(output or "").split("\n"), 1):
             grep_hit = _GREP_HIT_RE.match(raw_line)
+            line_where, text = where, raw_line
             if grep_hit:
                 # A grep hit is the file's own line, numbered by the file:
                 # parse the path and the line off the hit itself, the same
                 # way a read_file's numbered prefix is parsed back off.
-                where = _path_of(grep_hit.group("path")) or where
+                # The hit's path holds for that hit only: a later line of
+                # the same result is not from the file the hit named.
+                line_where = _path_of(grep_hit.group("path")) or where
                 line = int(grep_hit.group("line"))
+                text = grep_hit.group("text")
             else:
                 match = _NUMBERED_LINE_RE.match(raw_line)
                 line = int(match.group(1)) if match else index
-            for value in numbers_in(raw_line):
-                pool.append(NumberSource(value=value, where=where,
+                if match:
+                    text = raw_line[match.end(1):]
+            # The numbering prefix is the place, not a returned value: kept
+            # in the pool, a figure equal to a line number would be cited
+            # as read from that line.
+            for value in numbers_in(text):
+                pool.append(NumberSource(value=value, where=line_where,
                                          line=line, tool=tool))
                 added += 1
                 if len(pool) >= 20_000:
@@ -167,18 +176,25 @@ def place(value: float, *, pool: Optional[list[NumberSource]] = None
 
     The match is a number WITH a tolerance, not a run of digits: a rounded
     quote (``-1234.57`` for ``-1234.5678``) still finds its line, which is
-    the case a reader hits most often, and two energies a millihartree
-    apart do not collapse onto one reference.
+    the case a reader hits most often. Of the numbers within reach the
+    nearest is cited, so two energies a millihartree apart do not
+    collapse onto one reference.
     """
     try:
         entries = number_sources() if pool is None else pool
         reach = _tolerance(value)
         best: Optional[NumberSource] = None
+        best_key: tuple[float, bool] = (0.0, False)
         for entry in entries:
-            if abs(entry.value - value) <= reach:
-                # Prefer a placed line over a bare tool result.
-                if best is None or (entry.where and not best.where):
-                    best = entry
+            diff = abs(entry.value - value)
+            if diff <= reach:
+                # The NEAREST returned number, a placed line before a bare
+                # tool result at the same distance: the first one within
+                # reach would cite an early SCF iteration for a quoted
+                # final energy that sits a few lines below it.
+                key = (diff, not entry.where)
+                if best is None or key < best_key:
+                    best, best_key = entry, key
         return best
     except Exception:  # best-effort: a failed lookup reports untraced, which is
         return None    # the honest answer for a figure that could not be placed

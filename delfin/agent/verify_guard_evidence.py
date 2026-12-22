@@ -191,9 +191,22 @@ def record_keyed_values(output: Any, *, source: str = "") -> int:
         if pool is None:
             pool = {}
             _keyed_values.set(pool)
+        body = str(output or "")[:_TOOL_OUTPUT_SCAN_CHARS]
+        # WHERE the numbers sat, not only that they were returned. Rides
+        # on this call because it is the one place the engine hands over
+        # both the text the model saw and the call that produced it, so
+        # the answer can name a file and line without the recording path
+        # being taught a second time. Before the keyed-values cap: a full
+        # keyed pool must not turn every later figure untraced. Lazy
+        # import: this module is the base the provenance half reads from,
+        # and a module-level import would close the cycle.
+        try:
+            from . import verify_guard_sources as _sources
+            _sources.record_number_sources(body, source=source)
+        except Exception:  # best-effort: a lost place makes an answer say
+            pass           # untraced, never a wrong file:line
         if len(pool) >= MAX_KEYED_VALUES:
             return 0
-        body = str(output or "")[:_TOOL_OUTPUT_SCAN_CHARS]
         added = 0
 
         witness = _witness_of(source)
@@ -235,18 +248,6 @@ def record_keyed_values(output: Any, *, source: str = "") -> int:
             # stored `energy`. Both halves of that are needed — a shell
             # read of another folder's file yields no record id either.
             added += _record_recomputed_values(body, known, _add)
-        # WHERE those values sat, not only that they were returned. Rides
-        # on this call because it is the one place the engine hands over
-        # both the text the model saw and the call that produced it, so
-        # the answer can name a file and line without the recording path
-        # being taught a second time. Lazy import: this module is the base
-        # the provenance half reads from, and a module-level import would
-        # close the cycle.
-        try:
-            from . import verify_guard_sources as _sources
-            _sources.record_number_sources(body, source=source)
-        except Exception:  # best-effort: a lost place makes an answer say
-            pass           # untraced, never a wrong file:line
         return added
     except Exception:  # best-effort: a per-turn observation pool; losing entries makes a later scanner quieter, never a verdict cleaner
         return 0
@@ -393,21 +394,33 @@ def evidence_state() -> tuple:
     Used to carry a request's evidence into a turn the harness starts
     (a job wake-up), which runs on its own thread and therefore in a
     context whose variables start empty. Never raises.
+
+    The fourth element is the provenance pool of
+    :mod:`delfin.agent.verify_guard_sources`: a carried turn whose
+    numbers are grounded but whose places are not would mark every
+    grounded figure untraced.
     """
     try:
+        from . import verify_guard_sources as _sources
+        places = _sources._number_sources.get()
+    except Exception:  # best-effort: without the places a carried figure
+        places = None  # reads untraced; the grounding below is unaffected
+    try:
         return (_observed_numbers.get(), bool(_observed_complete.get()),
-                _keyed_values.get())
+                _keyed_values.get(), places)
     except Exception:
-        return (None, True, None)
+        return (None, True, None, None)
 
 
 def restore_evidence(state: tuple) -> None:
     """Install an ``evidence_state()`` value in this context. Never raises."""
     try:
-        pool, complete, keyed = state
+        pool, complete, keyed = state[:3]
         _observed_numbers.set(pool)
         _observed_complete.set(bool(complete))
         _keyed_values.set(keyed)
+        from . import verify_guard_sources as _sources
+        _sources._number_sources.set(state[3] if len(state) > 3 else None)
     except Exception:
         reset_observed_numbers()
         reset_keyed_values()

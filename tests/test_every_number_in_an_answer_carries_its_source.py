@@ -235,3 +235,69 @@ def test_a_grep_hit_carries_the_files_line_not_the_result_body(tmp_path):
     assert "Sources:" in answer, answer
     assert "cation.out:85" in answer, answer
     assert "cation.out:2" not in answer, answer
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: the cited line is the one the figure was read from.
+# ---------------------------------------------------------------------------
+def test_the_nearest_returned_number_is_cited_not_the_first_in_reach():
+    """An SCF iteration a few lines above the final energy is within the
+    guard's reach of it; the exact final value must be the one cited."""
+    module = _sources_module()
+    body = "\n".join(["10  ITER 1  -1234.48", "11  ITER 2  -1234.56",
+                      "12  FINAL SINGLE POINT ENERGY -1234.5678"])
+    module.record_number_sources(body, source='{"path": "/x/a.out"}')
+    assert "a.out:12" in module.answer_sources("E = -1234.5678 Eh.")
+
+
+def test_a_line_number_is_not_a_returned_value():
+    """The read_file numbering prefix names the place; a figure equal to
+    it must not be cited as read from that line."""
+    module = _sources_module()
+    body = "64  Electronic energy  -115.00000000\n70  Something  -114.9876"
+    module.record_number_sources(body, source='{"path": "/x/cation.out"}')
+    block = module.answer_sources("The barrier is 70 kcal/mol.")
+    assert "70 kcal/mol → untraced" in block, block
+
+
+def test_a_grep_hits_path_holds_for_that_hit_only():
+    module = _sources_module()
+    body = "/x/other.out:5: E -99.25\n-77.125"
+    module.record_number_sources(body, source='{"path": "/x/main.out"}')
+    assert "main.out:2" in module.answer_sources("E = -77.125 Eh.")
+
+
+def test_a_full_keyed_pool_still_records_the_place():
+    from delfin.agent import verify_guard_evidence as ev
+    module = _sources_module()
+    ev.reset_keyed_values()
+    ev._keyed_values.set({("r", f"f{i}"): [(1.0, "w")]
+                          for i in range(ev.MAX_KEYED_VALUES)})
+    try:
+        ev.record_keyed_values("12  FINAL SINGLE POINT ENERGY -99.1234",
+                               source='{"path": "/x/b.out"}')
+        assert "b.out:12" in module.answer_sources("E = -99.1234 Eh.")
+    finally:
+        ev.reset_keyed_values()
+
+
+def test_a_carried_turn_keeps_the_places_of_its_request():
+    """A harness turn restores the request's evidence on another context;
+    the places must come with the grounding, or every grounded figure of
+    that turn reads untraced."""
+    import contextvars
+    from delfin.agent import verify_guard_evidence as ev
+    module = _sources_module()
+    ev.reset_keyed_values()
+    ev.record_keyed_values("12  FINAL SINGLE POINT ENERGY -99.1234",
+                           source='{"path": "/x/b.out"}')
+    state = ev.evidence_state()
+
+    def _carried():
+        ev.restore_evidence(state)
+        return module.answer_sources("E = -99.1234 Eh.")
+
+    try:
+        assert "b.out:12" in contextvars.Context().run(_carried)
+    finally:
+        ev.reset_keyed_values()
