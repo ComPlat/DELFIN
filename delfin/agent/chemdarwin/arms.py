@@ -760,6 +760,12 @@ class GraphGaStrategy(_PoolStrategy):
     mutation, and admits the child to the population when measured
     (elitist, like upstream keeps its best).  It builds the same reporting
     archive and never searches from it.
+
+    Prior art: ``benchmark.GaStrategy`` is the benchmark's flat bit-vector
+    steady-state GA -- a different operator family (linear vs graph
+    crossover), a different domain, and a different archive contract.  It
+    is the benchmark's control arm, not a duplicate of this one and not
+    a candidate for reuse here.
     """
 
     name = GRAPH_GA
