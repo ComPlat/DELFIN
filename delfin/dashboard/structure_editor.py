@@ -45,6 +45,7 @@ from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
 from . import saddle_joins as _saddle_joins
+from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_download as _editor_download
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
@@ -3110,6 +3111,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: the mode, and nothing else on the row -- the group fits on its line
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
+    submit_map = _map_panel.MapPanel()
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
          submit_internal_btn, submit_hold_btn, submit_hold_mode,
@@ -3124,7 +3126,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
          submit_scan_dd, submit_scan_del,
          submit_scan_gear, submit_scan_whole, submit_scan_how,
          submit_scan_energy, submit_scan_back,
-         submit_scan_run_btn, submit_scan_price_btn],
+         submit_scan_run_btn, submit_scan_price_btn, submit_map.button],
         layout=widgets.Layout(
             gap='6px', align_items='center', flex_flow='row wrap',
             flex='0 1 auto', min_width='0', overflow='visible',
@@ -3425,7 +3427,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall,
+            submit_gfn_wall, submit_map.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -12856,6 +12858,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         showing_price = '' if _reprice_is_possible() else 'none'
         submit_scan_price_btn.layout.display = showing_price
         submit_scan_price_btn.disabled = not showing_price == ''
+        submit_map.refresh()
         # Kept in step for anything that still reads it -- the dropdown is off
         # the row, not out of the editor.
         options = [(_describe_leg(leg), str(n)) for n, leg in enumerate(legs)]
@@ -14393,8 +14396,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # pressed is cheaper than pressing it.
                 state['scan_became'] = _where_the_bonding_changed(path)
                 if not pushing:
-                    fell = _gfn.where_a_walk_jumped(
-                        [one[1] for one in path])
+                    fell = _gfn.where_a_walk_jumped([one[1] for one in path])
                     if fell is not None:
                         step = int(fell['step'])
                         fell['at'] = path[step][0]
@@ -14588,6 +14590,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # finder given the same structure twice has nothing to walk.
                 if began_at and path and came_to and came_to != began_at:
                     state['scan_ends'] = (began_at, came_to)
+                    _press.note_push(state, began_at, came_to, pushing and legs)
                 # The walk is reported whole; what is handed back is not.
                 #
                 # A path that climbs past the ceiling is exactly the answer a
@@ -15322,6 +15325,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if how == 'neb':
             _band_between(ends)
             return
+        if how == 'pushband':
+            _band_between(ends, pushed=state.get('scan_push'))
+            return
         _walk_the_path(ends, then_climb=(how == 'hand'))
 
     def _climb_from_here():
@@ -15575,6 +15581,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if len(ways) == 1 and not walking:
             submit_saddle_btn.description = (
                 f'To the saddle ({ways[0][0].replace("through ", "")})')
+        if str(submit_saddle_how.value) == 'pushband':
+            submit_saddle_btn.description = 'Band to the saddle'
         where = (starts[0][0] if len(starts) == 1
                  else 'wherever the box beside this says')
         submit_saddle_btn.tooltip = (
@@ -16143,6 +16151,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # it is not what to run first.
                     if chosen.lower() in _saddle.SADDLE_METHODS:
                         out.append(('through NEB-TS', 'neb'))
+                    if chosen.lower() in _saddle.SADDLE_METHODS and _press.pushed_to(
+                            state, start == 'scan' and _scan_ends_here()):
+                        out.append(('band from where the push landed', 'pushband'))
                     if chosen.lower() in _climb.CLIMB_METHODS:
                         out.append(('by hand', 'hand'))
                     if _gfn.is_gfn_method(chosen):
@@ -17821,6 +17832,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _set_mol_status, said, spinner=True))
             joins = _saddle_joins.checked(found, ends, method, charge=charge,
                                           uhf=uhf, solvent=wet)
+            warm = _press.free_energy_lines(
+                found, joins, ends[0], method, charge=charge, uhf=uhf,
+                solvent=wet, kelvin=submit_temperature.value)
 
             def _done():
                 state['chain_run'] = False
@@ -17858,6 +17872,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                              f'{found["seconds"]:.1f} s for the pair.')
                 lines.extend(said['lines'])
                 lines.extend(_saddle_joins.lines_for(joins, said['first_order']))
+                lines.extend(warm)
                 if rows:
                     # One step for the whole chain, which Undo takes back
                     # whole: two structures went in and one came out, and
@@ -17882,7 +17897,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_background(_work, 'The walk and the climb after it',
                           guards={'chain_run': False})
 
-    def _band_between(ends):
+    def _band_between(ends, pushed=None):
         """A nudged elastic band between the two ends, and the climb off it.
 
         The arbiter.  Everything else this press does is fast, and fast is
@@ -17907,6 +17922,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         ORCA writes every band it accepts and then every step of the climb,
         both with energies, and the same frame channel the climb uses plays
         them.  The same press stops it and keeps what it had.
+
+        *pushed* is a push scan that crossed (:func:`_press.crossed_push`):
+        then the band runs from the push's start to where it landed,
+        minimised, without pushing again (:func:`_press.band_after_push`),
+        and the status names the product that landing is.
         """
         if state.get('path_run') or state.get('saddle_run') or state.get(
                 'chain_run'):
@@ -17940,89 +17960,57 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # and does not promise a time it cannot know.
         _set_mol_status(
             f'{label}: relaxing a band of {_saddle.NEB_IMAGES} images between '
-            'the two ends, then climbing from the highest of them. This is '
-            'the thorough route rather than the quick one; the press stops '
-            'it.', spinner=True)
+            + ('the start and where the push landed' if pushed else
+               'the two ends') + ', then climbing from the highest of them. '
+            'This is the thorough route rather than the quick one; the press '
+            'stops it.', spinner=True)
 
         def _work():
-            sent = [0]
-
-            def _watch(walked, energies):
-                """The band while it relaxes, then the climb, as they arrive.
-
-                Down the frame channel and not into the box, for the reason
-                every other watcher here gives: a write to the box rebuilds
-                the viewer, and a band is a hundred and seventy frames.
-                """
-                if state.get('gfn_run') != state.get('band_frame_run'):
-                    return
-                for n in range(sent[0], len(walked)):
-                    schedule_ui_update(
-                        lambda text=json.dumps({
-                            'run': state.get('band_frame_run'),
-                            'from': n,
-                            'follow': 1,
-                            'frames': [[round(float(v), 4)
-                                        for v in walked[n]]],
-                        }): setattr(submit_gfn_frame, 'value', text))
-                sent[0] = len(walked)
-                schedule_ui_update(
-                    _set_mol_status,
-                    f'The band is relaxing: {len(walked)} images accepted so '
-                    'far.', spinner=True)
-
-            found = _saddle.neb_to_saddle(
-                ends[0], ends[1], method, charge=charge, uhf=uhf,
-                solvent=wet, on_frame=_watch,
-                # No clock.  This is the press that is meant to run for
-                # minutes -- eight images relaxed onto the way at once, 716 s
-                # under g-xTB on the sixteen-atom Diels-Alder against 39 for
-                # the methods ORCA drives itself -- and it is the one whose
-                # answer is being checked against a faster one.  Stopping it
-                # early would leave exactly the doubt it exists to settle.
-                timeout=None,
-                should_stop=lambda: bool(state.get('band_stop')),
-                on_stage=lambda said: schedule_ui_update(
-                    _set_mol_status, said, spinner=True))
-            joins = _saddle_joins.checked(found, ends, method, charge=charge,
-                                          uhf=uhf, solvent=wet)
+            _watch = _press.frame_watch(
+                state, 'band_frame_run', schedule_ui_update, submit_gfn_frame,
+                _set_mol_status,
+                lambda n: f'The band is relaxing: {n} images accepted so far.')
+            stage = (lambda said: schedule_ui_update(
+                _set_mol_status, said, spinner=True))
+            marks, landed = ends, []
+            if pushed:
+                found, joins, product = _press.band_after_push(
+                    ends[0], ends[1], method, charge=charge, uhf=uhf,
+                    solvent=wet, on_frame=_watch, on_stage=stage,
+                    should_stop=lambda: bool(state.get('band_stop')))
+                marks = (ends[0], product or ends[1])
+                landed = _press.landing_lines(ends[0], product, pushed)
+            else:
+                found = _saddle.neb_to_saddle(
+                    ends[0], ends[1], method, charge=charge, uhf=uhf,
+                    solvent=wet, on_frame=_watch,
+                    # No clock.  This is the press that is meant to run
+                    # for minutes -- eight images relaxed onto the way at
+                    # once, 716 s under g-xTB on the sixteen-atom
+                    # Diels-Alder against 39 for the methods ORCA drives
+                    # itself -- and it is the one whose answer is being
+                    # checked against a faster one.  Stopping it early
+                    # would leave exactly the doubt it exists to settle.
+                    timeout=None,
+                    should_stop=lambda: bool(state.get('band_stop')),
+                    on_stage=stage)
+                joins = _saddle_joins.checked(found, ends, method,
+                                              charge=charge, uhf=uhf,
+                                              solvent=wet)
+            warm = _press.free_energy_lines(
+                found, joins, marks[0], method, charge=charge, uhf=uhf,
+                solvent=wet, kelvin=submit_temperature.value)
 
             def _done():
                 state['band_run'] = False
                 state['band_stop'] = False
                 _name_the_saddle_press()
-                lines = []
-                text = found.get('xyz') or ''
-                rows = [line for line in text.splitlines()[2:] if line.strip()]
-                if not found.get('ok'):
-                    lines.append(str(found.get('status')
-                                     or 'The band did not run.'))
-                    if rows:
-                        _remember('the band')
-                        _write_coords(xyz_document(
-                            rows, 'Where the band got to'))
-                    _set_mol_status(*lines)
-                    return
-                said = _saddle.verdict(found.get('imaginary'),
-                                       'What it reached')
-                lines.append(found['status'])
-                if found.get('reaction') is not None:
-                    lines[-1] += (f' The two ends are '
-                                  f'{found["reaction"]:+.1f} kcal/mol apart '
-                                  'along it.')
-                lines.extend(said['lines'])
-                lines.extend(_saddle_joins.lines_for(joins, said['first_order']))
-                if rows:
-                    # One step for the whole band, which Undo takes back
-                    # whole: two structures went in and one came out.
+                # One step for the whole band, which Undo takes back whole:
+                # two structures went in and one came out.
+                lines, kept = _press.band_outcome(found, joins, landed, warm)
+                if kept:
                     _remember('the band')
-                    _write_coords(xyz_document(
-                        rows, f'From a band, optimised to {said["name"]}'))
-                    lines.append('It is in the box; Undo takes it back.')
-                    if said['first_order']:
-                        lines.append(
-                            'Refine it with OPTTS in the ORCA Builder at a '
-                            'level worth quoting.')
+                    _write_coords(xyz_document(*kept))
                 _set_mol_status(*lines)
 
             schedule_ui_update(_done)
@@ -20868,6 +20856,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     submit_scan_del.on_click(on_submit_scan_del)
     submit_scan_run_btn.on_click(on_submit_scan_run)
     submit_scan_price_btn.on_click(on_submit_scan_price)
+    submit_map.wire(
+        state=state, legs=_scan_legs, xyz=_current_xyz, say=_set_mol_status,
+        how=lambda: str(submit_scan_how.value), schedule=schedule_ui_update,
+        settings=lambda: (str(submit_ff_dd.value), int(submit_gfn_charge.value or 0),
+                          _gfn_uhf_now(), str(submit_gfn_solvent.value or '') or None),
+        background=_start_background, keep=lambda rows, what, said: (
+            _remember(what), _write_coords(xyz_document(rows, said))))
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)
