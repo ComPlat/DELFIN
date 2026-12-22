@@ -1,0 +1,148 @@
+"""A post-OCCUPIER override reapplication keeps the override provenance.
+
+``--recalc --occupier-override`` applies the override before the OCCUPIER
+phase, and reapplies it afterwards -- because OCCUPIER itself rewrites
+``OCCUPIER.txt`` and would drop the override.  The reapplication must leave
+the file with the ``(Manual Override Applied: ...)`` marker and the retagged
+``FINAL SINGLE POINT ENERGY`` listing, the same shape the pre-OCCUPIER
+application guarantees.
+
+Measured at the product entry point (``delfin.cli.main``, fake ``orca``): when
+the post-OCCUPIER rewrite was an inline copy of the mechanism, it wrote the
+bare ``Preferred Index:`` line back and lost the marker and the retag -- the
+reapplied override was silent about itself.
+
+``run_occuper_phase`` is replaced with a stand-in that succeeds and rewrites
+``OCCUPIER.txt`` the way the OCCUPIER phase does (bare index, no override
+marker), so ``main`` reaches the reapplication block for real.  No ORCA is
+installed or executed.
+"""
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from delfin import cli
+from delfin.config import set_control_value
+from delfin.define import TEMPLATE
+
+OCCUPIER_TXT = """Method: PBE0 def2-SVP
+Charge: 0
+---------------------
+FINAL SINGLE POINT ENERGY (1)   = -1.000 (H) <-- PREFERRED VALUE
+multiplicity 1
+--------------------------------------------------------------
+FINAL SINGLE POINT ENERGY (2)   = -0.900 (H)
+multiplicity 1, BrokenSym 1,1
+--------------------------------------------------------------
+
+LOWEST FINAL SINGLE POINT ENERGY: -1.000 (H)
+
+(Selection: tolerance, APmethod 2, dev_max none, precision=3, epsilon=0.0005)
+(Preferred Index: 1)
+(Electron number: is_even)
+"""
+
+
+def _workspace(root: Path) -> Path:
+    """A calc folder with one finished OCCUPIER stage the override reapplies to."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "input.txt").write_text("1\nH2\nH 0.0 0.0 0.0\n", encoding="utf-8")
+    (root / "initial.xyz").write_text("1\nH2\nH 0.0 0.0 0.0\n", encoding="utf-8")
+
+    control = TEMPLATE
+    for key, value in (("charge", "0"), ("solvent", "water"), ("method", "OCCUPIER"),
+                       ("implicit_solvation_model", "CPCM"), ("PAL", "1"),
+                       ("maxcore", "1000"), ("calc_initial", "yes"),
+                       ("oxidation_steps", ""), ("reduction_steps", ""), ("smiles", "")):
+        control = set_control_value(control, key, value)
+    (root / "CONTROL.txt").write_text(control, encoding="utf-8")
+
+    occ = root / "initial_OCCUPIER"
+    occ.mkdir(exist_ok=True)
+    (occ / "OCCUPIER.txt").write_text(OCCUPIER_TXT, encoding="utf-8")
+    (occ / "input.xyz").write_text("1\nH2\nH 0.0 0.0 0.0\n", encoding="utf-8")
+
+    (root / "initial.inp").write_text("! PBE0 def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", encoding="utf-8")
+    (root / "initial.out").write_text(
+        "* O R C A *\nProgram Version 6.1.1\n" + "SCF done\n" * 50
+        + "                             ****ORCA TERMINATED NORMALLY****\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.fixture
+def fake_orca(tmp_path, monkeypatch):
+    """A stand-in ORCA on PATH so no ORCA is installed or executed."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "orca"
+    fake.write_text("#!/usr/bin/env bash\necho 'orca: stand-in'\nexit 0\n",
+                    encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    from delfin import qm_runtime
+    qm_runtime.clear_resolver_cache()
+    yield fake
+    qm_runtime.clear_resolver_cache()
+
+
+def test_the_reapplied_override_keeps_its_marker_and_retag(
+    tmp_path, fake_orca, monkeypatch
+):
+    """Green with the fold; RED at origin/main.
+
+    On origin/main the post-OCCUPIER reapplication is an inline copy that
+    writes the bare ``Preferred Index:`` line -- the override marker and the
+    FSPE retag are lost after OCCUPIER rewrote the file.  With the fold, the
+    reapplication is the same one mechanism the pre-OCCUPIER application
+    uses, so the file records the override.
+    """
+    ws = _workspace(tmp_path / "ws")
+    occ_path = ws / "initial_OCCUPIER" / "OCCUPIER.txt"
+
+    def fake_occuper_phase(ctx):
+        """The OCCUPIER phase ran and rewrote OCCUPIER.txt from its own run.
+
+        This is the file state the reapplication block exists for: OCCUPIER
+        produced its own report (its own preferred choice, entry 1, no
+        override marker), silently discarding the override applied before the
+        phase ran.  The reapplication must put the override back.
+        """
+        occ_path.write_text(OCCUPIER_TXT, encoding="utf-8")
+        return True
+
+    # The lazy loader is idempotent: loading FIRST, then patching, means
+    # main() keeps the stand-in instead of the loader re-importing over it.
+    cli._load_full_cli_dependencies()
+    monkeypatch.setattr(cli, "run_occuper_phase", fake_occuper_phase, raising=False)
+
+    here = os.getcwd()
+    os.chdir(ws)
+    try:
+        exit_code = cli.main(
+            ["--recalc", "--occupier-override", "initial_OCCUPIER=2", str(ws)])
+    finally:
+        os.chdir(here)
+
+    # Control (passes on both): the run reached the reapplication block and
+    # the override took -- the Preferred Index line carries the override.
+    content = occ_path.read_text(encoding="utf-8")
+    assert exit_code == 0, "the forced recalc must succeed"
+    assert "(Preferred Index: 2)" in content, (
+        "the override must reach the file: Preferred Index must be reapplied")
+
+    # The change under test: provenance survives the reapplication.
+    assert "(Manual Override Applied: Index 2" in content, (
+        "the reapplied override must carry its marker; on main the inline "
+        "rewrite wrote the bare index and lost the marker")
+    assert "FINAL SINGLE POINT ENERGY (2)" in content and "<-- OVERRIDE" in content, (
+        "the FSPE listing must be retagged to the override; on main the "
+        "inline rewrite lost the retag")
+    assert "<-- was PREFERRED (pre-override)" in content, (
+        "the originally preferred entry must stay flagged as the pre-override "
+        "preferred value")
