@@ -587,7 +587,15 @@ class _PoolStrategy:
         self._values: dict[str, float] = {}
 
     def begin_arm(self) -> None:
-        """Per-arm state: nothing carries between seeds (seam rule)."""
+        """Per-arm state: nothing carries between seeds (seam rule).
+
+        Prior art: ``benchmark.GaStrategy.begin_arm`` is the benchmark
+        seam's own protocol hook -- two implementers of one interface,
+        with different bodies (this one resets the reporting archive and
+        the measured pool; the benchmark's resets its flat-vector pool).
+        The seam contract, not a duplicate: both implement
+        ``begin_arm`` so the runner can drive any strategy identically.
+        """
         self.reporting = QDArchive()
         self._values = {}
 
