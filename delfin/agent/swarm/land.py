@@ -471,8 +471,8 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), set
     and a fresh HOME. Raises ``branch_cage.CageUnavailable`` -- having run
     nothing -- where the cage cannot be built; every caller turns that into
     a refusal, never into an uncaged run."""
-    from . import branch_cage
-    return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
+    from . import branch_cage, land_base  # every child: thread pools pinned
+    return branch_cage.run(list(cmd), worktree=Path(tree), env=land_base.pinned(env), timeout=timeout,
                            write=list(write), read=list(read), setenv=setenv,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
