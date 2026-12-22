@@ -44,6 +44,7 @@ from . import ketcher_panel as _ketcher_panel
 from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
+from . import saddle_joins as _saddle_joins
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -17829,6 +17830,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('chain_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
+            # Which reaction the saddle belongs to, asked here off the page's
+            # thread: one imaginary mode alone does not say it is the one
+            # between the marks (see saddle_joins).
+            joins = (_saddle_joins.connects(
+                found['xyz'], ends[0], ends[1], method, charge=charge,
+                uhf=uhf, solvent=wet)
+                if found.get('ok') and found.get('xyz') else None)
 
             def _done():
                 state['chain_run'] = False
@@ -17865,6 +17873,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 lines.append(f'{found["status"]} '
                              f'{found["seconds"]:.1f} s for the pair.')
                 lines.extend(said['lines'])
+                if joins is not None and said['first_order']:
+                    lines.append(_saddle_joins.sentence(joins))
                 if rows:
                     # One step for the whole chain, which Undo takes back
                     # whole: two structures went in and one came out, and
@@ -17991,6 +18001,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('band_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
+            # Which reaction the saddle belongs to, asked here off the page's
+            # thread: one imaginary mode alone does not say it is the one
+            # between the marks (see saddle_joins).
+            joins = (_saddle_joins.connects(
+                found['xyz'], ends[0], ends[1], method, charge=charge,
+                uhf=uhf, solvent=wet)
+                if found.get('ok') and found.get('xyz') else None)
 
             def _done():
                 state['band_run'] = False
@@ -18016,6 +18033,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                   f'{found["reaction"]:+.1f} kcal/mol apart '
                                   'along it.')
                 lines.extend(said['lines'])
+                if joins is not None and said['first_order']:
+                    lines.append(_saddle_joins.sentence(joins))
                 if rows:
                     # One step for the whole band, which Undo takes back
                     # whole: two structures went in and one came out.
