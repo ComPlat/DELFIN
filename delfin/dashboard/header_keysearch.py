@@ -12,6 +12,7 @@ badge (🔑 key, 📁 Tab).
 
 from __future__ import annotations
 
+from html import escape as _h
 from typing import Any
 
 import ipywidgets as W
@@ -177,17 +178,17 @@ def build_key_search(
         replace_children(card, (close_btn, W.HTML(
             "<div class='delfin-keycard'>"
             f"<div>{_badge(e.kind)} "
-            f"<code style='font-weight:700'>{e.name}</code>"
-            f" <span style='color:#0066cc'>[{e.kind}]</span></div>"
-            f"<div style='margin-top:2px'>{e.summary}</div>"
-            + (f"<div style='margin-top:4px'>{e.details}</div>"
+            f"<code style='font-weight:700'>{_h(e.name)}</code>"
+            f" <span style='color:#0066cc'>[{_h(e.kind)}]</span></div>"
+            f"<div style='margin-top:2px'>{_h(e.summary)}</div>"
+            + (f"<div style='margin-top:4px'>{_h(e.details)}</div>"
                if e.details else "")
             + (f"<div style='margin-top:2px; color:#555'>"
-               f"<b>Allowed:</b> {allowed}</div>" if allowed else "")
+               f"<b>Allowed:</b> {_h(allowed)}</div>" if allowed else "")
             + f"<div style='margin-top:2px; color:#888; font-size:12px'>"
-            f"<b>Where:</b> {e.where}</div>"
+            f"<b>Where:</b> {_h(e.where)}</div>"
             + (f"<div style='margin-top:1px; color:#aaa; font-size:11px'>"
-               f"source: <code>{e.source}</code></div>" if e.source else "")
+               f"source: <code>{_h(e.source)}</code></div>" if e.source else "")
             + "</div>"
         )))
         card.layout.display = ""
