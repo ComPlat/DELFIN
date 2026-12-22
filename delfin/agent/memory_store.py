@@ -2241,8 +2241,15 @@ def collect_reference_anchors(
         except OSError:
             continue
         if 1 <= line_no <= len(lines):
-            anchor = lines[line_no - 1].strip()[:_ANCHOR_MAX_CHARS]
-            anchor = scrub_for_keeping(anchor, store="anchors")
+            # Scrubbed WHOLE, then cut: a cut first can split a held key
+            # with no prefix, so the exact-value pass no longer matches it
+            # and the first part of the key is kept. A line the scrub
+            # changed gives no anchor: the placeholder never occurs in the
+            # file, so the drift check would report it moved for good.
+            line = lines[line_no - 1].strip()
+            if scrub_for_keeping(line, store="anchors") != line:
+                continue
+            anchor = line[:_ANCHOR_MAX_CHARS]
             if anchor:
                 anchors[ref] = anchor
     return anchors

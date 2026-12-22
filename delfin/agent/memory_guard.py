@@ -187,6 +187,22 @@ class ForgetResult:
         return (f"deleted {self.name} → {paths} — NOT CERTIFIED: "
                 f"{self.note or 'the removal was not verified'}")
 
+    def tool_answer(self) -> dict:
+        """The ``forget`` tool's answer for a removal (``removed`` non-empty).
+
+        ``status`` stays ``"deleted"`` so a caller that read only that key
+        keeps working; ``certified`` and, when false, ``not_certified_because``
+        say whether a scan verified it, so the model is never told "deleted"
+        for a copy that is still recalled without being told it was not
+        checked.
+        """
+        out = {"status": "deleted", "name": self.name,
+               "certified": self.certified, "result": self.describe()}
+        if not self.certified:
+            out["not_certified_because"] = (
+                self.note or "the removal was not verified")
+        return out
+
 
 def delete_in_every_store(delete_one, repo_root, name_or_file) -> "Path | None":
     """``delete_one`` for every store the removal must reach; the first path gone.
@@ -198,7 +214,7 @@ def delete_in_every_store(delete_one, repo_root, name_or_file) -> "Path | None":
     project copy while the user-wide copy stayed in every later prompt.
     """
     found = [delete_one(repo_root, name_or_file, scope=one)
-             for one in ("project", "user")]
+             for one in _SCOPES["all"]]
     return next((p for p in found if p is not None), None)
 
 

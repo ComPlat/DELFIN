@@ -300,6 +300,10 @@ def test_an_anchors_value_is_scrubbed_by_the_same_primitive(tmp_path,
     with the real ``remember`` tool: ``anchors line present: True, raw token
     on disk: True``): the anchor was written straight from the file.
 
+    A line the scrub changes gives NO anchor (a placeholder never occurs in
+    the file, so the drift check would report it moved for good); the
+    memory itself is still written.
+
     The input that would make this fail: a cited line carrying a mock
     credential whose text reaches the memory file.
     """
@@ -314,7 +318,9 @@ def test_an_anchors_value_is_scrubbed_by_the_same_primitive(tmp_path,
         repo_root=repo)
     raw = Path(path).read_text(encoding="utf-8")
 
-    assert "anchors" in raw, "the anchor was not recorded; this test is void"
+    assert "see src.py:2" in raw, "the memory was not written; this test is void"
+    assert "src.py:2" not in ms._parse_anchors(ms._parse_frontmatter(raw)[0]), (
+        "a cited line holding a credential was kept as an anchor")
     assert PROVIDER_TOKEN not in raw, (
         "the anchor carried the credential into the memory file")
 

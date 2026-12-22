@@ -129,13 +129,17 @@ def _refusals(text: str, evidence: str) -> list[str]:
         # credential here". ``scrub_secrets`` returns its input when a pass
         # fails, so "clean" and "never scanned" were the same answer and the
         # finding was written to a store that a later session reads.
+        # The evidence pointer is written beside the text and read back with
+        # it, and its format check admits any 160 non-space characters, so
+        # a token can ride in it ("doc:<token>"): both fields are scanned.
         from .output_guard import scrub_secrets_certified
-        scrubbed, certified = scrub_secrets_certified(text)
-        if not certified:
-            reasons.append("the secret scan did not finish, so this finding "
-                           "was not searched for credentials")
-        elif scrubbed != text:
-            reasons.append("carries a credential or token")
+        for label, value in (("finding", text), ("evidence", evidence)):
+            scrubbed, certified = scrub_secrets_certified(value)
+            if not certified:
+                reasons.append(f"the secret scan did not finish, so this "
+                               f"{label} was not searched for credentials")
+            elif scrubbed != value:
+                reasons.append(f"the {label} carries a credential or token")
     except Exception as exc:
         reasons.append(f"secret scan unavailable ({exc!r})")
     return reasons
