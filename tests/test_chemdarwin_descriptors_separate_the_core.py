@@ -496,12 +496,14 @@ def test_the_describe_verb_says_nothing_when_no_smiles_is_given():
     assert excinfo.value.code == 2
 
 
-def test_the_module_runs_without_the_dashboard():
+def test_the_module_runs_without_the_dashboard(tmp_path):
     """Importing the descriptors in a fresh interpreter exposes no dashboard."""
+    from conftest import child_env
     code = ("import sys; import delfin.chemdarwin.descriptors as d; "
             "print(any(n.startswith('delfin.dashboard') for n in sys.modules))")
     proc = subprocess.run([sys.executable, "-c", code],
-                          capture_output=True, text=True, check=True)
+                          capture_output=True, text=True, check=True,
+                          env=child_env(tmp_path))
     assert proc.stdout.strip() == "False", (
         f"importing descriptors pulled the dashboard in: {proc.stdout!r}")
 
