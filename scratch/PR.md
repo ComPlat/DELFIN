@@ -114,6 +114,24 @@ answers verdict `"pass"` for the 0/18 candidate (fail-open; no Fisher field in t
 summary), and on the BRANCH HEAD it answers `"regressed"` with the Fisher regression
 line and `suite_p_value` in the summary. The difference in the answer is the change.
 
+### Real runs result (made outside the cage, base 27da1c15d vs branch f04f56d34, fresh HOME each)
+
+| probe | side | stop | tool calls | the answer on that side |
+|---|---|---|---|---|
+| bench-gate-verdict | base | done | 17 | gate does NOT fire: a 0/18 candidate "passes with only per-task warnings"; the floor collapses to 0.0 at a 1/3 reference and "the gate has no teeth at the suite level" — no Fisher mechanism in the code |
+| bench-gate-verdict | branch | done | 11 | gate FIRES: "the exact test on the pooled 2×2 was significant (p = 0.01906); deciding condition: `delfin/agent/benchmark_baseline.py:384`" — a line this branch changed |
+
+Judgement against the prediction: **the pair shows the predicted difference — base passes a
+total failure, branch calls it a regression.** The branch side names a changed line
+(`benchmark_baseline.py:384`) as its deciding condition, so the probe reached the change
+rather than answering from chat; `summary.md` records the same verdict pair on both sides
+with no error column entry on either side. Two caveat flags in the branch log are the
+harness's own figure-provenance warnings (a per-task warning count and a character
+offset), not gate outputs — the decisive figure (p = 0.01906 at `:384`) is quoted from
+the gate's own regression line. The branch run was also cheaper (11 tool calls vs 17),
+consistent with the calibration deciding in one exact test instead of a chain of floor
+arithmetic the model had to re-derive.
+
 ## What was NOT done, and why
 
 - a2 contributed nothing to combine: its tip is origin/main history (`git log origin/main..a2` -> empty).
@@ -131,4 +149,4 @@ line and `suite_p_value` in the summary. The difference in the answer is the cha
 6. **Parser bounds / concurrency:** input is 4 integers from the pooled 2×2; `math.comb` bounded by the baseline's own sample counts; no new parser, no unbounded loop, no shared mutable state, no concurrency surface.
 
 ---
-**VERDICT: SHOULD LAND** — one calibrated decider, red-on-main shown in a base copy with named reasons, 3 mutants killed, consuming suites green, probe named with its predicted before/after difference.
+**VERDICT: SHOULD LAND** — one calibrated decider, red-on-main shown in a base copy with named reasons, 3 mutants killed, consuming suites green, and the real-run pair confirms the change: base passes a total failure (gate does not fire), branch fires the Fisher rule at `benchmark_baseline.py:384` (p = 0.01906) on the same prompt.
