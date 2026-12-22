@@ -99,3 +99,22 @@ Probe log requirement: each probe must record a call on `delfin/cli.py` (the fil
 **Finding from the runs (third rewrite block).** The branch probe flagged a producer-side variant in `delfin/occupier_flat_extraction.py:980-997`: it rewrites the Preferred Index line and writes the same `(Manual Override Applied: ...)` marker. Verified this turn: the block is **pre-existing on origin/main** (`git log origin/main -- delfin/occupier_flat_extraction.py` → f940bd5d8) and **this branch did not touch that file** (`git log origin/main..HEAD -- <file>` is empty). It reads the same `_occ_preferred_override` key cli.py:759 writes. It is not a regression of this fold; it is the next fold candidate, and it is named here rather than folded now — the package's changed lines are in `delfin/cli.py`, and the mutation proof binds to those.
 
 **First-line verdict stands: LAND.** The branch is better than the base where the task requires it: the rewrite exists once in `cli.py` with a red-on-main test, and the one completed probe pair shows the before/after directly.
+
+## Mutation proof, round 2 (land-gate mutants on the changed lines)
+
+The gate named three `negate_condition` survivors on the `original_preferred` capture chain (`cli.py:693`, `698`, `700`). The added test `test_the_original_preferred_capture_chain_retags_the_right_entry` discriminates both capture paths: scenario 1 has the FSPE tag and the Preferred Index line disagreeing (only the tag capture gives the right retag), scenario 2 drops the FSPE tag so the fallback capture is the only source. Each negation moves or drops the retag, and the test fails.
+
+- Red on base: `$ python -m pytest tests/.../test_the_original_preferred_capture_chain_retags_the_right_entry.py -q` in the `git archive origin/main` copy → `FAILED ... AttributeError` (the fold does not exist there). Green on the branch: `4 passed`.
+- Mutant kills, measured through `scratch/mutation_proof.py` (applies one mutant at a time, runs the test, restores `cli.py`):
+
+```
+$ PYTHONPATH=. python3 scratch/mutation_proof.py
+cli.py:693 negate_condition: KILLED
+cli.py:698 negate_condition: KILLED
+cli.py:700 negate_condition: KILLED
+cli.py restored to HEAD
+```
+
+Commit `a99be313e` carries the test and the runner. A leftover `CHERRY_PICK_HEAD` in the shared git dir blocks `git commit --amend` on that commit (its message carried a duplicated trailer), and the write that would clear it is refused by the read-only mount — the amend needs a person, or a writable ref store.
+
+Test-config changes named per the rules: none (no conftest.py, pytest.ini, setup.cfg, tox.ini or pyproject pytest section touched).
