@@ -37,7 +37,6 @@ from typing import Optional
 
 from delfin import build_marker
 from delfin.dashboard import server_record as _sr
-from delfin.dashboard import turn_record as _turns
 
 #: What the launcher tells its server and kernels: the build it started with.
 BUILD_ENV = "DELFIN_VOILA_BUILD"
@@ -73,7 +72,10 @@ def blockers(record: Optional[dict]) -> list[str]:
         return ["the dashboard server's record is missing"]
     launcher = int(record.get("pid") or 0)
     found = []
-    turns = _turns.running_kernel_ids()
+    # Here, not above: it loads delfin.agent, and the dashboard package (the
+    # lab stop with it) must load where that is broken.
+    from delfin.dashboard import turn_record
+    turns = turn_record.running_kernel_ids()
     if turns:
         listed = _sr.kernels(record)
         if listed is not None:
