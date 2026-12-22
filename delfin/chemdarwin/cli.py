@@ -39,6 +39,18 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    run.add_argument("--mode", choices=("ga", "archive"), default="ga",
+                     help="'ga' (the shipped tournament loop) or "
+                          "'archive' (parents are drawn from the niche "
+                          "map's cell elites; the record gains the map)")
+    run.add_argument("--archive-axis", action="append", default=None,
+                     metavar="NAME",
+                     help="descriptor axis the map is gridded on "
+                          "(repeatable; default heavy_atoms). Names: "
+                          "heavy_atoms, mol_wt, logp, tpsa, "
+                          "molar_refractivity, num_rings, frac_csp3")
+    run.add_argument("--archive-bins", type=int, default=None,
+                     help="bin count per archive axis (default 24)")
     return parser
 
 
@@ -53,6 +65,9 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       mode=args.mode,
+                       archive_axes=args.archive_axis,
+                       archive_bins=args.archive_bins,
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
                        # measurement never lands in the checkout the command
