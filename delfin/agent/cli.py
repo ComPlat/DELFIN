@@ -8011,7 +8011,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Test paths under tests/, e.g. tests/test_x.py")
     t6.add_argument("--run-dir", default=None,
                     help="Dir to write the job and collect logs "
-                         "(default: <repo>/.delfin/hpc_tests/<ref>-<time>)")
+                         "(default: hpc_tests/<ref>-<time> in the "
+                         "workspace's state directory, outside the repo)")
     t6.set_defaults(func=_cmd_test_on_slurm)
 
     # The terminal UI and the service its sessions live in. The handlers

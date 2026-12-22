@@ -39,7 +39,6 @@ from . import solvents as _solvents
 from . import submit_form as _submit_form
 from . import submit_batch as _batch_list
 from . import submit_frames as _submit_frames
-from . import submit_css as _submit_css
 from . import submit_fukui as _submit_fukui
 from . import submit_steps as _submit_steps
 from . import submit_plan as _submit_plan
@@ -1893,16 +1892,14 @@ def create_tab(ctx):
         layout=widgets.Layout(width='100%', align_items='stretch', overflow_x='clip'),
     )
     submit_css = widgets.HTML(
-        _submit_css.SUBMIT_TAB_CSS
-        # This tab's overlay used to be described here, in rules of its own,
-        # beside a second implementation that did the moving. Both are the
-        # shared ones now -- the same sheet and the same script the ORCA
-        # Builder, the Calculations browser and the Archive are laid out by.
+        # The split layout is the one sheet the ORCA Builder shares (submit_steps).
+        "<style>" + _submit_steps.split_viewer_css()
         + structure_viewer_fullscreen_css()
         + """
         </style>
         """
     )
+
     tab_widget.add_class('submit-split-root')
     submit_left.add_class('submit-split-pane')
     submit_right.add_class('submit-split-pane')

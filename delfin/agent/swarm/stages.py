@@ -2152,6 +2152,12 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
     """
     if not _is_lander(tid):
         return None
+    if wave.land_closed(run):
+        # A person closed the land stage: no final, and nothing re-read,
+        # counted, recorded or resumed (2026-12-22: two closed runs wrote
+        # the hold event on every tick, about 5000 times each).
+        return {"id": tid, "did": "held: land stage closed",
+                "why": "zz-land.closed is written; a person decided"}
     d = wave.run_dir(run)
     clean, why = _clean_for_head(run, tid, wt)
     if clean:
