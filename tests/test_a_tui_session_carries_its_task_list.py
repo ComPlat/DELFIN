@@ -13,9 +13,31 @@ and control characters made spaces, cut to TASK_LABEL_MAX.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
 from delfin.agent.agent_tasks import TaskStore
 from delfin.agent.service import protocol
 from tui_worker_client import WorkerClient
+
+
+@contextmanager
+def _store(w: WorkerClient):
+    """A ``TaskStore`` writing where the CHILD reads.
+
+    The store's location follows the process's user-state redirect, and the
+    worker applies ``DELFIN_SCRATCH_STATE`` before it touches any sink. So
+    the child's state root is ``w.scratch``, not ``w.home``. This file
+    therefore applies the product's own redirect rather than re-deriving
+    the path.
+    """
+    from delfin.agent import state_paths as _sp
+    redirect = _sp.RedirectedUserState(
+        Path(w.scratch), keep=_sp.KEPT_BY_A_LIVE_RUN)
+    with redirect:
+        yield TaskStore(w.workspace)
 
 
 def _tasks_update(w: WorkerClient, after: int, predicate=lambda rows: True):
@@ -28,16 +50,16 @@ def test_the_list_starts_empty_and_follows_the_store(tmp_path):
     with WorkerClient(tmp_path) as w:
         sid = w.init_result["session"]["sessionId"]
         assert w.init_result["session"]["tasks"] == []
-        store = TaskStore(w.workspace)
-        mark = len(w.events)
-        a = store.create("read the input files", session_id=sid)
-        b = store.create("write the parser", active_form="writing the parser", session_id=sid)
-        store.create("someone else's work", session_id="another-session")
-        rows, at = _tasks_update(w, mark, lambda r: len(r) == 2)
-        assert rows == [{"num": 1, "status": "pending", "label": "read the input files"},
-                        {"num": 2, "status": "pending", "label": "write the parser"}]
-        store.update(a["id"], status="completed")
-        store.update(b["id"], status="in_progress")
+        with _store(w) as store:
+            mark = len(w.events)
+            a = store.create("read the input files", session_id=sid)
+            b = store.create("write the parser", active_form="writing the parser", session_id=sid)
+            store.create("someone else's work", session_id="another-session")
+            rows, at = _tasks_update(w, mark, lambda r: len(r) == 2)
+            assert rows == [{"num": 1, "status": "pending", "label": "read the input files"},
+                            {"num": 2, "status": "pending", "label": "write the parser"}]
+            store.update(a["id"], status="completed")
+            store.update(b["id"], status="in_progress")
         rows, at = _tasks_update(w, at + 1, lambda r: r and r[0]["status"] == "in_progress"
                                  and any(x["status"] == "completed" for x in r))
         # The one in hand first, under its active form; the done ones last.
@@ -54,8 +76,9 @@ def test_a_label_is_one_plain_line(tmp_path):
     with WorkerClient(tmp_path) as w:
         sid = w.init_result["session"]["sessionId"]
         mark = len(w.events)
-        TaskStore(w.workspace).create("fix \x1b[31mred\x1b[0m\nnext line​ " + "x" * 400,
-                                      session_id=sid)
+        with _store(w) as store:
+            store.create("fix \x1b[31mred\x1b[0m\nnext line​ " + "x" * 400,
+                         session_id=sid)
         rows, _ = _tasks_update(w, mark, lambda r: len(r) == 1)
         label = rows[0]["label"]
         assert "\x1b" not in label and "\n" not in label and "​" not in label
@@ -67,7 +90,8 @@ def test_a_replay_header_carries_the_current_list(tmp_path):
     with WorkerClient(tmp_path) as w:
         sid = w.init_result["session"]["sessionId"]
         mark = len(w.events)
-        TaskStore(w.workspace).create("one task", session_id=sid)
+        with _store(w) as store:
+            store.create("one task", session_id=sid)
         _tasks_update(w, mark, lambda r: len(r) == 1)
         header = w.request("session.replay", {"turns": 1})["events"][0]
         assert header["type"] == "session.info"
