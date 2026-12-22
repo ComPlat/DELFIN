@@ -136,13 +136,73 @@ def test_the_reapplied_override_keeps_its_marker_and_retag(
     assert "(Preferred Index: 2)" in content, (
         "the override must reach the file: Preferred Index must be reapplied")
 
-    # The change under test: provenance survives the reapplication.
+    # The change under test: provenance survives the reapplication, with the
+    # right tag on the right entry -- a rewrite that swaps the two tags is
+    # still wrong even though both strings appear.
     assert "(Manual Override Applied: Index 2" in content, (
         "the reapplied override must carry its marker; on main the inline "
         "rewrite wrote the bare index and lost the marker")
-    assert "FINAL SINGLE POINT ENERGY (2)" in content and "<-- OVERRIDE" in content, (
-        "the FSPE listing must be retagged to the override; on main the "
-        "inline rewrite lost the retag")
-    assert "<-- was PREFERRED (pre-override)" in content, (
+    fspe_2 = [ln for ln in content.splitlines()
+              if ln.startswith("FINAL SINGLE POINT ENERGY (2)")]
+    assert fspe_2 and fspe_2[0].rstrip().endswith("<-- OVERRIDE"), (
+        "the entry the override forces must carry <-- OVERRIDE on its own "
+        "line; a swapped retag proves the tag is not bound to the index")
+    fspe_1 = [ln for ln in content.splitlines()
+              if ln.startswith("FINAL SINGLE POINT ENERGY (1)")]
+    assert fspe_1 and fspe_1[0].rstrip().endswith("<-- was PREFERRED (pre-override)"), (
         "the originally preferred entry must stay flagged as the pre-override "
         "preferred value")
+
+
+def test_an_unreadable_occupier_file_fails_the_override(
+    tmp_path, fake_orca, monkeypatch
+):
+    """GREEN on the branch; RED where the read-failure reports OK.
+
+    ``_apply_occupier_overrides`` must treat an unreadable OCCUPIER.txt as a
+    failed override and say so -- the caller answers with a nonzero exit.  A
+    mutant of the fold that returns ``ok`` on read failure lets the override
+    silently pretend it applied.
+    """
+    ws = _workspace(tmp_path / "ws")
+    occ_path = ws / "initial_OCCUPIER" / "OCCUPIER.txt"
+
+    # The override cannot read the file it must rewrite: no read permission.
+    occ_path.chmod(occ_path.stat().st_mode & ~stat.S_IRUSR & ~stat.S_IRGRP & ~stat.S_IROTH)
+
+    # The lazy loader is idempotent: loading FIRST, then patching, means
+    # main() keeps the stand-in instead of the loader re-importing over it.
+    cli._load_full_cli_dependencies()
+
+    here = os.getcwd()
+    os.chdir(ws)
+    try:
+        exit_code = cli.main(
+            ["--recalc", "--occupier-override", "initial_OCCUPIER=2", str(ws)])
+    finally:
+        os.chdir(here)
+
+    assert exit_code != 0, (
+        "an unreadable OCCUPIER.txt must fail the override: the caller "
+        "cannot report success for a rewrite that never read the file")
+
+
+def test_the_rewrite_reports_a_failed_read_as_read_failed(tmp_path):
+    """The result-code contract the caller's refusal branch relies on.
+
+    ``_apply_occupier_overrides`` answers ``_OCC_REWRITE_READ_FAILED`` with
+    ``ok = False`` and skips the artifact refresh for that folder.  That
+    branch only fires when the rewrite reports the failed read as
+    ``_OCC_REWRITE_READ_FAILED`` -- a rewrite that reports ``ok`` on a read
+    it never made would turn the caller's refusal branch into dead code.
+    """
+    occ_path = tmp_path / "initial_OCCUPIER" / "OCCUPIER.txt"
+    occ_path.parent.mkdir(parents=True, exist_ok=True)
+    occ_path.write_text(OCCUPIER_TXT, encoding="utf-8")
+    occ_path.chmod(occ_path.stat().st_mode & ~stat.S_IRUSR & ~stat.S_IRGRP & ~stat.S_IROTH)
+
+    result = cli._rewrite_occupier_preferred_index(
+        occ_path, 2, "initial_OCCUPIER", "test")
+    assert result == cli._OCC_REWRITE_READ_FAILED, (
+        "a rewrite that could not read the file must report the failure: "
+        "the caller refuses the override on this code")
