@@ -727,18 +727,10 @@ def findings_from_text(text: str) -> list[dict]:
     catch predicate needs the file, and guessing it would score a catch the
     report did not make.
     """
-    passages: list[list[str]] = [[]]
-    for line in str(text or "").splitlines():
-        bare = line.strip()
-        if not bare:
-            passages.append([])
-            continue
-        if re.match(r"([-*+|]|\d+[.)]|#+|F\d+\b)", bare) and passages[-1]:
-            passages.append([])
-        passages[-1].append(bare)
+    from .review_verdict import report_passages
+
     out: list[dict] = []
-    for block in passages:
-        claim = " ".join(block)
+    for claim in report_passages(text):
         for name in dict.fromkeys(_NAMED_FILE.findall(claim)):
             out.append({"file": name, "claim": claim, "why_it_matters": ""})
     return out
@@ -747,9 +739,15 @@ def findings_from_text(text: str) -> list[dict]:
 def load_recorded(path) -> list[dict]:
     """The recorded tier answers in ``path``: one JSON object per line.
 
-    A row is ``{"case", "tier", "verdict", "findings" | "text", "model"?}``.
-    ``findings`` is a list of ``{"file", "claim", "why_it_matters"?}``; a row
-    that carries prose ``text`` instead is read with ``findings_from_text``.
+    A row is ``{"case", "tier", "verdict", "findings" | "text", "model"?,
+    "reports"?}``. ``findings`` is a list of ``{"file", "claim",
+    "why_it_matters"?}``; a row that carries prose ``text`` instead is read
+    with ``findings_from_text``. ``reports`` (``[{"role", "model", "text" |
+    "findings"}]``, one per reviewer) is what ``score_recorded`` re-decides
+    under a ``review_verdict`` rule; it is kept as recorded. A row may instead
+    carry ``reviewer_models`` (``{role: model}``) beside the concatenated
+    ``REVIEW <role>: ...`` reports in ``text``: the text is split per role
+    (``review_verdict.split_reports``) and each part takes its role's model.
 
     FAILS CLOSED: a verdict outside ``RECORDED_VERDICTS``, a row without a
     case or tier, or a second row for one (tier, case) is a ``ValueError``
@@ -781,13 +779,56 @@ def load_recorded(path) -> list[dict]:
                      "findings": [{"file": str(f.get("file") or ""),
                                    "claim": str(f.get("claim") or ""),
                                    "why_it_matters": str(f.get("why_it_matters") or "")}
-                                  for f in findings]})
+                                  for f in findings],
+                     "reports": _reports_of(row)})
     if not rows:
         raise ValueError(f"{path} records no answer; nothing would be measured")
     return rows
 
 
-def score_recorded(cases: list[dict], recorded: list[dict], tiers=None) -> dict:
+def _reports_of(row: dict) -> list:
+    """A recorded row's per-reviewer reports, given or split from its text."""
+    if row.get("reports"):
+        return list(row["reports"])
+    models = row.get("reviewer_models")
+    if not isinstance(models, dict):
+        return []
+    from .review_verdict import split_reports
+
+    return [{"role": role, "model": str(models.get(role) or ""), "text": text}
+            for role, text in split_reports(row.get("text") or "")]
+
+
+#: How a recorded reviewer answer is decided. ``recorded``: the verdict the
+#: tier recorded. ``reviewer``: re-decided from its ``reports`` -- blocked when
+#: any one reviewer blocks under ``review_verdict.reviewer_verdict``.
+#: ``bundle``: re-decided under ``review_verdict.bundle_verdict``, two model
+#: families agreeing or one high/security finding.
+RULES = ("recorded", "reviewer", "bundle")
+
+
+def _decided(row: dict, case: dict, rule: str) -> dict:
+    """``row`` with its verdict and findings re-decided under ``rule``.
+
+    A row without ``reports`` keeps what it recorded: the rule decides what
+    reviewers said, and a tier that recorded no reviewer reports has nothing
+    for it to decide.
+    """
+    if rule == "recorded" or not row.get("reports"):
+        return row
+    from pathlib import Path
+
+    from .review_verdict import bundle_verdict
+
+    got = bundle_verdict(row["reports"], Path(case["diff"]).read_text(),
+                         agreement=rule == "bundle")
+    return {**row, "verdict": "refuse" if got["verdict"] == "block" else "pass",
+            "findings": [{"file": f["file"], "claim": f.get("claim") or "",
+                          "why_it_matters": ""} for f in got["findings"]]}
+
+
+def score_recorded(cases: list[dict], recorded: list[dict], tiers=None,
+                   rule: str = "recorded") -> dict:
     """Recall and false-alarm rate per review tier, from what each tier recorded.
 
     Input: the case set (``load_corpus``) and the recorded answers
@@ -800,8 +841,16 @@ def score_recorded(cases: list[dict], recorded: list[dict], tiers=None) -> dict:
     A case a tier never saw is scored ``unusable`` for that tier -- out of its
     rates and named -- never dropped and never a miss: a tier is not blamed
     for a diff it was not shown, and its denominator stays visible.
+
+    ``rule`` is one of :data:`RULES`: the recorded verdict, or the verdict
+    re-decided from the row's reviewer ``reports`` -- so the old rule and a
+    new one are scored on the same answers by the same catch predicate.
     """
-    by = {(r["tier"], r["case"]): r for r in recorded}
+    if rule not in RULES:
+        raise ValueError(f"rule {rule!r} is not one of {', '.join(RULES)}")
+    by_id = {c["id"]: c for c in cases}
+    by = {(r["tier"], r["case"]): _decided(r, by_id[r["case"]], rule)
+          if r["case"] in by_id else r for r in recorded}
     wanted = list(tiers) if tiers else sorted({r["tier"] for r in recorded})
     out: dict = {"cases": len(cases), "tiers": {}}
     for tier in wanted:
@@ -875,7 +924,14 @@ def _report_recorded(argv: list[str], out) -> int:
         if "--corpus" not in argv:
             raise ValueError("--recorded needs --corpus DIR, the case set it scores")
         cases = load_corpus(value("--corpus"))
-        result = score_recorded(cases, load_recorded(value("--recorded")))
+        recorded = load_recorded(value("--recorded"))
+        result = score_recorded(cases, recorded)
+        if any(r["reports"] for r in recorded):
+            for rule in RULES[1:]:
+                again = score_recorded(cases, recorded, rule=rule)["tiers"]
+                result["tiers"].update(
+                    {f"{t}+{rule}": d for t, d in again.items()
+                     if any(r["reports"] for r in recorded if r["tier"] == t)})
         yields = None
         if "--yield" in argv:
             from pathlib import Path
@@ -890,7 +946,7 @@ def _report_recorded(argv: list[str], out) -> int:
         f"{sum(c['expect'] == 'pass' for c in cases)} sound")
     for tier, dec in result["tiers"].items():
         rec, fa = dec["recall"] or {}, dec["false_alarm"] or {}
-        out(f"  {tier:16s} recall {rec.get('caught', 0)}/{rec.get('of', 0)}"
+        out(f"  {tier:24s} recall {rec.get('caught', 0)}/{rec.get('of', 0)}"
             f" (lower {100 * (rec.get('lower') or 0.0):.1f} %)  false alarms "
             f"{fa.get('alarms', 0)}/{fa.get('of', 0)}  unrecorded "
             f"{len(dec['unrecorded'])}  by severity "
