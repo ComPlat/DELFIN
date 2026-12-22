@@ -39,10 +39,13 @@ from pathlib import Path
 import pytest
 from conftest import child_env
 
-from delfin.agent import commit_policy as policy
+try:
+    from delfin.agent import commit_policy as policy
+except ImportError:  # base: the module this package adds does not exist there
+    policy = None
 
 REPO = Path(__file__).resolve().parents[1]
-PATCH = REPO / "scratch" / "api_client.patch"
+PATCH = REPO / "tests" / "fixtures" / "api_client_producer.patch"
 HYGIENE = REPO / ".github" / "ci" / "pr_hygiene.py"
 
 AGENT_ADDR = "330454853+delfin-agent@users.noreply.github.com"
