@@ -127,10 +127,19 @@ def test_the_command_line_exits_one_on_a_finding(tmp_path, capsys):
     assert CDL.main([str(dirty)]) == 1
 
 
-def test_the_workflow_runs_the_check_on_a_plain_install():
+def test_the_workflow_runs_the_check_on_the_core_and_the_chemistry_stack():
     text = (REPO / ".github" / "workflows" / "packaging.yml").read_text()
     job = text[text.index("  dependency-licences:"):]
-    assert "pip install .\n" in job, "the check must see the core set, no extras"
+    job = job[:job.index("\n  reuse:")]
+    # Since 1.5.0 the chemistry stack is the [chem] extra; a plain `pip
+    # install .` would leave openbabel-wheel, rdkit and the rest unjudged.
+    assert 'pip install ".[chem]"\n' in job, "the check must see core + [chem]"
+    extras = tomllib.loads((REPO / "pyproject.toml").read_text())[
+        "project"]["optional-dependencies"]
+    chem = {re.split(r"[<>=!~;\[ ]", r)[0].lower() for r in extras["chem"]}
+    assert {"rdkit", "openbabel-wheel"} <= chem
+    # ...and still not the [pdf] extra, whose PyMuPDF is AGPL.
+    assert not chem & {"pymupdf"}
     # pip-licenses at an exact version, through the CI constraints file.
     assert "pip install -c .github/ci/constraints-ci.txt pip-licenses" in job
     pins = (REPO / ".github" / "ci" / "constraints-ci.txt").read_text()

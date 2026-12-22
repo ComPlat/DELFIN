@@ -454,6 +454,24 @@ def test_the_delfin_build_script_names_the_chem_extra_not_a_bad_smiles(tmp_path)
     assert "RC 3" in payload["stdout"], payload["stdout"]
 
 
+def test_the_manta_script_names_the_chem_extra_not_a_subprocess_traceback(tmp_path):
+    """`delfin-manta` builds in a subprocess that imports rdkit first.
+
+    Without a check of its own the agent-only install answered with the
+    subprocess's ImportError traceback and "pip install rdkit" -- no [chem].
+    """
+    payload = _run(tmp_path, step="manta_cli", body=textwrap.dedent('''\
+        from delfin.cli_manta import main
+        rc = main(["[Fe+2]"])
+        print("RC", rc)
+    '''))
+    assert "raised" not in payload, payload
+    err = payload["stderr"]
+    assert "Traceback" not in err, err
+    assert 'delfin-complat[chem]' in err, err
+    assert "RC 3" in payload["stdout"], payload["stdout"]
+
+
 def test_the_fallback_contains_metal_answers_false_without_the_stack(tmp_path):
     """The stub `contains_metal` answers False -- not True, not "maybe".
 
