@@ -94,16 +94,22 @@ def dashboard(tmp_path, monkeypatch):
                                office_dir=tmp_path / "office", repo_dir=ws)
         ctx.run_js = lambda script: None
         tab_agent.create_tab(ctx)
+        # The dispatcher of THIS tab, picked by the ctx it closes over: an
+        # earlier test in the same process leaves other tabs alive, and the
+        # order of gc.get_objects() is no creation order -- the last match
+        # was another tab's dispatcher, whose project store is elsewhere.
         handle = [o for o in gc.get_objects()
                   if isinstance(o, types.FunctionType)
                   and o.__qualname__
                   == "create_tab.<locals>._handle_slash_command"
-                  and o.__module__ == tab_agent.__name__][-1]
-        append = [o for o in gc.get_objects()
-                  if isinstance(o, types.FunctionType)
-                  and o.__qualname__
-                  == "create_tab.<locals>._append_chat_message"
-                  and o.__module__ == tab_agent.__name__][-1]
+                  and o.__module__ == tab_agent.__name__
+                  and inspect.getclosurevars(o).nonlocals.get("ctx") is ctx]
+        assert len(handle) == 1, f"{len(handle)} dispatchers hold this ctx"
+        handle = handle[0]
+        system = inspect.getclosurevars(handle).nonlocals[
+            "_append_system_message"]
+        append = inspect.getclosurevars(system).nonlocals[
+            "_append_chat_message"]
         state = inspect.getclosurevars(append).nonlocals["state"]
 
         def run(line: str) -> str:
