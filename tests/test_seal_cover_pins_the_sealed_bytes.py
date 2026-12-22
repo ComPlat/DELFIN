@@ -303,3 +303,26 @@ def test_seal_cover_returns_the_full_span_when_the_log_is_small(
     # 0 bytes vouches for nothing, which is what ``sha256_prefix`` must
     # name when the seal covers the whole file.
     assert offset == 0 and len(digest) == 64
+
+
+@pytest.mark.timeout(30)
+def test_seal_cover_full_span_after_the_window_doubles(tmp_path: Path) -> None:
+    """A large no-newline evidence file is sealed whole after the window
+    doubles (line-221 kill, second path).
+
+    When ``size`` exceeds the first 64 KiB window, ``start`` begins above
+    ``cut``'s reach: ``seal_cover`` doubles ``window`` until ``start``
+    lands on 0, and line 221 is what then ends the walk with the full
+    ``(0, sha256 of empty)`` pair. A ``negate_condition`` mutant skips
+    that exit and doubles ``window`` forever -- the deadline fails the
+    test. The offset assertion is the observable half: the mutated walk
+    cannot answer at all, so any verdict it reaches is the timeout, and
+    the digest here is the empty span the seal record must name.
+    """
+    _require_bundle()
+    log = tmp_path / "log"
+    log.write_bytes(b"A" * (200 * 1024))    # 3 windows: no newline anywhere
+    offset, digest = audit_cmd.seal_cover(log)
+    assert offset == 0                       # vouches for no prefix bytes
+    assert digest == hashlib.sha256(b"").hexdigest()
+    assert len(digest) == 64
