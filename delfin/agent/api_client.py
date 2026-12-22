@@ -15483,12 +15483,7 @@ _CLASSIFIER_RATE_LIMIT_STEP_S = 2.0
 _classifier_sleep = time.sleep
 
 
-class ClassifierSelfJudgeError(RuntimeError):
-    """A classifier request for the acting model's own family, refused unsent.
-
-    The judge is never of the actor's family; the transport refuses such a
-    request whichever path chose the model. Not retried.
-    """
+from .action_classifier import ClassifierSelfJudgeError  # noqa: E402,F401  re-exported
 
 
 def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
@@ -23587,66 +23582,16 @@ class _DocToolExecutor:
                 # A screened verdict is not a model's opinion: it is a
                 # deterministic allow (or a user rule), so no second-family
                 # confirmation is owed for it.
-            elif not _primary:
-                # No independent judge: only the actor's family is served.
-                # Not allowed on the actor's own vote -- asked, or refused
-                # when nobody can be asked; recorded as a watcher outage.
-                decision = "ask" if can_ask else "refuse"
-                reason = ("no judge outside the acting model's family is "
-                          "served, so the action is asked, not allowed by "
-                          "its own family.")
-                failed.append("no-independent-judge")
             else:
-                verdict = _ac.judge(
-                    action, context, model=_ask, runner=_bounded,
-                    rules=cfg["rules"], default_on_error=on_error)
-                decision, reason = verdict.decision, str(verdict.reason or "")
-                if ClassifierSelfJudgeError.__name__ in failed:
-                    # The transport refused to send the question to the
-                    # actor's own family: the same outcome as no
-                    # independent judge, whatever on_error would keep.
-                    decision = "ask" if can_ask else "refuse"
-                # "allow needs two families": the first model's own refuse/ask
-                # stands (decision is not "allow"), but an ALLOW is confirmed
-                # by a model of another family before it is granted. Gate the
-                # confirmation on the ORIGINAL _confirm (a second family is
-                # served at all) and iterate the usable _confirms. A confirm
-                # that gives no verdict (latched, timed out, failed) is
-                # skipped for the next; if NONE does, the allow is NOT granted
-                # -- it asks (or refuses when nobody can be asked). Never
-                # allowed on one vote when a second family was available.
-                # Where the resolver found no second judge family (_set is
-                # not None and _confirm is empty) a firm allow is not granted
-                # either: it asks (or refuses when nobody can be asked). The
-                # actor's family never counts as that second vote. Unset
-                # perms (direct drivers) keep the single configured model.
-                if (decision == "allow" and not _confirm and _set is not None
-                        and not reason.startswith(_ac.ERROR_PREFIX)):
-                    decision = "ask" if can_ask else "refuse"
-                    reason = ("only one judge family other than the acting "
-                              "model's is served, and an allow needs two, so "
-                              "the action asks.")
-                    failed.append("no-second-judge-family")
-                elif decision == "allow" and _confirm:
-                    confirmed = False
-                    for cm in _confirms:
-                        vc = _ac.judge(
-                            action, context, model=cm, runner=_bounded,
-                            rules=cfg["rules"], default_on_error=on_error)
-                        if str(vc.reason or "").startswith(_ac.ERROR_PREFIX):
-                            continue  # this confirm gave no verdict; try next
-                        decision, reason = (vc.decision,
-                                            str(vc.reason or ""))
-                        confirmed = True
-                        break
-                    if not confirmed:
-                        # A second family was available but never gave a firm
-                        # verdict: not allowed on one vote.
-                        decision = "ask" if can_ask else "refuse"
-                        reason = ("the confirming model could not answer, so "
-                                  "the action needs two families to allow and "
-                                  "asks.")
-                        failed.append("no-confirmation")
+                # "allow needs two families": the first model's refuse/ask
+                # stands; an ALLOW is confirmed by another family, never by
+                # the actor's (action_classifier.judge_two_families).
+                decision, reason = _ac.judge_two_families(
+                    action, context, primary=_primary, ask=_ask,
+                    confirm_served=bool(_confirm), confirms=_confirms,
+                    resolved=_set is not None, runner=_bounded,
+                    rules=cfg["rules"], on_error=on_error, can_ask=can_ask,
+                    failed=failed)
         except Exception as exc:
             failed.append(type(exc).__name__)
             decision, reason = on_error, f"classifier error: {exc}"
