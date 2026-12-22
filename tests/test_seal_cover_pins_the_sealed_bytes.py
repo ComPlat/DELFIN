@@ -248,3 +248,58 @@ def test_the_module_declares_its_public_surface_exactly() -> None:
     # callable the CLI dispatches to.
     for name in audit_cmd.__all__:
         assert hasattr(audit_cmd, name), name
+
+
+def test_seal_cover_offset_when_the_last_newline_is_the_first_byte(
+        tmp_path: Path) -> None:
+    """``cut == 0`` still seals at that newline's own offset (line-219 kill).
+
+    ``seal_cover`` reads a final window and takes ``cut`` as the last
+    newline before ``stop``. When the evidence's only in-window newline
+    sits at index 0 -- a leading blank line, no other break -- ``cut``
+    is exactly ``0``. The ``>=`` on line 219 admits it, and the seal
+    vouches for ``start + cut + 1``: the byte after that newline. A
+    ``swap_operator`` mutant (``>=`` -> ``>``) refuses the branch, falls
+    through to the ``start == 0`` return and answers ``0`` with the
+    digest of an empty span -- both assertions below disagree with that.
+
+    The arithmetic is computed here from the file's own bytes, so the
+    mutant changes what the test observes.
+    """
+    _require_bundle()
+    log = tmp_path / "log"
+    log.write_bytes(b"\nAAAA")   # one newline, at index 0, no trailing break
+    data = log.read_bytes()
+    expected_offset = data.rfind(b"\n") + 1     # = 1, computed independently
+    offset, digest = audit_cmd.seal_cover(log)
+    assert offset == expected_offset
+    assert offset != 0                     # the fall-through answer is 0
+    assert digest == hashlib.sha256(data[:offset]).hexdigest()
+
+
+@pytest.mark.timeout(20)
+def test_seal_cover_returns_the_full_span_when_the_log_is_small(
+        tmp_path: Path) -> None:
+    """A log whose last window carries no newline seals the WHOLE file
+    (line-221 kill).
+
+    ``seal_cover``'s walk ends at ``if start == 0: return 0,
+    _hash_span(fd, 0)`` -- the full-span answer for evidence whose final
+    window holds no newline at all (``cut`` stays ``-1`` through every
+    iteration). A ``negate_condition`` mutant on line 221 never takes the
+    branch, doubles ``window`` forever and never returns: the pytest-timeout
+    deadline fails the test, which is the kill. On the unmutated code the
+    two assertions answer in milliseconds, and both halves are computed
+    here -- offset ``0`` (vouches for no prefix bytes) and the digest of
+    the empty span, which ``hashlib`` answers directly.
+    """
+    _require_bundle()
+    log = tmp_path / "log"
+    log.write_bytes(b"AAAA")     # no newline anywhere: cut is -1 forever
+    offset, digest = audit_cmd.seal_cover(log)
+    assert offset == 0                          # the mutant never returns
+    assert digest == hashlib.sha256(b"").hexdigest()
+    # and the pair agrees with the seal record's own arithmetic: a span of
+    # 0 bytes vouches for nothing, which is what ``sha256_prefix`` must
+    # name when the seal covers the whole file.
+    assert offset == 0 and len(digest) == 64
