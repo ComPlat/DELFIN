@@ -301,6 +301,122 @@ def test_the_score_verb_answers_through_the_console_script_entry_point(tmp_path,
 # the console-script routing this file relies on exist on both trees, so the
 # redness of the tests above is the missing grader, not the test bed.
 # --------------------------------------------------------------------------
+def test_normalisation_maps_the_declared_window_and_clips_both_edges():
+    """The declared window maps exactly, and both edges clip.
+
+    Red on the base (module absent). Window (0, 1): apply(0) is 0.0,
+    apply(0.5) is 0.5, apply(1) is 1.0, an overshoot of 1.5 clips to 1.0
+    and a below-lo value of -0.25 clips to 0.0 — the docstring of
+    ``Normalisation.apply`` promises the clip, and ``best_objective``
+    reports the raw value instead. Window (10, 20) repeats each value away
+    from a boundary the (0, 1) case might satisfy by accident: apply(15)
+    is exactly 0.5, apply(5) clips to 0.0, apply(25) clips to 1.0.
+    """
+    from delfin.chemdarwin.qdscore import Normalisation
+
+    unit = Normalisation(lo=0.0, hi=1.0)
+    assert unit.apply(0.0) == 0.0
+    assert unit.apply(-0.25) == 0.0
+    assert unit.apply(0.5) == pytest.approx(0.5, abs=1e-12)
+    assert unit.apply(1.0) == 1.0
+    assert unit.apply(1.5) == 1.0
+
+    wide = Normalisation(lo=10.0, hi=20.0)
+    assert wide.apply(10.0) == 0.0
+    assert wide.apply(5.0) == 0.0
+    assert wide.apply(15.0) == pytest.approx(0.5, abs=1e-12)
+    assert wide.apply(20.0) == 1.0
+    assert wide.apply(25.0) == 1.0
+
+
+def test_load_manifest_refuses_each_malformed_branch_with_its_reason(tmp_path):
+    """Every manifest refusal branch raises, naming what was malformed.
+
+    Red on the base (module absent). Each case below drives one ``raise``
+    in ``load_manifest``; asserting the message fragment of that branch is
+    what kills a mutation that drops the raise or flips its guard — the
+    grader must refuse the file, not silently accept it.
+    """
+    from delfin.chemdarwin.qdscore import ArchiveFormatError, load_manifest
+
+    good = {"schema_version": 1, "dims": [2, 2], "budget_total": 10,
+            "normalisation": {"lo": 0.0, "hi": 1.0}}
+
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir()
+    (unreadable / "archive_manifest.json").write_text("not json {{{",
+                                                      encoding="utf-8")
+    with pytest.raises(ArchiveFormatError, match="cannot be read"):
+        load_manifest(unreadable / "archive_manifest.json")
+
+    not_object = tmp_path / "not-object"
+    not_object.mkdir()
+    (not_object / "archive_manifest.json").write_text(json.dumps(
+        [1, 2, 3]), encoding="utf-8")
+    with pytest.raises(ArchiveFormatError, match="expected an object"):
+        load_manifest(not_object / "archive_manifest.json")
+
+    for dims in ([0], [], "x", [2, -1]):
+        bad = tmp_path / f"dims-{dims!r}"
+        bad.mkdir()
+        (bad / "archive_manifest.json").write_text(json.dumps(
+            {**good, "dims": dims}), encoding="utf-8")
+        with pytest.raises(ArchiveFormatError, match="'dims' must be"):
+            load_manifest(bad / "archive_manifest.json")
+
+    for budget in (0, -5, "ten", 1.5, True):
+        bad = tmp_path / f"budget-{budget!r}"
+        bad.mkdir()
+        (bad / "archive_manifest.json").write_text(json.dumps(
+            {**good, "budget_total": budget}), encoding="utf-8")
+        with pytest.raises(ArchiveFormatError, match="'budget_total' must be"):
+            load_manifest(bad / "archive_manifest.json")
+
+    for norm in ("wide open", [0, 1], None):
+        bad = tmp_path / f"norm-{type(norm).__name__}"
+        bad.mkdir()
+        (bad / "archive_manifest.json").write_text(json.dumps(
+            {**good, "normalisation": norm}), encoding="utf-8")
+        with pytest.raises(ArchiveFormatError, match="'normalisation' must declare"):
+            load_manifest(bad / "archive_manifest.json")
+
+    for i, norm in enumerate(({"hi": 1.0}, {"lo": "abc", "hi": 1.0},
+                              {"lo": 0.0, "hi": None})):
+        bad = tmp_path / f"norm-bad-{i}"
+        bad.mkdir()
+        (bad / "archive_manifest.json").write_text(json.dumps(
+            {**good, "normalisation": norm}), encoding="utf-8")
+        with pytest.raises(ArchiveFormatError, match="finite lo and hi"):
+            load_manifest(bad / "archive_manifest.json")
+
+    inverted = tmp_path / "inverted"
+    inverted.mkdir()
+    (inverted / "archive_manifest.json").write_text(json.dumps(
+        {**good, "normalisation": {"lo": 1.0, "hi": 0.0}}), encoding="utf-8")
+    with pytest.raises(ArchiveFormatError, match="hi > lo"):
+        load_manifest(inverted / "archive_manifest.json")
+
+
+def test_a_budget_of_one_loads_so_the_positive_guard_stays_exact(tmp_path):
+    """budget_total 1 is valid: the guard is ``< 1``, not ``<= 1``.
+
+    Red on the base (module absent). The smallest valid budget must load —
+    a mutation of ``budget_raw < 1`` towards ``<= 1`` would refuse the
+    smallest legal manifest, and this test fails then. dims [1], one entry
+    spending the whole budget of 1: coverage 1.0, qd_score 0.75.
+    """
+    from delfin.chemdarwin.qdscore import load_manifest, grade
+
+    directory = _write_archive(tmp_path / "budget-one", [1], 1,
+                               [_entry((0,), 0.75, 1)])
+    manifest = load_manifest(directory / "archive_manifest.json")
+    assert manifest.budget_total == 1
+    assert manifest.cell_count == 1
+    card = grade(directory)
+    assert card["coverage"] == 1.0
+    assert card["qd_score"] == pytest.approx(0.75, abs=1e-12)
+
+
 def test_control_the_console_script_routes_chemdarwin_on_both_trees(tmp_path, capsys):
     """``delfin chemdarwin --help`` lists the parser on base and branch alike.
 
