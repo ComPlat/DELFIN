@@ -422,12 +422,28 @@ def band_from_push(start: str, landing: str, method: str = 'gfn2', *,
             'product to run a band to.'))
     last = landed['xyz']
     numbers['product'] = last
+    if _gfn.bond_graph(last) == _gfn.bond_graph(start):
+        # Minimised, the landing fell back to the start.  A band between a
+        # structure and itself is what made ORCA abort with "orca_main/
+        # run.cpp, line 1557" on 7 of 20 single-bond pushes (Baker-Chan).
+        return dict(numbers, ok=False, joins='unknown', status=(
+            'Minimised, where the push landed falls back to the starting '
+            'structure: no bond stays made or broken, so there is no '
+            'reaction to run a band along. Push harder (more steps) or '
+            'push another pair.'))
     climbed = to_saddle(start, last, method, charge=charge, uhf=uhf,
                         solvent=solvent)
     if not climbed.get('ok') or not climbed.get('xyz'):
         return dict(numbers, ok=False, joins='unknown',
                     status=(climbed.get('status')
                             or 'The saddle search did not run.'))
+    count = (climbed.get('imaginary') or {}).get('count')
+    if count is not None and count != 1:
+        # Converged is not first-order: on Baker-Chan 24 the band ended at
+        # -2194 and -102 cm-1 and still said ok.
+        return dict(climbed, **numbers, ok=False, joins='unknown', status=(
+            f'The band converged on a point with {count} modes going the '
+            'wrong way, which is not a transition state.'))
     numbers['stage'] = 'joins'
     found = joins_of(climbed['xyz'], start, last, method, charge=charge,
                      uhf=uhf, solvent=solvent)
