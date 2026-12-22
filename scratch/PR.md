@@ -118,3 +118,18 @@ cli.py restored to HEAD
 Commit `a99be313e` carries the test and the runner. A leftover `CHERRY_PICK_HEAD` in the shared git dir blocks `git commit --amend` on that commit (its message carried a duplicated trailer), and the write that would clear it is refused by the read-only mount — the amend needs a person, or a writable ref store.
 
 Test-config changes named per the rules: none (no conftest.py, pytest.ini, setup.cfg, tox.ini or pyproject pytest section touched).
+
+## Mutation proof, round 2 (land-gate rerun on the merged tree)
+
+The gate named two findings; both are fixed in commit 3a46f621f:
+
+- `test_an_unreadable_occupier_file_fails_the_override` was **not red on the base**: main's inline path also fails on an unreadable file, so `exit_code != 0` held there and the test measured nothing. Strengthened: it now asserts the fold's own contract — `cli._rewrite_occupier_preferred_index(occ_path, 2, "initial_OCCUPIER", "test") == cli._OCC_REWRITE_READ_FAILED` (cli.py:683). `$ python -m pytest tests/…::test_an_unreadable_occupier_file_fails_the_override -q` in the `git archive origin/main` copy → **FAILED, `AttributeError: module 'delfin.cli' has no attribute '_rewrite_occupier_preferred_index'`** (red for the stated reason: the contract does not exist there). On the branch → **4 passed**.
+- `scratch/mutation_proof.py:46` (`if __name__ == "__main__":`) was scaffolding a `negate_condition` mutant no test can reach. Removed — the runner runs on import — so the mutant class no longer exists on the changed lines.
+
+`$ PYTHONPATH=. python3 scratch/mutation_proof.py` on the finished tree:
+```
+cli.py:693 negate_condition: KILLED
+cli.py:698 negate_condition: KILLED
+cli.py:700 negate_condition: KILLED
+cli.py restored to HEAD
+```
