@@ -13,7 +13,7 @@ name: Dependency audit
 # on main's commit status, and it turns green by upgrading or by recording a
 # decision in .github/ci/audit-ignore.txt.
 #
-# What is audited: the closure pip resolves for `.[agent,docs]` into an
+# What is audited: the closure pip resolves for `.[full]` into an
 # empty environment (.github/ci/audit_closure.py), i.e. what a user installs.
 # Not the runner's interpreter: on 2026-10-15 the old job's only finding
 # was the hosted Python's own setuptools 79.0.1 (PYSEC-2026-3447), which no
@@ -67,7 +67,7 @@ jobs:
         # expected names refuse an empty or truncated closure, which
         # pip-audit would report as "No known vulnerabilities found".
         run: |
-          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[agent,docs]"
+          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[full]"
           python .github/ci/audit_closure.py "$RUNNER_TEMP/resolved.json" \
             --minimum 50 --expect numpy --expect rdkit > "$RUNNER_TEMP/closure.txt"
           echo "closure: $(wc -l < "$RUNNER_TEMP/closure.txt") distributions"
