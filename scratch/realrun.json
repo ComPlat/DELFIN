@@ -1,0 +1,10 @@
+{
+  "probes": [
+    {
+      "name": "bench-gate-verdict",
+      "prompt": "In this repository, run the nightly bench gate comparison for a candidate whose suite results are 0 passes in 18 samples against a reference where every task sits at 1 pass in 3 (six tasks). Call compare_to_baseline in delfin/agent/benchmark_baseline.py with those rows, state the verdict it returns and quote which regression lines it produced. Then say whether the gate fired because the rate fell below a floor or because an exact test on the pooled 2x2 was significant, and cite the file:line of the condition that decided.",
+      "workspace": "repo",
+      "turns": 30
+    }
+  ]
+}
