@@ -94,13 +94,10 @@ from .structured_output import (
 # monkeypatches stay valid. Only the three public names (``ReportClaim`` and
 # the scanners) are in ``__all__``; the rest were private before and still are.
 #
-# Three things deliberately did NOT move:
-#   * collect_report_evidence and verify_subagent_report: the tests patch them
-#     on THIS module, and a patch only bites where the caller looks the name
-#     up -- so the callers stay here with them.
-#   * _paths_in_grep_hits: it imports api_client._paths_in_grep_output inside
-#     the function because api_client imports this module. Moving it would give
-#     the new module an api_client import and a cycle.
+# The callers (collect_report_evidence, verify_subagent_report) and
+# _paths_in_grep_hits moved later to ``subagent_verify``; they are
+# re-imported below with the verifier, and the names above are not
+# imported a second time there.
 from .subagent_evidence import (  # noqa: F401
     _VERIFY_MAX_TEXT,
     _VERIFY_MAX_PER_KIND,
@@ -1755,52 +1752,8 @@ from .subagent_verify import (  # noqa: F401  re-exported
     verify_review_findings,
     attach_review_findings,
     REVIEW_PRESETS,
-    _VERIFY_MAX_TEXT,
-    _VERIFY_MAX_PER_KIND,
-    _VERIFY_MAX_UNSUPPORTED,
-    _VERIFY_MAX_SUPPORTED,
-    _VERIFY_MAX_NOTICE_ITEMS,
-    _VERIFY_CLAIM_CHARS,
-    _VERIFY_MAX_OUTPUT_CHARS,
-    _VERIFY_MAX_CALLS,
-    _VERIFY_LIMITS_NOTE,
-    _WRITE_TOOL_NAMES,
-    _READ_TOOL_NAMES,
-    _TEST_TOOL_NAMES,
-    _PATH_INPUT_KEYS,
-    _PATH_TOKEN_RE,
-    _BASH_WRITE_RE,
-    _EPHEMERAL_SINK_RE,
-    _writes_anything,
-    _TEST_FAILURE_RE,
-    _output_shows_failures,
-    _readable_output,
-    _FAILED_READ_MARKERS,
-    _output_saw_content,
-    _TEST_CLAIM_PATTERNS,
-    _COMPLETION_FAMILIES,
-    _FIRST_PERSON_RE,
-    _BULLET_PREFIX,
-    ReportClaim,
-    _vg,
-    _scrubbed,
-    _hedged,
-    _sentence_of,
-    _line_of,
-    _is_agentive,
-    _norm_tool_name,
-    _tool_args,
     _paths_in_grep_hits,
-    _declared_paths,
-    _paths_from_call,
     collect_report_evidence,
-    scan_report_test_claims,
-    scan_report_completion_claims,
-    _report_text,
-    _unwritten_citation,
-    _did_work,
-    _inspected,
-    _verification_notice,
     verify_subagent_report,
 )
 
