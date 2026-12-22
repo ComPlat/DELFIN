@@ -43,13 +43,34 @@ def connects(saddle_xyz: str, reactant: str, product: str,
     *relax* default to :func:`climb.modes_of` and
     :func:`gfn_optimize.optimize_with_gfn`.
     """
+    got = ends_of(saddle_xyz, method, charge=charge, uhf=uhf,
+                  solvent=solvent, modes_of=modes_of, relax=relax)
+    joins = judged(got['ends'], reactant, product) if got['ok'] else 'unknown'
+    return {'ok': got['ok'], 'joins': joins, 'ends': got['ends'],
+            'seconds': got['seconds']}
+
+
+def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
+            uhf: int = 0, solvent: Optional[str] = None,
+            modes_of: Optional[Callable[..., Any]] = None,
+            relax: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+    """The two minima either side of a saddle's imaginary mode.
+
+    ``{'ok', 'ends', 'graphs', 'seconds'}``: *ends* the relaxed xyz texts,
+    the +AMPLITUDE side first, and *graphs* their
+    :func:`gfn_optimize.bond_graph`.  Not *ok* (and *ends* holding what was
+    had) when there is no imaginary mode or a side does not minimise.  The
+    one stepping-down that :func:`connects` and the editor's naming of a
+    saddle's ends share.
+    """
     from . import climb as _climb
     started = time.perf_counter()
     shapes = modes_of or _climb.modes_of
     relax = relax or _gfn.optimize_with_gfn
 
-    def _out(joins, ends=()):
-        return {'ok': joins != 'unknown', 'joins': joins, 'ends': list(ends),
+    def _out(ok, ends):
+        return {'ok': ok, 'ends': list(ends),
+                'graphs': [_gfn.bond_graph(one) for one in ends] if ok else [],
                 'seconds': time.perf_counter() - started}
 
     try:
@@ -58,7 +79,7 @@ def connects(saddle_xyz: str, reactant: str, product: str,
     except Exception:
         got = None
     if not got or float(np.asarray(got['cm'])[0]) >= 0:
-        return _out('unknown')
+        return _out(False, ())
     # One column per mode, softest first: the first is the imaginary one.
     way = np.asarray(got['ways'], dtype=float)[:, 0]
     ends = []
@@ -71,9 +92,9 @@ def connects(saddle_xyz: str, reactant: str, product: str,
         except Exception:
             ran = None
         if not ran or not ran.get('ok') or not ran.get('xyz'):
-            return _out('unknown', [e for e in ends])
+            return _out(False, ends)
         ends.append(ran['xyz'])
-    return _out(judged(ends, reactant, product), ends)
+    return _out(True, ends)
 
 
 def _rows(xyz: str) -> np.ndarray:

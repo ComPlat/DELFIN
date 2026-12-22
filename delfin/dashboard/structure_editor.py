@@ -11652,6 +11652,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # By reference: the pair is two geometries that never change once
             # written, so every entry after a scan shares the one tuple.
             'scan_ends': state.get('scan_ends'),
+            'scan_push': state.get('scan_push'),       # its band, with it
             # The box that names them goes back with them, or Undo restores
             # the pair and leaves the press meaning something else.
             'saddle_start': str(submit_saddle_from.value or 'here'),
@@ -11839,7 +11840,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # and the interrupted run would write that frame over the structure
         # being put back.
         _forget_the_shown_frame()
-        running = (state.get('optimize_run') is not None
+        running = (_press.stop_the_presses(state)
+                   or state.get('optimize_run') is not None
                    or state.get('climb_run') is not None)
         scanning = bool(state.get('scan_run'))
         if scanning:
@@ -11924,6 +11926,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # goes, so a start that this method cannot run from is left alone
         # instead of being forced.
         state['scan_ends'] = entry.get('scan_ends')
+        state['scan_push'] = entry.get('scan_push')
         state['saddle_start_wish'] = entry.get('saddle_start') or 'here'
         # And the walk that made them, with the picture of it and whether the
         # points are still this structure's -- see :func:`_structure_marks`.
@@ -15432,6 +15435,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 timeout=None,
                 on_frame=_watch,
                 should_stop=lambda: bool(state.get('saddle_stop')))
+            ends = _press.named_ends(found, method, charge=charge, uhf=uhf,
+                                     solvent=wet) if found.get('ok') else None
 
             def _done():
                 state['saddle_run'] = False
@@ -15449,7 +15454,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     return
                 said = _saddle.verdict(found.get('imaginary'),
                                        'What it reached')
-                lines = [found['status'], *said['lines']]
+                head, named = _press.ends_said(found['status'], found, ends)
+                lines = [head, *said['lines'], *named]
                 if rows:
                     _remember('the saddle search')
                     # Named in the box by what it is rather than by what was
@@ -15573,11 +15579,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_saddle_btn.icon = 'route' if walking else 'mountain'
         ways = list(submit_saddle_how.options)
         starts = list(submit_saddle_from.options)
-        # Where there is nothing to decide, the press carries the answer
-        # instead of the box: a list of one is not a choice and is not shown,
-        # which is right, and which left this press saying neither where it
-        # starts nor how it gets there.  The rule is about *choices*; the
-        # single entry was also the explanation.
         if len(ways) == 1 and not walking:
             submit_saddle_btn.description = (
                 f'To the saddle ({ways[0][0].replace("through ", "")})')
@@ -17399,7 +17400,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
         def _work():
             began = time.time()
-            got = None
+            got = ends = None
             rows = []
             steps, seconds = 0, 0.0
             # Whether the switch ended this, which is a different ending from
@@ -17530,6 +17531,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     rows = [line for line in
                             str(got.get('xyz') or '').splitlines()[2:]
                             if line.strip()]
+                    ends = _press.named_ends(
+                        got, method, start=aimed_from, held=held,
+                        charge=charge, uhf=uhf, solvent=wet, on_stage=_route)
             except Exception as trouble:            # noqa: BLE001
                 got, rows = None, []
                 steps, seconds = 0, time.time() - began
@@ -17635,19 +17639,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # on one structure, and the wrong one is always the one that
                 # is easier to reach.
                 said = str(got.get('status') or '')
+                # Which two structures the saddle joins, stepped down off the
+                # page's thread; a success they contradict is not called one.
+                said, named = _press.ends_said(said, got, ends, aimed_from,
+                                               held)
                 lines = walked_said + [said]
-                if held is None:
-                    # The module has already said that nothing named the
-                    # contact; what it cannot say is how to name one, because
-                    # that is the editor's own gesture.  Said whether or not
-                    # this press reached something: with no pair the other two
-                    # searches are never tried at all, so it is the difference
-                    # between one search and three either way.
-                    lines.append(
-                        'Tap the atom you are aiming at before you drag '
-                        'another one at it, and the climb can check what it '
-                        'reaches against that contact -- and try two more '
-                        'searches when the first one misses.')
+                lines.extend(named + _press.climb_advice(held))
                 if rows and not holding:
                     lines.extend(_the_mode_is_offered(got.get('imaginary')))
                 lines.append(
@@ -17754,7 +17751,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         estimate" asks for outright, and the two arrive at the same place:
         what the walk found is kept and said.
         """
-        if state.get('path_run') or state.get('saddle_run'):
+        if _press.busy(state):
             _set_mol_status('Something is already running on this structure; '
                             'let it finish or stop it first.')
             return
@@ -17767,6 +17764,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['chain_run'] = True
         state['chain_stop'] = False
+        generation = state.get('gfn_generation')
         # The picture belongs to this run and to nothing else: a number the
         # page has not seen yet, so whatever was queued from before cannot
         # play out over it.
@@ -17840,7 +17838,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state['chain_run'] = False
                 state['chain_stop'] = False
                 _name_the_saddle_press()
-                lines = []
+                lines, kept = _press.unless_undone(state, generation, [], 1)
+                if not kept:
+                    return _set_mol_status(*lines)
                 if found.get('barrier') is not None:
                     near = found.get('rmsd')
                     lines.append(
@@ -17928,8 +17928,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         minimised, without pushing again (:func:`_press.band_after_push`),
         and the status names the product that landing is.
         """
-        if state.get('path_run') or state.get('saddle_run') or state.get(
-                'chain_run'):
+        if _press.busy(state):
             _set_mol_status('Something is already running on this structure; '
                             'let it finish or stop it first.')
             return
@@ -17942,8 +17941,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['band_run'] = True
         state['band_stop'] = False
+        generation = state.get('gfn_generation')
         state['band_frame_run'] = int(state.get('gfn_run', 0)) + 1
         state['gfn_run'] = state['band_frame_run']
+        before = dict(_structure_marks(), coords=coords_widget.value)
         _note_the_run(state['band_frame_run'], 'band')
         _ensure_manip_bootstrap()
         schedule_ui_update(_install_gfn_frame_watcher)
@@ -18008,8 +18009,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # One step for the whole band, which Undo takes back whole:
                 # two structures went in and one came out.
                 lines, kept = _press.band_outcome(found, joins, landed, warm)
+                lines, kept = _press.unless_undone(state, generation, lines,
+                                                   kept)
                 if kept:
                     _remember('the band')
+                    _press.as_it_stood(state, before)
                     _write_coords(xyz_document(*kept))
                 _set_mol_status(*lines)
 

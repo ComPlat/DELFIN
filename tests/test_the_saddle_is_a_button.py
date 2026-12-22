@@ -691,7 +691,13 @@ def test_the_chain_is_one_press_and_the_same_press_stops_it():
     assert "_remember('the path and the climb')" in source
     # And two climbs never draw into one viewer.
     assert "if state.get('path_run') or state.get('chain_run'):" in source
-    assert "if state.get('path_run') or state.get('saddle_run'):" in source
+    # The chain's own guard is the one every new press shares: any job on
+    # the structure, the climbs above among them.
+    chain = source.split('def _path_then_orca(ends):', 1)[1].split(
+        '\n    def ', 1)[0]
+    assert 'if _press.busy(state):' in chain
+    from delfin.dashboard import editor_saddle_press as press
+    assert press.busy({'saddle_run': True}) and press.busy({'path_run': True})
 
 
 def _an_editor(text):

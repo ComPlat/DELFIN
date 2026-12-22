@@ -336,5 +336,227 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
     sentence = _thermal.free_energy_sentence(
         foot['thermo'], top['thermo'], stationary=True,
         imag_cm=(found.get('imaginary') or {}).get('modes', [None])[0],
-        linear=any(is_linear(one) for one in (found['xyz'], anchor)))
+        linear=any(is_linear(one) for one in (found['xyz'], anchor)),
+        molecules=len(pieces(anchor).split(' + ')))
     return [sentence + '.' + note] if sentence else []
+
+
+# -- what a saddle joins -------------------------------------------------------
+
+def ends_reading(got: Dict[str, Any], start: Optional[str] = None,
+                 held: Any = None) -> Dict[str, Any]:
+    """What the two minima of :func:`saddle_joins.ends_of` say, without words.
+
+    ``{'kind', 'ends', 'start_side', 'held_changes', 'elsewhere'}``.
+    *kind* is ``'reaction'`` when the two ends differ in bonds,
+    ``'stereo'`` when they share the bonds and a clear centre or double bond
+    disagrees (:func:`saddle_joins.stereo`), ``'conformers'`` when they
+    share both and differ in shape by more than
+    :data:`saddle_joins.SAME_SHAPE`, ``'same'`` when they are one minimum
+    reached twice, and ``'unknown'`` when a side did not minimise.
+    *start_side* is the index of the end that is *start* (the structure a
+    drag began from: same bonds, and for ends that share their bonds also the
+    same stereochemistry and shape), or None.  *held_changes* says whether
+    the dragged pair *held* is bonded on one side and not the other, for a
+    reaction only.  *elsewhere* is True when the ends contradict a claim of
+    "the reaction pointed at": one minimum twice, no side that is the start,
+    or a dragged contact that does not change.
+    """
+    out = {'kind': 'unknown', 'ends': list(got.get('ends') or ()),
+           'start_side': None, 'held_changes': None, 'elsewhere': False}
+    if not got.get('ok') or len(out['ends']) != 2:
+        return out
+    ends = out['ends']
+    graphs = [_gfn.bond_graph(one) for one in ends]
+    if graphs[0] != graphs[1]:
+        kind = 'reaction'
+    elif not _joins._same_stereo(*ends):
+        kind = 'stereo'
+    elif _joins._shape_rmsd(*ends) > _joins.SAME_SHAPE:
+        kind = 'conformers'
+    else:
+        kind = 'same'
+    out['kind'] = kind
+    if start:
+        first = _gfn.bond_graph(start)
+        sides = [n for n in (0, 1) if graphs[n] == first and (
+            kind == 'reaction' or (_joins._same_stereo(ends[n], start) and
+                                   _joins._shape_rmsd(ends[n], start)
+                                   <= _joins.SAME_SHAPE))]
+        if sides:
+            out['start_side'] = min(
+                sides, key=lambda n: _joins._shape_rmsd(ends[n], start))
+    if held is not None and kind == 'reaction':
+        pair = tuple(sorted(int(n) for n in held))
+        out['held_changes'] = (pair in graphs[0]) != (pair in graphs[1])
+    out['elsewhere'] = (kind == 'same'
+                        or (bool(start) and out['start_side'] is None)
+                        or out['held_changes'] is False)
+    return out
+
+
+def ends_lines(read: Dict[str, Any], start: Optional[str] = None,
+               held: Any = None) -> List[str]:
+    """The status lines for :func:`ends_reading`: which two structures."""
+    kind, ends = read['kind'], read['ends']
+    if kind == 'unknown':
+        return ['Which two minima it joins could not be checked: a side of '
+                'its imaginary mode did not minimise.']
+    side = read['start_side']
+    if side == 1:
+        ends = ends[::-1]
+    one, other = pieces(ends[0]), pieces(ends[1])
+    symbols = _symbols(ends[0])
+    lines = []
+    if kind == 'same':
+        lines.append(f'Both sides of its imaginary mode relax to the same '
+                     f'minimum, {one}: it is no transition state of a '
+                     'reaction.')
+    elif kind == 'reaction':
+        change = _gfn.graph_changed(_gfn.bond_graph(ends[0]),
+                                    _gfn.bond_graph(ends[1]), symbols)
+        lines.append('Stepping down both sides of its imaginary mode joins '
+                     + (f'the structure you started from, {one}, ' if side
+                        is not None else f'{one} ')
+                     + f'and {other}: from the first to the second it '
+                     f'{change}.')
+    else:
+        what = ('opposite stereochemistry (a centre inverts or a double bond '
+                'turns cis/trans)' if kind == 'stereo' else
+                f'the same stereochemistry, '
+                f'{_joins._shape_rmsd(*ends):.2f} A apart in shape')
+        lines.append(f'It is a conformational saddle: both sides relax to '
+                     f'{one} with the same bonds and {what}'
+                     + (', one of them the structure you started from.'
+                        if side is not None else '.'))
+    if start and side is None and kind != 'same':
+        lines.append(f'Neither side is the structure you started from '
+                     f'({pieces(start)}), so it is the saddle of another '
+                     'reaction.')
+    if read['held_changes'] is not None:
+        pair = tuple(sorted(int(n) for n in held))
+        name = _gfn.pair_named(pair, symbols)
+        bonded = [pair in _gfn.bond_graph(end) for end in ends]
+        lines.append(
+            f'The contact you dragged, {name}, '
+            + (('forms on the way.' if bonded[1] else 'breaks on the way.')
+               if read['held_changes'] else
+               f'is {"bonded" if bonded[0] else "not bonded"} on both '
+               'sides: this is not the reaction you pointed at.'))
+    return lines
+
+
+def ends_said(headline: str, found: Dict[str, Any], read: Any,
+              start: Optional[str] = None,
+              held: Any = None) -> Tuple[str, List[str]]:
+    """The headline and lines a saddle press ends on, its ends named.
+
+    *read* is :func:`ends_reading` or None (nothing stepped down: no
+    first-order saddle).  A headline that claims a success the ends
+    contradict is replaced, so a saddle between one minimum and itself, or
+    of another reaction than the one dragged, is not called found.
+    """
+    if not read:
+        return headline, []
+    lines = ends_lines(read, start, held)
+    if read['elsewhere'] and found.get('ok'):
+        headline = (
+            'It stopped on a point with one mode going the wrong way, but '
+            + ('that is no transition state: ' if read['kind'] == 'same' else
+               'not on the reaction you pointed at: ')
+            + 'see what its two sides relax to below.')
+    return headline, lines
+
+
+def named_ends(found: Dict[str, Any], method: str, *,
+               start: Optional[str] = None, held: Any = None,
+               charge: int = 0, uhf: int = 0, solvent: Optional[str] = None,
+               on_stage: Optional[Callable[[str], None]] = None,
+               ends_of: Optional[Callable[..., Dict[str, Any]]] = None,
+               ) -> Optional[Dict[str, Any]]:
+    """:func:`ends_reading` of what a climb or a press *found*, or None.
+
+    Only for a geometry with exactly one mode going the wrong way: the two
+    sides of that mode are stepped down and minimised
+    (:func:`saddle_joins.ends_of`, the same steps
+    :func:`saddle_joins.connects` takes).  Runs off the page's thread.
+    """
+    if not found.get('xyz') or (found.get('imaginary') or {}).get('count') != 1:
+        return None
+    if on_stage is not None:
+        on_stage('Stepping down both sides of its imaginary mode, to name '
+                 'the two structures it joins...')
+    got = (ends_of or _joins.ends_of)(found['xyz'], method, charge=charge,
+                                      uhf=uhf, solvent=solvent)
+    return ends_reading(got, start, held)
+
+
+def climb_advice(held: Any) -> List[str]:
+    """What a climb with no named contact adds: how to name one.
+
+    The module has already said that nothing named the contact; how to name
+    one is the editor's own gesture.  Said whether or not the press reached
+    something: with no pair the other two searches are never tried, so it is
+    the difference between one search and three either way.
+    """
+    if held is not None:
+        return []
+    return ['Tap the atom you are aiming at before you drag another one at '
+            'it, and the climb can check what it reaches against that '
+            'contact -- and try two more searches when the first one misses.']
+
+
+# -- what runs, and what Undo stops ------------------------------------------
+
+#: The presses beside the scan that run off the page's thread, by the state
+#: key each holds while it runs; each is stopped through ``<name>_stop``.
+PRESS_RUNS = ('band', 'chain', 'saddle', 'map')
+
+
+def busy(state: Dict[str, Any]) -> bool:
+    """Whether any job is running on the structure: a press, a scan, a walk,
+    a minimisation or a climb.  A second job started beside it would write a
+    second answer over the same structure."""
+    return (any(state.get(f'{name}_run') for name in PRESS_RUNS + ('path',
+                                                                 'scan'))
+            or state.get('climb_run') is not None
+            or state.get('optimize_run') is not None)
+
+
+def stop_the_presses(state: Dict[str, Any]) -> bool:
+    """Ask every running press to stop; True when one was running.  Undo and
+    Reset call this: what a press reaches afterwards is about a structure
+    that has been taken back."""
+    ran = False
+    for name in PRESS_RUNS:
+        if state.get(f'{name}_run'):
+            state[f'{name}_stop'] = True
+            ran = True
+    return ran
+
+
+def unless_undone(state: Dict[str, Any], generation: Any, lines: List[str],
+                  kept: Any) -> Tuple[List[str], Any]:
+    """*lines* and *kept* of a press, or nothing to keep when the structure
+    it was started for has since been replaced (Undo, Reset, a drag: the
+    editor's generation counter moved on).  Its barrier and its saddle belong
+    to that structure, so neither is said over the one now in the box."""
+    if state.get('gfn_generation') == generation:
+        return lines, kept
+    return (['What this press reached was about a structure that Undo or an '
+             'edit has since replaced, so nothing it found was kept.'], None)
+
+
+def as_it_stood(state: Dict[str, Any], before: Dict[str, Any]) -> None:
+    """Make the newest history entry the state *before* a press began.
+
+    A press that draws drops the scan's profile and walk points when it
+    starts (the run is not the scan's), and keeps its step only at the end,
+    when it knows it has something to keep -- so the entry it takes records
+    the state after that drop, and Undo brought the structure back without
+    the profile it had.  *before* is :func:`structure_editor._structure_marks`
+    and the coordinates, taken as the press started.
+    """
+    history = state.get('history') or []
+    if history:
+        history[-1].update(before)
