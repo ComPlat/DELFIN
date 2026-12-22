@@ -293,3 +293,40 @@ def test_measure_skips_the_agents_own_state_files(tmp_path):
     out = ctrl._changes(it)
     assert "results.txt" in out, out
     assert not any(p.startswith(".delfin/") for p in out), sorted(out)
+
+
+def test_a_record_whose_tree_was_removed_otherwise_answers_nothing(tmp_path):
+    """A tree removed without the release (``git worktree remove``,
+    ``exit_worktree``, branch clean-up) leaves its state-dir record; the
+    reader must not answer it, nor for a plain folder made later at the
+    same path. RED before the fix: the stale record was returned."""
+    from delfin.agent.workspace_state import read_sidecar, state_file
+    tree = tmp_path / "wt-gone"
+    tree.mkdir()
+    (tree / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    rec = state_file(tree, "session_worktree.json")
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text(json.dumps({"path": str(tree), "branch": "session/x"}),
+                   encoding="utf-8")
+    assert read_sidecar(tree) == {"path": str(tree), "branch": "session/x"}
+    (tree / ".git").unlink()
+    assert read_sidecar(tree) is None          # a plain folder at the path
+    tree.rmdir()
+    assert AS.read_worktree_sidecar(tree) is None   # the tree is gone
+    assert rec.is_file()                       # the reader deletes nothing
+
+
+def test_a_stale_record_below_a_live_tree_lets_the_live_one_answer(tmp_path):
+    """The walk skips a stale record and goes on upwards: the live tree
+    around it still answers."""
+    from delfin.agent.workspace_state import read_sidecar, state_file
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (outer / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    for tree, branch in ((outer, "session/outer"), (inner, "session/inner")):
+        rec = state_file(tree, "session_worktree.json")
+        rec.parent.mkdir(parents=True, exist_ok=True)
+        rec.write_text(json.dumps({"path": str(tree), "branch": branch}),
+                       encoding="utf-8")
+    assert read_sidecar(inner)["branch"] == "session/outer"

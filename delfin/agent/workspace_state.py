@@ -74,6 +74,24 @@ def state_dir(workspace: Any, leaf: str, *, create: bool = False) -> Path:
     return target
 
 
+def _names_a_gone_tree(data: dict) -> bool:
+    """Whether a state-dir sidecar record names a tree that is gone.
+
+    The record lies outside the tree, so a tree removed by any path other
+    than the release (``exit_worktree``, branch clean-up, a manual
+    ``git worktree remove``) leaves it behind. A record whose named path
+    is no checkout any more (``safe_git.is_checkout``: missing, or a plain
+    folder made later at the same path) answers for nothing; a stricter
+    form of ``session_worktree.referring_tree_exists``, which a plain
+    folder passes. A record that names no path is not judged here.
+    """
+    named = str(data.get("path") or "").strip()
+    if not named:
+        return False
+    from . import safe_git
+    return not safe_git.is_checkout(named)
+
+
 def read_sidecar(workspace: Any, legacy_dir: Path = None) -> dict | None:
     """Read the session worktree sidecar: the state dir FIRST, then the
     legacy in-tree walk (``<worktree>/.delfin/session_worktree.json``
@@ -99,6 +117,8 @@ def read_sidecar(workspace: Any, legacy_dir: Path = None) -> dict | None:
         try:
             if found.is_file():
                 data = json.loads(found.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and _names_a_gone_tree(data):
+                    continue
                 return data if isinstance(data, dict) else None
         except (OSError, ValueError):
             return None
