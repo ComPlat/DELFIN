@@ -199,20 +199,10 @@ def run(binary: str, xyz_path: str, *, grad: bool = False,
 
 
 def parse_energy_gradient(path, natoms: int) -> Tuple[float, List[List[float]]]:
-    """Energy and gradient out of what ``xtb --grad`` leaves behind."""
-    rows = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    energy = None
-    for row in rows:
-        if "energy =" in row:
-            try:
-                energy = float(row.split("energy =")[1].split()[0])
-            except (IndexError, ValueError):
-                pass
-    body = [row for row in rows if row.strip() and not row.startswith("$")]
-    wanted = body[1 + natoms:1 + 2 * natoms]
-    grad = []
-    for row in wanted:
-        grad.append([float(w.replace("D", "E").replace("d", "E")) for w in row.split()])
-    if energy is None or len(grad) != natoms:
-        raise RuntimeError("g-xTB wrote no gradient")
-    return energy, grad
+    """Energy and gradient out of what ``xtb --grad`` leaves behind.
+
+    One reader for the whole framework: the viewer's g-xTB bridge already
+    parses this file, so the funnel uses the same function instead of a copy.
+    """
+    from delfin.dashboard.gxtb_engrad import _read_turbomole_gradient
+    return _read_turbomole_gradient(Path(path), natoms)
