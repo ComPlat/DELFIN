@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs
+from . import gitrefs, landline
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
@@ -912,6 +912,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         cur = st["agents"][tid]
         if member_alive(cur):
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
+        landline.park_final(run, tid)   # only with the launch: a refused/queued resume stays final
         info = _launch(run, task, repo, session=sid)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info

@@ -40,6 +40,19 @@ change decisions (conditions, comparisons, raises, bool returns, membership
 constants), not computed values, so a new non-decisive value nobody asserts
 is not seen by this proof -- nor by the ordinary gate.
 
+When the proof does not apply. A bundle that changes NO product code --
+every changed path lies in a ``tests``/``test`` directory, ``docs/`` or
+``patches/`` (:func:`outside_tests`) -- has no line a mutant could be drawn
+on: it got "0 mutant(s) applied, at least 3 needed" and was held forever
+(a fixture bundle, 2026-12-21). For it the proof is ``not applicable``
+(:func:`judge` with ``product=[]``): its added tests must still be green on
+the head with no failure of its own, every other gate still applies, and
+``red_on_base`` says ``not_applicable``, not ``mutation_proof``. The gaming
+route -- product logic moved into ``tests/`` -- is closed by
+:func:`product_code`: a test-directory file that product code imports IS
+product code, so such a bundle still needs its mutants (none are drawn
+there, so it stays held).
+
 The SQC landing path has the same idea as an operator script (a mutation
 proof that replaces red-on-base for a characterization test, every mutant
 red); this is the duty's own version on the duty's own mutant machinery.
@@ -47,6 +60,7 @@ red); this is the duty's own version on the duty's own mutant machinery.
 
 from __future__ import annotations
 
+import ast
 import re
 import time
 
@@ -56,22 +70,27 @@ import time
 MIN_MUTANTS = 3
 
 
-def judge(result: dict, changed: dict[str, set[int]]) -> dict:
+def judge(result: dict, changed: dict[str, set[int]],
+          product: list[str] | None = None) -> dict:
     """Whether the mutation proof stands for ``result``, with its counts.
 
-    Input: a duty result after the mutation gate, and ``changed``, the added
-    or changed lines per product file (``landcheck.added_lines``). Output:
-    ``{"stands", "why", "applied", "killed", "survived", "blocking_survived",
-    "on_changed_lines", "min_mutants"}``; ``why`` is "" when it stands and
-    otherwise the first condition that failed, in the order of the module
-    docstring.
+    Input: a duty result after the mutation gate, ``changed``, the added
+    or changed lines per product file (``landcheck.added_lines``), and
+    ``product``, the bundle's product code (:func:`product_code`; ``None``:
+    not measured, the proof is required). Output:
+    ``{"stands", "applicable", "why", "applied", "killed", "survived",
+    "blocking_survived", "on_changed_lines", "min_mutants"}``; ``why`` is ""
+    when it stands and otherwise the first condition that failed, in the
+    order of the module docstring. ``applicable`` is False only when the
+    head is green and ``product`` is measured and empty.
     """
     killed = list(result.get("killed") or [])
     survived = list(result.get("survived") or [])
     applied = int(result.get("mutants_applied") or 0)
     on_changed = sum(1 for m in killed
                      if int(m.get("line") or 0) in (changed.get(m.get("file")) or ()))
-    out = {"stands": False, "why": "", "applied": applied, "killed": len(killed),
+    out = {"stands": False, "applicable": True, "why": "", "applied": applied,
+           "killed": len(killed),
            "survived": len(survived),
            "blocking_survived": sum(1 for m in survived if m.get("blocking")),
            "on_changed_lines": on_changed, "min_mutants": MIN_MUTANTS}
@@ -81,6 +100,11 @@ def judge(result: dict, changed: dict[str, set[int]]) -> dict:
     elif not_green or result.get("own"):
         out["why"] = (f"{len(not_green)} added test(s) not green on the head"
                       if not_green else "a failure is the bundle's own")
+    elif product is not None and not product:
+        out["applicable"] = False
+        out["why"] = ("not applicable: the bundle changes no product code (every "
+                      "changed path is test, docs or patch material), so no mutant "
+                      "can be drawn; its added tests are green on the head")
     elif (result.get("truncated") or result.get("unapplied")
           or result.get("mutants_unmeasured")):
         out["why"] = "the mutation gate did not run whole"
@@ -96,27 +120,98 @@ def judge(result: dict, changed: dict[str, set[int]]) -> dict:
     return out
 
 
-def record(result: dict, changed: dict[str, set[int]]) -> None:
+def record(result: dict, changed: dict[str, set[int]],
+           product: list[str] | None = None) -> None:
     """Write ``red_on_base`` and ``mutation_proof`` into ``result``.
 
     ``red_on_base`` is ``"measured"`` when no added test is green on the base,
-    ``"mutation_proof"`` when some are and the proof stands for them, and
-    ``"missing"`` otherwise -- the key a reviewer reads to see which proof
-    carried a landing.
+    ``"mutation_proof"`` when some are and the proof stands for them,
+    ``"not_applicable"`` when the bundle changes no product code
+    (:func:`judge`), and ``"missing"`` otherwise -- the key a reviewer reads
+    to see which proof carried a landing.
     """
     passing = [n for n in result.get("not_red") or [] if n.get("state") == "pass"]
     if not result.get("not_red"):
         result["red_on_base"] = "measured"
         return
-    proof = judge(result, changed)
+    proof = judge(result, changed, product)
     result["mutation_proof"] = proof
-    result["red_on_base"] = "mutation_proof" if proof["stands"] and passing else "missing"
+    result["red_on_base"] = (
+        "missing" if not passing else "mutation_proof" if proof["stands"]
+        else "not_applicable" if not proof["applicable"] else "missing")
 
 
 def covers(result: dict, node: dict) -> bool:
-    """True when the mutation proof stands in for this ``not_red`` entry."""
-    return (result.get("red_on_base") == "mutation_proof"
+    """True when the mutation proof stands in for this ``not_red`` entry, or
+    does not apply to the bundle at all."""
+    return (result.get("red_on_base") in ("mutation_proof", "not_applicable")
             and node.get("state") == "pass")
+
+
+def _module(path: str) -> str:
+    """The dotted module a repository path imports as (``pkg/__init__.py``
+    is ``pkg``)."""
+    parts = path[:-3].split("/")
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def imported_names(path: str, source: str) -> set[str]:
+    """Every module name ``source`` (the file at ``path``) can import: absolute
+    and relative imports resolved, ``from m import n`` as ``m`` and ``m.n``,
+    and every string constant (``importlib.import_module("tests.x")``)."""
+    tree = ast.parse(source)
+    pkg = _module(path).split(".")
+    if not path.endswith("/__init__.py"):
+        pkg = pkg[:-1]
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            head = pkg[:len(pkg) - node.level + 1] if node.level else []
+            mod = ".".join([*head, *([node.module] if node.module else [])])
+            names.add(mod)
+            names.update(f"{mod}.{a.name}".lstrip(".") for a in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.add(node.value)
+    return names
+
+
+#: Where a changed path may lie for the proof to be "not applicable": a
+#: ``tests``/``test`` directory at any depth (as ``landcheck.product_files``
+#: counts it), or the top-level ``docs/`` and ``patches/``.
+NOT_PRODUCT_TOP = ("docs/", "patches/")
+
+
+def outside_tests(path: str) -> bool:
+    """True when ``path`` is not test, docs or patch material: product, data,
+    prompts, templates, run configuration outside ``tests/`` -- anything that
+    can change behaviour, ``.py`` or not."""
+    return not ({"tests", "test"} & set(path.split("/")[:-1])
+                or path.startswith(NOT_PRODUCT_TOP))
+
+
+def product_code(wt, base: str, changed, rev: str = "HEAD") -> list[str]:
+    """The bundle's product code, sorted: ``landcheck.product_files``, every
+    changed path :func:`outside_tests` (a ``.md`` prompt, a ``.yaml`` task, a
+    ``.json`` under ``delfin/`` change behaviour too), and every changed
+    test-directory ``.py`` that product code under ``delfin/`` imports at
+    ``rev`` (the gaming route of the module docstring). Empty only when every
+    changed path is test, docs or patch material. A product source that does
+    not parse raises: not measured, never empty."""
+    from . import landcheck
+    product = set(landcheck.product_files(wt, base, rev))
+    product |= {p for p in changed if outside_tests(p)}
+    tests = {_module(p): p for p in changed if p.endswith(".py")
+             and p not in product and not landcheck.is_config_path(p)}
+    if tests:
+        used: set[str] = set()
+        for path, source in landcheck._sources_at(wt, rev).items():
+            if path not in tests.values():
+                used |= imported_names(path, source)
+        product |= {p for m, p in tests.items()
+                    if any(n == m or n.startswith(m + ".") for n in used)}
+    return sorted(product)
 
 
 #: A mutant run that ended without a report of cases because the selection
