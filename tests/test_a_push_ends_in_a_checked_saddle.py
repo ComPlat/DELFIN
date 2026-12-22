@@ -316,3 +316,37 @@ def test_a_pair_the_structure_lacks_is_said_before_anything_runs():
     assert apart['to'] > apart['from'] and together['to'] < together['from']
     # A distance target respects the editor's 0.2 A floor.
     assert m._push_target(xyz_h2(0.75), together) == 0.2
+
+
+def _h2(d):
+    return f'2\n\nH 0.0 0.0 0.0\nH {d:.6f} 0.0 0.0\n'
+
+
+def test_a_landing_that_falls_back_to_the_start_runs_no_band():
+    """A band between a structure and itself made ORCA abort with raw
+    'orca_main/run.cpp' text; minimised back onto the start, the push has
+    no reaction to offer, and says so in words."""
+    m = push_ts()
+    ran = []
+    got = m.band_from_push(
+        _h2(0.74), _h2(1.0),
+        relax=lambda *a, **k: {'ok': True, 'xyz': _h2(0.75)},
+        to_saddle=lambda *a, **k: ran.append(1) or {'ok': True},
+        joins_of=lambda *a, **k: ran.append(2))
+    assert got['ok'] is False and not ran
+    assert 'falls back to the starting structure' in got['status']
+
+
+def test_a_band_that_converges_on_a_second_order_point_is_not_a_success():
+    """Baker-Chan 24: the band converged at -2194 and -102 cm-1 and still
+    said ok; two modes going the wrong way is not a transition state."""
+    m = push_ts()
+    checked = []
+    got = m.band_from_push(
+        _h2(0.74), _h2(2.5),
+        relax=lambda *a, **k: {'ok': True, 'xyz': _h2(2.5)},
+        to_saddle=lambda *a, **k: {'ok': True, 'xyz': _h2(1.2),
+                                   'imaginary': {'count': 2}},
+        joins_of=lambda *a, **k: checked.append(1))
+    assert got['ok'] is False and not checked
+    assert '2 modes going the wrong way' in got['status']
