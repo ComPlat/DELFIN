@@ -11,7 +11,10 @@ rest of the file (the module does not exist there).
 """
 import subprocess
 
-from delfin.agent.swarm import selfreview
+try:
+    from delfin.agent.swarm import selfreview
+except ImportError:  # origin/main: the module this bundle adds is absent
+    selfreview = None
 
 
 def _git(repo, *args):
@@ -24,6 +27,9 @@ def _git(repo, *args):
 def _repo(tmp_path):
     """A real git repository: base commit, then one that CHANGES a delfin
     file by inserting a definition and adds a test."""
+    assert selfreview is not None, (
+        "delfin.agent.swarm.selfreview does not exist on this tree: "
+        "these tests are red on any base without the bundle's module")
     repo = tmp_path / "bundle"
     repo.mkdir()
     _git(repo, "init", "-q")
