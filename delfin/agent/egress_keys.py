@@ -42,9 +42,9 @@ The registry (per agent process, in memory):
   stand-in a request carries.
 
 Substitution runs at the proxy's boundary, where the whole request is
-visible: a plain ``http://`` request is re-sent with the credential header
-carrying the real value (``substitute_plain``), and a request aimed at a
-host the stand-in is NOT bound to is refused before anything opens
+visible: a plain ``http://`` request carrying a bound stand-in is served
+whole through the cage's own machinery, and a request aimed at a host
+the stand-in is NOT bound to is refused before anything opens
 (``plain_refusal``). That is the enforcement layer, not a command-text
 match: in ``proxy`` mode the cage's socket guard, Landlock TCP rule or
 network namespace leaves the command no route but the proxy, so every
@@ -323,13 +323,18 @@ def clear() -> None:
 # -- the configuration-side entry -------------------------------------------
 
 
-def child_env_value(name: str, value: str, endpoint: str) -> str:
+def child_env_value(name: str, value: str, endpoint: str = "",
+                    egress_host: str = "") -> str:
     """The value a configured ``env`` entry may put into a child under name
     ``name``: the stand-in string when this is a credential the proxy can
-    serve at ``endpoint``, ``value`` unchanged otherwise. A name whose value
-    must not enter the child at all returns ``None`` (the caller drops the
-    entry): the cage-owned proxy/trust names of :data:`CAGE_ENV`, which a
-    tool's configuration may not redirect."""
+    serve at ``endpoint``, ``value`` unchanged otherwise. ``egress_host``
+    is the destination the configuration declares: it binds the stand-in
+    even where the entry names no ``endpoint`` of its own (a stdio server,
+    a hook script), so the declaration — not the transport — decides the
+    binding. A name whose value must not enter the child at all returns
+    ``None`` (the caller drops the entry): the cage-owned proxy/trust
+    names of :data:`CAGE_ENV`, which a tool's configuration may not
+    redirect."""
     up = str(name or "").strip().upper()
     if up in CAGE_ENV:
         note_unavailable(up, "a configured entry may not set a cage-owned "
@@ -337,9 +342,10 @@ def child_env_value(name: str, value: str, endpoint: str) -> str:
         return None
     if not _looks_like_credential(up) or not value:
         return value
-    if can_inject(endpoint):
+    url = str(endpoint or "") or (f"http://{egress_host}" if egress_host else "")
+    if can_inject(url):
         try:
-            return provision(up, value, endpoint)
+            return provision(up, value, url)
         except ValueError as exc:
             note_unavailable(up, str(exc))
             return value
@@ -359,15 +365,22 @@ def _looks_like_credential(name_up: str) -> bool:
         return False                                 # check is on, scrub is not
 
 
-def enforce_configured_env(spec=None, endpoint: str = "") -> dict:
+def enforce_configured_env(spec=None, endpoint: str = "",
+                           egress_host: str = "") -> dict:
     """The environment a configured tool runs on — an MCP server's process
     or a hook script: ``api_client._configured_child_env`` (the allow-list
     plus what the configuration names), then two enforcements here — this
     function builds nothing of its own, it only takes back:
 
-    * a credential used at a substitutable ``endpoint`` (the server's own
-      URL; hooks name none) enters as its bound stand-in string — the tool
-      sends it unchanged, the proxy swaps the real value in per request;
+    * a credential used at a substitutable ``endpoint`` enters as its bound
+      stand-in string — the tool sends it unchanged, the proxy swaps the
+      real value in per request. ``egress_host`` is the destination the
+      configuration DECLARES the credential is used at (the MCP server's
+      ``egress_host`` entry, the hook's own): it names the host the
+      stand-in is bound to, so a stdio server (no ``url`` of its own) and
+      a hook script substitute too. ``endpoint`` still decides whether the
+      proxy can serve (plain http, reached through the proxy) — the host
+      binds, the endpoint judges.
     * a cage-owned proxy or trust name (HTTP_PROXY, SSL_CERT_FILE, ...) is
       taken back to what the scrubbed environment of the person's own
       settings gave, or dropped when the settings name none: a tool's
@@ -392,7 +405,7 @@ def enforce_configured_env(spec=None, endpoint: str = "") -> dict:
             continue
         value = str(env.get(name) or "")
         if value and _looks_like_credential(up):
-            sub = child_env_value(name, value, endpoint)
+            sub = child_env_value(name, value, endpoint, egress_host)
             if sub is not None and sub != value:
                 env[name] = sub
     return env
@@ -450,70 +463,20 @@ def plain_refusal(request_head: bytes, host: str) -> Optional[str]:
     return None
 
 
-def serve_plain(request_head: bytes, host: str) -> tuple:
-    """``(refusal|None, header to forward)`` for one plain-HTTP request.
-
-    The proxy's single entry to substitution. The check FAILS CLOSED: if
-    the judgement itself cannot run, a request carrying a stand-in anywhere
-    in its header is refused (an unrunnable check must not let a credential
-    replay through); a request carrying no stand-in at all proceeds under
-    the ordinary host rules, because there is nothing here to enforce."""
-    try:
-        why = plain_refusal(request_head, host)
-        if why:
-            return why, request_head
-        return None, substitute_plain(request_head, host)
-    except Exception as exc:                            # noqa: BLE001
-        # What this hides: any error inside plain_refusal/substitute_plain
-        # itself (header parsing, registry bookkeeping). It hides nothing
-        # that passes: a request carrying a stand-in anywhere is still
-        # REFUSED below (never let through unread), and a request carrying
-        # none falls to the ordinary host rules that ran before this check
-        # existed — the fail-closed shape this guard is required to have.
-        text = request_head.decode("latin-1", "replace")
-        token = standin_in_value(text)
+def bound_in_head(request_head: bytes, host: str) -> Optional["Substituted"]:
+    """The record of the stand-in bound to ``host`` found in a credential
+    header of ``request_head``, or None: the judgement that decides whether
+    the proxy may serve the request itself. A stand-in bound elsewhere is
+    not returned — :func:`plain_refusal` has refused it already, and a
+    request carrying none at all stays under the ordinary host rules."""
+    head = request_head.decode("latin-1", "replace")
+    for line in head.split("\r\n")[1:]:
+        name, sep, value = line.partition(":")
+        if not sep or not _header_is_credential(name):
+            continue
+        token = standin_in_value(value)
         if token:
-            return (misuse_reason(token, host), request_head)
-        _note("egress_standin_refused",
-              f"the stand-in check could not run ({type(exc).__name__}); a "
-              "request carrying no stand-in was let through to the ordinary "
-              "host rules")
-        return None, request_head
-
-
-def substitute_plain(request_head: bytes, host: str) -> bytes:
-    """The request header to forward to the server: the first credential
-    header holding a stand-in bound to ``host`` carries the real value in
-    its place. The stand-in itself is never forwarded, and a header the
-    proxy cannot bind was already refused by :func:`plain_refusal`."""
-    lines = request_head.decode("latin-1", "replace").split("\r\n")
-    headers = {}
-    for line in lines[1:]:
-        name, sep, value = line.partition(":")
-        if sep:
-            headers[name.strip().lower()] = value.strip()
-    token = ""
-    rec = None
-    for name, value in headers.items():
-        if not _header_is_credential(name):
-            continue
-        tok = standin_in_value(value)
-        if tok:
-            cand = credential_for(tok, host)
-            if cand is not None:
-                token, rec = tok, cand
-                break
-    if rec is None:
-        return request_head
-    out = [lines[0]]
-    replaced = False
-    for line in lines[1:]:
-        name, sep, value = line.partition(":")
-        if (sep and not replaced and _header_is_credential(name)
-                and standin_in_value(value) == token):
-            out.append(f"{name.strip()}: {rec.form.format(rec.value)}")
-            replaced = True
-            _note("egress_key_injected", f"{rec.name} -> {host}", blocked=False)
-            continue
-        out.append(line)
-    return "\r\n".join(out).encode("latin-1", "replace")
+            rec = credential_for(token, host)
+            if rec is not None:
+                return rec
+    return None

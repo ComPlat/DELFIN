@@ -300,67 +300,6 @@ def out(cwd, *args: str, timeout: float = _DEFAULT_TIMEOUT_S) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def branch_name_ok(name: str, cwd=None) -> bool:
-    """Whether git will accept *name* as a branch name -- asked of git.
-
-    THE ONE PLACE for this question. Two copies of the answer had drifted
-    apart before it existed: a hand-written character class in the agent's
-    worktree code and another in the branch dropdown's module, and both
-    accepted names ``git worktree add`` then refused -- ``a.lock``,
-    ``a/b.lock``, ``a/.hidden``, ``a^b``, ``a~1`` are all legal to their
-    class and illegal to git.
-
-    ``git check-ref-format --branch <name>`` is the question, and it needs
-    no repository: measured here, it answers the same in an empty temporary
-    directory as inside a checkout for ordinary names. It reads revision
-    shorthand, and that is the one place its answer depends on where the
-    process stands -- measured on 2026-12-10, ``--branch @{-1}/7126ffc2``
-    exits 128 in a plain directory and 0 in a checkout that has switched
-    branches. A prefix is a name somebody asked for, not a revision
-    expression, so shorthand is refused here outright and the answer no
-    longer moves with ``os.getcwd()``.
-
-    Two rules this carries beyond the character class it replaced, both
-    measured against ``git branch --no-track -- <name> <base>`` and
-    ``git worktree add -b``:
-
-    * a name beginning with ``-`` is read as an OPTION by both, and refused;
-    * a name that is exactly ``HEAD`` is refused. A ``HEAD`` component
-      inside a longer name (``x/HEAD``, ``HEAD/x``) is accepted by
-      ``check-ref-format --branch`` and by ``git branch`` alike (git 2.x,
-      measured 2026-12-20), so it is not refused here.
-
-    Both are answered by ``check-ref-format --branch`` itself, which is why
-    the caller does not repeat them.
-
-    Fails CLOSED: a git that is missing, that cannot start, that times out
-    or that answers anything but 0 is a name this function does not vouch
-    for, because the caller is about to create a ref with it. Callers pass
-    a directory only to choose which git configuration the check runs
-    under; it may be ``None`` for a name judged before any repository is
-    known.
-
-    "Fails CLOSED" covers the working directory too, and it has to be
-    handled HERE: with no *cwd* the directory is ``os.getcwd()``, and a
-    process whose cwd has been removed raises ``FileNotFoundError`` from
-    that call. ``run`` cannot catch it -- the argv is built from the
-    directory before git starts -- so the exception reached the tool
-    dispatch and ``enter_worktree`` answered by raising instead of with
-    an error object. Measured on the base of the commit that added this
-    function: the same call succeeded, because nothing asked git there.
-    No working directory means no answer to vouch for, which is the
-    documented "not ok", not a crash.
-    """
-    try:
-        workdir = str(cwd) if cwd is not None else os.getcwd()
-    except OSError:
-        return False
-    if "@{" in name:  # revision shorthand: git's answer depends on cwd
-        return False
-    r = run(["check-ref-format", "--branch", name], workdir, timeout=10)
-    return r.returncode == 0
-
-
 def is_repository(path) -> bool:
     """Whether git itself calls ``path`` a repository. Authoritative, and
     costs a subprocess: it also answers yes inside a subdirectory of a

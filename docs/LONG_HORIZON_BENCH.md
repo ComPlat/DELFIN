@@ -71,17 +71,11 @@ runs are long (several hours); builders never start them themselves.
 
 Metrics of current `main` for at least two live tasks, so every future
 compaction change has a number to beat. Filled from operator-run results in
-`.gate/lh_live/` once they land — by
-`python -m delfin.agent.longhorizon.baseline .gate/lh_live --docs docs/LONG_HORIZON_BENCH.md`,
-which grades every run with the accept script, requires 3 usable repeats
-per (task, model, commit) group, and refuses to fill a run that names no
-model id. Between the markers below nothing else may edit the table:
+`.gate/lh_live/` once they land:
 
-<!-- LH-BASELINE-TABLE:START -->
 | task | model | main commit | recall_late | redone_work | turns | compactions | wall_s |
 |---|---|---|---|---|---|---|---|
 | _pending_ | _pending_ | _pending_ | | | | | |
-<!-- LH-BASELINE-TABLE:END -->
 
 Method and commit are named with every number, and a metric is compared only
 within the same method/commit.

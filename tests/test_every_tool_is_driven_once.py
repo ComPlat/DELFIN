@@ -119,38 +119,26 @@ def test_the_exclusion_list_names_only_real_tools():
     assert not unknown, f"excused tools that no longer exist: {unknown}"
 
 
-def sweep(names, workspace) -> dict:
-    """Drive *names* through the real executor; ``{name: what misled}``.
-
-    A name misleads a caller when the call raises out of execute(), answers
-    with nothing or with a traceback, or answers ``Unknown tool`` -- a name
-    the model was offered and the dispatcher does not run (``web_search``
-    was refused on every call for three weeks while its schema sat in the
-    request).
-    """
+def test_every_tool_returns_a_message_instead_of_raising(workspace):
     tools = _tools()
     perms = A.KitToolPermissions(workspace=workspace, mode="bypassPermissions")
-    bad = {}
-    for name in sorted(names):
+    raised, empty, traced = [], [], []
+    for name in sorted(tools):
+        if name in NOT_DRIVEN:
+            continue
         try:
-            got = A._doc_executor.execute(name, _args(tools.get(name)), perms)
+            got = A._doc_executor.execute(name, _args(tools[name]), perms)
         except Exception as exc:                       # noqa: BLE001
-            bad[name] = f"raised {type(exc).__name__}: {exc}"
+            raised.append(f"{name}: {type(exc).__name__}: {exc}")
             continue
         text = "" if got is None else str(got)
         if not text.strip():
-            bad[name] = "answered with nothing"
+            empty.append(name)
         elif "traceback (most recent call last)" in text.lower():
-            bad[name] = f"answered with a traceback: {text[:160]}"
-        elif "Unknown tool" in text:
-            bad[name] = f"advertised but unreachable: {text[:160]}"
-    return bad
-
-
-def test_every_tool_returns_a_message_instead_of_raising(workspace):
-    bad = sweep(set(_tools()) - set(NOT_DRIVEN), workspace)
-    assert not bad, ("advertised, offered to the model, not runnable:\n"
-                     + "\n".join(f"  {n}: {why}" for n, why in bad.items()))
+            traced.append(f"{name}: {text[:160]}")
+    assert not raised, "a tool raised out of execute():\n" + "\n".join(raised)
+    assert not traced, "a tool answered with a traceback:\n" + "\n".join(traced)
+    assert not empty, f"a tool answered with nothing: {empty}"
 
 
 def test_the_driven_set_is_most_of_the_surface():

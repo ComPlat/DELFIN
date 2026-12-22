@@ -88,13 +88,6 @@ def client(monkeypatch, tmp_path):
     # No sleeping in the suite, and a ladder long enough that a retry
     # would be unmistakable if one happened.
     monkeypatch.setenv("DELFIN_STREAM_RETRY_DELAY_SCALE", "0")
-    # Every 429 here is reported to the endpoint gate, which halves the
-    # shared limit of (localhost:11434, "m") in the user's runtime directory
-    # -- the state every DELFIN process and every later test on the host
-    # reads. A private one keeps these scripted 429s out of it.
-    runtime = tmp_path / "rt"
-    runtime.mkdir()
-    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
     # Driven through an OpenAI-compatible provider that needs no key:
     # the retry decision is in the shared stream loop and knows nothing
     # about which gateway answered, so the guard is checked where it
