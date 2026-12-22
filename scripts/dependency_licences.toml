@@ -91,3 +91,50 @@ periodictable/cromerman.py (Columbia University, DANSE), is under a BSD
 3-clause text. Both permit use and redistribution; nothing reaches DELFIN's
 own licence.
 """
+
+[[package]]
+name = "formulas"
+licence = "European Union Public Licence 1.1 (EUPL 1.1)"
+spdx = "EUPL-1.1"
+reviewed = "2026-12-22"
+reason = """
+formulas 1.3.4, copyright European Commission (JRC). dist-info/licenses/
+LICENSE.txt is the EUPL v1.1 text; the source headers say "Licensed under the
+EUPL" without a version, so v1.1 is what the distribution grants. Imported
+lazily by delfin/dashboard/spreadsheet_view.py to evaluate a cell's formula;
+DELFIN does not modify or ship it. Installed by the extras [agent] and
+[office]; missing, the grid shows the formula and says why. The EUPL's
+copyleft covers works derived from formulas itself; its compatibility list
+names GPL-2.0, not LGPL-3.0, so a redistributed bundle that contains a
+modified formulas together with DELFIN needs a legal check
+(THIRD_PARTY_NOTICES.md section 3). An engineering reading, not legal advice.
+"""
+
+[[package]]
+name = "schedula"
+licence = "European Union Public Licence 1.1 (EUPL 1.1)"
+spdx = "EUPL-1.1"
+reviewed = "2026-12-22"
+reason = """
+schedula 1.6.15, copyright Vincenzo Arcidiacono. Dependency of formulas,
+never imported by DELFIN directly. dist-info/licenses/LICENSE.txt is the EUPL
+v1.1 text; the headers say "Licensed under the EUPL" without a version. Same
+reading as formulas.
+"""
+
+[[package]]
+name = "odfpy"
+licence = "Apache Software License; GNU General Public License (GPL); GNU Library or Lesser General Public License (LGPL)"
+spdx = "LGPL-2.1-or-later AND GPL-2.0-or-later AND (Apache-2.0 OR GPL-2.0-or-later)"
+reviewed = "2026-12-22"
+reason = """
+odfpy 1.4.1 (Soren Roug, European Environment Agency, and contributors). The
+licence is per file, not one choice for the package: odf/opendocument.py and
+odf/namespaces.py are LGPL-2.1-or-later, odf/teletype.py is GPL-2.0-or-later,
+odf/userfield.py is Apache or GPL-2.0-or-later. No licence file in dist-info.
+delfin/agent/office.py imports opendocument, namespaces and teletype to READ
+.ods/.odt (writing ODF is refused). GPL-2.0-or-later and LGPL-2.1-or-later are
+compatible with DELFIN's LGPL-3.0-or-later; a distributed combination that
+includes odf/teletype.py is under GPL-3.0 terms. Installed by the extras
+[agent] and [office] only.
+"""
