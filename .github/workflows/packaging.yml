@@ -88,11 +88,11 @@ jobs:
     name: dependency licences
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The licences of what `pip install "delfin-complat[chem]"` puts into an
-    # environment: the agent core plus the chemistry stack, i.e. the set a
-    # plain install resolved before 1.5.0 moved the stack into `[chem]`
-    # (openbabel-wheel and rdkit among it), so the split does not take the
-    # stack out of this check. Read from the installed metadata with
+    # The licences of what `pip install "delfin-complat[full]"` puts into an
+    # environment: the agent core, the chemistry stack (openbabel-wheel and
+    # rdkit among it, moved into `[chem]` in 1.5.0) and the agent's own
+    # extras (formulas, schedula, odfpy), so neither the split nor an extra
+    # takes a dependency out of this check. Read from the installed metadata with
     # pip-licenses and
     # judged by scripts/check_dependency_licences.py against the reviewed
     # allow-list scripts/dependency_licences.toml: AGPL, SSPL, a GPL,
@@ -113,14 +113,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pip-licenses, and DELFIN with its chemistry stack
+      - name: Install pip-licenses, and DELFIN with every default extra
         # pip-licenses first and pinned; DELFIN after it without
         # constraints, so its dependencies resolve as for a user and a
         # pinned helper never moves one of them.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt pip-licenses
-          pip install ".[chem]"
+          pip install ".[full]"
 
       - name: Check the licences
         run: |
