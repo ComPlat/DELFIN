@@ -296,7 +296,6 @@ def _first_seed_smiles(record: dict, generations: list) -> str:
             provenance = scored.get("provenance") or []
             if provenance and provenance[0] == "seed":
                 return scored.get("smiles", "")
-            return scored.get("smiles", "")
     return (record.get("best") or {}).get("smiles", "")
 
 
