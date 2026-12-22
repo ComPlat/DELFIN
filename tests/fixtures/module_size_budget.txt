@@ -27,7 +27,7 @@ module	2291	delfin/agent/session_store.py
 module	2154	delfin/agent/service/worker.py
 module	1920	delfin/agent/swarm/guard.py
 module	1901	delfin/agent/web_tools.py
-module	1836	delfin/agent/benchmark_runner.py
+module	1764	delfin/agent/benchmark_runner.py
 module	1670	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
 module	1723	delfin/agent/calc_policy.py
@@ -127,7 +127,7 @@ module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	26693	delfin/dashboard/tab_agent.py
+module	25241	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
 module	3501	delfin/dashboard/tab_orca_builder.py

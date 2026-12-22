@@ -38,6 +38,8 @@ from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
+from .image_input import (history_rows_with_notes, model_supports_vision,
+                          view_image_rows)
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
 # The cage a shell command runs in is built in delfin.agent.shell_sandbox.
@@ -200,6 +202,16 @@ class _BaseClient:
     #: name: blablador speaks the same format as kit, and the codex CLI
     #: client is built for provider ``openai`` but takes text only.
     accepts_image_parts: bool = False
+
+    def supports_images(self, caps: "Any | None" = None) -> bool:
+        """May a message built for THIS client carry image parts? One
+        question, both halves: the wire this client speaks AND the model
+        behind it (``model_supports_vision``, reused, no second table) --
+        never the provider name. Fails closed: an unknown model gets none.
+        """
+        if not self.accepts_image_parts:
+            return False
+        return model_supports_vision(getattr(self, "model", "") or "", caps)
 
     #: True for a client whose conversation lives in one persistent
     #: process that keeps its first system prompt across turns, so stable
@@ -34829,14 +34841,8 @@ class OpenAIClient(_BaseClient):
             sys_role = "developer" if is_reasoning else "system"
             api_messages.append({"role": sys_role, "content": system})
 
-        for msg in messages:
-            row = {"role": msg["role"], "content": msg["content"]}
-            # Tool rounds kept from earlier turns travel with their
-            # pairing keys, or the history is not sendable.
-            for key in ("tool_calls", "tool_call_id", "name"):
-                if msg.get(key) is not None:
-                    row[key] = msg[key]
-            api_messages.append(row)
+        api_messages.extend(history_rows_with_notes(
+            messages, can_see=self.supports_images(_caps)))
         # The rows this turn adds are read back by the engine once the
         # stream has ended and kept in its history -- see
         # AgentEngine._take_turn_rows and delfin.agent.turn_history.
@@ -37190,20 +37196,10 @@ class OpenAIClient(_BaseClient):
                     self).take_pending_images()
                 if _pending_imgs:
                     try:
-                        from .image_input import model_supports_vision as _msv
-                        if _msv(self.model, _caps):
-                            for _img in _pending_imgs:
-                                _nm = (_img.source_path.name
-                                       if _img.source_path else "image")
-                                api_messages.append(_HarnessRow({
-                                    "role": "user",
-                                    "content": [
-                                        {"type": "text",
-                                         "text": f"[Image you opened: {_nm}]"},
-                                        {"type": "image_url",
-                                         "image_url": {"url": _img.data_uri()}},
-                                    ],
-                                }))
+                        for _r in view_image_rows(
+                                _pending_imgs,
+                                can_see=self.supports_images(_caps)):
+                            api_messages.append(_HarnessRow(_r))
                     except Exception:
                         pass
 

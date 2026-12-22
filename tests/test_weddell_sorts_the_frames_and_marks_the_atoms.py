@@ -97,7 +97,7 @@ def test_sort_frames_puts_the_most_realistic_first(monkeypatch):
 
     monkeypatch.setattr(wc, "run_check", fake_run_check)
     part.weddell_sort_button.click()
-    assert _wait_for(part.weddell_output, "3 frames judged")
+    assert _wait_for(part.weddell_output, "3 different structures (3 frames)")
     assert [item[2] for item in state["isomers"]] == ["good", "meh", "bad"]
     assert state["isomer_index"] == 0 and "good" in coords.value
     page = part.weddell_output.value
