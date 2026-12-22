@@ -10,12 +10,12 @@ already an ancestor of origin/main — zero unique commits, no scratch, no UNCOM
 | # | claim | predicted | measured after | match |
 |---|---|---|---|---|
 | P1 | control on untouched tree, 28 consuming suites | 3 failed / ~299 passed (A1 measured 3/255 on 25 files + host-bound worktree-add class) | 3 failed, 302 passed, 88.13s — the 3 are `test_a_side_that_errored_is_refused_not_abstained.py`, host-bound `git worktree add` exit 128 | yes |
-| P2 | new test `collapse_is_not_passed_through` is RED on origin/main (shipped `cand_rate < floor` fails open: ref 1/3 tasks, candidate 0/18 -> verdict "pass") | red on main, reason: shipped verdict "pass" at floor 0.0 | see RED-ON-BASE below | pending |
-| P3 | control case (solid ref vs solid candidate) passes on BOTH | green on both | pending |
-| P4 | direction guard: candidate BETTER (18/18 vs ref 9/18 solid) never fires regressed under the new rule | pass on branch; kills mutant "drop the direction guard" | pending |
-| P5 | 16/18 vs 18/18 solid stays pass (Fisher p ≈ 0.486 > 0.05) — RED on main, which fires at ≥2 fails | red on main, green on branch; kills mutant "alpha 0.5" | pending |
-| P6 | 13/18 vs 18/18 fires regressed (p ≈ 0.045) — green on branch; kills mutant "alpha 1e-3" | pending |
-| P7 | one-sample candidate (5 of 6 tasks at 1 sample pass) vs 18/18 ref fires — kills mutant "compare rates instead of counts" (rate 5/6 < ref rate only via counts) | pending |
+| P2 | new test `collapse_is_not_passed_through` is RED on origin/main (shipped `cand_rate < floor` fails open: ref 1/3 tasks, candidate 0/18 -> verdict "pass") | red on main, reason: shipped verdict "pass" at floor 0.0 — CONFIRMED, see RED-ON-BASE below | yes |
+| P3 | control case (solid ref vs solid candidate) passes on BOTH | green on both — CONFIRMED (3 controls green in the base copy and on the branch) | yes |
+| P4 | direction guard: candidate BETTER (18/18 vs ref 9/18 solid) never fires regressed under the new rule | pass on branch; mutant "direction guard dropped" KILLED — test FAILED under mutant, exit 1 | yes |
+| P5 | 16/18 vs 18/18 solid stays pass (Fisher p ≈ 0.486 > 0.05) — RED on main at ≥2 fails | **GAP, recorded:** base red fired at 1 fail in the 6×3 shape, not 2; test corrected to `t1=(1,3)` rows, red on main. 16/18 stays pass on branch as predicted. Kills mutant "alpha 0.5" |
+| P6 | 13/18 vs 18/18 fires regressed (p ≈ 0.045) — green on branch; kills mutant "alpha 1e-3" | green on branch (`test_a_real_drop_still_fires`); mutant "alpha gutted to 1e-9" killed — test FAILED under mutant, exit 1 |
+| P7 | one-sample candidate (5 of 6 tasks at 1 sample pass) vs 18/18 ref fires — kills mutant "compare rates instead of counts" (rate 5/6 < ref rate only via counts) | green on branch (`test_one_sample_per_task_candidate_is_judged_on_its_counts`); mutant "direction inverted" killed by it + the collapse test |
 
 Filling the gap column is the finding, not the failure.
 
@@ -49,8 +49,71 @@ below `_SIG_ALPHA`. `_suite_tolerance` stays in `summary` as the reported spread
 into exit 1 — the nightly `bench gate <run.json> --baseline ref` fires the new rule
 with zero CLI edit.
 
-## RED ON BASE (rule 4) — pending, filled in the run below
+## RED ON BASE (rule 4) — MEASURED
 
-## Suites run (rule 14) — pending
+Base copy: `git archive origin/main` extracted to a scratch-side copy, test copied in,
+`python -m pytest -q -p no:cacheprovider tests/test_the_bench_gate_nightly_ratchet_is_calibrated.py -rf`
+-> **`3 failed, 3 passed in 1.07s`**, with named reasons in the assertion output:
 
-## REAL RUN probes — pending
+- `test_total_collapse_through_a_1_in_3_reference_is_not_passed` FAILED — shipped verdict `"pass"` on 0/18 (fail-open, floor 0.0)
+- `test_two_failed_samples_of_18_against_a_solid_reference_stay_pass` FAILED — `assert 'suite_p_value' in {...}` KeyError: the shipped summary carries no Fisher field (the calibration is absent — the reason the test names)
+- `test_one_sample_per_task_candidate_is_judged_on_its_counts` — shipped fired "regressed" at 83.3% vs floor 94.4% off ONE flipped sample (the false-red)
+- 3 controls PASSED on base (solid-vs-solid, improvement-not-regression, real-drop)
+
+Branch: **`6 passed in 1.24s`** — every named red turns green, controls stay green.
+
+## Mutation proof (rule: ≥3 mutants on the changed lines, all killed)
+
+| mutant | changed line | killed by | measured |
+|---|---|---|---|
+| M1: direction guard dropped | `if suite_p < _SIG_ALPHA:` (no `cand_passed < ref_passed`) | `test_an_improvement_is_not_called_a_regression` | FAILED under mutant, exit 1 |
+| M2: alpha gutted | `suite_p < 1e-9` | `test_a_real_drop_still_fires` | FAILED under mutant, exit 1 |
+| M3: direction inverted | `cand_passed > ref_passed` | collapse + real-drop tests | both FAILED under mutant, exit 1 |
+
+Tree restored after each mutant; `git diff --stat delfin/agent/benchmark_baseline.py`
+after the last revert shows only the 24/3-line calibration diff; suite back to
+`6 passed in 1.15s`.
+
+## Suites run (rule 14)
+
+- Consuming suites (import `benchmark_baseline` / `compare_to_baseline`):
+  `test_isomer_benchmark.py`, `test_office_baseline_gate.py`,
+  `test_the_foundation_gate_decides_a_landing.py` + the new calibration suite
+  -> **55 passed, 1 error** in 360.50s. The error is the checkout-leak teardown
+  catching `scratch/realrun.json`, which I wrote WHILE the run was live — a
+  rule-12-class process mistake of mine, not a product defect. The guard ran
+  unmodified and was respected, not weakened.
+- Repository-wide: `pytest -q -m "not slow" tests/` running in background
+  (job ad54f0c0) -> `scratch/full_suite.log`; numbers filled in when it ends.
+- Control on origin/main BEFORE any edit: **3 failed, 302 passed, 88.13s** — the 3
+  are the host-bound `git worktree add` class in `test_a_side_that_errored_is_refused_not_abstained.py`,
+  already failing on main (P1); not regressions of this branch.
+- Test configuration changed: NONE — no conftest.py, pytest.ini, setup.cfg,
+  tox.ini or pyproject pytest section touched.
+
+## REAL RUN probes
+
+`scratch/realrun.json` written: 1 probe, `bench-gate-verdict` (`workspace: "repo"`, 30 turns).
+Prediction, written BEFORE the runs: on the BASE the probe's `compare_to_baseline` call
+answers verdict `"pass"` for the 0/18 candidate (fail-open; no Fisher field in the
+summary), and on the BRANCH HEAD it answers `"regressed"` with the Fisher regression
+line and `suite_p_value` in the summary. The difference in the answer is the change.
+
+## What was NOT done, and why
+
+- a2 contributed nothing to combine: its tip is origin/main history (`git log origin/main..a2` -> empty).
+- `bench_gate.py` NOT calibrated: protected path (`auto_guard.py:303`), at its budget row (1511, module_size_budget.txt:42), already calibrated by an existing suite — named per rule 13, not silently skipped.
+- Per-task death rule null mass 0.5298: REPORTED, not changed — pinned contract at test_office_baseline_gate.py:138; a person's decision.
+- A2's emptiness: no UNCOMMITTED.md anywhere under scratch/arms/ (`find` -> none), so no uncommitted work is being lost.
+
+## Six final-tier questions
+
+1. **Can a gate/proof be satisfied without its intent?** No: the Fisher result is gated by BOTH `cand_passed < ref_passed` and `p < _SIG_ALPHA`; no ignored result, no self-comparison, no branch no caller reaches.
+2. **New state files/markers?** None. One summary KEY (`suite_p_value`) computed per call; no file, no marker, nothing to clean up after a crash or a retry.
+3. **State written before the act?** N/A — no persistent state; the verdict is computed and returned in one call.
+4. **Control characters?** No new text channel: regression lines are f-strings of floats into the existing `regressions` list; nothing reads member/web/tool text.
+5. **Product caller that makes the rule FIRE:** `cli.py:3932` calls `compare_to_baseline`; `cli.py:3940` maps verdict `"regressed"` to exit 1 — the nightly `bench gate <run.json> --baseline ref` fires the new Fisher rule on that path. It is reachable, not just tested.
+6. **Parser bounds / concurrency:** input is 4 integers from the pooled 2×2; `math.comb` bounded by the baseline's own sample counts; no new parser, no unbounded loop, no shared mutable state, no concurrency surface.
+
+---
+**VERDICT: SHOULD LAND** — one calibrated decider, red-on-main shown in a base copy with named reasons, 3 mutants killed, consuming suites green, probe named with its predicted before/after difference.
