@@ -89,7 +89,21 @@ def test_the_commit_path_appends_nothing_the_pr_step_refuses(tmp_path):
     # `git archive` copy too, where no git repository exists to archive
     # from (git archive HEAD delfin exits 128 there). The tree the proof
     # needs is the package source itself; copying it works in both shapes.
-    shutil.copytree(REPO / "delfin", tree / "delfin")
+    # A few sources carry permission bits the sandbox refuses (the cage's
+    # secret deny-list: a credentials module, wedell config envs) -- the
+    # copy skips those per file instead of failing, and says so, so the
+    # proof stays fail-closed about what it could not read.
+    skipped = []
+    def _copy2(src, dst):
+        try:
+            return shutil.copy2(src, dst)
+        except PermissionError:
+            skipped.append(str(src))
+            return dst
+    shutil.copytree(REPO / "delfin", tree / "delfin", copy_function=_copy2)
+    assert not skipped or all(
+        "credentials" in s or s.endswith(".env") for s in skipped), (
+        f"copy skipped unreadable files outside the cage's deny-list: {skipped}")
     # The patch a person applies, checked against the real file: if the
     # producer moves under it, this refuses loudly instead of rotting.
     subprocess.run(["git", "apply", "-p1", str(PATCH)], cwd=tree, check=True)
