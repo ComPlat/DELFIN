@@ -322,3 +322,65 @@ def test_land_refuses_a_commit_that_carries_two_coauthor_lines(tmp_path,
     _git("commit", "--amend", "--allow-empty", "-qm",
          "work\n\nCo-Authored-By: DELFIN-Agent (m) <" + AGENT_ADDR + ">")
     assert land_mod.signers_refusal(repo, "HEAD~1") == "", "one-line commit refused"
+
+
+def test_coauthor_email_returns_the_configured_account(monkeypatch):
+    """``coauthor_email()`` answers the CONFIGURED account, not the packaged
+    default, when a setting exists -- and the packaged default when none does.
+
+    Mutation gap this closes: ``negate_condition`` on ``if not email:`` (the
+    fallback branch in ``coauthor_email``) flips the branch so a configured
+    address is overwritten by the packaged default; every caller then checks
+    the account the person never set. The input that makes it fail: a
+    configured ``commit_coauthor_email`` different from the packaged default
+    -- with the branch flipped, this test fails on ``email != CONFIGURED``.
+    """
+    if policy is None:  # base: the module this package adds does not exist
+        pytest.fail("commit_policy missing on base; coauthor_email unresolved")
+
+    from delfin.agent import prompt_loader  # noqa: F401  (import path check)
+    configured = "configured-account@example.invalid"
+    default = "default-account@example.invalid"
+
+    monkeypatch.setattr("delfin.user_settings.load_settings",
+                        lambda: {"agent": {"commit_coauthor_email":
+                                           configured}})
+    monkeypatch.setattr("delfin.user_settings.DEFAULT_SETTINGS",
+                        {"agent": {"commit_coauthor_email": default}})
+    assert policy.coauthor_email() == configured, (
+        "coauthor_email answered the packaged default for a configured "
+        "account -- the fallback branch fired when it must not")
+
+    monkeypatch.setattr("delfin.user_settings.load_settings",
+                        lambda: {"agent": {}})
+    assert policy.coauthor_email() == default, (
+        "coauthor_email answered nothing for an unset account -- the "
+        "fallback to the packaged default did not fire")
+
+
+def test_message_refusal_runs_line_checks_over_each_coauthor_line():
+    """``message_refusal()`` runs ``line_refusal`` over every co-author line,
+    so a single line with a WRONG account is refused by the message-level
+    check as well.
+
+    Mutation gap this closes: ``negate_condition`` on ``if why:`` turns the
+    per-line loop into a no-op -- a message with one co-author line naming
+    ANOTHER account passes ``message_refusal`` although ``line_refusal``
+    refuses it. The input that makes it fail: one co-author line with a
+    foreign account -- with the branch flipped, ``message_refusal``
+    answers ``""`` and this test fails on ``refusal != ""``.
+    """
+    if policy is None:  # base: the module this package adds does not exist
+        pytest.fail("commit_policy missing on base; message_refusal unresolved")
+
+    foreign = "Co-Authored-By: Someone Else <999+other@users.noreply.github.com>"
+    refusal = policy.message_refusal("Title\n\n" + foreign, AGENT_ADDR)
+    assert refusal != "", (
+        "message_refusal accepted a co-author line naming another account; "
+        "the per-line check inside the message-level loop was skipped")
+    assert "999" in refusal and "330454853" in refusal, refusal
+
+    # control: a line naming the agent's own account passes cleanly
+    own = "Co-Authored-By: DELFIN-Agent (m) <" + AGENT_ADDR + ">"
+    assert policy.message_refusal("Title\n\n" + own, AGENT_ADDR) == "", (
+        "message_refusal refused the agent's own correctly shaped line")
