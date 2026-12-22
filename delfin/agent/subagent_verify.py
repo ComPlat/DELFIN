@@ -10,12 +10,15 @@ The claim classes the parent never needed for itself are the ones new here
 locations, path citations, physical quantities and functional assertions
 stay in ``verify_guard`` and are reused rather than copied.
 
-This module imports nothing from ``subagents`` -- the dependency runs the
-other way, ``subagents`` imports these names. That direction is what keeps
-the split free of an import-time cycle (``tests/fixtures/
-import_time_cycles.txt``). ``verify_guard`` and ``api_client`` are still
-imported inside the functions that need them, exactly as before: at module
-level either would be a cycle.
+At import time this module imports nothing from ``subagents`` -- the
+dependency runs the other way, ``subagents`` imports these names. That
+direction is what keeps the split free of an import-time cycle
+(``tests/fixtures/import_time_cycles.txt``). The one reference back is made
+at CALL time inside ``verify_subagent_report``: it reads the evidence
+collector and the two claim scanners off ``subagents``, so a patch on the old
+public path still reaches the verifier. ``verify_guard`` and ``api_client``
+are still imported inside the functions that need them, exactly as before:
+at module level either would be a cycle.
 """
 from __future__ import annotations
 

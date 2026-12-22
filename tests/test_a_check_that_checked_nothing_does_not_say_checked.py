@@ -33,12 +33,10 @@ import pytest
 
 from delfin.agent import subagents as sa
 
-# The verification cluster moved from ``subagents`` to ``subagent_verify``,
-# and a patch has to follow the code: the scanner resolves its helpers in
-# its OWN module's globals, so an attribute set on ``subagents`` no longer
-# reaches it -- and the verifier catches the exception either way, so the
-# patch would stop biting SILENTLY. These tests are about the crash path;
-# they patch the module that defines the name.
+# The verification cluster moved from ``subagents`` to ``subagent_verify``.
+# The moved verifier resolves the evidence collector and the two claim
+# scanners through ``subagents`` at call time, so a patch on ``sa.<name>``
+# still reaches it -- which is what these crash-path tests rely on.
 
 
 _TRACE = [{"name": "read_file", "input": {"path": "a.py"}, "output": "x = 1"}]
