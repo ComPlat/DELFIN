@@ -378,15 +378,44 @@ def push_to_saddle(xyz: str, atoms_pairs: Any, *,
             'bond forming or breaking along the path, so its highest point '
             'is a deformation, not a reaction. Raise the force (more steps) '
             'or push a different pair.'))
-    numbers['stage'] = 'saddle'
-    # Where the push landed, minimised, is the product; the band between
-    # the start and it finds the saddle.  Climbing from the push's highest
-    # point instead (OptTS on the lowest mode) was measured on the
-    # Baker-Chan set under GFN2, reactant only: 5 of 22 judged valid, against
-    # 15 of 20 for the band (2026-12-22, bench push_bench / push_neb_bench).
-    relax = optimize or _gfn.optimize_with_gfn
-    landed = relax(last, method, charge=charge, uhf=uhf, solvent=solvent,
-                   level=_gfn.OPTIMISE_LEVEL)
+    return dict(numbers, **band_from_push(
+        start, last, method, charge=charge, uhf=uhf, solvent=solvent,
+        relax=optimize, to_saddle=to_saddle, joins_of=joins_of))
+
+
+def band_from_push(start: str, landing: str, method: str = 'gfn2', *,
+                   charge: int = 0, uhf: int = 0,
+                   solvent: Optional[str] = None,
+                   relax: Optional[Callable[..., Dict[str, Any]]] = None,
+                   to_saddle: Optional[Callable[..., Dict[str, Any]]] = None,
+                   joins_of: Optional[Callable[..., Dict[str, Any]]] = None,
+                   ) -> Dict[str, Any]:
+    """The half of :func:`push_to_saddle` after the push, on given structures.
+
+    Where the push landed, minimised, is the product; the band between
+    the start and it finds the saddle.  Climbing from the push's highest
+    point instead (OptTS on the lowest mode) was measured on the
+    Baker-Chan set under GFN2, reactant only: 5 of 22 judged valid, against
+    15 of 20 for the band (2026-12-22, bench push_bench / push_neb_bench).
+
+    This stands apart so a caller that already walked a push can run it on
+    the pair the push produced without pushing again: the editor's scan mode
+    ``push`` has already paid for every gradient of the ramp, and the band
+    from the same two structures -- its start and its landing -- is the same
+    question the second half of this answers, measured the same way, the
+    landing minimised here as :func:`push_to_saddle` has always minimised
+    it.  What this must not do is push again.
+
+    The returned dict holds ``'product'`` and ``'stage'`` beside whatever the
+    saddle search and the joins check handed back -- the keys
+    :func:`push_to_saddle` merges its push numbers into.
+    """
+    relax = relax or _gfn.optimize_with_gfn
+    to_saddle = to_saddle or _saddle.neb_to_saddle
+    joins_of = joins_of or _joins.connects
+    numbers: Dict[str, Any] = {'stage': 'saddle'}
+    landed = relax(landing, method, charge=charge, uhf=uhf,
+                   solvent=solvent, level=_gfn.OPTIMISE_LEVEL)
     if not landed.get('ok') or not landed.get('xyz'):
         return dict(numbers, ok=False, joins='unknown', status=(
             'Where the push landed could not be minimised, so there is no '
