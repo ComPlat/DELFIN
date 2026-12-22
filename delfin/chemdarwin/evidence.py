@@ -310,9 +310,15 @@ def _parents_from_generations(generations: list, best_smiles: str) -> List[str]:
         for scored in generation.get("scored") or []:
             if scored.get("smiles") == best_smiles:
                 provenance = scored.get("provenance") or []
-                if len(provenance) > 1:
-                    return list(provenance[:-1])
-                return []
+                # Every element but the last: the last is the operator that
+                # bred this candidate, the ones before it are its ancestry.
+                # No length test -- a seed's one-element provenance and an
+                # empty one both yield the empty list through this same
+                # slice, so a branch on the length would be two ways of
+                # saying one thing (measured: > and >= agree on every
+                # input, which is why the land proof found a mutant of it
+                # that no test could kill).
+                return list(provenance[:-1])
     return []
 
 
