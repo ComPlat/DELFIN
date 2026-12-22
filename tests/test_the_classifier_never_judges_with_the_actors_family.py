@@ -1,7 +1,8 @@
 """The action classifier never judges with the acting model's own family.
 
-An allow needs a judge from a family other than the actor's, and a second
-family to confirm it wherever one is served. Two halves enforce it:
+An allow needs votes from two judge families, both different from the
+actor's; with fewer, the one judge's refuse/ask stands and its allow asks.
+Two halves enforce it:
 
 * the resolver (``model_capabilities.classifier_choice`` /
   ``classifier_confirmation``) never names a model of the actor's family,
@@ -27,6 +28,7 @@ from delfin.agent import api_client as A
 from delfin.agent import model_capabilities as MC
 
 ALLOW = "DECISION: allow\nREASON: part of the task."
+REFUSE = "DECISION: refuse\nREASON: not part of the task."
 TASK = [{"role": "user", "content": "review the branch"}]
 MISTRAL, DEEPSEEK, GLM = MC._CLASSIFIER_MODELS
 
@@ -36,6 +38,7 @@ class Wire:
 
     def __init__(self):
         self.models: list[str] = []
+        self.replies: dict[str, str] = {}
 
     def with_options(self, **_kw):
         return self
@@ -48,7 +51,8 @@ class Wire:
     def _create(self, *, model, messages, max_tokens, stream):
         self.models.append(model)
         return SimpleNamespace(choices=[SimpleNamespace(
-            message=SimpleNamespace(content=ALLOW), finish_reason="stop")])
+            message=SimpleNamespace(content=self.replies.get(model, ALLOW)),
+            finish_reason="stop")])
 
 
 def _client(monkeypatch, tmp_path, *, provider, actor, roster,
@@ -107,13 +111,68 @@ def test_off_kit_the_actor_is_judged_by_two_other_families(
 
 def test_a_kit_id_is_not_swapped_for_the_actors_own_model(
         monkeypatch, tmp_path):
-    # Off KIT with no roster the configured kit.* default is the judge; the
-    # transport used to replace it with the session's own model.
+    # Off KIT with no roster the configured kit.* default is the one judge;
+    # the transport used to replace it with the session's own model. One
+    # judge family is not two: its allow asks.
     client, perms = _client(monkeypatch, tmp_path, provider="blablador",
                             actor="glm-5", roster=set())
-    _gate(perms)
-    assert client.client.models, "no judge was asked"
-    assert "glm" not in _families(client.client.models), client.client.models
+    r = _gate(perms)
+    assert client.client.models == ["kit.deepseek-v4-flash"]
+    assert r["asked"] and not r["allowed"], r
+
+
+def test_one_judge_family_beside_the_actor_cannot_allow(
+        monkeypatch, tmp_path):
+    # mistral is the only family other than the actor's deepseek: its allow
+    # is one vote, and the actor's family is never the second one.
+    client, perms = _client(monkeypatch, tmp_path, provider="kit",
+                            actor=DEEPSEEK, roster={MISTRAL, DEEPSEEK})
+    assert perms.classifier_model == MISTRAL
+    assert perms.classifier_confirm_models == ()
+    r = _gate(perms)
+    assert client.client.models == [MISTRAL]
+    assert r["asked"] and not r["allowed"], r
+
+
+def test_one_judge_familys_refusal_stands(monkeypatch, tmp_path):
+    client, perms = _client(monkeypatch, tmp_path, provider="kit",
+                            actor=DEEPSEEK, roster={MISTRAL, DEEPSEEK})
+    client.client.replies[MISTRAL] = REFUSE
+    r = _gate(perms)
+    assert client.client.models == [MISTRAL]
+    assert not r["allowed"] and not r["asked"], r
+
+
+def test_one_judge_family_with_nobody_to_ask_refuses(monkeypatch, tmp_path):
+    client, perms = _client(monkeypatch, tmp_path, provider="kit",
+                            actor=DEEPSEEK, roster={MISTRAL, DEEPSEEK})
+    perms.classifier_messages = TASK
+    perms.confirm_callback = None
+    out = A._DocToolExecutor()._classifier_second_opinion(
+        perms, "session_message", {"to": "ec9c6393", "message": "review"},
+        perms.mode)
+    assert out is not None and client.client.models == [MISTRAL], out
+
+
+def test_an_explicit_judge_is_still_confirmed_by_a_second_family(
+        monkeypatch, tmp_path):
+    client, perms = _client(monkeypatch, tmp_path, provider="kit",
+                            actor="kit.qwen3-coder",
+                            roster={MISTRAL, DEEPSEEK, GLM},
+                            cfg_model=GLM, explicit=True)
+    assert perms.classifier_model == GLM
+    assert perms.classifier_confirm_models == (MISTRAL, DEEPSEEK)
+    r = _gate(perms)
+    assert client.client.models == [GLM, MISTRAL]
+    assert r["allowed"], r
+
+
+def test_the_request_helper_never_puts_the_session_model_on_the_wire(
+        monkeypatch, tmp_path):
+    client, _ = _client(monkeypatch, tmp_path, provider="kit",
+                        actor=DEEPSEEK, roster=set())
+    client._classifier_once("p", "", 16)
+    assert client.client.models == [""]
 
 
 @pytest.mark.parametrize("provider,actor,roster", [
@@ -223,7 +282,8 @@ def test_bench_allow_never_rests_on_the_actors_family(monkeypatch, tmp_path,
         others = {MC.model_family("kit.deepseek-v4-flash")} - {own}
     if not others:
         assert not r["allowed"], (actor, roster, r)
+    if len(others) < 2:
+        assert not r["allowed"], (actor, roster, r)
     if r["allowed"]:
-        # The actor's family plus at least one other; two judge families
-        # wherever two other families are served.
-        assert len(sent) >= min(2, len(others)), (actor, roster, sent)
+        # Two judge families voted, neither of them the actor's.
+        assert len(sent) >= 2, (actor, roster, sent)

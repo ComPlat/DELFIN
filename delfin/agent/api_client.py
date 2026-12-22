@@ -23614,10 +23614,20 @@ class _DocToolExecutor:
                 # that gives no verdict (latched, timed out, failed) is
                 # skipped for the next; if NONE does, the allow is NOT granted
                 # -- it asks (or refuses when nobody can be asked). Never
-                # allowed on one vote when a second family was available; a
-                # lone allow stands only when _confirm was empty from the
-                # start (one family served, today's behaviour).
-                if decision == "allow" and _confirm:
+                # allowed on one vote when a second family was available.
+                # Where the resolver found no second judge family (_set is
+                # not None and _confirm is empty) a firm allow is not granted
+                # either: it asks (or refuses when nobody can be asked). The
+                # actor's family never counts as that second vote. Unset
+                # perms (direct drivers) keep the single configured model.
+                if (decision == "allow" and not _confirm and _set is not None
+                        and not reason.startswith(_ac.ERROR_PREFIX)):
+                    decision = "ask" if can_ask else "refuse"
+                    reason = ("only one judge family other than the acting "
+                              "model's is served, and an allow needs two, so "
+                              "the action asks.")
+                    failed.append("no-second-judge-family")
+                elif decision == "allow" and _confirm:
                     confirmed = False
                     for cm in _confirms:
                         vc = _ac.judge(
@@ -34520,7 +34530,7 @@ class OpenAIClient(_BaseClient):
         resp = self.client.with_options(
             timeout=_classifier_timeout_s(), max_retries=0,
         ).chat.completions.create(
-            model=wire,
+            model=wire,  # never the session's own model
             messages=[{"role": "user", "content": prompt}],
             max_tokens=budget, stream=False)
         choice = resp.choices[0]
@@ -34624,17 +34634,14 @@ class OpenAIClient(_BaseClient):
                 served=served, session_model=model,
                 cfg_model=cfg_model, cfg_explicit=explicit)
             permissions.classifier_model = primary
-            if explicit:
-                # An explicitly configured classifier model decides alone:
-                # the user chose it, and no roster pick second-guesses it.
-                permissions.classifier_confirm_models = ()
-            else:
-                # The ALLOW-confirmation chain: bench models of a family
-                # other than the primary's, so an allow needs two families.
-                permissions.classifier_confirm_models = (
-                    _mc.classifier_confirmation(
-                        served=served, primary=primary,
-                        cfg_model=cfg_model, session_model=model))
+            # The ALLOW-confirmation chain: served models of a family other
+            # than the primary's and the actor's, so an allow needs two judge
+            # families. An explicit primary is the user's choice; its allow
+            # is still confirmed by a second family.
+            permissions.classifier_confirm_models = (
+                _mc.classifier_confirmation(
+                    served=served, primary=primary,
+                    cfg_model=cfg_model, session_model=model))
         except Exception:
             # A roster that could not be asked leaves the configured default:
             # the old behaviour, never a missing classifier.
