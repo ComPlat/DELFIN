@@ -55,7 +55,6 @@ def install(*, _set_status: Callable[..., Any],
             _runtime_payload_from_widgets: Callable[..., Any],
             _make_single_qm_tool_handler: Callable[..., Any],
             _with_buttons_disabled: Callable[..., Any],
-            _QM_TOOL_NAMES: set,
             _collect_runtime_diagnostics: Callable[..., Any],
             _replace_children: Callable[..., Any],
             qm_status_box: Any, check_tools_btn: Any,
@@ -87,6 +86,7 @@ def install(*, _set_status: Callable[..., Any],
                 submit_templates_dir=submit_templates_dir if effective_backend == 'slurm' else None,
             )
 
+            _QM_TOOL_NAMES = {'xtb', 'crest', 'censo', 'anmr', 'c2anmr', 'nmrplot', 'std2', 'stda', 'xtb4stda', 'dftb+', 'mopac'}
             _QM_DESCRIPTIONS = {
                 'xtb': 'Extended tight-binding semi-empirical method (GFN-xTB)',
                 'crest': 'Conformer-Rotamer Ensemble Sampling Tool',

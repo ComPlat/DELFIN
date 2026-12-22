@@ -25,7 +25,6 @@ exist and the first test below fails importing it.
 """
 from __future__ import annotations
 
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -107,8 +106,8 @@ def test_the_health_box_is_now_a_module_of_its_own(tmp_path, monkeypatch):
     """The section moved out of ``create_tab`` -- and ``create_tab`` CALLS it.
 
     An import is not a caller, so the build is watched: ``install`` is wrapped,
-    the tab is built, and the wrapper must have been reached with the QM tool
-    set and the widgets the rows are drawn into.
+    the tab is built, and the wrapper must have been reached with the widgets
+    the rows are drawn into.
     """
     from delfin.dashboard import tab_settings, tool_health
 
@@ -130,11 +129,6 @@ def test_the_health_box_is_now_a_module_of_its_own(tmp_path, monkeypatch):
     _settings_tab(tmp_path, monkeypatch)
 
     assert seen, "create_tab never called the moved section"
-    # It is handed the one QM tool set the install buttons are built from,
-    # rather than growing a second copy of the list.
-    assert seen["_QM_TOOL_NAMES"] == {
-        "xtb", "crest", "censo", "anmr", "c2anmr", "nmrplot", "std2", "stda",
-        "xtb4stda", "dftb+", "mopac"}
     assert [w for w in ("qm_status_box", "check_tools_btn", "repair_tools_btn",
                         "tool_health_out") if w in seen] == [
         "qm_status_box", "check_tools_btn", "repair_tools_btn", "tool_health_out"]

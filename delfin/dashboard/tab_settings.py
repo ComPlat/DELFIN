@@ -2563,17 +2563,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # ------------------------------------------------------------------
     # the QM tool health box: what it found, and what would fix it
     # ------------------------------------------------------------------
-    # The set the install buttons above were built from: a QM tool that the
-    # health box does not know would be installable and invisible, so both
-    # read this one set and it stays beside the buttons that name them.
-    _QM_TOOL_NAMES = {'xtb', 'crest', 'censo', 'anmr', 'c2anmr', 'nmrplot', 'std2', 'stda', 'xtb4stda', 'dftb+', 'mopac'}
     _health_handlers = tool_health.install(
         _set_status=_set_status,
         _resolve_runtime_effective_values=_resolve_runtime_effective_values,
         _runtime_payload_from_widgets=_runtime_payload_from_widgets,
         _make_single_qm_tool_handler=_make_single_qm_tool_handler,
         _with_buttons_disabled=_with_buttons_disabled,
-        _QM_TOOL_NAMES=_QM_TOOL_NAMES,
         # Passed by name, not imported in the new module: both were looked up
         # in THIS module's namespace before the move, so a monkeypatch on
         # tab_settings.<name> still has to reach the moved code.
