@@ -282,14 +282,79 @@ def _kept(headers: Any) -> dict:
 # The transport: one seam, so a fake server can be the far end
 # ---------------------------------------------------------------------------
 
+#: Seconds one address of a server gets to accept a connection while another
+#: address of it is still untried.
+ADDRESS_WAIT_S = 2.0
+#: (host, port) -> the address that accepted last; tried first next time.
+_ACCEPTED: dict = {}
+
+
+def _connect(address, timeout=None, source_address=None):
+    """``socket.create_connection`` that does not wait out a dead address.
+
+    A server with an IPv6 and an IPv4 address, seen from a network whose
+    IPv6 leads nowhere, cost the whole request timeout on EVERY call: 30 s
+    instead of 0.03 s (the ELN playground, 2026-12-22). Every address first
+    gets ADDRESS_WAIT_S; only when none accepted do they get the full time.
+    """
+    import socket
+    host, port = address
+    found = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    found.sort(key=lambda a: a[4] != _ACCEPTED.get((host, port)))
+    limit = timeout if isinstance(timeout, (int, float)) else DEFAULT_TIMEOUT_S
+    waits = [limit] if len(found) == 1 else [min(ADDRESS_WAIT_S, limit), limit]
+    error: OSError = OSError(f"no address for {host}")
+    for wait in waits:
+        for family, kind, proto, _name, target in found:
+            sock = None
+            try:
+                sock = socket.socket(family, kind, proto)
+                sock.settimeout(wait)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                sock.settimeout(limit)
+                _ACCEPTED[(host, port)] = target
+                return sock
+            except OSError as exc:
+                error = exc
+                if sock is not None:
+                    sock.close()
+    raise error
+
+
+def _remote_handlers() -> tuple:
+    """urllib's own http(s) handlers (certificate check included), their
+    connections opened by :func:`_connect`."""
+    import http.client
+    import urllib.request
+
+    def through(base):
+        def make(*args, **kwargs):
+            conn = base(*args, **kwargs)
+            conn._create_connection = _connect
+            return conn
+        return make
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(through(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(through(http.client.HTTPSConnection), req)
+
+    return Http, Https
+
+
 def _urlopen_send(method: str, url: str, body: Optional[bytes],
                   headers: dict, timeout: float) -> tuple:
     """``(status, headers, body bytes)`` over urllib. The real transport.
 
     A loopback target (the fake server in the tests, an instance in
     Docker on the same host) is sent WITHOUT the environment's HTTP
-    proxy, which would otherwise intercept it; a remote ELN keeps the
-    default opener so an ``http_proxy`` is honoured. The same split
+    proxy, which would otherwise intercept it; a remote ELN keeps
+    urllib's proxy handling, so an ``http_proxy`` is honoured. The same split
     ``delfin.lab.chemotion`` makes, for the same measured reason.
     """
     import urllib.error
@@ -297,14 +362,10 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
 
     req = urllib.request.Request(url, data=body, headers=headers or {},
                                  method=method)
-    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
-              if is_loopback(url) else None)
+    opener = urllib.request.build_opener(
+        *([urllib.request.ProxyHandler({})] if is_loopback(url) else _remote_handlers()))
     try:
-        # build_opener() returns an OpenerDirector (.open); the module's own
-        # entry point is urlopen -- the module has no .open, so a remote ELN
-        # was never reached before this distinction (measured 2026-12-04).
-        send = opener.open if opener is not None else urllib.request.urlopen
-        with send(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return int(resp.status), _kept(resp.headers), resp.read()
     except urllib.error.HTTPError as exc:
         # The server answered; its status and body are the answer.
