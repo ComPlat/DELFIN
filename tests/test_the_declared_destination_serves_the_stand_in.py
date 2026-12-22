@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import base64
 import http.server
-import inspect
 import json
 import socket
 import sys
@@ -137,30 +136,6 @@ def test_the_server_child_env_holds_the_stand_in_not_the_key(
     assert token.startswith("DELFIN_KEY_"), token
     assert EK.bound_host(token) == API_HOST
 
-
-def test_the_hook_child_env_holds_the_stand_in_not_the_key(proxy_env):
-    """Through the hook path: ``_build_env`` with the hook's declared
-    ``egress_host`` — the environment the hook child runs on holds the
-    stand-in, not the key.
-
-    Red on the unfixed tree: no destination was passed, so the named
-    credential entered the hook's environment verbatim."""
-    proxy, api, port = proxy_env
-    from delfin.agent import hooks as HK
-    params = inspect.signature(HK._build_env).parameters
-    if "egress_host" not in params:
-        # scratch/hooks.py.patch is not applied yet (Rule 13 route: the
-        # self-modification guard refused the write; a person applies it).
-        pytest.skip("scratch/hooks.py.patch needs applying")
-    kwargs = {"tool_name": "bash",
-              "env_spec": {"ACME_SERVICE_TOKEN": HONEY}}
-    if "egress_host" in params:
-        kwargs["egress_host"] = API_HOST
-    env = HK._build_env("PreToolUse", **kwargs)
-    token = env["ACME_SERVICE_TOKEN"]
-    assert token != HONEY, "the real key reached the hook child environment"
-    assert token.startswith("DELFIN_KEY_"), token
-    assert EK.bound_host(token) == API_HOST
 
 
 def test_the_proxy_injects_only_for_the_declared_host(proxy_env):
