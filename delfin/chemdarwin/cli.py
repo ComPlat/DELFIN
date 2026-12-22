@@ -1,17 +1,20 @@
-"""``delfin chemdarwin run`` — the package's CLI entry point.
+"""``delfin chemdarwin run`` / ``score`` — the package's CLI entry point.
 
 Reached through ``delfin/cli.py``, which routes ``chemdarwin`` here after
 ``cli.main`` dispatches on the first argument. (Not ``delfin-agent``: that
 console script carries the other two ``chemdarwin`` verbs, ``oracle`` and
 ``bench``, and one entry point per verb is the rule — see
 ``docs/design/chemdarwin.md``.) This module owns the argument surface for the
-subcommand: ``--oracle`` (a registered oracle name), ``--budget`` (the hard
-call budget), ``--seed`` (the run's RNG seed), ``--out`` (the output
-directory; ``run.json`` is written there) and ``--manifest`` (the campaign
-manifest of ``campaign.py``: validated without defaults, frozen as
-``campaign_freeze.json`` BEFORE the first measurement, its hash recorded in
-``run.json``; an incomplete manifest or one edited after the record was
-written refuses the run with exit code 4 and names the fields).
+subcommands: ``run`` takes ``--oracle`` (a registered oracle name),
+``--budget`` (the hard call budget), ``--seed`` (the run's RNG seed),
+``--out`` (the output directory; ``run.json`` is written there) and
+``--manifest`` (the campaign manifest of ``campaign.py``: validated without
+defaults, frozen as ``campaign_freeze.json`` BEFORE the first measurement,
+its hash recorded in ``run.json``; an incomplete manifest or one edited
+after the record was written refuses the run with exit code 4 and names
+the fields). ``score`` takes a reporting-archive directory and optional
+``--lo``/``--hi`` normalisation claim, and prints
+``delfin/chemdarwin/qdscore.py``'s scorecard (AUC first); a refusal exits 4.
 
 The record written here is the package's ``run.json`` — the same schema
 ``tests/test_chemdarwin_conformance.py`` checks.
@@ -52,6 +55,22 @@ def build_parser() -> argparse.ArgumentParser:
                           "the first measurement, and its hash recorded in "
                           "run.json; a manifest that does not match the "
                           "hash already recorded in --out refuses the run")
+    score = sub.add_parser(
+        "score",
+        help="grade a reporting archive: AUC (primary), QD-score, coverage")
+    score.add_argument("archive",
+                       help="directory holding archive.jsonl and "
+                            "archive_manifest.json")
+    score.add_argument("--lo", type=float, default=None,
+                       help="claim the normalisation window starts here; "
+                            "must equal the manifest's, or the grader "
+                            "refuses")
+    score.add_argument("--hi", type=float, default=None,
+                       help="claim the normalisation window ends here; "
+                            "must equal the manifest's, or the grader "
+                            "refuses")
+    score.add_argument("--out", default=None,
+                       help="optional path the scorecard JSON is written to")
     return parser
 
 
@@ -59,13 +78,15 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.subcommand == "score":
+        return _score_cli(parser, args)
     # The manifest is loaded and validated BEFORE anything is created or
     # built: an incomplete or corrupt manifest refuses with exit 4 and
     # names every missing field, and the refusal leaves no directory and no
     # freeze behind -- a campaign that was never declared measured nothing.
     campaign = None
     campaign_digest = ""
-    if args.manifest is not None:
+    if getattr(args, "manifest", None) is not None:
         try:
             campaign = validate_manifest(manifest_from_file(args.manifest))
             campaign_digest = manifest_hash(campaign)
@@ -137,6 +158,36 @@ def run_cli(argv: list[str]) -> int:
                        if f.get("stage") == "oracle"), "no measurement")
         print(f"SKIPPED: {reason}", file=sys.stderr)
         return 3
+    return 0
+
+
+def _score_cli(parser, args) -> int:
+    """``delfin chemdarwin score <archive_dir>`` — print the scorecard.
+
+    The primary number printed is the AUC (area under the QD-score-versus-
+    budget curve); the terminal QD-score, coverage and best objective ride
+    along. A malformed archive or a normalisation that differs from the
+    recorded one is a REFUSAL: the reason goes to stderr and the exit code
+    is 4 — never an empty scorecard, never a silently rescaled one.
+    """
+    from .qdscore import ArchiveFormatError, Normalisation, grade
+
+    if (args.lo is None) != (args.hi is None):
+        parser.error("--lo and --hi are given together or not at all: a "
+                     "half-declared window is not a normalisation claim")
+    claimed = (None if args.lo is None
+               else Normalisation(lo=args.lo, hi=args.hi))
+    try:
+        card = grade(args.archive, normalisation=claimed)
+    except ArchiveFormatError as exc:
+        print(f"REFUSED: {exc}", file=__import__("sys").stderr)
+        return 4
+    text = json.dumps(card, indent=2, sort_keys=True)
+    print(text)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text + "\n", encoding="utf-8")
     return 0
 
 
