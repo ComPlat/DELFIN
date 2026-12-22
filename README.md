@@ -159,8 +159,14 @@ bash DELFIN/delfin/installers/install_agent.sh --model kit.<id> --provider kit
 
 **PyPI install:**
 ```bash
-pip install delfin-complat
+pip install "delfin-complat[full]"
 ```
+
+Since 1.5.0 a bare `pip install delfin-complat` is the **agent only** — the
+CLI, the dashboard's agent tab, no chemistry. The calculations, structure
+building and reports need the chemistry stack: `delfin-complat[chem]` for
+the stack, `delfin-complat[full]` for stack + agent + documents (the set
+the bare install used to resolve), as above.
 
 **Development install (from source):**
 ```bash
@@ -168,10 +174,10 @@ git clone https://github.com/ComPlat/DELFIN.git
 cd DELFIN
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]"
+pip install -e ".[full,dev]"
 ```
 
-All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) are installed automatically. This exposes the console command **`delfin`** and enables `python -m delfin`.
+All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) come with the `[full]` extra and are installed by the line above. A source checkout without extras is agent-only: the `delfin`, `delfin-manta`, `delfin-build` and `delfin-voila` commands say so and name `pip install "delfin-complat[chem]"`. This exposes the console command **`delfin`** and enables `python -m delfin`.
 
 PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the Word and ESD reports; without it those pictures are skipped with a notice in the log and everything else works. Install it with the `pymol` extra, `pip install "delfin-complat[pymol]"` (or `-e ".[pymol]"` from source). Its PyPI wheels need glibc 2.35 or newer, so on RHEL 9 and its clones (glibc 2.34, the usual HPC login nodes) the extra does not resolve; leave it out there.
 
@@ -182,7 +188,7 @@ PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the
 ```bash
 python -m venv .venv          # with a Python 3.12 interpreter
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]" -c env/reference-environment.lock
+pip install -e ".[full,dev]" -c env/reference-environment.lock
 ```
 
 A byte-identical rebuild of published structures is only to be expected in this environment. The C math library belongs to it as well: the structures are built with the `libm` of glibc 2.34 (RHEL 9); another glibc rounds a few transcendental functions differently in the last digit at rare arguments, so a handful of systems can come out different. CI installs it on every push (job *reference environment* in `.github/workflows/ci.yml`) and runs the MANTA tests in it, so the file keeps resolving and the construction keeps passing there. The file pins the closure and nothing else, which is a security property as much as a tidiness one: a constraint applies to any package pip installs anyway, so a pin here fixes a version for whoever follows this section. Until 2026-11-20 the file was `pip freeze --all` of the build interpreter, and installing against it held urllib3, cryptography, requests and seven more at the versions of that day — 59 known advisories across 14 distributions, none of them a package that computes a coordinate. The full freeze is kept as a record in [`env/reference-environment-interpreter.txt`](env/reference-environment-interpreter.txt), which is not installed with, and the pins are audited on a schedule (`.github/workflows/audit.yml`). The construction does not use PyMOL, so the rebuild is the same with or without the `pymol` extra.
@@ -485,6 +491,8 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 ### WEDDELL
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
+
+`delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
 
 ### Crystal tables
 
@@ -1048,7 +1056,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 ## 🛠️ Development
 
 * CLI entry points are defined in `pyproject.toml`
-* Development install: `pip install -e ".[agent,docs,dev]"`
+* Development install: `pip install -e ".[full,dev]"` (chemistry + agent + docs; the suite runs the construction)
 * Run the fast test suite: `pytest -m "not slow"`
 * Format: `black .` · Lint: `ruff check .`
 * Build a wheel: `pip wheel .`

@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, holdscan, stages, stall_reader, startable, wave
+from . import builder_proof, friction, holdscan, stages, stall_reader, startable, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -1804,7 +1804,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
             did = tick()
             runs = did.get("runs") or {}
             moved = {r: sorted({e.get("kind", "?") for e in d.get("events") or []}
-                               | ({"started"} if d.get("started") else set()))
+                               | ({"started"} if d.get("started") else set())
+                               | builder_proof.waits(d.get("stage")))
                      for r, d in runs.items()}
             log(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": len(runs),
                             "moved": {r: k for r, k in moved.items() if k},

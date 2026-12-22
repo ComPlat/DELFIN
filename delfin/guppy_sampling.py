@@ -1761,13 +1761,17 @@ def _weddell_screen_order(
     """
     if not any(energy is not None for _, _, energy in screened):
         return list(screened)
-    kept = [(pos, item) for pos, item in enumerate(screened) if item[2] is not None]
-    dropped = len(screened) - len(kept)
-    if dropped:
-        logger.info("MANTA_SCREEN_ORDER=WEDDELL: %d pair(s) without a screen "
-                    "energy dropped.", dropped)
+    kept = [(pos, item) for pos, item in enumerate(screened)]
     big = 10 ** 9
-    kept.sort(key=lambda t: (isomer_rank.get(t[1][0][0], big), t[1][2], t[0]))
+    no_energy_ranks = sorted({isomer_rank.get(p[0][0], big)
+                              for p in screened if p[2] is None})
+    for rank in no_energy_ranks:
+        logger.warning(
+            "MANTA_SCREEN_ORDER=WEDDELL: isomer rank %d has no screen "
+                                "energy (single point failed); its pair keeps its rank "
+            "position, last within its isomer.", rank)
+    kept.sort(key=lambda t: (isomer_rank.get(t[1][0][0], big),
+                              t[1][2] is None, t[1][2] or 0.0, t[0]))
     ordered = [item for _, item in kept]
     return _rounds_by_multiplicity(
         ordered, mult_of=lambda p: p[1],
@@ -2291,22 +2295,34 @@ def run_funnel(
                 "%s refined no frame at M=%d; the job continues with the best "
                 "optimised frame at M=%d.", refine_engine.upper(), continue_mult,
                 continue_mult)
-        elif goat_results and weddell_order:
+        elif weddell_order and results:
             # WEDDELL ranked the isomers; the refinement only orders conformers
             # inside one.  The winner is the best refined frame of the top-ranked
             # isomer -- unless that isomer has no refined frame at the continued
             # multiplicity (its refinement failed, or it was not refined): then
             # the job continues with that isomer's best optimised frame rather
             # than a lower-ranked isomer's refined one.
-            top_rank = min(run_isomer_rank.values(), default=None)
+            successful_ranks = {_isomer_of(item) for item in results
+                                if _mult_of(item) == continue_mult}
+            top_rank = (min(successful_ranks)
+                        if successful_ranks else None)
+            skipped = sorted(rank for rank in run_isomer_rank.values()
+                             if top_rank is not None and rank < top_rank)
+            if skipped:
+                logger.warning(
+                                "isomer rank %s skipped: no "
+                                "successful run at the continued multiplicity "
+                                "M=%d; the job skips them.",
+                ", ".join(str(r) for r in skipped),
+                                continue_mult)
             top_refined = [item for item in goat_results
                            if run_isomer_rank.get(item[3], 10 ** 9) == top_rank
                            and _mult_of(item) == continue_mult]
             if not top_refined:
                 logger.warning(
-                    "%s refined no frame of the top-ranked isomer at M=%d; "
-                    "the job continues with its best optimised frame.",
-                    refine_engine.upper(), continue_mult)
+                "%s refined no frame of the top-ranked isomer at M=%d; "
+                "isomer rank %d wins with its UNREFINED frame.",
+                    refine_engine.upper(), continue_mult, top_rank)
                 winner_result = next((item for item in results if _isomer_of(item) == top_rank and _mult_of(item) == continue_mult), None)
                 if winner_result is None:
                     winner_result = results[0]
@@ -2314,17 +2330,23 @@ def run_funnel(
                 winner_result = top_refined[0]
                 winner_source = refine_engine
             logger.info(
-                "Selected %s winner from top-%d candidates: run_%02d %.12f Eh "
-                "at M=%d",
-                refine_engine.upper(),
+                                "Selected %s winner from top-%d candidates: "
+                                "run_%02d %.12f Eh at M=%d (isomer rank %d, %s)",
+                                refine_engine.upper(),
                 max(1, min(goat_topk_resolved, len(results))),
                 winner_result[3],
-                winner_result[0],
-                multiplicity_of_label(winner_result[4], multiplicity),
-            )
+                                winner_result[0],
+                                multiplicity_of_label(winner_result[4], multiplicity),
+                                top_rank,
+                                "refined" if winner_source == refine_engine else "unrefined",
+                                )
         elif goat_results:
             winner_result = goat_results[0]
             winner_source = refine_engine
+            logger.info("Selected %s winner: run_%02d %.12f Eh at M=%d",
+                                refine_engine.upper(), winner_result[3],
+                                                        winner_result[0],
+        multiplicity_of_label(winner_result[4], multiplicity))
         else:
             logger.warning(
                 "%s refinement produced no successful candidates; using the "

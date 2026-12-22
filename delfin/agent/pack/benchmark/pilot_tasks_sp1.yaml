@@ -33,8 +33,8 @@ tasks:
     max_cost_usd: 0.50
     max_tool_calls: 12
 
-  # verified: parse_control_text at delfin/config.py:578;
-  # validate_control_text at 671.
+  # verified: parse_control_text at delfin/config.py:604;
+  # validate_control_text at 703.
   - id: sp1_control_parsing
     task_class: pilot
     mode: solo
@@ -47,7 +47,7 @@ tasks:
     max_cost_usd: 0.50
     max_tool_calls: 12
 
-  # verified: run_task at delfin/agent/benchmark_runner.py:1450;
+  # verified: run_task at delfin/agent/benchmark_runner.py:1435;
   # Task class at delfin/agent/benchmark.py:323.
   - id: sp1_benchmark_runner_entry
     task_class: pilot

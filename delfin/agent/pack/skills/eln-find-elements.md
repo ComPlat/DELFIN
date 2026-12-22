@@ -26,7 +26,20 @@ product 5a?". One procedure, four steps; every step names the call it is.
 ## 2. One search, the narrowest body that answers the question
 
 - `eln_find` takes `element` (`samples`, `reactions`, or `collections` to list them), `collection`, a
-  `query` object (the search body the server gets), and `max_pages`.
+  `query` object (the search body the server gets), `max_pages`, and
+  optionally `smiles` or `inchikey`.
+- "Is this molecule already in the notebook, whatever it is called?" is a
+  STRUCTURE search, and it is not a `query`: pass `smiles` (or `inchikey`)
+  instead of a name. The answer carries a `structure` block with
+  `query_inchikey` and `matched_by: molecule.inchikey`, and a row counts
+  only when its OWN molecule carries that key -- so a same-named sample of a
+  different compound is not a match. Give `smiles` or `inchikey`, never
+  both: two structures in one call is refused, naming what it got.
+- Pass the collection too. Without one, a structure search falls to the
+  account's locked root collection `All`, and the answer says so; name the
+  collection you meant instead of relying on that default.
+- A SMILES the tool cannot read is refused rather than searched -- report
+  the refusal as given, and do not retry the same string as a name.
 - "has no analysis" is NOT a query key: search the collection, then read
   each row's `has_analysis` (true/false) in the answer. The tool condenses
   rows for exactly this.
