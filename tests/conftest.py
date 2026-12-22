@@ -1182,6 +1182,35 @@ def _a_tab_built_in_a_test_is_closed_after_it():
 
 
 @pytest.fixture(autouse=True)
+def _a_pipeline_run_in_a_test_is_taken_down_after_it():
+    """What ``delfin.cli.main`` sets up for the process ends with the test.
+
+    A CONTROL run creates the global job manager, which replaces the SIGINT
+    and SIGTERM handlers and starts a watchdog thread, and attaches its
+    ``delfin_run.log`` to the root logger. In a run they end at exit; in the
+    suite they stayed. Measured 2026-12-22: the watchdog left by
+    test_a_control_reaches_every_module_it_switches_on.py polled with
+    time.sleep, test_a_session_rewinds_to_a_step_with_its_files.py replaces
+    time.sleep with a no-op, and the thread then called it about 500,000
+    times a second. The rewind file took 252-621 s in CI instead of 32 s,
+    and its shard reached the job limit. Looked up in sys.modules so a test
+    that never runs a pipeline pays nothing.
+    """
+    yield
+    import logging as _logging
+    import sys as _sys
+    manager = _sys.modules.get("delfin.workflows.scheduling.manager")
+    if manager is not None and manager.GlobalJobManager._instance is not None:
+        manager.GlobalJobManager.reset()
+    run_logs = _sys.modules.get("delfin.common.logging")
+    if run_logs is not None:
+        for path, handler in list(run_logs._FILE_HANDLERS.items()):
+            _logging.getLogger().removeHandler(handler)
+            handler.close()
+            del run_logs._FILE_HANDLERS[path]
+
+
+@pytest.fixture(autouse=True)
 def _recalc_wrappers_do_not_outlive_their_test():
     """The ORCA/xTB bindings recalc mode swaps are put back after each test.
 
