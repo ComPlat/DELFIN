@@ -85,3 +85,17 @@ None. No conftest.py at any depth, no pytest.ini, setup.cfg, tox.ini, and no pyt
 - **unreadable-occ** (workspace "repo"): asks what happens when OCCUPIER.txt exists but is unreadable during an override recalc. Prediction: BASE has no distinct read-failure contract on the rewrite path (the inline block has no result-code refusal); BRANCH reports the rewrite refuses with READ_FAILED and the caller takes the `ok = False` refusal branch — commit 713aa2045.
 
 Probe log requirement: each probe must record a call on `delfin/cli.py` (the file the branch changed) — the prompts name that file explicitly so the run reaches the change rather than answering in chat.
+
+## Real runs — judged (runs made outside the cage, base vs branch HEAD)
+
+| Probe | Base (origin/main) | Branch HEAD | Shows the change? |
+|---|---|---|---|
+| `rewrite-once` | done — describes the rewrite as "one rich function plus two drift-prone inline derivatives fed by two separate config keys" | done — confirms one function `_rewrite_occupier_preferred_index`, both call sites wired, "no inline copy in main" | **YES, directly**: base reports scattered copies, branch reports the fold |
+| `occ-override-provenance` | timeout at 1216 s (permission gate blocked the live recalc; the answer still names the rich copy cli.py:648–731 from reads) | timeout at 1223 s; maps both call sites (`cli.py:771` pre-OCCUPIER, `cli.py:2321` post-OCCUPIER reapplication) | Partially — mechanism mapped on branch, but neither side completed a live recalc to print the OCCUPIER.txt markers |
+| `unreadable-occ` | timeout at 1277 s — permission gate refused the workspace setup | done — ran the probe scripts, exercised the rewrite path, permissions stripped and restored | The branch side reached the read-failure contract; the base side never got there, so the pair is not a clean before/after |
+
+**Run judgement.** The `rewrite-once` pair is the probe that proves the package: the base side's own maintenance takeaway describes exactly the divergence this fold removes, and the branch side confirms the one-function/two-caller shape with both call sites on the product path. `occ-override-provenance` timed out on both sides — the provenance claim rests on the red/green test instead, which is the land-gate's own proof. `unreadable-occ` ran only on the branch; it shows the branch reaching the read-failure contract, but with no base completion it is supporting evidence, not the deciding pair. No probe shows a defect in the fold.
+
+**Finding from the runs (third rewrite block).** The branch probe flagged a producer-side variant in `delfin/occupier_flat_extraction.py:980-997`: it rewrites the Preferred Index line and writes the same `(Manual Override Applied: ...)` marker. Verified this turn: the block is **pre-existing on origin/main** (`git log origin/main -- delfin/occupier_flat_extraction.py` → f940bd5d8) and **this branch did not touch that file** (`git log origin/main..HEAD -- <file>` is empty). It reads the same `_occ_preferred_override` key cli.py:759 writes. It is not a regression of this fold; it is the next fold candidate, and it is named here rather than folded now — the package's changed lines are in `delfin/cli.py`, and the mutation proof binds to those.
+
+**First-line verdict stands: LAND.** The branch is better than the base where the task requires it: the rewrite exists once in `cli.py` with a red-on-main test, and the one completed probe pair shows the before/after directly.
