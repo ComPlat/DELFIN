@@ -1,15 +1,22 @@
 """The curated rule set is versioned data, loadable and measured.
 
-RED ON ORIGIN/MAIN BY CONSTRUCTION: main has no ``delfin/chemdarwin/rules.py``
-and no ``delfin/chemdarwin/rules/`` directory, so every test that imports the
-module fails there with ImportError -- the absence the package fills. The
-control case passes on the base and on the branch and shows a failure here is
-the loader's absence, not the environment.
+RED ON ORIGIN/MAIN BY VERDICT, NOT BY COLLECTION ERROR: main has no
+``delfin/chemdarwin/rules.py``, so every test below imports the module
+*inside itself* and fails there with ``ModuleNotFoundError`` -- its own
+name, its own reason, a verdict the land gate can run. A module-level
+import would instead kill the whole file at collection (pytest exit 4),
+which is "could not run", not "red for the reason it names".
+
+The control case passes on the base and on the branch and shows a failure
+here is the loader's absence, not the environment.
 
 Loader contracts under test:
 
 * file order -- rules come back in the order written, never sorted;
 * refusal -- a malformed line raises with its 1-based line number;
+* an empty rule file is refused, not quietly accepted as an empty set;
+* a missing pattern file is refused, like a missing rule file;
+* a control character in a pattern line is refused, not loaded;
 * duplicates -- the registry refuses a duplicate operator name, and the
   loader does not route around that refusal;
 * determinism -- two loads give the same order, and the registry's own
@@ -25,14 +32,22 @@ from pathlib import Path
 
 import pytest
 
-from delfin.chemdarwin import rules as rule_module
-from delfin.chemdarwin.rules import (
-    RuleFileError,
-    rules_default_text,
-    SHIPPED_FORBIDDEN_PATTERNS,
-    SHIPPED_ORGANIC_RULES,
-    SHIPPED_PROTECTED_PATTERNS,
-)
+
+def _rules():
+    """Import the rules module inside the test, not at collection.
+
+    On origin/main ``delfin.chemdarwin.rules`` does not exist, so a module
+    level import stops pytest from collecting this file at all (exit 4 --
+    no per-test verdict). Imported here, every test still RUNS on the
+    base and fails there with its own name and reason.
+    """
+    from delfin.chemdarwin import rules as rule_module
+    return rule_module
+
+
+def _rulefile_error():
+    """``RuleFileError`` via the module, so the base reaches this too."""
+    return _rules().RuleFileError
 
 
 def test_control_cli_parser_builds():
@@ -46,7 +61,8 @@ def test_control_cli_parser_builds():
 
 def test_the_shipped_file_loads_18_rules_in_file_order():
     """Fails on the base: no rules module, no shipped file."""
-    rules = SHIPPED_ORGANIC_RULES
+    rules_module = _rules()
+    rules = rules_module.SHIPPED_ORGANIC_RULES
     assert len(rules) == 18, (
         "the curated collection is 18 rules; a load that loses one is a "
         "truncation, not a smaller collection")
@@ -68,17 +84,74 @@ def test_a_malformed_line_is_refused_with_its_line_number(tmp_path):
         "[cH:1]>>[c:1]Br # also ok\n",
         encoding="utf-8",
     )
-    with pytest.raises(RuleFileError) as excinfo:
-        rule_module.load_rule_file(rule_file)
+    with pytest.raises(_rulefile_error()) as excinfo:
+        _rules().load_rule_file(rule_file)
     assert ":2:" in str(excinfo.value), (
         "the refusal names the line (1-based) that broke the file")
     assert "no arrow here" in str(excinfo.value)
 
 
+def test_an_empty_rule_file_is_refused_not_accepted(tmp_path):
+    """Kills the line 102 mutant (drop the empty-file refusal).
+
+    The input that would fail this: a rule file whose every line is a
+    comment or blank -- a truncation that deletes the rule set and still
+    looks like a load. With the refusal dropped, the loader returns an
+    empty list and the run proceeds with no chemistry; the test fails on
+    that mutant because the refusal no longer fires.
+    """
+    rule_file = tmp_path / "empty.txt"
+    rule_file.write_text("# header only, no rules\n\n", encoding="utf-8")
+    with pytest.raises(_rulefile_error()) as excinfo:
+        _rules().load_rule_file(rule_file)
+    assert "no rules in it" in str(excinfo.value), (
+        "an empty rule set is a broken file, not a valid one")
+    assert "empty.txt" in str(excinfo.value), (
+        "the refusal names the file, so a wrapped or cached call still "
+        "says which one was refused")
+
+
+def test_a_missing_pattern_file_is_refused_like_a_rule_file(tmp_path):
+    """Kills the line 116 mutant (drop the missing-pattern-file refusal).
+
+    The input that would fail this: ``--forbidden`` naming a file that
+    does not exist. With the refusal dropped the loader returns an empty
+    list, and a typo in the forbidden patterns silently disables the
+    filter instead of failing the run.
+    """
+    with pytest.raises(_rulefile_error()) as excinfo:
+        _rules().load_pattern_file(tmp_path / "nope.txt")
+    assert "pattern file not found" in str(excinfo.value)
+    assert "nope.txt" in str(excinfo.value), (
+        "the refusal names the missing file, so a caught-and-logged call "
+        "still says which path was mistyped")
+
+
+def test_a_control_character_in_a_pattern_is_refused(tmp_path):
+    """Kills the line 124 mutant (drop the control-character refusal).
+
+    The input that would fail this: a pattern file where a CR left in a
+    line survives as part of the pattern. SMARTS written into a shell or
+    a terminal must not carry a control character -- the refusal stops
+    the run instead of building a matcher on a broken line.
+    """
+    pattern_file = tmp_path / "forbidden.txt"
+    # ESC (0x1b) survives splitlines -- \r and \n do not -- and is the
+    # byte that opens a terminal escape sequence inside a SMARTS string.
+    pattern_file.write_bytes(b"[#8]~c\x1b[31m~[#8]\n")
+    with pytest.raises(_rulefile_error()) as excinfo:
+        _rules().load_pattern_file(pattern_file)
+    assert "control character" in str(excinfo.value), (
+        "a control character in a pattern line is refused, not matched")
+    assert ":1:" in str(excinfo.value), (
+        "the refusal names the line, so the file's first line is the one "
+        "a person fixes")
+
+
 def test_a_missing_file_is_refused_not_none(tmp_path):
     """--rules typo.txt is an argument mistake, not an empty rule set."""
-    with pytest.raises(RuleFileError) as excinfo:
-        rule_module.load_rule_file(tmp_path / "nope.txt")
+    with pytest.raises(_rulefile_error()) as excinfo:
+        _rules().load_rule_file(tmp_path / "nope.txt")
     assert "not found" in str(excinfo.value)
 
 
@@ -88,9 +161,9 @@ def test_a_duplicate_operator_name_is_refused(tmp_path):
     rule_file = tmp_path / "one_rule.txt"
     rule_file.write_text("[cH:1]>>[c:1]Cl # probe:duplicate\n",
                          encoding="utf-8")
-    rule_module.register_rule_file(rule_file)
+    _rules().register_rule_file(rule_file)
     with pytest.raises(ValueError) as excinfo:
-        rule_module.register_rule_file(rule_file)
+        _rules().register_rule_file(rule_file)
     assert "already registered" in str(excinfo.value), (
         "the registry's duplicate refusal, not a silent replacement")
     del OPERATORS["probe:duplicate"]
@@ -98,9 +171,10 @@ def test_a_duplicate_operator_name_is_refused(tmp_path):
 
 def test_loaded_order_is_deterministic_across_two_loads():
     """Two loads, same order -- independent of dict or filesystem order."""
-    shipped = Path(rule_module.__file__).parent / "rules" / "organic.txt"
-    first = rule_module.load_rule_file(shipped)
-    second = rule_module.load_rule_file(shipped)
+    rules_module = _rules()
+    shipped = Path(rules_module.__file__).parent / "rules" / "organic.txt"
+    first = rules_module.load_rule_file(shipped)
+    second = rules_module.load_rule_file(shipped)
     assert [r.smarts for r in first] == [r.smarts for r in second]
     assert [r.line_number for r in first] == [r.line_number for r in second]
 
@@ -109,7 +183,7 @@ def test_the_registry_iterates_sorted_while_the_file_keeps_its_order():
     """Two orders, two jobs: the registry sorts, the file stays as written."""
     from delfin.chemdarwin.registry import OPERATORS
     assert sorted(OPERATORS) == sorted(OPERATORS.keys())
-    file_order = [r.comment for r in SHIPPED_ORGANIC_RULES]
+    file_order = [r.comment for r in _rules().SHIPPED_ORGANIC_RULES]
     assert file_order != sorted(file_order), (
         "the shipped file's order is the written order, not a sorted one")
 
@@ -118,8 +192,9 @@ def test_registered_rule_runs_through_the_product_operator():
     """A rule from the file runs as a registered operator: apply() works."""
     from delfin.chemdarwin.registry import OPERATORS
     from delfin.chemdarwin.types import Candidate
-    rule_file = Path(rule_module.__file__).parent / "rules" / "organic.txt"
-    names = rule_module.register_rule_file(rule_file)
+    rules_module = _rules()
+    rule_file = Path(rules_module.__file__).parent / "rules" / "organic.txt"
+    names = rules_module.register_rule_file(rule_file)
     nitro = "Aromat-CH -> Nitro"
     assert nitro in OPERATORS
     op = OPERATORS[nitro]()
@@ -132,8 +207,10 @@ def test_registered_rule_runs_through_the_product_operator():
 
 def test_forbidden_and_protected_ship_as_data():
     """Fails on the base: no packaged pattern files."""
-    assert SHIPPED_FORBIDDEN_PATTERNS == ["[#8]~c~[#8]", "[#8]~c~[#16]"]
-    assert SHIPPED_PROTECTED_PATTERNS == []
-    text = rules_default_text()
+    rules_module = _rules()
+    assert rules_module.SHIPPED_FORBIDDEN_PATTERNS == ["[#8]~c~[#8]",
+                                                       "[#8]~c~[#16]"]
+    assert rules_module.SHIPPED_PROTECTED_PATTERNS == []
+    text = rules_module.rules_default_text()
     assert len(text.splitlines()) == 18
     assert "[c&H1:1]>>[c:1]Cl  # Aromat-CH -> Chlor" in text

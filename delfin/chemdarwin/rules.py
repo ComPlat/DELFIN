@@ -120,7 +120,12 @@ def load_pattern_file(path: Path | str) -> list[str]:
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if any(c in stripped for c in "\r\n"):
+        # ``splitlines`` already consumed \r and \n, so the controls that
+        # can still reach a terminal are the rest of C0/C1 -- ESC opening
+        # a terminal escape, and the OSC string terminators a forged line
+        # needs.  A refusal here keeps a pattern file from carrying a
+        # terminal command inside a SMARTS string.
+        if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in stripped):
             raise RuleFileError(f"{file}:{number}: control character")
         patterns.append(stripped)
     return patterns
