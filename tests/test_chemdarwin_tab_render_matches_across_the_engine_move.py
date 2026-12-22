@@ -1,28 +1,32 @@
-"""The ChemDarwin tab renders identically across the engine's move -- and the
-comparison bites when it should.
+"""The ChemDarwin tab's render comparison -- what it can and cannot show.
 
-The land duty's finding on this bundle: PR.md describes the dashboard tab's
-behaviour (``apply_custom_reaction_iter`` reduced to a delegation to
-``delfin.chemdarwin.morphing.apply_rules``), and no test drove the page. This
-file is that test. The instrument is the widget tree the page builds, rendered
-from before the move and from after it -- a browser would prove nothing here,
-because nothing about a browser is involved in lifting code into another file.
+The land duty's finding on this bundle was that PR.md describes the dashboard
+tab's behaviour and no test drove the page. This file renders the page, and it
+keeps the two tests that show the instrument works: two renders of the same
+tree are identical, and one reworded sentence is reported with both values.
 
-Red on ``origin/main``, for a stated reason: ``tests/support/render_equality.py``
-is already on main (095a6faac added it), so the render tests pass there --
-the tab's engine loop is still inline on main, so the page is the same either
-way. The red-on-base proof is the last test: ``test_the_delegation_is_what_
-the_tab_runs`` asserts the tab delegates to ``_morph.apply_rules``, and on
-main the tab carries its own loop, so it fails there and passes on this
-branch. The render tests above are the control that the delegation did not
-change what a person sees; the delegation test is the one that fails without
-the bundle.
+What this file deliberately does NOT contain is a before/after render across
+the engine's move. Such a test was here and it could not fail, by
+construction: ``apply_custom_reaction_iter`` runs when a person presses Run,
+never while the page is being built, so moving it into
+``delfin.chemdarwin.morphing`` cannot change the widget tree. Measured, not
+reasoned: that test passed on ``origin/main``, where the engine is still
+inline -- a test that passes with and without the change it claims to prove
+is not evidence, and the land duty flagged it as "not red on the base".
 
-Each test drives the real ChemDarwin tab -- the real ``create_tab`` of the real
-dashboard module ``delfin.dashboard.tab_chemdarwin``, in a real interpreter,
-with the real ``ipywidgets``. No fake stands in for the thing whose rendering
-is the claim. The move is made in a throwaway repository built by the test, so
-it means the same thing on every machine and reads no checkout's history.
+The move's real proof lives in
+``tests/test_the_lifted_engine_answers_like_the_tab_did.py``, which compares
+the lifted engine against the tab's engine FROZEN AS TEST DATA, answer by
+answer, including the error text and the [DEBUG] lines a person reads.
+
+Red on ``origin/main``: ``test_the_delegation_is_what_the_tab_runs`` asserts
+the tab delegates, and on main the tab carries its own loop, so it fails
+there and passes here.
+
+Each test drives the real ChemDarwin tab -- the real ``create_tab`` of the
+real dashboard module, in a real interpreter, with the real ``ipywidgets``.
+The mutation is made in a throwaway repository built by the test, so it means
+the same thing on every machine and reads no checkout's history.
 """
 
 from __future__ import annotations
@@ -39,6 +43,9 @@ from tests.support import render_equality as eq
 
 REPO = Path(__file__).resolve().parents[1]
 TAB = "delfin/dashboard/tab_chemdarwin.py"
+#: The module this file is about. ``render`` defaults to another tab, so every
+#: call here names it; a default would silently measure a different page.
+MODULE = "delfin.dashboard.tab_chemdarwin"
 #: The custom-SMARTS editor's opening label -- the text a person reads at the
 #: region the morphing engine fills (tab_chemdarwin.py, ``custom_forbidden_label``).
 FORBIDDEN_LABEL = "custom_forbidden_label"
@@ -94,35 +101,19 @@ def test_an_unchanged_chemdarwin_tab_renders_identically_to_itself():
     An input that would make this fail: a normalisation that leaves a volatile
     value in (a widget model id, say), because then two renders of the SAME
     tab differ and no move could ever pass.
+
+    The module is named explicitly. ``render`` defaults to
+    ``delfin.dashboard.tab_settings``, so this control used to render the
+    SETTINGS page while claiming to be about the ChemDarwin tab -- and that
+    page carries a live record count, measured changing between two renders
+    (441 against 437) while other processes wrote, which made the control
+    fail for a reason that has nothing to do with this tab.
     """
     with tempfile.TemporaryDirectory() as tmp:
         ctx = eq._context(Path(tmp))
         here = str(Path(tmp))
-        assert eq.render(REPO, ctx=ctx, cwd=here) == eq.render(REPO, ctx=ctx, cwd=here)
-
-
-def test_chemdarwin_tab_renders_identically_across_the_engine_move(tree, tmp_path, monkeypatch):
-    """THE PROOF THE DUTY ASKS FOR. The tab's engine was lifted into
-    ``delfin/chemdarwin/morphing``; the page a person sees must not move.
-    Render the tab from before the mutation (``ref="HEAD"``, the pristine
-    throwaway commit) and from after it (the working tree of the throwaway
-    repo, where ``apply_custom_reaction_iter`` now delegates to
-    ``_morph.apply_rules``) -- the widget tree must be identical, including the
-    custom-SMARTS editor's labels the engine's move touches.
-
-    An input that would make this fail: the delegation changing what the page
-    builds -- a reworded label, a re-ordered ``param_box``, a dropped widget.
-    """
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
-    same, why = eq.renders_identical(
-        ref="HEAD",
-        tree=tree,
-        module="delfin.dashboard.tab_chemdarwin",
-        factory="create_tab",
-        repo=tree,
-    )
-    assert same, why
+        assert eq.render(REPO, module=MODULE, ctx=ctx, cwd=here) == \
+            eq.render(REPO, module=MODULE, ctx=ctx, cwd=here)
 
 
 def test_a_reworded_editor_label_in_the_chemdarwin_tab_is_reported(tree):
