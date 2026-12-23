@@ -619,7 +619,16 @@ def test_the_partner_rule_is_visible_in_what_the_space_does_not_hold():
                               space.get_strategy("exhaustive"), depth=3,
                               max_molecules=2000, rng=random.Random(1))
     assert built.stopped == "depth_reached"
-    rings = {Chem.MolFromSmiles(smiles).GetRingInfo().NumRings()
-             for smiles in built.molecules()}
+
+    def _rings(smiles):
+        # FastFindRings initialises RingInfo whatever sanitisation the
+        # session left behind: under pytest a bare GetRingInfo() raised
+        # "RingInfo not initialized" while the same call in a fresh
+        # interpreter did not.
+        mol = Chem.MolFromSmiles(smiles)
+        Chem.FastFindRings(mol)
+        return mol.GetRingInfo().NumRings()
+
+    rings = {_rings(smiles) for smiles in built.molecules()}
     assert rings == {1, 2, 3, 4, 5, 6, 8}
     assert len(built.molecules()) == 428
