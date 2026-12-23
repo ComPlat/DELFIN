@@ -59,10 +59,9 @@ jobs:
         # "javascript-typescript" is the terminal window (tui/src, TypeScript
         # that ships in the sdist and the wheel and runs with the user's
         # rights); it was listed by the code-scanning API as present and
-        # unscanned. Its check, `analyze (javascript-typescript)`, is not
-        # required: findings land in the Security tab, as for the other two,
-        # and a check is worth requiring once a few runs show it finishes
-        # reliably. The repository has no C# since the Windows launcher
+        # unscanned. Its check, `analyze (javascript-typescript)`, is now
+        # required by the main-required-checks ruleset, like the other two
+        # (docs/MAIN_PROTECTION.md). The repository has no C# since the Windows launcher
         # stopped compiling a starter program; a csharp job would find no
         # source to analyse.
         language: [python, actions, javascript-typescript]
