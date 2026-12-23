@@ -389,6 +389,7 @@ def band_from_push(start: str, landing: str, method: str = 'gfn2', *,
                    relax: Optional[Callable[..., Dict[str, Any]]] = None,
                    to_saddle: Optional[Callable[..., Dict[str, Any]]] = None,
                    joins_of: Optional[Callable[..., Dict[str, Any]]] = None,
+                   same: Optional[Callable[[str, str], bool]] = None,
                    ) -> Dict[str, Any]:
     """The half of :func:`push_to_saddle` after the push, on given structures.
 
@@ -409,8 +410,13 @@ def band_from_push(start: str, landing: str, method: str = 'gfn2', *,
     The returned dict holds ``'product'`` and ``'stage'`` beside whatever the
     saddle search and the joins check handed back -- the keys
     :func:`push_to_saddle` merges its push numbers into.
+
+    *same* says whether the minimised landing is the start again (no band
+    is run onto it); by default, the same bond graph.
     """
     relax = relax or _gfn.optimize_with_gfn
+    same = same or (lambda one, other:
+                    _gfn.bond_graph(one) == _gfn.bond_graph(other))
     to_saddle = to_saddle or _saddle.neb_to_saddle
     joins_of = joins_of or _joins.connects
     numbers: Dict[str, Any] = {'stage': 'saddle'}
@@ -422,7 +428,7 @@ def band_from_push(start: str, landing: str, method: str = 'gfn2', *,
             'product to run a band to.'))
     last = landed['xyz']
     numbers['product'] = last
-    if _gfn.bond_graph(last) == _gfn.bond_graph(start):
+    if same(last, start):
         # Minimised, the landing fell back to the start.  A band between a
         # structure and itself is what made ORCA abort with "orca_main/
         # run.cpp, line 1557" on 7 of 20 single-bond pushes (Baker-Chan).

@@ -247,6 +247,179 @@ def band_after_push(start: str, landing: str, method: str, *,
     return found, seen.get('joins'), got.get('product')
 
 
+# -- a band from where a drag began --------------------------------------------
+
+#: Whether a release that keeps its bonds but turns a clear centre or double
+#: bond (:func:`saddle_joins.stereo`) also runs the band; chosen on the dev
+#: half of the climb bench (DRAGBAND_PREREG.md).
+RELEASE_BAND_STEREO = False     # dev: no release differed in stereo alone
+
+
+def release_landing(grabbed: str, released: str, method: str, *,
+                    charge: int = 0, uhf: int = 0,
+                    solvent: Optional[str] = None,
+                    stereo: Optional[bool] = None,
+                    relax: Optional[Callable[..., Dict[str, Any]]] = None,
+                    ) -> Dict[str, Any]:
+    """Where the structure a drag left relaxes to, against where it began.
+
+    Both are minimised freely (:func:`gfn_optimize.optimize_with_gfn` at
+    :data:`gfn_optimize.OPTIMISE_LEVEL`).  Returns ``{'ok', 'start',
+    'landing', 'differs'}``: *differs* is ``'bonds'`` when the two minima
+    have different bond graphs, ``'stereo'`` when they share them and a clear
+    centre or double bond disagrees (only when *stereo*, default
+    :data:`RELEASE_BAND_STEREO`), else None -- the release falls back to
+    where it began.  Not *ok* when either does not minimise.
+    """
+    relax = relax or _gfn.optimize_with_gfn
+    stereo = RELEASE_BAND_STEREO if stereo is None else stereo
+    out: Dict[str, Any] = {'ok': False, 'start': None, 'landing': None,
+                           'differs': None}
+    for key, xyz in (('start', grabbed), ('landing', released)):
+        got = relax(xyz, method, charge=charge, uhf=uhf, solvent=solvent,
+                    level=_gfn.OPTIMISE_LEVEL)
+        if not got.get('ok') or not got.get('xyz'):
+            return out
+        out[key] = got['xyz']
+    out['ok'] = True
+    if _gfn.bond_graph(out['start']) != _gfn.bond_graph(out['landing']):
+        out['differs'] = 'bonds'
+    elif stereo and not _joins._same_stereo(out['start'], out['landing']):
+        out['differs'] = 'stereo'
+    return out
+
+
+def band_after_release(grabbed: str, released: str, method: str, *,
+                       charge: int = 0, uhf: int = 0,
+                       solvent: Optional[str] = None,
+                       stereo: Optional[bool] = None,
+                       on_frame: Optional[Callable] = None,
+                       should_stop: Optional[Callable[[], bool]] = None,
+                       on_stage: Optional[Callable[[str], None]] = None,
+                       relax: Optional[Callable[..., Dict[str, Any]]] = None,
+                       run: Optional[Callable[..., Dict[str, Any]]] = None,
+                       to_saddle: Optional[Callable[..., Dict[str, Any]]] = None,
+                       joins_of: Optional[Callable[..., Dict[str, Any]]] = None,
+                       ) -> Dict[str, Any]:
+    """The band from where a drag began to where its release relaxes.
+
+    :func:`release_landing` first; when the release falls back to where it
+    began (or either does not minimise) nothing else runs and *route* is
+    ``'climb'``: the climb answers as it did before.  Otherwise
+    :func:`push_ts.band_from_push` from the grabbed minimum to the released
+    one, through :func:`band_after_push` (streamed, stoppable, the joins
+    check, no band onto the start, no second-order point called a saddle).
+
+    Returns ``{'route', 'landed', 'found', 'joins'}``; *route* is
+    ``'band'`` when the band joined the two (*found* ok), else
+    ``'climb'`` -- a band that did not reach a checked saddle hands the
+    release to the climb, *found* kept to be said.
+    """
+    if on_stage is not None:
+        on_stage('Minimising where you let go and where you began...')
+    landed = release_landing(grabbed, released, method, charge=charge,
+                             uhf=uhf, solvent=solvent, stereo=stereo,
+                             relax=relax)
+    out: Dict[str, Any] = {'route': 'climb', 'landed': landed, 'found': None,
+                           'joins': None}
+    if not landed['ok'] or not landed['differs']:
+        return out
+    if should_stop is not None and should_stop():
+        out['route'] = 'stopped'
+        return out
+    run = run or _push_ts.band_from_push
+    if landed['differs'] == 'stereo':
+        def run(start, landing, how, _run=run, **ask):
+            return _run(start, landing, how, same=lambda one, other: (
+                _gfn.bond_graph(one) == _gfn.bond_graph(other)
+                and _joins._same_stereo(one, other)), **ask)
+    kept = landed['landing']
+    found, joins, _product = band_after_push(
+        landed['start'], kept, method, charge=charge, uhf=uhf,
+        solvent=solvent, on_frame=on_frame, should_stop=should_stop,
+        on_stage=on_stage, run=run, to_saddle=to_saddle, joins_of=joins_of,
+        relax=lambda *_a, **_k: {'ok': True, 'xyz': kept})
+    out.update(found=found, joins=joins)
+    if found.get('ok') and (joins or {}).get('joins') == 'both':
+        out['route'] = 'band'
+    elif should_stop is not None and should_stop():
+        out['route'] = 'stopped'
+    return out
+
+
+def _others_busy(state: Dict[str, Any]) -> bool:
+    """:func:`busy` without the climb itself: the climb that asks is running."""
+    return (any(state.get(f'{name}_run') for name in PRESS_RUNS + ('path',
+                                                                 'scan'))
+            or state.get('optimize_run') is not None)
+
+
+def band_or_climb(state: Dict[str, Any], grabbed: Optional[str],
+                  released: str, method: str, *,
+                  climb: Callable[[], Dict[str, Any]],
+                  charge: int = 0, uhf: int = 0,
+                  solvent: Optional[str] = None,
+                  on_path: Optional[Callable] = None,
+                  should_stop: Optional[Callable[[], bool]] = None,
+                  on_stage: Optional[Callable[[str], None]] = None,
+                  band: Optional[Callable[..., Dict[str, Any]]] = None,
+                  orca: Optional[Callable[[], Any]] = None,
+                  ) -> Dict[str, Any]:
+    """What a release with Climb to TS answers: a band, or the climb.
+
+    *grabbed* is the structure when the atom was grabbed (None for a press
+    on an idle structure, which only climbs).  When the released structure
+    minimises to another bond graph than the grabbed one, the band runs
+    between the two minima (:func:`band_after_release`), streamed through
+    *on_path* and stopped by *should_stop*; a band that joins them is the
+    answer, in :func:`climb.reach_the_reaction`'s shape with the landing
+    said first.  Anything else -- no drag, the release falls back to where
+    it began, another job running, no ORCA, a band that does not join --
+    runs *climb* as before, and a band that ran says why it was not kept.
+
+    Measured on the Baker-Chan climb bench (DRAGBAND_PREREG.md): held-out
+    drags 21/60 judge-valid by the climb alone, 28/60 with the band first,
+    false accepts 5 and 5; a band costs 100-220 s on one ORCA process.
+    """
+    band = band or band_after_release
+    orca = orca or _saddle.find_orca
+    said = []
+    if (grabbed and method.lower() in _saddle.SADDLE_METHODS
+            and not _others_busy(state) and orca()):
+        got = band(grabbed, released, method, charge=charge, uhf=uhf,
+                   solvent=solvent, on_frame=on_path,
+                   should_stop=should_stop, on_stage=on_stage)
+        landed, found = got['landed'], got.get('found') or {}
+        if got['route'] == 'stopped' or (should_stop and should_stop()):
+            return {'ok': False, 'xyz': None, 'status': 'Stopped.'}
+        if landed.get('differs'):
+            change = _gfn.graph_changed(
+                _gfn.bond_graph(landed['start']),
+                _gfn.bond_graph(landed['landing']), _symbols(released))
+            said.append(
+                f'Where you let go relaxes to {pieces(landed["landing"])} '
+                f'(it {change or "turns a centre"}), not back to where you '
+                'grabbed the atom.')
+        if got['route'] == 'band':
+            return dict(found, ok=True, route='band', status=' '.join(said + [
+                'A band from where you grabbed it to that minimum found a '
+                'saddle joining the two:', str(found.get('status') or '')]))
+        if landed.get('differs'):
+            said.append('A band from where you grabbed it to that minimum '
+                        'did not reach a saddle joining the two ('
+                        + str(found.get('status') or 'no saddle').rstrip('.')
+                        + '), so the climb answers instead.')
+        if on_path is not None:
+            on_path([], None)       # the climb's own trajectory starts afresh
+    elif grabbed and _others_busy(state):
+        said.append('Another job is running on this structure, so no band '
+                    'was tried from where you grabbed the atom.')
+    got = climb()
+    if said and got.get('status'):
+        got = dict(got, status=' '.join(said + [str(got['status'])]))
+    return got
+
+
 def is_linear(xyz: str, within: float = LINEAR_WITHIN) -> bool:
     """Every atom on one line, to *within* radians (two atoms always are)."""
     rows = _gfn.coordinates_of(xyz or '')

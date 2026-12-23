@@ -17498,17 +17498,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 schedule_ui_update(_set_mol_status, sentence, spinner=True)
 
             try:
-                got = _climb.reach_the_reaction(
-                    xyz, method, held=held, charge=charge, uhf=uhf,
-                    solvent=wet, aimed_from=aimed_from,
-                    max_steps=_climb.CLIMB_CEILING,
-                    on_frame=_drew, on_path=_walked, on_route=_route,
-                    should_stop=_stopped,
-                    # No clock on the last rung, for the reason the press
-                    # next door has none: it is stoppable, and a run cut off
-                    # a cycle from the answer costs the whole run and returns
-                    # nothing.
-                    fallback_timeout=None)
+                # A release that lands on another minimum: a band, first.
+                got = _press.band_or_climb(
+                    state, aimed_from, xyz, method, charge=charge, uhf=uhf,
+                    solvent=wet, on_path=_walked, should_stop=_stopped,
+                    on_stage=_route, climb=lambda: _climb.reach_the_reaction(
+                        xyz, method, held=held, charge=charge, uhf=uhf,
+                        solvent=wet, aimed_from=aimed_from,
+                        max_steps=_climb.CLIMB_CEILING,
+                        on_frame=_drew, on_path=_walked, on_route=_route,
+                        should_stop=_stopped,
+                        # No clock on the last rung: it is stoppable.
+                        fallback_timeout=None))
                 cut_by_a_hand = state.get('climb_cut') is token
                 if cut_by_a_hand or _stopped():
                     # Nothing to name.  A climb a hand cut off is about a
