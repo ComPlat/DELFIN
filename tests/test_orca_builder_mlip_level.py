@@ -946,3 +946,34 @@ def test_level_note_names_the_solvent_requested_when_xtb_is_missing(refs,
     assert 'MLIP level' not in note
 
 
+
+
+def test_save_refuses_a_hand_written_line_without_extopt_at_mlip(refs, capsys):
+    # A hand-written line survives the Level switch. Without ExtOpt ORCA
+    # ignores %method ProgExt and runs the functional the line names, so
+    # saving it would record a DFT job as an MLIP one.
+    refs['orca_level'].value = 'DFT'
+    refs['orca_job_name'].value = 'mlip-dft-line'
+    refs['orca_preview'].value = (
+        '! B3LYP def2-SVP Opt\n\n* xyz 0 1\n O 0 0 0.117\n'
+        ' H 0 0.757 -0.467\n H 0 -0.757 -0.467\n*\n')
+    refs['editor_state']['last_auto_keywords'] = '! PBE0 def2-SVP Opt'
+    refs['orca_level'].value = 'MLIP'
+    assert _keyword_line(refs) == '! B3LYP def2-SVP Opt'
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-dft-line'
+    assert not (job_dir / 'mlip-dft-line.inp').exists()
+    assert not (job_dir / 'mlip_method_provenance.json').exists()
+    assert 'ExtOpt' in capsys.readouterr().out
+
+
+def test_the_record_keeps_the_keyword_line_that_was_written(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_job_name'].value = 'mlip-own-line'
+    refs['orca_preview'].value = refs['orca_preview'].value.replace(
+        '! Opt ExtOpt', '! Opt ExtOpt TightOpt')
+    refs['orca_save_btn'].click()
+    record = json.loads((refs['mlip_calc_dir'] / 'mlip-own-line'
+                         / 'mlip_method_provenance.json').read_text())
+    assert record['keyword_line'] == '! Opt ExtOpt TightOpt'

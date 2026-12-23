@@ -514,3 +514,14 @@ def test_the_goat_note_says_ensemble_energies_are_mlip_and_not_dft():
     # A DFT re-ranking is the user's own step, and the note says it is not here.
     assert 'separate step the user starts himself' in note
     assert 'does not run one' in note
+
+
+def test_a_written_line_counts_only_with_extopt():
+    from delfin.dashboard.mlip_method import written_keyword_line
+
+    assert written_keyword_line('! Opt extopt\n* xyz 0 1\n*\n') == '! Opt extopt'
+    assert written_keyword_line('! Opt\n! ExtOpt\n') == '! Opt ! ExtOpt'
+    for text in ('! B3LYP def2-SVP Opt\n%method\n ProgExt "/x"\nend\n',
+                 '# ! ExtOpt\n! Opt\n', ''):
+        with pytest.raises(ValueError, match='ExtOpt'):
+            written_keyword_line(text)

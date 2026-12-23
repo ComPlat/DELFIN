@@ -19,6 +19,7 @@ from .mlip_method import (
     MLIP_CPU_WORKER_CAP, MLIP_MODELS,
     check_method, ext_params, goat_block, goat_plan, goat_workers,
     method_block, provenance as mlip_method_provenance, solvent_params,
+    written_keyword_line,
 )
 from .mlip_preopt import (
     build_inputs, check, preview_text as mlip_preview_text,
@@ -311,6 +312,10 @@ class GoatBlocks(BuilderView):
             xtb_cmd=paths.get('xtb_cmd'))
         if written is not None:
             record['ext_params'] = written
+        if inp_content is not None:
+            # The line that was written, refused when it is not an MLIP one:
+            # a hand-written DFT line survives the Level switch.
+            record['keyword_line'] = written_keyword_line(inp_content)
         return record
 
     def _mlip_ext_params_in(self, inp_content):

@@ -127,6 +127,28 @@ def keyword_line(job_type: str) -> str:
     return '! ' + ' '.join(_spec(job_type).keywords)
 
 
+def written_keyword_line(text: str) -> str:
+    """The ``!`` lines of an input *text*, joined, when they ask for ``ExtOpt``.
+
+    Without ``ExtOpt`` ORCA ignores ``%method ProgExt`` and runs whatever
+    method the ``!`` line names, so an input saved at Level MLIP whose line
+    the user wrote by hand would be a DFT job recorded as an MLIP one.
+
+    Raises:
+        ValueError: when no ``!`` line of *text* carries ``ExtOpt``.
+    """
+    lines = [line.strip() for line in str(text or '').splitlines()
+             if line.lstrip().startswith('!')]
+    words = {word.lower() for line in lines for word in line[1:].split()}
+    if 'extopt' not in words:
+        raise ValueError(
+            'the keyword line has no ExtOpt, so ORCA would run the method '
+            'it names and not the model. Write the line the Level writes '
+            '(e.g. "! Opt ExtOpt") or choose Level DFT.'
+        )
+    return ' '.join(lines)
+
+
 def geom_lines(job_type: str) -> list:
     """The extra ``%geom`` body lines *job_type* needs, else ``[]``.
 
