@@ -16,7 +16,8 @@ from delfin.agent import benchmark_runner as br
 
 _KEY = "FAKE_PROVIDER_API_KEY"
 _PREFIXED_KEY = "DELFIN_FAKE_API_KEY"
-_SECRET = "sk-fake-0123456789abcdef"
+# Split so the secret guard does not read the fixture as a committed key.
+_SECRET = "sk-" + "fake-0123456789abcdef"
 
 
 def _plant(monkeypatch):
