@@ -50,7 +50,7 @@ def _words(row: dict, fields: dict, keys: tuple) -> tuple:
         added = str(fields["append_description"]).strip()
         old = str(row.get("description") or "").rstrip()
         out["description"] = f"{old}\n{added}" if old else added
-        lines.append(f"add to the description: {eln_work._shown(added)}")
+        lines.append(f"add to the description: {eln_work._full(added)}")
     return out, lines
 
 
@@ -107,7 +107,7 @@ def _record_values(fields: dict) -> tuple:
         if value == "":
             raise WorkError(f"{key} cannot be emptied from here")
         out[column] = value
-        lines.append(f"{key.replace('_', ' ')}: {eln_work._shown(value)}")
+        lines.append(f"{key.replace('_', ' ')}: {eln_work._full(value)}")
     return out, lines
 
 

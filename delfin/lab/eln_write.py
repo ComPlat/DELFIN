@@ -45,7 +45,7 @@ import secrets
 from contextvars import ContextVar
 from typing import Any, Callable, Optional
 
-from . import eln_api
+from . import eln_api, eln_release
 from .chemotion import root_container
 
 #: The key purpose the grant is signed under. One purpose, separate from
@@ -242,11 +242,14 @@ def digest_for(base_url: str, element: str, body: dict) -> str:
     changes the body changes the digest, which is what makes a grant
     single-purpose without a second table.
     """
+    return eln_release.digest_of(_text_for(base_url, element, body))
+
+
+def _text_for(base_url: str, element: str, body: dict) -> str:
     kind = str(element or "").strip().lower()
     path = _CREATE_PATH.get(kind, f"/api/v1/{kind}s")
-    blob = json.dumps([eln_api.display_url(base_url), "POST", path, body],
+    return json.dumps([eln_api.display_url(base_url), "POST", path, body],
                       sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def describe(element: str, body: dict) -> str:
@@ -654,15 +657,21 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
             draft={"element": kind, "body": body},
             request_id=str(approval), digest=digest_)
     answer = client.send_approved("POST", _CREATE_PATH[kind],
-                                  digest=digest_, body=body)
+                                  digest=digest_, body=body,
+                                  release=eln_release.Release(
+                                      approval, _text_for(client.base_url,
+                                                          kind, body)))
     return {"ok": True, "request_id": str(approval), "digest": digest_,
             "element": kind, "sent": body, "answer": answer.body,
             "status": answer.status}
 
 
-def send_with_approval(client: "eln_api.Client", call: Callable[[], Any],
-                       *, approval: str, digest_: str, person: str) -> Any:
-    """Run ``call`` once, guarded by ``approval`` for ``digest_``.
+def send_with_approval(client: "eln_api.Client", call: Callable[[Any], Any],
+                       *, approval: str, text: str, person: str) -> Any:
+    """Run ``call(release)`` once, guarded by ``approval`` for ``text``.
+
+    ``text`` is what the digest is taken over; the release made of it is what
+    the transport asks before each request (:mod:`eln_release`).
 
     A narrower seam than :func:`create_draft`, for a write whose request is
     built elsewhere (an attachment upload of a run's export). The grant is
@@ -672,9 +681,11 @@ def send_with_approval(client: "eln_api.Client", call: Callable[[], Any],
     """
     from . import store
 
+    release = eln_release.Release(approval, text)
+    digest_ = release.digest
     with store.state() as doc:
         why = consume(doc, approval, digest_=digest_, person=person, now=_now())
     if why:
         raise WriteRefused(why, code="refused_approval",
                            request_id=str(approval), digest=digest_)
-    return call()
+    return call(release)

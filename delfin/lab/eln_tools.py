@@ -8,7 +8,14 @@ Input: a tool name, its arguments as a model sent them, and the session's
 eln_find    the person's collections (element "collections"), one
             collection, or the samples / reactions in it, or the ones a
             question selects -- a READ, nothing changes on the server
-eln_read    one sample or reaction by id with its analyses; a READ
+eln_read    one element by id with its analyses; a READ
+eln_search  finds by structure, text, field or date, and shows comments and
+            references (:mod:`delfin.lab.eln_search`); a READ
+eln_files   lists the files on an element, the inbox and the reports
+            (:mod:`delfin.lab.eln_files`); a READ
+eln_download copies files or an export into the agent's workspace. Changes
+            nothing in the notebook, but writes on this machine: only where
+            the caller hands in the session's own write gate
 eln_pending the writes waiting for a person's approval, in words they can
             check; a READ of the lab's own ledger
 eln_draft   creates ONE element as a DRAFT; filed for approval, and only a
@@ -16,7 +23,10 @@ eln_draft   creates ONE element as a DRAFT; filed for approval, and only a
 eln_change  everyday notebook work (:mod:`delfin.lab.eln_work`): creates
             samples, reactions and research plans with structures, amounts
             and texts, changes them, adds analyses with files, and puts
-            elements into collections; filed for approval the same way
+            elements into collections; several linked entries at once
+            (:mod:`eln_entries`), edits inside one (:mod:`eln_details`) and
+            the other element types (:mod:`eln_elements`); filed for
+            approval the same way
 eln_attach  attaches ONE file (a run's export, a spectrum) to ONE element, as
             a new analysis; filed for approval the same way, and the grant
             covers the whole file by its sha256
@@ -57,10 +67,12 @@ from . import eln_api, eln_write
 #: ``tests/test_eln_tools_are_wired.py`` holds the three together.
 TOOL_NAMES = frozenset({"eln_find", "eln_read", "eln_pending", "eln_draft",
                         "eln_approve", "eln_attach", "eln_change",
-                        "eln_send"})
+                        "eln_send", "eln_search", "eln_files",
+                        "eln_download"})
 
 #: Read names only. These need no approval and never write.
-READ_NAMES = frozenset({"eln_find", "eln_read", "eln_pending"})
+READ_NAMES = frozenset({"eln_find", "eln_read", "eln_pending", "eln_search",
+                        "eln_files"})
 
 #: The element types a read may ask for. The plural the route spells.
 READ_ELEMENTS = ("samples", "reactions", "research_plans", "wellplates",
@@ -368,6 +380,9 @@ def _find(args: dict, transport=None) -> dict:
         out["collection"] = {"id": resolved.get("id"),
                              "label": resolved.get("label")
                                       or resolved.get("name")}
+    kind = _other_kind(element)
+    if kind and kind not in ("wellplate", "screen"):
+        return _find_other(client, kind, query or {}, resolved, out, args)
     if structure:
         # A search must name a collection the account can reach
         # (``search_api.rb``: ``requires :collection_id``, and
@@ -478,6 +493,52 @@ def _find(args: dict, transport=None) -> dict:
         out["note"] = ("no row matched. The search body the server got was "
                        f"{body!r}; an empty answer can also mean the element "
                        "is not visible to this account")
+    return out
+
+
+def _other_kind(element: str) -> str:
+    """The name in ``eln_element_io.KINDS`` that ``element`` means, or ""."""
+    from . import eln_element_io
+    text = element.lower().replace("-", "_").replace(" ", "_")
+    for name, kind in eln_element_io.KINDS.items():
+        if text in (name, kind.plural):
+            return name
+    return "generic_element" if text == "generic_classes" else ""
+
+
+def _find_other(client, kind: str, query: dict, collection: Optional[dict],
+                out: dict, args: dict) -> dict:
+    """The list of an element type the search has no block for."""
+    from . import eln_element_io, eln_elements_more
+    if kind == "generic_element":
+        classes = eln_elements_more.classes(client)
+        named = str(query.get("class") or "").strip()
+        if not named or out["element"] == "generic_classes":
+            return {**out, "classes": [
+                {"name": c.get("name"), "label": c.get("label")}
+                for c in classes],
+                "note": "generic elements are listed per class: query="
+                        '{"class": NAME}, with a collection'}
+        if collection is None:
+            return {**out, "error": "name the collection as well"}
+    else:
+        named = ""
+    pages = max(1, min(int(args.get("max_pages") or 20), 40))
+    rows, complete = eln_element_io.listing(
+        client, kind, (collection or {}).get("id"), klass=named,
+        max_pages=pages)
+    out["rows"] = [{k: v for k, v in {
+        "id": r.get("id"), "name": eln_element_io.label(r),
+        "short_label": r.get("short_label"),
+        "updated_at": r.get("updated_at")}.items() if v not in (None, "")}
+        for r in rows]
+    out["count"] = len(rows)
+    out["population"] = (
+        f"{len(rows)} {out['element']} in "
+        + (f"collection {out['collection']['label']!r}" if collection
+           else "this account's own collections"))
+    if not complete:
+        out["more"] = f"there are more than these {len(rows)}"
     return out
 
 
@@ -711,6 +772,11 @@ def _read(args: dict, transport=None) -> dict:
     if element_id in (None, ""):
         return {"error": "eln_read needs an id; eln_find lists the ids in a "
                          "collection"}
+    kind = _other_kind(element)
+    if kind:
+        from . import eln_element_io, eln_elements
+        return {"element": element, "id": element_id, "row": eln_elements.view(
+            kind, eln_element_io.load(client, kind, element_id))}
     row = client.element(element, element_id)
     out = {"element": element, "id": element_id,
            "row": eln_work.readable(row)}
@@ -1197,12 +1263,16 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
         return out
 
 
-def _submit(client, plan, args: dict, permissions=None) -> dict:
-    """File or send one plan; a refusal keeps its code, id and command."""
+def _submit(client, plan, args: dict, permissions=None,
+            module=None) -> dict:
+    """File or send one plan; a refusal keeps its code, id and command.
+
+    ``module`` is the one that built it (default :mod:`eln_work`).
+    """
     from . import eln_work
     mode = str(getattr(permissions, "mode", "") or "")
     try:
-        return eln_work.submit(
+        return (module or eln_work).submit(
             client, plan, approval=str(args.get("approval") or "").strip(),
             session=str(getattr(permissions, "task_session_id", "") or ""))
     except eln_write.WriteRefused as exc:
@@ -1225,10 +1295,26 @@ def _change(args: dict, permissions=None, transport=None) -> dict:
     collection first, as :func:`_draft` does, unless the call carries an
     approval or ``allow_duplicate``.
     """
-    from . import eln_work
+    from . import eln_details, eln_elements, eln_entries, eln_work
     client = _client(transport)
+    action = str(args.get("action") or "").strip()
+    for module in (eln_entries, eln_details):
+        if action in module.ACTIONS:
+            return module.change(client, args, permissions)
+    module = eln_elements if action in eln_elements.ACTIONS else eln_work
     try:
-        plan = eln_work.build(client, args, _refuse_secret_path)
+        if action and action not in (*eln_work.ACTIONS, *eln_elements.ACTIONS):
+            raise eln_work.WorkError(
+                f"action {action!r} is not one of " + ", ".join((
+                    *eln_work.ACTIONS, *eln_entries.ACTIONS,
+                    *eln_details.ACTIONS, *eln_elements.ACTIONS)))
+        if action in ("create_sample", "create_reaction") and isinstance(
+                args.get("fields"), dict):
+            # The same reading as inside create_entries: an amount given
+            # twice, a formula to check, sup and sub in a text.
+            plan = eln_entries.single(client, args)
+        else:
+            plan = module.build(client, args, _refuse_secret_path)
     except eln_work.WorkError as exc:
         return {"error": f"{exc}. Nothing was filed and nothing was sent.",
                 "code": "refused_input"}
@@ -1248,7 +1334,7 @@ def _change(args: dict, permissions=None, transport=None) -> dict:
         found = _duplicates(client, "samples", plan.collection_id, wanted)
         if found:
             return _duplicate_refusal(plan.element, found)
-    return _submit(client, plan, args, permissions)
+    return _submit(client, plan, args, permissions, module)
 
 
 def _attach(args: dict, permissions=None, transport=None) -> dict:
@@ -1305,6 +1391,27 @@ def _attach(args: dict, permissions=None, transport=None) -> dict:
     return _submit(client, plan, args, permissions)
 
 
+def _files(name: str, args: dict, save: Optional[tuple],
+           transport=None) -> dict:
+    """``eln_files`` lists; ``eln_download`` alone writes on this machine."""
+    from . import eln_files
+    action = str(args.get("action") or "").strip().lower()
+    saving = action in eln_files.SAVING
+    if saving != (name == "eln_download"):
+        own = sorted(set(eln_files.ACTIONS) - eln_files.SAVING) \
+            if name == "eln_files" else sorted(eln_files.SAVING)
+        return {"error": f"{name} takes action {', '.join(own)}. Nothing was "
+                         "saved.", "code": "refused_input"}
+    if saving and save is None:
+        return {"error": "a file is saved by the agent's own process, whose "
+                         "write rules decide where. This server only lists "
+                         "files. Nothing was saved.",
+                "code": "refused_no_workspace"}
+    workspace, gate = save if saving else (None, None)
+    return eln_files.run(_client(transport), args, workspace=workspace,
+                         gate=gate)
+
+
 def _approve(args: dict, transport=None) -> dict:
     """Refused: approving is the person's command, never an agent's tool."""
     return {
@@ -1320,7 +1427,8 @@ def _approve(args: dict, transport=None) -> dict:
 # The entry point the executor already dispatches to
 # ---------------------------------------------------------------------------
 
-def execute(name: str, arguments: dict, permissions=None) -> str:
+def execute(name: str, arguments: dict, permissions=None, *,
+            save: Optional[tuple] = None) -> str:
     """Run one ELN tool. Returns a JSON string, never raises.
 
     ``transport`` (a test's fake server) is taken from ``arguments`` ONLY
@@ -1328,6 +1436,9 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     can send over the wire. That is deliberate: it keeps the fake server
     out of the product's surface while letting a test drive the real entry
     point instead of the helper.
+
+    ``save`` is ``(workspace, gate)`` of the session for ``eln_download``: a
+    parameter and never an argument, so no caller over the wire can name it.
     """
     args = arguments if isinstance(arguments, dict) else {}
     transport = args.pop("_transport", None)
@@ -1338,6 +1449,11 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
             fn = {"eln_find": _find, "eln_read": _read,
                   "eln_pending": _pending}[name]
             return _dump(fn(args, transport=transport))
+        if name == "eln_search":
+            from . import eln_search
+            return _dump(eln_search.run(_client(transport), args))
+        if name in ("eln_files", "eln_download"):
+            return _dump(_files(name, args, save, transport))
         if name == "eln_draft":
             return _dump(_draft(args, permissions=permissions,
                                 transport=transport))

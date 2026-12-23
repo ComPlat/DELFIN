@@ -1,6 +1,6 @@
 ---
 name: eln-linked-entries
-description: Enter a whole experiment in a Chemotion ELN at once -- new samples, the reaction that uses them and its plan under one approval -- and change what is inside an entry: a text or table cell of a plan, a repeat with other conditions, a literature reference.
+description: Enter a whole experiment in a Chemotion ELN at once -- new samples, the reaction that uses them and its plan under one approval -- and change what is inside an entry, such as a text or table cell of a plan, a repeat with other conditions, a literature reference.
 domains: code
 ---
 # ELN: linked entries and changes inside one
@@ -30,12 +30,10 @@ person's approval, call `eln_send` once with `approval=<request_id>`, report
 - An entry is `create_sample`, `create_reaction`, `create_research_plan` or
   `add_literature` (`"id": "@rxn"`, fields as below). `"@ref"` names an entry
   ABOVE it, in `sample_id`, `link_samples`, `link_reactions` and that `id`.
-- It is also the way to enter ONE reaction or sample whose amounts the person
-  stated twice.
 
-In a material, `amount` may be a list of what the person gave for it
+In a material or sample, `amount` may be a list of what the person gave for it
 (`["122 mg", "1.0 mmol"]`): the parts are compared, and a contradiction is
-refused. This holds inside `create_entries` only.
+refused. `create_sample` and `create_reaction` on their own take it too.
 
 ## Entries as complete as in a repository
 

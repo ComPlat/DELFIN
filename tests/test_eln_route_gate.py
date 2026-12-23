@@ -96,7 +96,7 @@ def test_eln_gate_refuses_an_unknown_route():
     measured below: an unlisted path is refused, by name, with the path in
     the reason.
     """
-    for path in ("/api/v1/wellplates",          # a real route, still absent
+    for path in ("/api/v1/devices",             # a real route, still absent
                  "/api/v1/definitely_not_a_route",
                  "/api/v1/search",            # the family with no scope
                  "/api/v1/search/samples/",   # trailing slash: not its string

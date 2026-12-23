@@ -45,7 +45,7 @@ import json
 import re
 from typing import Any, Callable, Optional
 
-from . import eln_api, eln_details, eln_work, eln_write
+from . import eln_api, eln_details, eln_release, eln_work, eln_write
 from .eln_work import Plan, WorkError
 
 ACTIONS = ("create_entries",)
@@ -68,7 +68,7 @@ MAX_PARTS = 200
 #: number plus 1000 times its place; its k-th product is 10 k above that, and
 #: the root and ``analyses`` containers of either follow it as + 1 and + 2.
 #: The real id takes its place when it is sent.
-_PENDING_ID = 10 ** 15
+_PENDING_ID = eln_release.STAND_IN
 
 #: How far two statements about one amount may differ. A rounded equivalent
 #: or molar mass stays inside it.
@@ -838,6 +838,17 @@ def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
     return plan, lines
 
 
+def single(client: Any, args: dict) -> Plan:
+    """One ``create_sample`` or ``create_reaction``, read as an entry is."""
+    action = str(args["action"]).strip()
+    plan, extra = _member(client, {
+        "ref": "this entry", "action": action, "fields": args["fields"],
+        "element": "", "id": None}, {},
+        eln_work._collection(client, args.get("collection")))
+    plan.lines += extra
+    return plan
+
+
 def _on_new(client: Any, entry: dict, target: int) -> Plan:
     """The plan of a part that is written to an element of this request."""
     fields = dict(entry["fields"])
@@ -1032,6 +1043,7 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
         with store.state() as doc:
             _save(doc, batch, key, "running", store.now())
 
+    release = eln_release.Release(approval, whole.text(client.base_url))
     ids = _Ids(client, {p["stand_in"]: p["id"] for p in batch.parts
                         if p["id"] is not None})
     sent: list = []
@@ -1049,7 +1061,8 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
                 body = _real(step.body, ids)
             mark(part, "sending")
             answer = client.send_approved(step.method, step.path,
-                                          digest=digest, body=body)
+                                          digest=digest, body=body,
+                                          release=release, reads=step.reads)
             if part["entry"]["action"] in _MAKES:
                 made = answer.body.get(part["plan"].element) \
                     if isinstance(answer.body, dict) else None

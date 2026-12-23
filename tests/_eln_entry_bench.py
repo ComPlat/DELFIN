@@ -36,7 +36,7 @@ def _enter(directory: Path, first: bool = False):
     import pytest
 
     from _eln_entries_fake import (
-        FAKE_URL, Lab, lab_environment, lab_home, wire)
+        FAKE_URL, Lab, lab_environment, lab_home)
     patch = pytest.MonkeyPatch()
     if first:
         directory.mkdir(parents=True, exist_ok=False)
@@ -48,7 +48,6 @@ def _enter(directory: Path, first: bool = False):
                        ("DELFIN_ELN_URL", FAKE_URL),
                        ("DELFIN_ELN_CAPTURE", directory / "captures")):
         os.environ[key] = str(value)
-    wire(patch)
     lab = Lab()
     state = pickle.loads((directory / "notebook.pickle").read_bytes())
     lab.fake.__dict__.update(state["fake"])

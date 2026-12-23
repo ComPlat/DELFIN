@@ -295,9 +295,9 @@ def label(row: dict) -> str:
 
 def replaced(what: str, old: Any, new: Any) -> str:
     """``what: new``, naming the value that is overwritten when there is one."""
-    line = f"{what}: {eln_work._shown(new)}"
+    line = f"{what}: {eln_work._full(new)}"
     if old not in (None, "", [], {}):
-        line += f" (replaces {eln_work._shown(old)!r})"
+        line += f" (replaces {eln_work._full(old)!r})"
     return line
 
 

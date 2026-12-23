@@ -505,18 +505,6 @@ class ElementsELN(FakeELN):
         return self._json(200, {"element": row, "attachments": []})
 
 
-def register(monkeypatch) -> None:
-    """Put the routes and shapes where the wiring will put them."""
-    from delfin.lab import eln_api, eln_element_io, eln_probe, eln_routes
-
-    known = {(r.verb, r.path) for r in eln_routes.ELN_ROUTES}
-    monkeypatch.setattr(eln_routes, "ELN_ROUTES", eln_routes.ELN_ROUTES + tuple(
-        r for r in eln_element_io.ROUTES if (r.verb, r.path) not in known))
-    for shape, (verb, path, what) in eln_element_io.SHAPES.items():
-        monkeypatch.setitem(eln_api.UNVERIFIED, shape, what)
-        monkeypatch.setitem(eln_probe.SHAPE_ROUTES, shape, (verb, path))
-
-
 def seed_element_captures(client, directory) -> dict:
     """Run the module's own probe against the fake, as an operator would."""
     from datetime import datetime, timezone

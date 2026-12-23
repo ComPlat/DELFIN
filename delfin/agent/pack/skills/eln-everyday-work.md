@@ -22,7 +22,9 @@ domains: code
    `approved_not_sent` what was approved and still has to be sent. Several
    approved requests are sent one after the other, each with its own id.
 5. Read `not_confirmed` in the answer. Empty means a fresh read showed what
-   was sent. Anything in it is reported as it stands.
+   was sent. Anything in it is reported as it stands. Name the file under
+   `state_before_saved_in`: it holds the entry as it was before the change.
+   There is no undo; the person can put a value back from that file.
 
 ## Set up a reaction
 

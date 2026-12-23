@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import uuid
 
-from _eln_fake import FAKE_URL, FakeELN
+from _eln_fake import FAKE_URL, FakeELN, seed_captures
 
 _VARIATION_GROUPS = {"startingMaterials": "starting_materials",
                      "reactants": "reactants", "products": "products",
@@ -131,47 +131,6 @@ class EntriesELN(FakeELN):
         row["variations"] = kept
 
 
-def wire(monkeypatch) -> None:
-    """The registration the shared files still need, for a test's duration."""
-    from delfin.lab import (
-        eln_api, eln_details, eln_entries, eln_routes, eln_tools)
-    for shape, why in eln_details.SHAPES.items():
-        monkeypatch.setitem(eln_api.UNVERIFIED, shape, why)
-    monkeypatch.setattr(eln_routes, "ELN_ROUTES",
-                        eln_routes.ELN_ROUTES + eln_details.ROUTES)
-    single = eln_tools._change
-
-    def change(args, permissions=None, transport=None):
-        for module in (eln_entries, eln_details):
-            if args.get("action") in module.ACTIONS:
-                return module.change(eln_tools._client(transport), args,
-                                     permissions)
-        return single(args, permissions, transport)
-
-    monkeypatch.setattr(eln_tools, "_change", change)
-
-
-def seed_all_captures(directory) -> str:
-    """The probe's own captures, and those of ``eln_details.SHAPES``."""
-    from delfin.lab import eln_api, eln_details, eln_probe
-    server = EntriesELN()
-    client = eln_api.Client(FAKE_URL, lambda name: server.token,
-                            transport=server.send)
-    collections = eln_probe._collections
-
-    def also(run_, sample_id, home):
-        collections(run_, sample_id, home)
-        eln_details.probe_shapes(run_, server.reactions[-1]["id"])
-
-    eln_probe._collections = also
-    try:
-        eln_probe.run(client, directory, allow_writes=True,
-                      confirm=lambda url: True)
-    finally:
-        eln_probe._collections = collections
-    return str(directory)
-
-
 class Lab:
     """A notebook, a person who approves, and the tool."""
 
@@ -233,7 +192,6 @@ def lab_environment(home, monkeypatch) -> None:
     trust_store.forget_cached_keys()
     credentials.set_credential("CHEMOTION_API_TOKEN", "chemtoken_secret_XYZ",
                                store="file")
-    wire(monkeypatch)
 
 
 def lab_home(directory):
@@ -241,5 +199,5 @@ def lab_home(directory):
     import pytest
     with pytest.MonkeyPatch.context() as patch:
         lab_environment(directory, patch)
-        seed_all_captures(directory / "captures")
+        seed_captures(directory / "captures")
     return directory

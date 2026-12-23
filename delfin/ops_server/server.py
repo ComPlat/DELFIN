@@ -2006,9 +2006,118 @@ def tool_eln_find(collection: str = "", element: str = "samples",
     return _eln("eln_find", args)
 
 
-def tool_eln_read(element: str = "samples", id: int = 0) -> str:
-    """Chemotion ELN read: one sample, reaction or research plan in full."""
+def tool_eln_read(element: str = "samples", id: "str | int" = "") -> str:
+    """Chemotion ELN read: one element in full, with its analyses.
+
+    ``element``: samples, reactions, research_plans, wellplates, screens,
+    cell_lines, device_descriptions, vessels, macromolecule_sample or
+    generic_elements. ``id`` is a number (a vessel's is a uuid).
+    """
+    if str(id).strip().isdigit():
+        id = int(id)
     return _eln("eln_read", {"element": element or "samples", "id": id})
+
+
+def _given(**args) -> dict:
+    """The arguments a caller filled in; a JSON text becomes its value."""
+    out = {}
+    for key, value in args.items():
+        if value in ("", None, 0, False) or value == []:
+            continue
+        if isinstance(value, str) and value.lstrip()[:1] in ("[", "{"):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        out[key] = value
+    return out
+
+
+def _numbers(value) -> list:
+    """``"12, 15"``, ``12`` or a list, as a list."""
+    if isinstance(value, str):
+        return [p.strip() for p in value.strip("[] ").split(",") if p.strip()]
+    return value if isinstance(value, list) else [value]
+
+
+def tool_eln_search(mode: str = "", element: str = "", collection: str = "",
+                    id: int = 0, smiles: str = "", inchikey: str = "",
+                    threshold: float = 0, text: str = "", field: str = "",
+                    filters: "str | list | dict" = "", combine: str = "",
+                    created_from: str = "", created_to: str = "",
+                    changed_from: str = "", changed_to: str = "",
+                    product_only: bool = False, page: int = 0,
+                    per_page: int = 0) -> str:
+    """Chemotion ELN read: search by structure, text, field or date.
+
+    ``mode`` with what it needs (``collection`` defaults to 'All',
+    ``element`` to samples):
+
+    * ``exact`` / ``substructure`` / ``similar`` (threshold): ``smiles``
+    * ``text``: ``text``, and ``field`` (name, short_label, formula, cas,
+      iupac_name, status, ...) or any
+    * ``filter``: ``filters`` [{"field": "location", "is": "contains",
+      "value": "fridge"}], joined by ``combine`` and/or. Fields such as
+      name, location, purity, amount, melting_point [low, high], status,
+      temperature, description, analysis_kind, analysis_text
+    * ``list``: newest change first; ``created_from``/``created_to`` or
+      ``changed_from``/``changed_to`` (YYYY-MM-DD), ``product_only``
+    * ``comments`` (element, id); ``literature`` (element, id; or collection)
+
+    The answer says how many there are in all and how to get the next page.
+    """
+    return _eln("eln_search", _given(
+        mode=mode, element=element, collection=collection, id=id,
+        smiles=smiles, inchikey=inchikey, threshold=threshold, text=text,
+        field=field, filters=filters, combine=combine,
+        created_from=created_from, created_to=created_to,
+        changed_from=changed_from, changed_to=changed_to,
+        product_only=product_only, page=page, per_page=per_page))
+
+
+def tool_eln_files(action: str = "files", element: str = "", id: int = 0,
+                   dataset: int = 0, box: int = 0, page: int = 0,
+                   per_page: int = 0) -> str:
+    """Chemotion ELN read: which files there are. Copies none.
+
+    ``files`` (element, id; ``dataset`` for one in full): the analyses with
+    datasets, texts and file ids. ``inbox`` (``box`` for a device folder):
+    files that belong to no element yet. ``reports``: the reports made.
+    """
+    return _eln("eln_files", _given(
+        action=action, element=element, id=id, dataset=dataset, box=box,
+        page=page, per_page=per_page))
+
+
+def _eln_download_args(action: str = "", element: str = "", id: int = 0,
+                       box: int = 0, file_ids="", kind: str = "", ids="",
+                       everything: bool = False, collection: str = "",
+                       page: int = 0) -> dict:
+    args = _given(action=action, element=element, id=id, box=box, kind=kind,
+                  everything=everything, collection=collection, page=page)
+    for key, value in (("files", file_ids), ("ids", ids)):
+        if value not in ("", None, 0, []):
+            args[key] = _numbers(value)
+    return args
+
+
+def tool_eln_download(action: str = "", element: str = "", id: int = 0,
+                      box: int = 0, file_ids: "str | int | list" = "",
+                      kind: str = "", ids: "str | int | list" = "",
+                      everything: bool = False, collection: str = "",
+                      page: int = 0) -> str:
+    """Copy files from the Chemotion ELN into the workspace (eln_files/).
+
+    ``download``: ``file_ids`` as ``eln_files`` lists them, with their
+    ``element`` and ``id`` (or element ``inbox``, with ``box``). ``export``:
+    ``kind`` table, structures, reaction_smiles (``ids`` or ``everything``
+    of a ``collection``) or reaction_document (one id in ``ids``).
+    At most 20 files and 50 MB each. Changes nothing in the notebook, never
+    replaces a file here, and opens or runs none.
+    """
+    return _eln("eln_download", _eln_download_args(
+        action, element, id, box, file_ids, kind, ids, everything,
+        collection, page))
 
 
 def tool_eln_pending() -> str:
@@ -2197,6 +2306,19 @@ def tool_eln_change(action: str = "", element: str = "", id: str = "",
       left out for one at the top.
     * ``add_to_collection`` / ``move_to_collection`` (element, id,
       collection; from_collection for a move).
+    * ``create_entries`` (collection): entries [{"ref", "action", "fields"}],
+      several linked creates under ONE approval; a later one names an earlier
+      as "@ref". For a whole experiment or a route.
+    * ``edit_research_plan`` (id): edits [{"block", "find", "replace"}, ...];
+      ``add_variations`` (id): variations [{temperature, duration, notes,
+      materials}]; ``add_literature`` (element, id): doi, url or title, kind.
+    * ``create_`` / ``update_`` + ``wellplate``, ``screen``, ``cell_line``,
+      ``device_description``, ``vessel``, ``macromolecule_sample``,
+      ``generic_element``, and ``resize_wellplate``. A plate: name, size
+      "12x8", readout_titles, wells {"A1": {"sample_id", "readouts"}}.
+    * ``create_report``: name, kind, samples, reactions (ids).
+
+    The skills eln-linked-entries and eln-other-elements list every field.
 
     ``id`` is one id or a comma list for collections; ``files`` one path or a
     JSON list. Without ``approval`` nothing is sent: the refusal names every
@@ -2649,6 +2771,9 @@ def run_server(argv: list[str] | None = None) -> None:
     # stand in for.
     mcp.tool(name="eln_find")(_safe("eln_find", tool_eln_find))
     mcp.tool(name="eln_read")(_safe("eln_read", tool_eln_read))
+    mcp.tool(name="eln_search")(_safe("eln_search", tool_eln_search))
+    mcp.tool(name="eln_files")(_safe("eln_files", tool_eln_files))
+    mcp.tool(name="eln_download")(_safe("eln_download", tool_eln_download))
     mcp.tool(name="eln_pending")(_safe("eln_pending", tool_eln_pending))
     mcp.tool(name="eln_draft")(_safe("eln_draft", tool_eln_draft))
     mcp.tool(name="eln_attach")(_safe("eln_attach", tool_eln_attach))

@@ -70,8 +70,8 @@ def eln_fixture(monkeypatch):
 
 
 class ReadELN(FakeELN):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
         self.blobs: dict = {}
         self.direct: dict = {}          # (element, id) -> attachments
         self.unlinked: list = []
@@ -143,7 +143,7 @@ class ReadELN(FakeELN):
             ("POST", "search/samples"): self._samples,
             ("POST", "search/structure"): self._structure,
             ("POST", "search/advanced"): self._advanced,
-            ("GET", "samples"): self._list, ("GET", "reactions"): self._list,
+            ("GET", "samples"): self._page_of, ("GET", "reactions"): self._page_of,
             ("GET", "comments"): self._get_comments,
             ("GET", "literatures"): self._get_literature,
             ("GET", "literatures/collection"): self._collection_literature,
@@ -188,7 +188,8 @@ class ReadELN(FakeELN):
         sel = body.get("selection")
         if not isinstance(sel, dict):
             return "selection is missing"
-        if not isinstance(body.get("collection_id"), str):
+        # ``type: String``: Grape turns a JSON number into one.
+        if not isinstance(body.get("collection_id"), (str, int)):
             return "collection_id is missing"
         if sel.get("elementType") not in KINDS:
             return "selection[elementType] does not have a valid value"
@@ -212,7 +213,7 @@ class ReadELN(FakeELN):
         return ""
 
     def _mine(self, rows: list, body: dict) -> list:
-        wanted = body["collection_id"]
+        wanted = str(body["collection_id"])
         return [r for r in rows if self._is_all(wanted)
                 or str(r["collection_id"]) == wanted]
 
@@ -320,7 +321,7 @@ class ReadELN(FakeELN):
                             rows if first["table"] == "samples" else [],
                             rows if first["table"] == "reactions" else [])
 
-    def _list(self, path, query, _body) -> tuple:
+    def _page_of(self, path, query, _body) -> tuple:
         element = path.rsplit("/", 1)[-1]
         rows = self._mine(getattr(self, element), query)
         page, per = int(query["page"]), int(query["per_page"])

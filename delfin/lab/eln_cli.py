@@ -86,6 +86,8 @@ def _show_first(request_id: str, yes: bool) -> bool:
     print(f"{rec['id']}: {_what(rec)} at {rec.get('base_url')}")
     for line in rec.get("changes") or []:
         print(f"  {eln_write.visible(line)}")
+    print("Before a change is sent, the present state of the entry is saved "
+          f"in {store.lab_dir() / 'eln_history'}")
     if yes:
         return True
     print("Write this once? Type yes: ", end="", flush=True)

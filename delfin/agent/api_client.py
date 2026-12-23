@@ -7570,7 +7570,7 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     # ``eln_change``, ``eln_attach``, ``eln_approve`` each need an approval
     # (``eln_send`` becomes one of them before the gate),
     # and ``eln_approve`` exists so the agent cannot give that approval.
-    "eln_find", "eln_read", "eln_pending",
+    "eln_find", "eln_read", "eln_pending", "eln_search", "eln_files",
     # --- MCP resource/prompt meta-tools (not namespaced, so they answer
     #     ``is_mcp_family`` without a ``mcp__`` prefix). A resource read and a
     #     prompt render return text and change nothing, which is what this

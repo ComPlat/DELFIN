@@ -115,6 +115,38 @@ UNVERIFIED = {
     "collection.add": "POST /collection_elements with the selected ids",
     "collection.remove": "DELETE /collection_elements/:collection_id with "
                          "the selected ids",
+    "wellplate.create": "POST /wellplates with the whole grid of wells",
+    "wellplate.update": "PUT /wellplates/:id, which deletes the samples the "
+                        "wells leave out",
+    "wellplate.resize": "PUT /wellplates/resize/:id with width and height",
+    "screen.create": "POST /screens with wellplate and research plan ids",
+    "screen.update": "PUT /screens/:id, which unlinks the wellplates left "
+                     "out",
+    "cell_line.create": "POST /cell_lines with the sample and its cell line "
+                        "record",
+    "cell_line.update": "PUT /cell_lines, which empties every field the "
+                        "body leaves out",
+    "device_description.create": "POST /device_descriptions",
+    "device_description.update": "PUT /device_descriptions/:id, which "
+                                 "replaces whole lists",
+    "vessel.create": "POST /vessels/instances/create from a template",
+    "vessel.update": "PUT /vessels/:id",
+    "macromolecule_sample.create": "POST "
+                                   "/sequence_based_macromolecule_samples "
+                                   "for a UniProt protein",
+    "macromolecule_sample.update": "PUT "
+                                   "/sequence_based_macromolecule_samples/:id, "
+                                   "which empties every field the body "
+                                   "leaves out",
+    "generic_element.create": "POST /generic_elements with the properties "
+                              "of its class",
+    "generic_element.update": "PUT /generic_elements/:id, which replaces "
+                              "the properties",
+    "reaction.variations": "PUT /reactions/:id with variations, which "
+                           "replaces every row of the table",
+    "literature.add": "POST /literatures with a reference for one element",
+    "report.create": "POST /reports, which has the server make and keep a "
+                     "report",
 }
 
 #: The default per-request timeout, seconds. The server has no rate limit
@@ -368,8 +400,11 @@ def _stay_here() -> Any:
 
 
 def _urlopen_send(method: str, url: str, body: Optional[bytes],
-                  headers: dict, timeout: float) -> tuple:
+                  headers: dict, timeout: float,
+                  max_bytes: Optional[int] = None) -> tuple:
     """``(status, headers, body bytes)`` over urllib. The real transport.
+
+    With ``max_bytes`` no more than that many bytes of the answer are read.
 
     A loopback target (the fake server in the tests, an instance in
     Docker on the same host) is sent WITHOUT the environment's HTTP
@@ -388,7 +423,8 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
         else _remote_handlers()))
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status), _kept(resp.headers), resp.read()
+            return int(resp.status), _kept(resp.headers), \
+                resp.read(max_bytes)
     except urllib.error.HTTPError as exc:
         # The server answered; its status and body are the answer.
         return int(exc.code), _kept(getattr(exc, "headers", None)), \
@@ -436,6 +472,11 @@ class Client:
         self._transport = transport or _urlopen_send
         self._timeout = float(timeout)
         self._token: Optional[str] = None
+        #: path -> the answer of the last read, until the next write
+        self._seen: dict = {}
+        self._release: Any = None
+        #: where the state before each approved change was saved
+        self.saved: list = []
 
     def __repr__(self) -> str:                          # no secrets
         return (f"Client(base_url={display_url(self.base_url)!r}, "
@@ -485,9 +526,15 @@ class Client:
             raise ClientError(
                 f"refused before sending: {decision.reason}",
                 route=f"{method} {path}")
-        return self._transfer(method, path, query=query, body=body)
+        answer = self._transfer(method, path, query=query, body=body)
+        if method == "GET" and not query:
+            self._seen[path] = answer.body
+            if self._release is not None:
+                self._release.read(path, answer.body)
+        return answer
 
     def send_approved(self, method: str, path: str, *, digest: str,
+                      release: Any = None, reads: str = "",
                       body: Any = None, form: Optional[dict] = None,
                       files: Any = ()) -> Answer:
         """Send one WRITE that a person has already approved.
@@ -500,6 +547,13 @@ class Client:
         :func:`delfin.lab.eln_work.submit`, :mod:`delfin.lab.eln_upload`)
         pass the digest they just consumed. ``form`` and ``files`` send a
         multipart request, the one form the upload route takes.
+
+        Neither is taken on trust. ``release`` (:mod:`eln_release`) holds the
+        text behind the digest, and is asked here whether a person signed it,
+        whether the grant was used just now, and whether this very request is
+        part of it and not sent yet. Then the element is read and its present
+        state saved; without that copy nothing is sent. ``reads`` names the
+        element for a route whose path does not.
 
         A route the table marks ``person_only`` -- a delete -- is refused
         here whatever is passed: an approval answers "someone approved this
@@ -537,7 +591,71 @@ class Client:
                 "through the API), so it goes through "
                 "`delfin-agent eln probe` in the person's own terminal",
                 route=f"{method} {path}")
-        return self._transfer(method, path, body=body, form=form, files=files)
+        from . import eln_release
+        where = f"{method} {path}"
+        if not isinstance(release, eln_release.Release) \
+                or release.digest != digest:
+            raise ClientError(f"{where}: no used approval was given for it. "
+                              "Nothing was sent", route=where)
+        why = release.refuse(self.base_url, method, path, body, form, files)
+        if why:
+            raise ClientError(f"{where}: {why}. Nothing was sent", route=where)
+        saved = self._keep_before(release, method, path, body, reads) \
+            if not (form or files) and not path.endswith(
+                "/upload_chunk_complete") else ""
+        self._seen.clear()
+        self._release = release
+        outcome = "no answer"
+        try:
+            answer = self._transfer(method, path, body=body, form=form,
+                                    files=files)
+            outcome = answer.status
+        except ClientError as exc:
+            outcome = exc.status or outcome
+            raise
+        finally:
+            if saved:
+                from . import audit
+                audit.record("eln_sent", id=release.approval, route=where,
+                             server=display_url(self.base_url),
+                             saved=saved, status=outcome)
+        release.answered(answer.body)
+        return answer
+
+    def _keep_before(self, release: Any, method: str, path: str, body: Any,
+                     reads: str) -> str:
+        """Read what is about to change and save it, or refuse the write."""
+        from . import eln_release
+        where = f"{method} {path}"
+        read = eln_release.read_path(method, path, body, reads)
+        before = None
+        if read:
+            old = self._seen.get(read)
+            try:
+                before = self._send("GET", read).body
+            except ClientError as exc:
+                raise ClientError(
+                    f"{where}: the present state could not be read, so it "
+                    f"could not be saved ({exc}). Nothing was sent",
+                    route=where) from exc
+            differ = eln_release.changed_since(old, before, body) \
+                if old is not None else []
+            if differ:
+                raise ClientError(
+                    f"{where}: {', '.join(differ)} changed in the notebook "
+                    "while this was being sent. Nothing was sent; read it "
+                    "again", route=where)
+        try:
+            out = str(eln_release.keep(
+                release, server=display_url(self.base_url), method=method,
+                path=path, body=body, read=read, before=before))
+        except (OSError, ValueError) as exc:
+            raise ClientError(
+                f"{where}: the state before it could not be saved ({exc}). "
+                "Nothing was sent", route=where) from exc
+        if read:
+            self.saved.append(out)
+        return out
 
     def send_as_person(self, method: str, path: str, *, body: Any = None,
                        ticket: Any = None, form: Optional[dict] = None,

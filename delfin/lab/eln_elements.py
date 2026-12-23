@@ -264,7 +264,7 @@ def create_wellplate(client: Any, fields: dict, collection: dict
             f"collection {collection['label']!r}",
             f"readouts: {', '.join(titles)}"]
     if fields.get("description"):
-        head.append(f"description: {eln_work._shown(fields['description'])}")
+        head.append(f"description: {eln_work._full(fields['description'])}")
     wells_ok = _check_wells(wells, changed, set())
 
     def verify(row: dict) -> list:
@@ -406,7 +406,7 @@ def _texts(row: dict, fields: dict, plain: tuple = ()) -> tuple:
         out["description"] = eln_work._appended(old,
                                                 fields["append_description"])
         lines.append("add to the description: "
-                     + eln_work._shown(fields["append_description"]))
+                     + eln_work._full(fields["append_description"]))
     return out, lines
 
 
@@ -526,7 +526,7 @@ def build(client: Any, args: dict, refuse: Any = None) -> ElementPlan:
         if collection["is_locked"] or collection["label"] == "All":
             raise WorkError("name a collection of its own; every element is "
                             "in 'All' as well")
-        return make(client, fields, collection)
+        return _in_full(make(client, fields, collection))
     if args.get("id") in (None, "", []):
         raise WorkError("give the id of the element")
     wanted = args["id"]
@@ -534,7 +534,13 @@ def build(client: Any, args: dict, refuse: Any = None) -> ElementPlan:
         if len(wanted) != 1:
             raise WorkError(f"{action} changes one element at a time")
         wanted = wanted[0]
-    return make(client, io.element_id(element, wanted), fields)
+    return _in_full(make(client, io.element_id(element, wanted), fields))
+
+
+def _in_full(plan: ElementPlan) -> ElementPlan:
+    """A name or note may hold an invisible character; the person sees it."""
+    plan.lines = [eln_work._full(line) for line in plan.lines]
+    return plan
 
 
 class _Recorder:

@@ -457,9 +457,12 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
     for key, read, unit in (("temperature", _celsius, "°C"),
                             ("duration", _seconds, "Second(s)")):
         if item.get(key) is not None:
+            was = ((row.get("properties") or {}).get(key) or {})
+            was = "" if was.get("value") in (None, "") else (
+                f" (replaces {was['value']} {was.get('unit') or ''})")
             row.setdefault("properties", {})[key] = {
                 "value": read(item[key]), "unit": unit}
-            said.append(f"{key} {_full(item[key])}")
+            said.append(f"{key} {_full(item[key])}{was}")
     equivalents: list = []
     isolated: list = []
     given = item.get("materials") or []
@@ -480,6 +483,9 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
                                               is None):
             raise WorkError(f"{_label(material)!r}: give an amount or an "
                             "equivalent, one of them")
+        there = (row.get(group) or {}).get(key) or {}
+        was = (there.get("amount") or {}).get("value")
+        was = f" (replaces {was:g} mol)" if was else ""
         cell = row.setdefault(group, {}).setdefault(key,
                                                     _cell(group, material))
         if change.get("amount") is not None:
@@ -488,7 +494,7 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
                 isolated.append((cell, material))
             said.append(f"{_label(material)!r} "
                         + ("isolated " if group == "products" else "")
-                        + _amount_text(change["amount"]))
+                        + _amount_text(change["amount"]) + was)
         elif group == "products":
             raise WorkError("the yield is calculated from the isolated "
                             "amount; without one, write it in notes")
@@ -497,7 +503,7 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
             raise WorkError(f"{_label(material)!r} takes an amount, not an "
                             "equivalent")
         else:
-            equivalents.append((cell, material,
+            equivalents.append((cell, material, was,
                                 _number(change["equivalent"], "equivalent")))
     _derive(row)
     if equivalents:
@@ -508,9 +514,9 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
         if not base:
             raise WorkError("an equivalent needs a reference material with "
                             "an amount; give the amount instead")
-        for cell, material, number in equivalents:
+        for cell, material, was, number in equivalents:
             _set_amount(cell, number * base, "mol")
-            said.append(f"{_label(material)!r} {number:g} equiv")
+            said.append(f"{_label(material)!r} {number:g} equiv{was}")
         _derive(row)
     said += [f"yield of {_label(m)!r} {c['yield']['value']:.4g} % "
              "(calculated)" for c, m in isolated

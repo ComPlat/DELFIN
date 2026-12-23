@@ -43,6 +43,7 @@ import pytest
 
 import _eln_fake
 from _eln_fake import FAKE_URL, FakeELN
+from _eln_whole_fake import WholeELN
 
 #: The version the fake names as its own. Read through ``getattr`` so this
 #: module still COLLECTS on the base tree, where the fake predates it: a
@@ -85,7 +86,7 @@ def served(person, monkeypatch):
     transport would skip the gate, the bearer header and the header handling
     a capture records.
     """
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
@@ -341,12 +342,20 @@ def test_the_creates_happen_in_the_probes_own_collection_and_are_removed(
     assert record["probe_collection"].startswith(
         f"delfin-probe-{record['captured'][:10]}"), record["probe_collection"]
     assert [row["what"] for row in record["created"]] == \
-        ["sample", "reaction", "research_plan", "attachment", "collection"]
+        ["sample", "reaction", "research_plan", "attachment", "collection",
+         "report", "wellplate", "sample", "screen", "cell_line",
+         "device_description", "vessel", "macromolecule_sample",
+         "generic_element"]
+    # What the API cannot delete is named, not passed over.
+    assert {row["what"] for row in record["not_removed"]} == {
+        "research_plan", "attachment", "report", "screen", "cell_line",
+        "generic_element"}
     # The collection the probe made is gone from the server again.
     assert {row["id"] for row in fake.own} == before
     assert [row["what"] for row in record["removed"]] == \
         ["reaction", "material", "material", "material", "collection",
-         "sample", "collection"], record["not_removed"]
+         "wellplate", "sample", "device_description", "vessel",
+         "macromolecule_sample", "sample", "collection"], record["not_removed"]
     assert code == 0, record.get("shapes")
 
     # Every gated shape is now verified -- by THESE captures.
@@ -455,7 +464,7 @@ def test_a_delete_cannot_be_reached_through_an_approval(served, person,
     """
     from delfin.lab import eln_api, eln_tools
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     client = eln_api.Client(FAKE_URL, lambda name: PLANTED_TOKEN,
                             transport=fake.send)
     digest = eln_api.person_ticket(base_url=FAKE_URL, method="DELETE",
@@ -472,7 +481,7 @@ def test_a_delete_without_the_persons_ticket_does_not_reach_the_wire(
     """``send_as_person`` mints nothing inside an agent session, and refuses."""
     from delfin.lab import eln_api
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     client = eln_api.Client(FAKE_URL, lambda name: PLANTED_TOKEN,
                             transport=fake.send)
     monkeypatch.setenv("DELFIN_AGENT_SESSION", "4242")
@@ -495,7 +504,7 @@ def test_the_persons_own_process_can_delete_what_it_created(served, person,
     """
     from delfin.lab import eln_api
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     client = eln_api.Client(FAKE_URL, lambda name: PLANTED_TOKEN,
                             transport=fake.send)
     monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
@@ -536,7 +545,7 @@ def test_a_draft_without_a_capture_is_refused_and_nothing_is_sent(person):
     """
     from delfin.lab import eln_write
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     out = _draft_through_the_tool(fake)
     assert out.get("code") == "refused_shape_unverified", out
     assert "reaction.create" in out["error"]
@@ -559,7 +568,7 @@ def test_the_same_draft_is_sent_once_the_shape_has_a_capture(
     from _eln_fake import seed_captures
     from delfin.lab import eln_write
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     monkeypatch.setenv("DELFIN_ELN_CAPTURE",
                        seed_captures(tmp_path / "captures", fake=fake))
     filed = _draft_through_the_tool(fake)
@@ -579,7 +588,7 @@ def test_an_attachment_without_a_capture_is_refused_before_filing(person):
     """``attachment.attach`` is gated on the same evidence, at the same point."""
     from delfin.lab import eln_tools
 
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     out = json.loads(eln_tools.execute(
         "eln_attach",
         {"content": b"t,y\n", "element_type": "Sample", "element_id": 11,
@@ -613,7 +622,7 @@ def test_the_status_lists_every_shape_the_data_names_with_its_reason(
     # With captures from the real probe: every create shape reads verified,
     # and the date and version come from the fixture, not from a claim.
     from _eln_fake import seed_captures
-    fake = FakeELN(token=PLANTED_TOKEN)
+    fake = WholeELN(token=PLANTED_TOKEN)
     captures = seed_captures(tmp_path / "lit", fake=fake)
     assert cli.main(["eln", "probe", "--capture", captures, "--status"]) == 0
     after = json.loads(capsys.readouterr().out)

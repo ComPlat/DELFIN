@@ -814,7 +814,10 @@ def seed_captures(directory, *, fake: "FakeELN | None" = None) -> str:
     """
     from delfin.lab import eln_api, eln_probe
 
-    server = fake or FakeELN()
+    if fake is None:
+        from _eln_whole_fake import WholeELN
+        fake = WholeELN()
+    server = fake
     client = eln_api.Client(FAKE_URL, lambda name: server.token,
                             transport=server.send)
     eln_probe.run(client, directory, allow_writes=True,

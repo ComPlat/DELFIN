@@ -8,7 +8,7 @@ a failure here.
 import copy
 
 import pytest
-from _eln_elements_fake import KLASS, ElementsELN, register, seed_element_captures
+from _eln_elements_fake import KLASS, ElementsELN, seed_element_captures
 from _eln_fake import FAKE_URL
 
 HOME = "Synthesis 2026"
@@ -35,7 +35,6 @@ def bare(tmp_path, monkeypatch):
 
 @pytest.fixture
 def lab(bare, tmp_path, monkeypatch):
-    register(monkeypatch)
     probed = seed_element_captures(_client(ElementsELN()),
                                    tmp_path / "captures")
     assert probed["contradicted"] == {} and probed["skipped"] == {}
@@ -114,7 +113,6 @@ def test_a_shape_nobody_registered_is_refused_not_sent(bare, monkeypatch):
 
 def test_a_registered_shape_still_waits_for_a_capture(bare, monkeypatch):
     from delfin.lab import eln_write
-    register(monkeypatch)
     with pytest.raises(eln_write.WriteRefused) as got:
         bare.submit(action="create_screen", collection=HOME,
                     fields={"name": "s"})
