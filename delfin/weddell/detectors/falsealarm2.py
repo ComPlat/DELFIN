@@ -86,7 +86,7 @@ def fa2_ring_is_flat(m, ring, dbl) -> bool:
     """Flat by the SMILES: every ring atom aromatic, or every ring atom on a double bond, or every
     ring atom sp2 (maleimide N, a conjugated ring that no Kekule form makes aromatic).  A
     two-coordinate S/Se/Te counts only in an aromatic ring: its ~100 degree angle folds a
-    non-aromatic ring (thianthrene, phenothiazine); so do two lone-pair atoms (phenoxazine)."""
+    non-aromatic ring (thianthrene, phenothiazine); a six-ring with 4n pi electrons folds too."""
     from rdkit import Chem
     atoms = [m.GetAtomWithIdx(i) for i in ring]
     if all(a.GetIsAromatic() for a in atoms) or all(i in dbl for i in ring):
@@ -95,9 +95,32 @@ def fa2_ring_is_flat(m, ring, dbl) -> bool:
         return False
     if not all(a.GetHybridization() == Chem.HybridizationType.SP2 for a in atoms):
         return False
-    # atoms that are sp2 only through a lone pair (no double bond of their own): one keeps the ring
-    # flat (maleimide, acridone); two make a 4n ring that folds (phenoxazine, dihydrophenazine)
-    return sum(1 for a in atoms if a.GetIdx() not in dbl) <= 1
+    if len(ring) <= 5:
+        return True                                   # no envelope without an sp3 atom
+    return not fa2_ring_is_4n(m, ring)                # six sp2 atoms with 4n pi electrons fold (phenoxazine)
+
+
+def fa2_ring_is_4n(m, ring) -> bool:
+    """True when the ring's pi-electron count is 4, 8, ...: one electron per atom with a double or
+    aromatic bond inside the ring, two per lone-pair atom without one (N, O, S, P, a carbanion),
+    none for an atom whose double bond leaves the ring (C=O, C=S), for a cation and for boron.
+    Phenoxazine and dihydrophenazine (8) fold along their heteroatom axis; an imidazole-2-thione,
+    a pyrimidinone (6) and a ring that only holds a metal over its face (0) do not."""
+    from rdkit import Chem
+    rs = set(int(i) for i in ring)
+    n = 0
+    for i in rs:
+        a = m.GetAtomWithIdx(i)
+        multiple = [b for b in a.GetBonds() if b.GetIsAromatic() or b.GetBondType() == Chem.BondType.DOUBLE]
+        if any(b.GetOtherAtomIdx(i) in rs for b in multiple):
+            n += 1
+        elif multiple or a.GetFormalCharge() > 0 or a.GetSymbol() == "B":
+            n += 0
+        elif a.GetSymbol() in ("N", "O", "S", "Se", "P") or a.GetFormalCharge() < 0:
+            n += 2
+        else:
+            n += 1
+    return n >= 4 and n % 4 == 0
 
 
 def fa2_fallback_map(syms, P, smiles, m):

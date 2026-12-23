@@ -442,8 +442,13 @@ def test_second_review_step_heteroatom_seven_rings_folding_sp2_rings_and_twin_ri
     assert FA2.fa2_ring_planarity_judged(phosphepine, seven) is False
     azulene = Chem.MolFromSmiles("c1ccc2cccc2cc1")
     assert all(FA2.fa2_ring_planarity_judged(azulene, r) for r in FA2.fa2_organic_rings(azulene))
-    # two lone-pair atoms fold a ring of sp2 atoms (phenoxazine); one does not (maleimide, see above)
+    # a six-ring of sp2 atoms with 4n pi electrons folds (phenoxazine: 8); with 6 it is flat
     assert ("C", "C", "C", "C", "N", "O") not in FA2.fa2_flat_ring_kinds("c1ccc2c(c1)Nc1ccccc1O2")
+    assert ("C", "C", "C", "C", "N", "N") not in FA2.fa2_flat_ring_kinds("CN1c2ccccc2N(C)c2ccccc12")
+    assert ("C", "C", "C", "N", "N") in FA2.fa2_flat_ring_kinds("CN1C=CN(C)C1=S")        # imidazole-2-thione
+    acridone = Chem.MolFromSmiles("O=C1c2ccccc2Nc2ccccc12")
+    middle = next(r for r in FA2.fa2_organic_rings(acridone) if any(acridone.GetAtomWithIdx(i).GetSymbol() == "N" for i in r))
+    assert FA2.fa2_ring_is_4n(acridone, middle) is False and FA2.fa2_ring_is_flat(acridone, sorted(middle), set()) is True
     assert ("C", "C", "C", "C", "S", "S") not in FA2.fa2_flat_ring_kinds("c1ccc2c(c1)Sc1ccccc1S2")
     # the free phenyl of a biphenyl whose other ring is eta-6 bound is the bound ring's twin once the
     # metal bonds are gone: a detached ring mapped onto it must not be read as never bound
