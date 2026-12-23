@@ -166,7 +166,12 @@ Wenn sie sich während des Laufs ändern, bleibt das native Ausführungsprotokol
 mit seinen Ergebnissen erhalten; nur die Abnahme wird mit
 `reference_validation_error` als fehlgeschlagen markiert. Ist der tatsächliche
 Ausführungsstatus nach einer Exception unbekannt, wird er nicht als sicher
-unausgeführt behauptet (`execution_performed: null`).
+unausgeführt behauptet (`execution_performed: null`). Liegt bereits ein lesbares
+natives `run/run.json` vor, wird dieses unverändert als Ausführungsnachweis
+übernommen. Die Exception bleibt als `execution_error` im fehlgeschlagenen
+Abnahmebericht sichtbar, auch wenn das Journal bereits `success` meldet.
+Ein beschädigtes Journal bleibt erhalten und wird zusätzlich als `journal_error`
+gemeldet. Das Ausführungsprotokoll wird vor der numerischen Bewertung gesichert.
 Ein bestandener Vergleich gilt ausschließlich für die
 angegebenen Observablen. Reale Docking-/MD-/Parameter-Referenzfälle auf dem
 Zielcluster sind weiterhin ausstehend; die neuen automatisierten Tests prüfen

@@ -22,7 +22,10 @@ def digest(value):
 
 
 def finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def input_snapshot(plan):
@@ -186,7 +189,7 @@ def assess(manifest, reference):
 
 
 def run_reference(plan, reference, output, *, cores=1):
-    from .artifacts import write_json
+    from .artifacts import read_json, write_json
     from .execution import execute_plan
 
     validate_reference(reference, plan)
@@ -195,28 +198,47 @@ def run_reference(plan, reference, output, *, cores=1):
     write_json(output / "reference.json", reference)
     write_json(output / "plan.json", plan)
     reference_error = None
+    execution_error = None
+    journal_error = None
     try:
         manifest = execute_plan(plan, output / "run", cores=cores)
     except Exception as exc:
+        execution_error = f"{type(exc).__name__}: {exc}"
         manifest = {
             "status": "failed",
             "execution_performed": None,
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": execution_error,
             "steps": [],
         }
+        journal = output / "run" / "run.json"
+        if journal.exists():
+            try:
+                saved = read_json(journal)
+                if not isinstance(saved, dict) or not isinstance(
+                    saved.get("steps"), list
+                ):
+                    raise ValueError("native journal must contain a step list")
+                manifest = saved
+            except (ValueError, OSError) as problem:
+                journal_error = f"{type(problem).__name__}: {problem}"
+    # Persist native evidence before assessment; never replace the native journal.
+    write_json(output / "execution.json", manifest)
     # Keep the native run evidence even if inputs changed during execution.
     try:
         validate_reference(reference, plan)
     except (ValueError, OSError) as exc:
         reference_error = f"{type(exc).__name__}: {exc}"
     report = assess(manifest, reference)
+    if execution_error is not None:
+        report.update(status="failed", execution_error=execution_error)
+    if journal_error is not None:
+        report["journal_error"] = journal_error
     if reference_error is not None:
         report.update(status="failed", reference_validation_error=reference_error)
     report["environment"] = {
         "python": platform.python_version(),
         "platform": platform.platform(),
     }
-    write_json(output / "execution.json", manifest)
     write_json(output / "acceptance.json", report)
     return report
 

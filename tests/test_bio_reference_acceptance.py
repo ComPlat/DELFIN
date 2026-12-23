@@ -301,3 +301,55 @@ def test_v1_reports_limited_input_coverage(reference_case):
         assess(manifest(), reference_case[1])["input_coverage"]
         == "top_level_files_only"
     )
+
+
+@pytest.mark.parametrize("native_status", ["running", "success"])
+def test_exception_preserves_the_persisted_native_journal(
+    reference_case, tmp_path, monkeypatch, native_status
+):
+    import json
+
+    from delfin.tools.bio import execution
+    from delfin.tools.bio.artifacts import write_json
+
+    plan, ref = reference_case
+    native = {**manifest(), "status": native_status, "signature": "native-evidence"}
+
+    def execute(_plan, directory, **kwargs):
+        directory.mkdir()
+        write_json(directory / "run.json", native)
+        raise OSError("failure after checkpoint publication")
+
+    monkeypatch.setattr(execution, "execute_plan", execute)
+    output = tmp_path / "interrupted"
+    report = run_reference(plan, ref, output)
+    assert report["status"] == "failed"
+    assert "failure after checkpoint publication" in report["execution_error"]
+    recorded = json.loads((output / "execution.json").read_text())
+    assert recorded == native
+    assert json.loads((output / "run/run.json").read_text()) == native
+
+
+def test_invalid_native_journal_is_reported_without_hiding_exception(
+    reference_case, tmp_path, monkeypatch
+):
+    from delfin.tools.bio import execution
+
+    plan, ref = reference_case
+
+    def execute(_plan, directory, **kwargs):
+        directory.mkdir()
+        (directory / "run.json").write_text("{incomplete")
+        raise OSError("native run interrupted")
+
+    monkeypatch.setattr(execution, "execute_plan", execute)
+    output = tmp_path / "broken-journal"
+    report = run_reference(plan, ref, output)
+    assert report["status"] == "failed"
+    assert "native run interrupted" in report["execution_error"]
+    assert "journal_error" in report
+    assert (output / "run/run.json").read_text() == "{incomplete"
+
+
+def test_out_of_range_numeric_observable_fails_without_losing_report(reference_case):
+    assert assess(manifest(10**400), reference_case[1])["status"] == "failed"
