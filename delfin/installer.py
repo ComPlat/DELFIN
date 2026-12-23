@@ -974,6 +974,25 @@ def _print_plan(grouped: Dict[str, List[Tool]]) -> None:
         print(f"{group}: {' '.join(tool.name for tool in tools)}")
 
 
+def _orca_list_line() -> str:
+    """What ``--list`` says about ORCA: found where DELFIN looks, or not found.
+
+    ORCA is licensed and is never installed by DELFIN, so this only reports
+    ``delfin.qm_runtime.find_orca_dir`` -- the same answer ``delfin doctor``
+    and the shell installer use. A lookup that cannot run says so instead of
+    claiming ORCA is absent.
+    """
+    try:
+        from delfin.qm_runtime import find_orca_dir
+
+        where = find_orca_dir()
+    except Exception as exc:  # fail closed: say what could not be checked
+        return f"ORCA not checked ({exc}); it is licensed and never installed"
+    if where:
+        return f"ORCA found at {where} (licensed, never installed)"
+    return "ORCA not found (licensed, never installed)"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     import argparse
 
@@ -1001,6 +1020,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         unpackaged = [tool.name for tool in TOOLS if tool.unpackaged]
         if unpackaged:
             print(f"no package to install, only looked for: {' '.join(unpackaged)}")
+        print(_orca_list_line())
         return 0
     if args.status:
         for tool in TOOLS:
