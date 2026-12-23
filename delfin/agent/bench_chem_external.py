@@ -195,10 +195,7 @@ def external_tasks(path: Path | str | None = None) -> list[Any]:
             + "; ".join(gaps))
     from . import benchmark as bm
 
-    tasks = bm._load_one(path)
-    if not tasks:
-        raise SystemExit(f"external-truth suite refused: {path.name} loaded no tasks")
-    return tasks
+    return bm._load_one(path)
 
 
 # ---------------------------------------------------------------------------
@@ -303,21 +300,27 @@ def _arm_summary(results: list[Any]) -> dict[str, Any]:
     n_unmeasured = 0
     per_task: dict[str, Any] = {}
     for res in results:
-        flags = list(getattr(res, "per_run_success", None) or [])
-        if flags:
-            measured = [bool(f) for f in flags]
+        # An attempt whose request never reached the endpoint is NOT a model
+        # failure: booking it as one writes an outage into the rate (the
+        # guard benchmark.summarise_run keeps for the same reason). It is
+        # counted separately and excluded from every rate below.
+        unmeasured = bool(getattr(res, "unmeasured", False))
+        if unmeasured:
+            n_unmeasured += 1
+            measured: list[bool] = []
         else:
-            measured = [bool(getattr(res, "success", False))]
+            flags = list(getattr(res, "per_run_success", None) or [])
+            if flags:
+                measured = [bool(f) for f in flags]
+            else:
+                measured = [bool(getattr(res, "success", False))]
         n_samples = len(measured)
         n_ok = sum(1 for f in measured if f)
         n_pass += n_ok
         n_measured += n_samples
-        if getattr(res, "unmeasured", False):
-            n_unmeasured += 1
-        if n_samples:
-            lo, hi = bm.wilson_interval(n_ok, n_samples)
-        else:
-            lo, hi = 0.0, 1.0
+        # wilson_interval(0, 0) is its own (0.0, 1.0) -- the full interval for
+        # a sample that carries no information -- so no branch is needed here.
+        lo, hi = bm.wilson_interval(n_ok, n_samples)
         per_task[res.task_id] = {
             "n_samples": n_samples,
             "n_passed": n_ok,
@@ -325,7 +328,7 @@ def _arm_summary(results: list[Any]) -> dict[str, Any]:
             "ci95": [round(lo, 4), round(hi, 4)],
             "unmeasured": bool(getattr(res, "unmeasured", False)),
         }
-    lo, hi = bm.wilson_interval(n_pass, n_measured) if n_measured else (0.0, 1.0)
+    lo, hi = bm.wilson_interval(n_pass, n_measured)
     return {
         "n_tasks": n_tasks,
         "n_measured_attempts": n_measured,

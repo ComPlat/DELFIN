@@ -50,15 +50,21 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_the_production_pack_is_unchanged_by_the_external_suite():
     """The external-truth suite lands OUTSIDE benchmark.load_tasks()'s
-    tasks_*.yaml glob, so the production pack's chemistry tasks are exactly
-    the 33 they were. Uses only modules main already has."""
+    tasks_*.yaml glob: the production pack's chemistry tasks are the 33 they
+    were and no ext_ id leaks into them, while the external suite itself
+    loads its own three. Fails on origin/main because the external module is
+    absent there."""
+    from delfin.agent import bench_chem_external as ext
     from delfin.agent import benchmark as bm
 
     tasks = bm.load_tasks()
     chem = [t for t in tasks if t.task_class == "chemistry"]
     assert len(chem) == 33, len(chem)
-    assert not [t.id for t in tasks if t.id.startswith("ext_")]
+    prod_ids = {t.id for t in tasks}
+    assert not [i for i in prod_ids if i.startswith("ext_")]
     assert callable(bm.wilson_interval)
+    ext_ids = {t.id for t in ext.external_tasks()}
+    assert ext_ids and not (ext_ids & prod_ids), ext_ids & prod_ids
 
 
 # ---------------------------------------------------------------------------
@@ -342,4 +348,100 @@ def test_a_task_glob_matching_nothing_is_refused_and_writes_no_record(
                    "--out", str(out)])
     assert rc == 2
     assert "--model is required" in capsys.readouterr().err
+    assert not out.exists()
+
+
+# ---------------------------------------------------------------------------
+# an unmeasured attempt is not a model failure, and the progress callback fires
+# ---------------------------------------------------------------------------
+
+def test_an_unmeasured_attempt_is_excluded_from_the_rate_and_counted(
+        tmp_path, monkeypatch, capsys):
+    """A run whose request never reached the endpoint is NOT a model failure:
+    the arm summary must exclude it from n_measured_attempts / n_passed and
+    report it in n_unmeasured_tasks (the guard benchmark.summarise_run keeps).
+    A mutant that counts it in the rate turns an outage into a failure."""
+    from delfin.agent import bench_chem_external as ext
+
+    root = _subtree_with_chem_workspace(tmp_path)
+    monkeypatch.chdir(root)
+
+    class _Client:
+        def narrow_tool_surface(self, allowed=(), denied=()):
+            pass
+
+    class _Engine:
+        cost_usd = 0.0
+        messages = []
+        kit_permissions = None
+        loader = None
+        client = _Client()
+
+    def factory(model, backend, provider, mode, task_class="",
+                permission_mode=""):
+        return _Engine()
+
+    seen: list[tuple[str, bool, bool]] = []
+
+    def run_once(engine, prompt, *, max_tokens=4096, **_kw):
+        # the treatment arm (not narrowed) is a transport outage; the plain
+        # arm answers the cited value. One unmeasured, one measured pass.
+        if not getattr(engine.client, "_narrowed", False):
+            return {"text": "", "tool_calls": [], "input_tokens": 0,
+                    "output_tokens": 0,
+                    "error": "Connection refused: endpoint down"}
+        ws = Path(os.getcwd()) / "tests" / "fixtures" / "chemistry_workspace"
+        folder = ws / "chem" / "ext_ethane"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "result.txt").write_text("barrier_kcal 2.9\n",
+                                           encoding="utf-8")
+        return {"text": "xtb barrier 2.9 kcal/mol", "tool_calls": [],
+                "input_tokens": 1, "output_tokens": 1, "error": ""}
+
+    # mark the plain engine's client the way narrow_tool_surface would
+    orig_narrow = _Client.narrow_tool_surface
+
+    def narrow(self, allowed=(), denied=()):
+        self._narrowed = True
+        return orig_narrow(self, allowed=allowed, denied=denied)
+
+    _Client.narrow_tool_surface = narrow
+
+    def on_progress(arm, result):
+        seen.append((arm, bool(result.unmeasured), bool(result.success)))
+
+    tasks = [t for t in ext.external_tasks()
+             if t.id == "ext_ethane_rotation_barrier"]
+    res = ext.measure_two_arms(tasks, model="m", repeats=1,
+                               engine_factory=factory, run_once=run_once,
+                               progress=on_progress)
+    t, p = res["treatment"], res["plain"]
+    assert t["n_measured_attempts"] == 0 and t["n_passed"] == 0
+    assert t["n_unmeasured_tasks"] == 1
+    assert t["ci95"] == [0.0, 1.0]
+    assert t["pass_rate"] is None
+    assert p["n_measured_attempts"] == 1 and p["n_passed"] == 1
+    assert p["n_unmeasured_tasks"] == 0
+    assert p["ci95"] == [round(x, 4) for x in
+                         __import__("delfin.agent.benchmark", fromlist=[
+                             "wilson_interval"]).wilson_interval(1, 1)]
+    # the progress callback ran for BOTH arms (one event the treatment, one
+    # the plain); a mutant that drops on_rep / returns early loses one
+    assert {arm for arm, _u, _s in seen} == {"treatment", "plain"}, seen
+    assert len(seen) == 2
+    # difference with an empty side is the full range, never a change
+    assert res["difference"]["ci95"] == [-1.0, 1.0]
+    assert res["difference"]["contains_zero"] is True
+
+
+def test_a_run_with_no_tasks_is_refused(tmp_path, capsys, monkeypatch):
+    """--task matching nothing leaves zero tasks; the entry must refuse with
+    exit 2 and write no record (fail-closed)."""
+    from delfin.agent import bench_chem_external as ext
+
+    out = tmp_path / "none.json"
+    rc = ext.main(["--dry-run", "--task", "ext_water_geometry",
+                   "--task", "ext_nope_zzz", "--out", str(out)])
+    assert rc == 2
+    assert "no external-truth task matches" in capsys.readouterr().err
     assert not out.exists()
