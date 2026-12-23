@@ -1,44 +1,39 @@
-"""ONE trailer policy: every producer and every checker agree (package cpl).
+"""ONE trailer policy: the land stage checks and composes through one module.
 
 The rule, in one sentence: a published commit message carries exactly one
 ``Co-Authored-By: DELFIN-Agent (<models>) <address>`` line and no ``Agent:``
-line. Before this module the rule was spelled four times and the bash commit
-path contradicted it: ``api_client._commit_trailer_value`` appended an extra
-``Agent: <label>`` line beside the co-author line, which CI's
-``.github/ci/pr_hygiene.py`` refuses -- so a member whose commits passed
-through the commit path could not pass the PR step, and three waves' members
-built their commits with ``git commit-tree`` / ``git update-ref`` instead,
-sidestepping the commit path AND every check that reads the message
-(night-recall zz-fix, SQC engine-spike, night-sec-refs).
+line. Before ``delfin/agent/commit_policy.py`` the land stage carried its own
+copies of the co-author and model expressions and composed the line with its
+own f-string, CI's ``.github/ci/pr_hygiene.py`` its own ``Agent:`` expression,
+and nothing pinned the two against each other.
 
-RED on ``origin/main`` for the reason each test names:
-``delfin/agent/commit_policy.py`` and ``scratch/api_client.patch`` are not
-there yet, so every test that reads the shared definition or the producer
-patch fails at the import/assert. The control tests (a plain commit stays
-clean; pr_hygiene still refuses what it always refused) pass on both trees.
+A member's commits are squashed before they are published, so the stage asks
+of them only whom they credit (``coauthor_refusal``); the message it composes
+must pass the whole rule (``message_refusal``). The bash commit path's own
+``Agent: <run>/<member>`` label is therefore not refused on a member branch --
+every member commit carries it -- and is dropped by the squash.
+
+RED on ``origin/main`` for the reason each test names: the module is absent
+there, so every test that reads the shared definition fails at its first use
+of it. The controls (pr_hygiene still refuses what it always refused) pass on
+both trees.
 
 What each test drives is the REAL component, not a copy of its logic:
-* the patched producer runs in a child process whose PYTHONPATH is a tree
-  assembled from ``git archive HEAD delfin`` plus the branch's
-  ``scratch/api_client.patch`` applied with ``git apply`` -- the same patch a
-  person applies, checked against the real file, then imported and called;
 * ``pr_hygiene`` is loaded the way its CI job runs it (a file-path import of
   the script) and its regex is compared with the policy's, expression to
   expression;
 * the prompt block is asked through ``PromptLoader`` itself;
-* the land stage is asked through ``land.squash_message`` on a real throwaway
-  repository, the way the lander asks it.
+* the land stage is asked through ``land.squash_message`` and
+  ``land.signers_refusal`` on a real throwaway repository, the way the lander
+  asks it.
 """
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
-from conftest import child_env
 
 try:
     from delfin.agent import commit_policy as policy
@@ -46,7 +41,6 @@ except ImportError:  # base: the module this package adds does not exist there
     policy = None
 
 REPO = Path(__file__).resolve().parents[1]
-PATCH = REPO / "tests" / "fixtures" / "api_client_producer.patch"
 HYGIENE = REPO / ".github" / "ci" / "pr_hygiene.py"
 
 AGENT_ADDR = "330454853+delfin-agent@users.noreply.github.com"
@@ -60,94 +54,6 @@ def _load_hygiene():
 
 
 H = _load_hygiene()
-
-
-# ---------------------------------------------------------------------------
-# The producer: what the commit path appends
-# ---------------------------------------------------------------------------
-
-def test_the_commit_path_appends_nothing_the_pr_step_refuses(tmp_path):
-    """A member-style commit through the REAL commit path passes pr_hygiene.
-
-    On ``origin/main`` this is RED at the first assert: the producer patch
-    the package promises a person is not in that tree. On the branch it
-    assembles the branch's own patch onto the real ``api_client.py`` (``git
-    apply``, no repo needed), imports the patched module in a child process,
-    and asks it what the commit path appends when a swarm label is set --
-    the situation that made members reach for commit-tree. The failing
-    input is exactly that situation: ``DELFIN_AGENT_LABEL`` set; the answer
-    must be ONE co-author line and no ``Agent:`` line.
-    """
-    assert PATCH.exists(), (
-        f"{PATCH} is missing: the producer of the Agent: line lives in the "
-        "protected api_client.py, and the package ships its change as this "
-        "patch for a person to apply")
-
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    # The delfin/ tree copied from REPO: this test must run in a plain
-    # `git archive` copy too, where no git repository exists to archive
-    # from (git archive HEAD delfin exits 128 there). The tree the proof
-    # needs is the package source itself; copying it works in both shapes.
-    # A few sources carry permission bits the sandbox refuses (the cage's
-    # secret deny-list: a credentials module, wedell config envs) -- the
-    # copy skips those per file instead of failing, and says so, so the
-    # proof stays fail-closed about what it could not read.
-    skipped = []
-    def _copy2(src, dst):
-        try:
-            return shutil.copy2(src, dst)
-        except PermissionError:
-            skipped.append(str(src))
-            return dst
-    shutil.copytree(REPO / "delfin", tree / "delfin", copy_function=_copy2)
-    assert not skipped or all(
-        "credentials" in s or s.endswith(".env") for s in skipped), (
-        f"copy skipped unreadable files outside the cage's deny-list: {skipped}")
-    # The patch a person applies, checked against the real file: if the
-    # producer moves under it, this refuses loudly instead of rotting.
-    subprocess.run(["git", "apply", "-p1", str(PATCH)], cwd=tree, check=True)
-
-    # conftest.child_env: the child's ~/.delfin sinks follow a private HOME,
-    # no credential crosses the process boundary (the suite's in-memory
-    # redirects stop at it). PYTHONPATH and the label are this test's own.
-    env = {**child_env(tmp_path),
-           "PYTHONPATH": str(tree),
-           "DELFIN_AGENT_LABEL": "wave-cpl/member-1 via provider-x"}
-    code = (
-        "import delfin.agent.api_client as A;"
-        "A.set_commit_trailer_model('model-alpha');"
-        "print(A._commit_trailer_value())"
-    )
-    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
-                         env=env, capture_output=True, text=True, timeout=180)
-    assert out.returncode == 0, out.stderr[-2000:]
-    value = out.stdout.strip()
-    assert "\n" not in value, (
-        f"the commit path still appends more than one line: {value!r}")
-    assert value == policy.coauthor_line(("model-alpha",), AGENT_ADDR), value
-    # And the message it produces passes CI's PR step.
-    msg = "Fix the thing\n\n" + value + "\n"
-    assert H.problems([("a" * 40, msg)], "") == []
-
-
-def test_the_producer_patch_names_only_the_trailer_change():
-    """The shipped hunk touches exactly the trailer producer, nothing else.
-
-    A person applies this file unseen; its scope must be checkable without
-    reading 19k lines. RED on the base with the same reason as the test
-    above: the patch file is not there."""
-    assert PATCH.exists(), f"{PATCH} is missing"
-    text = PATCH.read_text(encoding="utf-8")
-    hunks = [ln for ln in text.splitlines() if ln.startswith("@@ ")]
-    assert len(hunks) == 1, f"the patch must be exactly one hunk: {hunks}"
-    assert "_commit_trailer_value" in text
-    assert "commit_policy.coauthor_line" in text
-    # The hunk REMOVES the Agent: line and adds no new one.
-    removed = [ln[1:] for ln in text.splitlines() if ln.startswith("-")]
-    added = [ln[1:] for ln in text.splitlines() if ln.startswith("+")]
-    assert any("Agent: {label}" in ln for ln in removed), removed
-    assert not any(ln.strip().startswith("Agent:") for ln in added), added
 
 
 # ---------------------------------------------------------------------------
@@ -275,28 +181,12 @@ def test_strip_and_publish_keep_exactly_one_line():
     assert "Someone Else" not in out
 
 
-def test_land_refuses_a_commit_that_carries_two_coauthor_lines(tmp_path,
-                                                               monkeypatch):
-    """A branch whose commit carries TWO Co-Authored-By lines is refused.
-
-    RED on the base for the reason it names: ``land.signers_refusal`` read the
-    co-author lines one at a time there, and a doubled line passed line by
-    line -- crediting one commit to two contributors, exactly what the bash
-    commit path produces when it appends its trailer to a message that
-    already ended with one. The check is the MESSAGE-level rule the policy
-    module owns (``first_refusal``); this mutant-gap test drives it through
-    the real land stage over a real throwaway repository, the way the lander
-    asks it. The input that makes it fail: a second ``Co-Authored-By`` line
-    naming another account -- with the check removed, ``signers_refusal``
-    answers ``""`` and this test fails on ``refusal != ""``.
-    """
-    import subprocess
-
+def _member_repo(tmp_path, monkeypatch, message: str):
+    """A throwaway branch with one member commit carrying ``message``."""
     from delfin.agent.swarm import land as land_mod
     person = "person@example.invalid"
     monkeypatch.setattr(land_mod, "identity_email", lambda: person)
     monkeypatch.setattr(land_mod, "coauthor_email", lambda: AGENT_ADDR)
-
     repo = tmp_path / "wt"
     repo.mkdir()
 
@@ -308,54 +198,65 @@ def test_land_refuses_a_commit_that_carries_two_coauthor_lines(tmp_path,
     _git("config", "user.name", "person")
     _git("config", "user.email", person)
     (repo / "f.txt").write_text("x\n")
-    _git("add", "-A")
+    _git("add", "f.txt")
     _git("commit", "-qm", "base")
-    _git("commit", "--allow-empty", "-qm",
-         "work\n\nCo-Authored-By: DELFIN-Agent (m) <" + AGENT_ADDR + ">\n"
-         "Co-Authored-By: Someone Else <9+other@users.noreply.github.com>")
-    refusal = land_mod.signers_refusal(repo, "HEAD~1")
-    assert refusal != "", (
-        "signers_refusal accepted a doubled Co-Authored-By line; the "
-        "message-level check the policy module owns was skipped")
-    assert "2 Co-Authored-By lines" in refusal, refusal
-    # the control: the same commit with ONE correct line passes cleanly
-    _git("commit", "--amend", "--allow-empty", "-qm",
-         "work\n\nCo-Authored-By: DELFIN-Agent (m) <" + AGENT_ADDR + ">")
-    assert land_mod.signers_refusal(repo, "HEAD~1") == "", "one-line commit refused"
+    _git("commit", "--allow-empty", "-qm", message)
+    return land_mod, repo
 
 
-def test_coauthor_email_returns_the_configured_account(monkeypatch):
-    """``coauthor_email()`` answers the CONFIGURED account, not the packaged
-    default, when a setting exists -- and the packaged default when none does.
+def test_land_refuses_a_member_commit_crediting_another_account(tmp_path,
+                                                                monkeypatch):
+    """A second co-author line naming ANOTHER account is refused by number.
 
-    Mutation gap this closes: ``negate_condition`` on ``if not email:`` (the
-    fallback branch in ``coauthor_email``) flips the branch so a configured
-    address is overwritten by the packaged default; every caller then checks
-    the account the person never set. The input that makes it fail: a
-    configured ``commit_coauthor_email`` different from the packaged default
-    -- with the branch flipped, this test fails on ``email != CONFIGURED``.
+    The input that makes it fail: the foreign line; with the per-line check
+    removed ``signers_refusal`` answers ``""``. Control: the same commit with
+    the agent's line alone passes.
     """
-    if policy is None:  # base: the module this package adds does not exist
-        pytest.fail("commit_policy missing on base; coauthor_email unresolved")
+    agent = "Co-Authored-By: DELFIN-Agent (m) <" + AGENT_ADDR + ">"
+    land_mod, repo = _member_repo(
+        tmp_path, monkeypatch,
+        "work\n\n" + agent + "\n"
+        "Co-Authored-By: Someone Else <9+other@users.noreply.github.com>")
+    refusal = land_mod.signers_refusal(repo, "HEAD~1")
+    assert "account number 9," in refusal, refusal
+    subprocess.run(["git", "-C", str(repo), "commit", "--amend",
+                    "--allow-empty", "-qm", "work\n\n" + agent],
+                   check=True, capture_output=True)
+    assert land_mod.signers_refusal(repo, "HEAD~1") == ""
 
-    from delfin.agent import prompt_loader  # noqa: F401  (import path check)
-    configured = "configured-account@example.invalid"
-    default = "default-account@example.invalid"
 
-    monkeypatch.setattr("delfin.user_settings.load_settings",
-                        lambda: {"agent": {"commit_coauthor_email":
-                                           configured}})
-    monkeypatch.setattr("delfin.user_settings.DEFAULT_SETTINGS",
-                        {"agent": {"commit_coauthor_email": default}})
-    assert policy.coauthor_email() == configured, (
-        "coauthor_email answered the packaged default for a configured "
-        "account -- the fallback branch fired when it must not")
+def test_a_member_commit_from_the_bash_path_lands_with_one_clean_line(
+        tmp_path, monkeypatch):
+    """The shape every member commit has -- the bash path's co-author line,
+    appended to a message that already carried one, plus its ``Agent:``
+    label -- is not refused on the member branch, and the message the stage
+    publishes from it carries exactly one line and no label.
 
-    monkeypatch.setattr("delfin.user_settings.load_settings",
-                        lambda: {"agent": {}})
-    assert policy.coauthor_email() == default, (
-        "coauthor_email answered nothing for an unset account -- the "
-        "fallback to the packaged default did not fire")
+    Refusing it at ``signers_refusal`` would refuse every swarm branch: the
+    commit path writes the label whenever ``DELFIN_AGENT_LABEL`` is set,
+    which ``wave._launch`` sets for every member.
+    """
+    agent = "Co-Authored-By: DELFIN-Agent (model-alpha) <" + AGENT_ADDR + ">"
+    land_mod, repo = _member_repo(
+        tmp_path, monkeypatch,
+        "work\n\n" + agent + "\n" + agent + "\n"
+        "Agent: wave-cpl/member-1 via provider-x\n")
+    assert land_mod.signers_refusal(repo, "HEAD~1") == ""
+    monkeypatch.chdir(repo)
+    published, why = land_mod.squash_message(repo, "HEAD~1", "Add a thing")
+    assert why == "", why
+    assert policy.message_refusal(published, AGENT_ADDR) == ""
+    assert published.lower().count("co-authored-by") == 1, published
+    assert "Agent:" not in published
+
+
+def test_message_refusal_refuses_a_doubled_agent_line():
+    """Two agent lines pass line by line and credit one commit twice: the
+    published-message rule refuses them as a whole."""
+    agent = policy.coauthor_line(("m",), AGENT_ADDR)
+    why = policy.message_refusal("t\n\n" + agent + "\n" + agent, AGENT_ADDR)
+    assert "2 Co-Authored-By lines" in why, why
+    assert policy.message_refusal("t\n\n" + agent, AGENT_ADDR) == ""
 
 
 def test_message_refusal_runs_line_checks_over_each_coauthor_line():

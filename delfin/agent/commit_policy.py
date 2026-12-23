@@ -1,51 +1,42 @@
-"""One trailer policy for every commit an agent writes (package cpl).
+"""One trailer policy for the commits the swarm publishes (package cpl).
 
-The wave measured what a split policy costs. The bash commit path
-(``api_client._commit_trailer_value``) appends ``Co-Authored-By: DELFIN-Agent
-(<model>) <addr>`` plus an ``Agent: <label>`` line; CI's PR step
-(``.github/ci/pr_hygiene.py``) refuses any ``Agent:`` trailer; the land stage
-drops the co-author lines and composes one; the swarm delivery rule forbids
-the ``Agent:`` line the producer itself writes. A member caught between a
-commit path that writes what the checkers refuse built its commits with
-``git commit-tree`` / ``git update-ref`` -- plumbing that sidesteps the
-commit path and, with it, the trailer, the signers check and every stage
-that reads the message (night-recall zz-fix, SQC engine-spike,
-night-sec-refs). The fix is one definition the producers and checkers agree
-on, which is this module.
-
-The policy, in one sentence: a published commit message carries exactly one
+The rule, in one sentence: a published commit message carries exactly one
 ``Co-Authored-By: DELFIN-Agent (<models>) <address>`` line -- the models in
 its parentheses are how the writing model stays in the record -- and no
 ``Agent:`` line.
 
+A member's own commits are not published as they are: the bash commit path
+(``api_client._commit_trailer_value``) appends the co-author line and an
+``Agent: <run>/<member>`` label, and the land stage squashes the branch into
+one message it composes here (:func:`publish_message`). So the land stage
+asks two different questions, and this module answers both:
+
+* of the member's commits, only WHO they credit (:func:`coauthor_refusal`):
+  a co-author line naming any account but the agent's is refused, while the
+  label and a doubled agent line are dropped by the squash, not refused;
+* of the message it publishes, the whole rule (:func:`message_refusal`),
+  which the composed message must pass before it is pushed.
+
 What lives here:
 
 * :func:`coauthor_line` -- the one line, formatted;
-* :func:`coauthor_email` -- the agent account's address, read through
-  DELFIN's settings loader with the packaged default, ``""`` only when even
-  that cannot be read (callers then fail closed, as each already did);
-* :func:`line_refusal` -- why one co-author line is not the agent account's;
-  the NUMBER in the address decides the forge credit, not the spelling;
+* :func:`line_refusal` / :func:`coauthor_refusal` -- why a co-author line is
+  not the agent account's; the NUMBER in the address decides the forge
+  credit, not the spelling;
+* :func:`message_refusal` -- the whole published-message rule;
 * :func:`model_names` -- the models the branch's commits name, so the land
   line can name them all;
 * :data:`AGENT_TRAILER_RE` / :func:`has_agent_trailer` -- no ``Agent:``
   trailer is part of the same rule;
 * :func:`strip_coauthor` / :func:`publish_message` -- the message a squash
-  merge publishes: the text with every co-author line dropped, and exactly
-  one appended.
+  merge publishes: the text with every co-author and ``Agent:`` line
+  dropped, and exactly one co-author line appended.
 
-``.github/ci/pr_hygiene.py`` keeps its own copy of the two expressions
+``.github/ci/pr_hygiene.py`` keeps its own copy of the ``Agent:`` expression
 because CI's job checks out ``.github/ci`` alone (ci.yml sparse-checkout) and
-cannot import this module; ``tests/
-test_one_trailer_policy_across_every_commit_path.py`` pins that copy against
-these definitions, so a drift fails the suite rather than the PR step.
-
-Producers that read this module: the land stage (``swarm/land.py``) and the
-prompt's attribution block (``prompt_loader``). The bash commit path is
-protected against agent edits (``api_client`` is in
-``_DEFAULT_PATH_PROTECTED_GLOBS``); its change -- dropping the ``Agent:``
-line -- ships as ``scratch/api_client.patch`` with this branch, and the
-``scratch`` file is pinned by the same test so the hunk cannot rot silently.
+cannot import this module; ``tests/test_one_trailer_policy.py`` pins that copy
+against :data:`AGENT_TRAILER_RE`, so a drift fails the suite rather than the
+PR step.
 """
 from __future__ import annotations
 
@@ -74,38 +65,16 @@ MODEL_TRAILER_RE = re.compile(
 _MODEL_CHARS = re.compile(r"[^A-Za-z0-9._/:+-]")
 
 
-def coauthor_email() -> str:
-    """The address the agent's one line must carry, or ``""`` when unreadable.
-
-    ``agent.commit_coauthor_email`` through DELFIN's own loader, falling back
-    to the packaged default: the same resolution the bash executor used, so
-    the gate and the commits it checks cannot disagree about which account is
-    meant. Fail-closed: a settings store that cannot be read answers ``""``,
-    and the land callers refuse rather than credit nobody.
-    """
-    try:
-        from delfin.user_settings import DEFAULT_SETTINGS, load_settings
-        agent = (load_settings() or {}).get("agent") or {}
-        email = str(agent.get("commit_coauthor_email", "") or "").strip()
-        if not email:
-            email = str((DEFAULT_SETTINGS.get("agent") or {})
-                        .get("commit_coauthor_email", "") or "").strip()
-        return email
-    except Exception:  # fail-closed: '' makes the callers say 'no account configured'
-        return ""
-
-
-def coauthor_line(models: "tuple[str, ...] | list[str]" = (),
-                  email: str = "") -> str:
+def coauthor_line(models: "tuple[str, ...] | list[str]", email: str) -> str:
     """The one co-author line: ``Co-Authored-By: DELFIN-Agent (<models>) <addr>``.
 
     ``models`` empty leaves the parentheses off (a commit whose writer named
-    no model); ``email`` empty calls :func:`coauthor_email` -- a caller that
-    checked the account already passes it explicitly.
+    no model). ``email`` is the account the caller already checked
+    (``land.coauthor_email``, which answers ``""`` and refuses when none is
+    configured); this module reads no settings of its own.
     """
-    email = (email or coauthor_email()).strip()
     who = AGENT_NAME + (f" ({', '.join(models)})" if models else "")
-    return f"Co-Authored-By: {who} <{email}>"
+    return f"Co-Authored-By: {who} <{email.strip()}>"
 
 
 def line_refusal(line: str, account: str) -> str:
@@ -138,21 +107,16 @@ def has_agent_trailer(message: str) -> bool:
 
 
 def message_refusal(message: str, account: str) -> str:
-    """Why a whole commit ``message`` breaks the one-attribution rule, or ``""``.
+    """Why a message to be PUBLISHED breaks the one-attribution rule, or ``""``.
 
-    The rule is about the MESSAGE, not about each line on its own, and that is
-    the difference a per-line check cannot make: an ``Agent:`` line is not a
-    co-author line at all, so :func:`line_refusal` answers ``""`` for it, and
-    two co-author lines that both name the agent account pass line by line
-    although they credit one commit to two contributors. Both shapes are what
-    the bash commit path produces on its own -- it appends its trailer to
-    whatever message it is handed, so a message that already ended with one
-    comes out doubled -- which is why the lander and CI's hygiene step have to
-    answer them the same way.
+    The rule is about the whole message, which a per-line check cannot see:
+    an ``Agent:`` line is not a co-author line at all, and two lines that
+    both name the agent account pass line by line although they credit one
+    commit twice. CI's ``pr_hygiene.py`` refuses the first on a pull request;
+    the land stage asks this of the message it composed before it pushes.
 
-    Absence of a co-author line is NOT refused here: a branch may carry
-    commits the person wrote, and the lander's job over them is only to refuse
-    attribution naming somebody else.
+    Absence of a co-author line is NOT refused here: a commit the person wrote
+    alone credits nobody else.
     """
     text = message or ""
     trailer = AGENT_TRAILER_RE.search(text)
@@ -160,28 +124,24 @@ def message_refusal(message: str, account: str) -> str:
         line = text[trailer.start():].splitlines()[0].strip()
         return (f"carries an Agent: trailer ({line[:80]}); it is not part of "
                 "a public commit")
-    found = list(COAUTHOR_RE.finditer(text))
-    if len(found) > 1:
-        return (f"carries {len(found)} Co-Authored-By lines; exactly one names "
+    found = len(COAUTHOR_RE.findall(text))
+    if found > 1:
+        return (f"carries {found} Co-Authored-By lines; exactly one names "
                 "the agent")
-    for match in found:
-        why = line_refusal(match.group(0), account)
-        if why:
-            return why
-    return ""
+    return coauthor_refusal(text, account)
 
 
-def first_refusal(body: str, account: str) -> str:
-    """The first refusal over a ``git log --format=%B%x00`` body, or ``""``.
+def coauthor_refusal(body: str, account: str) -> str:
+    """The first co-author line in ``body`` that credits another account, or ``""``.
 
-    Reading a log's message list is part of the rule, not of the caller: the
-    ``%x00`` separator is what keeps two commits' messages apart (a blank line
-    between them would let one commit's trailer block run into the next), and
-    a caller that split lines instead would never see a whole message -- which
-    is the shape the rule is about.
+    What the land stage asks of a member's commits before it squashes them:
+    who they credit, line by line. An ``Agent:`` label and a second line
+    naming the agent account are not refused here -- the squash drops both
+    and :func:`publish_message` appends the one line -- because every member
+    commit made through the bash commit path carries the label.
     """
-    for message in (body or "").split("\x00"):
-        why = message_refusal(message, account)
+    for match in COAUTHOR_RE.finditer(body or ""):
+        why = line_refusal(match.group(0), account)
         if why:
             return why
     return ""
@@ -224,8 +184,8 @@ def strip_agent_trailer(text: str) -> str:
     return re.sub(r"^[ \t]*Agent:.*$\n?", "", text or "", flags=re.M)
 
 
-def publish_message(text: str, models: "tuple[str, ...] | list[str]" = (),
-                    email: str = "") -> str:
+def publish_message(text: str, models: "tuple[str, ...] | list[str]",
+                    email: str) -> str:
     """The message a squash merge publishes: ``text`` without its co-author
     lines or any ``Agent:`` line, and exactly one co-author line appended --
     the definition the land stage calls.

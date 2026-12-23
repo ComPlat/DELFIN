@@ -51,6 +51,9 @@ from typing import NamedTuple, Optional
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
 from delfin.agent import pre_pr_check as _whole_tree_guards
+#: The ONE trailer policy: this stage checks and composes through it rather
+#: than carrying a second definition of the line.
+from delfin.agent import commit_policy as _policy
 
 HOME = Path.home()
 
@@ -862,11 +865,6 @@ def coauthor_email() -> str:
         return ""
 
 
-#: The ONE trailer policy (delfin/agent/commit_policy.py): this stage checks
-#: against it rather than carrying a second definition of the line.
-from delfin.agent import commit_policy as _policy
-
-
 # ---------------------------------------------------------------------------
 # The proof a branch must carry, and the signers it must have
 # ---------------------------------------------------------------------------
@@ -1426,8 +1424,11 @@ def signers_refusal(wt: Path, base: str) -> str:
     agent = coauthor_email()
     if not agent:
         return "no agent account is configured (agent.commit_coauthor_email)"
-    messages = git(["log", "--format=%B%x00", f"{base}..HEAD"], wt).stdout
-    return _policy.first_refusal(messages, agent)
+    # Who the commits credit, line by line. The bash commit path's Agent:
+    # label and a doubled agent line are not refused here: the squash drops
+    # them, and squash_message checks the message it publishes as a whole.
+    messages = git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout
+    return _policy.coauthor_refusal(messages, agent)
 
 
 def _harness_secrets() -> tuple[list[str], bool]:
@@ -1878,7 +1879,11 @@ def squash_message(wt: Path, base: str, title: str, msg: str = "", *,
     host = (socket.gethostname() or "").split(".")[0].strip()
     if len(host) > 3 and re.search(r"\b%s\b" % re.escape(host), text, re.I):
         return "", f"the message the lander proposes names this site ({host})"
-    return _policy.publish_message(text, models, agent), ""
+    published = _policy.publish_message(text, models, agent)
+    why = _policy.message_refusal(published, agent)
+    if why:
+        return "", f"the message the lander composed {why}"
+    return published, ""
 
 
 def trailer_models(wt: Path, base: str) -> list[str]:
