@@ -94,7 +94,8 @@ def test_doctor_calls_the_missing_isolation_missing_not_broken(on_windows):
     assert "do not start here" in result.detail
 
 
-def test_the_tool_check_works_without_the_resource_module():
+def test_the_tool_check_works_without_the_resource_module(tmp_path):
+    from conftest import child_env
     code = ("import sys; sys.modules['resource'] = None\n"
             "from delfin import qm_health as q\n"
             "f = next(v for k, v in vars(q).items() if callable(v) and "
@@ -102,6 +103,7 @@ def test_the_tool_check_works_without_the_resource_module():
             "'stack_soft' in str(v.__code__.co_consts))\n"
             "assert f({})['stack_soft'] is None\n")
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True,
+                   env=child_env(tmp_path) | {"PYTHONPATH": str(ROOT)},
                    timeout=60)
 
 
