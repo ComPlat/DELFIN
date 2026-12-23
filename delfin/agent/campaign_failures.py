@@ -684,25 +684,19 @@ def halt_findings(tables: Sequence[FailureTable],
 
 
 def calc_policy_gate(geometry_or_smiles: Any, work_dir: Any) -> str:
-    """Ask the calculation policy about the xTB run about to start.
+    """The campaign loop's launch gate: may this xTB run start?
 
-    Same fail-closed shape as ``delfin/chemdarwin/cli.py::_policy_gate``
-    (the policy must recognise a calculation AND admit it; an
-    unanswerable question is a refusal). Returns "" when the launch is
-    admitted, else the refusal text, which the campaign loop classifies
-    as a skip (policy denial or resource refusal).
+    Returns "" when the launch is admitted, else the refusal text, which
+    :func:`classify_launch_problem` reads as a skip (policy denial or
+    resource refusal) because the text names the policy.
+
+    The question itself lives once, in
+    :func:`delfin.agent.calc_policy.judge_xtb_launch` (project rule
+    2026-12-05); this wrapper is the campaign's name for it. The loop
+    hands it a candidate SMILES, which is no geometry file, so the
+    pre-check admits and the launch is judged where the geometry exists
+    -- see that function for why a line with no input file is not
+    judged here.
     """
-    import shlex
-    from pathlib import Path
-    try:
-        from delfin.agent import calc_policy
-        segment = (f"xtb {shlex.quote(str(Path(str(geometry_or_smiles)).resolve()))} "
-                   f"--gfn 2 --namespace "
-                   f"{shlex.quote(str(Path(work_dir).resolve()))}")
-        verdict = calc_policy.judge_command(
-            [segment], Path(work_dir).resolve(), lambda _seg: True)
-    except Exception as exc:  # noqa: BLE001 -- unanswered question refuses
-        return f"the calculation policy could not be asked: {exc}"
-    if verdict.calculation and verdict.admit:
-        return ""
-    return verdict.reason or "not admitted by the calculation policy"
+    from delfin.agent import calc_policy
+    return calc_policy.judge_xtb_launch(geometry_or_smiles, work_dir)

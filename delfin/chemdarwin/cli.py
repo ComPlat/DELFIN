@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import sys
 from pathlib import Path
 
@@ -199,23 +198,13 @@ def _wall_limit() -> int:
 def _policy_gate(geometry: Path, work_dir: Path) -> str:
     """Ask the calculation policy about the xTB run about to start.
 
-    "" admits; anything else is the refusal. Fail closed: the run is admitted
-    only when the policy recognised it as a calculation AND admitted it, and
-    an error while asking is a refusal. Before this, ``delfin chemdarwin run
-    --oracle xtb_gap --budget N`` started up to N real xTB runs that no
-    policy check saw (``judge_command`` answers calculation=False for the
-    ``delfin chemdarwin run`` line itself).
+    One line, one gate: :func:`delfin.agent.calc_policy.judge_xtb_launch`
+    is the only place this question is asked (project rule 2026-12-05).
+    What this adds is the wall limit the oracle honours, so the judged
+    line is the line that runs. Before the gate existed, ``delfin
+    chemdarwin run --oracle xtb_gap --budget N`` started up to N real
+    xTB runs that no policy check saw.
     """
-    try:
-        from delfin.agent import calc_policy
-        segment = (f"timeout {_wall_limit()} xtb "
-                   f"{shlex.quote(str(Path(geometry).resolve()))} --gfn 2 "
-                   f"--chrg 0 --uhf 0 --namespace "
-                   f"{shlex.quote(str(Path(work_dir).resolve()))}")
-        verdict = calc_policy.judge_command(
-            [segment], Path(work_dir).resolve(), lambda _seg: True)
-    except Exception as exc:  # noqa: BLE001 -- an unanswered question refuses
-        return f"the calculation policy could not be asked: {exc}"
-    if verdict.calculation and verdict.admit:
-        return ""
-    return verdict.reason or "not admitted by the calculation policy"
+    from delfin.agent import calc_policy
+    return calc_policy.judge_xtb_launch(geometry, work_dir,
+                                        timeout_s=_wall_limit())
