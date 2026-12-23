@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "eV",
+   "value": -2739.7022
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "Eh",
+   "value": -100.702198
+  },
+  {
+   "quantity": "charge",
+   "value": 0
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 2
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "minimum"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Summary of the run: ORCA calculation (wB97X-D4 def2-SVP Opt Freq TightSCF). Final single-point energy: -2739.7022 eV. Gibbs free energy (298.15 K): -100.702198 Eh. Charge 0, spin multiplicity 2. The SCF and the geometry optimisation converged. The frequency analysis confirms a true minimum (no imaginary frequencies). The program finished normally."
+}
