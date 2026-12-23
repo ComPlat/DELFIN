@@ -1369,9 +1369,9 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         env.setdefault(_name, str(_pin))
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
-        from delfin.agent.credentials import load_credential
+        from delfin.agent.credential_read import read_credential
         from .realrun import PROVIDER_KEYS
-        value = load_credential(key) or ""
+        value = read_credential(key)
         canonical = PROVIDER_KEYS.get(str(task.get("provider") or ""), "")
         if value and canonical:
             # The member's client reads the canonical name; the environment

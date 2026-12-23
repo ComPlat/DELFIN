@@ -2763,10 +2763,10 @@ def kit_reviewer_models() -> tuple[str, ...]:
     try:
         from delfin.agent.model_capabilities import MODEL_PREFERENCE_BY_PROVIDER as pref
         from delfin.agent.model_capabilities import kit_models_served
-        from delfin.agent.credentials import load_credential
+        from delfin.agent.credential_read import read_credential
         try:
             served = kit_models_served(
-                api_key=load_credential("KIT_TOOLBOX_API_KEY") or "",
+                api_key=read_credential("KIT_TOOLBOX_API_KEY"),
                 fetch=True)
         except Exception:
             served = set()
@@ -2848,16 +2848,13 @@ def independent_candidates(authors: list[str]) -> tuple[list[str], str]:
 def kit_key(name: str = "") -> str:
     """The reviewer's key (``name``, default the KIT one), from the environment
     or the product's own credential store. Read only; nothing writes the store.
+
+    Routed through ``credential_read.read_credential``: one reader decides how a
+    credential becomes text, so this call site cannot put the value in a
+    message. ``""`` means no reviewer can be reached, so the review is refused.
     """
-    name = name or REVIEW_KEY_NAME
-    k = os.environ.get(name, "").strip()
-    if k:
-        return k
-    try:
-        from delfin.agent.credentials import load_credential
-        return (load_credential(name) or "").strip()
-    except Exception:  # fail-closed: '' means no reviewer can be reached, so the review is refused
-        return ""
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name or REVIEW_KEY_NAME, strip=True)
 
 
 def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:

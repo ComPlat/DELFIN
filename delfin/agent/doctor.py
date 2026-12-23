@@ -182,10 +182,10 @@ def _stale_documents(index: dict) -> list[str]:
 
 def _check_credentials(ctx: dict) -> list[dict]:
     """Which providers have keys — presence only, values never shown."""
-    from .credentials import load_credential
+    from .credential_read import read_credential
 
     have = [label for label, name in _PROVIDER_KEYS
-            if bool(load_credential(name))]
+            if bool(read_credential(name))]
     missing = [label for label, _ in _PROVIDER_KEYS if label not in have]
     if not have:
         return [_row(
