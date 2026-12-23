@@ -123,7 +123,18 @@ def test_each_value_is_under_its_own_header(tmp_path, monkeypatch,
 
 
 def test_the_selector_offers_every_stage_delfin_writes(tmp_path):
-    panel, _calc_dir = _panel(tmp_path)
+    # Measured on a root with no runs: a scan that discovers nothing keeps
+    # the static default (an empty root cannot refresh the options), so
+    # this pins the widget's default -- every stage DELFIN's pipeline
+    # writes, in its own order -- without racing the startup scan thread.
+    # What a scan DOES offer over real runs is pinned by
+    # tests/test_the_stage_selector_offers_what_the_run_has.py.
+    empty = tmp_path / "empty_roots"
+    empty.mkdir()
+    panel = tab.ResultsOverviewPanel(_Ctx(str(empty)))
+    scan = getattr(panel, "_scan_thread", None)
+    if scan is not None:
+        scan.join(10)
     assert tuple(panel._stage_select.options) == (
         "initial", "ox_step_1", "ox_step_2", "ox_step_3",
         "red_step_1", "red_step_2", "red_step_3")
