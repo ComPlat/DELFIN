@@ -187,19 +187,31 @@ def test_no_roster_offers_an_embedding_or_image_model():
 
 
 @pytest.mark.parametrize("served", [
-    {"kit.glm-5.3-flash"},          # exactly one, and it IS the primary
-    {"kit.deepseek-v4-flash"},      # exactly one, a different one
+    {"kit.glm-5.3-flash"},          # exactly one, and it IS the actor's
+    {"kit.deepseek-v4-flash"},      # exactly one, the actor's too
 ])
-def test_one_served_model_decides_alone(served):
-    """An allow needs two families only where two exist. With one, the
-    primary decides -- otherwise nothing could ever be allowed."""
+def test_an_actor_family_alone_is_no_judge(served):
+    """The judge is never the actor's model or family. A roster holding only
+    the actor's family answers "" -- no independent judge -- and the gate
+    asks the person instead of letting that family judge itself."""
     primary = mc.classifier_choice(
         served=served, session_model=next(iter(served)),
         cfg_model="kit.deepseek-v4-flash", cfg_explicit=False)
-    chain = mc.classifier_confirmation(
-        served=served, primary=primary, cfg_model="kit.deepseek-v4-flash")
+    assert primary == "", "the actor's own family was named as its judge"
 
-    assert primary, "there is still a classifier"
+
+def test_one_served_model_of_another_family_decides_alone():
+    """Exclusion is by family, not "any single model is refused": one served
+    model of another family is still the judge, with no second family to
+    confirm -- otherwise nothing could ever be allowed."""
+    served = {"kit.glm-5.3-flash"}
+    primary = mc.classifier_choice(
+        served=served, session_model="kit.deepseek-v4-flash",
+        cfg_model="kit.deepseek-v4-flash", cfg_explicit=False)
+    chain = mc.classifier_confirmation(
+        served=served, primary=primary, cfg_model="kit.deepseek-v4-flash",
+        session_model="kit.deepseek-v4-flash")
+    assert primary == "kit.glm-5.3-flash"
     assert tuple(chain) == (), (
         "a second family was asked for although only one model is served; "
         "every allow would then wait for a verdict that cannot come")
