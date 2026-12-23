@@ -159,8 +159,14 @@ bash DELFIN/delfin/installers/install_agent.sh --model kit.<id> --provider kit
 
 **PyPI install:**
 ```bash
-pip install delfin-complat
+pip install "delfin-complat[full]"
 ```
+
+Since 1.5.0 a bare `pip install delfin-complat` is the **agent only** — the
+CLI, the dashboard's agent tab, no chemistry. The calculations, structure
+building and reports need the chemistry stack: `delfin-complat[chem]` for
+the stack, `delfin-complat[full]` for stack + agent + documents (the set
+the bare install used to resolve), as above.
 
 **Development install (from source):**
 ```bash
@@ -168,10 +174,10 @@ git clone https://github.com/ComPlat/DELFIN.git
 cd DELFIN
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]"
+pip install -e ".[full,dev]"
 ```
 
-All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) are installed automatically. This exposes the console command **`delfin`** and enables `python -m delfin`.
+All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) come with the `[full]` extra and are installed by the line above. A source checkout without extras is agent-only: the `delfin`, `delfin-manta`, `delfin-build` and `delfin-voila` commands say so and name `pip install "delfin-complat[chem]"`. This exposes the console command **`delfin`** and enables `python -m delfin`.
 
 PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the Word and ESD reports; without it those pictures are skipped with a notice in the log and everything else works. Install it with the `pymol` extra, `pip install "delfin-complat[pymol]"` (or `-e ".[pymol]"` from source). Its PyPI wheels need glibc 2.35 or newer, so on RHEL 9 and its clones (glibc 2.34, the usual HPC login nodes) the extra does not resolve; leave it out there.
 
@@ -182,7 +188,7 @@ PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the
 ```bash
 python -m venv .venv          # with a Python 3.12 interpreter
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]" -c env/reference-environment.lock
+pip install -e ".[full,dev]" -c env/reference-environment.lock
 ```
 
 A byte-identical rebuild of published structures is only to be expected in this environment. The C math library belongs to it as well: the structures are built with the `libm` of glibc 2.34 (RHEL 9); another glibc rounds a few transcendental functions differently in the last digit at rare arguments, so a handful of systems can come out different. CI installs it on every push (job *reference environment* in `.github/workflows/ci.yml`) and runs the MANTA tests in it, so the file keeps resolving and the construction keeps passing there. The file pins the closure and nothing else, which is a security property as much as a tidiness one: a constraint applies to any package pip installs anyway, so a pin here fixes a version for whoever follows this section. Until 2026-11-20 the file was `pip freeze --all` of the build interpreter, and installing against it held urllib3, cryptography, requests and seven more at the versions of that day — 59 known advisories across 14 distributions, none of them a package that computes a coordinate. The full freeze is kept as a record in [`env/reference-environment-interpreter.txt`](env/reference-environment-interpreter.txt), which is not installed with, and the pins are audited on a schedule (`.github/workflows/audit.yml`). The construction does not use PyMOL, so the rebuild is the same with or without the `pymol` extra.
@@ -260,7 +266,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | SMILES/XYZ input, 3D preview and editor, converter choice (`QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`), `BUILD COMPLEX`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `SUBMIT FUKUI`, `SUBMIT ONLY GOAT`, `SUBMIT DELFIN + CO2`, `VALIDATE CONTROL` |
+| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -458,7 +464,7 @@ rxembed, Molassembler and MetalloGen are installed like epic-MACE, each into an 
 
 epic-MACE (Chernyshov & Pidko, *J. Chem. Theory Comput.* 2024, 20, 2313; [EPiCs-group/epic-mace](https://github.com/EPiCs-group/epic-mace), GPL-3.0) needs Python 3.7 and RDKit 2020.09, so it is never installed beside DELFIN: `python -m delfin.installer --install epic-mace` (or `install.sh --only epic-mace`, or the Install button in Settings) builds an environment of its own with micromamba under `~/.delfin/ai_tools/.mamba_env/epic_mace` (from the pinned GitHub commit efb5778e, which adds hapto ligands and the TET/SPY/TBP/SAN geometries to the octahedron and square of the PyPI release), and DELFIN calls it there as an external program; `DELFIN_MACE_PYTHON` points it to another interpreter. The geometry follows from the number of donor sites (a hapto ligand is one site): OH for 6, SP + TET for 4, SPY + TBP for 5, SAN for two hapto ligands. Every stereomer (enantiomers kept) gets ten conformers; MACE has no random seed, so two builds can differ.
 
-In the Submit tab the same choice appears as the converter dropdown, next to `BUILD COMPLEX` (stepwise assembly using ORCA's `%DOCKER`, submitted as a job) and the `CONVERT SMILES`, `QUICK CONVERT SMILES` and `CONVERT SMILES + UFF` buttons of the structure editor.
+In the Submit tab the same choice is the Method dropdown of step 2 with its one `BUILD` button; on a login node the metal-complex constructors also offer to build in the submitted job (`smiles_converter`).
 
 For many SMILES at once -- a list of `ID;SMILES` lines, up to hundreds of thousands -- `delfin cluster` builds with MANTA, Architector, molSimplify, epic-MACE, rxembed, Molassembler or MetalloGen as a sharded, resumable Slurm array (or shard by shard on a workstation) and merges the result into one multi-frame xyz archive, with code and environment recorded for reproduction: see [docs/CONSTRUCTION_BATCH.md](docs/CONSTRUCTION_BATCH.md).
 
@@ -480,17 +486,36 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 **What MANTA is for:** starting geometries, not production geometries. The output is a constructive geometry of roughly force-field quality — correct in topology and coordination, not xTB- or DFT-accurate.
 
-**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The driver module, its working directory and the `delfin-guppy` / `delfin-guppy-batch` commands still carry the GUPPY name.
+**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The sampling module behind `smiles_converter=MANTA` still carries the GUPPY name; the separate `delfin-guppy` / `delfin-guppy-batch` commands are gone.
 
 ### WEDDELL
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
 
+`delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
+
+### Crystal tables
+
+MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.
+
+**All such tables live in one folder:** `~/.delfin/crystal_tables/`, or any folder named by `DELFIN_CRYSTAL_TABLES_DIR`. It has three subfolders: `manta/`, `weddell/` and `ranking/`.
+
+**Which table a run reads:**
+- An individual variable (`DELFIN_FRAME_REALISM_TABLE`, `WEDDELL_CALIBRATION_DIR`, ...) wins over the folder.
+- Without a folder, DELFIN reads its shipped COD tables, exactly as before.
+
+**Commands:**
+- `delfin crystal-tables status` shows which tables are in use.
+- `delfin crystal-tables build --csd-export DIR --out DIR --source-label TEXT` builds a folder from your own CSD export, with a manifest.
+- `delfin crystal-tables verify DIR` checks a folder against the published checksums.
+- `delfin crystal-tables install DIR` verifies a folder and puts it in the default place.
+
+**Licence: CSD-derived tables are for CSD licence holders only and must never be published or committed.** `.gitignore` and the licence guard refuse crystal-tables folders. See [docs/crystal_tables.md](docs/crystal_tables.md).
+
 ### Conformer search and sampling
 
 - **CREST** — conformer-rotamer ensemble generation and sorting
 - **xTB-GOAT** — gradient-based global optimisation
-- **GUPPY sampling (MANTA ensemble + xTB ranking)** — the MANTA ensemble optimised in parallel with xTB and ranked by energy (`delfin-guppy`, `delfin-guppy-batch` for a batch of SMILES)
 
 ---
 
@@ -536,7 +561,7 @@ DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define
 
 ## 🤖 AI agents
 
-DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand.
+DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand. DELFIN's own development runs differently, through supervised agent swarms; see [Development by agent swarms](#development-by-agent-swarms).
 
 ### Operating principles
 
@@ -610,6 +635,41 @@ For parallel research, read-only audits or planning that must not edit, the agen
 - `general-purpose` — self-contained task, inherits permissions
 
 Your own presets can be added as markdown files in `~/.delfin/subagents/`. Subagents run in parallel (a writer preset gets its own git worktree, so concurrent edits cannot clobber) or in the background; a finished one can be continued with its context intact. Every delegated run is bounded — in wall-clock time, in how many tool calls it may make and in how much it may write back — so a subagent cannot run away with the session; the bounds are in Settings. A subagent may not spawn subagents of its own unless that depth is raised. Launch one with `/explore`, `/review`, `/plan` or `/delegate <task>`.
+
+### Development by agent swarms
+
+DELFIN's own code is largely written by agent swarms, under the same gates
+that a human contribution passes. The interactive agent above is one agent;
+the swarm is the development process behind it and runs through
+`delfin-agent swarm wave` ([`delfin/agent/swarm/`](delfin/agent/swarm/)).
+
+- **A wave** is a task list. Each task is one agent session on an
+  open-weight model, in its own git worktree and branch, caged by the
+  sandbox. A session can commit but cannot push or merge.
+- **Stages.** Builders work on narrow packages, an integrator joins them,
+  read-only reviewers check behaviour, claims, safety and tests, and a lander
+  prepares one branch for the base.
+- **The land check is measured, not argued.** An added test must fail on
+  the base and pass on the branch. Where it applies, a mutation proof checks
+  that the tests catch a change to the new lines. The existing tests that
+  import the touched code must still pass. A bundle that fails is sent back
+  with the findings, and after a bounded number of rounds a person decides
+  whether it is reworked, finished by hand or closed.
+- **A person merges.** A bundle reaches main only as a pull request that
+  passed the full CI and a review, and a person merges it. Review
+  findings are fixed before the merge, sometimes by hand, or the pull
+  request is closed. They are also recorded per pull request
+  (`swarm wave review-record`).
+- **Scale (2026-12-22).** In the 30 days before this date, 415 pull requests
+  were merged into main. 189 of them came from swarm waves (single waves and
+  bundles of waves), and they carried about 60 % of the added lines,
+  counting tests and data. The others were written by people or by an
+  interactive agent session. The CI suite collects about 69,000 tests.
+
+How the operators run waves well is described in
+[`docs/SWARM_PRACTICE.md`](docs/SWARM_PRACTICE.md), and what the tick does
+when a member fails is described in
+[`docs/SWARM_FAULT_MATRIX.md`](docs/SWARM_FAULT_MATRIX.md).
 
 ### Tools, MCP and safety
 
@@ -710,8 +770,6 @@ Excited-state dynamics has no subcommand of its own: set `ESD_modul=yes` in `CON
 | `delfin-voila` | Launch the dashboard as a standalone web app |
 | `delfin-agent` | The AI agent in the terminal (`chat`, `run`, `init`, `doctor`, `session`, `approvals`, `scheduler`, …) |
 | `delfin-manta` | MANTA: the isomer–conformer ensemble of a metal SMILES |
-| `delfin-guppy [input.txt]` | Multi-start sampling with repeated xTB optimisation and ranked trajectories (`--runs`, `--parallel-jobs`, `--pal`, `--refine`, `--screen`, `--max-isomers`, …) |
-| `delfin-guppy-batch` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-build [input.txt]` | Build metal complexes stepwise from SMILES using ORCA's `%DOCKER` (`--goat`, `--no-ligand-goat`, `--dry-run`, …) |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run one registered tool step (`--list`, `--describe`, `--slurm`) |
@@ -767,6 +825,7 @@ delfin/
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
   weddell/                 # the structure judge (WEDDELL): realism, completeness, crystal-anchored checks
+  crystaltables/           # the crystal-tables folder (MANTA, WEDDELL, ranking) and the COD ranking table
   cluster_bench/           # batch construction runs on a Slurm cluster
   cli_manta.py             # the delfin-manta CLI
   smiles_converter.py      # SMILES→3D entry points, orchestrates delfin.manta
@@ -1032,7 +1091,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 ## 🛠️ Development
 
 * CLI entry points are defined in `pyproject.toml`
-* Development install: `pip install -e ".[agent,docs,dev]"`
+* Development install: `pip install -e ".[full,dev]"` (chemistry + agent + docs; the suite runs the construction)
 * Run the fast test suite: `pytest -m "not slow"`
 * Format: `black .` · Lint: `ruff check .`
 * Build a wheel: `pip wheel .`

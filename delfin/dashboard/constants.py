@@ -2,7 +2,6 @@
 
 import ipywidgets as widgets
 
-from delfin.config import set_control_value
 from delfin.define import TEMPLATE as CONTROL_TEMPLATE
 
 # ---------------------------------------------------------------------------
@@ -77,17 +76,3 @@ JOB_TABLE_CSS = """
 # while validating against another.
 # ---------------------------------------------------------------------------
 DEFAULT_CONTROL = CONTROL_TEMPLATE
-
-def _only_global_optimisation(template: str) -> str:
-    """The same file set up for a bare GOAT run: no redox steps, and the
-    classic workflow so nothing waits on an OCCUPIER tree."""
-    for key, value in (
-        ('global_optimizer', 'GOAT'),
-        ('calc_initial', 'no'),
-        ('method', 'classic'),
-    ):
-        template = set_control_value(template, key, value)
-    return template
-
-
-ONLY_GOAT_TEMPLATE = _only_global_optimisation(DEFAULT_CONTROL)

@@ -193,8 +193,11 @@ def test_the_ai_installer_builds_each_environment_with_its_pin(tmp_path):
     (fake / "micromamba").write_text(
         '#!/bin/sh\n'
         'echo "micromamba $*" >> "$LOGDIR/calls.log"\n'
+        # every package asked for is recorded in conda-meta, as micromamba does
+        'metas=""; for a in "$@"; do case "$a" in -*|*/*|create|conda-forge) ;; *) metas="$metas ${a%%=*}" ;; esac; done\n'
         'prefix=""; while [ $# -gt 0 ]; do [ "$1" = "-p" ] && prefix="$2"; shift; done\n'
-        'mkdir -p "$prefix/bin"\n'
+        'mkdir -p "$prefix/bin" "$prefix/conda-meta"\n'
+        'for m in $metas; do : > "$prefix/conda-meta/$m-1.0-0.json"; done\n'
         'cat > "$prefix/bin/python" <<EOS\n'
         '#!/bin/sh\n'
         'echo "python \\$*" >> "$LOGDIR/calls.log"\n'
@@ -350,7 +353,7 @@ def test_an_isolated_tool_gets_no_user_site_on_the_cluster():
 
 def test_metallogen_seeds_each_m_smiles():
     assert st.METALLOGEN_DEFAULTS["seed"] == 42
-    assert st.MOLASSEMBLER_MAX_LEAVES == 50000
+    assert not hasattr(st, "MOLASSEMBLER_MAX_LEAVES"), "the v3 enumeration has no leaf cap"
 
 
 @pytest.mark.parametrize("smiles, geom, n", [

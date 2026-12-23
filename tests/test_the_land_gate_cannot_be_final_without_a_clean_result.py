@@ -1153,11 +1153,12 @@ def test_p14_the_swarm_wide_cap_holds_a_re_measure(repo, seam, monkeypatch):
     counted, calls = _counting(start)
     _held_bundle(repo)
     _advance(counted)                                   # served
-    monkeypatch.setattr(stages, "_duties_in_flight", lambda run: 8)
+    from delfin.agent.swarm import builder_proof
+    monkeypatch.setattr(builder_proof, "duties_in_flight", lambda run: 8)
     repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
     _advance(counted)
     assert calls == [], calls
-    monkeypatch.setattr(stages, "_duties_in_flight", lambda run: 0)
+    monkeypatch.setattr(builder_proof, "duties_in_flight", lambda run: 0)
     _advance(counted)
     assert calls == [TID], calls
 

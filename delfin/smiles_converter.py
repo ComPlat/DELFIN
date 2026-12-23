@@ -628,9 +628,11 @@ def _has_metalloid_donor(smiles) -> bool:
 
 
 def _manta2_rebuild_filter(isomers, smiles):
-    """DELFIN_MANTA2 (env, default OFF, read at CALL time): the MANTA2 rebuild gate -- thin hook.
+    """DELFIN_MANTA2 (env, read at CALL time): the MANTA2 rebuild gate -- thin hook.  Every MANTA entry point
+    (delfin-manta, the dashboard's MANTA button, CONTROL) sets it to 1 by default through
+    cli_manta.construction_env; a bare library call without it stays as below.
 
-    OFF (the default): the MANTA ensemble is returned as it is -- not one byte changes, and the
+    OFF (unset or 0): the MANTA ensemble is returned as it is -- not one byte changes, and the
     MANTA2 module is NOT even imported.  ON: the substance is delfin.manta.manta2.proto_dg's
     manta2_rebuild_gate() -- the whole rebuild, its conversion, its metal gate, its fallback and
     its logging live there, next to rebuild(); this hook is only the environment check and the
@@ -819,7 +821,7 @@ def smiles_to_xyz_isomers(*args, **kwargs):
         from delfin.manta import frame_realism as _frr_mod
         _frr = ((lambda x: _frr_mod.rank_isomers_realism(x, _smi))
                 if (outermost and _frr_mod.rank_enabled()) else (lambda x: x))
-        # --- MANTA2 rebuild (DELFIN_MANTA2, default OFF -> not one byte changes) ----------------
+        # --- MANTA2 rebuild (DELFIN_MANTA2; on by default at every MANTA entry point) ----------
         # THE SINGLE CONVERGENCE POINT: this wrapper is the one function BOTH the CLI (cli_manta
         # -> manta_build.build_isomers_isolated -> subprocess) and the dashboard (input_processing
         # -> manta_build.run_isomers_isolated -> subprocess) run, so one env switch here reaches

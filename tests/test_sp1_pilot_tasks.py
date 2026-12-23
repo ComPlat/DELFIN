@@ -60,11 +60,11 @@ _FACTS = {
         ("delfin/agent/explore_pilot.py", 49, "check_delegate"),
     ],
     "sp1_control_parsing": [
-        ("delfin/config.py", 571, "parse_control_text"),
-        ("delfin/config.py", 660, "validate_control_text"),
+        ("delfin/config.py", 604, "parse_control_text"),
+        ("delfin/config.py", 703, "validate_control_text"),
     ],
     "sp1_benchmark_runner_entry": [
-        ("delfin/agent/benchmark_runner.py", 1531, "run_task"),
+        ("delfin/agent/benchmark_runner.py", 1435, "run_task"),
         ("delfin/agent/benchmark.py", 331, "class Task"),
     ],
     "sp1_pilot_harness": [

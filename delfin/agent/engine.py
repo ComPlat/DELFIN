@@ -2173,17 +2173,17 @@ class AgentEngine:
                     "This work was not done; start it again or do it here.")
                 continue
             report = str(ev.get("final_text") or "").strip()
+            try:  # marked by its producer; cut the prose, then mark once
+                from .untrusted import unwrap
+                report = unwrap(report).strip()
+            except ValueError:
+                pass
             if len(report) > self._SUBAGENT_REPORT_CHARS:
                 report = (report[:self._SUBAGENT_REPORT_CHARS]
                           + f"\n  […] full report: subagent_result(sa_id="
                             f"'{sa_id}')")
             if report:
-                # The second route the same prose takes into this context.
-                # A background delegate's report is pushed here rather than
-                # returned through the tool result, so marking only the
-                # tool path would leave the push unmarked — and the push is
-                # the one that arrives unasked, between rounds, while the
-                # parent is in the middle of something else.
+                # The push route of the same prose: marked like the tool's.
                 from .subagents import mark_delegate_text
                 report = mark_delegate_text(report)
             err = str(ev.get("error") or "").strip()
@@ -5334,8 +5334,8 @@ class AgentEngine:
             # Same source of truth as the end-of-turn guard.
             session_lang = str(getattr(self, "_session_language", "") or "")
             if session_lang:
-                spoken = _vg.detect_language(said)
-                want = session_lang if spoken and spoken != session_lang else ""
+                from .verify_guard_language import answer_language_mismatch
+                want = answer_language_mismatch(said, session_lang)
             else:
                 want = _vg.scan_for_language_mismatch(said, asked)
             if not want:
@@ -6283,14 +6283,10 @@ class AgentEngine:
         _asked_now = str(getattr(self, "_last_user_message", "") or "")
         _explicit = _vg.explicit_language_request(" \n".join(
             [_asked_now] + list(getattr(self, "_turn_steers", None) or [])))
-        if _explicit:
-            _said = _vg.detect_language(response_text)
-            wrong_language = (_explicit
-                              if _said and _said != _explicit else "")
-        elif _session_lang:
-            _said = _vg.detect_language(response_text)
-            wrong_language = (_session_lang
-                              if _said and _said != _session_lang else "")
+        from .verify_guard_language import answer_language_mismatch
+        if _explicit or _session_lang:
+            wrong_language = answer_language_mismatch(
+                response_text, _explicit or _session_lang)
         else:
             _asked = str(getattr(self, "_last_user_message", "") or "")
             wrong_language = _vg.scan_for_language_mismatch(
@@ -6449,12 +6445,13 @@ class AgentEngine:
         if unresolved:
             caveat += _vg.conflicting_figure_caveat(unresolved)
         # Judged on the CORRECTION, so switching resolves it and restating
-        # in the same language does not. Silence counts as resolved: a
+        # in the same language does not, nor does restating it twice, once
+        # per language. Silence counts as resolved: a
         # short correction cannot be judged, and a caveat built on a
         # verdict the detector refused to give would be this guard doing
         # what the project keeps catching it doing.
-        if wrong_language and _vg.detect_language(correction) not in (
-                "", wrong_language):
+        if wrong_language and answer_language_mismatch(
+                correction, wrong_language):
             caveat += _vg.language_mismatch_caveat(wrong_language)
         marker = _vg.verification_marker(new_files) if caveat == "" else ""
         note = caveat or marker
@@ -6717,14 +6714,13 @@ class AgentEngine:
         if not images:
             return {"role": "user", "content": text}
         try:
-            if not getattr(self.client, "accepts_image_parts", False):
-                return {"role": "user", "content": text}
-            from .image_input import (
-                load_image, model_supports_vision, to_openai_content)
-            model = getattr(self.client, "model", "") or ""
+            from .image_input import (client_supports_images, load_image,
+                                      text_image_note, to_openai_content)
             caps = getattr(self, "_active_capabilities", None)
-            if not model_supports_vision(model, caps):
-                return {"role": "user", "content": text}
+            model = getattr(self.client, "model", "") or ""
+            if not client_supports_images(self.client, caps):
+                return {"role": "user", "content": text_image_note(
+                    text, [Path(x).name for x in images])}
             loaded = []
             for p in images:
                 try:

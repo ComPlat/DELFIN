@@ -92,8 +92,10 @@ def test_the_plan_is_a_function_of_its_inputs_only():
 
 def test_the_measured_durations_balance_the_shards_the_matrix_runs():
     """A plan that leaves one shard 5 % above the mean wastes what the split
-    was for. Asked for the shard count the workflow's matrix runs (six since
-    2026-11-29, when four had grown to 20-26 min against a 30-min limit)."""
+    was for. Asked for the shard count the workflow's matrix runs (six from
+    2026-11-29, when four had grown to 20-26 min against a 30-min limit;
+    seven since 2026-12-15, when six had grown to 19-26 min and one met a
+    runner 1.3x slower than the median)."""
     n = len(_ci_jobs()["test-shard"]["strategy"]["matrix"]["shard"])
     durations = cs.load_durations()
     files = sorted(durations)
@@ -376,9 +378,21 @@ def test_the_plan_balances_the_repo_s_files_including_unmeasured_ones():
 
     Measured on this tree's corpus (3735 files, 6025 s), 6 shards: the base
     median rule reaches 1.328 (K=12); the stated p95 rule 1.178 (K=29). The
-    1.20 bound separates them with margin on both sides, which is why it is
+    1.20 bound separated them with margin on both sides, which is why it was
     not set at 1.18 -- a bound that only the exact new number satisfies would
     fail on the next CI re-measurement for no defect.
+
+    Since 2026-12-15 the matrix runs seven shards, and the bound is stated in
+    what a misplaced heavy file costs whatever the shard count: the seconds
+    the worst shard carries above the mean one, as a share of the whole
+    suite. A ratio to the mean shard grows with the count for the same
+    misplaced seconds (the mean shrinks), so 1.20 at six shards -- 1/30 of
+    the suite -- is 1.233 at seven. Measured as that share, on the 2026-12-10
+    corpus (3735 files, 6025 s) and on the 2026-12-15 one (3891 files,
+    6250 s), for 6 and 7 shards: the p95 rule reaches 2.3 %, 3.1 %, 2.4 % and
+    3.3 %; the median rule 5.5 %, 3.8 %, 3.9 % and 3.8 %. 3.5 % separates the
+    two rules in all four. It is 1.21x the mean shard at six and 1.245x at
+    seven.
     """
     durations = cs.load_durations()
     shards = len(_ci_jobs()["test-shard"]["strategy"]["matrix"]["shard"])
@@ -394,12 +408,12 @@ def test_the_plan_balances_the_repo_s_files_including_unmeasured_ones():
         load = [0.0] * shards
         for f in files:
             load[plan[f] - 1] += durations[f]      # TRUE, not booked
-        ratio = max(load) / (sum(load) / shards)
-        if ratio > worst:
-            worst, worst_k = ratio, k
-    assert worst <= 1.20, (f"placing the {worst_k} heaviest files as "
-                           f"unmeasured spreads the plan to {worst:.3f}x its "
-                           f"mean shard")
+        share = (max(load) - sum(load) / shards) / sum(load)
+        if share > worst:
+            worst, worst_k = share, k
+    assert worst <= 0.035, (f"placing the {worst_k} heaviest files as "
+                            f"unmeasured puts {worst:.1%} of the suite on one "
+                            f"shard above the mean one ({shards} shards)")
     assert abs(sum(load) - total) < 1e-6, "scored against a different corpus"
 
 
@@ -575,7 +589,7 @@ def test_a_shard_runs_what_the_unsharded_job_ran():
     assert run["env"]["PYTHONPATH"].endswith("/.github/ci")
 
     install = _step(shard_job, "Install package + test deps")["run"]
-    assert 'pip install -e ".[agent,docs,dev]" "numpy<2"' in install
+    assert 'pip install -e ".[full,dev]" "numpy<2"' in install
     checkout = _step(shard_job, "Checkout")
     assert checkout["with"]["fetch-depth"] == 0
     assert "3.11" in str(_step(shard_job, "Set up Python")["with"])

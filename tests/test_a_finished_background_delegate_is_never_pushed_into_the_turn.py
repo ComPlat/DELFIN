@@ -215,3 +215,13 @@ def test_the_stored_report_is_still_json(tmp_path):
     _finish("bg11", "fine")
     raw = (sa._SESSIONS_DIR / "bg11.json").read_text(encoding="utf-8")
     assert json.loads(raw)["worktree"] == {}
+
+
+def test_a_pushed_report_is_fenced_once_and_closed(engine):
+    """The producer already marks the stored report; the push must not
+    wrap that fence in a second one, nor cut its closer away."""
+    sa.reserve_running("bgf", subagent_type="explore", description="d")
+    _finish("bgf", "y" * (engine._SUBAGENT_REPORT_CHARS + 5000))
+    block = engine._build_finished_subagents_block()
+    assert block.count("[UNTRUSTED EXTERNAL CONTENT") == 1, block[:400]
+    assert block.count("[END UNTRUSTED EXTERNAL CONTENT") == 1
