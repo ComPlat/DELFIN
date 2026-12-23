@@ -6,7 +6,7 @@
 # Columns are TAB-separated: kind, lines, name.
 module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
-module	8449	delfin/agent/cli.py
+module	8451	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
 module	6342	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
