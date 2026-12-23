@@ -727,56 +727,56 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     )
     agentopt_save_status = widgets.HTML(value='')
 
+    def _put_agent_extras(agent):
+        """Write the agent-extras controls into ``agent`` (one dict, merged).
+
+        Save Settings and Save agent extras both call this, so the two
+        buttons store the same keys. Merged, not replaced: keys set by hand
+        in the settings file (e.g. thresholds) survive a save.
+        """
+        def merged(key, values):
+            block = dict(agent.get(key) or {})
+            block.update(values)
+            agent[key] = block
+
+        merged('auto_memory', {
+            'enabled': bool(automem_enabled_toggle.value),
+            'model': str(automem_model_input.value or '').strip(),
+            'max_facts': int(automem_maxfacts_input.value or 5),
+        })
+        merged('eval_loop', {
+            'enabled': bool(evalloop_enabled_toggle.value),
+            'window': int(evalloop_window_input.value or 200),
+        })
+        merged('classifier', {
+            'enabled': bool(classifier_enabled_toggle.value),
+            'scope': ('all' if classifier_broad_toggle.value
+                      else 'unattended'),
+            'model': str(classifier_model_input.value or '').strip(),
+            # Free-text user rules: the classifier can only ADD friction
+            # (an "always allow" rule never lifts a rule refusal). One
+            # statement per line; blank lines ignored.
+            'user_rules': [
+                ln.strip() for ln in
+                str(classifier_rules_input.value or '').splitlines()
+                if ln.strip()],
+        })
+        merged('subagents', {
+            'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
+            'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
+            'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
+        })
+        # -1 writes None, so a save made for one of the other fields
+        # cannot silently pin a number the user never chose.
+        _rounds_val = int(max_tool_rounds_input.value)
+        agent['max_tool_rounds'] = None if _rounds_val < 0 else _rounds_val
+        agent['max_action_rounds'] = int(max_action_rounds_input.value)
+        agent['memory_key'] = str(memory_key_input.value or 'path')
+
     def _on_agentopt_save(_btn):
         try:
             payload = load_settings()
-            payload.setdefault('agent', {})
-            # Merge instead of replace so non-UI keys (e.g. thresholds)
-            # configured by hand in the settings file survive a save.
-            automem = dict(payload['agent'].get('auto_memory') or {})
-            automem.update({
-                'enabled': bool(automem_enabled_toggle.value),
-                'model': str(automem_model_input.value or '').strip(),
-                'max_facts': int(automem_maxfacts_input.value or 5),
-            })
-            payload['agent']['auto_memory'] = automem
-            evalloop = dict(payload['agent'].get('eval_loop') or {})
-            evalloop.update({
-                'enabled': bool(evalloop_enabled_toggle.value),
-                'window': int(evalloop_window_input.value or 200),
-            })
-            payload['agent']['eval_loop'] = evalloop
-            classifier = dict(payload['agent'].get('classifier') or {})
-            classifier.update({
-                'enabled': bool(classifier_enabled_toggle.value),
-                'scope': ('all' if classifier_broad_toggle.value
-                          else 'unattended'),
-                'model': str(classifier_model_input.value or '').strip(),
-                # Free-text user rules: the classifier can only ADD friction
-                # (an "always allow" rule never lifts a rule refusal). One
-                # statement per line; blank lines ignored.
-                'user_rules': [
-                    ln.strip() for ln in
-                    str(classifier_rules_input.value or '').splitlines()
-                    if ln.strip()],
-            })
-            payload['agent']['classifier'] = classifier
-            subs = dict(payload['agent'].get('subagents') or {})
-            subs.update({
-                'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
-                'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
-                'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
-            })
-            payload['agent']['subagents'] = subs
-            # -1 writes None, so a save made for one of the other fields on
-            # this button cannot silently pin a number the user never chose.
-            _rounds_val = int(max_tool_rounds_input.value)
-            payload['agent']['max_tool_rounds'] = (
-                None if _rounds_val < 0 else _rounds_val)
-            payload['agent']['max_action_rounds'] = int(
-                max_action_rounds_input.value)
-            payload['agent']['memory_key'] = str(
-                memory_key_input.value or 'path')
+            _put_agent_extras(payload.setdefault('agent', {}))
             save_settings(payload, settings_path)
             agentopt_save_status.value = (
                 '<span style="color:#2e7d32; font-size:11px;">saved ✓</span>')
@@ -1087,6 +1087,22 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             return f'{base_label} [{source}, configured]'
         return f'{base_label} [{source}]'
 
+    #: Dropdowns being refilled from their path field. Replacing the options
+    #: moves the selection; without this guard that move was written back
+    #: into the field the user is typing in, which refilled the dropdown
+    #: mid-refill and left it without the typed path (TraitError).
+    _refilling = set()
+
+    def _fill_detected_dropdown(dropdown, options, current_value):
+        _refilling.add(id(dropdown))
+        try:
+            dropdown.options = options
+            allowed_values = {value for _label, value in options}
+            dropdown.value = current_value if current_value in allowed_values else ''
+        finally:
+            _refilling.discard(id(dropdown))
+        dropdown.disabled = len(options) <= 1
+
     def _refresh_orca_dropdown(selected_value=None):
         current_value = str(selected_value if selected_value is not None else global_orca_input.value or '').strip()
         options = [('Auto-detect / PATH', '')]
@@ -1099,10 +1115,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         if current_value and all(current_value != value for _label, value in options):
             options.append((_format_orca_option_label(current_value, configured=True), current_value))
 
-        detected_orca_dropdown.options = options
-        allowed_values = {value for _label, value in options}
-        detected_orca_dropdown.value = current_value if current_value in allowed_values else ''
-        detected_orca_dropdown.disabled = len(options) <= 1
+        _fill_detected_dropdown(detected_orca_dropdown, options, current_value)
 
     def _tool_source_label(source: str, path_value: str) -> str:
         if _module_name_from_source(source):
@@ -1150,11 +1163,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 current_value,
             ))
 
-        dropdown = tool_detected_dropdowns[tool_name]
-        dropdown.options = options
-        allowed_values = {value for _label, value in options}
-        dropdown.value = current_value if current_value in allowed_values else ''
-        dropdown.disabled = len(options) <= 1
+        _fill_detected_dropdown(tool_detected_dropdowns[tool_name], options, current_value)
 
     def _fallback_submit_templates_dir():
         current = getattr(ctx, 'submit_templates_dir', None)
@@ -2206,7 +2215,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             )
 
     def _on_select_detected_orca(change):
-        if change.get('name') != 'value':
+        if change.get('name') != 'value' or id(detected_orca_dropdown) in _refilling:
             return
         selected = str(change.get('new') or '')
         global_orca_input.value = selected
@@ -3258,7 +3267,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             if archive_override or prepared["paths"].get("archive_dir"):
                 paths_payload["archive_dir"] = str(prepared["paths"]["archive_dir"])
             settings_payload["paths"] = paths_payload
-            settings_payload["runtime"] = prepared["runtime"]
+            settings_payload["runtime"] = carry_runtime_sections(
+                settings_payload.get("runtime"), prepared["runtime"])
             settings_payload = save_settings(settings_payload, settings_path)
 
             _apply_workspace_paths(Path(prepared["paths"]["calculations_dir"]), Path(prepared["paths"]["archive_dir"]))
@@ -3406,7 +3416,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             if office_override:
                 paths_payload['office_dir'] = office_override
             settings_payload['paths'] = paths_payload
-            settings_payload['runtime'] = runtime_payload
+            settings_payload['runtime'] = carry_runtime_sections(
+                settings_payload.get('runtime'), runtime_payload)
             # Bug-report archive dir (agent section — preserve other agent
             # keys loaded above; only update this one).
             _bug_archive = normalize_local_directory_setting(
@@ -3419,32 +3430,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             # Job monitoring (opt-in; costs tokens only when auto_diagnose).
             settings_payload['agent']['job_monitor'] = _jobmon_payload(
                 settings_payload['agent'])
-            # Agent extras (auto-memory + eval loop) — merge so non-UI
-            # keys configured by hand in the settings file survive.
-            _automem = dict(settings_payload['agent'].get('auto_memory') or {})
-            _automem.update({
-                'enabled': bool(automem_enabled_toggle.value),
-                'model': str(automem_model_input.value or '').strip(),
-                'max_facts': int(automem_maxfacts_input.value or 5),
-            })
-            settings_payload['agent']['auto_memory'] = _automem
-            _evalloop = dict(settings_payload['agent'].get('eval_loop') or {})
-            _evalloop.update({
-                'enabled': bool(evalloop_enabled_toggle.value),
-                'window': int(evalloop_window_input.value or 200),
-            })
-            settings_payload['agent']['eval_loop'] = _evalloop
-            _subs = dict(settings_payload['agent'].get('subagents') or {})
-            _subs.update({
-                'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
-                'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
-                'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
-            })
-            settings_payload['agent']['subagents'] = _subs
-            settings_payload['agent']['memory_key'] = str(
-                memory_key_input.value or 'path')
-            settings_payload['agent']['max_action_rounds'] = int(
-                max_action_rounds_input.value)
+            _put_agent_extras(settings_payload['agent'])
             settings_payload.setdefault('features', {})
             settings_payload['features']['remote_archive_enabled'] = bool(remote_archive_toggle.value)
             settings_payload.setdefault('scheduling', {})
@@ -3554,6 +3540,10 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         jobmon_webhook_input, jobmon_provider_input, jobmon_model_input,
         automem_enabled_toggle, automem_model_input, automem_maxfacts_input,
         evalloop_enabled_toggle, evalloop_window_input,
+        classifier_enabled_toggle, classifier_broad_toggle,
+        classifier_model_input, classifier_rules_input, max_tool_rounds_input,
+        subagent_wall_input, subagent_calls_input, subagent_tokens_input,
+        max_action_rounds_input, memory_key_input,
     ]
     for _w in _settings_widgets_to_watch:
         _w.observe(_mark_dirty, names='value')
@@ -3656,7 +3646,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     for _tool_name in _selectable_tool_names:
         tool_detected_dropdowns[_tool_name].observe(
             lambda change, tool_name=_tool_name: (
-                None if change.get('name') != 'value' else tool_binary_inputs[tool_name].set_trait('value', str(change.get('new') or ''))
+                None if change.get('name') != 'value' or id(change['owner']) in _refilling
+                else tool_binary_inputs[tool_name].set_trait('value', str(change.get('new') or ''))
             ),
             names='value',
         )

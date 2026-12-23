@@ -25,7 +25,7 @@ def test_classifier_widgets_declared():
 def test_save_merges_classifier_keys():
     # The dedicated "Save agent extras" handler persists the three keys under
     # agent.classifier via a merge dict (hand-set keys survive).
-    assert "payload['agent']['classifier'] = classifier" in _SRC
+    assert "merged('classifier', {" in _SRC
     assert "'enabled': bool(classifier_enabled_toggle.value)" in _SRC
     assert "'model': str(classifier_model_input.value or '').strip()" in _SRC
     assert "'user_rules'" in _SRC

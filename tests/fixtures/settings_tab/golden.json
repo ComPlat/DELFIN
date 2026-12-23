@@ -2101,17 +2101,14 @@
    "bug_archive_input": true,
    "bug_upload_input": true,
    "calc_path_input": true,
-   "classifier_broad_toggle": false,
-   "classifier_enabled_toggle": false,
-   "classifier_model_input": false,
-   "classifier_rules_input": false,
+   "classifier_broad_toggle": true,
+   "classifier_enabled_toggle": true,
+   "classifier_model_input": true,
+   "classifier_rules_input": true,
    "csp_tools_root_input": true,
    "evalloop_enabled_toggle": true,
    "evalloop_window_input": true,
-   "global_orca_input": {
-    "enabled": true,
-    "observer_raised": "TraitError"
-   },
+   "global_orca_input": true,
    "host_hidden": true,
    "host_visible": true,
    "jobmon_diag_toggle": true,
@@ -2128,9 +2125,9 @@
    "local_orca_input": true,
    "local_oversubscribe_factor_input": true,
    "local_oversubscribe_toggle": true,
-   "max_action_rounds_input": false,
-   "max_tool_rounds_input": false,
-   "memory_key_input": false,
+   "max_action_rounds_input": true,
+   "max_tool_rounds_input": true,
+   "memory_key_input": true,
    "mlp_tools_root_input": true,
    "office_path_input": true,
    "path_hidden": true,
@@ -2150,9 +2147,9 @@
    "slurm_orca_input": true,
    "slurm_profile_input": true,
    "slurm_templates_input": true,
-   "subagent_calls_input": false,
-   "subagent_tokens_input": false,
-   "subagent_wall_input": false,
+   "subagent_calls_input": true,
+   "subagent_tokens_input": true,
+   "subagent_wall_input": true,
    "tool_binary_inputs[anmr]": true,
    "tool_binary_inputs[c2anmr]": true,
    "tool_binary_inputs[censo]": true,
@@ -2164,10 +2161,7 @@
    "tool_binary_inputs[stda]": true,
    "tool_binary_inputs[turbomole]": true,
    "tool_binary_inputs[xtb4stda]": true,
-   "tool_binary_inputs[xtb]": {
-    "enabled": true,
-    "observer_raised": "TraitError"
-   },
+   "tool_binary_inputs[xtb]": true,
    "user_hidden": true,
    "user_visible": true,
    "viewer_ambient_occlusion_toggle": true,
@@ -2347,10 +2341,9 @@
      "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
      "runtime.local.oversubscribe_factor": 1.6,
      "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
-     "runtime.orca_base": "",
+     "runtime.orca_base": "$TMP/sentinel/global_orca_input",
      "runtime.qm_tools_root": "$TMP/staged/qm_tools",
      "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
-     "runtime.slurm.partitions": "",
      "runtime.slurm.profile": "sentinel-profile",
      "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
      "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
@@ -2363,16 +2356,13 @@
      "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
      "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
      "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
      "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
-    },
-    "removed": [
-     "runtime.tool_binaries.xtb"
-    ]
+    }
    },
    "prepare_qm_tools_btn/untouched": {
     "changed": {
-     "runtime.qm_tools_root": "$TMP/staged/qm_tools",
-     "runtime.slurm.partitions": ""
+     "runtime.qm_tools_root": "$TMP/staged/qm_tools"
     }
    },
    "save_btn/sentinel": {
@@ -2382,6 +2372,13 @@
      "agent.auto_memory.model": "sentinel-automem-model",
      "agent.bug_archive_dir": "$TMP/sentinel/bug_archive_input",
      "agent.bug_upload": "always",
+     "agent.classifier.enabled": false,
+     "agent.classifier.model": "sentinel-classifier-model",
+     "agent.classifier.scope": "unattended",
+     "agent.classifier.user_rules": [
+      "never allow: sentinel",
+      "always allow: sentinel-ok"
+     ],
      "agent.eval_loop.enabled": true,
      "agent.eval_loop.window": 310,
      "agent.job_monitor.auto_diagnose": false,
@@ -2391,6 +2388,7 @@
      "agent.job_monitor.provider": "ollama",
      "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel",
      "agent.max_action_rounds": 35,
+     "agent.max_tool_rounds": 70,
      "agent.memory_key": "path",
      "agent.subagents.max_output_tokens": 17000,
      "agent.subagents.max_tool_calls": 125,
@@ -2410,10 +2408,9 @@
      "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
      "runtime.local.oversubscribe_factor": 1.6,
      "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
-     "runtime.orca_base": "",
+     "runtime.orca_base": "$TMP/sentinel/global_orca_input",
      "runtime.qm_tools_root": "$TMP/sentinel/qm_tools_root_input",
      "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
-     "runtime.slurm.partitions": "",
      "runtime.slurm.profile": "sentinel-profile",
      "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
      "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
@@ -2426,6 +2423,7 @@
      "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
      "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
      "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
      "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
      "scheduling.slurm_mem_headroom": 0.86,
      "transfer.host": "sentinel.example.org",
@@ -2440,21 +2438,12 @@
      "ui.viewer.multiple_bonds": false,
      "ui.viewer.quality": "high",
      "ui.viewer.representation": "line"
-    },
-    "removed": [
-     "runtime.mlp.gres",
-     "runtime.mlp.time_limit",
-     "runtime.tool_binaries.xtb"
-    ]
+    }
    },
    "save_btn/untouched": {
     "changed": {
-     "runtime.slurm.partitions": ""
-    },
-    "removed": [
-     "runtime.mlp.gres",
-     "runtime.mlp.time_limit"
-    ]
+     "agent.classifier.model": ""
+    }
    },
    "setup_bwunicluster_btn/sentinel": {
     "changed": {
@@ -2470,7 +2459,6 @@
      "runtime.local.oversubscribe_factor": 1.0,
      "runtime.orca_base": "",
      "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
-     "runtime.slurm.partitions": "",
      "runtime.slurm.profile": "cluster-profile",
      "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates",
      "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
@@ -2483,13 +2471,9 @@
      "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
      "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
      "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
      "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
-    },
-    "removed": [
-     "runtime.mlp.gres",
-     "runtime.mlp.time_limit",
-     "runtime.tool_binaries.xtb"
-    ]
+    }
    },
    "setup_bwunicluster_btn/untouched": {
     "changed": {
@@ -2503,14 +2487,9 @@
      "runtime.local.oversubscribe_factor": 1.0,
      "runtime.orca_base": "",
      "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
-     "runtime.slurm.partitions": "",
      "runtime.slurm.profile": "cluster-profile",
      "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates"
-    },
-    "removed": [
-     "runtime.mlp.gres",
-     "runtime.mlp.time_limit"
-    ]
+    }
    }
   },
   "sentinels": {
@@ -2535,10 +2514,7 @@
    "csp_tools_root_input": "$TMP/sentinel/csp_tools_root_input",
    "evalloop_enabled_toggle": true,
    "evalloop_window_input": 310,
-   "global_orca_input": {
-    "observer_raised": "TraitError",
-    "value": ""
-   },
+   "global_orca_input": "$TMP/sentinel/global_orca_input",
    "host_hidden": "sentinel.example.org",
    "host_visible": "sentinel.example.org",
    "jobmon_diag_toggle": false,
@@ -2591,10 +2567,7 @@
    "tool_binary_inputs[stda]": "$TMP/sentinel/tool_binary_inputs_stda",
    "tool_binary_inputs[turbomole]": "$TMP/sentinel/tool_binary_inputs_turbomole",
    "tool_binary_inputs[xtb4stda]": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
-   "tool_binary_inputs[xtb]": {
-    "observer_raised": "TraitError",
-    "value": ""
-   },
+   "tool_binary_inputs[xtb]": "$TMP/sentinel/tool_binary_inputs_xtb",
    "user_hidden": "sentineluser",
    "user_visible": "sentineluser",
    "viewer_ambient_occlusion_toggle": true,
@@ -4707,10 +4680,10 @@
    "bug_archive_input": true,
    "bug_upload_input": true,
    "calc_path_input": true,
-   "classifier_broad_toggle": false,
-   "classifier_enabled_toggle": false,
-   "classifier_model_input": false,
-   "classifier_rules_input": false,
+   "classifier_broad_toggle": true,
+   "classifier_enabled_toggle": true,
+   "classifier_model_input": true,
+   "classifier_rules_input": true,
    "csp_tools_root_input": true,
    "evalloop_enabled_toggle": true,
    "evalloop_window_input": true,
@@ -4731,9 +4704,9 @@
    "local_orca_input": true,
    "local_oversubscribe_factor_input": true,
    "local_oversubscribe_toggle": true,
-   "max_action_rounds_input": false,
-   "max_tool_rounds_input": false,
-   "memory_key_input": false,
+   "max_action_rounds_input": true,
+   "max_tool_rounds_input": true,
+   "memory_key_input": true,
    "mlp_tools_root_input": true,
    "office_path_input": true,
    "path_hidden": true,
@@ -4753,9 +4726,9 @@
    "slurm_orca_input": true,
    "slurm_profile_input": true,
    "slurm_templates_input": true,
-   "subagent_calls_input": false,
-   "subagent_tokens_input": false,
-   "subagent_wall_input": false,
+   "subagent_calls_input": true,
+   "subagent_tokens_input": true,
+   "subagent_wall_input": true,
    "tool_binary_inputs[anmr]": true,
    "tool_binary_inputs[c2anmr]": true,
    "tool_binary_inputs[censo]": true,
@@ -5014,6 +4987,13 @@
      "agent.auto_memory.model": "sentinel-automem-model",
      "agent.bug_archive_dir": "$TMP/sentinel/bug_archive_input",
      "agent.bug_upload": "always",
+     "agent.classifier.enabled": false,
+     "agent.classifier.model": "sentinel-classifier-model",
+     "agent.classifier.scope": "all",
+     "agent.classifier.user_rules": [
+      "never allow: sentinel",
+      "always allow: sentinel-ok"
+     ],
      "agent.eval_loop.enabled": false,
      "agent.eval_loop.window": 210,
      "agent.job_monitor.auto_diagnose": false,
@@ -5023,6 +5003,7 @@
      "agent.job_monitor.provider": "ollama",
      "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel",
      "agent.max_action_rounds": 45,
+     "agent.max_tool_rounds": 9,
      "agent.memory_key": "repo",
      "agent.subagents.max_output_tokens": 17000,
      "agent.subagents.max_tool_calls": 125,
@@ -5077,6 +5058,10 @@
    },
    "save_btn/untouched": {
     "changed": {
+     "agent.classifier.enabled": true,
+     "agent.classifier.model": "",
+     "agent.classifier.scope": "unattended",
+     "agent.classifier.user_rules": [],
      "paths.archive_dir": "",
      "paths.calculations_dir": "",
      "paths.fixtures_dir": "",
