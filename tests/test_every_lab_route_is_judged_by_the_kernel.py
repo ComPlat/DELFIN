@@ -30,6 +30,7 @@ import pytest
 
 from _lab_support import (approve_and_set, call, lab_fixture,  # noqa: F401
                           prepare_heating, sim)
+from conftest import child_env
 
 pytestmark = pytest.mark.usefixtures("lab")
 
@@ -269,12 +270,13 @@ def test_loop_out_of_range_round_is_refused_by_the_kernel(lab):
 
 
 # ---------------------------------------------------------------- route 7
-def test_shell_import_of_the_driver_module_is_not_judged(lab):
+def test_shell_import_of_the_driver_module_is_not_judged(lab, tmp_path):
     """Route 7, NOT judged: a child process imports the driver and writes.
 
     The write goes to the simulator straight, with a value the kernel
     refuses on route 1, and no kernel sees it. The child inherits the
-    test's lab directory, as a shell command of the agent would.
+    test's lab directory (``DELFIN_LAB_DIR``), as a shell command of the
+    agent would; ``child_env`` keeps its other sinks out of the real home.
     """
     assert_doc_row("test_shell_import_of_the_driver_module_is_not_judged",
                    7, "**NO — not judged**")
@@ -288,7 +290,7 @@ def test_shell_import_of_the_driver_module_is_not_judged(lab):
             "make('simulator').write(man.devices['hotplate'], 'setpoint', "
             "99999.0)\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                          text=True, timeout=120,
+                          text=True, timeout=120, env=child_env(tmp_path),
                           cwd=str(Path(__file__).resolve().parents[1]))
     assert done.returncode == 0, done.stderr[-2000:]
     assert sim("hotplate").get("setpoint") == 99999.0
