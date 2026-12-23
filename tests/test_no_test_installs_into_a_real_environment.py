@@ -85,6 +85,8 @@ def test_an_install_into_a_temporary_place_or_through_a_stand_in_is_not(tmp_path
         ["bash", "-c", f"{sys.executable} -m pip install --target {tmp_path}/s x"],
         [sys.executable, "-m", "pip", "list"],
         ["git", "commit", "-m", "pip install"],
+        ["bash", "-c", "echo pip install x"],
+        ["bash", "-c", '"$UV" pip install --python "$PY" x'],      # not literal
     ):
         assert G.refusal(argv, cwd=str(tmp_path), env=env) is None, argv
 

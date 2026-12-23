@@ -84,7 +84,7 @@ class HermeticInstallRefused(PermissionError):
 
 
 _STATE: dict = {"installed": False, "originals": {}, "saved_env": {},
-                "tmp_roots": (), "watched": {}}
+                "tmp_roots": (), "watched": {}, "throwaway": []}
 _TRIPS: list[str] = []
 _LOCK = threading.Lock()
 
@@ -103,10 +103,24 @@ def _under_tmp(path) -> bool:
     temporary directory, after symlinks."""
     if not path:
         return False
-    roots = _STATE["tmp_roots"] or _tmp_roots()
+    roots = (_STATE["tmp_roots"] or _tmp_roots()) + tuple(_STATE["throwaway"])
     probe = os.path.abspath(os.fsdecode(path))
     real = os.path.realpath(probe) + os.sep
     return any(real.startswith(r) for r in roots)
+
+
+def throwaway(directory) -> None:
+    """Count ``directory`` as temporary until the end of the current test.
+
+    For a test whose scene must live OUTSIDE /tmp (a cage mounts a fresh
+    tmpfs there, so a stand-in under /tmp would be invisible inside it) and
+    which removes the directory itself: its stand-in installers are then
+    stand-ins, as they would be under tmp_path."""
+    _STATE["throwaway"].append(os.path.realpath(os.fsdecode(directory)).rstrip(os.sep) + os.sep)
+
+
+def end_of_test() -> None:
+    _STATE["throwaway"].clear()
 
 
 def _resolve(prog: str, env, cwd) -> "str | None":
@@ -155,8 +169,12 @@ def _verb(tokens, start) -> "tuple[int, str]":
 # the judgement
 # --------------------------------------------------------------------------
 
-def refusal(argv, *, cwd=None, env=None, depth=0) -> "str | None":
-    """Why ``argv`` is an install into a real environment, or ``None``."""
+def refusal(argv, *, cwd=None, env=None, depth=0, first_only=False) -> "str | None":
+    """Why ``argv`` is an install into a real environment, or ``None``.
+
+    An argv list is scanned whole, because a cage puts its own options
+    before the command (``bwrap ... bash -c CMD``); ``first_only`` judges
+    the program word alone (a shell command, already at its program)."""
     if depth > 4:
         return None
     if isinstance(argv, (str, bytes, os.PathLike)):
@@ -164,7 +182,7 @@ def refusal(argv, *, cwd=None, env=None, depth=0) -> "str | None":
     tokens = [os.fsdecode(a) for a in (argv or [])
               if isinstance(a, (str, bytes, os.PathLike))]
     lookup = env if env is not None else os.environ
-    for i, tok in enumerate(tokens):
+    for i, tok in enumerate(tokens[:1] if first_only else tokens):
         name = os.path.basename(tok)
         if name in _SHELLS and i + 2 < len(tokens) and tokens[i + 1].startswith("-") \
                 and "c" in tokens[i + 1].lstrip("-") and not tokens[i + 1].startswith("--"):
@@ -221,24 +239,66 @@ def refusal(argv, *, cwd=None, env=None, depth=0) -> "str | None":
     return None
 
 
+#: Words before the program of a shell command: keywords, and wrappers that
+#: run the rest (their own ``-x`` flags and a ``timeout`` duration skipped).
+_SHELL_KEYWORDS = frozenset({"{", "}", "!", "if", "then", "elif", "else", "fi",
+                             "while", "until", "do", "done", "time"})
+_WRAPPERS = frozenset({"env", "exec", "command", "nice", "nohup", "timeout",
+                       "sudo", "stdbuf", "ionice"})
+_SEPARATORS = ";&|()\n"
+
+
 def _shell_refusal(text: str, *, cwd, env, depth) -> "str | None":
+    """Each simple command of a shell string, judged on its program word.
+
+    Only the command position counts (``echo pip install x`` installs
+    nothing, ``"$UV" pip install`` is not a bare pip). A command whose
+    program or arguments are not literal (``$VAR``, a backquote) cannot be
+    judged from the text and is left to the offline environment and the
+    site-packages comparison."""
     try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+        lex = shlex.shlex(text, posix=True, punctuation_chars=_SEPARATORS)
+        lex.whitespace = " \t\r"
         lex.whitespace_split = True
         words = list(lex)
     except ValueError:
         return None
     segment: list = []
     for word in words + [";"]:
-        if word and set(word) <= set(";&|()"):
-            if segment:
-                why = refusal(segment, cwd=cwd, env=env, depth=depth + 1)
-                if why:
-                    return why
+        if word and set(word) <= set(_SEPARATORS):
+            why = _segment_refusal(segment, cwd=cwd, env=env, depth=depth)
+            if why:
+                return why
             segment = []
         else:
             segment.append(word)
     return None
+
+
+def _segment_refusal(words: list, *, cwd, env, depth) -> "str | None":
+    k = 0
+    while k < len(words):
+        word = words[k]
+        if word in _SHELL_KEYWORDS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):
+            k += 1
+        elif os.path.basename(word) in _WRAPPERS:
+            k += 1
+            while k < len(words) and (words[k].startswith("-")
+                                      or re.fullmatch(r"[0-9.]+[smhd]?", words[k])):
+                k += 1
+        else:
+            break
+    command = words[k:]
+    if not command or any("$" in w or "`" in w for w in command):
+        return None
+    name = os.path.basename(command[0])
+    if name in _SHELLS:
+        return refusal(command, cwd=cwd, env=env, depth=depth + 1)
+    tool = (name.startswith("python") or name in ("uv",) or name in _CONDA_TOOLS
+            or name in _NODE_TOOLS or re.fullmatch(r"pip(3(\.\d+)?)?", name))
+    if not tool:
+        return None
+    return refusal(command, cwd=cwd, env=env, depth=depth + 1, first_only=True)
 
 
 def _pip_target_is_temporary(args, program, env, *, python) -> bool:

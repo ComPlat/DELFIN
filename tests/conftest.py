@@ -2066,6 +2066,7 @@ def _no_test_installs_into_a_real_environment():
     _hermetic_install_guard.take_trips()
     _hermetic_install_guard.changes()
     yield
+    _hermetic_install_guard.end_of_test()
     trips = _hermetic_install_guard.take_trips()
     changed = _hermetic_install_guard.changes()
     if trips or changed:
