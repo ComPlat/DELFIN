@@ -130,9 +130,9 @@ _XFAIL = {
     # The integrated branch now refuses at the CLI boundary (_run_or_refuse
     # in cli_swarm) BEFORE the verb reaches wave.py, so the cases pass and
     # the pins are lifted. Measured: XPASS(strict) on first integration.
-    "wave add|add-finished":
-        "wave.add_tasks validates and appends without asking whether the run is "
-        "finished; the refusal belongs in swarm/wave.py",
+    # `wave add|add-finished` was pinned here too, but the boundary now
+    # refuses a finished run itself (finished_run_refuse in cli_swarm_guard),
+    # so its pin was lifted rather than renewed: the test runs and passes.
     "wave stop|twice":
         "wave.stop marks EVERY agent it was named, whether or not it was "
         "already stopped, so a second `wave stop r m` answers stopped: [m] "

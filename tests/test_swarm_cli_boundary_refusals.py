@@ -178,6 +178,87 @@ def test_an_id_never_creates_a_waves_directory(home):
         f"a misused id wrote into the waves root: {M.tree(root)}")
 
 
+def test_every_id_arg_name_the_parser_declares_is_checked(home):
+    """Every id-carrying argument name the parser declares is one the gate
+    checks -- derived from the parser, never from the guard's own tuple.
+
+    ``cli_swarm_guard.check_ids`` walks ``ID_ARGS`` (cli_swarm_guard.py:56)
+    and refuses a malformed value under each name. The names live in one
+    tuple, so a mutant that drops one of them (``"tid"`` say) leaves that
+    argument un-checked while every other test still passes: the misuse of
+    a verb that takes only ``tid`` (``land-check --tid``) reaches the
+    handler. The expected set therefore comes from the PARSER -- the same
+    independence ``verbs()`` gives the rows -- and not from ``ID_ARGS``:
+    a mutant that shrinks the tuple leaves a declared name unrefused and
+    this test fails. Red on the base: ``cli_swarm_guard`` does not exist
+    there, so no call refused anything.
+    """
+    from delfin.agent.cli_swarm_guard import ID_ARGS
+    from delfin.agent.cli import build_parser
+    from tests import _swarm_boundary as B
+
+    declared = set()
+    top = B._subparsers(build_parser())
+    swarm = top.get("swarm")
+    groups = B._subparsers(swarm) if swarm else {}
+    for group_name in ("wave", "weakness"):
+        if group_name not in groups:
+            continue
+        for _verb, sub in sorted(B._subparsers(groups[group_name]).items()):
+            for action in sub._actions:
+                dest = action.dest
+                if dest in ("help", "swarm_cmd", "wave_cmd"):
+                    continue
+                if dest in ID_ARGS:
+                    declared.add(dest)
+        # swarm-level verbs too (inspect, verdict: run/member)
+        for action in groups[group_name]._actions:
+            if action.dest in ID_ARGS:
+                declared.add(action.dest)
+    for verb_name in ("inspect", "verdict", "merge-run", "behaviour"):
+        if verb_name in groups:
+            for action in groups[verb_name]._actions:
+                if action.dest in ID_ARGS:
+                    declared.add(action.dest)
+    for action in swarm._actions:
+        if action.dest in ID_ARGS:
+            declared.add(action.dest)
+    assert declared, "the parser walk found no id-carrying argument"
+    for name in sorted(declared):
+        argv = _argv_for(name, M.BAD_IDS[0][1])
+        result = M.run_probe(argv, home)
+        assert result.returncode != 0, (
+            f"a malformed --{name} reached the handler unrefused "
+            f"(stdout={result.stdout.strip()[:120]!r})")
+        assert "ERROR" in result.stderr, (
+            f"the refusal of --{name} is not the boundary's ERROR line: "
+            f"{result.stderr!r}")
+    assert set(ID_ARGS) == declared, (
+        f"ID_ARGS and the parser disagree: guard-only="
+        f"{sorted(set(ID_ARGS) - declared)}, parser-only="
+        f"{sorted(declared - set(ID_ARGS))}")
+
+
+def _argv_for(name: str, bad: str) -> list[str]:
+    """A complete misuse argv for one id-carrying name: the verb declares
+    the argument, every other required argument is filled, and *bad* — the
+    ill-formed id — sits exactly where this verb reads it (else argparse
+    refuses a missing argument before the gate is reached)."""
+    if name == "run":
+        return ["swarm", "wave", "status", bad]
+    if name == "member":
+        return ["swarm", "wave", "priority", bad, "3"]
+    if name == "tid":
+        return ["swarm", "wave", "land-check", "x", "--tid", bad,
+                "--worktree", "/tmp/w"]
+    if name == "id":
+        return ["swarm", "weakness", "show", bad]
+    if name == "runs":
+        return ["swarm", "wave", "land", bad]
+    raise KeyError(name)
+
+
+
 def test_an_unknown_run_is_refused_not_reported_empty(home):
     """`wave status NOSUCH` answered an empty run with exit 0, so a typo read
     as a run with nothing in it."""

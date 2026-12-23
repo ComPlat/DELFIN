@@ -146,7 +146,41 @@ def run_named_by_wave_verb(args: argparse.Namespace, verb: str) -> int | None:
         listed = getattr(args, "runs", None) or []
         named = str(listed[0]) if listed else ""
     if named:
-        return run_or_refuse(str(named))
+        refused = run_or_refuse(str(named))
+        if refused is not None:
+            return refused
+        if verb == "add":
+            return finished_run_refuse(str(named))
+    return None
+
+
+def finished_run_refuse(run: str) -> int | None:
+    """Refuse ``wave add`` to a run whose tasks every carry ``.final``.
+
+    ``wave.add_tasks`` appends without asking whether the run is finished
+    (wave.py:1731 -- the defect the misuse row ``add-finished`` measures), so
+    the boundary asks it instead: the run's own task list says the run is
+    finished when every task has its ``<tid>.final`` marker, and ``add`` is
+    refused before the handler takes the lock. A run with no task list or an
+    unreadable one is left to ``add_tasks`` (it owns that refusal).
+    """
+    from .swarm import wave
+
+    d = wave.run_dir(run)
+    tasks = d / "tasks.json"
+    if not tasks.exists():
+        return None
+    try:
+        listed = json.loads(tasks.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(listed, list) or not listed:
+        return None
+    if all((d / f"{t.get('id', '')}.final").exists() for t in listed
+           if isinstance(t, dict)):
+        return refuse(f"run {run!r} is finished: every task carries its "
+                      "'.final' marker, so `wave add` would add to a run "
+                      "that already ended")
     return None
 
 
