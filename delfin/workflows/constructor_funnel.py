@@ -22,6 +22,11 @@ Folders: ``SELECT/`` (the WEDDELL selection and its report), ``GUPPY/`` (the
 funnel, the same folder and files as the MANTA route), and with
 ``MANTA_BRANCHES`` > 1 ``BRANCH_NN_isoX_cY[_HARD]/``, one ready-to-run job per
 survivor.  The job folder itself continues with the winner, as always.
+
+GUPPY = geometry, OCCUPIER = spin.  The funnel hands on coordinates and
+nothing else: no multiplicity list, order, pruning or broken-symmetry hint
+reaches OCCUPIER, which keeps its own parity-based sequences and selection
+rules.  ``MANTA_SPIN_CARRY`` only writes the advisory ``GUPPY/spin_carry.json``.
 """
 
 from __future__ import annotations
@@ -122,8 +127,21 @@ def funnel_plan(config: Mapping[str, Any], converter: str, smiles: str = "") -> 
         # AUTO means "WEDDELL picks"; an explicit SELECTION=NONE still wins.
         sel.mode = "WEDDELL"
     plan.selection = sel
-    order = _key_text(config, "MANTA_SCREEN_ORDER").lower() or "energy"
-    plan.screen_order = order if order in ("energy", "weddell") else "energy"
+    order = _key_text(config, "MANTA_SCREEN_ORDER").lower()
+    if order:
+        plan.screen_order = order if order in ("energy", "weddell") else "energy"
+    else:
+        # Unset: the selection decides.  WEDDELL ranked the isomers, and the
+        # measured basis says GFN2 does not pick the crystal isomer (lowest
+        # GFN2 58.8 % vs WEDDELL top-1 60.4 %), so the screen keeps WEDDELL's
+        # order and ranks only inside one isomer.  An explicit
+        # MANTA_SCREEN_ORDER=ENERGY still wins.
+        plan.screen_order = "weddell" if sel.is_weddell else "energy"
+        if sel.is_weddell:
+            plan.notes.append("MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's "
+                              "isomer order and orders by energy only inside one "
+                              "isomer -- GFN2 does not pick the crystal isomer "
+                              "(lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)")
     if plan.screen_order == "weddell" and not sel.is_weddell:
         plan.notes.append("MANTA_SCREEN_ORDER=WEDDELL needs SELECTION=WEDDELL for an "
                           "isomer order; the screen orders by energy")
@@ -309,8 +327,10 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
     """One ready-to-run job folder per survivor (``delfin`` runs it as it is).
 
     Each *survivor* is ``{coords, label, isomer_rank, conformer_rank, hard,
-    energy_eh, multiplicity, spin_candidates}``.  Branch 01 is the geometry the
-    job folder itself continues with.
+    energy_eh, multiplicity}``.  Branch 01 is the geometry the job folder
+    itself continues with.  ``multiplicity`` in ``branch.json`` records the
+    spin state the geometry was optimised at; the branch's CONTROL is the
+    job's own, so OCCUPIER decides the spin there as everywhere else.
     """
     folders: List[Path] = []
     for number, surv in enumerate(survivors, start=1):
@@ -331,6 +351,109 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
 # --------------------------------------------------------------------------
 # The run
 # --------------------------------------------------------------------------
+
+def _write_funnel_start_info(smiles, start_path, *, survivors,
+                            isomer_rank, settings, versions) -> None:
+    """Write start_info.json beside the winner frame (best-effort, never raises).
+
+    Every value comes from what actually ran: the tool that built the winner,
+    its judge reading (the WEDDELL verdict), the funnel's screen/opt/refine
+    settings, the winner frame's energy, the multiplicity the geometry was
+    made at -- recorded as geometry-only, OCCUPIER decides the spin.  A
+    failure to build the info file must never fail the geometry: the frame
+    in start.txt is the result, the info file is its provenance.
+    """
+    try:
+        from delfin.workflows.pipeline import write_start_info_json, _refine_that_ran
+
+        winner, item = survivors[0][0], survivors[0][1]
+        judge = getattr(winner, "judge", {}) or {}
+        n_hard = judge.get("n_hard")
+        n_findings = judge.get("n_findings")
+        if n_hard is not None and n_findings is not None:
+            verdict = {"hard": int(n_hard),
+                       "soft": max(0, int(n_findings) - int(n_hard))}
+        else:
+            verdict = None
+
+        geometry_mult = None
+        if item is not None and len(item) > 4:
+            geometry_mult = survivors[0][2]
+        energy = None
+        if item is not None and item[0] is not None:
+            energy = {"value": item[0], "method": settings.get("method")}
+
+        payload = {
+            "constructor": (winner.tool if winner else None) or "normal",
+            "constructor_version": versions.get("manta") or None
+                                   if versions else None,
+            "frame_label": winner.label if winner else None,
+            "isomer_key": winner.isomer_key if winner else None,
+            # The winner's own rank.  isomer_rank maps run index ->
+            # rank, and run 1 is not necessarily the winner; the winner's
+            # run index lives in survivors[0][1][3] (guppy_sampling sorts
+            # the survivors by the winner's rank).
+            # The winner's own rank: the dict maps run position -> rank,
+            # so the lookup key is the winner's position
+            # (survivors[0][1][3]); when it is absent -- energy mode, the
+            # ranks_nothing path (survivors carry None), or a rank the
+            # funnel never screened -- the Candidate's own rank is the
+            # honest value.  Never run 1's rank: run 1 is not necessarily
+            # the winner.
+            "isomer_rank": (winner.isomer_rank if winner else None)
+                           if isomer_rank is None
+                           else isomer_rank.get(
+                               survivors[0][1][3]
+                               if survivors[0][1] is not None else None,
+                               winner.isomer_rank if winner else None),
+              "weddell_verdict": verdict,
+              "weddell_config": versions.get("weddell_config") or None
+                                if versions else None,
+              "methods": {
+                "screen": str(settings["selection"]["screen"]),
+                "opt": settings["selection"]["optimise"],
+                # What actually ran, through the one shared helper the
+                # pipeline writer uses: the funnel's refine signal is
+                # goat_topk (selection's refine_topk), and the GOAT
+                # summary -- when one exists -- carries winner_source.
+                "refine": _refine_that_ran(
+                              settings["selection"],
+                              _goat_summary(start_path)),
+            },
+            "energy": energy,
+            "multiplicity": {
+                "value": geometry_mult,
+                "note": "geometry-only; OCCUPIER decides the spin",
+            },
+            "point_group": _frame_point_group(start_path),
+            "smiles": smiles,
+        }
+        write_start_info_json(start_path, payload)
+    except Exception as exc:                          # noqa: BLE001
+        logger.warning("Constructor funnel: start_info.json not written (%s).",
+                      type(exc).__name__)
+
+
+def _frame_point_group(start_path: Path) -> Dict[str, Any]:
+    """Forward to pipeline._frame_point_group (both routes share it)."""
+    from delfin.workflows.pipeline import _frame_point_group as _pg
+    return _pg(start_path)
+
+
+def _goat_summary(start_path: Path) -> Dict[str, Any] | None:
+    """The GOAT summary beside start.txt, or None when it does not exist.
+
+    Shared by both writers through ``_refine_that_ran``: a missing summary
+    means no refinement ran, which the provenance records as "none".
+    """
+    summary_path = start_path.parent / "GUPPY" / "guppy_goat_summary.json"
+    if not summary_path.exists():
+        return None
+    try:
+        return json.loads(summary_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return None
+
 
 def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any],
                            converter: str) -> None:
@@ -478,14 +601,14 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
             outcome=outcome)
         if ret != 0:
             raise RuntimeError("the constructor funnel ranked nothing (see GUPPY/)")
+        sampling._recorded_screen_method_writeback(
+                                                job / "guppy_settings.json")
         origin = outcome.get("origin_of_run", {})
         survivors = []
         for item in outcome.get("survivors", []):
             cand = by_run.get(origin.get(item[3], item[3]))
             survivors.append((cand, item, sampling.multiplicity_of_label(
                 item[4], outcome.get("multiplicity", 1))))
-        if outcome.get("carried_spins"):
-            config["_manta_spin_candidates"] = list(outcome["carried_spins"])
         summary_path = workdir / "guppy_goat_summary.json"
         if summary_path.exists():
             try:
@@ -502,6 +625,9 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
     start_path.write_text("\n".join(coord_lines) + "\n", encoding="utf-8")
     logger.info("Constructor funnel: winner written to %s (%d atoms).", start_path.name,
                 len(coord_lines))
+    _write_funnel_start_info(smiles, start_path,
+                             survivors=survivors, isomer_rank=isomer_rank,
+                             settings=settings, versions=versions)
 
     if plan.branches > 1:
         rows = []
@@ -516,7 +642,6 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
                 "hard": bool(cand.hard) if cand else False,
                 "energy_eh": item[0] if item is not None else None,
                 "multiplicity": mult,
-                "spin_candidates": config.get("_manta_spin_candidates"),
             })
         control_path = job / "CONTROL.txt"
         control_text = control_path.read_text(encoding="utf-8") if control_path.exists() else ""

@@ -95,10 +95,15 @@ def _control_text(**overrides: str) -> str:
     for key, value in {**_BASE, **overrides}.items():
         # A key may be written as ``key=value`` or indented as ``key = value``
         # (odd_seq / even_seq are), so match both forms.
-        text, count = re.subn(
-            rf"(?m)^{re.escape(key)}\s*=.*$", f"{key}={value}", text
-        )
-        assert count == 1, f"{key} does not appear exactly once in the template"
+        pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
+        # hyperpol_xTB, tadf_xTB and co2_coordination left the big template
+        # (the calc types wave): their blocks live in the small/CO2 templates
+        # now. A key the template no longer writes is simply absent -- the
+        # run's config merge fills it from the template defaults.
+        if not re.search(pattern, text):
+            continue
+        text = re.sub(pattern, f"{key}={value}", text)
+        assert re.search(pattern, text), f"{key} rewrite did not apply"
     return text
 
 

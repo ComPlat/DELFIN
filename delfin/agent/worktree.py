@@ -128,6 +128,111 @@ def _valid_ref(ref: str) -> bool:
     return bool(_REF_RE.match(ref or ""))
 
 
+#: The most components a ``branch_prefix`` may carry. A prefix is a scope
+#: label ("agent", "probe", "wave/w219"), not a path; the cap keeps a runaway
+#: value from spelling out a path one component at a time.
+#:
+#: This is a rule of OURS, not git's, and the comment above used to claim
+#: otherwise ("a ref git would reject for its total length"). Measured
+#: 2026-12-10: ``git worktree add -b`` accepts a 408-byte ref made of 200 short
+#: components. git has no total-length limit; the limit it does have is
+#: per component, at 255 bytes (NAME_MAX), and that one IS checked below,
+#: against git.
+_PREFIX_MAX_COMPONENTS = 4
+
+#: The longest a single ref COMPONENT may be. Not our rule: measured
+#: 2026-12-10 with ``git worktree add -b``, a 255-byte component is created and
+#: a 256-byte one fails with "cannot lock ref ... unable to create directory".
+#: ``check-ref-format`` does not catch it -- it judges syntax, not the
+#: filesystem -- so a guard that only asked git's syntax check let the caller
+#: learn it from git's refusal at creation time.
+_PREFIX_MAX_COMPONENT_BYTES = 255
+
+#: What the branch will be called after the prefix: ``enter_worktree`` appends
+#: ``uuid.uuid4().hex[:8]``, so a prefix must be judged as part of a ref that
+#: ends in an 8-character hex token. Measured: ``--branch HEAD`` and
+#: ``--branch a.`` are refused, while ``HEAD/7126ffc2`` and ``a./7126ffc2``
+#: are accepted, so a check of the prefix alone refuses scopes git allows.
+_PREFIX_SAMPLE = "7126ffc2"
+
+
+def _branch_prefix(value: str, repo: Path | None = None) -> str:
+    """The prefix as git will accept it, or ``WorktreeError``.
+
+    THE DEFECT THIS REPLACES: the prefix was interpolated into
+    ``f"{branch_prefix}/{suffix}"`` with nothing checking it, while
+    ``base_ref`` right above it went through ``_valid_ref``. Asked for
+    ``branch_prefix="probe/"`` -- the ordinary way to write a prefix when
+    the tool joins the halves itself -- the call built ``probe//7126ffc2``
+    and git answered ``fatal: '...' is not a valid branch name`` after the
+    worktree lock was taken. The caller learned git's syntax, on a name it
+    never wrote.
+
+    Two questions, in this order, because they have different answers:
+
+    * What does the caller MEAN? A trailing or repeated separator, or
+      surrounding spaces, is the same prefix -- normalize it.
+    * Can git use the result? Not by a character class of ours: the
+      question is asked of git, through ``safe_git.branch_name_ok``, on
+      the name that will actually be created. Measured on 2026-12-07,
+      ``_valid_ref`` let seven of eight names through that git refuses
+      (``a.lock``, ``a.lock/b``, ``a/b.lock``, ``a/.hidden``, ``a/.b``,
+      ``a^b``, ``a~1``); the class was a second, wrong answer to a
+      question git already answers. The old docstring here claimed the
+      ``check-ref-format`` call existed -- it did not.
+
+    The name is judged as ``f"{prefix}/{_PREFIX_SAMPLE}"``, not as the
+    prefix alone, because git's rule applies to the whole ref: ``HEAD`` and
+    ``a.`` are refused as a whole name but fine as a prefix (measured
+    2026-12-07, when ``--branch`` was the form asked; ``a.`` is accepted by
+    the syntactic form too). ``_PREFIX_SAMPLE`` stands for the 8-character
+    hex suffix ``enter_worktree`` appends.
+
+    Anything still invalid is refused BEFORE ``git worktree add`` runs, so
+    a bad prefix cannot leave a worktree or a branch behind.
+
+    The question is asked IN *repo*, not in the process's working
+    directory. ``branch_name_ok`` takes the directory only to choose which
+    git configuration the check runs under, and the ref will be created in
+    *repo*; asking anywhere else judges the name under a configuration
+    that has no say in it. It also removes a crash: with the directory left
+    unset, ``branch_name_ok`` fell back to ``os.getcwd()``, and a session
+    whose cwd had been removed got ``FileNotFoundError`` out of the tool
+    dispatch instead of an error object. Measured on origin/main before
+    this: the same call answered ``status: ok``, because no git ran.
+    """
+    raw = (value or "").strip()
+    parts = [p for p in raw.replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return "agent"
+    if len(parts) > _PREFIX_MAX_COMPONENTS:
+        raise WorktreeError(
+            f"branch_prefix {value!r} has {len(parts)} components; at most "
+            f"{_PREFIX_MAX_COMPONENTS} are allowed -- name the scope, not a "
+            "path.")
+    prefix = "/".join(p.strip() for p in parts)
+    # git's per-component limit. A prefix component becomes a directory under
+    # .git/refs/heads/, and NAME_MAX stops it there; the suffix is its own
+    # component, so a prefix component at exactly the limit is fine.
+    for part in parts:
+        if len(part.encode("utf-8")) > _PREFIX_MAX_COMPONENT_BYTES:
+            raise WorktreeError(
+                f"branch_prefix {value!r} has a component "
+                f"{len(part.encode('utf-8'))} bytes long; git can create at "
+                f"most {_PREFIX_MAX_COMPONENT_BYTES} bytes in one ref "
+                "component. Shorten it, or split it into more than one scope.")
+    name = f"{prefix}/{_PREFIX_SAMPLE}"
+    if not safe_git.branch_name_ok(name, repo):
+        raise WorktreeError(
+            f"branch_prefix {value!r} is not usable as a branch name: git "
+            f"refuses {name!r}. A ref may not begin with '-' (it reads as an "
+            "option), may not end a component with '.lock', may not start a "
+            "component with '.', may not have a component called 'HEAD', and "
+            "may not contain '@{', '..', '^', '~', ':', '?', '*', '[', a "
+            "space, a backslash or a control character.")
+    return prefix
+
+
 def _default_parent(repo: Path) -> Path:
     """Where a worktree goes when the caller does not say.
 
@@ -264,6 +369,12 @@ def enter_worktree(
                 f"base_ref {ref!r} does not name a commit in {repo}.")
     else:
         base_ref = _current_head(repo)
+
+    # Before the parent directory, the lock or the branch: a prefix git
+    # cannot use is refused while nothing has been created yet. The repository
+    # is passed in, so the verdict cannot depend on wherever the caller's
+    # process happens to stand.
+    branch_prefix = _branch_prefix(branch_prefix, repo)
 
     parent_dir = Path(parent) if parent else _default_parent(repo)
     parent_dir.mkdir(parents=True, exist_ok=True)

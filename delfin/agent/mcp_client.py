@@ -92,7 +92,6 @@ import itertools
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -255,52 +254,10 @@ def _load_configs(workspace: Path | None) -> dict[str, dict]:
     return _load_configs_with_sources(workspace)[0]
 
 
-def _flatten_content(content: Any) -> str:
-    """Flatten an MCP content value (str | {type:text,text} | list) to text."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, dict):
-        if content.get("type") == "text" or content.get("text") is not None:
-            return str(content.get("text", ""))
-        return json.dumps(content)[:1000]
-    if isinstance(content, list):
-        out: list[str] = []
-        for c in content:
-            if isinstance(c, dict):
-                if c.get("type") == "text" or c.get("text") is not None:
-                    out.append(str(c.get("text", "")))
-                else:
-                    out.append(json.dumps(c)[:1000])
-            elif isinstance(c, str):
-                out.append(c)
-        return "\n".join(out)
-    return str(content)
-
-
-def _extract_jsonrpc_from_sse(raw: str, rid: Any) -> dict:
-    """Pull the JSON-RPC message matching ``rid`` out of an SSE body.
-
-    SSE frames are blank-line-separated; ``data:`` lines carry the payload
-    (concatenated with newlines per spec). Returns the frame whose ``id``
-    matches, else the first JSON object seen, else an error dict.
-    """
-    best: dict | None = None
-    for block in re.split(r"\n\n+", raw):
-        datas = [ln[len("data:"):].lstrip()
-                 for ln in block.splitlines() if ln.startswith("data:")]
-        if not datas:
-            continue
-        try:
-            msg = json.loads("\n".join(datas))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(msg, dict):
-            if msg.get("id") == rid:
-                return msg
-            best = best or msg
-    return best or {"error": {"message": "no JSON-RPC payload in SSE stream"}}
+from .mcp_wire import (  # noqa: E402  (extracted; see mcp_wire's docstring)
+    _extract_jsonrpc_from_sse,
+    _flatten_content,
+)
 
 
 def _env_spec(raw) -> dict:
@@ -643,6 +600,10 @@ class MCPServer:
     transport: str = "stdio"
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    # Declared credential destinations (``inject``): held by the cage's
+    # injecting forwarder, never by the process (mcp_credentials).
+    inject: Any = field(default_factory=dict)
+    _held: Any = None
     # Declared filesystem containment, or None for "as it always ran".
     # Applied at the launch because it cannot be applied at the call: see
     # mcp_isolation's module docstring.
@@ -686,12 +647,31 @@ class MCPServer:
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
                 return
+            # The package preflight, before anything spawns: a launch
+            # naming a known-malicious or too-new registry package is
+            # refused here, the one entry every stdio server passes
+            # through (mcp_preflight). A refusal records itself (audit
+            # log + security event) and lands in last_error, the field
+            # the /mcp listing, the doctor and the dashboard already
+            # report for a server that did not come up.
+            from . import mcp_preflight
+            refusal = mcp_preflight.launch_refusal(self)
+            if refusal:
+                self.last_error = refusal
+                self.proc = None
+                return
             # The environment every bash child gets (no provider key, no
             # GitHub/cloud token, no *_TOKEN/*_SECRET variable), plus what
             # this server's own ``env`` names: a list passes those
             # variables, an object sets values with ${NAME} from the parent.
             from .api_client import _configured_child_env
             env = _configured_child_env(self.env or {})
+            if self.inject:
+                from . import mcp_credentials
+                refusal = mcp_credentials.hold(self, env)
+                if refusal:
+                    self.last_error, self.proc = refusal, None
+                    return
             argv = [self.command, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
@@ -789,6 +769,8 @@ class MCPServer:
             self._initialised = False
             self._reader_proc = None
             self._closed_reason = "server stopped"
+        from . import mcp_credentials
+        mcp_credentials.release(self)
         if proc is None:
             return
         try:
@@ -1334,6 +1316,7 @@ def _server_from_config(name: str, cfg: dict,
         command=str(cfg.get("command", "")),
         args=list(cfg.get("args", []) or []),
         env=_env_spec(cfg.get("env")),
+        inject=cfg.get("inject") or {},
         # Only stdio. An HTTP server runs somewhere DELFIN cannot build a
         # namespace around, so accepting roots there would be a promise
         # made by a field nobody enforces.

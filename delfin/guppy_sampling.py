@@ -26,12 +26,15 @@ import json
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
+from delfin import gxtb
 from delfin.dynamic_pool import JobPriority, PoolJob, get_current_job_id
 from delfin.global_manager import get_global_manager
 from delfin.orca import run_orca
@@ -325,6 +328,124 @@ def multiplicity_of_label(label: str, fallback: int) -> int:
         return int(fallback)
 
 
+def continue_multiplicity(wanted: Sequence[int], requested: Optional[int],
+                          coord_lines: Sequence[str], charge: int) -> int:
+    """The multiplicity whose best frame the job continues with.
+
+    With one multiplicity that is the one.  With several it is the state the
+    run would have used without the list -- ``MANTA_RANK_MULTIPLICITY`` when
+    set, else the parity rule (even electron count 1, odd 2) -- when that state
+    is in the list, else the lowest listed one.  Never an energy comparison
+    between spin states: plain GFN2 puts a too-low multiplicity first in about
+    half of all metal complexes (OCCUPIER archive, 3,795 runs), so it must not
+    decide which spin state's geometry goes on.  OCCUPIER decides the spin.
+    """
+    states = [int(m) for m in wanted or ()] or [1]
+    default = _resolve_pre_opt_multiplicity(requested, coord_lines, charge)
+    return default if default in states else min(states)
+
+
+def _rounds_by_multiplicity(items: Sequence[Any], *, mult_of, first: int,
+                            group_of=None) -> List[Any]:
+    """*items* (already in order inside each multiplicity) dealt out in rounds.
+
+    Round r holds the r-th item of every multiplicity: *first* first, then the
+    others in ascending order.  So an energy only ever orders frames of one
+    spin state, and any cut of the list (a keep, a top-k) takes the same depth
+    of every state.  With *group_of* (the WEDDELL isomer rank) the rounds run
+    inside each group and the groups keep their order.  One multiplicity
+    leaves the list as it is.
+    """
+    mults = {mult_of(item) for item in items}
+    if len(mults) < 2:
+        return list(items)
+    order = {m: i for i, m in enumerate([first] + sorted(mults - {first}))}
+    seen: Dict[Tuple[Any, int], int] = {}
+    keyed = []
+    for position, item in enumerate(items):
+        group = group_of(item) if group_of is not None else 0
+        mult = mult_of(item)
+        rank = seen.get((group, mult), 0)
+        seen[(group, mult)] = rank + 1
+        keyed.append(((group, rank, order[mult], position), item))
+    keyed.sort(key=lambda t: t[0])
+    return [item for _, item in keyed]
+
+
+def _record_screen_method(method: str) -> None:
+    """Record which screen method actually ran, for GUPPY/guppy_settings.json.
+
+    A screen asked for g-xTB and served by an ordinary xtb is a GFN2 screen
+    wearing a g-xTB label; recording the method that answered makes the run
+    summary say what really ran, not just what was requested.
+    """
+    global _SCREEN_METHOD_RUN
+    _SCREEN_METHOD_RUN = method
+
+
+def _recorded_screen_method() -> Optional[str]:
+    """The screen method that actually ran, or None."""
+    return _SCREEN_METHOD_RUN
+
+
+def _recorded_screen_method_writeback(settings_path) -> None:
+    """Write ``screen_method_run`` into an existing guppy_settings.json.
+
+    ``pipeline.py`` serialises the settings before ``run_sampling``
+    starts, so the key it carries there is computed too early and always
+    reads ``none``.  This runs after the sampling returns and rewrites
+    the one key from the recorder global -- the same value
+    ``_record_screen_method`` set while the screen was running -- so the
+    artifact names the method that actually ran.  A settings file that
+    cannot be read or written is left alone: the record is a courtesy
+    copy, not the run's result.
+    """
+    try:
+        settings = json.loads(
+            Path(settings_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    settings["screen_method_run"] = _recorded_screen_method() or "none"
+    try:
+        from delfin.gxtb import binary_version
+        settings["screen_binary_version"] = binary_version(
+            gxtb_screen_energy_binary())
+    except Exception:
+        pass
+    try:
+        Path(settings_path).write_text(
+            json.dumps(settings, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+_SCREEN_METHOD_RUN: Optional[str] = None
+
+
+def gxtb_screen_energy_binary() -> str:
+    """The g-xTB build the screen runs, or ``GxtbNotFoundError``.
+
+    Route through the shared helper so the screen cannot silently fall back
+    to GFN2: an absent build raises, it never ranks with the xtb beside it.
+    """
+    return gxtb.require()
+
+
+def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
+    """One g-xTB single point on ``xyz``, gas phase, through the shared helper."""
+    binary = gxtb_screen_energy_binary()
+    tmpdir = tempfile.mkdtemp(prefix="guppy-screen-gxtb-")
+    try:
+        xyz_path = os.path.join(tmpdir, "frame.xyz")
+        with open(xyz_path, "w", encoding="utf-8") as handle:
+            handle.write(xyz)
+        energy, _ = gxtb.run(binary, xyz_path, timeout=3600.0,
+                             charge=int(charge), uhf=int(uhf))
+        return energy
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def _screen_start_geometries(
     starts: List["StartGeometry"],
     *,
@@ -334,6 +455,7 @@ def _screen_start_geometries(
     multiplicities: Sequence[int],
     parallel_jobs: int = 1,
     solvent: str = "",
+    first_multiplicity: Optional[int] = None,
 ) -> List[Tuple["StartGeometry", int, Optional[float]]]:
     """Order the frames by a cheap single point, and keep the head.
 
@@ -354,9 +476,15 @@ def _screen_start_geometries(
 
     **The unit being ordered is a (frame, multiplicity) pair, not a frame.**
     Which coordination isomer of a metal complex lies lowest depends on the spin
-    state, and which spin state lies lowest depends on the geometry; ranking
-    frames at one assumed multiplicity answers neither question.  So every frame
-    is offered at every multiplicity asked for and they compete in one list.
+    state, so every frame is offered at every multiplicity asked for.  But the
+    energy orders frames only *within* one multiplicity, never across: plain
+    GFN2 puts a too-low multiplicity first in about half of all metal complexes
+    (median spin-gap error 34 kcal/mol against OCCUPIER's DFT, 300 systems), so
+    a cross-multiplicity order would let it prune and pick spin states.  With
+    several multiplicities the ordered list is dealt out in rounds -- the best
+    frame of every multiplicity, then the second best of each, ... -- starting
+    with *first_multiplicity* (:func:`continue_multiplicity`), so a keep takes
+    the same depth of every state.  One multiplicity: the plain energy order.
 
     The energy is handed back with the pair, not thrown away.  When nothing is
     going to be optimised afterwards this screen *is* the ranking, and it would
@@ -366,9 +494,17 @@ def _screen_start_geometries(
         (entry, int(m)) for entry in starts for m in (multiplicities or (1,))]
     if not pairs:
         return []
+    several = len({mult for _, mult in pairs}) > 1
+    first = int(first_multiplicity) if first_multiplicity else min(
+        mult for _, mult in pairs)
     name = (method or 'none').strip().lower()
     def _unscored(items):
         return [(entry, mult, None) for entry, mult in items]
+
+    if several:
+        # The builder order, frame by frame, with the multiplicity the job
+        # continues at first in every round.
+        pairs = _rounds_by_multiplicity(pairs, mult_of=lambda p: p[1], first=first)
 
     if name in ('', 'none', 'clash'):
         if keep and keep > 0 and len(pairs) > keep:
@@ -378,6 +514,50 @@ def _screen_start_geometries(
             return _unscored(pairs[:keep])
         return _unscored(pairs)
 
+    if name == 'gxtb':
+        # g-xTB runs through the shared helper, not the ranker's flag: an
+        # ordinary xtb accepts --gxtb and silently runs GFN2, so a ranking
+        # built on the flag is a GFN2 ranking wearing a g-xTB label.  The
+        # build is gas phase, so no solvent is passed and none is simulated.
+        binary = gxtb_screen_energy_binary()
+        _record_screen_method('gxtb')
+        scored: List[Tuple[float, int, Tuple["StartGeometry", int]]] = []
+        unscored: List[Tuple[int, Tuple["StartGeometry", int]]] = []
+
+        def _one_gxtb(item):
+            position, pair = item
+            entry, mult = pair
+            block = "\n".join(entry[1])
+            try:
+                energy = gxtb_screen_energy(
+                    block, charge=int(charge), uhf=max(0, mult - 1))
+            except Exception:                  # noqa: BLE001
+                return position, pair, None
+            return position, pair, energy
+
+        workers = max(1, min(int(parallel_jobs), len(pairs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for position, pair, energy in pool.map(_one_gxtb, list(enumerate(pairs))):
+                if energy is None:
+                    unscored.append((position, pair))
+                else:
+                    scored.append((energy, position, pair))
+        if not scored:
+            logger.warning("Frame screen with gxtb produced no energies; "
+                           "keeping builder order.")
+            return _unscored(pairs[:keep] if (keep and keep > 0) else pairs)
+        scored.sort(key=lambda t: (t[0], t[1]))
+        ordered: List[Tuple["StartGeometry", int, Optional[float]]] = (
+            [(pair[0], pair[1], energy) for energy, _, pair in scored]
+            + [(pair[0], pair[1], None) for _, pair in unscored])
+        if several:
+            rounds = _rounds_by_multiplicity(
+                [(p[2], p[0], p[1]) for p in ordered],
+                mult_of=lambda t: t[1], first=first_multiplicity)
+            ordered = [(g, m, e) for e, g, m in rounds]
+        if keep and keep > 0 and len(ordered) > keep:
+            return ordered[:keep]
+        return ordered
     try:
         from delfin.manta import _gfnff_rank as ranking
     except Exception as exc:                       # noqa: BLE001
@@ -398,10 +578,15 @@ def _screen_start_geometries(
         position, pair = item
         entry, mult = pair
         block = "\n".join(entry[1])
+        # The same frame at two spin states is two single points.  The ranking
+        # cache keys on the coordinates, so with several multiplicities it has
+        # to be told that the spin is part of the question; otherwise the
+        # first state computed answers for every other one.
+        spin_key = {"spin_in_cache_key": True} if several else {}
         try:
             return position, pair, ranking.gfnff_energy(
                 block, charge=int(charge), uhf=max(0, mult - 1), method=name,
-                solvent=solvent)
+                solvent=solvent, **spin_key)
         except Exception:                          # noqa: BLE001
             return position, pair, None
 
@@ -422,13 +607,28 @@ def _screen_start_geometries(
     ordered: List[Tuple["StartGeometry", int, Optional[float]]] = (
         [(pair[0], pair[1], energy) for energy, _, pair in scored]
         + [(pair[0], pair[1], None) for _, pair in unscored])
-    span = (scored[-1][0] - scored[0][0]) if len(scored) > 1 else 0.0
-    best_mult = scored[0][2][1]
-    logger.info(
-        "Frame screen (%s): %d of %d (frame, multiplicity) pairs scored over "
-        "M=%s, spread %.1f kcal/mol; lowest is M=%d.",
-        name, len(scored), len(pairs),
-        ",".join(str(m) for m in multiplicities), span, best_mult)
+    if several:
+        # Energy order inside each multiplicity (an unscored pair after the
+        # scored ones of its state), then dealt out in rounds.
+        ordered = _rounds_by_multiplicity(ordered, mult_of=lambda p: p[1], first=first)
+        spreads = []
+        for mult in sorted({m for _, _, (_, m) in scored}):
+            values = [e for e, _, (_, m) in scored if m == mult]
+            spreads.append(f"M={mult} {max(values) - min(values):.1f}")
+        logger.info(
+            "Frame screen (%s): %d of %d (frame, multiplicity) pairs scored over "
+            "M=%s; frames are ranked within each multiplicity, never across "
+            "(spread %s kcal/mol); M=%d leads every round.",
+            name, len(scored), len(pairs),
+            ",".join(str(m) for m in multiplicities), ", ".join(spreads), first)
+    else:
+        span = (scored[-1][0] - scored[0][0]) if len(scored) > 1 else 0.0
+        best_mult = scored[0][2][1]
+        logger.info(
+            "Frame screen (%s): %d of %d (frame, multiplicity) pairs scored over "
+            "M=%s, spread %.1f kcal/mol; lowest is M=%d.",
+            name, len(scored), len(pairs),
+            ",".join(str(m) for m in multiplicities), span, best_mult)
     if unscored:
         logger.info("  %d pair(s) gave no energy and keep their place.",
                     len(unscored))
@@ -440,7 +640,11 @@ def _screen_start_geometries(
     except Exception:                              # noqa: BLE001
         pass
     if keep and keep > 0 and len(ordered) > keep:
-        logger.info("  keeping the %d lowest for optimisation.", keep)
+        if several:
+            logger.info("  keeping the first %d for optimisation: the lowest of "
+                        "each multiplicity in turn.", keep)
+        else:
+            logger.info("  keeping the %d lowest for optimisation.", keep)
         return ordered[:keep]
     return ordered
 
@@ -1093,6 +1297,47 @@ def _execute_single_sampling_run(
         encoding="utf-8",
     )
 
+    # MANTA_OPT_METHOD=gxtb: ORCA has no gxtb keyword, so !gxtb OPT would
+    # fail or be silently served by GFN2.  The build is driven through its
+    # own CLI instead -- free or held shell, gas phase, same frame.
+    if str(method).strip().lower() == "gxtb":
+        from delfin.gxtb_optimise import optimise as _gxtb_optimise
+        held = fixed_atoms or None
+        try:
+            outcome = _gxtb_optimise(
+                                str(start_xyz),
+                charge=int(resolved_charge),
+                uhf=max(0, int(multiplicity) - 1),
+                held_atoms=held,
+            )
+        except Exception as exc:
+                                return False, None, f"g-xTB optimisation failed: {exc}"
+        if not outcome.get("ok"):
+                                return False, None, outcome.get("error") or "g-xTB optimisation failed"
+        # The relaxed geometry is xtbopt.xyz written beside the frame by
+        # the build's own --opt; the same parser the ORCA route uses reads
+        # it back, so both routes return one shape.
+        relaxed = Path(start_xyz).parent / "xtbopt.xyz"
+        natoms, coords = _read_xyz_coordinates(relaxed)
+        if smiles:
+            xyz_delfin = "\n".join(coords[:natoms])
+            topology_ok, topology_error = _topology_checks_pass(
+                xyz_delfin=xyz_delfin,
+                                smiles=smiles,
+                mol_template=mol_template,
+                stage="gxtb",
+            )
+            if not topology_ok:
+                return False, None, topology_error
+        return True, (
+            outcome["energy"],
+            natoms,
+            coords,
+            run_idx,
+            start_label,
+            start_source,
+        ), None
+
     inp_path = xtb_dir / "XTB.inp"
     out_path = xtb_dir / "output_XTB.out"
     xyz_path = xtb_dir / "XTB.xyz"
@@ -1665,24 +1910,45 @@ def held_shell_atoms(coords_lines: Sequence[str], *, scale: float = 1.3) -> List
 def _weddell_screen_order(
     screened: List[Tuple["StartGeometry", int, Optional[float]]],
     isomer_rank: Dict[int, int],
+    first_multiplicity: Optional[int] = None,
 ) -> List[Tuple["StartGeometry", int, Optional[float]]]:
     """The screened pairs in WEDDELL's isomer order, energy inside an isomer.
 
     The energy never moves one isomer ahead of another: WEDDELL decided that
-    order.  Inside an isomer the lowest single point comes first.  A pair the
-    screen could not score is dropped, unless no pair was scored at all, in
-    which case the WEDDELL order is kept as it is.
+    order.  Inside an isomer the lowest single point comes first -- within one
+    multiplicity; several multiplicities take turns (see
+    :func:`_rounds_by_multiplicity`).  A pair the screen could not score is
+    dropped, unless no pair was scored at all, in which case the WEDDELL order
+    is kept as it is.
     """
     if not any(energy is not None for _, _, energy in screened):
         return list(screened)
-    kept = [(pos, item) for pos, item in enumerate(screened) if item[2] is not None]
-    dropped = len(screened) - len(kept)
-    if dropped:
-        logger.info("MANTA_SCREEN_ORDER=WEDDELL: %d pair(s) without a screen "
-                    "energy dropped.", dropped)
+    kept = [(pos, item) for pos, item in enumerate(screened)]
     big = 10 ** 9
-    kept.sort(key=lambda t: (isomer_rank.get(t[1][0][0], big), t[1][2], t[0]))
-    return [item for _, item in kept]
+    no_energy_ranks = sorted({isomer_rank.get(p[0][0], big)
+                              for p in screened if p[2] is None})
+    for rank in no_energy_ranks:
+        logger.warning(
+            "MANTA_SCREEN_ORDER=WEDDELL: isomer rank %d has no screen "
+                                "energy (single point failed); its pair keeps its rank "
+            "position, last within its isomer.", rank)
+    kept.sort(key=lambda t: (isomer_rank.get(t[1][0][0], big),
+                              t[1][2] is None, t[1][2] or 0.0, t[0]))
+    ordered = [item for _, item in kept]
+    return _rounds_by_multiplicity(
+        ordered, mult_of=lambda p: p[1],
+        first=int(first_multiplicity or min(p[1] for p in ordered)),
+        group_of=lambda p: isomer_rank.get(p[0][0], big))
+
+
+#: What GUPPY/spin_carry.json says about itself.  GUPPY hands OCCUPIER only
+#: geometry; the spin decision is OCCUPIER's own (parity-based sequences and
+#: its selection rules).  Plain GFN2 orders spin states badly -- a too-low
+#: multiplicity first in 53 % of 300 archived OCCUPIER systems, median gap
+#: error 34 kcal/mol -- so this list is a report for a human, nothing more.
+SPIN_CARRY_ADVISORY = ("Advisory only: a GFN2 spin-state order for the report. "
+                       "OCCUPIER does not read it; nothing here is handed on. "
+                       "GUPPY hands on geometry, OCCUPIER decides the spin.")
 
 
 def _carried_spins(
@@ -1694,13 +1960,13 @@ def _carried_spins(
     carry: int,
     window_kcal: float,
 ) -> List[Dict[str, Any]]:
-    """The spin states the winner's frame carries on, lowest energy first.
+    """The spin states of the winner's frame for the report, lowest energy first.
 
     Every (frame, multiplicity) pair that came from the same start frame as
     the winner competes; a state more than ``window_kcal`` above the lowest is
-    not carried, and at most ``carry`` are.  The winner's own state is always
-    among them.  OCCUPIER decides the spin; this only says which states the
-    funnel saw within reach.
+    not listed, and at most ``carry`` are.  The winner's own state is always
+    among them.  Advisory (:data:`SPIN_CARRY_ADVISORY`): written to
+    ``spin_carry.json`` and read by nothing -- OCCUPIER decides the spin.
     """
     origin = origin_of_run.get(winner[3], winner[3])
     best: Dict[int, float] = {}
@@ -1774,9 +2040,17 @@ def run_funnel(
     * ``screen_order`` ``energy`` (today) or ``weddell`` (with *isomer_rank*,
       ``{run_idx: rank}``: the energy orders only inside one isomer);
     * ``optimise`` may also be ``xtb_held_shell``;
-    * ``spin_carry`` / ``spin_window_kcal``: which spin states of the winner's
-      frame go on (written to ``spin_carry.json``); ``None`` writes nothing;
+    * ``spin_carry`` / ``spin_window_kcal``: the GFN2 spin-state order of the
+      winner's frame, written to ``spin_carry.json`` as an advisory report
+      that nothing reads; ``None`` writes nothing;
     * *outcome*, a dict filled with the ranked survivors for the caller.
+
+    With several *multiplicities* the frames are ranked within each one and
+    never across; the job continues with the best frame at
+    :func:`continue_multiplicity`, the best frame of every multiplicity is
+    written as ``best_coordniation_M<m>.xyz``, and the survivors take turns
+    by multiplicity.  Only geometry leaves this function: no spin state is
+    handed to OCCUPIER.
 
     Returns 0 on success, 1 when nothing could be ranked.
     """
@@ -1802,6 +2076,18 @@ def run_funnel(
     wanted_mults = sorted(dict.fromkeys(wanted_mults)) or [1]
     logger.info("Multiplicities to test: %s",
                 ", ".join(str(m) for m in wanted_mults))
+    # Several multiplicities: frames are ranked within each one, never across
+    # (plain GFN2 does not order spin states; OCCUPIER decides the spin), and
+    # the job continues with the best frame of this one.
+    several_mults = len(wanted_mults) > 1
+    continue_mult = continue_multiplicity(
+        wanted_mults, rank_multiplicity, coord_lines_of_first(start_geometries),
+        resolved_charge)
+    if several_mults:
+        logger.info("Frames are ranked within each multiplicity, never across; "
+                    "the job continues with the best frame at M=%d, and the best "
+                    "frame of every multiplicity is written as "
+                    "best_coordniation_M<m>.xyz.", continue_mult)
 
     # Whether to screen at all is a question about the manifold, and the
     # manifold does not exist until here.  Optimising everything is the right
@@ -1839,9 +2125,11 @@ def run_funnel(
         # the frame-optimisation width would leave most of it idle here.
         parallel_jobs=max(1, int(pal)),
         solvent=solvent,
+        first_multiplicity=continue_mult,
     )
     if weddell_order:
-        screened = _weddell_screen_order(screened, isomer_rank or {})
+        screened = _weddell_screen_order(screened, isomer_rank or {},
+                                         first_multiplicity=continue_mult)
         if keep_frames and keep_frames > 0 and len(screened) > keep_frames:
             logger.info("  keeping the first %d in WEDDELL order for optimisation.",
                         keep_frames)
@@ -2068,6 +2356,20 @@ def run_funnel(
                                        item[0], item[3]))
     else:
         results.sort(key=lambda item: (item[0], item[3]))
+
+    def _mult_of(item) -> int:
+        return job_multiplicity.get(item[3], multiplicity)
+
+    def _isomer_of(item) -> int:
+        return run_isomer_rank.get(item[3], 10 ** 9) if weddell_order else 0
+
+    def _in_rounds(items):
+        # One multiplicity: the order as it is.  Several: the energy orders
+        # inside each one and they take turns, the continued one first.
+        return _rounds_by_multiplicity(items, mult_of=_mult_of, first=continue_mult,
+                                       group_of=_isomer_of if weddell_order else None)
+
+    results = _in_rounds(results)
     best_structure_path = output_file.with_name("best_coordniation.xyz")
     best_pre_goat_path = output_file.with_name("best_coordniation_pre_goat.xyz")
     _write_best_structure(best_pre_goat_path, results[0])
@@ -2076,20 +2378,26 @@ def run_funnel(
     # Dedup + energy window before GOAT refinement to avoid wasted cycles on
     # near-identical or high-energy candidates.
     energy_window_eh = max(0.0, float(energy_window_kcal)) / _KCAL_PER_HARTREE
-    if weddell_order:
-        # The window and the dedup work inside one isomer: an isomer WEDDELL
-        # ranked ahead is not dropped for lying higher than another one.
+    if weddell_order or several_mults:
+        # The window and the dedup work inside one isomer (WEDDELL order: an
+        # isomer WEDDELL ranked ahead is not dropped for lying higher than
+        # another one) and inside one multiplicity (a spin state is not
+        # dropped for lying higher than another under GFN2, and the same
+        # frame at two spin states is not a duplicate).
+        m_order = {m: i for i, m in enumerate(
+            [continue_mult] + [m for m in wanted_mults if m != continue_mult])}
         filtered_results = []
-        for rank in sorted(dict.fromkeys(run_isomer_rank.get(item[3], 10 ** 9)
-                                         for item in results)):
+        for group in sorted(dict.fromkeys((_isomer_of(item), m_order.get(_mult_of(item), 10 ** 9))
+                                          for item in results)):
             filtered_results.extend(_filter_xtb_candidates(
                 [item for item in results
-                 if run_isomer_rank.get(item[3], 10 ** 9) == rank],
+                 if (_isomer_of(item), m_order.get(_mult_of(item), 10 ** 9)) == group],
                 rmsd_cutoff=max(0.0, float(rmsd_cutoff)),
                 energy_window_eh=energy_window_eh,
                 mol_template=mol_template,
                 constitution_dedup=True,
             ))
+        filtered_results = _in_rounds(filtered_results)
     else:
         filtered_results = _filter_xtb_candidates(
             results,
@@ -2109,6 +2417,12 @@ def run_funnel(
         refine_engine = "goat"
     if refine_engine == "none":
         goat_topk_resolved = 0
+    if goat_topk_resolved > 0 and method == "gxtb":
+        goat_topk_resolved = 0
+        logger.warning(
+            "MANTA_OPT_METHOD=gxtb: skipping GOAT/CREST refinement -- "
+            "ORCA has no g-xTB keyword, so the refinement would "
+            "emit !gxtb GOAT.  The screen ranking stands.")
     if goat_topk_resolved > 0:
         goat_parallel = int(goat_parallel_jobs) if goat_parallel_jobs is not None else parallel_jobs
         goat_results, goat_failed_runs = _run_topk_refinement(
@@ -2132,27 +2446,79 @@ def run_funnel(
             # isomer order (each refined frame keeps the rank it came from).
             goat_results.sort(key=lambda item: (run_isomer_rank.get(item[3], 10 ** 9),
                                                 item[0], item[3]))
+        goat_results = _in_rounds(goat_results)
+        # No refined frame at the continued multiplicity (its refinement
+        # failed): the job keeps that multiplicity's optimised frame rather
+        # than switching spin state because a refinement succeeded elsewhere.
+        refined_elsewhere = bool(
+            goat_results and several_mults and _mult_of(goat_results[0]) != continue_mult
+            and _mult_of(results[0]) == continue_mult)
         if goat_results:
-            winner_result = goat_results[0]
-            winner_source = refine_engine
             goat_output = _derived_output_path(output_file, refine_engine)
             _write_ranked_trajectory(goat_output, goat_results)
             logger.info("Wrote %s-ranked trajectory: %s",
                         refine_engine.upper(), goat_output)
+        if refined_elsewhere:
+            logger.warning(
+                "%s refined no frame at M=%d; the job continues with the best "
+                "optimised frame at M=%d.", refine_engine.upper(), continue_mult,
+                continue_mult)
+        elif weddell_order and results:
+            # WEDDELL ranked the isomers; the refinement only orders conformers
+            # inside one.  The winner is the best refined frame of the top-ranked
+            # isomer -- unless that isomer has no refined frame at the continued
+            # multiplicity (its refinement failed, or it was not refined): then
+            # the job continues with that isomer's best optimised frame rather
+            # than a lower-ranked isomer's refined one.
+            successful_ranks = {_isomer_of(item) for item in results
+                                if _mult_of(item) == continue_mult}
+            top_rank = (min(successful_ranks)
+                        if successful_ranks else None)
+            skipped = sorted(rank for rank in run_isomer_rank.values()
+                             if top_rank is not None and rank < top_rank)
+            if skipped:
+                logger.warning(
+                                "isomer rank %s skipped: no "
+                                "successful run at the continued multiplicity "
+                                "M=%d; the job skips them.",
+                ", ".join(str(r) for r in skipped),
+                                continue_mult)
+            top_refined = [item for item in goat_results
+                           if run_isomer_rank.get(item[3], 10 ** 9) == top_rank
+                           and _mult_of(item) == continue_mult]
+            if not top_refined:
+                logger.warning(
+                "%s refined no frame of the top-ranked isomer at M=%d; "
+                "isomer rank %d wins with its UNREFINED frame.",
+                    refine_engine.upper(), continue_mult, top_rank)
+                winner_result = next((item for item in results if _isomer_of(item) == top_rank and _mult_of(item) == continue_mult), None)
+                if winner_result is None:
+                    winner_result = results[0]
+            else:
+                winner_result = top_refined[0]
+                winner_source = refine_engine
             logger.info(
-                "Selected %s winner from top-%d candidates: run_%02d %.12f Eh "
-                "at M=%d",
-                refine_engine.upper(),
+                                "Selected %s winner from top-%d candidates: "
+                                "run_%02d %.12f Eh at M=%d (isomer rank %d, %s)",
+                                refine_engine.upper(),
                 max(1, min(goat_topk_resolved, len(results))),
                 winner_result[3],
-                winner_result[0],
-                multiplicity_of_label(winner_result[4], multiplicity),
-            )
+                                winner_result[0],
+                                multiplicity_of_label(winner_result[4], multiplicity),
+                                top_rank,
+                                "refined" if winner_source == refine_engine else "unrefined",
+                                )
+        elif goat_results:
+            winner_result = goat_results[0]
+            winner_source = refine_engine
+            logger.info("Selected %s winner: run_%02d %.12f Eh at M=%d",
+                                refine_engine.upper(), winner_result[3],
+                                                        winner_result[0],
+        multiplicity_of_label(winner_result[4], multiplicity))
         else:
             logger.warning(
                 "%s refinement produced no successful candidates; using the "
                 "unrefined winner.", refine_engine.upper())
-
         summary_path = workdir / "guppy_goat_summary.json"
         summary = {
             "smiles": smiles,
@@ -2202,6 +2568,16 @@ def run_funnel(
 
     _write_best_structure(best_structure_path, winner_result)
 
+    # Several multiplicities: the best frame of each one (the refined one when
+    # that multiplicity was refined), for whoever wants to start from it --
+    # the branches of the constructor funnel take them in this order.
+    best_by_mult: Dict[int, RunResult] = {}
+    if several_mults:
+        for item in list(goat_results) + list(results):
+            best_by_mult.setdefault(_mult_of(item), item)
+        for mult, item in sorted(best_by_mult.items()):
+            _write_best_structure(output_file.with_name(f"best_coordniation_M{mult}.xyz"), item)
+
     # Publication-grade run summary (always written, independent of GOAT).
     run_summary_path = workdir / "guppy_run_summary.json"
     run_summary = {
@@ -2243,6 +2619,24 @@ def run_funnel(
             for idx, item in enumerate(results, start=1)
         ],
     }
+    if several_mults:
+        run_summary.update({
+            "ranked_within": "multiplicity",
+            "ranking_note": ("Frames are ranked within each multiplicity, never across: "
+                             "plain GFN2 does not order spin states, OCCUPIER decides the "
+                             "spin. The ranking lists the multiplicities in rounds."),
+            "continues_at_multiplicity": continue_mult,
+            "best_by_multiplicity": {
+                str(mult): {
+                    "run_idx": item[3],
+                    "energy_eh": item[0],
+                    "label": item[4],
+                    "source": item[5],
+                    "file": f"best_coordniation_M{mult}.xyz",
+                }
+                for mult, item in sorted(best_by_mult.items())
+            },
+        })
     try:
         run_summary_path.write_text(json.dumps(run_summary, indent=2) + "\n", encoding="utf-8")
         logger.info("Wrote run summary: %s", run_summary_path)
@@ -2274,16 +2668,16 @@ def run_funnel(
             window_kcal=25.0 if spin_window_kcal is None else float(spin_window_kcal))
         spin_path = workdir / "spin_carry.json"
         spin_path.write_text(json.dumps({
+            "advisory": SPIN_CARRY_ADVISORY,
             "spin_carry": int(spin_carry),
             "spin_window_kcal": spin_window_kcal,
             "multiplicities_tested": list(wanted_mults),
             "winner_run_idx": winner_result[3],
             "carried": carried,
         }, indent=2) + "\n", encoding="utf-8")
-        logger.info("Spin states carried on (MANTA_SPIN_CARRY=%d): %s",
+        logger.info("Spin states in the report (MANTA_SPIN_CARRY=%d, advisory; OCCUPIER "
+                    "does not read it): %s",
                     int(spin_carry), ", ".join(f"M={c['multiplicity']}" for c in carried))
-        if outcome is not None:
-            outcome["carried_spins"] = [c["multiplicity"] for c in carried]
 
     if outcome is not None:
         # The survivors, best first: the refined ones when a refinement ran,

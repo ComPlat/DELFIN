@@ -52,9 +52,11 @@ What this table does NOT do
 ``delfin/lab/units.py`` is a second table of the same shape, deliberately not
 merged: it is the LAB SAFETY KERNEL's, its closure is a safety property, and
 its ``au`` means an arbitrary detector reading where a result's ``au`` means
-atomic units. The two share the exception class (imported, so one ``except``
-catches both) and nothing else. Merging them, and the ~40 places in ``delfin/``
-carrying their own factors, is a separate migration proven on the archive.
+atomic units. The two share the refusal class and the conversion arithmetic,
+both imported from :mod:`delfin.common.units` (one ``except`` catches both,
+one body computes both) and nothing else. Merging the tables, and the ~40
+places in ``delfin/`` carrying their own factors, is a separate migration
+proven on the archive.
 
 The electrode a potential was measured against is NOT part of a unit code; it
 is a field on the property.
@@ -65,7 +67,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from delfin.lab.units import UnitError, affine, ratio
+from delfin.common.units import UnitError, affine, ratio
 
 #: Defining constants of the SI (2019 redefinition): exact by definition, so
 #: no CODATA adjustment can change them and every science shares them. A

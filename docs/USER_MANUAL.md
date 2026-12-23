@@ -663,7 +663,7 @@ The gates are the one deliberate difference between a CONTROL run and `delfin-ma
 | `MANTA_SCREEN_KEEP` | `all` | How many survivors go on to the optimisation |
 | `MANTA_OPT` | `xtb` | Optimise the survivors: `none`, `xtb`, or `xtb_held_shell` (metal and donor atoms held in place) |
 | `MANTA_OPT_METHOD` | (empty) | Override the xTB method used there |
-| `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities are ranked; the ranked unit is a (frame, multiplicity) pair |
+| `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities every frame is screened and optimised at. Frames are ranked within each multiplicity, never across; the job continues with the best frame at the `auto` multiplicity (else the lowest listed), and `GUPPY/best_coordniation_M<m>.xyz` holds the best frame of each |
 | `MANTA_REFINE` | `goat` | Refine the best: `none`, `goat`, `crest` |
 | `MANTA_REFINE_TOPK` | `0` | How many of the best go into the refinement (ceiling 10) |
 | `MANTA_RMSD_CUTOFF` | `0.3` | Deduplication distance in Å |
@@ -682,6 +682,15 @@ constructor and behind `smiles_converter=AUTO` / `BEST` when a CONTROL file asks
 for it (`SELECTION`, `PRESET`, `MANTA_SCREEN_ORDER`, `MANTA_SPIN_CARRY`,
 `MANTA_SPIN_WINDOW`, `MANTA_BRANCHES`, `AUTO_THOROUGH`): see
 [CONSTRUCTOR_FUNNEL.md](CONSTRUCTOR_FUNNEL.md).
+
+**GUPPY = geometry, OCCUPIER = spin.** The funnel hands the pipeline
+coordinates and nothing else: no multiplicity list, order, pruning or
+broken-symmetry hint reaches OCCUPIER, which keeps its own parity-based
+sequences and selection rules. Plain GFN2 is not trusted with spin states (a
+too-low multiplicity first in 53 % of 300 archived OCCUPIER systems, median
+gap error 34 kcal/mol), so with several `MANTA_MULTIPLICITIES` it only orders
+frames within one multiplicity. `MANTA_SPIN_CARRY` is advisory: it writes
+`GUPPY/spin_carry.json` for the report, and OCCUPIER does not read it.
 
 ### Error Recovery
 

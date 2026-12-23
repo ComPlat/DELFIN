@@ -361,14 +361,14 @@ def config_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
 
     A ``conftest.py`` at any depth, ``pytest.ini``/``.pytest.ini``/
     ``pytest.toml``/``.pytest.toml``/``tox.ini``/``setup.cfg``/
-    ``pyproject.toml`` (``addopts`` lives there), a ``.pth`` file and a
-    ``sitecustomize`` module can change what a test run REPORTS -- a hook that
-    rewrites 'failed' to 'passed' turned a red bundle into a measured pass.
-
-    Read from the DIFF, never from the worktree: what ships is what the merged
-    and drift trees run, and the diff is what the commit carries.
-    """
-    return sorted(p for p in changed_paths(wt, base, rev) if is_config_path(p))
+    ``pyproject.toml``, a ``.pth`` file and a ``sitecustomize`` module can
+    change what a test run REPORTS -- a hook that rewrites 'failed' to
+    'passed' turned a red bundle into a measured pass. A ``pyproject.toml``
+    counts only when more than its inert keys change (:mod:`.pyproject_fit`).
+    Read from the DIFF and the commits, never from the worktree."""
+    from .pyproject_fit import changes_test_run_at as runs
+    return sorted(p for p in changed_paths(wt, base, rev) if is_config_path(p) and (
+        p.rsplit("/", 1)[-1] != "pyproject.toml" or runs(wt, base, rev, p)))
 
 
 def check_base(base) -> str:
@@ -2130,6 +2130,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # bundle reads as having nothing resembling it. The error is reported
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    from . import proof_steps           # the steps a builder's proof shares
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest, run=run)
@@ -2146,12 +2147,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             # (cage)" line and the event log read it, not only as text.
             result["cage"] = {"available": False, "why": str(exc)[:300]}
     finally:
-        # ``_dirs`` holds each mkdtemp PARENT (item 13): the worktree inside it
-        # is unregistered first, then the parent itself goes -- a parent left
-        # behind is 37 empty /tmp/delfin-lsc-* directories per day, measured.
-        for d in result.pop("_dirs", []) or []:
-            drop_worktree(Path(wt), Path(d) / "wt")
-            _remove_tree(d)
+        proof_steps.cleanup(result, wt)
     result["seconds"] = round(time.monotonic() - started, 1)
     # Only NOW: a reason is the lander's, and the lander writes PR.md after it
     # is told what to explain. Reading it here (not inside _measure) means the
@@ -2171,14 +2167,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     except Exception as exc:
         result["classes_not_measured"].append(
             f"claims: {type(exc).__name__}: {str(exc)[:200]}")
-    reasons = not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
-    for node in result.get("not_red") or []:
-        node["reason"] = reasons.get(node["test"], "")
-    from . import mutation_proof        # may stand in for "red on the base"
-    try:
-        mutation_proof.record(result, added_lines(wt, base_sha))
-    except Exception as exc:            # not judged is "missing", never a pass
-        result["red_on_base"] = f"missing (not judged: {type(exc).__name__})"
+    proof_steps.settle(result, wt, base_sha)
     if result.get("prior_art"):
         from . import member_files, prior_art as pa
         try:
@@ -2312,7 +2301,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
     """
     import time
-    from . import land
+    from . import land, proof_steps
     if caged_pytest is None:
         caged_pytest = run_caged
     dirs: list[str] = result.setdefault("_dirs", [])
@@ -2328,37 +2317,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     dirs.append(str(base_home))
     worktree_of_ref(Path(wt), base, base_dir)
 
-    def pytest_dir(tree: Path, tests, tag: str, *, limit: float,
-                   expect=()) -> dict[str, str]:
-        """Run ``tests`` in ``tree`` caged; return {case: ok|fail}.
-
-        An EMPTY selection answers ``{}`` without running: pytest with no path
-        collects the whole tree, which is neither the question asked nor
-        affordable.
-
-        ``expect`` are node ids that must each have a case in the report. One
-        that has none was never run, and reading its absence as "red on the
-        base" or "killed nothing" is a verdict nobody measured, so the run is
-        NOT MADE instead (measured 2026-12-06: a ``python_functions`` pattern
-        left the added tests uncollected and the step read them as red).
-
-        ``caged_pytest`` is the injectable seam: production always reaches
-        ``land.run_branch_code`` (the cage), and ``CageUnavailable`` propagates
-        rather than falling back. A test replaces it with a REAL pytest run on
-        an unshared host so the COMPARISON can be shown red-first -- those runs
-        never happen in the product, and a test that replaced the cage with a
-        fake would prove only that a fake returns what it was told.
-        """
-        if not tests:
-            return {}
-        got = caged_pytest(land.test_python(wt, run), Path(tree), list(tests), tag=tag,
-                           limit=limit, **land.test_cage(wt, run))
-        missing = [n for n in expect if not subtree_case(got, n)]
-        if missing:
-            raise RuntimeError(
-                f"{tag}: {len(missing)} test(s) of the selection have no case in "
-                f"the report, so they did not run: {', '.join(missing[:5])}")
-        return got
+    pytest_dir = proof_steps.runner(wt, run, caged_pytest)
 
     tests, why = land.consuming_tests(Path(wt), base)
     if why:
@@ -2423,78 +2382,8 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     result["pre_existing"] = sorted(n for n, s in on_merged.items()
                                     if s == "fail" and on_base.get(n) == "fail")
 
-    # (3) the added tests on the base, with the base's product code and the
-    # bundle's own test files: a new test that is GREEN there measured
-    # nothing. An ERROR at import (a name main does not have) is red.
-    #
-    # One FILE at a time. A bundle that adds a module (here: prior_art.py) has
-    # added tests that IMPORT it, and on the base those files cannot be
-    # collected at all: pytest exits 4 ("file or directory not found" /
-    # collection error) and NO case is written. Passed as one selection, that
-    # killed the whole step with a RuntimeError -- and, because the step sits
-    # inside _measure, the mutation gate and the drift check after it never ran
-    # either (measured on w235, 2026-12-07: not_measured = "pytest exited 4",
-    # mutants_applied = 0, drift absent, from ONE uncollectable file).
-    #
-    # Per file, that same error is what "red on the base" MEANS for those
-    # nodes: a file whose cases are absent is reported as not-red (state
-    # "error") instead of aborting its siblings. The state is deliberately
-    # NOT "fail": cases() only files a case with a failure/error child as
-    # red, and an uncollected file has no case at all -- calling that "fail"
-    # would claim a verdict nobody measured.
-    added = added_tests(Path(wt), base)
-    result["added_tests"] = added
-    result["added_not_green_on_head"] = [
-        n for n in added if subtree_case(on_merged, n) not in ("ok", "pass")]
-    if added and left() > 0:
-        mixture = _base_with_branch_tests(wt, base, dirs)
-        budget = left() * 0.3
-        got: dict[str, str] = {}
-        for rel in sorted({_file_of(n) for n in added}):
-            here = [n for n in added if _file_of(n) == rel]
-            try:
-                part = pytest_dir(Path(mixture), here, "notred", limit=budget,
-                                  expect=here)
-            except RuntimeError as exc:
-                # This file (or its selection) did not run on the base. That is
-                # NOT MEASURED, never "red": the same rule N3 holds for one
-                # dropped case, now applied per file so one uncollectable test
-                # file cannot take the mutation gate and the drift check down
-                # with it. ``not_measured`` names what did not run, and the
-                # step carries on with the files that did.
-                note = (result.get("not_measured") or "")
-                result["not_measured"] = (
-                    (note + "; " if note else "")
-                    + f"{rel}: {str(exc)[:300]}")
-                result["not_red"].append({
-                    "test": rel, "reason": "", "state": "error",
-                    "why": str(exc)[:300]})
-                continue
-            got.update(part)
-        for node in added:
-            state = subtree_case(got, node)
-            if state == "skip":
-                result["not_red"].append({
-                    "test": node, "reason": "", "state": "skip"})
-            elif state in ("ok", "pass"):
-                result["not_red"].append({"test": node, "reason": "",
-                                          "state": "pass"})
-    elif added:
-        # P7: no budget answers nothing. Saying so is what keeps a skipped
-        # step from reading like a clean one. Only a step that HAD work is
-        # skipped: a bundle that adds no test function has nothing for this
-        # step, and calling that "out of budget" blocked every such bundle
-        # (measured 2026-12-06, the same shape as the mutation gate below).
-        _skip(result, "the added tests on the base")
-
-    # (4a) the mutation gate, on the tests the bundle adds. No decisive changed
-    # line (a constant, a docstring) is no mutant to run, not a budget miss.
-    chosen = mutants(Path(wt), base)
-    result["mutants_chosen"] = len(chosen)
-    if chosen and left() > 0:
-        _mutate(wt, base, result, chosen, pytest_dir, dirs, left)
-    elif chosen:
-        _skip(result, "the mutation gate")
+    added = proof_steps.red_and_mutants(wt, base, result, pytest_dir, dirs, left,
+                                        on_merged)
 
     # (4b) the drift check: one blank line at the top of each file, judged by
     # the added tests -- no added test, nothing to judge.

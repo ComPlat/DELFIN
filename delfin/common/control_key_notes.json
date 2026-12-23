@@ -66,11 +66,11 @@
       "best_practice": "SARC/J for ZORA/SARC bases. Source: ORCA 6 manual, auxiliary basis sets."
     },
     "relativity": {
-      "meaning": "Relativistic Hamiltonian token. DECIDED AUTOMATICALLY: for light-element systems delfin/cli.py:1989-1994 forces relativity=none (with an info log); for 4d/5d/4f/5f systems utils._should_use_rel (delfin/utils.py:203-217) selects the relativistic branch and _rel basis keys. A validator finding must flag only a setting the auto policy would not produce, never block on 'missing'.",
-      "valid_values": "ZORA | X2C | DKH | DKH2 | none",
+      "meaning": "Scalar relativistic treatment. DELFIN's auto policy picks it from the metal composition (delfin/utils.py:203-217; cli.py:1983-1994 forces none for light-element systems), so an explicit value must AGREE with the system or it is overwritten.",
+      "valid_values": "none | ZORA | (values _as_relativity accepts)",
       "default": "none",
-      "read_by": "delfin/common/control_validator.py:2212 (:1324-1337 _as_relativity); auto policy delfin/utils.py:203-217 and delfin/cli.py:1989-1994.",
-      "best_practice": "Leave at none: the policy applies it per system class automatically (ZORA default on the relativistic branch via the _rel keys)."
+      "read_by": "delfin/common/control_validator.py:2212 (_as_relativity); delfin/utils.py:221 select_rel_and_aux.",
+      "best_practice": "4d/5d/4f metals for publication-grade spin-state energetics: scalar relativistics are NOT optional -- keep the auto ZORA branch (the default none is auto-decided per system by delfin/utils.py:203-217 / cli.py:1983-1994), with a SARC-ZORA basis on the metal (ORCA 6.1.1 manual, relativistic corrections chapter, ZORA+SARC section). Sources: [R1]/[R2]."
     },
     "initial_guess": {
       "meaning": "Initial guess for the SCF of every ORCA job.",
@@ -101,11 +101,11 @@
       "best_practice": "Set solvent AND implicit_solvation_model together (e.g. CPCM + solvent). CPCM for routine, SMD when solvation free energies matter; source: ORCA 6 manual, implicit solvation models chapter."
     },
     "implicit_solvation_model": {
-      "meaning": "Implicit solvation model: CPCM or SMD. Bare C-PCM spelling is normalised. With solvent it forms the ORCA solvation keyword; without solvent it is dropped with a warning and the run goes gas phase (delfin/common/solvation.py:34-44).",
-      "valid_values": "CPCM | SMD | (empty = gas phase)",
-      "default": "(empty)",
-      "read_by": "delfin/common/control_validator.py:1116-1124; delfin/common/solvation.py:18-46.",
-      "best_practice": "Set together with solvent. CPCM for routine screening; SMD for solvation free energies. Source: ORCA 6 manual, solvation models."
+      "meaning": "The implicit solvation model written into the ORCA keyword line (e.g. CPCM family). Empty means gas phase.",
+      "valid_values": "CPCM | CPCM(Solvent) | SMD | (empty = gas phase)",
+      "default": "(empty = gas phase)",
+      "read_by": "delfin/common/control_validator.py:2201 (_as_implicit_solvation_model); consumed via build_solvation_keyword (delfin/common/solvation.py) into every ORCA input.",
+      "best_practice": "For redox potentials: state the solvent model with every number -- gas-phase redox potentials are not comparable to any measured value. Compare only same-solvent, same-functional, same-geometry-provenance results. Sources: [R1]/[R2] as above."
     },
     "PAL": {
       "meaning": "Cores per ORCA job.",
@@ -151,25 +151,25 @@
       "best_practice": "Either CREST or XTB_GOAT, not both; CREST for large flexible systems. Source: Pracht et al., J. Comput. Chem. 2020, 41, 1931, DOI 10.1002/jcc.26137."
     },
     "OCCUPIER_method": {
-      "meaning": "How OCCUPIER enumerates electron configurations: auto (DELFIN decides) or manually (user supplies even_seq/odd_seq sequence blocks).",
+      "meaning": "How OCCUPIER builds its candidate configurations: auto (enumerates spin/oxidation states itself) or manually (the user supplies the stages).",
       "valid_values": "auto | manually",
       "default": "auto",
-      "read_by": "delfin/common/control_validator.py:2228; occupier enumeration logic in delfin/occupier.py.",
-      "best_practice": "auto unless you have a specific configuration in mind; manually requires well-formed even_seq/odd_seq blocks (validator :2414-2497)."
+      "read_by": "delfin/common/control_validator.py:2228 (_as_occupier_method); consumed by delfin/occupier.py.",
+      "best_practice": "auto for spin-state scans of transition-metal complexes; manually only when the chemistry demands an explicit stage list. Sources: OC1 entries [R1] 10.1039/D0CP04727A, [R2] 10.1039/d4sc05471g."
     },
     "OCCUPIER_compare": {
-      "meaning": "Which energy OCCUPIER ranks candidate configurations by: FSPE (electronic, FINAL SINGLE POINT ENERGY) or G (Gibbs free energy, adds a frequency run per candidate).",
+      "meaning": "Which energy OCCUPIER ranks candidate configurations by: FSPE (electronic single-point energy) or G (Gibbs free energy, which additionally runs a frequency calculation on each candidate).",
       "valid_values": "FSPE | G",
       "default": "FSPE",
-      "read_by": "delfin/common/control_validator.py:2191,2587-2599 (legacy derivation from frequency_calculation_OCCUPIER); consumed by delfin/occupier.py ranking.",
-      "best_practice": "FSPE for spin-state ordering; G only when the ranking question is thermodynamic (costs one freq job per candidate)."
+      "read_by": "delfin/common/control_validator.py:2191 (_as_occupier_compare); resolve_occupier_compare consumed by delfin/occupier.py:408, :895, :1136, :1266 (compare=='G' gates FREQ into the candidate inputs).",
+      "best_practice": "G for questions needing free energies (redox potentials, high-temperature spin populations): never decide redox/spin ordering from electronic energies alone -- computed spin-state splittings are strongly functional-dependent, and free-energy corrections can change the ordering. Sources: [R1] 10.1039/D0CP04727A; [R2] 10.1039/d4sc05471g (SSE17 benchmark: DFT spin-state orderings are method-dependent -- one functional's winner is a hypothesis, not a result; report functional sensitivity)."
     },
     "IMAG_scope": {
-      "meaning": "Which structures IMAG takes off imaginary modes: all (initial + every redox step) or initial (initial structure only). ESD excited states are always treated.",
-      "valid_values": "all | initial",
+      "meaning": "Whether the IMAG saddle-healing routine runs for every step (all) or only the initial one (initial).",
+      "valid_values": "initial | all",
       "default": "all",
-      "read_by": "delfin/common/control_validator.py:2217-2218; consumed by the IMAG workflow (delfin/cli_imag.py).",
-      "best_practice": "all for redox workflows; initial to cut cost when only the initial structure feeds downstream rates."
+      "read_by": "delfin/common/control_validator.py:2217 (_as_imag_scope); delfin/imag.py:615-617.",
+      "best_practice": "Default all; initial narrows cost when only the input structure was suspect. SH1 trace."
     },
     "IMAG_option": {
       "meaning": "IMAG variant selector (1/2/3 or none) -- which displacement protocol removes the mode.",
@@ -179,18 +179,18 @@
       "best_practice": "Leave the default 2."
     },
     "IMAG_max_rounds": {
-      "meaning": "Maximum IMAG rounds per structure: SPs both sides of the mode + re-optimisation from the lower side.",
+      "meaning": "Stop rule for the IMAG loop: each round costs one frequency calculation. Per round DELFIN reads the structure's own .hess, displaces along each imaginary mode both ways, single-points each displacement of the same state, and re-optimises the lowest candidate that lies below the saddle's single point by more than IMAG_sp_energy_window, halving the amplitude up to 2x when nothing lowers the energy. If the re-optimisation fails, the saddle's results are restored unchanged.",
       "valid_values": "positive integer",
       "default": "2",
-      "read_by": "delfin/common/control_validator.py:2222-2223; consumed by delfin/cli_imag.py.",
-      "best_practice": "2 default; raise only for stubborn soft modes, each round costs SPs + a Hessian."
+      "read_by": "delfin/common/control_validator.py:2222; delfin/imag.py:475-488 (max_rounds, reason when still a saddle), :69 DEFAULT_MAX_ROUNDS comment.",
+      "best_practice": "Leave the default 2; raise only with a stated reason -- each round is a full frequency job. SH1 trace."
     },
     "allow_imaginary_freq": {
-      "meaning": "Noise floor in cm-1: imaginary modes smaller in magnitude are noise (kept), larger make a saddle (IMAG acts). Written negative, e.g. -50. Old value 0 reads as -50.",
-      "valid_values": "negative float, e.g. -50; -0.1 treats every imaginary mode",
-      "default": "-50",
-      "read_by": "delfin/common/control_validator.py:2224-2225 (:1238-1260); consumed by the IMAG workflow and ESD rate gating.",
-      "best_practice": "-50 default; lower it toward -0.1 only when a true soft mode matters scientifically."
+      "meaning": "Noise floor for imaginary frequencies: the most negative frequency still accepted as numerical noise. Default -50 cm-1 is a MEASURED value (71 archived structures; 60 had modes in [-1,-50] cm-1 whose displaced single points sat within +/-1 mEh of the saddle -- control_validator.py:1227-1234 comment). Given in either sign, read as -abs(value) (imag.py:118-124 _threshold). A mode SHALLOWER than this value is skipped silently BY DESIGN; to heal a named shallow mode set an explicit value shallower than the mode (e.g. 20 for -21.86 cm-1), proposed through /control with the reason, applied only after user confirmation.",
+      "valid_values": "number in cm-1, either sign; read as -abs(value)",
+      "default": -50.0,
+      "read_by": "delfin/common/control_validator.py:2224 (_as_imag_noise_floor :1239-1252, old template value 0 read as the default); delfin/imag.py:118-124 (_threshold), :85 NOISE_FLOOR.",
+      "best_practice": "Never raise the default silently; it is a measured noise floor, not a knob. Source: delfin/common/control_validator.py:1227-1234 (measurement comment); SH1 package trace at agent/s9-sh1b e44e1f215."
     },
     "frequency_calculation": {
       "meaning": "Request a frequency run in the classic workflow (thermochemistry, minima check).",
@@ -227,61 +227,12 @@
       "read_by": "delfin/common/control_validator.py:2245-2246; consumed via delfin/common/tddft_settings.py.",
       "best_practice": "true default (stable on triplet-unstable references); false when excitation energies need RPA quality. Source: ORCA 6 manual, TD-DFT chapter."
     },
-    "OCCUPIER_method": {
-      "meaning": "How OCCUPIER builds its candidate configurations: auto (enumerates spin/oxidation states itself) or manually (the user supplies the stages).",
-      "valid_values": "auto | manually",
-      "default": "auto",
-      "read_by": "delfin/common/control_validator.py:2228 (_as_occupier_method); consumed by delfin/occupier.py.",
-      "best_practice": "auto for spin-state scans of transition-metal complexes; manually only when the chemistry demands an explicit stage list. Sources: OC1 entries [R1] 10.1039/D0CP04727A, [R2] 10.1039/d4sc05471g."
-    },
-    "OCCUPIER_compare": {
-      "meaning": "Which energy OCCUPIER ranks candidate configurations by: FSPE (electronic single-point energy) or G (Gibbs free energy, which additionally runs a frequency calculation on each candidate).",
-      "valid_values": "FSPE | G",
-      "default": "FSPE",
-      "read_by": "delfin/common/control_validator.py:2191 (_as_occupier_compare); resolve_occupier_compare consumed by delfin/occupier.py:408, :895, :1136, :1266 (compare=='G' gates FREQ into the candidate inputs).",
-      "best_practice": "G for questions needing free energies (redox potentials, high-temperature spin populations): never decide redox/spin ordering from electronic energies alone -- computed spin-state splittings are strongly functional-dependent, and free-energy corrections can change the ordering. Sources: [R1] 10.1039/D0CP04727A; [R2] 10.1039/d4sc05471g (SSE17 benchmark: DFT spin-state orderings are method-dependent -- one functional's winner is a hypothesis, not a result; report functional sensitivity)."
-    },
-    "implicit_solvation_model": {
-      "meaning": "The implicit solvation model written into the ORCA keyword line (e.g. CPCM family). Empty means gas phase.",
-      "valid_values": "CPCM | CPCM(Solvent) | SMD | (empty = gas phase)",
-      "default": "(empty = gas phase)",
-      "read_by": "delfin/common/control_validator.py:2201 (_as_implicit_solvation_model); consumed via build_solvation_keyword (delfin/common/solvation.py) into every ORCA input.",
-      "best_practice": "For redox potentials: state the solvent model with every number -- gas-phase redox potentials are not comparable to any measured value. Compare only same-solvent, same-functional, same-geometry-provenance results. Sources: [R1]/[R2] as above."
-    },
-    "relativity": {
-      "meaning": "Scalar relativistic treatment. DELFIN's auto policy picks it from the metal composition (delfin/utils.py:203-217; cli.py:1983-1994 forces none for light-element systems), so an explicit value must AGREE with the system or it is overwritten.",
-      "valid_values": "none | ZORA | (values _as_relativity accepts)",
-      "default": "none",
-      "read_by": "delfin/common/control_validator.py:2212 (_as_relativity); delfin/utils.py:221 select_rel_and_aux.",
-      "best_practice": "4d/5d/4f metals for publication-grade spin-state energetics: scalar relativistics are NOT optional -- keep the auto ZORA branch (the default none is auto-decided per system by delfin/utils.py:203-217 / cli.py:1983-1994), with a SARC-ZORA basis on the metal (ORCA 6.1.1 manual, relativistic corrections chapter, ZORA+SARC section). Sources: [R1]/[R2]."
-    },
-    "allow_imaginary_freq": {
-      "meaning": "Noise floor for imaginary frequencies: the most negative frequency still accepted as numerical noise. Default -50 cm-1 is a MEASURED value (71 archived structures; 60 had modes in [-1,-50] cm-1 whose displaced single points sat within +/-1 mEh of the saddle -- control_validator.py:1227-1234 comment). Given in either sign, read as -abs(value) (imag.py:118-124 _threshold). A mode SHALLOWER than this value is skipped silently BY DESIGN; to heal a named shallow mode set an explicit value shallower than the mode (e.g. 20 for -21.86 cm-1), proposed through /control with the reason, applied only after user confirmation.",
-      "valid_values": "number in cm-1, either sign; read as -abs(value)",
-      "default": -50.0,
-      "read_by": "delfin/common/control_validator.py:2224 (_as_imag_noise_floor :1239-1252, old template value 0 read as the default); delfin/imag.py:118-124 (_threshold), :85 NOISE_FLOOR.",
-      "best_practice": "Never raise the default silently; it is a measured noise floor, not a knob. Source: delfin/common/control_validator.py:1227-1234 (measurement comment); SH1 package trace at agent/s9-sh1b e44e1f215."
-    },
-    "IMAG_scope": {
-      "meaning": "Whether the IMAG saddle-healing routine runs for every step (all) or only the initial one (initial).",
-      "valid_values": "initial | all",
-      "default": "all",
-      "read_by": "delfin/common/control_validator.py:2217 (_as_imag_scope); delfin/imag.py:615-617.",
-      "best_practice": "Default all; initial narrows cost when only the input structure was suspect. SH1 trace."
-    },
-    "IMAG_max_rounds": {
-      "meaning": "Stop rule for the IMAG loop: each round costs one frequency calculation. Per round DELFIN reads the structure's own .hess, displaces along each imaginary mode both ways, single-points each displacement of the same state, and re-optimises the lowest candidate that lies below the saddle's single point by more than IMAG_sp_energy_window, halving the amplitude up to 2x when nothing lowers the energy. If the re-optimisation fails, the saddle's results are restored unchanged.",
-      "valid_values": "positive integer",
-      "default": "2",
-      "read_by": "delfin/common/control_validator.py:2222; delfin/imag.py:475-488 (max_rounds, reason when still a saddle), :69 DEFAULT_MAX_ROUNDS comment.",
-      "best_practice": "Leave the default 2; raise only with a stated reason -- each round is a full frequency job. SH1 trace."
-    },
     "IMAG_sp_energy_window": {
       "meaning": "How far (Hartree) a displaced single point must lie below a single point at the saddle to be taken. The old template value 1e-3 is read as 1e-5.",
       "valid_values": "positive float, Hartree",
       "default": "1e-5",
       "read_by": "delfin/common/control_validator.py:2219-2220 (_as_imag_sp_energy_window, old-value mapping at :1279); delfin/imag.py:476.",
-        "best_practice": "Leave the default; it is a noise floor on single-point differences. SH1 trace."
+      "best_practice": "Leave the default; it is a noise floor on single-point differences. SH1 trace."
     },
     "tadf_xTB": {
       "meaning": "Whether the xTB-based TADF screening phase runs inside the classic pipeline (a screening step, not production excitation physics).",
@@ -327,7 +278,7 @@
     },
     "global_opt_method": {
       "meaning": "Method the GOAT global optimiser (global_optimizer=GOAT) optimises with. Empty: the xTB_method, the classic input unchanged. mlip:<plugin>: an orca-mlips machine-learned potential through ORCA's ExtOpt (ORCA 6.1 manual 4.1.10 and 4.10), run inside the workflow's own job; the output file names stay those of the xTB GOAT. The ensemble's MLIP energies are a screen, not final numbers.",
-      "valid_values": "empty | mlip:uma | mlip:mace | mlip:orb | mlip:aimnet2 (_as_global_opt_method); refused with global_optimizer=CREST (CREST runs xTB only)",
+      "valid_values": "empty | XTB2 | XTB1 | XTB0 | XTBFF | GXTB | mlip:uma | mlip:mace | mlip:orb | mlip:aimnet2 (_as_global_opt_method); refused with global_optimizer=CREST (CREST runs xTB only)",
       "default": "(empty: GOAT with the xTB_method)",
       "read_by": "delfin/xtb_crest.py XTB_GOAT -> _xtb_goat_mlip; cross-key checks delfin/common/control_validator.py _global_opt_method_errors.",
       "best_practice": "Neutral closed-shell organics inside the model's element set; charged, open-shell or metal-containing systems need a DFT re-ranking of the lowest conformers (agent skill mlp-method, section 'GOAT with an MLIP'). Weights: UMA gated (user's own HF login), MACE non-commercial (Academic Software License), ORB Apache-2.0, AIMNet2 MIT (delfin/mlp_tools/registry.py)."
@@ -367,6 +318,27 @@
       "valid_values": "yes | no (_as_yes_no)",
       "default": "no",
       "read_by": "delfin/common/control_validator.py _global_opt_method_errors; delfin/xtb_crest.py _xtb_goat_mlip."
+    },
+    "GUPPY_METHOD": {
+      "meaning": "New spelling of MANTA_SCREEN, the single-point screen that orders the frames.",
+      "valid_values": "none, clash, gfnff, gfn0, gfn1, gfn2, gxtb, XTB2, XTB1, XTB0, XTBFF, GXTB",
+      "default": "(empty: the funnel rule -- none when everything is optimised, else gfn2)",
+      "read_by": "delfin/common/control_validator.py resolve_manta_aliases -> MANTA_SCREEN.",
+      "best_practice": "Use GXTB only with the separate g-xTB build; an ordinary xtb accepts --gxtb and silently runs GFN2."
+    },
+    "GUPPY_OPT": {
+      "meaning": "New spelling of MANTA_OPT, whether the surviving frames get a real geometry optimisation. held_shell holds the coordination shell, free optimises it, none ranks on the screen alone.",
+      "valid_values": "held_shell, free, none",
+      "default": "(empty = xtb, a free optimisation)",
+      "read_by": "delfin/common/control_validator.py resolve_manta_aliases -> MANTA_OPT.",
+      "best_practice": "none is a deliberate cheap look at a large manifold, not a way to skip work by accident."
+    },
+    "GUPPY_KEEP": {
+      "meaning": "New spelling of MANTA_SCREEN_KEEP, how many frames survive the screen into the ranking stage.",
+      "valid_values": "all, or a positive integer",
+      "default": "(empty = all)",
+      "read_by": "delfin/common/control_validator.py resolve_manta_aliases -> MANTA_SCREEN_KEEP.",
+      "best_practice": "The screen exists so the expensive optimisation stage can be pointed at the frames worth it."
     }
   }
 }
