@@ -152,7 +152,15 @@ class LoopSpec:
 # ---------------------------------------------------------------------------
 
 def project_dir(workspace: Path | str) -> Path:
-    return Path(workspace) / ".delfin" / "loops"
+    # FOUNDATION B5: loop files live OUTSIDE the workspace, in the
+    # workspace's own state directory — ``<workspace>.delfin/loops`` made
+    # the checkout dirty and, ignored, did it invisibly. The old in-repo
+    # directory is moved once, so a workspace that already has loops
+    # keeps them.
+    from .workspace_state import migrate_once, state_dir
+    target = state_dir(workspace, "loops")
+    migrate_once(Path(workspace) / ".delfin" / "loops", target)
+    return target
 
 
 def personal_dir() -> Path:
@@ -417,7 +425,15 @@ def parse(text: str, *, stem: str = "", workspace=None,
             own = [str(Path(path).resolve().relative_to(
                 Path(workspace).resolve()))]
         except (ValueError, OSError):
-            own = []
+            # FOUNDATION B5: the loop file lives OUTSIDE the workspace, in
+            # its state directory, so it has no workspace-relative path.
+            # The measure names it by its resolved absolute path, which
+            # auto_guard compares as such: an iteration may not rewrite
+            # its own goal or check.
+            try:
+                own = [Path(path).resolve().as_posix()]
+            except (OSError, RuntimeError, ValueError):
+                own = [str(path)]
     spec.measure = list(dict.fromkeys(
         declared + own + _check_files(spec.check, workspace)))
 
@@ -555,11 +571,19 @@ def write_template(workspace: Path | str, name: str, *, goal: str = "",
         raise ValueError(f"{name!r} is not a loop name (lower case letters, "
                          "digits, - or _)")
     folder = project_dir(workspace)
-    root = Path(workspace).resolve()
+    # FOUNDATION B5: ``folder`` is the workspace's state directory, which
+    # lies OUTSIDE the workspace by design — the old containment check
+    # (folder inside the workspace tree) would refuse the new location.
+    # The guard that matters is unchanged in kind: the folder must be
+    # EXACTLY the state dir this workspace resolves to, and never a link
+    # or a parent of it, so a loop file is not written somewhere else by
+    # aliasing.
+    from .workspace_state import state_dir as _state_dir
     real = folder.resolve()
-    if real != root and root not in real.parents:
-        raise ValueError(f"{folder} resolves to {real}, outside the "
-                         "workspace; a loop file is not written there")
+    if real != _state_dir(workspace, "loops").resolve() or folder.is_symlink():
+        raise ValueError(f"{folder} resolves to {real}, not the "
+                        "workspace's state directory; a loop file is "
+                        "not written there")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.md"
     text = _TEMPLATE.format(
