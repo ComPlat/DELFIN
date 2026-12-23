@@ -103,6 +103,23 @@ def test_an_approval_covers_only_what_was_shown(lab):
     assert out["code"] == "refused_approval" and lab.writes() == []
 
 
+def test_eln_send_sends_the_filed_request_by_its_id(lab):
+    """The stored call is built a second time and has to give one digest."""
+    from delfin.lab import eln_write
+    args = route()
+    token = eln_write.CURRENT_CALL.set(("eln_change", args))
+    try:
+        filed = lab.file(**args)
+    finally:
+        eln_write.CURRENT_CALL.reset(token)
+    assert "eln_send" in filed["error"]
+    tool, stored = eln_write.signed_call(lab.approve(filed))
+    sent = lab.call(tool, **stored)
+    assert sent["ok"] and sent["not_confirmed"] == []
+    assert sent["digest"] == filed["digest"]
+    assert len(named(lab, "step a")) == len(named(lab, "step b")) == 1
+
+
 def test_a_used_approval_sends_nothing_again(lab):
     args = entries()
     approval = lab.approve(lab.file(**args))

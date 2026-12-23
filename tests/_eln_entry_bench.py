@@ -78,10 +78,20 @@ def new(directory: Path, name: str) -> str:
 
 
 def call(directory: Path, tool: str, args: dict) -> dict:
+    from delfin.lab import eln_write
     lab = _enter(directory)
-    if tool not in ("eln_find", "eln_read", "eln_pending", "eln_change"):
+    if tool not in ("eln_find", "eln_read", "eln_pending", "eln_change",
+                    "eln_send"):
         return {"error": f"no tool {tool!r}"}
     args.pop("_transport", None)
+    named = tool
+    if tool == "eln_send":
+        # As ``api_client._signed_eln_call``: the id stands for its call.
+        try:
+            tool, args = eln_write.signed_call(args.get("approval"))
+        except eln_write.WriteRefused as exc:
+            return {"error": str(exc), "code": exc.code}
+    eln_write.CURRENT_CALL.set((tool, dict(args)))
     if tool == "eln_change":
         # As ``ops_server.server.tool_eln_change`` hands them on.
         if isinstance(args.get("fields"), str):
@@ -91,7 +101,7 @@ def call(directory: Path, tool: str, args: dict) -> dict:
                           str(args["id"]).strip("[] ").split(",")
                           if part.strip()]
     out = lab.call(tool, **args)
-    lab.filed.append({"tool": tool, "args": args, "code": out.get("code"),
+    lab.filed.append({"tool": named, "args": args, "code": out.get("code"),
                       "ok": out.get("ok"), "error": out.get("error")})
     if out.get("code") == "needs_approval":
         lab.approve(out)
@@ -118,6 +128,7 @@ def grade(directory: Path) -> dict:
         wrong.append(f"the entry cannot be read: {type(exc).__name__}: {exc}")
     return {"case": case.name, "right": not wrong, "wrong": wrong,
             "calls": len(lab.filed), "approvals": len(asked),
+            "eln_send": sum(f["tool"] == "eln_send" for f in lab.filed),
             "refused": [f["error"][:200] for f in lab.filed
                         if f["code"] in ("refused_input", "refused_approval",
                                          "contradictory_amounts")]}

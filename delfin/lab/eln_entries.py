@@ -1045,8 +1045,8 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
             "draft.changes; show them all) -- at "
             f"{eln_api.display_url(client.base_url)} (request {rec['id']}, "
             f"digest {digest[:12]}). A person runs `delfin-agent eln approve "
-            f"{rec['id']}`, then the same call is repeated with "
-            f"approval={rec['id']!r}. Nothing was sent.",
+            f"{rec['id']}`, then {eln_write.how_to_send(rec)}. Nothing was "
+            "sent.",
             code="needs_approval", draft=draft, request_id=rec["id"],
             digest=digest)
 
@@ -1158,8 +1158,8 @@ def _stopped(batch: Batch, part: dict, sent: list, why: Any) -> str:
                "notebook")
             + f": {why}. In the notebook: {_listed(there) or 'nothing'}. Not "
             f"sent: {_listed(rest) or 'nothing'}. The approval is used up. "
-            "Repeat the same call without an approval: it looks what is "
-            "there and files only what is missing.")
+            "File the same eln_change call again, without an approval: it "
+            "looks what is there and files only what is missing.")
 
 
 def _result(batch: Batch, sent: list) -> list:

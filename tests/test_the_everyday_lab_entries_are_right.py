@@ -89,8 +89,9 @@ def test_the_bench_enters_and_grades_a_case(tmp_path):
     filed = json.loads(do("call", run, "eln_change", args))
     assert filed["code"] == "needs_approval", filed
     assert not json.loads(do("grade", run))["right"]
-    args.write_text(json.dumps({**call, "approval": filed["request_id"]}),
+    args.write_text(json.dumps({"approval": filed["request_id"]}),
                     encoding="utf-8")
-    assert json.loads(do("call", run, "eln_change", args))["ok"]
+    assert "eln_send with approval=" in filed["error"]
+    assert json.loads(do("call", run, "eln_send", args))["ok"]
     graded = json.loads(do("grade", run))
     assert graded["right"] and graded["approvals"] == 1, graded

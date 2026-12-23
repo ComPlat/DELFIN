@@ -233,7 +233,8 @@ def test_the_new_shapes_need_a_capture_even_while_unregistered(
     """``eln_write._unverified`` lets an unregistered shape pass; the gate of
     these modules must not depend on the registration."""
     from delfin.lab import eln_api, eln_details
-    assert not set(eln_details.SHAPES) & set(eln_api.UNVERIFIED)
+    for shape in eln_details.SHAPES:
+        monkeypatch.delitem(eln_api.UNVERIFIED, shape, raising=False)
     monkeypatch.setenv("DELFIN_ELN_CAPTURE", str(tmp_path / "none"))
     for args in (refer(suzuki, doi="10.9999/abc"),
                  {"action": "add_variations", "id": suzuki["id"],
@@ -241,6 +242,21 @@ def test_the_new_shapes_need_a_capture_even_while_unregistered(
         out = lab.call(**args)
         assert out["code"] == "refused_shape_unverified", out
     assert lab.writes() == []
+
+
+def test_a_server_without_these_routes_does_not_stop_the_probe(tmp_path):
+    from types import SimpleNamespace
+
+    from _eln_fake import FAKE_URL, FakeELN
+
+    from delfin.lab import eln_api
+    from delfin.lab.eln_details import SHAPES, probe_shapes
+    fake = FakeELN()
+    run_ = SimpleNamespace(record={"shapes": {}}, client=eln_api.Client(
+        FAKE_URL, lambda name: fake.token, transport=fake.send))
+    probe_shapes(run_, 1)
+    assert set(run_.record["shapes"]) == set(SHAPES)
+    assert not any(s["verified"] for s in run_.record["shapes"].values())
 
 
 def test_a_key_the_capture_never_sent_is_refused(lab):

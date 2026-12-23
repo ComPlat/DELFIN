@@ -803,16 +803,28 @@ def probe_shapes(run_: Any, reaction_id: Any) -> None:
     """Capture :data:`SHAPES` on the reaction the probe made for itself.
 
     Called from ``eln_probe._probe_writes`` before its cleanup; the plans are
-    the ones a later write sends. The reference goes with the reaction.
+    the ones a later write sends. The reference goes with the reaction. A
+    server that keeps no variations or references gets no capture of them,
+    so they stay refused there; the rest of the probe goes on.
     """
-    for plan in (
-            add_variations(run_.client, reaction_id, {"variations": [
+    plans = {
+        "reaction.variations": lambda: add_variations(
+            run_.client, reaction_id, {"variations": [
                 {"temperature": "60 °C", "duration": "4 h",
                  "notes": "delfin probe"}]}),
-            add_literature(run_.client, "reaction", reaction_id, {
+        "literature.add": lambda: add_literature(
+            run_.client, "reaction", reaction_id, {
                 "title": "delfin probe", "doi": "10.0000/delfin-probe",
                 "url": "https://example.org/delfin-probe", "isbn": "0",
-                "kind": "referTo"})):
-        step = plan.steps[0]
+                "kind": "referTo"}),
+    }
+    for shape, plan in plans.items():
+        try:
+            step = plan().steps[0]
+        except (WorkError, eln_api.ClientError) as exc:
+            run_.record["shapes"][shape] = {
+                "verified": False, "status": getattr(exc, "status", None),
+                "absent": str(exc), "file": "", "response_keys": []}
+            continue
         run_.call(step.method, step.path, body=step.body, shape=step.shape,
                   as_person=True)

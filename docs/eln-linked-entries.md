@@ -8,8 +8,8 @@ domains: code
 
 All of it goes through `eln_change`, with the order of the
 `eln-everyday-work` playbook: read, file, show the lines, wait for the
-person's approval, repeat the SAME call once with `approval=<request_id>`,
-report `not_confirmed`.
+person's approval, call `eln_send` once with `approval=<request_id>`, report
+`not_confirmed`. `eln_send` sends what was filed; do not type the call again.
 
 ## Several entries that belong together: `create_entries`
 
@@ -90,7 +90,7 @@ What a publication leaves out or contradicts:
 ## When it stopped halfway
 
 `partly_sent` says what is in the notebook, what failed and what was not
-sent. Repeat the same call WITHOUT an approval, with the failed entry
+sent. File the same `eln_change` call again, with the failed entry
 corrected if the server refused it. The tool looks what is there and files
 only what is missing. Never enter the missing parts by hand with other calls
 before that, and never set `start_over` unless the person wants everything a
