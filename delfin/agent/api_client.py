@@ -15483,6 +15483,9 @@ _CLASSIFIER_RATE_LIMIT_STEP_S = 2.0
 _classifier_sleep = time.sleep
 
 
+from .action_classifier import ClassifierSelfJudgeError  # noqa: E402,F401  re-exported
+
+
 def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
     """Seconds before the watcher's ONE retry after *exc*, or None for none.
 
@@ -15501,6 +15504,8 @@ def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
       * a 429 stating no wait waits _CLASSIFIER_RATE_LIMIT_STEP_S;
       * anything else keeps _CLASSIFIER_RETRY_DELAY_S.
     """
+    if isinstance(exc, ClassifierSelfJudgeError):
+        return None   # refused before sending; a retry would be refused too
     stated: Optional[float] = None
     try:
         stated = _retry_after_stated_seconds(exc)
@@ -23449,9 +23454,13 @@ class _DocToolExecutor:
         # families". cfg["model"] is the configured or default; perms carried
         # the client's independence choice (model_capabilities). Tests and
         # direct drivers leave perms unset and fall back to a single model
-        # (no confirmation) -- the old behaviour.
-        _primary = str(getattr(perms, "classifier_model", None)
-                       or cfg.get("model") or _ac.DEFAULT_MODEL)
+        # (no confirmation) -- the old behaviour. An EMPTY classifier_model
+        # is the resolver saying no judge outside the actor's family is
+        # served: that is not "unset", and it never falls back to the
+        # configured model (which may be the actor's family).
+        _set = getattr(perms, "classifier_model", None)
+        _primary = (str(_set) if _set is not None
+                    else str(cfg.get("model") or _ac.DEFAULT_MODEL))
         _confirm = tuple(getattr(perms, "classifier_confirm_models", None)
                          or ())
         # A confirm slot identical to the primary is not a second opinion:
@@ -23574,41 +23583,15 @@ class _DocToolExecutor:
                 # deterministic allow (or a user rule), so no second-family
                 # confirmation is owed for it.
             else:
-                verdict = _ac.judge(
-                    action, context, model=_ask, runner=_bounded,
-                    rules=cfg["rules"], default_on_error=on_error)
-                decision, reason = verdict.decision, str(verdict.reason or "")
-                # "allow needs two families": the first model's own refuse/ask
-                # stands (decision is not "allow"), but an ALLOW is confirmed
-                # by a model of another family before it is granted. Gate the
-                # confirmation on the ORIGINAL _confirm (a second family is
-                # served at all) and iterate the usable _confirms. A confirm
-                # that gives no verdict (latched, timed out, failed) is
-                # skipped for the next; if NONE does, the allow is NOT granted
-                # -- it asks (or refuses when nobody can be asked). Never
-                # allowed on one vote when a second family was available; a
-                # lone allow stands only when _confirm was empty from the
-                # start (one family served, today's behaviour).
-                if decision == "allow" and _confirm:
-                    confirmed = False
-                    for cm in _confirms:
-                        vc = _ac.judge(
-                            action, context, model=cm, runner=_bounded,
-                            rules=cfg["rules"], default_on_error=on_error)
-                        if str(vc.reason or "").startswith(_ac.ERROR_PREFIX):
-                            continue  # this confirm gave no verdict; try next
-                        decision, reason = (vc.decision,
-                                            str(vc.reason or ""))
-                        confirmed = True
-                        break
-                    if not confirmed:
-                        # A second family was available but never gave a firm
-                        # verdict: not allowed on one vote.
-                        decision = "ask" if can_ask else "refuse"
-                        reason = ("the confirming model could not answer, so "
-                                  "the action needs two families to allow and "
-                                  "asks.")
-                        failed.append("no-confirmation")
+                # "allow needs two families": the first model's refuse/ask
+                # stands; an ALLOW is confirmed by another family, never by
+                # the actor's (action_classifier.judge_two_families).
+                decision, reason = _ac.judge_two_families(
+                    action, context, primary=_primary, ask=_ask,
+                    confirm_served=bool(_confirm), confirms=_confirms,
+                    resolved=_set is not None, runner=_bounded,
+                    rules=cfg["rules"], on_error=on_error, can_ask=can_ask,
+                    failed=failed)
         except Exception as exc:
             failed.append(type(exc).__name__)
             decision, reason = on_error, f"classifier error: {exc}"
@@ -34495,7 +34478,7 @@ class OpenAIClient(_BaseClient):
         resp = self.client.with_options(
             timeout=_classifier_timeout_s(), max_retries=0,
         ).chat.completions.create(
-            model=wire or self.model,
+            model=wire,  # never the session's own model
             messages=[{"role": "user", "content": prompt}],
             max_tokens=budget, stream=False)
         choice = resp.choices[0]
@@ -34509,20 +34492,25 @@ class OpenAIClient(_BaseClient):
         Input: the classifier prompt and the configured model. Output: the
         verdict text, or "" when the model produced none.
 
-        Semantics: a session on a backend other than KIT asks its OWN model,
-        and that model may carry a reasoning channel which spends the token
-        budget before any verdict is written. That case -- empty content with
-        ``finish_reason="length"`` -- is truncation, not an unreachable
-        model, so it is retried once at a larger budget instead of being
-        returned as the empty reply that latches the gate into reporting the
-        watcher as down. Any other empty reply is returned as it is.
+        Semantics: exactly the model asked for is sent -- never the session's
+        own. A request for no model, or for a model of the acting model's
+        family, raises ``ClassifierSelfJudgeError`` before anything is sent:
+        the judge is never the actor's family, whatever path chose it, and the
+        gate turns the error into its usual ask/refuse. A model with a
+        reasoning channel may spend the token budget before any verdict is
+        written. That case -- empty content with ``finish_reason="length"``
+        -- is truncation, not an unreachable model, so it is retried once at
+        a larger budget instead of being returned as the empty reply that
+        latches the gate into reporting the watcher as down. Any other empty
+        reply is returned as it is.
         """
         wire = str(model or "")
-        if wire.startswith("kit.") and getattr(self, "_provider", "") != "kit":
-            # The configured classifier model lives on the KIT proxy; a
-            # session on another backend asks its own model instead of
-            # failing on every action.
-            wire = self.model
+        from .model_capabilities import model_family as _family
+        actor = _family(str(getattr(self, "model", "") or ""))
+        if not wire or (actor and _family(wire) == actor):
+            raise ClassifierSelfJudgeError(
+                "no classifier request is sent to the acting model's own "
+                f"family ({actor or 'no model named'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
@@ -34545,7 +34533,7 @@ class OpenAIClient(_BaseClient):
                 try:
                     from . import turn_metrics as _tm_cls
                     _tm_cls.record_request(
-                        session, model=wire or self.model, purpose="classifier",
+                        session, model=wire, purpose="classifier",
                         total_ms=int((time.monotonic() - t0) * 1000),
                         finish_reason=outcome)
                 except Exception:
@@ -34594,21 +34582,20 @@ class OpenAIClient(_BaseClient):
                 served=served, session_model=model,
                 cfg_model=cfg_model, cfg_explicit=explicit)
             permissions.classifier_model = primary
-            if explicit:
-                # An explicitly configured classifier model decides alone:
-                # the user chose it, and no roster pick second-guesses it.
-                permissions.classifier_confirm_models = ()
-            else:
-                # The ALLOW-confirmation chain: bench models of a family
-                # other than the primary's, so an allow needs two families.
-                permissions.classifier_confirm_models = (
-                    _mc.classifier_confirmation(
-                        served=served, primary=primary,
-                        cfg_model=cfg_model))
+            # The ALLOW-confirmation chain: served models of a family other
+            # than the primary's and the actor's, so an allow needs two judge
+            # families. An explicit primary is the user's choice; its allow
+            # is still confirmed by a second family.
+            permissions.classifier_confirm_models = (
+                _mc.classifier_confirmation(
+                    served=served, primary=primary,
+                    cfg_model=cfg_model, session_model=model))
         except Exception:
-            # A roster that could not be asked leaves the configured default:
-            # the old behaviour, never a missing classifier.
-            pass
+            # The judges could not be resolved: no independent judge, so
+            # the gate asks (refuses with nobody to ask). Leaving the
+            # configured default here let one model decide alone.
+            permissions.classifier_model = ""
+            permissions.classifier_confirm_models = ()
 
     def _attach_subagent_runner(
         self, permissions: Optional["KitToolPermissions"],
