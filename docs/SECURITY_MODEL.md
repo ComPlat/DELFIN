@@ -745,7 +745,11 @@ The mechanisms of `auto`, in order of preference:
   writes only beneath the roots, the git metadata, a private temp directory
   and `/dev`; the credential locations unreadable. The helper runs with
   `python -I`, imports nothing from DELFIN, and refuses the command (exit 126)
-  if the policy cannot be applied.
+  if the policy cannot be applied. Without the socket guard, a plain seccomp
+  filter refuses every Unix socket; when that filter cannot be installed the
+  command is refused too, strict or not. Only on a platform for which
+  `socket_guard` has no filter program at all does a run that is not strict
+  go on under Landlock alone (`landlock_exec._block_unix_sockets`).
 
 For a swarm member (`DELFIN_SWARM_RUN`) in a linked worktree, every cage
 narrows the repository's shared git directory to what the member's own work
