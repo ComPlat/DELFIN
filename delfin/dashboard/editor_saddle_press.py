@@ -17,6 +17,7 @@ import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import gfn_optimize as _gfn
+from . import point_group as _pg
 from . import push_ts as _push_ts
 from . import saddle as _saddle
 from . import saddle_joins as _joins
@@ -550,7 +551,10 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
     sentence = _thermal.free_energy_sentence(
         foot['thermo'], top['thermo'], stationary=True,
         imag_cm=((found.get('imaginary') or {}).get('modes') or [None])[0],
-        linear=any(is_linear(one) for one in (found['xyz'], anchor)))
+        linear=any(is_linear(one) for one in (found['xyz'], anchor)),
+        groups=[('reactant', _pg.checked_against_xtb(anchor, foot['thermo'])),
+                ('saddle', _pg.checked_against_xtb(found['xyz'],
+                                                   top['thermo']))])
     fragments = len(pieces(anchor).split(' + '))
     if sentence and fragments > 1:
         sentence += (f'; measured from the complex of the {fragments} '
