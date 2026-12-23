@@ -50,6 +50,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
@@ -2012,7 +2013,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     call is handed that commit, so nothing a member's worktree configures or a
     sibling moves between two calls changes what "the base" is mid-duty.
     """
-    import time
     base = check_base(base)
     started = time.monotonic()
     cap = configured_budget() if budget_s is None else float(budget_s)

@@ -36,13 +36,17 @@ and the review endpoint are settings now.
     delfin-agent swarm wave land --calibrate [MODEL ...] (default: the KIT roster)
     delfin-agent swarm wave land --calibrate-pair [A B]  (default: every pair)
 """
+import errno
 import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -50,6 +54,7 @@ from typing import NamedTuple, Optional
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
+from . import gate_python
 from delfin.agent import pre_pr_check as _whole_tree_guards
 
 HOME = Path.home()
@@ -73,9 +78,9 @@ def _root() -> Path:
 
 _S = _swarm_settings()
 ROOT = _root()
-#: The interpreter the branch's tests run on, and the one for test_opi_*.py
-#: (with OPI installed; DELFIN_OPI_REQUIRED=1 turns a missing-OPI skip into a
-#: failure). Both default to this interpreter.
+#: The interpreter a run's tests run on when the run names none (see
+#: ``gate_python.for_run``), and the one for test_opi_*.py (OPI installed;
+#: DELFIN_OPI_REQUIRED=1 turns a missing-OPI skip into a failure).
 PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
@@ -488,9 +493,6 @@ def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
     of the harness's), too large to be a report, not XML, names no suite,
     or its ``tests`` attribute does not match the test cases it lists. A
     report the run did not write is not a verdict, and says so."""
-    import errno
-    import stat
-    import xml.etree.ElementTree as ET
     try:
         fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -555,7 +557,6 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     reported green"; the independent review of the diff (``review_gate``)
     is the guard against a branch that configured it to lie. Raises
     ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
-    import tempfile
     from .branch_cage import remove_tree
     report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
     report = Path(report_dir) / "report.xml"
@@ -670,7 +671,6 @@ def consuming_tests(wt: Path, base: str = "origin/main",
     A branch that changes nothing still selects nothing: the invariant
     suites ride on a real diff, they do not turn the duty into a suite run.
     """
-    import re
     from . import member_files
     files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
@@ -1114,8 +1114,14 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
         return ("no proof table: scratch/PR.md carries no decision table with a "
                 "package column (one row per package: the package, its test, its real run)")
     base_tree: str = ""
+    # The RUN's interpreter ("red on the base, green here" needs it; a
+    # repository's own env is not this host's): the run's recorded choice
+    # wins, else the per-repository mapping; checked as run, never swapped.
     from .branch_cage import CageUnavailable
     try:
+        python, unusable = gate_python.resolved(run, wt)
+        if unusable:
+            return f"proof not measured: {unusable}"
         for r in rows:
             pkg, test = r["item"], r["test"]
             why_cell = _proof_cell_refusal(Path(wt), test)
@@ -1125,17 +1131,16 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(test_python(wt, run), Path(wt), test, **test_cage(wt, run))
+            passed, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
-                import tempfile
                 base_tree = tempfile.mkdtemp(prefix="delfin-land-base-")
                 try:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
+            on_base, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -1206,9 +1211,6 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     cannot be built: the duty never runs branch code uncaged, and a caller
     turns that into a refusal exactly as ``check`` does.
     """
-    import time
-    import tempfile
-    import xml.etree.ElementTree as ET
     started = time.monotonic()
     # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
     # member's own ``config.worktree`` chose what "origin/main" meant (measured
@@ -1239,6 +1241,14 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         return {"ok": False, "why": ("the branch adds or changes no test, and "
                                      "no test consumes what it changed"),
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    # The RUN's interpreter, never swapped: a repository whose tests need its
+    # own environment dies at collection on this host (measured 2026-12-11:
+    # pytest exit 4, reported as the branch's own failure); recorded wins, else the mapping.
+    python, unusable = gate_python.resolved(run, wt)
+    if unusable:
+        return {"ok": False, "why": f"the tests were not run: {unusable}",
+                "tests": tests, "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
     # The SELECTION keeps a file the branch DELETED: that is what names the
@@ -1300,7 +1310,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -1324,7 +1334,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # base result already counts as the branch's own.
             on_base: dict[str, str] = {}
             if on_base_side:
-                run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                  *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
                                 base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -2521,8 +2531,10 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    for py, group, cage in ((test_python(wt, run), main_tests, lambda: test_cage(wt, run)),
-                            (PYOPI, opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
+    python, unusable = gate_python.resolved(run, wt)
+    if unusable:
+        return False, f"the branch's tests were not run: {unusable}"
+    for py, group, cage in ((gate_python.recorded(run) or test_python(wt, run), main_tests, lambda: test_cage(wt, run)), (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
@@ -3332,8 +3344,6 @@ def _write_calibration(cache: dict) -> None:
 
 def calibration_record(model: str):
     """The fresh, same-corpus, passed calibration for ``model``, or None."""
-    import time
-
     try:
         rec = _read_calibration().get(model)
     except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
@@ -3656,8 +3666,6 @@ def calibrate_pair(model_a: str, model_b: str, out=print,
     authored from one model's own report is not a test of that model, and
     the pair inherits the exclusion rather than averaging it away.
     """
-    import time
-
     cases = corpus_cases()
     digest = corpus_digest()
     cache = _read_calibration()
@@ -3762,8 +3770,6 @@ def calibrate_pair(model_a: str, model_b: str, out=print,
 
 def pair_calibration_record(model_a: str, model_b: str):
     """The fresh, same-corpus, passed PAIR calibration, or None."""
-    import time
-
     try:
         rec = _read_calibration().get(pair_calibration_key(model_a, model_b))
     except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
@@ -3820,8 +3826,6 @@ def calibrate(models, out=print) -> dict:
     carries the exact one-sided 95 % bounds its own rows support, because the
     pass alone says only "neither a rubber stamp nor a blanket refuser".
     """
-    import time
-
     cases = corpus_cases()
     digest = corpus_digest()
     cache = _read_calibration()  # raises on a corrupt file rather than erasing it
@@ -3888,8 +3892,6 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     Output: (ok, why, record). ``record`` is the diagnosis row; ``ok`` is False
     for every reason a review could not happen, which is the point.
     """
-    import time
-
     rec = {"ts": time.time(), "iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
            "run": run, "id": tid, "verdict": "", "reviewer": "", "calls": 0}
     base = str((agent.get("task") or {}).get("base") or "origin/main")
@@ -4235,7 +4237,6 @@ def _forge_repo(repo: Path) -> str:
 
 def _record(run: str, kind: str, tid: str, **data) -> None:
     """One event in the run's log, where ``wave.watch`` reads it."""
-    import time
     try:
         with open(ROOT / run / "events.jsonl", "a") as fh:
             fh.write(json.dumps({"t": round(time.time(), 1), "run": run, "kind": kind,
@@ -4457,7 +4458,6 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # The body goes to gh from a file of the harness's own (0600,
             # outside the worktree, removed afterwards): gh follows links,
             # and a file in the member's tree is the member's to swap.
-            import tempfile
             fd, body_path = tempfile.mkstemp(prefix="delfin-land-body-", suffix=".md")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
