@@ -201,6 +201,12 @@ def test_every_id_arg_name_the_parser_declares_is_checked(home):
     top = B._subparsers(build_parser())
     swarm = top.get("swarm")
     groups = B._subparsers(swarm) if swarm else {}
+    # The expected set is written HERE, in the test, never filtered through
+    # the guard's tuple: a mutant that shrinks ID_ARGS must not shrink this
+    # test's own expectation (the earlier draft filtered through
+    # `dest in ID_ARGS`, so the mutant removed the name from BOTH sides and
+    # survived -- exactly what the land gate's proof round measured).
+    expected = {"run", "runs", "member", "tid", "id"}
     for group_name in ("wave", "weakness"):
         if group_name not in groups:
             continue
@@ -209,21 +215,25 @@ def test_every_id_arg_name_the_parser_declares_is_checked(home):
                 dest = action.dest
                 if dest in ("help", "swarm_cmd", "wave_cmd"):
                     continue
-                if dest in ID_ARGS:
+                if dest in expected:
                     declared.add(dest)
         # swarm-level verbs too (inspect, verdict: run/member)
         for action in groups[group_name]._actions:
-            if action.dest in ID_ARGS:
+            if action.dest in expected:
                 declared.add(action.dest)
     for verb_name in ("inspect", "verdict", "merge-run", "behaviour"):
         if verb_name in groups:
             for action in groups[verb_name]._actions:
-                if action.dest in ID_ARGS:
+                if action.dest in expected:
                     declared.add(action.dest)
     for action in swarm._actions:
-        if action.dest in ID_ARGS:
+        if action.dest in expected:
             declared.add(action.dest)
-    assert declared, "the parser walk found no id-carrying argument"
+    assert declared == expected, (
+        f"the parser declares {sorted(declared)} but the test expects "
+        f"{sorted(expected)}: missing="
+        f"{sorted(expected - declared)}, extra={sorted(declared - expected)}"
+    )
     for name in sorted(declared):
         argv = _argv_for(name, M.BAD_IDS[0][1])
         result = M.run_probe(argv, home)
