@@ -600,6 +600,10 @@ class MCPServer:
     transport: str = "stdio"
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    # Declared credential destinations (``inject``): held by the cage's
+    # injecting forwarder, never by the process (mcp_credentials).
+    inject: Any = field(default_factory=dict)
+    _held: Any = None
     # Declared filesystem containment, or None for "as it always ran".
     # Applied at the launch because it cannot be applied at the call: see
     # mcp_isolation's module docstring.
@@ -662,6 +666,12 @@ class MCPServer:
             # variables, an object sets values with ${NAME} from the parent.
             from .api_client import _configured_child_env
             env = _configured_child_env(self.env or {})
+            if self.inject:
+                from . import mcp_credentials
+                refusal = mcp_credentials.hold(self, env)
+                if refusal:
+                    self.last_error, self.proc = refusal, None
+                    return
             argv = [self.command, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
@@ -759,6 +769,8 @@ class MCPServer:
             self._initialised = False
             self._reader_proc = None
             self._closed_reason = "server stopped"
+        from . import mcp_credentials
+        mcp_credentials.release(self)
         if proc is None:
             return
         try:
@@ -1304,6 +1316,7 @@ def _server_from_config(name: str, cfg: dict,
         command=str(cfg.get("command", "")),
         args=list(cfg.get("args", []) or []),
         env=_env_spec(cfg.get("env")),
+        inject=cfg.get("inject") or {},
         # Only stdio. An HTTP server runs somewhere DELFIN cannot build a
         # namespace around, so accepting roots there would be a promise
         # made by a field nobody enforces.

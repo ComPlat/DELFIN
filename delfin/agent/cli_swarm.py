@@ -61,6 +61,16 @@ def _add_recall_parser(wsub) -> None:
                         "(default: one measurement, as before); routes to "
                         "delfin/agent/swarm/review_repeats.py and needs "
                         "--check, the same opt-in as the one-shot scorer")
+    w.add_argument("--recorded", metavar="FILE", default=None,
+                   help="Score what each review tier RECORDED (JSONL of case, "
+                        "tier, verdict, findings) against --corpus DIR; no model "
+                        "is called")
+    w.add_argument("--corpus", metavar="DIR", default=None,
+                   help="A case-set directory (manifest.json beside its diffs)")
+    w.add_argument("--yield", dest="yield_file", metavar="FILE", default=None,
+                   help="With --recorded: JSONL of run, models, first "
+                        "(clean|defect); prints each builder model's first-pass "
+                        "yield")
 
 
 def configure_parser(
@@ -562,6 +572,11 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                  *(["--corpus-module", args.corpus_module]
                    if args.corpus_module else [])])
         from .swarm import review_recall
+        if args.recorded is not None:
+            return review_recall.main(
+                ["--recorded", args.recorded,
+                 *(["--corpus", args.corpus] if args.corpus else []),
+                 *(["--yield", args.yield_file] if args.yield_file else [])])
         argv = [*([ "--check"] if args.check else []),
                 *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
                 *args.models]
