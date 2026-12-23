@@ -1089,9 +1089,8 @@ def create_tab(ctx):
         layout=widgets.Layout(width='95%', height='240px'),
     )
     custom_forbidden_label = widgets.HTML(
-        '<small style="color:#666;">One line per rule line, patterns '
-        'separated with ;. A single line is used for every rule. Only '
-        'newly formed patterns are blocked.</small>'
+        '<small style="color:#666;">One line per rule line, patterns separated with ;. '
+        'A single line is used for every rule. Only newly formed patterns are blocked.</small>'
     )
 
     custom_protected = widgets.Textarea(
