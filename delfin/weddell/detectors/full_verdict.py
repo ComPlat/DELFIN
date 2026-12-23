@@ -2090,7 +2090,14 @@ def _dedup(findings):
     (1) exact atom-set equality -> one entry (union of sources+types, max severity).
     (2) a 2-atom proximity/collapse finding is absorbed into any kept finding whose
         atom-set is a superset AND that is itself a proximity/collapse finding.
-    Structure-level findings (no atoms) are deduped by (type, where)."""
+    Structure-level findings (no atoms) are deduped by (type, where).
+    Behind WEDDELL2_EXPLAIN=1 the emitting detector's numeric fields
+    (build/expected/delta/band_lo/band_hi) survive the merge so the explain
+    hook in compact_record can read them; additive keys only -> with the
+    switch off the merged record is byte-identical."""
+    explain_on = os.environ.get("WEDDELL2_EXPLAIN", "").strip() in ("1", "true", "TRUE", "yes")
+    _NUM = ("build", "expected", "delta", "band_lo", "band_hi") if explain_on else ()
+
     def _fam(t):
         return t.startswith(_PROX_FAMILY) or t in ("core_" + x for x in _CORE_PROX) \
             or any(t == "core_" + x for x in _CORE_PROX)
@@ -2101,9 +2108,14 @@ def _dedup(findings):
         atoms = _norm_atoms(f.get("atoms"))
         key = tuple(atoms) if atoms else ("S", f.get("type"), f.get("where"))
         if key not in exact:
-            exact[key] = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
-                          "severity": float(f.get("severity", 1.0)), "atoms": atoms,
-                          "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            e = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+                 "severity": float(f.get("severity", 1.0)), "atoms": atoms,
+                 "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            if explain_on:
+                for k in _NUM:
+                    if f.get(k) is not None:
+                        e[k] = f.get(k)
+            exact[key] = e
             order.append(key)
         else:
             e = exact[key]
