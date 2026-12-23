@@ -16895,18 +16895,17 @@ def create_tab(ctx):
             if arg.startswith("global "):
                 _scope, arg = "user", arg[7:].strip()
             if arg:
-                from delfin.agent.memory_store import delete_typed_memory
-                p = delete_typed_memory(ctx.repo_dir or ".", arg, scope=_scope)
-                if p is None and _scope == "project":
-                    # Convenience: fall back to the global store so a copied
-                    # name works without the explicit prefix.
-                    p = delete_typed_memory(ctx.repo_dir or ".", arg,
-                                            scope="user")
-                if p is not None:
-                    _append_system_message(f"Memory '{arg}' deleted.")
-                else:
-                    _append_system_message(
-                        f"No memory named '{arg}'. Use /memories for the list.")
+                # Without "global " both stores are searched: the recall
+                # merges them, so a copy left in the other one is still read.
+                # The answer is the guard's: certified by a scan, or not.
+                from delfin.agent.memory_guard import forget_typed_memory
+                try:
+                    result = forget_typed_memory(
+                        ctx.repo_dir or ".", arg,
+                        scope="user" if _scope == "user" else "all")
+                    _append_system_message(result.describe())
+                except Exception as exc:
+                    _append_system_message(f"Could not delete: {exc}")
             else:
                 _append_system_message(
                     "Usage: /forget [global] <name>  (see /memories, "
