@@ -27,6 +27,8 @@ from typing import Any, Callable, Generator, Optional
 from . import german as _german
 from . import go_ahead as _ga
 from . import inline_payload as _inline_payload
+# The lab names, from the module that implements them.
+from . import lab_tools_registry as _lab_registry
 from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
@@ -8744,9 +8746,8 @@ _PLAN_READONLY_TOOLS: frozenset[str] = frozenset({
     # Planning itself
     "task_create", "task_update", "task_adopt", "exit_plan_mode",
     "ask_user_question", "report_verdict", "skill",
-    # Lab: reading, the dry run, and the emergency stop. A stop is never
-    # refused for the mode; it only moves devices toward their safe state.
-    "lab_devices", "lab_read", "lab_plan_check", "lab_estop",
+    # Lab: the reports from delfin.lab.tools (reading, and the stop).
+    *_lab_registry.REPORTING_TOOLS,
 })
 
 # What plan mode may run THROUGH AN MCP SERVER. The native list above plus
@@ -8876,10 +8877,9 @@ _ROLES_WITHOUT_A_TOOL_LIMIT: dict[str, str] = {
 #: which is a separate and smaller question: if that classification is
 #: right they belong below, and if it is wrong the fix is there and not
 #: a second opinion here.
-_HARDWARE_REPORTING_TOOLS: frozenset[str] = frozenset({
-    "lab_read", "lab_devices", "lab_plan_check",
-    "cluster_read", "cluster_status", "cluster_fetch",
-})
+_HARDWARE_REPORTING_TOOLS: frozenset[str] = (
+    _lab_registry.ROLE_REPORTING_TOOLS
+    | frozenset({"cluster_read", "cluster_status", "cluster_fetch"}))
 
 #: Tools that act OUTSIDE the working tree: they start calculations,
 #: submit to a cluster, move a lab device or send a message. Named
@@ -13154,10 +13154,7 @@ _SUBAGENT_SPAWN_TOOL_NAMES: frozenset[str] = frozenset({
 
 # Lab device control (delfin/lab). Executable only where the installation
 # has a lab manifest; the executor answers the same in its own refusal.
-_LAB_TOOL_NAMES: frozenset[str] = frozenset({
-    "lab_devices", "lab_read", "lab_set", "lab_plan_check", "lab_estop",
-    "lab_run",
-})
+_LAB_TOOL_NAMES: frozenset[str] = _lab_registry.TOOLS
 
 
 def _lab_configured() -> bool:
@@ -19122,6 +19119,9 @@ class _DocToolExecutor:
 
     _AUDITED_TOOLS = frozenset({
         "write_file", "edit_file", "multi_edit", "publish_report",
+        # Lab device writes move hardware outside the working tree; the one
+        # list in delfin.lab.tools decides which lab tool is a write.
+        *_lab_registry.DEVICE_WRITE_TOOLS,
         "bash", "bash_background", "bash_kill",
         "notebook_edit", "apply_patch",
         # Document writes change user files like any other write, so they
@@ -19217,6 +19217,8 @@ class _DocToolExecutor:
         if not cwd and name in ("bash", "bash_background"):
             cwd = str(getattr(self, "_last_run_cwd", "") or "")
         extra: dict[str, Any] = {"cwd": cwd} if cwd else {}
+        if name in _lab_registry.DEVICE_WRITE_TOOLS:   # no path: the device
+            extra["path"] = _lab_registry.target(arguments)
         # The workspace the call was made in, absolute. list_changes_made
         # filters on it exactly; without it a record of ours and one from
         # another workspace with the same relative path were the same
@@ -19776,14 +19778,13 @@ class _DocToolExecutor:
         if name in ("orca_explain", "orca_check_input", "workflow_candidates"):
             return self._execute_orca_knowledge(name, arguments)
 
-        # Lab device control: delfin.lab.tools hands every call to the
-        # safety kernel. The permission mode is deliberately not passed on.
-        # lab_run hands a whole workflow to the coordinator; every step of
-        # it still reaches a device through an edge's own kernel.
-        if name in ("lab_devices", "lab_read", "lab_set", "lab_plan_check",
-                    "lab_estop", "lab_run"):
-            from delfin.lab import tools as _lab_tools
-            return _lab_tools.execute(name, arguments, permissions)
+        # Lab device control. Every call goes through the registry: the
+        # side-effect gate answers first (no native counterpart exists to
+        # remap a lab write onto, so the person is the gate), then
+        # delfin.lab.tools hands it to the safety kernel, which answers every
+        # refusal of its own. Before this, lab_set reached a device unasked.
+        if name in _LAB_TOOL_NAMES:
+            return _lab_registry.execute(name, arguments, permissions, self)
 
         if name == "remember_permission":
             if permissions is None:
