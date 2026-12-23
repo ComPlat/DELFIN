@@ -440,9 +440,14 @@ Close the app window and SSH terminals. With Keep session off, this stops a
 new dashboard started by the connection. Enable Keep session before connecting
 if you want it to survive disconnecting; Ctrl+C stops the dashboard regardless.
 The simplest way: **Update** in the app, or **DELFIN Update** in the Start
-menu. It takes the newer app the connected server carries, checks every file
-against the package's checksums and installs it (see Connect Claude Code
-above for how the server is reached). With a new ZIP instead: extract it
+menu. It takes the app the connected server carries (see Connect Claude Code
+above for how the server is reached) and installs it only when it is exactly
+the package published on DELFIN's `main` branch. The PC asks GitHub for that
+package's fingerprint over HTTPS; the program itself comes from the server. A
+server whose DELFIN is older or newer than the published one, a changed
+package, or no internet access: nothing is unpacked and nothing is installed.
+The package is checked and run in a temporary folder only your Windows account
+can open. With a new ZIP instead: extract it
 into a new folder, then **double-click `Update.cmd`** (or `Install.cmd`, which
 does the same). It runs the checks and updates the installation. The
 PowerShell commands above remain available.
