@@ -1,7 +1,15 @@
 # Capabilities in delfin/agent/ that the PRODUCT does not reach.
 #
 # Written by tests/test_every_capability_has_a_caller.py, which refuses a
-# name that is not in here. Columns: tier, name, where it is defined.
+# name that is not in here. Columns: tier, name, the file the name is
+# defined in.
+#
+# The third column is a FILE, not a `file:line`. A row is anchored by the
+# symbol's name: tests/test_the_unmounted_ledger_points_at_live_code.py
+# resolves the name by AST in that file and requires a definition there, so
+# inserting a line above a definition no longer breaks a row. A row spelled
+# `file.py:123` is still accepted during the transition and its line is
+# IGNORED -- checked by name like every other row.
 #
 # tier "nowhere"   -- nothing in delfin/ or tests/ names it at all. Dead
 #                     code, or a capability that was never connected.
@@ -34,7 +42,7 @@
 # leaves_the_workspace fails if _leaves_workspace ever stops asking for one
 # of them. Deleting it would remove the only explicit statement of the
 # class; mounting it would add a call that cannot change an answer.
-test-only	_bypass_failure_asks	delfin/agent/api_client.py:15936
+test-only	_bypass_failure_asks	delfin/agent/api_client.py
 # _disabled_keyring_factory stays test-only, measured 2026-11-22: the
 # conftest autouse fixture swaps it in (tests/conftest.py:1599) so no test
 # touches the real keyring, and _keyring_factory is only ever bound to
@@ -42,7 +50,7 @@ test-only	_bypass_failure_asks	delfin/agent/api_client.py:15936
 # production path disables the keyring. Mounting one would be a new
 # capability; what would decide a delete is a product need to run
 # keyless, which does not exist.
-test-only	_disabled_keyring_factory	delfin/agent/credentials.py:396
+test-only	_disabled_keyring_factory	delfin/agent/credentials.py
 # category_names STAYS, and the reason is the measure's own weak spot: this
 # test counts any mention of a name, so `from .compaction_quality import
 # category_names` in the funnel module would close the row without anything
@@ -52,8 +60,8 @@ test-only	_disabled_keyring_factory	delfin/agent/credentials.py:396
 # there is nothing here for a product caller to want. Mounting it needs a
 # consumer that iterates the categories in a fixed order -- a renderer or
 # the long-run metric -- which is its own change, not a line in an import.
-test-only	category_names	delfin/agent/compaction_quality.py:166
-test-only	for_files	delfin/agent/verify_recipe.py:327
+test-only	category_names	delfin/agent/compaction_quality.py
+test-only	for_files	delfin/agent/verify_recipe.py
 # optional_stream_kwargs (compaction_policy.py) is TEST-ONLY, measured
 # 2026-12-13 on the one-compaction-policy bundle: nothing in delfin/ names
 # it, and the branch's own proof now drives it
@@ -67,8 +75,8 @@ test-only	for_files	delfin/agent/verify_recipe.py:327
 # this row records. Deleting it would leave the patch with nothing to call
 # and remove the audit's last mile; connecting it needs the operator's
 # commit, not an import. A person applies the patch and this row leaves.
-test-only	optional_stream_kwargs	delfin/agent/compaction_policy.py:145
-test-only	is_safe	delfin/agent/readonly_pipeline.py:341
+test-only	optional_stream_kwargs	delfin/agent/compaction_policy.py
+test-only	is_safe	delfin/agent/readonly_pipeline.py
 # _locator_value (cited_retrieval.py:218) DELETED 2026-11-22: zero callers
 # anywhere, including its own module -- check_answer_citations reads the
 # locator dicts from locator_for directly (cited_retrieval.py:287-291) and
@@ -251,7 +259,7 @@ test-only	is_safe	delfin/agent/readonly_pipeline.py:341
 # existing scope on demand, and eviction (office.py:6051) only trims stale
 # scopes. No product path is equivalent to an explicit clear; the office
 # tool runs are the consumers and keep needing it between turns.
-test-only	reset_figure_ledger	delfin/agent/office.py:6594
+test-only	reset_figure_ledger	delfin/agent/office.py
 # role_tool_surface_report CONNECTED 2026-11-26 (wave 54 u1): it was the
 # product's own answer to "what does role scoping save", computed on every
 # request and printed by nothing a person could run. It is now reached by
@@ -268,7 +276,7 @@ test-only	reset_figure_ledger	delfin/agent/office.py:6594
 # spec names. Mounting it needs a new surface -- a repair wave does not
 # build one. The row stays until a grading path needs to pin the template
 # by name; then workflow_is is the function that does it.
-test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
+test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py
 
 # calibration_record (swarm/land.py) is test-only by design, measured
 # 2026-11-24: the gate opens on a calibrated PAIR (pair_calibration_record),
@@ -291,9 +299,10 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 3308 when the added-path diff learned to fail closed, then 3337 once
 # the reviewer role-recall verb (whose recall scorer's case loop moved out of
 # calibrate) met both, then 3331 once the precheck shard check lost its dead
-# plan helper, then 3333 when the land test variables became per repository);
+# plan helper, then 3333 when the land test variables became per repository,
+# then line-free when wave w260 anchored this row on the symbol's name);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3345
+test-only	calibration_record	delfin/agent/swarm/land.py
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
@@ -328,7 +337,7 @@ test-only	calibration_record	delfin/agent/swarm/land.py:3345
 # shown red-then-green on a host without OPI, and it can turn red on real
 # historic differences nobody has read yet. Whoever next runs the OPI job
 # decides it.
-nowhere	normalise_esd_inp	delfin/tools/esd_opi.py:131
+nowhere	normalise_esd_inp	delfin/tools/esd_opi.py
 # esd_inputs_equivalent is the other half of the same pair and stays for a
 # different reason: a parity comparator has no product caller by nature. The
 # product writes an ESD input through the classic driver
@@ -336,7 +345,7 @@ nowhere	normalise_esd_inp	delfin/tools/esd_opi.py:131
 # inputs at runtime -- the parity proof IS the suite. Its tier is therefore
 # correct, and note that the row above is what makes this one weaker than it
 # looks: the comparator runs, on normalised inputs that drop the ESD blocks.
-test-only	esd_inputs_equivalent	delfin/tools/esd_opi.py:181
+test-only	esd_inputs_equivalent	delfin/tools/esd_opi.py
 # validate_relspin STAYS: mounting it would change no answer. The live path
 # (OrcaRelSpinOpiAdapter.execute -> run_rel_sp/run_zfs/run_soc_tddft ->
 # build_*_input) already runs every check it performs -- validate_method,
@@ -351,7 +360,7 @@ test-only	esd_inputs_equivalent	delfin/tools/esd_opi.py:181
 # builders validate would pass a pre-flight that the run itself refuses.
 # Deleting it is not right either: it is the only callable that states all the
 # relspin rules in one place, and 17 test call sites exercise it directly.
-test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
+test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py
 
 # forget_stackexchange_pause STAYS test-only, measured 2026-12-05 (wave w169).
 # It is the reset half of a process-wide memory (the Stack Exchange backoff and
@@ -360,7 +369,7 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1899
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py
 
 # The three deny-half helpers (_git_call_text, _is_git_rule, _git_word_runs)
 # stood here as test-only, reached by an unapplied patch to api_client.py.

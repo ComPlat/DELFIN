@@ -88,8 +88,12 @@ jobs:
     name: dependency licences
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The licences of what `pip install delfin-complat` (no extras) puts into
-    # an environment, read from the installed metadata with pip-licenses and
+    # The licences of what `pip install "delfin-complat[full]"` puts into an
+    # environment: the agent core, the chemistry stack (openbabel-wheel and
+    # rdkit among it, moved into `[chem]` in 1.5.0) and the agent's own
+    # extras (formulas, schedula, odfpy), so neither the split nor an extra
+    # takes a dependency out of this check. Read from the installed metadata with
+    # pip-licenses and
     # judged by scripts/check_dependency_licences.py against the reviewed
     # allow-list scripts/dependency_licences.toml: AGPL, SSPL, a GPL,
     # proprietary or UNKNOWN fails unless an entry names the package and the
@@ -109,14 +113,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pip-licenses, and DELFIN without extras
+      - name: Install pip-licenses, and DELFIN with every default extra
         # pip-licenses first and pinned; DELFIN after it without
         # constraints, so its dependencies resolve as for a user and a
         # pinned helper never moves one of them.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt pip-licenses
-          pip install .
+          pip install ".[full]"
 
       - name: Check the licences
         run: |

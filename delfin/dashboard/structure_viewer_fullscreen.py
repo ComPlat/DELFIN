@@ -238,6 +238,12 @@ STRUCTURE_VIEWER_FULLSCREEN_CSS = r"""
     left: 8px !important;
     width: auto !important;
     max-width: 42% !important;
+    /* One line, always: the force-field energy sits right under it
+       (molecule_viewer.py ensureEnergyBadge, top 38px), and a wrapped line
+       ran into it (user, 21.12.2026). */
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
     margin: 0 !important;
     padding: 3px 7px !important;
     border-radius: 4px !important;
@@ -246,6 +252,11 @@ STRUCTURE_VIEWER_FULLSCREEN_CSS = r"""
        through it.  It still takes no mouse: it is a sentence. */
     z-index: 26 !important;
     pointer-events: none !important;
+}
+.delfin-structure-viewer-stack > .delfin-structure-picks-over .widget-html-content {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
 }
 .delfin-structure-viewer-stack > .delfin-structure-picks-over > .widget-label {
     display: none !important;

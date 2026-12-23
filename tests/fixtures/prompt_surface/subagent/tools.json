@@ -1,0 +1,422 @@
+{
+  "deferred_listing": "apply_patch, bash_kill, check_environment, cluster_cancel, cluster_fetch, cluster_propose, cluster_read, cluster_run, cluster_status, cluster_submit, cluster_upload, compare_tables, create_docx, create_pdf, cron_create, cron_delete, cron_list, draft_email, edit_sheet, fill_docx_template, fill_pdf_form, fill_series, find_definition, find_references, forget, history_get, history_search, lab_devices, lab_estop, lab_plan_check, lab_read, lab_run, lab_set, list_changes_made, make_plot, merge_pdfs, notebook_edit, notebook_read, orca_check_input, orchestrate, project_introspect, publish_report, push_notification, read_document, remember_permission, remember_permission_bundle, remote_trigger, schedule_wakeup, session_message, session_search, show_molecule, skill_propose_patch, skill_share, split_pdf, subagent_message, sum_column, task_adopt, task_get, verify_source, view_image, watch_job, workflow_candidates, worktree_merge. Call describe_native_tool(name=...) for one of these before using it; its schema is not in this request.",
+  "role": "solo_agent",
+  "subagent_depth": 1,
+  "tools": [
+    {
+      "function": {
+        "description": "Search indexed docs (ORCA/xTB manuals, papers). Returns doc_id, section_id, title, score, snippet.",
+        "name": "search_docs",
+        "parameters": {
+          "properties": {
+            "doc_filter": {
+              "type": "string"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Read one section of an indexed document in full (use after search_docs).",
+        "name": "read_section",
+        "parameters": {
+          "properties": {
+            "doc_id": {
+              "type": "string"
+            },
+            "section_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "doc_id",
+            "section_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List indexed documents (doc_id, title, section_count).",
+        "name": "list_docs",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List a document's sections (table of contents).",
+        "name": "list_sections",
+        "parameters": {
+          "properties": {
+            "doc_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "doc_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Search DELFIN calculations in calc/, archive/ and remote_archive/ by keyword or filters. Returns matches with metadata.",
+        "name": "search_calcs",
+        "parameters": {
+          "properties": {
+            "basis_set": {
+              "type": "string"
+            },
+            "functional": {
+              "type": "string"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "module": {
+              "description": "DELFIN module, e.g. ESD, GUPPY, IMAG.",
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "solvent": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "calc",
+                "archive",
+                "remote_archive"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Full record of one calculation: method, basis set, solvent, charge, SMILES, energies, modules, output files, status.",
+        "name": "get_calc_info",
+        "parameters": {
+          "properties": {
+            "calc_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "calc_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Aggregate stats over indexed calculations: counts per source, top functionals, basis sets, solvents, modules.",
+        "name": "calc_summary",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Read a text file; ABSOLUTE path outside the workspace. Secret-deny: .ssh/, .env, keys, credentials.",
+        "name": "read_file",
+        "parameters": {
+          "properties": {
+            "around": {
+              "description": "Regex; \u00b110 lines around its match.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max lines, default 200.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "First line, 1-based.",
+              "type": "integer"
+            },
+            "path": {
+              "type": "string"
+            },
+            "paths": {
+              "description": "Up to 4 more files; same options.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Regex search across files in the workspace. Returns matching lines with path and line number.",
+        "name": "grep_file",
+        "parameters": {
+          "properties": {
+            "max_results": {
+              "type": "integer"
+            },
+            "path": {
+              "description": "File or dir to search (default: all).",
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pattern"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List files matching a glob, newest first. Default '*'. `path`: one dir.",
+        "name": "list_files",
+        "parameters": {
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Web search for facts not in the codebase or indexed docs.",
+        "name": "web_search",
+        "parameters": {
+          "properties": {
+            "allowed_domains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "blocked_domains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_results": {
+              "type": "integer"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "List the current workspace's tasks; deleted ones are hidden by default.",
+        "name": "task_list",
+        "parameters": {
+          "properties": {
+            "all_sessions": {
+              "description": "Also list other sessions' open tasks; task_adopt(id) one before working on it.",
+              "type": "boolean"
+            },
+            "include_deleted": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Report your final review/test verdict as STRUCTURED data. Call ONCE at the end of a critic/test/review turn, after your prose findings \u2014 the pipeline gate reads this tool call, so prose formatting can never flip a reject into an auto-continue.",
+        "name": "report_verdict",
+        "parameters": {
+          "properties": {
+            "criteria": {
+              "description": "One entry per acceptance criterion. Mark it UNTESTED if you did not run it \u2014 never guess PASS.",
+              "items": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "enum": [
+                      "PASS",
+                      "FAIL",
+                      "UNTESTED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "state"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "evidence": {
+              "description": "Commands run, exit codes, output seen.",
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "approve",
+                "approve_with_risks",
+                "reject"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "A BACKGROUND subagent by sa_id: running, finished (final_text) or unknown.",
+        "name": "subagent_result",
+        "parameters": {
+          "properties": {
+            "sa_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sa_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Submit the finished plan for approval. ONLY in 'plan' mode, where write/edit/bash tools are blocked. On approval the mode switches to 'acceptEdits' (or the user's choice) so the next turn can execute it. Use ask_user_question for clarifying questions.",
+        "name": "exit_plan_mode",
+        "parameters": {
+          "properties": {
+            "plan": {
+              "description": "Markdown plan: every step in order, with anything risky or irreversible called out.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "plan"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Ask the user to choose; returns the chosen label(s). ALWAYS for a choice the user has and when they ask to be asked (\"ask me\", approval); never prose. Recommended first. Not plan approval (exit_plan_mode).",
+        "name": "ask_user_question",
+        "parameters": {
+          "properties": {
+            "header": {
+              "description": "Chip label, max 12 chars.",
+              "type": "string"
+            },
+            "multiSelect": {
+              "description": "Default false. Previews are single-select only.",
+              "type": "boolean"
+            },
+            "options": {
+              "description": "2-6 mutually exclusive choices; description is a one-line trade-off.",
+              "items": {
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "preview": {
+                    "description": "Markdown shown beside the option \u2014 code, mockup or diff to compare.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "label"
+                ],
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 2,
+              "type": "array"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "question",
+            "options"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}
