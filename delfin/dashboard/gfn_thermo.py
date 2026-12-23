@@ -35,6 +35,19 @@ _ZPE_RE = re.compile(r'zero point energy\s+(-?\d+\.\d+)')
 #: the modes are what it was counting.
 _IMAGINARY_RE = re.compile(r'#\s*imaginary freq\.\s+(\d+)')
 _EIGVAL_RE = re.compile(r'eigval\s*:\s*(.+)')
+#: What xtb itself decided about symmetry for the thermo, from the SETUP table
+#: of its "Thermodynamic Functions" block (xtb 6.7.1)::
+#:
+#:     :  linear?                             false      :
+#:     :  symmetry                              c2v      :
+#:     :  rotational number                       2      :
+#:
+#: The rotational number is the sigma in q(rot); the symmetry label is xtb's
+#: three-letter Schoenflies spelling ('c2v', 'cin' for C-inf-v, 'din' for
+#: D-inf-h).  Neither is in the summary block the free energy is read from.
+_SYMMETRY_RE = re.compile(r':\s*symmetry\s+(\S+)\s*:')
+_ROTATIONAL_NUMBER_RE = re.compile(r':\s*rotational number\s+(\d+)\s*:')
+_LINEAR_RE = re.compile(r':\s*linear\?\s+(true|false)\s*:')
 
 #: A real mode under this many wavenumbers is flat to the point of being
 #: trivia rather than structure; see :func:`lowest_real_modes`.
@@ -70,6 +83,42 @@ def lowest_real_modes(output: Any, most: int = 4) -> List[float]:
         if len(seen) > 200:
             break
     return sorted(one for one in seen if one > _TRIVIAL_MODE)[:max(0, int(most))]
+
+
+def xtb_group_name(raw: Any) -> Optional[str]:
+    """xtb's thermo label in the spelling :mod:`point_group` answers in.
+
+    'c2v' -> 'C2v', 'td' -> 'Td', 'cin' -> 'C-inf-v', 'din' -> 'D-inf-h';
+    None for an empty label.
+    """
+    text = str(raw or '').strip().lower()
+    if not text:
+        return None
+    if text in ('cin', 'cinfv'):
+        return 'C-inf-v'
+    if text in ('din', 'dinfh'):
+        return 'D-inf-h'
+    return text[0].upper() + text[1:]
+
+
+def xtb_symmetry(output: Any) -> Dict[str, Any]:
+    """``{'xtb_group', 'xtb_sigma', 'xtb_linear'}`` from the run's thermo
+    SETUP table; each None when the run did not print it.  The last table,
+    because a run that optimises first prints thermo for the final geometry.
+    """
+    text = str(output or '')
+
+    def last(pattern):
+        found = None
+        for one in pattern.finditer(text):
+            found = one.group(1)
+        return found
+
+    sigma = last(_ROTATIONAL_NUMBER_RE)
+    linear = last(_LINEAR_RE)
+    return {'xtb_group': xtb_group_name(last(_SYMMETRY_RE)),
+            'xtb_sigma': int(sigma) if sigma is not None else None,
+            'xtb_linear': None if linear is None else linear == 'true'}
 
 
 def read_thermo(output: str, thermo_kelvin: float) -> Tuple[
@@ -121,6 +170,10 @@ def read_thermo(output: str, thermo_kelvin: float) -> Tuple[
             # chemist reads.
             'entropy': (ts / warmth if (ts is not None and warmth > 0)
                         else None),
+            # The point group, sigma and linearity xtb used for this G, so
+            # the free-energy line can name them and check them against the
+            # geometry (point_group.point_group).
+            **xtb_symmetry(output),
         }
     counted = _IMAGINARY_RE.search(output)
     if counted:

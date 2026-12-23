@@ -338,8 +338,47 @@ def standard_state_shift(kelvin, molecules=2):
         * math.log(litres)
 
 
+def symmetry_clause(groups, kelvin):
+    """What the sentence says about the rotational symmetry number, or ''.
+
+    *groups* is a sequence of ``(label, info)`` pairs -- ``('reactant',
+    ...)``, ``('saddle', ...)`` -- each *info* a
+    :func:`point_group.checked_against_xtb` dict: the group and sigma read
+    from the geometry, and ``xtb_sigma`` / ``xtb_group`` from xtb's own
+    thermo table (None when it printed none).  Each end is named with its
+    sigma; where xtb used another sigma, a clause gives what that can move G
+    by, RT ln(larger/smaller) at *kelvin*.  An end whose group could not be
+    told is said to be so and is never held against xtb.
+    """
+    named = [(label, one) for label, one in (groups or ()) if one]
+    if not named:
+        return ''
+    warmth = float(kelvin)
+    ends = []
+    for label, one in named:
+        if one.get('uncertain'):
+            ends.append(f'no clear point group at the {label}')
+        else:
+            ends.append(f"point group {one['group']} (sigma {one['sigma']}) "
+                        f'at the {label}')
+    said = '; ' + ', '.join(ends)
+    for label, one in named:
+        ours, theirs = one.get('sigma'), one.get('xtb_sigma')
+        if one.get('uncertain') or not ours or not theirs or ours == theirs:
+            continue
+        big, small = max(ours, theirs), min(ours, theirs)
+        shift = _GAS_CONSTANT * warmth * math.log(big / small)
+        said += (f'; xtb used sigma {theirs} at the {label}, where the '
+                 f'geometry gives {ours}, so G there may be off by '
+                 f'RT ln({big}/{small}) = {shift:.2f} kcal/mol at '
+                 f'{warmth:g} K')
+    if any(one.get('xtb_sigma') is None for _, one in named):
+        said += "; xtb's own sigma was not printed, so it is not checked"
+    return said
+
+
 def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
-                         imag_cm=None, linear=False, molecules=1):
+                         imag_cm=None, linear=False, molecules=1, groups=None):
     """What the barrier is at the temperature it was measured at, or ''.
 
     The one line a user of the wall needs when the structure is standing
@@ -374,6 +413,10 @@ def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
     one number); a real mode or None leaves the tunnelling clause off,
     because a barrier with no mode going the wrong way has nothing
     measured to tunnel.
+
+    *groups* (optional, see :func:`symmetry_clause`) names the point group
+    and sigma at each end and checks them against xtb's; a linear end there,
+    by the geometry or by xtb's own reading, adds the linear clause too.
     """
     if not stationary:
         return ''
@@ -393,10 +436,14 @@ def free_energy_sentence(anchor_thermo, top_thermo, *, stationary,
         said += (f'; the standard state is 1 atm, and for these {molecules} '
                  f'molecules coming together 1 M would lower dG‡ by '
                  f'{standard_state_shift(warmth, molecules):.2f} kcal/mol')
-    if linear:
+    said += symmetry_clause(groups, warmth)
+    if linear or any(one and (one.get('linear') or one.get('xtb_linear'))
+                     for _, one in (groups or ())):
         # Measured against ORCA's QRRHO on the same geometries: xtb's
         # thermo for linear HCN and HCCH is 3.7 and 3.0 kcal/mol off, where
         # every bent structure of the Baker-Chan set agrees within 0.6.
+        # It is not the symmetry number: xtb reads HCN/HNC as C-inf-v
+        # (sigma 1) and HCCH as D-inf-h (sigma 2), as point_group does.
         said += ('; a linear molecule is involved, for which xtb\'s free '
                  'energy is off by about 3-4 kcal/mol')
     u = _dimensionless(imag_cm, warmth)
