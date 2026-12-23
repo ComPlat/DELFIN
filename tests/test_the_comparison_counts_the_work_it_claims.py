@@ -130,3 +130,128 @@ def test_control_the_frozen_sampler_still_reports_what_it_sees():
     strategy.observe("CCN", 0.9)
     assert strategy.reporting.coverage > 0
     assert len(strategy._seen) == 1
+
+
+def test_a_strategy_that_measures_while_proposing_is_charged_once():
+    """A failed proposal that already paid is not charged a second time.
+
+    The arm charges a failed proposal so that a strategy which can never
+    propose cannot spin the loop for free. A strategy that measures THROUGH
+    the meter while proposing has already paid for the attempt, and charging
+    it again spent one call past the budget: measured on the base,
+    over_budget_calls=1 for a strategy that never exceeded it.
+    """
+    pytest.importorskip("rdkit", reason="the domain is RDKit's")
+    from delfin.agent.chemdarwin import arms
+    from delfin.agent.chemdarwin.benchmark import EvaluationFailed, run_arm
+
+    class MeasuresWhileProposing:
+        name = "test:metered-proposal"
+
+        def begin_arm(self):
+            return None
+
+        def observe(self, candidate, fitness_value):
+            return None
+
+        def mutate(self, parent, *, rng, problem):
+            problem.evaluate("not-a-molecule")
+            raise EvaluationFailed("unreachable: the meter raises first")
+
+    domain = arms.MoleculeDomain()
+    record = run_arm(domain, MeasuresWhileProposing(), budget=4, seed=1)
+    assert record.over_budget_calls == 0, (
+        "the arm charged the attempt a second time and reported the "
+        "strategy as over budget")
+
+
+def test_control_a_proposal_that_spends_nothing_still_costs_the_arm():
+    """Control: an unpaid failed proposal is still charged, and the loop ends."""
+    pytest.importorskip("rdkit", reason="the domain is RDKit's")
+    from delfin.agent.chemdarwin import arms
+    from delfin.agent.chemdarwin.benchmark import EvaluationFailed, run_arm
+
+    class NeverProposes:
+        name = "test:never-proposes"
+
+        def begin_arm(self):
+            return None
+
+        def observe(self, candidate, fitness_value):
+            return None
+
+        def mutate(self, parent, *, rng, problem):
+            raise EvaluationFailed("no neighbour at all")
+
+    domain = arms.MoleculeDomain()
+    record = run_arm(domain, NeverProposes(), budget=4, seed=1)
+    assert record.over_budget_calls == 0
+    assert record.n_failed_evaluations >= 1, (
+        "a proposal that measured nothing must still cost the arm a call")
+
+
+def test_the_demo_asks_the_halt_gate_about_the_run_it_just_did(
+        tmp_path, monkeypatch):
+    """The stop-and-investigate gate had no caller outside the tests.
+
+    A two-arm demo whose arms lost most of their candidates to
+    infrastructure would have printed a verdict about the acquisition
+    function. The gate now runs on the finished comparison, and a finding
+    is in the report and in the exit code.
+    """
+    import json
+    import sys
+
+    from examples.campaign_demo import run_demo
+
+    def fake_arm(work_root, strategy):
+        return {"strategy": strategy, "n_evaluations": 2,
+                "stopped_by": "budget",
+                "best": {"score": 5.2 if strategy == "ei" else 6.0},
+                "observations": {"A": {"value": 5.2}, "B": {"value": 9.0}},
+                "failure_table": {}}
+
+    asked = {}
+
+    def fake_gate(ei, rnd, spec_dir):
+        asked["spec_dir"] = spec_dir
+        asked["arms"] = (ei["strategy"], rnd["strategy"])
+        return [{"finding": "unscorable_fraction", "arm": "ei"}]
+
+    monkeypatch.setattr(run_demo, "_run_strategy", fake_arm)
+    monkeypatch.setattr(run_demo, "comparison_halt_findings", fake_gate)
+    monkeypatch.setattr(sys, "argv", ["run_demo.py", str(tmp_path)])
+
+    code = run_demo.main()
+
+    assert asked["arms"] == ("ei", "random"), "both arms reach the gate"
+    assert code == 3, "a halt finding must not exit as a clean comparison"
+    report = json.loads((tmp_path / "demo_result.json").read_text())
+    assert report["halt_findings"], "the finding belongs in the report"
+    assert "halted" in report["verdict"]
+
+
+def test_control_a_clean_comparison_still_reports_its_verdict(
+        tmp_path, monkeypatch):
+    """Control: with no finding the demo reports as before, exit 0."""
+    import json
+    import sys
+
+    from examples.campaign_demo import run_demo
+
+    monkeypatch.setattr(
+        run_demo, "_run_strategy",
+        lambda work_root, strategy: {
+            "strategy": strategy, "n_evaluations": 2,
+            "stopped_by": "budget",
+            "best": {"score": 5.2 if strategy == "ei" else 6.0},
+            "observations": {"A": {"value": 5.2}},
+            "failure_table": {}})
+    monkeypatch.setattr(run_demo, "comparison_halt_findings",
+                        lambda ei, rnd, spec_dir: [])
+    monkeypatch.setattr(sys, "argv", ["run_demo.py", str(tmp_path)])
+
+    assert run_demo.main() == 0
+    report = json.loads((tmp_path / "demo_result.json").read_text())
+    assert report["halt_findings"] == []
+    assert "halted" not in report["verdict"]

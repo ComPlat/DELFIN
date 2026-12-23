@@ -148,10 +148,24 @@ def main() -> int:
                            "indicative, not proof"),
         },
     }
+    # The stop-and-investigate gate, on the run that just happened. It was
+    # defined and only ever called from a test, so a real two-arm demo
+    # never asked whether its comparison was about the acquisition at all:
+    # an arm that lost most of its candidates to infrastructure would have
+    # been reported as a verdict. A finding does not rewrite the numbers --
+    # it says they must not be read as a comparison yet, and the exit code
+    # says so too.
+    findings = comparison_halt_findings(ei, rnd,
+                                        work_root / "campaign_random")
+    report["halt_findings"] = findings
+    if findings:
+        report["verdict"] = ("halted for investigation: "
+                             + "; ".join(str(f.get("finding", f))
+                                         for f in findings))
     out = work_root / "demo_result.json"
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
-    return 0
+    return 3 if findings else 0
 
 
 if __name__ == "__main__":
