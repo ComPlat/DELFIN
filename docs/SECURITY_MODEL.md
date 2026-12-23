@@ -85,7 +85,10 @@ terminal session (grants, isolation flags, posture, session restore,
 `default`, a one-shot run asking for bypass without `--unattended` exits
 with status 2 instead of doing less than it was asked. Settings, hooks and
 MCP servers that come from a checked-out repository are ignored until the
-directory is trusted (`/trust`). A test configuration is not on that list
+directory is trusted (`/trust`). Where the user's data and secrets go is not
+a workspace setting at all: the `remoteTrigger` webhook (URL and the secret
+sent as `X-Delfin-Secret`) is read only from the user's own
+`~/.delfin/settings.json` (`notify._load_trigger_config`). A test configuration is not on that list
 and cannot be: pytest executes the workspace's own conftest file before it
 collects anything, and the verification run at the end of an editing turn
 (`agent.auto_verify`, default `smart`) starts pytest in the workspace
@@ -1284,7 +1287,11 @@ handler that checks nothing; the extension replaces it with an
 authenticated handler (Jupyter's own file handler, with its XSRF and
 same-host Referer check), or, if that cannot be built, with one that
 refuses every request. The token is at least 32 characters and reaches the
-server through its environment, not its command line. Served without
+server through its environment, not its command line. Opening the browser
+keeps it off every command line too (`delfin/browser_open.py`, used by the
+local launch and by `delfin-voila --job`): in a VS Code remote terminal the
+open request goes over VS Code's own per-user IPC socket, elsewhere the
+browser is given a 0600 redirect page that holds the tokenized URL. Served without
 the token, as jupyter-server requires for its login page: the package's own
 static assets (`/static/`, `/voila/static/`, `/voila/templates/`,
 `/voila/labextensions/`) and the drawing editor's bundle, published from
