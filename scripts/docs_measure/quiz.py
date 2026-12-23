@@ -225,21 +225,21 @@ def run(root: Path, bank: dict, model: Model, seeds: list[int], workers: int = 2
     jobs = []
     for seed in seeds:
         if bank["reader"] == "toc":
-            jobs += [(seed, lambda it=it, s=seed: [_run_toc(root, bank, model, it, s)])
+            jobs += [(seed, [it["id"]], lambda it=it, s=seed: [_run_toc(root, bank, model, it, s)])
                      for it in items]
         elif bank["reader"] == "hop":
-            jobs += [(seed, lambda ch=ch, s=seed: _run_hop(root, bank, model, ch, s)[0])
+            jobs += [(seed, [it["id"] for it in ch], lambda ch=ch, s=seed: _run_hop(root, bank, model, ch, s)[0])
                      for ch in _chunks(items, bank.get("batch", 6))]
         else:
-            jobs += [(seed, lambda ch=ch, s=seed, d=d: _run_doc(root, bank, model, ch, s, d))
+            jobs += [(seed, [it["id"] for it in ch], lambda ch=ch, s=seed, d=d: _run_doc(root, bank, model, ch, s, d))
                      for d in bank["documents"] for ch in _chunks(items, bank.get("batch", 25))]
 
     def go(job):
-        seed, fn = job
+        seed, ids, fn = job
         try:
             return [dict(r, seed=seed) for r in fn()]
         except Exception as exc:   # a failed call scores 0 and stays in the denominator
-            return [{"seed": seed, "error": str(exc)[:200]}]
+            return [{"seed": seed, "error": str(exc)[:200], "ids": ids}]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rows = [r for out in pool.map(go, jobs) for r in out]
     return {"metric": bank["metric"], "provider": model.provider, "model": model.model,
