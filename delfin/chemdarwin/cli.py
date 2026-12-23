@@ -198,13 +198,12 @@ def _wall_limit() -> int:
 def _policy_gate(geometry: Path, work_dir: Path) -> str:
     """Ask the calculation policy about the xTB run about to start.
 
-    One line, one gate: :func:`delfin.agent.calc_policy.judge_xtb_launch`
+    One line, one gate: :func:`delfin.agent.xtb_launch_gate.judge_xtb_launch`
     is the only place this question is asked (project rule 2026-12-05).
     What this adds is the wall limit the oracle honours, so the judged
     line is the line that runs. Before the gate existed, ``delfin
     chemdarwin run --oracle xtb_gap --budget N`` started up to N real
     xTB runs that no policy check saw.
     """
-    from delfin.agent import calc_policy
-    return calc_policy.judge_xtb_launch(geometry, work_dir,
-                                        timeout_s=_wall_limit())
+    from delfin.agent.xtb_launch_gate import judge_xtb_launch
+    return judge_xtb_launch(geometry, work_dir, timeout_s=_wall_limit())

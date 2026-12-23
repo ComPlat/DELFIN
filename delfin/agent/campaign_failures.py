@@ -691,12 +691,12 @@ def calc_policy_gate(geometry_or_smiles: Any, work_dir: Any) -> str:
     resource refusal) because the text names the policy.
 
     The question itself lives once, in
-    :func:`delfin.agent.calc_policy.judge_xtb_launch` (project rule
+    :func:`delfin.agent.xtb_launch_gate.judge_xtb_launch` (project rule
     2026-12-05); this wrapper is the campaign's name for it. The loop
     hands it a candidate SMILES, which is no geometry file, so the
     pre-check admits and the launch is judged where the geometry exists
     -- see that function for why a line with no input file is not
     judged here.
     """
-    from delfin.agent import calc_policy
-    return calc_policy.judge_xtb_launch(geometry_or_smiles, work_dir)
+    from delfin.agent.xtb_launch_gate import judge_xtb_launch
+    return judge_xtb_launch(geometry_or_smiles, work_dir)

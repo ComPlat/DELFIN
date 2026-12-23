@@ -37,12 +37,18 @@ def _module(name: str):
 
 
 def _policy():
-    """``delfin.agent.calc_policy`` and its one xTB launch gate."""
+    """The policy module and the one gate that asks it about an xTB launch.
+
+    The gate is its own module because the policy module sits at its size
+    ceiling; the policy module is returned beside it because that is where
+    ``judge_command`` lives, which these tests stand in for.
+    """
     policy = _module("delfin.agent.calc_policy")
-    gate = getattr(policy, "judge_xtb_launch", None)
+    gate = getattr(_module("delfin.agent.xtb_launch_gate"),
+                   "judge_xtb_launch", None)
     if gate is None:
         raise AssertionError(
-            "delfin.agent.calc_policy.judge_xtb_launch does not exist: the "
+            "delfin.agent.xtb_launch_gate.judge_xtb_launch does not exist: the "
             "xTB launch question is still asked by a copy inside each caller")
     return policy, gate
 
@@ -63,9 +69,10 @@ def _geometry(tmp_path):
 
 def test_both_callers_ask_the_one_shared_function(tmp_path, monkeypatch):
     """Neither caller carries a second body of the question."""
-    policy, _gate = _policy()
+    _policy()                      # the gate exists, or this fails by name
+    gate_module = _module("delfin.agent.xtb_launch_gate")
     asked = []
-    monkeypatch.setattr(policy, "judge_xtb_launch",
+    monkeypatch.setattr(gate_module, "judge_xtb_launch",
                         lambda geometry, work_dir, **kw: asked.append(
                             (str(geometry), kw)) or "")
     chemdarwin_gate, campaign_gate = _callers()
