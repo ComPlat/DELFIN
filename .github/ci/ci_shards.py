@@ -61,10 +61,18 @@ Commands
         the aggregator check over downloaded shard reports; exit 1 on any
         problem, and a summary appended to $GITHUB_STEP_SUMMARY when set.
     durations ROOT
-        a new test-durations.json from the reports of a green run:
-            gh run download <run-id> -p 'tests-shard-*' -D /tmp/shards
-            python3 .github/ci/ci_shards.py durations /tmp/shards \\
+        a new test-durations.json from the reports of green runs, one
+        ROOT per run (several allowed): each file is booked at the MEDIAN
+        of its seconds over the runs that measured it:
+            gh run download <run-id> -p 'tests-shard-*' -D /tmp/shards/<run-id>
+            python3 .github/ci/ci_shards.py durations /tmp/shards/* \\
                 > .github/ci/test-durations.json
+        Why several: one run's seconds per file carry that run's noise, and
+        the greedy fill packs files to the second. Measured over six green
+        runs on main (2026-12-21..23), single files moved 2-3.5x between
+        runs (the slowest 166-578 s), and a plan from one run put its worst
+        shard at 1.06-1.50x the mean on the others; the median of five put
+        it at 1.03-1.27x on the run left out, 1.11x on the newest.
 
 Standard library only: the aggregator runs it on the runner's python3
 without installing anything.
@@ -303,6 +311,19 @@ def _declared_shards(root: Path | str):
     return declared.pop(), []
 
 
+def median_durations(roots) -> dict[str, float]:
+    """Seconds per file: the median over the runs (one ROOT each) that
+    measured it. One run gives that run's seconds unchanged."""
+    runs = [merged_durations(r) for r in roots]
+    out: dict[str, float] = {}
+    for f in sorted(set().union(*runs)):
+        seen = sorted(run[f] for run in runs if f in run)
+        mid = len(seen) // 2
+        out[f] = (seen[mid] if len(seen) % 2
+                  else (seen[mid - 1] + seen[mid]) / 2.0)
+    return out
+
+
 def merged_durations(root: Path | str) -> dict[str, float]:
     out: dict[str, float] = {}
     for d in sorted(Path(root).iterdir()):
@@ -332,7 +353,8 @@ def main(argv=None) -> int:
     v.add_argument("--shards", type=int, required=True)
     v.add_argument("--sha", default=None)
     d = sub.add_parser("durations")
-    d.add_argument("root")
+    d.add_argument("root", nargs="+",
+                   help="one directory of shard reports per green run")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
@@ -375,19 +397,21 @@ def main(argv=None) -> int:
         return 1 if problems else 0
 
     if a.cmd == "durations":
-        shards, declared_problems = _declared_shards(a.root)
-        if shards is None:
-            print("refusing to write durations: "
-                  + "; ".join(declared_problems[:10]), file=sys.stderr)
-            return 1
-        problems, _summary = verify(a.root, shards)
-        if problems:
-            print("refusing to write durations: "
-                  + "; ".join(problems[:10]), file=sys.stderr)
-            return 1
-        merged = merged_durations(a.root)
+        for root in a.root:
+            shards, declared_problems = _declared_shards(root)
+            if shards is None:
+                print(f"refusing to write durations ({root}): "
+                      + "; ".join(declared_problems[:10]), file=sys.stderr)
+                return 1
+            problems, _summary = verify(root, shards)
+            if problems:
+                print(f"refusing to write durations ({root}): "
+                      + "; ".join(problems[:10]), file=sys.stderr)
+                return 1
+        merged = median_durations(a.root)
         if not merged:
-            print("no durations.json under " + a.root, file=sys.stderr)
+            print("no durations.json under " + ", ".join(a.root),
+                  file=sys.stderr)
             return 1
         json.dump({
             "about": "Seconds per test file of the fast suite (pytest -m "
