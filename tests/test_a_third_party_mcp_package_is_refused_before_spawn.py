@@ -320,6 +320,14 @@ def test_the_off_switch_is_the_persons(home, npx, monkeypatch):
     ("pipx", ["run", "mcp-server==0.9.1"], "PyPI", "mcp-server", "0.9.1"),
     ("npx.cmd", ["-y", "pkg@1.0.0"], "npm", "pkg", "1.0.0"),
     ("/usr/bin/uvx.exe", ["pkg@0.1.0"], "PyPI", "pkg", "0.1.0"),
+    # One-token carriers: the package after ``=``, not the next positional.
+    ("npx", ["--package=evil-pkg@6.6.6", "tool"], "npm", "evil-pkg", "6.6.6"),
+    ("npx", ["-y", "--package=@scope/srv@1.2.3"], "npm", "@scope/srv", "1.2.3"),
+    ("npx", ["-p=evil@6.6.6"], "npm", "evil", "6.6.6"),
+    ("uvx", ["--from=evil@1.0.0", "evil-cli"], "PyPI", "evil", "1.0.0"),
+    ("uvx", ["--from=mcp-server[extra]==0.9.1", "mcp-server"],
+     "PyPI", "mcp-server", "0.9.1"),
+    ("pipx", ["run", "--from=pkg==2.0.0", "app"], "PyPI", "pkg", "2.0.0"),
 ])
 def test_the_package_the_launch_names_is_the_package_checked(
         command, args, eco, name, version):
@@ -334,6 +342,7 @@ def test_the_package_the_launch_names_is_the_package_checked(
 @pytest.mark.parametrize("command,args", [
     ("uvx", []),
     ("pipx", ["install", "pkg"]),
+    ("npx", ["--package="]),
 ])
 def test_a_runner_naming_no_package_is_no_package(command, args):
     from delfin.agent import mcp_preflight as PF
