@@ -8,3 +8,4 @@
 # release, fix blocked by a pin in pyproject.toml), and remove the line when
 # the reason stops holding. Empty on 2026-10-15: the closure of
 # ".[agent,docs]" (171 distributions) had no known advisory.
+CVE-2026-137940  pillow 13.0.0: no fixed release published yet (pip-audit lists no fix version); temporary, remove and raise the pillow floor as soon as a fixed release exists; 2026-12-22, hmaximilian
