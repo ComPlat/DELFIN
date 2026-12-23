@@ -102,7 +102,7 @@ def h_priority(run: str, n: int) -> str:
 
 
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
-              reviewer: dict, fixer: dict, base: str = "origin/main",
+              reviewer: dict | list, fixer: dict, base: str = "origin/main",
               stages: list | None = None, arm_refs: dict | None = None,
               priority: int = 0) -> str:
     """The whole task list of a wave from its packages; starts nothing.
@@ -360,12 +360,13 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
-                     reviewer: dict, fixer: dict, base: str = "origin/main",
+                     reviewer: dict | list, fixer: dict, base: str = "origin/main",
                      stages: list | None = None, arm_refs: dict | None = None,
                      priority: int = 0) -> str:
         """The wave as it has been run, as a task list: packages [{id, title, body}];
         arms [{provider, model}, ...] of different families; integrator, lander,
-        reviewer (another family than the lander), fixer {provider, model}. Returns the
+        reviewer (another family than the lander; a list of two families lets a block
+        rest on their agreement), fixer {provider, model}. Returns the
         tasks for wave_start; starts nothing. arm_refs {pkg: ["run/tid", ...]} reuses arms
         that already ran. priority (default 0) is the run's intended start priority.
         docs/ORCHESTRATING_WAVES.md says how."""
