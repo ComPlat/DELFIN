@@ -547,8 +547,13 @@ def test_an_overgrown_molecule_is_invalid_and_gets_no_score():
     # swap_operator kill: the boundary is exact on BOTH sides, so flipping
     # `>` to `<=` makes the fitting molecule return None and the overgrown
     # one score -- either change breaks these pinned values.
-    assert domain._measure("CCO") == 0.12204238969661839   # 3 atoms, fits
-    assert domain._measure("CCCC") == 0.17240974306852364  # 4 atoms, fits
+    # The values are pinned, not their last bit: RDKit builds differ by an ULP
+    # (measured here: 0.12204238969661838 against the 839 CI records), and a
+    # test that fails on the build rather than on the code proves nothing. The
+    # tolerance is far below the gap the swap kill depends on -- flipping the
+    # comparison returns None for these inputs, not a neighbouring float.
+    assert domain._measure("CCO") == pytest.approx(0.12204238969661839)
+    assert domain._measure("CCCC") == pytest.approx(0.17240974306852364)
     assert domain.valid("CCO") is True                 # small is accepted
     assert domain.valid("CCCCCC") is False            # 6 atoms, rejected
 
