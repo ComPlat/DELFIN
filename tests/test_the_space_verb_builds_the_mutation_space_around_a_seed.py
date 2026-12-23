@@ -421,15 +421,23 @@ def test_control_the_ga_run_still_writes_its_record(tmp_path):
     assert (out_dir / "run.json").is_file()
 
 
-def test_control_the_shipped_operators_are_still_the_registered_two():
-    """The control: the registry holds the two operators, here as on the base.
+def test_control_the_sources_are_whatever_the_registry_holds():
+    """The control: the verb offers the registered operators, no more.
 
     Green on both sides. It is here so that a red test above is not read as
     "the operators are gone": the sources this verb offers ARE the registered
     operators, and which ones exist is not this change's business. That the
     verb offers exactly them is asserted by the refusal test above, which
     reads the names out of the command line's own error.
+
+    The list is three since the morphing engine was lifted out of the
+    dashboard tab and registered as an operator: the space verb reaches it
+    without a line of its own, which is what the seam is for.
     """
+    import delfin.chemdarwin.operators  # noqa: F401 -- registers them
     from delfin.chemdarwin.registry import OPERATORS
 
-    assert sorted(OPERATORS) == ["crossover:biaryl", "mutation:oh_to_nh2"]
+    assert sorted(OPERATORS) == ["crossover:biaryl", "morphing:ruleset",
+                                 "mutation:oh_to_nh2"]
+    assert sorted(_space_module().source_names()) == [
+        "operator:" + name for name in sorted(OPERATORS)]

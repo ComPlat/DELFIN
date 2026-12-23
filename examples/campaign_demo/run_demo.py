@@ -46,6 +46,37 @@ def _run_strategy(work_root: Path, strategy: str) -> dict:
     return summary
 
 
+def arm_failure_table(summary: dict):
+    """Re-read one arm's failure table from its run summary.
+
+    Revalidates the bookkeeping identity (requested = success + skipped
+    + failed + unlaunched) on the way in: a stored table that no longer
+    adds up raises instead of being trusted.
+    """
+    from delfin.agent.campaign_failures import table_from_dict
+    return table_from_dict(summary["failure_table"])
+
+
+def comparison_halt_findings(ei: dict, rnd: dict, spec_dir: Path) -> list:
+    """The stop-and-investigate gate's verdict for the two-arm demo.
+
+    Each strategy folder's CAMPAIGN.json declares its own thresholds
+    (``halt_thresholds``; operational, not scientific); the comparison
+    checks BOTH arms' tables against them, including the between-arm
+    difference in any declared stratum — if one arm lost far more
+    candidates to infrastructure than the other, the EI-vs-random
+    verdict is not about the acquisition at all.
+    """
+    import json
+    from delfin.agent.campaign_failures import (
+        HaltThresholds, halt_findings)
+    thresholds = HaltThresholds.from_manifest(
+        json.loads((spec_dir / "CAMPAIGN.json").read_text()).get(
+            "halt_thresholds"))
+    return halt_findings([arm_failure_table(ei), arm_failure_table(rnd)],
+                         thresholds)
+
+
 def main() -> int:
     work_root = Path(sys.argv[1] if len(sys.argv) > 1
                      else Path(__file__).resolve().parent).resolve()

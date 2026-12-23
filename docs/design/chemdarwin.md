@@ -53,6 +53,34 @@ An empty generation is retried up to `RunConfig.breed_retries` (3) times with
 parents re-selected each round before the run calls itself stuck. A retry
 costs no oracle calls; the budget is spent only on scored candidates.
 
+## The campaign manifest — frozen before the first measurement
+
+`delfin/chemdarwin/campaign.py` adds the discipline that makes a campaign
+impossible to rationalise after the fact. `delfin chemdarwin run` takes an
+optional `--manifest FILE` (JSON): the campaign's chemical domain,
+measurement protocol, map, objective, comparison, budget, audit sampling and
+evidence contract, declared once, in full.
+
+* Every field the schema names is required — a missing or empty one refuses
+  the run (exit 4) and names every offending dotted path in one message.
+  Nothing is defaulted.
+* The manifest's objective declares its `nature`: `measured` or `proxy`. A
+  proxy objective must list its proxies and say what each stands in for —
+  an orbital gap is not an absorption measurement, and the manifest says so.
+* Before the first oracle call, the manifest is hashed (sha256 over its
+  canonical JSON) and written to `DIR/campaign_freeze.json`. The digest and
+  the manifest itself are recorded in `DIR/run.json`.
+* A later run against the same directory whose manifest hashes differently
+  REFUSES (exit 4) and names the dotted fields that changed — a hash
+  comparison, not a diff of prose. Reformatting the file is not an edit;
+  changing any value is.
+
+The evidence contract section declares the fields every occupied cell must
+link to; the checking of that contract is package cd-evidence's job, not
+this module's. Suites:
+`tests/test_chemdarwin_a_manifest_missing_a_required_field_refuses_the_run.py`,
+`tests/test_chemdarwin_a_manifest_edited_after_the_record_refuses_the_run.py`,
+`tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`.
 ## The space around a seed
 
 ```
@@ -190,6 +218,25 @@ A new piece must not make `delfin/chemdarwin` import `delfin/dashboard`.
 It is **not** moved or wired up here: this package does not import the
 dashboard and the dashboard does not import this package. Lifting one
 function into a registered operator is the first contribution a swarm makes.
+
+## The grader
+
+`delfin/chemdarwin/qdscore.py` scores a **reporting archive** — a directory
+with `archive.jsonl` (one `{"cell": [...], "value": ..., "budget_used": ...}`
+per elite the arm measured) and `archive_manifest.json` (the declared grid
+`dims`, the `budget_total`, and the `(lo, hi)` normalisation). It is written
+as its own package on purpose: the party being measured does not supply its
+own grader, and this module imports nothing but the standard library.
+
+The endpoints: the QD-score (sum of per-cell normalised elites over the
+DECLARED cell count), coverage, the terminal best objective — and, as the
+**primary** endpoint, the area under the QD-score-versus-budget curve, so an
+arm that fills the grid late cannot tie with one that filled it early at the
+same terminal score. The normalisation is an input from the manifest, never
+inferred from the data graded; a grader run with a different window than the
+one recorded refuses. Reach it through `delfin chemdarwin score <dir>`; the
+known-answer suite is
+`tests/test_the_grader_credits_the_arm_that_filled_the_grid_early.py`.
 
 ## What is deliberately NOT built
 
