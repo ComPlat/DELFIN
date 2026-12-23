@@ -213,6 +213,9 @@ _STRAIN_COV = {"H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57,
 _ELECTRONEG = {"N", "O", "F", "Cl", "Br", "I"}
 
 
+from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+
+
 def _xh_on():
     return os.environ.get("DELFIN_EYE_XH_ANGLE", "0") == "1"
 
@@ -259,7 +262,7 @@ def _assign_smiles_h(m, syms, P, mapping):
 
 def _strain_planar(a, rings):
     el = a.GetSymbol()
-    conn = a.GetDegree() + a.GetTotalNumHs()
+    conn = _FA2.fa2_sigma_connectivity(a, rings) if _FA2.fa2_on() else a.GetDegree() + a.GetTotalNumHs()
     if conn != 3:
         return False
     if el in ("N", "P", "As") and any(a.GetIdx() in r and len(r) == 3 for r in rings):
@@ -319,7 +322,7 @@ def _strain_endo(m, rings, a, u, v, base, planar):
 def _strain_pair_table(m, rings, a, toks, base):
     """{(t1, t2): (ideal, tol)} for every pair of substituent tokens of `a` (rdkit idx >= 0, H tokens < 0)."""
     planar = _strain_planar(a, rings)
-    conn = a.GetDegree() + a.GetTotalNumHs()
+    conn = _FA2.fa2_sigma_connectivity(a, rings) if _FA2.fa2_on() else a.GetDegree() + a.GetTotalNumHs()
     pairs = [(toks[i], toks[j]) for i in range(len(toks)) for j in range(i + 1, len(toks))]
     # endocyclic pairs from ALL heavy neighbours -- the deficit is a property of the atom, not of the judged pairs
     hn = [n.GetIdx() for n in a.GetNeighbors() if n.GetSymbol() not in _MET]
@@ -367,6 +370,11 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
     base = _strain_centre_expectation(a, hybtab, rings) if strain else _chem_centre_expectation(a, hybtab)
     if base is None:
         return None
+    if _FA2.fa2_on():                         # WEDDELL2_FALSEALARM2
+        if a.GetHybridization() == Chem.HybridizationType.SP3 and _FA2.fa2_three_substituent_carbon(a):
+            return None                       # three substituents = no tetrahedral centre
+        if _FA2.fa2_bent_oxygen(a) and abs(base[0] - 120.0) < 1e-9:
+            base = (_FA2.fa2_bent_oxygen_angle(a), base[1])   # hydroxyl / alkyl ether 109.5, ester / aryl ether 117
     c = pos(a.GetIdx())
     table = _strain_pair_table(m, rings, a, toks, base) if strain else None
     worst = None
@@ -502,21 +510,33 @@ def check_vs_smiles(syms, P, smi, mapping=None):
             # find_ml_bond_length._structure_mapping), the same map the M-L and pyramid axes use.
             if os.environ.get("DELFIN_EYE_HYB_BUILD_MAP", "0") != "1":
                 return None
-            try:
-                from delfin.weddell.detectors.find_ml_bond_length import _structure_mapping as _smap
-                _sm = _smap(list(syms), P, smi, m)
-            except Exception:
-                _sm = None
-            if not _sm:
-                return None
-            mapping = {int(k): int(v) for k, v in _sm.items()}
-            if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
-                return None
+            if _FA2.fa2_on():                 # WEDDELL2_FALSEALARM2: prefer a map that realises the SMILES bonds;
+                #                               a frame that offers none is judged through the shipped fallback
+                mapping = _FA2.fa2_ring_map(syms, P, smi, m) or _FA2.fa2_fallback_map(syms, P, smi, m)
+                if mapping is None:
+                    return None
+            else:
+                try:
+                    from delfin.weddell.detectors.find_ml_bond_length import _structure_mapping as _smap
+                    _sm = _smap(list(syms), P, smi, m)
+                except Exception:
+                    _sm = None
+                if not _sm:
+                    return None
+                mapping = {int(k): int(v) for k, v in _sm.items()}
+                if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
+                    return None
     hybtab = _hyb_table()
     anoms = []
     _chem = _chem_on()
     _rings = ([set(r) for r in m.GetRingInfo().AtomRings()
                if not any(m.GetAtomWithIdx(i).GetSymbol() in _MET for i in r)] if _chem else [])
+    _fa2 = _FA2.fa2_on()
+    if _fa2 and _chem:
+        # WEDDELL2_FALSEALARM2: the ligand rings are the rings of the graph WITHOUT the metal (an eta-arene
+        # is otherwise replaced by metal triangles and its fused small ring is judged without it)
+        _org = _FA2.fa2_organic_rings(m)
+        _rings = _org if _org is not None else _rings
     _xhon, _stron, _hvon = _xh_on(), _strain_on(), _hv_on()
     _hmap = _assign_smiles_h(m, syms, P, mapping) if (_chem and _xhon) else {}
 
@@ -606,6 +626,8 @@ def check_vs_smiles(syms, P, smi, mapping=None):
             continue
         if any(i not in mapping for i in ring):
             continue
+        if _fa2 and not _FA2.fa2_ring_planarity_judged(m, ring):
+            continue                          # a macrocycle, or folded by partial eta coordination
         pts = np.array([P[mapping[i]] for i in ring])
         ctr = pts.mean(0); _, _, vv = np.linalg.svd(pts - ctr)
         rms = float(np.sqrt(np.mean(np.dot(pts - ctr, vv[2]) ** 2)))
