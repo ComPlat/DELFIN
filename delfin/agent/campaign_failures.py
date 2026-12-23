@@ -441,13 +441,21 @@ class FailureTable:
     cells: list  # list[Cell], incl. a cell per declared stratum
     overall: Cell
     consumed_s: float
+    #: How many entries of the declared space named a candidate that was
+    #: already declared. The rollup counts each candidate ONCE (the ledger
+    #: is keyed by candidate, so a repeated entry has no evidence of its
+    #: own), and this says how many entries were folded in -- a duplicate
+    #: used to double that candidate's launches, successes and seconds
+    #: while the bookkeeping identity still held.
+    duplicate_candidates: int = 0
 
     def as_dict(self) -> dict:
         return {"arm": self.arm, "run": self.run_id,
                 "requested": self.requested,
                 "cells": [c.as_dict() for c in self.cells],
                 "overall": self.overall.as_dict(),
-                "consumed_s": self.consumed_s}
+                "consumed_s": self.consumed_s,
+                "duplicate_candidates": self.duplicate_candidates}
 
     @property
     def unscorable_fraction(self) -> Optional[float]:
@@ -478,7 +486,9 @@ def table_from_dict(d: Mapping) -> FailureTable:
                          requested=int(d["requested"]),
                          cells=[_cell_from_dict(c) for c in d["cells"]],
                          overall=_cell_from_dict(d["overall"]),
-                         consumed_s=float(d["consumed_s"]))
+                         consumed_s=float(d["consumed_s"]),
+                         duplicate_candidates=int(
+                             d.get("duplicate_candidates", 0)))
     except (KeyError, TypeError, ValueError) as exc:
         raise ThresholdError(f"failure table could not be read back: {exc}"
                              ) from exc
@@ -523,7 +533,20 @@ def build_failure_table(ledger: FailureLedger, *,
     # candidate is counted ONCE (by its final evidence), while attempts
     # drive launched/retries/consumed.
     attempted_candidates: set[str] = set()
-    for cand in candidates:
+    # Each DECLARED candidate once: the ledger is keyed by candidate, so a
+    # space that names one twice handed the same attempts out twice and
+    # doubled its launches, successes and seconds (the identity held, so
+    # nothing caught it). The duplicates are counted and reported.
+    declared: list[str] = []
+    seen_declared: set[str] = set()
+    duplicate_candidates = 0
+    for entry in candidates:
+        if entry in seen_declared:
+            duplicate_candidates += 1
+            continue
+        seen_declared.add(entry)
+        declared.append(entry)
+    for cand in declared:
         attempts = ledger.for_candidate(cand)
         strat = str(strata.get(cand, ""))
         cell = cell_for(strat)
@@ -580,9 +603,10 @@ def build_failure_table(ledger: FailureLedger, *,
         _assert_identity(c)
     _assert_identity(overall)
     return FailureTable(arm=ledger.arm, run_id=ledger.run_id,
-                        requested=len(list(candidates)),
+                        requested=len(declared),
                         cells=[by_stratum[s] for s in sorted(by_stratum)],
-                        overall=overall, consumed_s=consumed)
+                        overall=overall, consumed_s=consumed,
+                        duplicate_candidates=duplicate_candidates)
 
 
 # ---------------------------------------------------------------------------
