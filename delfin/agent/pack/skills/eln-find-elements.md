@@ -49,6 +49,13 @@ product 5a?". One procedure, four steps; every step names the call it is.
 - A `query` must be a JSON object; a string is refused with an error
   naming what it got.
 
+- What `eln_find` cannot ask, `eln_search` can: part of a structure
+  (`substructure`), a similar one, a text in any field, a condition on a
+  field (`filter`), what changed since a day (`list`), the comments and the
+  references. It answers in pages; `more` says how to get the next.
+- Cell lines, devices, vessels, protein samples and generic elements:
+  `eln_find` with that `element` lists them.
+
 ## 3. Report the population, not just the rows
 
 - The answer carries `population`: how many rows the server returned and

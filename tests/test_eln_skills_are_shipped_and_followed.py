@@ -56,11 +56,15 @@ ELN_SKILLS = (
     "eln-move-elements",
     "eln-find-elements",
     "eln-everyday-work",
+    "eln-linked-entries",
+    "eln-other-elements",
 )
 
 #: Every name the specialist may call (delfin.lab.eln_tools.TOOL_NAMES).
 ELN_TOOLS = frozenset({"eln_find", "eln_read", "eln_pending", "eln_draft",
-                       "eln_approve", "eln_attach", "eln_change"})
+                       "eln_approve", "eln_attach", "eln_change",
+                       "eln_send", "eln_search", "eln_files",
+                       "eln_download"})
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +98,7 @@ def test_each_eln_skill_names_its_tools_and_its_approval():
         assert named, f"{name}.md names no eln_* tool call"
         if name in ("eln-create-sample", "eln-attach-analysis",
                     "eln-take-over-scheme", "eln-move-elements",
-                    "eln-everyday-work"):
+                    "eln-everyday-work", "eln-other-elements"):
             # A writing procedure must carry the person's command
             # verbatim -- it is the refusal's own text, not prose.
             assert "delfin-agent eln approve" in body, (

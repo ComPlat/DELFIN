@@ -93,6 +93,26 @@ SHAPE_ROUTES = {
     "collection.create": ("POST", "/api/v1/collections"),
     "collection.add": ("POST", "/api/v1/collection_elements"),
     "collection.remove": ("DELETE", "/api/v1/collection_elements/:id"),
+    "wellplate.create": ("POST", "/api/v1/wellplates"),
+    "wellplate.update": ("PUT", "/api/v1/wellplates/:id"),
+    "wellplate.resize": ("PUT", "/api/v1/wellplates/resize/:id"),
+    "screen.create": ("POST", "/api/v1/screens"),
+    "screen.update": ("PUT", "/api/v1/screens/:id"),
+    "cell_line.create": ("POST", "/api/v1/cell_lines"),
+    "cell_line.update": ("PUT", "/api/v1/cell_lines"),
+    "device_description.create": ("POST", "/api/v1/device_descriptions"),
+    "device_description.update": ("PUT", "/api/v1/device_descriptions/:id"),
+    "vessel.create": ("POST", "/api/v1/vessels/instances/create"),
+    "vessel.update": ("PUT", "/api/v1/vessels/:id"),
+    "macromolecule_sample.create": (
+        "POST", "/api/v1/sequence_based_macromolecule_samples"),
+    "macromolecule_sample.update": (
+        "PUT", "/api/v1/sequence_based_macromolecule_samples/:id"),
+    "generic_element.create": ("POST", "/api/v1/generic_elements"),
+    "generic_element.update": ("PUT", "/api/v1/generic_elements/:id"),
+    "reaction.variations": ("PUT", "/api/v1/reactions/:id"),
+    "literature.add": ("POST", "/api/v1/literatures"),
+    "report.create": ("POST", "/api/v1/reports"),
 }
 
 #: The one shape whose success has no body (``status 204; body false``).
@@ -748,7 +768,7 @@ def _probe_writes(run_: _Run, collection_id: int) -> None:
     later draft will make, and a field the routes require cannot be missing
     from one and present in the other.
     """
-    from . import eln_work
+    from . import eln_details, eln_work
 
     label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
     home = {"id": collection_id, "label": label}
@@ -792,6 +812,10 @@ def _probe_writes(run_: _Run, collection_id: int) -> None:
             send(eln_work.update_reaction(
                 run_.client, reaction_id,
                 {**PROBE_REACTION, "name": f"{label}-reaction"}))
+            eln_details.probe_shapes(run_, reaction_id)
+        if sample_id is not None:
+            _report(run_, sample_id, label)
+            _other_elements(run_, sample_id, home)
         if plan_id is not None:
             send(eln_work.update_research_plan(
                 run_.client, plan_id,
@@ -801,6 +825,45 @@ def _probe_writes(run_: _Run, collection_id: int) -> None:
         # write, a disk error): an element the probe made is removed, or
         # named as not removed, never left behind unrecorded.
         _cleanup(run_, collection_id, sample_id, reaction_id)
+
+
+def _report(run_: _Run, sample_id: int, label: str) -> None:
+    """Have the server make one report about the probe's sample."""
+    from . import eln_files
+
+    step = eln_files.plan_report(run_.client, {
+        "name": f"{label}-report", "samples": [sample_id]}).steps[0]
+    made = _id_in(run_.call(step.method, step.path, body=step.body,
+                            shape=step.shape, as_person=True), "report")
+    if made is not None:
+        run_.created("report", made)
+
+
+def _other_elements(run_: _Run, sample_id: int, home: dict) -> None:
+    """Wellplates, screens and the rest (:mod:`eln_elements_probe`).
+
+    A shape its read-back contradicts is not established, whatever status
+    the server answered; one that could not be tried is recorded with why.
+    """
+    from . import eln_elements_probe
+
+    out = eln_elements_probe.probe(
+        run_.client, home, sample_id,
+        lambda step: run_.call(step.method, step.path, body=step.body,
+                               shape=step.shape, as_person=True))
+    why_left = {(what, made): why for what, made, why in out["leftovers"]}
+    for what, made, path in out["created"]:
+        run_.created(what, made, note=path or why_left[(what, made)])
+    for shape, why in out["contradicted"].items():
+        entry = next(c for c in reversed(run_.record["calls"])
+                     if c["shape"] == shape)
+        run_._write_shape(shape, {
+            **entry, "status": None,
+            "detail": scrub("; ".join(map(str, why)), run_.secrets)})
+    for shape, why in out["skipped"].items():
+        run_.record["shapes"].setdefault(shape, {
+            "verified": False, "status": None, "file": "",
+            "absent": scrub(why, run_.secrets), "response_keys": []})
 
 
 def _collections(run_: _Run, sample_id: int, home: dict) -> None:
@@ -851,6 +914,14 @@ def _cleanup(run_: _Run, collection_id: Any, sample_id: Any,
             run_.not_removed("research_plan", row["id"],
                              "the API has no delete for one research plan; "
                              "delete it in the notebook")
+        elif row["what"] == "report":
+            run_.not_removed("report", row["id"],
+                             "the server is still making it; delete it in "
+                             "the notebook's reports")
+        elif row["note"].startswith("/api/v1/"):
+            steps.append((row["what"], row["note"], row["id"]))
+        elif row["what"] in ("screen", "cell_line", "generic_element"):
+            run_.not_removed(row["what"], row["id"], row["note"])
         elif row["what"] == "collection":
             steps.append(("collection", f"/api/v1/collections/{row['id']}",
                           row["id"]))

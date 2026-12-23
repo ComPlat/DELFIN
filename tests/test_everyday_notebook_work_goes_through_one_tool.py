@@ -310,7 +310,7 @@ def test_an_element_seen_only_in_part_is_not_changed(lab):
     dict(action="create_sample", collection=HOME,
          fields={"name": "x", "amount": "250"}),
     dict(action="create_sample", collection=HOME,
-         fields={"name": "x", "amount": "1,5 g"}),
+         fields={"name": "x", "amount": "1,500 g"}),
     dict(action="create_sample", collection=HOME,
          fields={"name": "x", "smiles": "C1CC"}),
     dict(action="move_to_collection", element="sample", id=11,
@@ -361,3 +361,93 @@ def test_the_server_tool_takes_text_arguments(lab, monkeypatch):
     out = json.loads(server.tool_eln_change(action="update_sample", id="11",
                                             fields="location=B4"))
     assert out["code"] == "bad_fields"
+
+
+def _filed(lab, **args):
+    """The sentences a person reads before approving."""
+    out = lab.call(**args)
+    assert out.get("request_id"), out
+    return out["draft"]["changes"] if "draft" in out else out["changes"]
+
+
+def test_a_person_reads_every_word_that_will_be_written(lab):
+    text = "stirred. " * 60 + "THE END"
+    rows = [["0", "white"], ["30", "LAST CELL"]]
+    said = " || ".join(_filed(
+        lab, action="create_research_plan", collection=HOME,
+        fields={"name": "plan", "text": text,
+                "table": {"columns": ["min", "colour"], "rows": rows}}))
+    assert "THE END" in said and "LAST CELL" in said and "colour" in said
+    said = " || ".join(_filed(
+        lab, action="update_sample", id=11,
+        fields={"append_description": text}))
+    assert "THE END" in said
+
+
+def test_a_text_cannot_hide_itself_from_the_person(lab):
+    said = " ".join(_filed(
+        lab, action="update_sample", id=11,
+        fields={"location": "B4\x1b[2K\x1b[1Ashelf \u202e2"}))
+    assert "\x1b" not in said and "\u202e" not in said
+    assert "<U+001B>" in said and "<U+202E>" in said
+
+
+@pytest.mark.parametrize("written, grams", [
+    ("8,1 mg", 0.0081), ("0,500 g", 0.5), ("8.1 mg", 0.0081)])
+def test_a_decimal_comma_is_read_when_it_can_mean_one_thing(written, grams):
+    from delfin.lab import eln_work
+    assert eln_work.amount(written) == (pytest.approx(grams), "g")
+    with pytest.raises(eln_work.WorkError):
+        eln_work.amount("1,234 mg")
+
+
+def _coupling(lab, **second):
+    return dict(action="create_reaction", collection=HOME, fields={
+        "name": "ester", "materials": {
+            "starting_materials": [{"smiles": "OC(=O)c1ccccc1",
+                                    "amount": "1 mmol"}], **second}})
+
+
+def test_two_numbers_for_one_amount_have_to_agree(lab):
+    ethanol = {"smiles": "CCO", "equivalent": 5}
+    good = _coupling(lab, reactants=[{**ethanol, "amount": "230 mg"}])
+    assert _filed(lab, **good)
+    bad = _coupling(lab, reactants=[{**ethanol, "amount": "23 mg"}])
+    assert "contradict" in lab.call(**bad)["error"]
+    # A yield that does not fit the weighed product.
+    bad = _coupling(lab, products=[{"smiles": "CCOC(=O)c1ccccc1",
+                                    "real_amount": "75 mg",
+                                    "equivalent": 0.9}])
+    assert "contradict" in lab.call(**bad)["error"]
+
+
+def test_what_is_odd_or_missing_is_said_before_the_approval(lab):
+    said = " | ".join(_filed(lab, **_coupling(
+        lab, reactants=[{"smiles": "CCO"}],
+        products=[{"smiles": "CCOC(=O)c1ccccc1", "real_amount": "300 mg"}])))
+    assert "no amount given" in said and "ABOVE 100 %" in said
+
+
+@pytest.mark.parametrize("answer, granted", [
+    ("yes", True), ("ja", True), ("", False), ("no", False), (None, False)])
+def test_the_person_reads_the_changes_before_the_grant(
+        lab, monkeypatch, capsys, answer, granted):
+    """``None``: nobody is there to answer."""
+    from delfin.lab import eln_cli, store
+    rid = lab.call(action="update_sample", id=11,
+                   fields={"location": "shelf B4"})["request_id"]
+
+    def status():
+        return store.snapshot()["eln_writes"][rid]["status"]
+
+    def typed(*_):
+        seen = capsys.readouterr().out
+        assert "shelf B4" in seen and FAKE_URL in seen
+        assert status() == "pending"
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("builtins.input", typed)
+    assert eln_cli.main(["approve", rid]) == (0 if granted else 1)
+    assert status() == ("granted" if granted else "pending")

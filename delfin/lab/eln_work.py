@@ -42,13 +42,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Optional
 
-from . import eln_api, eln_write
+from . import eln_api, eln_release, eln_write
 from .chemotion import MAX_UPLOAD_CHUNK, root_container
 
 ACTIONS = ("create_sample", "create_reaction", "create_research_plan",
            "create_collection",
            "update_sample", "update_reaction", "update_research_plan",
-           "add_analysis", "add_to_collection", "move_to_collection")
+           "add_analysis", "add_to_collection", "move_to_collection",
+           "create_report")
 
 GROUPS = ("starting_materials", "reactants", "solvents",
           "purification_solvents", "products")
@@ -77,6 +78,10 @@ KINDS = {
 _PLURAL = {"sample": "samples", "reaction": "reactions",
            "research_plan": "research_plans"}
 
+#: What an analysis can be added to and a collection can hold.
+_HOLDERS = {**_PLURAL, "wellplate": "wellplates", "screen": "screens",
+            "device_description": "device_descriptions"}
+
 #: unit as written -> (the unit the server stores, factor). It stores grams,
 #: litres and moles; a bare "m" or "M" is refused as an amount.
 _UNITS = {
@@ -97,7 +102,7 @@ _DURATION = {"s": "Second(s)", "sec": "Second(s)", "second": "Second(s)",
 #: Where an upload's key goes in a body. The server wants a fresh uuid per
 #: upload and an approval needs the same bytes on both calls, so the body
 #: carries this mark until it is sent.
-_KEY_MARK = "upload-key-%d"
+_KEY_MARK = eln_release.KEY_MARK
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 
@@ -112,6 +117,8 @@ class Step:
     path: str
     body: dict
     shape: str
+    #: The route that shows the element, when ``path`` does not name it.
+    reads: str = ""
 
 
 @dataclass
@@ -130,13 +137,15 @@ class Plan:
 
     def digest(self, base_url: str) -> str:
         """SHA-256 over every request and every file this plan would send."""
-        blob = json.dumps(
+        return eln_release.digest_of(self.text(base_url))
+
+    def text(self, base_url: str) -> str:
+        return json.dumps(
             [eln_api.display_url(base_url), self.action,
              [[s.method, s.path, s.body] for s in self.steps],
              [[name, len(data), hashlib.sha256(data).hexdigest()]
               for name, data, _ in self.files]],
             sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +169,7 @@ def amount(value: Any) -> tuple:
     if known is None:
         raise WorkError(f"unit {key or 'missing'!r} is not one of "
                         "kg, g, mg, µg, L, mL, µL, mol, mmol, µmol")
-    text = str(number).strip()
-    if "," in text:
-        # "1,234" is 1.234 to one reader and 1234 to the next.
-        raise WorkError(f"{text!r}: write the decimal point as '.'")
+    text = _point(number)
     try:
         out = Decimal(text) * Decimal(known[1])
     except InvalidOperation:
@@ -177,7 +183,7 @@ def _number(value: Any, what: str) -> float:
     try:
         if isinstance(value, bool):
             raise ValueError
-        out = float(value)
+        out = float(_point(value) if isinstance(value, str) else value)
     except (TypeError, ValueError):
         raise WorkError(f"{what} must be a number, not {value!r}") from None
     if out != out or out in (float("inf"), float("-inf")):
@@ -328,8 +334,75 @@ def _known(fields: dict, allowed: set, action: str) -> None:
 
 
 def _shown(value: Any, limit: int = 120) -> str:
-    text = " ".join(str(value).split())
-    return text if len(text) <= limit else text[:limit] + "…"
+    text = _full(value)
+    return text if len(text) <= limit else (
+        f"{text[:limit]}… ({len(text)} characters)")
+
+
+def _full(value: Any) -> str:
+    """What is about to be written, uncut: a person approves every word.
+
+    A character that shows nothing or moves the cursor (a terminal escape, a
+    change of text direction) is written out as its code.
+    """
+    return eln_write.visible(value)
+
+
+def _old(value: Any) -> str:
+    """A stored value in full, as text."""
+    if isinstance(value, dict) and ("ops" in value or not value):
+        return _full(_plain(value))
+    if isinstance(value, dict) and "userText" in value:
+        return _full(f"{value.get('userText') or ''} "
+                     f"{value.get('valueUnit') or ''}") \
+            if value.get("userText") else ""
+    if isinstance(value, (dict, list)):
+        return _full(json.dumps(value, ensure_ascii=False)) if value else ""
+    return "" if value is None else _full(value)
+
+
+def _replaced(row: dict, values: dict) -> list:
+    """One line for each stored value that ``values`` overwrites, uncut."""
+    out = []
+    for key, new in values.items():
+        name, stem = key, re.sub(r"_(value|lowerbound|upperbound)$", "", key)
+        if key.endswith(("_unit", "_upperbound")):
+            continue                        # said with its value
+        if key.endswith("_amount_value") or key == "molarity_value":
+            if not row.get(key):
+                continue
+            unit = row.get(f"{stem}_unit") or ""
+            old = f"{row[key]} {unit}".strip()
+            same = (row[key], unit) == (new, values.get(f"{stem}_unit"))
+            name = {"target_amount": "amount"}.get(stem, stem)
+        elif key.endswith("_lowerbound"):
+            low, high = _read_bounds(row.get(stem), stem)
+            same = (low, high) == (new, values.get(f"{stem}_upperbound"))
+            old = "" if low is None and high is None else (
+                f"{'' if low is None else low} to "
+                f"{'' if high is None else high}")
+            name = stem
+        elif key == "xref":
+            old = _old((row.get("xref") or {}).get("cas")
+                       if isinstance(row.get("xref"), dict) else "")
+            name, same = "cas", old == _old(new.get("cas"))
+        else:
+            old, same = _old(row.get(key)), row.get(key) == new
+        if old.strip() and not same:
+            out.append(f"replaces the present {name.replace('_', ' ')}: "
+                       f"{old}")
+    return out
+
+
+def _point(text: Any) -> str:
+    """``"8,1"`` -> ``"8.1"``. ``"1,234"`` is 1.234 to one reader and 1234
+    to the next, so it is refused."""
+    text = str(text).strip()
+    if "," in text:
+        if not re.fullmatch(r"[-+]?(0,\d+|\d+,(\d{1,2}|\d{4,}))", text):
+            raise WorkError(f"{text!r}: write the decimal point as '.'")
+        text = text.replace(",", ".")
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +412,7 @@ def _shown(value: Any, limit: int = 120) -> str:
 def _load(client: "eln_api.Client", element: str, element_id: Any,
           change: bool = True) -> dict:
     """The element in full; with ``change``, one that can be written back."""
-    row = client.element(_PLURAL[element], element_id)
+    row = client.element(_HOLDERS[element], element_id)
     if change and (row.get("is_restricted")
                    or row.get("can_update") is False):
         raise WorkError(
@@ -424,14 +497,14 @@ def _sample_values(fields: dict) -> tuple:
             out["xref"] = {"cas": str(value).strip()}
         else:
             out[key] = str(value)
-        lines.append(f"{key.replace('_', ' ')}: {_shown(value)}")
+        lines.append(f"{key.replace('_', ' ')}: {_full(value)}")
     return out, lines
 
 
 def _amount_text(value: Any) -> str:
     if isinstance(value, dict):
-        return f"{value.get('value')} {value.get('unit')}"
-    return " ".join(str(value).split())
+        value = f"{value.get('value')} {value.get('unit')}"
+    return _full(value).replace(",", ".")       # as `amount` read it
 
 
 def create_sample(client: Any, fields: dict, collection: dict) -> Plan:
@@ -478,10 +551,9 @@ def update_sample(client: Any, element_id: int, fields: dict) -> Plan:
         raise WorkError("nothing to change was given")
     if extra is not None:
         lines = [line for line in lines if not line.startswith("description:")]
-        lines.append(f"adds to the description: {_shown(extra)}")
-    elif "description" in fields and str(row.get("description") or "").strip():
-        lines.append("replaces the present description: "
-                     + _shown(row["description"]))
+        lines.append(f"adds to the description: {_full(extra)}")
+    lines += _replaced(row, {k: v for k, v in values.items()
+                             if extra is None or k != "description"})
     kept = {"solvent": _as_list(row.get("solvent")),
             "dry_solvent": bool(row.get("dry_solvent")),
             "decoupled": bool(row.get("decoupled")),
@@ -557,7 +629,7 @@ def _reaction_values(fields: dict) -> tuple:
             out[key] = _choices(value, PURIFICATION, "purification")
         else:
             out[key] = str(value)
-        lines.append(f"{key.replace('_', ' ')}: {_shown(value)}")
+        lines.append(f"{key.replace('_', ' ')}: {_full(value)}")
     return out, lines
 
 
@@ -651,6 +723,8 @@ def _material(client: Any, group: str, item: Any, position: int) -> tuple:
                     f"{_amount_text(item[key])}"
     if entry.get("equivalent") is not None:
         line += f", {entry['equivalent']:g} equiv"
+    elif not amounts:
+        line += ", no amount given"
     return entry, facts, line
 
 
@@ -704,6 +778,14 @@ def _materials(client: Any, given: Any, start: Optional[dict] = None) -> tuple:
     return out, facts, lines
 
 
+def _agree(given: float, calculated: float, what: str) -> None:
+    """Refuse two numbers for one amount that differ by more than a tenth."""
+    if abs(given - calculated) > 0.1 * max(abs(given), abs(calculated)):
+        raise WorkError(f"{what} contradict each other ({given:.3g} given, "
+                        f"{calculated:.3g} calculated). Ask which one is "
+                        "right and give only that one")
+
+
 def _fill_amounts(facts: list, lines: list, reference: Optional[float]) -> None:
     """Amount from equivalents and the reverse, said as calculated.
 
@@ -724,12 +806,22 @@ def _fill_amounts(facts: list, lines: list, reference: Optional[float]) -> None:
                 ratio = made / (reference * (entry.get("coefficient") or 1))
                 entry["equivalent"] = round(ratio, 6)
                 lines[index] += f", yield {ratio * 100:.1f} % (calculated)"
+                if ratio > 1.02:
+                    lines[index] += (" -- ABOVE 100 %: check the weight and "
+                                     "the reference amount")
+            elif made:
+                _agree(entry["equivalent"], made / (
+                    reference * (entry.get("coefficient") or 1)),
+                    f"{lines[index]}: the yield and the weighed amount")
             continue
         have = _moles(entry.get("target_amount_value"),
                       entry.get("target_amount_unit"), fact["weight"], **kw)
         if entry.get("equivalent") is None and have:
             entry["equivalent"] = round(have / reference, 6)
             lines[index] += f", {have / reference:.3g} equiv (calculated)"
+        elif have:
+            _agree(entry["equivalent"], have / reference,
+                   f"{lines[index]}: the equivalents and the amount")
         elif (entry.get("equivalent") is not None
               and entry.get("target_amount_value") is None and fact["weight"]):
             grams = (entry["equivalent"] * reference * float(fact["weight"])
@@ -803,11 +895,9 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
             if key in plain:
                 raise WorkError(f"give {key} or append_{key}, not both")
             values[key] = _appended(row.get(key), extra)
-            lines.append(f"adds to the {key}: {_shown(extra)}")
-        elif key in plain:
-            old = _plain(row.get(key))
-            if old:
-                lines.append(f"replaces the present {key}: {_shown(old)}")
+            lines.append(f"adds to the {key}: {_full(extra)}")
+    lines += _replaced(row, {k: v for k, v in values.items()
+                             if f"append_{k}" not in fields})
 
     materials: dict = {}
     by_id: dict = {}
@@ -847,14 +937,19 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
         said = []
         for key, side in (("amount", "target"), ("real_amount", "real")):
             if change.get(key) is not None:
+                old = entry.get(f"{side}_amount_value")
+                was = f" (replaces {old} {entry.get(f'{side}_amount_unit')})" \
+                    if old else ""
                 entry[f"{side}_amount_value"], entry[f"{side}_amount_unit"] = \
                     amount(change[key])
                 said.append(f"{key.replace('_', ' ')} "
-                            f"{_amount_text(change[key])}")
+                            f"{_amount_text(change[key])}{was}")
         for key in ("equivalent", "coefficient"):
             if change.get(key) is not None:
+                was = "" if entry.get(key) is None \
+                    else f" (replaces {entry[key]})"
                 entry[key] = _number(change[key], key)
-                said.append(f"{key} {entry[key]:g}")
+                said.append(f"{key} {entry[key]:g}{was}")
         lines.append(f"{_label(material)!r}: " + ", ".join(said))
         if (int(change["sample_id"]) in products and change.get("real_amount")
                 and change.get("equivalent") is None):
@@ -874,6 +969,8 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
         if entry["equivalent"] is None:
             entry["equivalent"] = old
             lines[index] += ", the yield stays as it was"
+        elif old is not None and old != entry["equivalent"]:
+            lines[index] += f" (replaces {old * 100:g} %)"
     added = 0
     if fields.get("add_materials"):
         new, facts, said = _materials(
@@ -930,7 +1027,7 @@ def _blocks(fields: dict, seed: str) -> tuple:
 
     if fields.get("text"):
         block("richtext", _delta(fields["text"]), title="Text")
-        lines.append(f"text: {_shown(fields['text'])}")
+        lines.append(f"text: {_full(fields['text'])}")
     table = fields.get("table")
     if table:
         header = table.get("columns") if isinstance(table, dict) else None
@@ -947,7 +1044,10 @@ def _blocks(fields: dict, seed: str) -> tuple:
             "rows": [{n: "" if v is None else str(v)
                       for n, v in zip(names, r)} for r in rows]})
         lines.append(f"table with {len(rows)} rows: "
-                     + _shown(", ".join(map(str, header))))
+                     + _full(" | ".join(map(str, header))))
+        lines += [f"  row {n}: " + _full(" | ".join(
+            "" if v is None else str(v) for v in r))
+            for n, r in enumerate(rows, 1)]
     for kind in ("sample", "reaction"):
         for element_id in _ids(fields.get(f"link_{kind}s"), f"link_{kind}s"):
             block(kind, {f"{kind}_id": element_id})
@@ -1075,7 +1175,7 @@ def add_analysis(client: Any, element: str, element_id: int, fields: dict,
     if stored:
         lines.append(f"kind: {stored}")
     if fields.get("text"):
-        lines.append(f"text: {_shown(fields['text'])}")
+        lines.append(f"text: {_full(fields['text'])}")
     for title, data, source in files:
         lines.append(f"file {title!r} from {source or 'the agent'} "
                      f"({len(data)} bytes, sha256 "
@@ -1084,7 +1184,8 @@ def add_analysis(client: Any, element: str, element_id: int, fields: dict,
                 [Step("PUT", "/api/v1/containers/container",
                       {"container": {"id": root["id"], "is_new": False,
                                      "children": [parent]}},
-                      "attachment.attach")],
+                      "attachment.attach",
+                      f"/api/v1/{_HOLDERS[element]}/{element_id}")],
                 lines, element_id=element_id, files=list(files),
                 expect={"analysis": name, "files": len(files)})
 
@@ -1208,14 +1309,17 @@ def build(client: Any, args: dict, refuse: Any) -> Plan:
         return create_collection(
             client, fields,
             _collection(client, inside) if inside not in (None, "") else None)
+    if action == "create_report":
+        from . import eln_files
+        return eln_files.plan_report(client, fields)
     if verb == "create":
         return globals()[action](client, fields,
                                  _collection(client, args.get("collection")))
     element = str(args.get("element") or "").strip().lower().rstrip("s")
     if verb == "update":
         element = rest
-    if element not in _PLURAL:
-        raise WorkError("element is one of " + ", ".join(_PLURAL))
+    if element not in _HOLDERS:
+        raise WorkError("element is one of " + ", ".join(_HOLDERS))
     ids = _ids(args.get("id") or None, "id")
     if not ids:
         raise WorkError("give the id of the element; eln_find lists them")
@@ -1273,12 +1377,13 @@ def submit(client: "eln_api.Client", plan: Plan, *, approval: str = "",
             digest=digest)
     done: list = []
 
-    def send() -> Any:
-        return _send(client, plan, digest, done)
+    def send(release: Any) -> Any:
+        return _send(client, plan, release, done)
 
     try:
         answers = eln_write.send_with_approval(
-            client, send, approval=approval, digest_=digest, person=person)
+            client, send, approval=approval, person=person,
+            text=plan.text(client.base_url))
     except eln_api.ClientError as exc:
         raise eln_write.WriteRefused(
             f"{exc}. Done before that: {', '.join(done) or 'nothing'}. The "
@@ -1288,6 +1393,8 @@ def submit(client: "eln_api.Client", plan: Plan, *, approval: str = "",
     out = {"ok": True, "request_id": str(approval), "digest": digest,
            "action": plan.action, "element": plan.element,
            "changes": plan.lines}
+    if client.saved:
+        out["state_before_saved_in"] = list(client.saved)
     element_id = plan.element_id
     if element_id is None and not plan.action.endswith("_to_collection"):
         made = answers[0].get(plan.element) \
@@ -1307,27 +1414,29 @@ def submit(client: "eln_api.Client", plan: Plan, *, approval: str = "",
     return out
 
 
-def _send(client: Any, plan: Plan, digest: str, done: list) -> list:
+def _send(client: Any, plan: Plan, release: Any, done: list) -> list:
     """The files, then the requests, in order; stops at the first refusal."""
-    keys = {}
+    keys: dict = {}
+    grant = {"digest": release.digest, "release": release}
     for index, (name, data, _source) in enumerate(plan.files):
         key = str(uuid.uuid4())
         for counter, start in enumerate(range(0, len(data),
                                               MAX_UPLOAD_CHUNK)):
             _accepted(client.send_approved(
-                "POST", "/api/v1/attachments/upload_chunk", digest=digest,
+                "POST", "/api/v1/attachments/upload_chunk", **grant,
                 form={"key": key, "counter": str(counter)},
                 files=[("file", name, data[start:start + MAX_UPLOAD_CHUNK])]))
         _accepted(client.send_approved(
             "POST", "/api/v1/attachments/upload_chunk_complete",
-            digest=digest,
+            **grant,
             body={"key": key, "filename": name,
                   "checksum": hashlib.md5(data).hexdigest()}))   # noqa: S324
         keys[_KEY_MARK % index] = key
         done.append(f"upload of {name}")
     answers = []
     for step in plan.steps:
-        answer = client.send_approved(step.method, step.path, digest=digest,
+        answer = client.send_approved(step.method, step.path, **grant,
+                                      reads=step.reads,
                                       body=with_keys(step.body, keys))
         answers.append(answer.body)
         done.append(f"{step.method} {step.path}")
@@ -1360,7 +1469,7 @@ def read_back(client: Any, plan: Plan, element_id: Any) -> list:
     try:
         row = (eln_api.resolve_collection(client, str(element_id))
                if plan.element == "collection"
-               else client.element(_PLURAL[plan.element], element_id))
+               else client.element(_HOLDERS[plan.element], element_id))
     except eln_api.ClientError as exc:
         return [f"the element could not be read back: {exc}"]
     missing: list = []

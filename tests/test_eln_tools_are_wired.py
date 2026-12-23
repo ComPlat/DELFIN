@@ -41,7 +41,8 @@ REPO = Path(__file__).resolve().parents[1]
 #: equal to this, so a new tool must be added in both (and then to the
 #: catalogue and the dispatcher, which the other tests here check).
 EXPECTED = {"eln_find", "eln_read", "eln_pending", "eln_draft", "eln_approve",
-            "eln_attach", "eln_change", "eln_send"}
+            "eln_attach", "eln_change", "eln_send", "eln_search",
+            "eln_files", "eln_download"}
 
 PRESET = REPO / "delfin" / "agent" / "pack" / "agents" / "chemotion-eln_subagent.md"
 
@@ -343,7 +344,7 @@ def test_the_cli_approves_through_main(home):
     rid = filed.value.request_id
 
     from delfin.agent import cli
-    code = cli.main(["eln", "approve", rid])
+    code = cli.main(["eln", "approve", rid, "--yes"])
     assert code == 0
     rec = eln_write.pending()          # gone from pending once granted
     assert not [r for r in rec if r["id"] == rid]

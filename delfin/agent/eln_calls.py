@@ -23,7 +23,7 @@ def eln_in_process(name: str, arguments: dict, permissions, doc_executor,
     ledger that is gone when the server ends: the agent named a request id
     no person could find (the Pi, 2026-12-03). Binding the token store, the
     lab ledger and the signing key into the namespace would undo it, so
-    these six calls run in the agent's process, where the lab_* tools run.
+    these calls run in the agent's process, where the lab_* tools run.
     The gate has answered before this is reached.
 
     None means: not such a call, use the server. A server the person
@@ -39,7 +39,10 @@ def eln_in_process(name: str, arguments: dict, permissions, doc_executor,
     srv = registry.servers.get("delfin-ops")
     builtin = _mcp._BUILTIN_SERVERS["delfin-ops"]
     if (srv is None or srv.transport != "stdio"
-            or not getattr(srv.isolation, "derived", False)
+            # A download writes into the workspace, so this session's own
+            # write gate has to answer for it, contained server or not.
+            or not (getattr(srv.isolation, "derived", False)
+                    or base == "eln_download")
             or srv.command != builtin["command"]
             or list(srv.args) != list(builtin["args"])):
         return None
@@ -71,12 +74,31 @@ def eln_in_process(name: str, arguments: dict, permissions, doc_executor,
     if unknown:
         return json.dumps({"error": f"{base} has no argument "
                                     + ", ".join(map(repr, unknown))})
+    if base == "eln_download":
+        return _download(_ops._eln_download_args(**args), permissions,
+                         doc_executor)
     from delfin.lab import eln_write
     token = eln_write.CURRENT_CALL.set((base, dict(arguments or {})))
     try:
         return fn(**args)
     finally:
         eln_write.CURRENT_CALL.reset(token)
+
+
+def _download(args: dict, permissions, doc_executor) -> str:
+    """Copies of notebook files into the workspace, each path asked first."""
+    from . import api_client as _gates
+    from delfin.lab import eln_tools
+    if _gates.effective_mode(permissions) in ("plan", "diff_approval"):
+        # The write gate says yes in diff_approval because the file tools
+        # only stage there; this one writes at once.
+        return json.dumps({"error": "this session's permission mode does not "
+                                    "write files directly. Nothing was "
+                                    "saved.", "code": "refused_mode"})
+    return eln_tools.execute("eln_download", args, permissions, save=(
+        permissions.workspace,
+        lambda path: doc_executor._gate_write_path(
+            path, permissions, "eln_download", args)))
 
 
 def signed_eln_call(arguments: dict, permissions) -> tuple:
