@@ -33,7 +33,7 @@ from delfin.common import units
 from delfin.orca_read import _ATOMIC_NUMBERS
 
 REPO = Path(__file__).resolve().parents[1]
-DEV = REPO / "tests" / "fixtures" / "critic_bench" / "dev"
+DEV = REPO / "tests" / "critic_bench_cases" / "dev"
 TO_KCAL = {"Eh": units.HARTREE_TO_KCAL_MOL, "kcal/mol": 1.0,
            "kJ/mol": 1 / units.KCAL_TO_KJ, "eV": units.HARTREE_TO_KCAL_MOL / units.HARTREE_TO_EV}
 

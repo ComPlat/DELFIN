@@ -7,7 +7,7 @@ This bench exists before the specialist, so the specialist is measured
 from its first version on and has to beat a deterministic floor.
 
 Code: `delfin/agent/critic_bench/`. Public dev set:
-`tests/fixtures/critic_bench/dev/`. Tests: `tests/test_critic_bench.py`.
+`tests/critic_bench_cases/dev/`. Tests: `tests/test_critic_bench.py`.
 
 ## Ground truth by construction
 
@@ -66,7 +66,7 @@ source does not reveal a mutation. Labels and provenance are in
 
 | split | where | seed | cases | per defect class | clean |
 |---|---|---|---|---|---|
-| dev | `tests/fixtures/critic_bench/dev/` | public (`PUBLIC_SEED`) | 150 | 14 | 52 (35 %) |
+| dev | `tests/critic_bench_cases/dev/` | public (`PUBLIC_SEED`) | 150 | 14 | 52 (35 %) |
 | holdout | outside the repository only | random, kept in the holdout directory (`seed`, mode 600) | 96 | 9 | 33 (34 %) |
 
 The holdout is 39 % of all cases. It is generated from the same sources
@@ -76,7 +76,7 @@ a brief or the repository; a critic under evaluation is given the
 `cases/` directory only.
 
 ```
-python -m delfin.agent.critic_bench generate --split dev --out tests/fixtures/critic_bench/dev
+python -m delfin.agent.critic_bench generate --split dev --out tests/critic_bench_cases/dev
 python -m delfin.agent.critic_bench generate --split holdout --out <private directory>
 python -m delfin.agent.critic_bench score --bench <dir> --critic parser
 python -m delfin.agent.critic_bench score --bench <dir> --critic my.module:critic --json
