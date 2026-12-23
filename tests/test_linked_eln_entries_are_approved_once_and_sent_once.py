@@ -116,7 +116,7 @@ def test_a_product_may_be_a_sample_without_a_structure(lab):
 
 
 def test_the_person_sees_every_entry_before_and_when_approving(
-        lab, capsys):
+        lab, capsys, monkeypatch):
     """Not a count: each entry with its values, in the person's commands."""
     from delfin.lab import eln_cli
     filed = lab.file(**entries())
@@ -124,13 +124,16 @@ def test_the_person_sees_every_entry_before_and_when_approving(
     assert eln_cli.main(["pending"]) == 0
     before = json.loads(capsys.readouterr().out)
     before = json.dumps(before, ensure_ascii=False)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda *a: asked.append(
+        capsys.readouterr().out) or "y")
     assert eln_cli.main(["approve", filed["request_id"]]) == 0
-    after = capsys.readouterr().out
+    after = asked[0]
     for number in range(1, 6):
         assert any(line.startswith(f"{number}. ") for line in changes)
     for line in changes:
         assert json.dumps(line, ensure_ascii=False)[1:-1] in before
-        assert line in after
+        assert line.strip() in after
 
 
 def test_eln_send_sends_the_filed_request_by_its_id(lab):
