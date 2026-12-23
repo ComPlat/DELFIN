@@ -98,20 +98,41 @@ def test_auto_and_best_are_not_constructors_for_the_builder_menus():
         cv._as_smiles_converter("SOMETHING")
 
 
-def test_a_template_control_file_never_takes_the_new_path(tmp_path):
-    """Fresh interpreter: the template for all ten modes (and the GUPPY alias)
-    stays off the funnel, a real QUICK conversion runs, and none of the new
-    modules is imported."""
+def _run_template_probe(tmp_path, head):
     env = dict(os.environ, PYTHONPATH=str(REPO), OMP_NUM_THREADS="1")
     probe = REPO / "tests" / "constructor_funnel_old_path_probe.py"
-    done = subprocess.run([sys.executable, "-B", str(probe), str(tmp_path)], env=env,
+    done = subprocess.run([sys.executable, "-B", str(probe), str(tmp_path), head], env=env,
                           capture_output=True, text=True, timeout=600, cwd=str(tmp_path))
     assert done.returncode == 0, done.stderr[-2000:]
-    result = json.loads(done.stdout.strip().splitlines()[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_an_old_template_control_file_never_takes_the_new_path(tmp_path):
+    """Fresh interpreter: a CONTROL file written from the head shipped before
+    23.12.2026 (define.OLD_TEMPLATE) -- no PRESET, no SELECTION -- stays off
+    the funnel for all ten modes (and the GUPPY alias) under the shipped
+    defaults, a real QUICK conversion runs, and none of the new modules is
+    imported."""
+    result = _run_template_probe(tmp_path, "old")
     assert result["imported"] == []
     assert result["quick_start_written"] is True
+    assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
     for mode, decision in result["decisions"].items():
         assert decision["funnel"] is False, mode
+    assert result["decisions"]["GUPPY"]["converter"] == "MANTA"
+
+
+def test_a_shipped_template_control_file_takes_the_funnel(tmp_path):
+    """Fresh interpreter: a CONTROL file written from the shipped head
+    (PRESET=STANDARD, SELECTION and GUPPY left as choice lists) goes through
+    the constructor funnel whichever of the ten modes it names; the real QUICK
+    conversion runs through it and writes start.txt."""
+    result = _run_template_probe(tmp_path, "shipped")
+    assert "delfin.workflows.constructor_funnel" in result["imported"]
+    assert result["quick_start_written"] is True
+    assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
+    for mode, decision in result["decisions"].items():
+        assert decision["funnel"] is True, mode
     assert result["decisions"]["GUPPY"]["converter"] == "MANTA"
 
 
