@@ -19,8 +19,8 @@ rule and none tied to a compound:
 * a carbon ring is a decoordinated eta-ring only if the SMILES binds a ring of that size to a
   metal through at least two carbons;
 * the free lone pair of a coordinated O/S donor is not "occupied" by the donor's own 1,3
-  neighbours nor by the other donors of the same metal: those distances are set by bond
-  angles and by the coordination polyhedron, which other checks judge.
+  neighbours: that distance is set by a bond angle.  (Other donors of the same metal are NOT
+  excluded: on built frames that reading was the only one that saw a compressed cis contact.)
 
 With the switch off nothing here is read and every verdict is unchanged.
 """

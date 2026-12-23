@@ -401,11 +401,10 @@ def _lone_pair_occupied(coords, syms, m_idx: int, d_idx: int):
         dist = float(_np.linalg.norm(xv))
         if dist < 0.4 or dist > _LP_CLASH_MAX:
             continue
-        if _fa2 and xs != "H" and (
-                math.dist(coords[x], coords[m_idx]) <= (_metal_covr(syms[m_idx]) + _covr(xs)) * _M_D_RATIO_MAX
-                or any(math.dist(coords[x], coords[s]) < (_covr(xs) + _covr(syms[s])) * 1.30 for s in subs)):
-            continue                                     # WEDDELL2_FALSEALARM2: a donor of the same metal, or
-            #                                              a 1,3 neighbour: set by polyhedron / bond angle
+        if _fa2 and xs != "H" and any(
+                math.dist(coords[x], coords[s]) < (_covr(xs) + _covr(syms[s])) * 1.30 for s in subs):
+            continue                                     # WEDDELL2_FALSEALARM2: a 1,3 neighbour of the donor --
+            #                                              that distance is set by a bond angle, it is no clash
         c = float(_np.dot(xv / (dist + 1e-12), lp))
         if c > _LP_CONE_COS and _hb and xs == "H" and _lp_h_is_hbond_contact(coords, syms, x, d_idx, dist):
             continue                                     # H-bond contact to the acceptor lp, not a clash

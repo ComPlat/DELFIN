@@ -284,3 +284,32 @@ def test_judge_xyz_changes_its_verdict_with_the_switch(monkeypatch):
     assert "core_sp3donor" not in t_on
     assert n_on < n_off
     assert os.environ.get(SWITCH) == "1"
+
+
+# ---------------------------------------------------------------------------
+# the free lone pair of a coordinated oxygen and the donor's own 1,3 neighbour
+# ---------------------------------------------------------------------------
+def fa2t_flat_ether_donor(occupant):
+    """Zn-O(C)(C) with a nearly planar, unsymmetric oxygen (C-O-C 125, C-O-Zn 135 and 100 degrees), plus
+    one more carbon: '13' = bonded to the second carbon (a 1,3 neighbour of O, 2.45 A away), 'free' = a
+    carbon bonded to nothing, 2.85 A from O.  Both sit inside the cone of the free lone pair."""
+    rad = math.radians
+    o = np.zeros(3)
+    c1 = 1.43 * np.array((math.cos(rad(125.0)), math.sin(rad(125.0)), 0.0))
+    c2 = np.array((1.45, 0.0, 0.0))
+    zn = 2.10 * np.array((math.cos(rad(-135.0)), math.sin(rad(-135.0)), 0.0))
+    x = (2.45 * np.array((math.cos(rad(-30.0)), math.sin(rad(-30.0)), 0.0)) if occupant == "13"
+         else 2.85 * np.array((math.cos(rad(-45.0)), math.sin(rad(-45.0)), 0.0)))
+    return ["Zn", "O", "C", "C", "C"], [tuple(p) for p in (zn, o, c1, c2, x)]
+
+
+def test_a_1_3_neighbour_does_not_occupy_the_free_lone_pair_but_a_foreign_atom_does(monkeypatch):
+    from delfin.weddell.detectors import find_sp3_carbon_donor_geometry as G
+    syms, coords = fa2t_flat_ether_donor("13")
+    monkeypatch.setenv(SWITCH, "0")
+    assert G._lone_pair_occupied(coords, syms, 0, 1) is not None     # the shipped reading: a clash
+    monkeypatch.setenv(SWITCH, "1")
+    assert G._lone_pair_occupied(coords, syms, 0, 1) is None         # set by the bond angle at the carbon
+    syms, coords = fa2t_flat_ether_donor("free")
+    found = G._lone_pair_occupied(coords, syms, 0, 1)
+    assert found is not None and found["X_idx"] == 4                 # a foreign atom in the cone: still found
