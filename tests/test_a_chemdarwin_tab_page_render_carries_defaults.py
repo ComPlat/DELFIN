@@ -89,16 +89,31 @@ def test_the_rendered_page_carries_the_shipped_smarts_defaults(tmp_path):
     assert FIRST_RULE in rendered, "the shipped first rule is not on the page"
     assert FORBIDDEN in rendered, "the forbidden patterns are not on the page"
     # Present AND not styled away: a default in a box with
-    # ``display: none`` is not something a person can read or edit.
-    for row in json.loads(rendered):
+    # ``display: none`` is not something a person can read or edit. The
+    # layout is its own row, referenced from the widget as
+    # ``{"$at": "<path>.layout"}``, so the reference is resolved rather
+    # than read as if the state were nested (which answered None for every
+    # box, hidden or not).
+    rows = json.loads(rendered)
+    by_path = {row.get("path"): row for row in rows}
+    checked = 0
+    for row in rows:
         value = str(row.get("state", {}).get("value", ""))
-        if FIRST_RULE in value or FORBIDDEN in value:
-            layout = row.get("state", {}).get("layout") or {}
-            display = (layout.get("state", {}) if isinstance(layout, dict)
-                       else {}).get("display")
-            assert display != "none", (
-                f"the box at {row.get('path')} carries the defaults but "
-                f"is hidden")
+        if FIRST_RULE not in value and FORBIDDEN not in value:
+            continue
+        reference = row.get("state", {}).get("layout")
+        path = (reference or {}).get("$at") if isinstance(reference, dict) \
+            else None
+        layout = by_path.get(path, {}).get("state", {})
+        assert path in by_path, (
+            "a box carrying the defaults has no layout row to check: "
+            + str(row.get("path")))
+        assert layout.get("display") not in ("none", "hidden"), (
+            f"the box carrying the defaults is hidden: {layout}")
+        checked += 1
+    assert checked >= 2, (
+        f"only {checked} of the two default-carrying boxes were checked "
+        f"for visibility")
 
 
 def test_the_base_page_cannot_show_the_shipped_defaults(tmp_path):

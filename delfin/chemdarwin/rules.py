@@ -93,6 +93,18 @@ def _compiled_reaction(smarts: str):
         RDLogger.EnableLog("rdApp.error")
     if reaction is None or reaction.GetNumReactantTemplates() < 1:
         return None
+    # Compiling is not the same as being runnable: "[C:1][C:1]>>[C:1]N"
+    # compiles, registers, and then fails inside the run with
+    # "initMatchers() must be called before runReactants()" because its
+    # reactant map numbers repeat. Validate() is what RDKit knows about
+    # that, and Initialize() is what a runnable reaction needs anyway.
+    try:
+        reaction.Initialize()
+        _warnings, errors = reaction.Validate(silent=True)
+    except Exception:
+        return None
+    if errors:
+        return None
     return reaction
 
 
@@ -150,7 +162,8 @@ def load_rule_file(path: Path | str) -> list[Rule]:
         reaction = _compiled_reaction(smarts)
         if reaction is None:
             raise RuleFileError(
-                f"{file}:{number}: RDKit cannot compile this reaction "
+                f"{file}:{number}: RDKit cannot compile or validate this "
+                f"reaction "
                 f"SMARTS: {smarts!r}")
         rules.append(Rule(smarts=smarts, comment=comment,
                           line_number=number,

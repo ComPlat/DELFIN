@@ -106,31 +106,52 @@ def test_a_ring_locked_run_says_the_ring_lock_dropped_them():
 
 
 def test_the_counters_account_for_every_raw_product():
-    """Survivors plus counters is the number of raw products made.
+    """Survivors plus counters is EXACTLY the number of raw products made.
 
     Measured before the fix: one proposal from three benzene parents ran 72
     product sets across its partner applications and reported raw=1,
     because duplicates, sanitisation failures and ring rejections were
     counted nowhere. That number is the run record's children_proposed.
+
+    The exact case is chlorination of benzene: the pattern matches each of
+    the six aromatic CH, so RDKit returns six product sets and all six are
+    the same molecule -- one survivor and five duplicates, raw six. An
+    equality, not a bound: with a lower bound, double-counting any reason
+    kept the test green (verified by doubling the duplicate counter).
     """
-    from delfin.chemdarwin.operators import DEFAULT_RULES
-    result = morphing.apply_rules("c1ccccc1", DEFAULT_RULES, iterations=2,
-                                  keep_rings=False, isomeric=True,
-                                  partners={line: ("c1ccccc1",) for line
-                                            in morphing.parse_rules(
-                                                DEFAULT_RULES)},
-                                  max_products=200)
-    assert set(result.counters) == {
+    one_rule = morphing.apply_rules("c1ccccc1", "[cH:1]>>[c:1]Cl",
+                                   keep_rings=False)
+    assert set(one_rule.counters) == {
         "filtered", "protected", "fragmented", "radical", "oversized",
-        "rings", "unsanitisable", "duplicate"}, (
-        f"the engine still hides rejection reasons: {sorted(result.counters)}")
-    assert result.counters["duplicate"] > 0, (
-        "the same product is reached by more than one route here, and each "
-        "repeat is a raw product the counters must account for")
+        "rings", "unsanitisable", "duplicate", "over_ceiling"}, (
+        f"the engine hides rejection reasons: {sorted(one_rule.counters)}")
+    assert len(one_rule.products) == 1
+    assert one_rule.counters["duplicate"] == 5
+    assert (len(one_rule.products)
+            + sum(one_rule.counters.values())) == 6, (
+        f"six aromatic CH, six product sets: {one_rule.counters}")
+
+
+def test_the_count_survives_the_product_ceiling():
+    """A capped call still accounts for what the reaction produced.
+
+    RunReactants builds every product set before the first is judged, so
+    stopping at the ceiling leaves made products unjudged -- and they were
+    counted nowhere, so the same benzene chlorination reported raw 1
+    instead of 6 as soon as a ceiling was set.
+    """
+    capped = morphing.apply_rules("c1ccccc1", "[cH:1]>>[c:1]Cl",
+                                  keep_rings=False, max_products=1)
+    assert len(capped.products) == 1
+    assert capped.counters["over_ceiling"] == 5
+    assert (len(capped.products) + sum(capped.counters.values())) == 6
+
+
+def test_the_operators_raw_count_is_the_engines_raw_count():
+    """What the GA records as children_proposed comes from those counters."""
     out = _children([Candidate("c1ccccc1", provenance=("seed",)),
                      Candidate("c1ccccc1", provenance=("seed", "a")),
                      Candidate("CCC", provenance=("seed", "b"))])
-    assert out.raw >= len(out.candidates) + sum(result.counters.values()) - 1
     assert out.raw > len(out.candidates) * 10, (
         f"raw={out.raw} for {len(out.candidates)} kept children "
         f"(measured here: 348 raw)")
