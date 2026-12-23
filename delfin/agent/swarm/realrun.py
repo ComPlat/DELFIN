@@ -103,6 +103,8 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from delfin.agent import provider_table as _provider_table
+
 from . import wave
 
 MAX_PROBES = 3
@@ -136,9 +138,17 @@ _ANTHROPIC_ROUTES = (("POST", "/messages"), ("POST", "/messages/count_tokens"),
 
 def provider_routes(provider: str, endpoint: str) -> tuple:
     """``(METHOD, path regex)`` pairs the forwarder sends on to *provider*'s
-    *endpoint*; the endpoint's path is their prefix."""
+    *endpoint*; the endpoint's path is their prefix.
+
+    Which shape a provider speaks is a fact of the one provider table
+    (``routes``), not a name every caller compares: the forwarder asks the
+    record, so a provider the table says speaks Anthropic's shape is
+    forwarded that way without this function being edited.
+    """
     base = re.escape(urlsplit(endpoint).path.rstrip("/"))
-    table = _ANTHROPIC_ROUTES if provider == "anthropic" else _OPENAI_ROUTES
+    record = _provider_table.record(provider)
+    table = _ANTHROPIC_ROUTES if record and record.routes == "anthropic" \
+        else _OPENAI_ROUTES
     return tuple((m, base + re.escape(p)) for m, p in table)
 
 

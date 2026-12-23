@@ -40,6 +40,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import provider_table as _provider_table
+
 
 def _engine_defaults() -> dict[str, str]:
     """Backend/provider/model/effort the user last chose in the dashboard.
@@ -456,8 +458,8 @@ def _json_line(obj: dict) -> None:
 #: Measured 2026-11-23: KIT agents reported 4-8M input tokens per run and a
 #: Blablador run 10,602,162. Every OpenAI-compatible request ASKS for usage
 #: (stream_options.include_usage); whether a provider SENDS it is what this
-#: set records, and an unmeasured one is not judged by a zero.
-_USAGE_REPORTING_PROVIDERS = frozenset({"kit", "blablador"})
+#: records -- derived from the one provider table, unmeasured, not a zero.
+_USAGE_REPORTING_PROVIDERS = _provider_table.usage_reporting_providers()
 
 
 def _answer_no_model_ran(engine, text: str, tool_calls, input_tokens: int,
