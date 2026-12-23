@@ -164,7 +164,8 @@ def test_only_a_first_order_saddle_is_stepped_down():
     read = press.named_ends({'xyz': _TS, 'imaginary': _ONE}, 'gfn1',
                             start=_HCN, held=[2, 0], charge=1, uhf=0,
                             solvent='water', on_stage=stages.append,
-                            ends_of=fake)
+                            ends_of=fake,
+                            relax=lambda xyz, *a, **k: {'ok': True, 'xyz': xyz})
     assert asked == [(_TS, 'gfn1', {'charge': 1, 'uhf': 0,
                                     'solvent': 'water'})]
     assert read['kind'] == 'reaction' and read['held_changes'] is True

@@ -242,3 +242,24 @@ def test_nothing_is_computed_once_the_hand_has_gone(field):
     time.sleep(0.5)
     later = [t for t in field.log if t > at]
     assert len(later) <= 1, f'{len(later)} gradients after the release'
+
+
+@pytest.mark.parametrize('wall', ['keep bonds', 'budget'])
+def test_a_lit_wall_does_not_hand_the_box_to_the_cursor(field, wall):
+    """Keep bonds or the thermal budget switched on: the release still keeps
+    the last answer.  The live hand is no pull, so neither the walled branch
+    nor the pull's lit branch caught it, and the page's cursor model -- never
+    priced -- was written into the box under a lit wall."""
+    part, state, box = _editor()
+    if wall == 'keep bonds':
+        part.submit_topology_btn.value = True
+    else:
+        part.submit_thermal_btn.value = True
+    start, wish = _pull_far(part, state, box)
+    _let_go(part, wish)
+    assert _quiet(state)
+    here = _at(box.value)
+    assert np.linalg.norm(here[0] - wish[0]) > 0.3, 'the box holds the cursor'
+    frames = state.get('gfn_follow_frames') or []
+    last = np.asarray(frames[-1], dtype=float).reshape(-1, 3)
+    assert np.abs(last - here).max() < 1e-4, 'the box is not the last answer'

@@ -34,7 +34,8 @@ def connects(saddle_xyz: str, reactant: str, product: str,
              method: str = 'gfn2', *, charge: int = 0, uhf: int = 0,
              solvent: Optional[str] = None,
              modes_of: Optional[Callable[..., Any]] = None,
-             relax: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+             relax: Optional[Callable[..., Any]] = None,
+             **ask: Any) -> Dict[str, Any]:
     """``{'ok', 'joins', 'ends', 'seconds'}`` for a saddle and two marks.
 
     *joins* is ``'both'`` when the two minima are the two marks, ``'one'``
@@ -44,7 +45,7 @@ def connects(saddle_xyz: str, reactant: str, product: str,
     :func:`gfn_optimize.optimize_with_gfn`.
     """
     got = ends_of(saddle_xyz, method, charge=charge, uhf=uhf,
-                  solvent=solvent, modes_of=modes_of, relax=relax)
+                  solvent=solvent, modes_of=modes_of, relax=relax, **ask)
     joins = judged(got['ends'], reactant, product) if got['ok'] else 'unknown'
     return {'ok': got['ok'], 'joins': joins, 'ends': got['ends'],
             'seconds': got['seconds']}
@@ -53,7 +54,9 @@ def connects(saddle_xyz: str, reactant: str, product: str,
 def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
             uhf: int = 0, solvent: Optional[str] = None,
             modes_of: Optional[Callable[..., Any]] = None,
-            relax: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+            relax: Optional[Callable[..., Any]] = None,
+            should_stop: Optional[Callable[[], bool]] = None,
+            solvation_model: Optional[str] = None) -> Dict[str, Any]:
     """The two minima either side of a saddle's imaginary mode.
 
     ``{'ok', 'ends', 'graphs', 'seconds'}``: *ends* the relaxed xyz texts,
@@ -61,7 +64,10 @@ def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
     :func:`gfn_optimize.bond_graph`.  Not *ok* (and *ends* holding what was
     had) when there is no imaginary mode or a side does not minimise.  The
     one stepping-down that :func:`connects` and the editor's naming of a
-    saddle's ends share.
+    saddle's ends share.  *should_stop* goes to every minimisation and is
+    asked between the two sides, so Stop and Undo end the check (not *ok*);
+    *solvation_model* goes to the minimisations (the mode's own Hessian is
+    :func:`climb.modes_of`, ALPB).
     """
     from . import climb as _climb
     started = time.perf_counter()
@@ -83,12 +89,16 @@ def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
     # One column per mode, softest first: the first is the imaginary one.
     way = np.asarray(got['ways'], dtype=float)[:, 0]
     ends = []
+    extra = {key: value for key, value in (('should_stop', should_stop), (
+        'solvation_model', solvation_model)) if value}
     for sign in (1.0, -1.0):
+        if should_stop is not None and should_stop():
+            return _out(False, ends)
         moved = _climb.xyz_document(got['symbols'], _climb.displaced_along(
             got['angstrom'], way, sign * AMPLITUDE))
         try:
             ran = relax(moved, method, charge=charge, uhf=uhf,
-                        solvent=solvent, level=_gfn.OPTIMISE_LEVEL)
+                        solvent=solvent, level=_gfn.OPTIMISE_LEVEL, **extra)
         except Exception:
             ran = None
         if not ran or not ran.get('ok') or not ran.get('xyz'):

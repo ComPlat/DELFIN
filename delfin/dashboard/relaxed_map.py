@@ -214,11 +214,13 @@ def placed(xyz: str, held: List[Dict[str, Any]]) -> str:
 
 def _one_cell(start: str, held: List[Dict[str, Any]], method: str, *,
               charge: int, uhf: int, solvent: Optional[str], level: str,
-              topology: Optional[str]) -> Dict[str, Any]:
+              topology: Optional[str],
+              solvation_model: Optional[str] = None) -> Dict[str, Any]:
     """One constrained optimisation, priced without its restraint."""
     got = _gfn.optimize_with_gfn(
         placed(start, held), method, charge=charge, uhf=uhf, solvent=solvent,
-        constraints=held, level=level, topology=topology)
+        constraints=held, level=level, topology=topology,
+        **({'solvation_model': solvation_model} if solvation_model else {}))
     status = str(got.get('status') or '')
     if not got.get('ok') or got.get('energy') is None:
         return {'ok': False, 'xyz': None, 'energy': None,
@@ -284,7 +286,8 @@ def relaxed_map(xyz: str, coord_a: Any, coord_b: Any,
                 should_stop: Optional[Callable[[], bool]] = None,
                 on_cell: Optional[Callable[[Dict[str, Any]], None]] = None,
                 *, hysteresis: bool = True,
-                level: Optional[str] = None) -> Dict[str, Any]:
+                level: Optional[str] = None,
+                solvation_model: Optional[str] = None) -> Dict[str, Any]:
     """The relaxed energy map of *xyz* over two held coordinates.
 
     *coord_a* and *coord_b* are ``{'kind', 'atoms'}`` (or ``(kind, atoms)``),
@@ -306,7 +309,8 @@ def relaxed_map(xyz: str, coord_a: Any, coord_b: Any,
     *should_stop* is asked before every cell, so a cancel ends the map after
     the cell that is running.  *on_cell* is handed every finished cell as it
     lands (``energy`` in Hartree, restraint taken off), for a picture that
-    fills in while the map is computed.
+    fills in while the map is computed.  *solvation_model* is the continuum
+    every cell runs in with *solvent* (xtb's default, ALPB, when None).
     """
     coords = (_coordinate(coord_a), _coordinate(coord_b))
     values = ([float(v) for v in values_a], [float(v) for v in values_b])
@@ -329,7 +333,8 @@ def relaxed_map(xyz: str, coord_a: Any, coord_b: Any,
     with tempfile.TemporaryDirectory(prefix='delfin-map-') as scratch:
         def run(warm, held):
             return _one_cell(warm, held, method, charge=charge, uhf=uhf,
-                             solvent=solvent, level=level, topology=scratch)
+                             solvent=solvent, level=level, topology=scratch,
+                             solvation_model=solvation_model)
 
         fwd = _walk(order, start, coords, values, run, 'forward',
                     should_stop, on_cell, done, total)
