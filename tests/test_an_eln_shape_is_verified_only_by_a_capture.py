@@ -620,3 +620,10 @@ def test_the_status_lists_every_shape_the_data_names_with_its_reason(
     for shape in eln_api.UNVERIFIED:
         assert after["shapes"][shape]["verified"] is True, after["shapes"]
         assert after["shapes"][shape]["server_version"] == SERVER
+
+
+@pytest.mark.parametrize("shape", ["", "wellplate.creat", "nobody.declared"])
+def test_a_shape_nobody_declared_is_refused(shape, tmp_path):
+    from delfin.lab import eln_write
+    assert "not in eln_api.UNVERIFIED" in eln_write._unverified(
+        shape, [tmp_path], body={"name": "x"})

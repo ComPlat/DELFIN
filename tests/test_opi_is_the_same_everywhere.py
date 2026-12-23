@@ -69,8 +69,9 @@ def test_the_pi_numpy_override_stays_inside_the_core_range():
     and the override must still satisfy orca-pi (numpy>=2.2.6)."""
     import tomllib
     from packaging.version import Version
-    core = [d for d in tomllib.loads((ROOT / "pyproject.toml").read_text())[
-        "project"]["dependencies"] if re.match(r"numpy\b", d)]
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())[
+        "project"]["optional-dependencies"]
+    core = [d for d in extras["chem"] if re.match(r"numpy\b", d)]
     (core_spec,) = core
     lines = [ln.strip() for ln in (ROOT / "scripts" / "pi" / "pi-overrides.txt")
              .read_text().splitlines() if ln.strip() and not ln.startswith("#")]
