@@ -340,7 +340,7 @@ def select_next(space: Sequence, observations: dict,
 
 def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
                        *, charge: int = 0, mult: int = 1,
-                       cores: int = 1) -> dict:
+                       cores: int = 1, launch_gate: Any = None) -> dict:
     """One chemistry evaluation: xTB single point, gap parsed by DELFIN.
 
     Returns ``{"value": gap_eV, "error": None}`` or
@@ -350,6 +350,18 @@ def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
     work.mkdir(parents=True, exist_ok=True)
     geometry = work / "geometry.xyz"
     geometry.write_text(geom_xyz, encoding="utf-8")
+
+    # The launch question, asked where the geometry EXISTS. The loop's
+    # pre-launch gate is handed the candidate SMILES, which is no file,
+    # so :func:`delfin.agent.xtb_launch_gate.judge_xtb_launch` admits it
+    # by design -- measured: a policy that denies every calculation let
+    # the campaign measure anyway, because nothing asked again once the
+    # geometry was on disk. One gate, asked twice: before the work and
+    # before the launch.
+    if launch_gate is not None:
+        refusal = launch_gate(geometry, work)
+        if refusal:
+            return {"value": None, "error": str(refusal)}
 
     from delfin.tools._registry import get as get_adapter
     adapter = get_adapter("xtb_sp")
@@ -395,7 +407,7 @@ def _evaluate_candidate(smiles: str, work_dir: str | Path,
                         log: Optional[DecisionLog] = None,
                         index: int = -1,
                         *, charge: int = 0, mult: int = 1,
-                        cores: int = 1) -> dict:
+                        cores: int = 1, launch_gate: Any = None) -> dict:
     """Full candidate chain: SMILES -> XYZ -> xtb_sp -> gap.
 
     Every sub-step failure is returned as ``{"value": None, "error"}``
@@ -414,7 +426,8 @@ def _evaluate_candidate(smiles: str, work_dir: str | Path,
     if geom["xyz"] is None:
         return {"value": None, "error": geom["error"]}
     return _evaluate_with_xtb(geom["xyz"], work, charge=charge,
-                              mult=mult, cores=cores)
+                              mult=mult, cores=cores,
+                              launch_gate=launch_gate)
 
 
 @dataclass
@@ -672,7 +685,8 @@ class Campaign:
         # The real chemistry: DELFIN's existing converter for the
         # geometry, then the registered xtb_sp adapter for the gap.
         _t0 = time.monotonic()
-        result = _evaluate_candidate(smiles, work, self.log, index)
+        result = _evaluate_candidate(smiles, work, self.log, index,
+                                     launch_gate=self.launch_gate)
         result.setdefault("elapsed_s", time.monotonic() - _t0)
         value = result.get("value")
         error = result.get("error")
