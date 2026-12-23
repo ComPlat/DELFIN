@@ -562,7 +562,7 @@ def test_only_a_pull_request_selects_and_with_the_base_s_selector():
     select = _step(shard, "Select the tests")
     assert select["id"] == "select"
     assert select["if"].replace(" ", "") == \
-        "${{github.event_name=='pull_request'}}"
+        "${{github.event_name=='pull_request'&&!startsWith(github.head_ref,'batch/')}}"
     run = select["run"]
     assert "git show HEAD^1:.github/ci/select_tests.py" in run
     assert "git show HEAD^1:.github/ci/ci_shards.py" in run
@@ -594,6 +594,29 @@ def test_an_idle_shard_skips_the_setup_and_writes_its_report():
 def test_the_required_check_allows_a_selection_only_on_a_pull_request():
     verify = _step(_jobs()["test"], "exactly once")
     assert '--event "$EVENT"' in verify["run"]
-    assert verify["env"]["EVENT"].replace(" ", "") == "${{github.event_name}}"
+    assert verify["env"]["EVENT"].replace(" ", "") == (
+        "${{github.event_name=='pull_request'&&startsWith(github.head_ref,'batch/')"
+        "&&'batch_pull_request'||github.event_name}}")
     cov = _step(_jobs()["coverage"], "measured every collected test")
     assert "--event" not in cov["run"]
+
+
+def test_a_batch_pull_request_runs_and_requires_the_full_suite(tmp_path):
+    """A batch/* pull request is the only test of the combination it merges:
+    the selection step does not run there, and the verify step is given an
+    event under which a selection fails."""
+    shard = _jobs()["test-shard"]
+    assert "!startsWith(github.head_ref,'batch/')" in \
+        _step(shard, "Select the tests")["if"].replace(" ", "")
+    env = _step(_jobs()["test"], "exactly once")["env"]["EVENT"].replace(" ", "")
+    assert "startsWith(github.head_ref,'batch/')&&'batch_pull_request'" in env
+    # and under that event name a selected run fails the required check
+    root = _selected_reports(tmp_path / "r")
+    cli = subprocess.run(
+        [sys.executable, str(CI_DIR / "ci_shards.py"), "verify", str(root),
+         "--shards", "3", "--sha", "abc", "--event", "batch_pull_request"],
+        capture_output=True, text=True,
+        env={**child_env(tmp_path), "GITHUB_STEP_SUMMARY": ""})
+    assert cli.returncode == 1, cli.stdout + cli.stderr
+    assert "full suite is required" in cli.stdout, cli.stdout
+

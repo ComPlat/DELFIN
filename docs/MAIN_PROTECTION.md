@@ -58,8 +58,9 @@ ran exactly once and passed, and its summary says whether it ran a
 selection (with its count against the collected suite) or the full suite.
 The trade-off: the selection does not follow a function-level import inside
 the package, so a test reached only that way is not run on the pull
-request. Every push to `main`, every merge-queue group, the nightly and a
-manual dispatch run the full suite, and the check refuses a selection on
+request. Every push to `main`, every batch pull request (head branch
+`batch/*`, the merge train's combination of several pull requests), every
+merge-queue group, the nightly and a manual dispatch run the full suite, and the check refuses a selection on
 those events, so such a miss turns `main` red right after the merge rather
 than passing unseen.
 

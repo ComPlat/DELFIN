@@ -120,7 +120,12 @@ jobs:
     # every push to main, every merge-queue group, the nightly and a
     # dispatch run the full suite exactly as before -- the step below runs
     # only on pull_request, and `tests (py3.11)` refuses a selection on
-    # any other event.
+    # any other event. A batch pull request (head branch batch/*, built by
+    # the merge train out of several ready pull requests and merged on its
+    # own CI) runs the full suite too: its run is the only test of the
+    # combination before it reaches main, so it is judged like a push to
+    # main -- no selection step, and `tests (py3.11)` is given an event
+    # name other than pull_request, so a selection there fails.
     name: tests (py3.11, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     # Not on a draft (see the pull_request trigger above).
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -157,7 +162,7 @@ jobs:
         # file, and the plugin runs the full suite. Sets idle=true when the
         # selection leaves this shard nothing to run.
         id: select
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') }}
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
@@ -341,7 +346,9 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SHA: ${{ github.sha }}
-          EVENT: ${{ github.event_name }}
+          # A batch pull request is judged as a push to main: a selection
+          # in its reports fails (see test-shard).
+          EVENT: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'batch/') && 'batch_pull_request' || github.event_name }}
         run: python3 .github/ci/ci_shards.py verify shard-reports --shards 7 --sha "$SHA" --event "$EVENT"
 
   container:
