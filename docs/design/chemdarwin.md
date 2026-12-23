@@ -9,7 +9,7 @@ There are **two packages**, and a contributor needs both:
 
 | Package | What it is | Entry point |
 |---|---|---|
-| `delfin/chemdarwin/` | the search: `Candidate`, `Operator`, `Oracle`, `Selector`, `Run`, the registries, the run record | `delfin chemdarwin run` |
+| `delfin/chemdarwin/` | the search: `Candidate`, `Operator`, `Oracle`, `Selector`, `Run`, the registries, the run record; and the space: `Source`, `Strategy`, the space record | `delfin chemdarwin {run,space}` |
 | `delfin/agent/chemdarwin/` | the measurement seams: `oracle.py` (`XtbOracle`, one geometry measured with xTB) and `benchmark.py` (search strategies at equal budget) | `delfin-agent chemdarwin {oracle,bench}` |
 
 The bridge between the two is `XtbGapOracle`, which lives in the search
@@ -34,16 +34,64 @@ step, so it is not.
 ### What this path does and does not search
 
 Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`), and from
-the four seeds the run route passes they reach **nine** distinct molecules in
-total. Nine is therefore the most a run of this foundation can spend, at any
-budget: `--budget 100000` stops when the operators run out, not when the
-budget does. The record says which happened — `stopped` is
-`budget_exhausted` or `no_valid_offspring` — so a saturated run is not read
+the four seeds the run route passes, the GA reaches **nine** distinct
+molecules in total — at seed 3 it scores five and stops after two
+generations, whatever the budget. `--budget 100000` therefore buys nothing
+more, and the record says which stop happened: `stopped` is
+`budget_exhausted` or `no_valid_offspring`, so a saturated run is not read
 as a broken one.
+
+That bound is the BREEDING rule, not the operator set. Enumerating the same
+two operators exhaustively from the same four seeds reaches 7 molecules at
+depth 1, 16 at depth 2 and 433 at depth 3 (3.6 s; `delfin chemdarwin space`,
+measured 2026-12-23) — so the operators do not run out anywhere near nine.
+What runs out is the supply of NEW children from the parents a generation
+happens to pair. The space verb below is the path that does not depend on
+that supply.
 
 An empty generation is retried up to `RunConfig.breed_retries` (3) times with
 parents re-selected each round before the run calls itself stuck. A retry
 costs no oracle calls; the budget is spent only on scored candidates.
+
+## The space around a seed
+
+```
+delfin chemdarwin space --seed "c1ccccc1" --source operator:crossover:biaryl \
+                       --strategy exhaustive --depth 2 --out DIR
+```
+
+The second question of the package: not "which molecule scores best" but
+"what is reachable from this system at all". `delfin/chemdarwin/space.py`
+applies every requested SOURCE to every molecule a STRATEGY hands it and
+writes `DIR/space.json` — every molecule with the rule that made it, the
+parents it came from and the round it appeared in. Nothing is scored: a
+space costs RDKit time and no oracle calls, which is what lets a person look
+at what is reachable before deciding what is worth measuring.
+
+Two seams, deliberately separate, both in `space.py`:
+
+| Seam | Contract |
+|---|---|
+| `Source` | `propose(parents, rng)` → `(smiles, rule)` pairs or a reason; declares `parents_wanted` and `needs_data`; never scores, never selects |
+| `Strategy` | `frontier(space, round)` → which molecules this round expands; never builds a molecule |
+
+Every registered operator is a source through `OperatorSource`, so a curated
+reaction SMARTS and a method ported from the literature enter the same way. A
+source that needs data the caller did not supply (a reaction collection, a
+fragment database, model weights) is refused BY NAME before any work: a
+source that silently produces nothing is indistinguishable from a space with
+nothing in it.
+
+What the record answers that one method cannot: per source, how many
+molecules it proposed, how many were new, and how many **no other source**
+found. That last number is the reason to carry several methods at all, and it
+is measured rather than asserted.
+
+De-duplication is by canonical SMILES, and the two questions are kept apart:
+`origin` is the first path that reached a molecule, `found_by` is every
+source that reached it. A space is bounded by `--max-molecules`, and reaching
+the cap is recorded as the reason, so a truncated space is never read as a
+finished one.
 
 ## Interfaces
 

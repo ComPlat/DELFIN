@@ -86,6 +86,24 @@ def test_the_doc_says_which_entry_point_carries_which_verb(text):
         "parser refuses with 'invalid choice: run'")
 
 
+def test_the_doc_describes_the_space_verb_and_its_two_seams(text):
+    """The space verb is documented where a contributor looks for it.
+
+    Fails on the base, where the verb does not exist and the doc does not
+    mention it. It asserts the three things a contributor needs and cannot
+    guess: the command line, the module, and that the two seams are named --
+    a doc that said only "there is a space verb" would fail here.
+    """
+    lowered = text.lower()
+    assert "delfin chemdarwin space" in lowered
+    assert "delfin/chemdarwin/space.py" in text
+    assert "`source`" in lowered and "`strategy`" in lowered, (
+        "the doc must name both seams, not only the verb")
+    assert "needs_data" in text, (
+        "a source that needs data the caller supplies is the first thing a "
+        "contributor hits; the doc must say that it is refused by name")
+
+
 def test_the_doc_names_the_next_operator_to_lift(text):
     """The dashboard module that is the obvious operator source is named.
 
