@@ -59,7 +59,8 @@ from ..state_file import write_json_atomic
 from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
                        drives_a_page, findings as ui_findings, is_ui_path,
                        ui_claims)
-from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-exported)
+                          report_verdict, subtree_case)
 # The base-ref machinery (_operator_git, base_commit, refresh_base and the
 # new local_branch_tip / configured_remotes) lives in :mod:`.base_ref` --
 # extracted from this module, which sits at its size-budget ceiling.
@@ -2162,6 +2163,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             result["realrun_rows"] = len(land._realrun_rows(run, tid))
         except Exception:
             result["realrun_rows"] = 0
+    from . import land_stale  # the report text the findings below are judged on
+    result["report_sha"] = land_stale.report_digest(wt)
     try:
         result["claims"] = unsupported_claims(wt, result)
     except Exception as exc:
@@ -2230,49 +2233,9 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
         if not report.is_file():
             raise RuntimeError(f"{tag}: the run wrote no JUnit report")
         return report_verdict(cases(report), getattr(done, "returncode", None),
-                              tests, tag=tag)
+                              tests, tag=tag, report=report)
     finally:
         _remove_tree(report_dir)
-
-
-#: pytest's exit codes that come with a complete report: 0 all passed, 1 some
-#: test failed or errored. 2 (interrupted), 3 (internal error), 4 (usage) and 5
-#: (nothing collected) leave the selection unmeasured.
-_PYTEST_COMPLETE = frozenset({0, 1})
-
-
-def report_verdict(got: dict[str, str], returncode, tests, *,
-                   tag: str = "run") -> dict[str, str]:
-    """``got`` when the report and pytest's exit code agree, else RuntimeError.
-
-    Three disagreements, each measured or shown possible on 2026-12-06:
-
-    * a NON-EMPTY selection with no case at all (``python_functions =
-      nope_*`` in a ``.pytest.ini``: pytest exits 5 and the report is empty,
-      and an empty report read as "nothing failed");
-    * an exit code other than 0 or 1 (interrupted, internal error, usage);
-    * an exit code that contradicts the cases: 0 with a failing case, or 1
-      with none -- one of the two is not what happened.
-
-    A test module that rewrites the report from inside the same process
-    (pytest's own junitxml hooks) and keeps the exit code consistent is NOT
-    caught here; that needs a report written outside the run's process.
-    """
-    if tests and not got:
-        raise RuntimeError(f"{tag}: the report has no test case for a selection "
-                           f"of {len(list(tests))} (exit {returncode}); nothing "
-                           f"was measured")
-    if returncode is None:
-        return got
-    if returncode not in _PYTEST_COMPLETE:
-        raise RuntimeError(f"{tag}: pytest exited {returncode}, which is not a "
-                           f"finished run; its report is not a verdict")
-    failing = any(state == "fail" for state in got.values())
-    if failing != (returncode == 1):
-        raise RuntimeError(f"{tag}: pytest exited {returncode} but its report "
-                           f"lists {'a' if failing else 'no'} failing case; the two "
-                           f"disagree, so neither is a verdict")
-    return got
 
 
 def _record(run: str, tid: str, result: dict) -> None:
@@ -2352,7 +2315,9 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         _skip(result, "the base control")
         raise RuntimeError(f"base: {limit:.0f} s left for a run the merged side "
                            f"took {merged_s:.0f} s for -- NOT started, not green")
-    on_base = pytest_dir(Path(base_dir), present, "base", limit=limit)
+    from . import land_base  # the guard floor's base run, cached per base commit
+    on_base = land_base.control(wt, run, base, base_dir, present, pytest_dir,
+                                limit=limit, result=result)
     result["control_tests"] = present
     result["control_missing"] = sorted(set(tests) - set(present))
     # A test is "yours" when it fails only on the merged tree AND the base
