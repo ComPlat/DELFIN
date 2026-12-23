@@ -193,9 +193,7 @@ def create_shape(element: str) -> str:
     One vocabulary for the gate and the data: the key is built from the
     element by the same rule :data:`_CREATE_PATH` uses, and
     :func:`_unverified` refuses when that key is one :data:`UNVERIFIED`
-    names. A shape the data does not name (a future element) is not gated
-    here -- an element nobody wrote a shape for is refused by
-    :func:`draft_body` first, which is where its own refusal belongs.
+    names without a capture, and every key it does not name.
     """
     return f"{str(element or '').strip().lower()}.create"
 
@@ -215,7 +213,8 @@ def _unverified(shape: str, dirs: Any = None, body: Optional[dict] = None) -> st
     from . import eln_api, eln_probe
 
     if shape not in eln_api.UNVERIFIED:
-        return ""
+        return (f"the shape {shape!r} is not in eln_api.UNVERIFIED, so no "
+                "capture can establish it.")
     got = eln_probe.verified(shape, dirs)
     if got is None:
         return (f"{shape}: {eln_probe.unverified_reason(shape, dirs)}. Run "
