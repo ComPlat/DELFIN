@@ -91,15 +91,17 @@ $ mkdir -p scratch/base && git archive origin/main | tar -x -C scratch/base
 $ cp tests/test_the_stage_selector_offers_what_the_run_has.py scratch/base/tests/
 $ cp tests/test_the_xlsx_header_and_rows_share_one_column_order.py scratch/base/tests/
 $ (cd scratch/base && python3 -m pytest -q tests/test_the_stage_selector_offers_what_the_run_has.py tests/test_the_xlsx_header_and_rows_share_one_column_order.py)
-9 failed, 1 passed   # red on base
+10 failed, 9 passed   # red on base
 E  AssertionError: the selector still offers the static STAGE_CHOICES tuple ...
 E  AttributeError: module 'delfin.analysis.results_overview' has no attribute 'smiles_from_coordinate_block'
 ```
 (The base copy must run with cwd=scratch/base — an editable delfin install
-would otherwise shadow the archived tree.) The selector file alone on base:
-`9 failed` — every test in it red. The 1 pass in the combined line is
-`test_the_stage_columns_follow_delfins_stage_order` in the xlsx file, an
-unchanged pre-existing test of column order, not part of this change.
+would otherwise shadow the archived tree.) All 10 failures are the tests
+this change adds or rewrites: the selector file's 9 (verified with
+`-v`: 9 failed / 0 passed for the file alone) plus
+`test_the_selector_offers_every_stage_delfin_writes` in the xlsx file. The
+9 passes are untouched pre-existing tests (the 8 header-layout
+parametrizations + `test_the_stage_columns_follow_delfins_stage_order`).
 On the branch: `9 passed` (selector file), `10 passed` (xlsx file),
 `19 passed` together.
 
