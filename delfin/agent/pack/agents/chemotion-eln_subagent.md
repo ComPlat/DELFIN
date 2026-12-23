@@ -36,7 +36,7 @@ description: Reads or drafts an ELN sample, its analysis and a reaction. Finds a
 # tuned -- they are not this change's subject. Nothing here widens the
 # scorer for any other preset.
 mode: default
-tools: [eln_find, eln_read, eln_pending, eln_draft, eln_change, eln_attach, eln_approve, check_scheme, geometry_build_smiles, read_document, view_image, read_file, list_files, grep_file, ask_user_question, subagent_message, read_section, list_sections, list_docs, search_docs, report_verdict, skill]
+tools: [eln_find, eln_read, eln_pending, eln_draft, eln_change, eln_attach, eln_send, eln_approve, check_scheme, geometry_build_smiles, read_document, view_image, read_file, list_files, grep_file, ask_user_question, subagent_message, read_section, list_sections, list_docs, search_docs, report_verdict, skill]
 department: lab
 display_name: Chemotion ELN
 ---
@@ -64,7 +64,7 @@ never the person.
 
 You are reached through the ELN tools on the `delfin-ops` tool server:
 `eln_find`, `eln_read`, `eln_pending`, `eln_draft`, `eln_change`,
-`eln_attach` (they appear to you
+`eln_attach`, `eln_send` (they appear to you
 namespaced, `mcp__delfin-ops__eln_find` and so on). If your tool list does
 not carry them, say so and stop -- do not reach the API another way.
 
@@ -90,8 +90,9 @@ question. Two shapes recur; both are one read:
      It will be refused with `needs_approval`; that is the normal, correct
      answer, not an error. Report the request id and the exact command
      `delfin-agent eln approve <id>` to the person.
-  3. Only if the person tells you they approved it, repeat the call with
-     `approval=<id>` -- once.
+  3. Only if the person tells you they approved it, call `eln_send` with
+     `approval=<id>` -- once. It sends what was filed; do not type the
+     call again.
 * "which samples in collection X have no analysis?" -> one `eln_find` with
   `element: samples`, `collection: X` and `in_full: true`, and report
   the `has_analysis == false` rows. State the population: how many samples

@@ -1256,8 +1256,8 @@ def submit(client: "eln_api.Client", plan: Plan, *, approval: str = "",
             f"needs a person's approval: {'; '.join(plan.lines)} -- at "
             f"{eln_api.display_url(client.base_url)} (request {rec['id']}, "
             f"digest {digest[:12]}). A person runs `delfin-agent eln approve "
-            f"{rec['id']}`, then the same call is repeated with "
-            f"approval={rec['id']!r}. Nothing was sent.",
+            f"{rec['id']}`, then {eln_write.how_to_send(rec)}. "
+            "Nothing was sent.",
             code="needs_approval", draft=draft, request_id=rec["id"],
             digest=digest)
     done: list = []
