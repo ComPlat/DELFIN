@@ -151,7 +151,7 @@ def test_a_preset_fills_only_unset_keys():
     assert fills["MANTA_SCREEN_KEEP"] == "10"           # empty -> filled
     assert fills["SELECTION_TOP_K"] == "10"             # placeholder -> filled
     assert fills["MANTA_SCREEN"] == "gfn2"              # STANDARD screens on GFN2
-    assert fills["global_optimizer"] == "GOAT"          # STANDARD sets the GOAT stage
+    assert fills["global_optimizer"] == "none"          # STANDARD leaves GOAT off (ranker study part B)
     assert fills["global_opt_method"] == "XTB2"
     assert "MANTA_REFINE" not in fills and "MANTA_REFINE_TOPK" not in fills
     assert "MANTA_SPIN_CARRY" not in fills              # point 4: OCCUPIER decides
@@ -166,7 +166,7 @@ def test_the_presets_hold_the_agreed_values():
     assert "MANTA_REFINE" not in fast and "MANTA_REFINE_TOPK" not in fast
     assert "MANTA_SPIN_CARRY" not in fast
     assert std["MANTA_OPT"] == "xtb_held_shell" and std["MANTA_SCREEN_ORDER"] == "WEDDELL"
-    assert std["global_optimizer"] == "GOAT" and std["global_opt_method"] == "XTB2"
+    assert std["global_optimizer"] == "none" and std["global_opt_method"] == "XTB2"
     assert "MANTA_REFINE" not in std and "MANTA_REFINE_TOPK" not in std
     assert "MANTA_SPIN_CARRY" not in std
     assert (std["SELECTION_TOP_K"], std["MANTA_BRANCHES"]) == ("10", "1")
