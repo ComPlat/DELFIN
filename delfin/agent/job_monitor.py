@@ -1107,11 +1107,8 @@ def _resolve_provider_and_key(model: str, explicit_provider: str = "") -> tuple[
         else:
             provider = "kit"
     key_name = _PROVIDER_KEY_NAMES.get(provider, "ANTHROPIC_API_KEY")
-    try:
-        from delfin.agent.credentials import load_credential
-        api_key = load_credential(key_name) or ""
-    except Exception:
-        api_key = os.environ.get(key_name, "")
+    from delfin.agent.credential_read import read_credential
+    api_key = read_credential(key_name, env_fallback=True)
     return provider, api_key
 
 
