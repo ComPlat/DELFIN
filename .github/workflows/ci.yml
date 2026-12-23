@@ -529,6 +529,18 @@ jobs:
             --select F821,F811,F601,F402,F823 \
             --output-format github
 
+      - name: The documents say what the claims ledger says
+        # docs/claims/claims.yaml is the one hand-edited place for a marked
+        # claim in README, manual and website; `--check` fails on a region
+        # edited by hand, a claim without its region and evidence that does
+        # not resolve. A step here, not a job of its own: it needs only
+        # pyyaml and seconds, this job also runs on a draft, and a job
+        # would take one more of the runners the organisation shares. The
+        # suite runs the same command (tests/test_the_claims_ledger_*).
+        run: |
+          pip install -c .github/ci/constraints-ci.txt pyyaml
+          python scripts/claims.py --check
+
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --
     # which parts of 344,000 lines no test reaches -- does not change
