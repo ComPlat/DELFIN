@@ -234,6 +234,10 @@ def test_the_judge_reads_answers_and_refuses_an_unstated_one():
     assert quiz.variant(fact, "In the window") == "?"
     got = quiz.parse_answers("A1: alpha | SOURCE: README.md\nA3: gamma\nmore", 3)
     assert got == [("alpha", "README.md"), ("", ""), ("gamma more", "")]
+    # A reader that numbers or bolds its lines has still answered (measured:
+    # one batch of six answers was scored empty on "1. A1: ...").
+    numbered = quiz.parse_answers("1. A1: x | SOURCE: README.md\n- **A2:** y\n**A3**: z", 3)
+    assert [a for a, _ in numbered] == ["x", "y", "z"]
 
 
 # --------------------------------------------------------------- R1 acceptance

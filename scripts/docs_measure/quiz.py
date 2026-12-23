@@ -29,7 +29,9 @@ from pathlib import Path
 
 from . import links, llm, mdtext, webtext
 
-_ANS_RE = re.compile(r"^\s*\**A(\d+)\**\s*[:.)\-]\s*(.*)$")
+#: ``A3: ...``, also behind a list number or bullet and in bold ("1. A1:",
+#: "- **A2:**"): a reader that numbers its lines has still answered.
+_ANS_RE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\**A(\d+)\**\s*[:.)\-]\**\s*(.*)$")
 _OPEN_RE = re.compile(r"^\s*OPEN:\s*(.+?)\s*$", re.M)
 SECTION_CAP = 12000
 
