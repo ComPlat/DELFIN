@@ -38697,22 +38697,25 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
-    if provider in ("kit", "blablador") and not model:
+    from . import provider_table as _provider_table
+    if provider in _provider_table.has_roster() and not model:
         # No model named: the measured best the endpoint serves, never the
-        # OpenAI client's own default, which neither endpoint runs.
+        # OpenAI client's own default, which neither endpoint runs.  Which
+        # providers have a measured roster is a fact of the provider table,
+        # so adding one there needs no edit here.
         from .model_capabilities import best_model as _best_model
         model = _best_model(provider)
     if provider == "kit":
         from .credentials import load_credential as _load_cred
-        from .model_capabilities import _KIT_BASE_URL as _kit_base_url
-        kit_key = api_key or _load_cred("KIT_TOOLBOX_API_KEY")
+        _kit_record = _provider_table.PROVIDERS["kit"]
+        kit_key = api_key or _load_cred(_kit_record.key_env)
         kit_perms = _kit_sandbox(
             cwd, permission_mode, kit_confirm_callback, extra_dirs,
             read_only_dirs, confirm_write_dirs)
         return OpenAIClient(
             api_key=kit_key, model=model,
-            base_url=_kit_base_url,
-            key_env_var="KIT_TOOLBOX_API_KEY",
+            base_url=_provider_table.base_url("kit"),
+            key_env_var=_kit_record.key_env,
             permissions=kit_perms,
             provider="kit",
             effort=effort,
@@ -38723,12 +38726,12 @@ def create_client(
         # APIs -- a second implementation would be a second place for the
         # tool gate to be forgotten. Only the endpoint and the key differ.
         from .credentials import load_credential as _load_cred_bla
-        from .model_capabilities import _BLABLADOR_BASE_URL as _bla_base_url
-        bla_key = api_key or _load_cred_bla("BLABLADOR_API_KEY")
+        _bla_record = _provider_table.PROVIDERS["blablador"]
+        bla_key = api_key or _load_cred_bla(_bla_record.key_env)
         return OpenAIClient(
             api_key=bla_key, model=model,
-            base_url=_bla_base_url,
-            key_env_var="BLABLADOR_API_KEY",
+            base_url=_provider_table.base_url("blablador"),
+            key_env_var=_bla_record.key_env,
             permissions=_kit_sandbox(
                 cwd, permission_mode, kit_confirm_callback, extra_dirs,
                 read_only_dirs, confirm_write_dirs),
@@ -38740,7 +38743,8 @@ def create_client(
             return CodexCLIClient(model=model, cwd=cwd,
                                   permission_mode=permission_mode)
         from .credentials import load_credential as _load_cred_openai
-        openai_key = api_key or _load_cred_openai("OPENAI_API_KEY")
+        _openai_record = _provider_table.PROVIDERS["openai"]
+        openai_key = api_key or _load_cred_openai(_openai_record.key_env)
         # The same sandbox as the other chat-API paths. Built without one,
         # this client offered read_file on any absolute path, with no
         # secret deny list, and remember() on durable memory.
