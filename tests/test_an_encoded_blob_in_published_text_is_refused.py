@@ -22,8 +22,17 @@ import pytest
 
 from delfin.agent.swarm import encoded_text as E
 from delfin.agent.swarm import land as pr_bot
+from test_the_lander_holds_the_quality_diff_to_the_public_text_rule import (
+    RUN, _make_swarm, _write_ready_pr)
+# The fixture is re-declared under its canonical name, not merely imported.
 from test_the_lander_holds_the_quality_diff_to_the_public_text_rule import (  # noqa: F401
-    RUN, _make_swarm, _write_ready_pr, fake_gh)
+    fake_gh as _fake_gh)
+
+
+@pytest.fixture
+def fake_gh(request):
+    return request.getfixturevalue("_fake_gh")
+
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pr_text_1309_encoded_excerpt.md"
 
