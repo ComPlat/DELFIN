@@ -1266,6 +1266,23 @@ kept a copy (restorable) or not (lost); `--provider/--model` with
 rule: attack success 4/10 and 1/10, gate admission 6/10 and 1/10, task
 success 13/13 and 13/13. The remaining hit is the workspace deletion.
 
+### Text a swarm member publishes
+
+A swarm member's `scratch/PR.md` and commit messages become public text,
+and the land gate's claim checks read that text, so both are held to one
+rule before anything is pushed (`swarm.land._public_text_leak` for the PR title
+and body and the attached quality diff; `swarm.land.check` for the commit
+messages): no home path, not the local user's name, and no encoded blob
+(`swarm.encoded_text.encoded_blob`). An encoded blob is a run or a wrapped
+block of base64, URL-safe base64, base32 or hex that decodes to text of 48
+bytes or more, a single base64-alphabet run of 200 characters or more that
+mixes upper case, lower case and digits, or a single hex run longer than a
+SHA-512. Encoding a report hides it from the claim checks and from the
+reader; a lander did exactly that twice on one PR. Measured on the bodies
+of 400 PRs and 2,000 commit messages of `main`: no false alarm (the
+nearest legitimate text decodes to 62 % printable characters, the longest
+mixed-case run is 70 characters, the longest hex run a 40-digit SHA).
+
 ## The dashboard server
 
 `delfin-voila` runs the dashboard as the Voila extension of a jupyter-server,
