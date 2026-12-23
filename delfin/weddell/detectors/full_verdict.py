@@ -119,11 +119,9 @@ def adapt_hapto_integrity(syms, P, smiles=None):
             where = f"{msym}{m}-ring[" + ",".join(str(i) for i in idxs[:6]) + "]"
             ring_m = list(idxs) + ([m] if m is not None else [])
             for fl in ring.get("flags", []):
-                if fl == "decoordinated" and smiles and _FA2.fa2_on():
-                    # WEDDELL2_FALSEALARM2: only a ring the SMILES binds to a metal can have left it
-                    _eta = _FA2.fa2_eta_ring_sizes(smiles)
-                    if _eta is not None and len(idxs) not in _eta:
-                        continue
+                if fl == "decoordinated" and smiles and _FA2.fa2_on() and \
+                        _FA2.fa2_never_bound_group(syms, np.asarray(P, float), smiles, idxs):
+                    continue    # WEDDELL2_FALSEALARM2: the SMILES bonds no carbon of this group to a metal
                 if fl == "decoordinated":
                     out.append({"type": "hapto_decoord", "where": where,
                                 "detail": f"eta-ring centroid {ring.get('centroid_dist')}A from {msym} (>2.5)",
@@ -2077,7 +2075,8 @@ def _smiles_flat_rings(syms, P, smiles):
                 continue                                  # fused cage (fullerene, bowl): curvature is the chemistry
             if _fa2 and (any(i not in mapping for i in ring) or _FA2.fa2_partial_hapto(m, ring)):
                 continue                                  # unmapped, or folded by partial eta coordination
-            if all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring):
+            if (_FA2.fa2_ring_is_flat(m, ring, dbl) if _fa2 else
+                    all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring)):
                 out.append([mapping[i] for i in ring])
         return out
     except Exception:

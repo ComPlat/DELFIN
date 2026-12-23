@@ -374,7 +374,7 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
         if a.GetHybridization() == Chem.HybridizationType.SP3 and _FA2.fa2_three_substituent_carbon(a):
             return None                       # three substituents = no tetrahedral centre
         if _FA2.fa2_bent_oxygen(a) and abs(base[0] - 120.0) < 1e-9:
-            base = (109.5, base[1])           # X-O-H / X-O-Y is bent near 109.5 whatever the conjugation label
+            base = (_FA2.fa2_bent_oxygen_angle(a), base[1])   # hydroxyl / alkyl ether 109.5, ester / aryl ether 117
     c = pos(a.GetIdx())
     table = _strain_pair_table(m, rings, a, toks, base) if strain else None
     worst = None
@@ -510,8 +510,9 @@ def check_vs_smiles(syms, P, smi, mapping=None):
             # find_ml_bond_length._structure_mapping), the same map the M-L and pyramid axes use.
             if os.environ.get("DELFIN_EYE_HYB_BUILD_MAP", "0") != "1":
                 return None
-            if _FA2.fa2_on():                 # WEDDELL2_FALSEALARM2: only a map that realises the SMILES bonds
-                mapping = _FA2.fa2_ring_map(syms, P, smi, m)
+            if _FA2.fa2_on():                 # WEDDELL2_FALSEALARM2: prefer a map that realises the SMILES bonds;
+                #                               a frame that offers none is judged through the shipped fallback
+                mapping = _FA2.fa2_ring_map(syms, P, smi, m) or _FA2.fa2_fallback_map(syms, P, smi, m)
                 if mapping is None:
                     return None
             else:
@@ -626,7 +627,7 @@ def check_vs_smiles(syms, P, smi, mapping=None):
         if any(i not in mapping for i in ring):
             continue
         if _fa2 and not _FA2.fa2_ring_planarity_judged(m, ring):
-            continue                          # > 6 atoms, or folded by partial eta coordination
+            continue                          # a macrocycle, or folded by partial eta coordination
         pts = np.array([P[mapping[i]] for i in ring])
         ctr = pts.mean(0); _, _, vv = np.linalg.svd(pts - ctr)
         rms = float(np.sqrt(np.mean(np.dot(pts - ctr, vv[2]) ** 2)))
