@@ -29,7 +29,8 @@ from pathlib import Path
 
 from .campaign import (ManifestError, check_existing_record, freeze_manifest,
                        manifest_from_file, manifest_hash, validate_manifest)
-from .run import Run, RunConfig, run_record
+from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
+from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -54,6 +55,35 @@ def build_parser() -> argparse.ArgumentParser:
                           "the first measurement, and its hash recorded in "
                           "run.json; a manifest that does not match the "
                           "hash already recorded in --out refuses the run")
+    run.add_argument("--operators", nargs="+", default=None, metavar="NAME",
+                     help="operators this run may draw from (default: every "
+                          "registered one that fits the parent budget). "
+                          "Names an arity-3 operator such as "
+                          "morphing:ruleset, which the default set skips.")
+    run.add_argument("--rules", default=None,
+                     help="reaction-SMARTS rule file (SMARTS  # name per "
+                          "line) registered as operators for this run")
+    run.add_argument("--mode", choices=("ga", "archive"), default="ga",
+                     help="'ga' (the shipped tournament loop) or "
+                          "'archive' (parents are drawn from the niche "
+                          "map's cell elites; the record gains the map)")
+    run.add_argument("--archive-axis", action="append", default=None,
+                     metavar="NAME",
+                     help="descriptor axis the map is gridded on "
+                          "(repeatable; default heavy_atoms). Names: "
+                          "heavy_atoms, mol_wt, logp, tpsa, "
+                          "molar_refractivity, num_rings, frac_csp3")
+    run.add_argument("--archive-bins", type=int, default=None,
+                     help=f"bin count per archive axis (default "
+                          f"{ARCHIVE_BINS_DEFAULT})")
+    describe = sub.add_parser(
+        "describe",
+        help="conjugated span and backbone twist of SMILES strings",
+    )
+    describe.add_argument("--smiles", action="append", required=True,
+                          help="a molecule to describe; repeatable")
+    describe.add_argument("--seed", type=int, default=DEFAULT_SEED,
+                          help="RDKit embedding seed for the twist")
     score = sub.add_parser(
         "score",
         help="grade a reporting archive: AUC (primary), QD-score, coverage")
@@ -79,6 +109,8 @@ def run_cli(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.subcommand == "score":
         return _score_cli(parser, args)
+    if args.subcommand == "describe":
+        return _describe_cli(args)
     # The manifest is loaded and validated BEFORE anything is created or
     # built: an incomplete or corrupt manifest refuses with exit 4 and
     # names every missing field, and the refusal leaves no directory and no
@@ -99,6 +131,10 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       mode=args.mode,
+                       archive_axes=args.archive_axis,
+                       archive_bins=args.archive_bins,
+                       operators=args.operators,
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
                        # measurement never lands in the checkout the command
@@ -110,6 +146,12 @@ def run_cli(argv: list[str]) -> int:
                        oracle_options={"gate": _policy_gate,
                                        "timeout_s": _wall_limit()})
     try:
+        # Registered inside the try so a rule file's refusals — a path that
+        # does not exist, a malformed line, a duplicate operator name — reach
+        # the command line's answer like every other argument mistake.
+        if args.rules:
+            from .rules import register_rule_file
+            register_rule_file(args.rules)
         run = Run(config)
     except (KeyError, ValueError) as exc:
         # A name the registry does not hold (KeyError) or a value the config
@@ -187,6 +229,26 @@ def _score_cli(parser, args) -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
+def _describe_cli(args: argparse.Namespace) -> int:
+    """``delfin chemdarwin describe``: the two descriptors as JSON.
+
+    Each ``--smiles`` gets one record with both descriptors, their value and
+    the reason when there is none. A molecule with no computable descriptor
+    is reported with its reason and does not exit non-zero -- the descriptor
+    refusing is the answer, and a caller reading the JSON tells a measured
+    value from an unmeasured one by the ``reason`` field.
+    """
+    records = []
+    for smiles in args.smiles:
+        span = conjugated_span(smiles)
+        twist = backbone_twist(smiles, seed=args.seed)
+        records.append({"smiles": smiles,
+                        "conjugated_span": span.as_dict(),
+                        "backbone_twist": twist.as_dict()})
+    print(json.dumps(records, indent=2, sort_keys=True))
     return 0
 
 

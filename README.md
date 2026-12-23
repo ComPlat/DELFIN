@@ -561,7 +561,7 @@ DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define
 
 ## 🤖 AI agents
 
-DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand.
+DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand. DELFIN's own development runs differently, through supervised agent swarms; see [Development by agent swarms](#development-by-agent-swarms).
 
 ### Operating principles
 
@@ -635,6 +635,41 @@ For parallel research, read-only audits or planning that must not edit, the agen
 - `general-purpose` — self-contained task, inherits permissions
 
 Your own presets can be added as markdown files in `~/.delfin/subagents/`. Subagents run in parallel (a writer preset gets its own git worktree, so concurrent edits cannot clobber) or in the background; a finished one can be continued with its context intact. Every delegated run is bounded — in wall-clock time, in how many tool calls it may make and in how much it may write back — so a subagent cannot run away with the session; the bounds are in Settings. A subagent may not spawn subagents of its own unless that depth is raised. Launch one with `/explore`, `/review`, `/plan` or `/delegate <task>`.
+
+### Development by agent swarms
+
+DELFIN's own code is largely written by agent swarms, under the same gates
+that a human contribution passes. The interactive agent above is one agent;
+the swarm is the development process behind it and runs through
+`delfin-agent swarm wave` ([`delfin/agent/swarm/`](delfin/agent/swarm/)).
+
+- **A wave** is a task list. Each task is one agent session on an
+  open-weight model, in its own git worktree and branch, caged by the
+  sandbox. A session can commit but cannot push or merge.
+- **Stages.** Builders work on narrow packages, an integrator joins them,
+  read-only reviewers check behaviour, claims, safety and tests, and a lander
+  prepares one branch for the base.
+- **The land check is measured, not argued.** An added test must fail on
+  the base and pass on the branch. Where it applies, a mutation proof checks
+  that the tests catch a change to the new lines. The existing tests that
+  import the touched code must still pass. A bundle that fails is sent back
+  with the findings, and after a bounded number of rounds a person decides
+  whether it is reworked, finished by hand or closed.
+- **A person merges.** A bundle reaches main only as a pull request that
+  passed the full CI and a review, and a person merges it. Review
+  findings are fixed before the merge, sometimes by hand, or the pull
+  request is closed. They are also recorded per pull request
+  (`swarm wave review-record`).
+- **Scale (2026-12-22).** In the 30 days before this date, 415 pull requests
+  were merged into main. 189 of them came from swarm waves (single waves and
+  bundles of waves), and they carried about 60 % of the added lines,
+  counting tests and data. The others were written by people or by an
+  interactive agent session. The CI suite collects about 69,000 tests.
+
+How the operators run waves well is described in
+[`docs/SWARM_PRACTICE.md`](docs/SWARM_PRACTICE.md), and what the tick does
+when a member fails is described in
+[`docs/SWARM_FAULT_MATRIX.md`](docs/SWARM_FAULT_MATRIX.md).
 
 ### Tools, MCP and safety
 
