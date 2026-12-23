@@ -117,10 +117,13 @@ def test_a_follow_that_has_answered_owns_the_box_wall_or_no_wall():
     body = _EDITOR.split('def on_submit_manip_sync(')[1].split('\n    def ')[0]
     assert 'pulling = bool((dragging or released)' in body
     assert 'lit = _thermal_live() or bool(submit_topology_btn.value)' in body
-    assert "if pulling and lit and int(state.get('gfn_follow_steps') or 0):" \
+    # A live hand let go keeps its last answer too, wall or no wall: its page
+    # model holds the dragged atom at the cursor (measured: C-C 2.44 A on a
+    # butane drag, tests/test_a_live_release_leaves_the_last_answer_in_the_box.py).
+    assert "if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):" \
         in body
     # Before the raw payload, or it would never be reached.
-    assert body.index('if pulling and lit') < body.index('payload = header')
+    assert body.index('if (pulling and lit or live)') < body.index('payload = header')
 
 
 def test_and_leaves_alone_the_two_cases_where_the_hand_is_the_answer():
@@ -135,7 +138,7 @@ def test_and_leaves_alone_the_two_cases_where_the_hand_is_the_answer():
     there is.
     """
     body = _EDITOR.split('def on_submit_manip_sync(')[1].split('\n    def ')[0]
-    guard = body.split('if pulling and lit and int(')[1].split('\n\n')[0]
+    guard = body.split('if (pulling and lit or live) and int(')[1].split('\n\n')[0]
     assert "state.get('gfn_follow_steps') or 0)" in guard
     # And the count belongs to this grab: it is put back to nought where a
     # follow starts, beside the flag the other half reads.
