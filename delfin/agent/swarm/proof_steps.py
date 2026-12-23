@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import landcheck
+from . import land_base, landcheck
 
 #: The record a builder's proof writes, beside the lander's: ``<tid>.proof``
 #: keeps the two apart under the run's directory.
@@ -113,6 +113,12 @@ def red_and_mutants(wt, base: str, result: dict, pytest_dir, dirs: list[str],
                 part = pytest_dir(Path(mixture), here, "notred", limit=budget,
                                   expect=here)
             except RuntimeError as exc:
+                # A NEW file whose import target is the bundle's own cannot be
+                # collected on the base: that IS red there (land_base).
+                red = land_base.absent_on_base(wt, base, rel, exc)
+                if red:
+                    result.setdefault("red_by_collection", []).append(red)
+                    continue
                 # This file (or its selection) did not run on the base. That is
                 # NOT MEASURED, never "red": the same rule N3 holds for one
                 # dropped case, now applied per file so one uncollectable test
