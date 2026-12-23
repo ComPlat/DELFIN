@@ -22,7 +22,7 @@ def test_broken_bond_row_carries_real_evidence():
 @pytest.mark.xfail(reason="N3: per-pair presence set absorbs a second "
                    "broken bond of the same element pair; fix needs "
                    "per-bond claiming (see the PR text of the invariance track)",
-                   strict=False)
+                   strict=True)
 def test_broken_duplicate_pair_bond_survives_permutation():
     smi_bonds = [(0, 2, 1), (0, 2, 1), (1, 2, 1)]
     rec = _record(smi_bonds, [(0.0, 0.0, 0.0), (1.5, 0.0, 0.0), (2.4, 1.1, 0.0)])

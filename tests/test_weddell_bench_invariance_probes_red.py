@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 
+from conftest import child_env
+
 # One small synthetic metal complex frame, written as xyz text.
 FRAME = """5
 synthetic
@@ -19,9 +21,9 @@ C 0.0 -2.0 0.0
 """
 
 
-def _run_leg(env_value: str) -> str:
+def _run_leg(env_value: str, tmp_path) -> str:
     """Run one switch leg in a fresh subprocess (rule 7: never in-process)."""
-    env = dict(os.environ)
+    env = {**child_env(tmp_path), "PYTHONPATH": os.getcwd()}
     env["WEDDELL2_INVARIANT"] = env_value
     proc = subprocess.run(
         [sys.executable, "-c",
@@ -33,9 +35,9 @@ def _run_leg(env_value: str) -> str:
     return proc.stdout.strip()
 
 
-def test_module_exists_and_probe_transforms_runs() -> None:
+def test_module_exists_and_probe_transforms_runs(tmp_path) -> None:
     """probe_transforms(records) returns a dict of per-transform expectations."""
-    out = _run_leg("0")
+    out = _run_leg("0", tmp_path)
     assert out, "no output from probe_transforms"
     data = json.loads(out)
 
