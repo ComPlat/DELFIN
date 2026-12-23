@@ -8,11 +8,11 @@ something the export cannot carry. After a scan, the options are what
 selector's own label "initial"), a selection that survives the rescan is
 kept, and a scan that discovers nothing leaves the current options alone.
 
-Red on the base for the named reason: there ``ResultsOverviewPanel`` has no
-``_refresh_stage_options`` and ``_on_rescan`` never touches
-``_stage_select.options`` -- the first test fails with the static tuple
-still in place. The selection-kept and empty-scan cases are controls: they
-assert behaviour the change must NOT break, and they pass on both trees.
+Every test here is red on the base for its own named reason: either
+``ResultsOverviewPanel`` never refreshes ``_stage_select.options`` from the
+run (the base has no ``_refresh_stage_options``, so any options assertion
+shows the static tuple), or ``smiles_from_coordinate_block`` does not exist
+there at all.
 
 Input: runs built by the anonymised stand-in fixture (the same .inp/.xyz
 pair the geometry tests use); no cluster, no personal path. The scan thread
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 
 from delfin.analysis import results_overview as ro
@@ -100,13 +101,18 @@ def test_a_run_stage_outside_the_tuple_becomes_selectable(tmp_path,
 
 
 def test_a_selection_surviving_the_rescan_is_kept(tmp_path):
-    """Control: the user's still-valid selection must not be reset.
+    """The refresh offers the discovered stages AND keeps a valid selection.
 
-    Passes on the base (which never touches the selection) and must keep
-    passing -- the refresh may not silently wipe what the author picked.
+    Red on the base at the first assertion: a base rescan never refreshes
+    the options, so they are still the static tuple (it keeps the value
+    only because it never touches the selector at all). The second
+    assertion is what the change must not break on top: a refresh that
+    wipes what the author picked is as useless as a stale list.
     """
     _run(tmp_path, ["ox_step_1", "red_step_1", "red_step_2"])
     panel = _panel(tmp_path)
+    assert tuple(panel._stage_select.options) == (
+        "initial", "ox_step_1", "red_step_1", "red_step_2")
     panel._stage_select._trait_values["value"] = ("ox_step_1", "red_step_1")
     panel._on_rescan()
     assert tuple(panel._stage_select.value) == ("ox_step_1", "red_step_1")
@@ -128,17 +134,20 @@ def test_a_selection_the_rescan_invalidates_falls_back_to_all(tmp_path):
 
 
 def test_an_empty_scan_leaves_the_options_alone(tmp_path):
-    """Control: no runs found must not empty the selector.
+    """Discovery that found stages earlier must not lose an empty rescan.
 
-    An empty options list would leave the user no stages at all -- worse
-    than the fixed list -- so discovery that finds nothing keeps whatever
-    was there. Passes on the base and after the change.
+    Red on the base at the first assertion: there a rescan never discovers
+    anything, so the options after the first (populated) scan are still the
+    static tuple. On the branch the runs are then removed and the empty
+    scan must KEEP the previously discovered list: an empty scan that
+    emptied the selector would leave the author with no stages to pick.
     """
-    panel = _panel(tmp_path)          # empty root: the scan finds nothing
-    before = tuple(panel._stage_select.options)
+    calc = _run(tmp_path, ["ox_step_2"])
+    panel = _panel(tmp_path)
+    assert tuple(panel._stage_select.options) == ("initial", "ox_step_2")
+    shutil.rmtree(calc)
     panel._on_rescan()
-    assert tuple(panel._stage_select.options) == before
-    assert before == tab.STAGE_CHOICES
+    assert tuple(panel._stage_select.options) == ("initial", "ox_step_2")
 
 
 def test_one_unreadable_run_does_not_empty_the_discovery(tmp_path,
@@ -176,6 +185,35 @@ def test_the_discovery_orders_by_delfins_own_stage_order(tmp_path):
     calc = _run(tmp_path, ["red_step_1", "ox_step_2", "ox_step_1"])
     assert ro.stage_ids_for_runs([calc]) == [
         "S0", "ox_step_1", "ox_step_2", "red_step_1"]
+
+
+def test_a_stages_coordinate_text_reaches_the_export_as_smiles(tmp_path):
+    """The geometry-text reader the exports call, pinned case by case.
+
+    ``state_geometries`` hands out a stage's atoms as printed text, and
+    both the XLSX/LaTeX stage columns (``tab._stage_smiles``) and the
+    structure card rebuild the molecule from that text through
+    ``smiles_from_coordinate_block``. Red on the base: the function is not
+    in the base module at all (there it was a tab-private copy).
+    Pinned per case: a clean block gives the canonical SMILES; a truncated
+    atom line and a non-numeric coordinate are skipped, not fatal (the
+    parse guards, whose failure modes differ); a block without any atom
+    line gives None instead of feeding an empty molecule to RDKit; the
+    stage's charge reaches the molecule as its net charge; and the product
+    caller returns a non-empty SMILES for a fixture stage.
+    """
+    clean = "C 0.0 0.0 0.0\nO 1.16 0.0 0.0\nO -1.16 0.0 0.0\n"
+    assert ro.smiles_from_coordinate_block(clean, 0) == "O=C=O"
+    # truncated atom line (3 fields) and non-numeric coordinate: skipped.
+    assert ro.smiles_from_coordinate_block(clean + "C 0.0 0.0\n", 0) == "O=C=O"
+    assert ro.smiles_from_coordinate_block(clean + "C x 0.0 0.0\n", 0) == "O=C=O"
+    # no parseable atom line at all: None, not an RDKit empty-molecule call.
+    assert ro.smiles_from_coordinate_block("nonsense\n\n", 0) is None
+    charged = ro.smiles_from_coordinate_block(clean, 1)
+    from rdkit import Chem
+    assert charged and Chem.GetFormalCharge(Chem.MolFromSmiles(charged)) == 1
+    calc = _run(tmp_path, ["ox_step_2"])
+    assert tab._stage_smiles(calc, "SMILES ox_step_2")
 
 
 def test_the_column_discovery_and_the_selector_share_one_rule(tmp_path):
