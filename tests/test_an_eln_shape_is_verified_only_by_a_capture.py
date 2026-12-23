@@ -106,7 +106,7 @@ def served(person, monkeypatch):
             self.end_headers()
             self.wfile.write(payload)
 
-        do_GET = do_POST = do_DELETE = _dispatch
+        do_GET = do_POST = do_PUT = do_DELETE = _dispatch
 
         def log_message(self, *a):
             pass
@@ -149,7 +149,8 @@ def _created(fake: FakeELN) -> list:
     return [c for c in fake.calls
             if c["method"] == "POST"
             and c["path"] in ("/api/v1/collections", "/api/v1/samples",
-                              "/api/v1/reactions", "/api/v1/attachments")]
+                              "/api/v1/reactions", "/api/v1/research_plans",
+                              "/api/v1/attachments/upload_chunk")]
 
 
 # ---------------------------------------------------------------------------
@@ -340,19 +341,33 @@ def test_the_creates_happen_in_the_probes_own_collection_and_are_removed(
     assert record["probe_collection"].startswith(
         f"delfin-probe-{record['captured'][:10]}"), record["probe_collection"]
     assert [row["what"] for row in record["created"]] == \
-        ["sample", "reaction", "attachment"]
+        ["sample", "reaction", "research_plan", "attachment", "collection"]
     # The collection the probe made is gone from the server again.
     assert {row["id"] for row in fake.own} == before
     assert [row["what"] for row in record["removed"]] == \
-        ["reaction", "sample", "collection"], record["not_removed"]
+        ["reaction", "material", "material", "material", "collection",
+         "sample", "collection"], record["not_removed"]
     assert code == 0, record.get("shapes")
 
-    # The three gated shapes are now verified -- by THESE captures.
-    from delfin.lab import eln_probe
-    for shape in ("reaction.create", "sample.create", "attachment.attach"):
+    # Every gated shape is now verified -- by THESE captures.
+    from delfin.lab import eln_api, eln_probe
+    for shape in eln_api.UNVERIFIED:
         got = eln_probe.verified(shape, [out_dir])
         assert got is not None, (shape, record["shapes"])
         assert got["server_version"] == SERVER
+
+
+@pytest.mark.parametrize("name, runs", [("delfin", True), ("probe", False)])
+def test_an_account_named_like_the_program_can_probe(person, monkeypatch,
+                                                     name, runs):
+    """Its name is in every record ("delfin-probe-..."), and names nobody.
+    Any other name the record would carry is still refused."""
+    monkeypatch.setenv("DELFIN_PERSON", name)
+    if runs:
+        assert _capture_files(_eln_fake.seed_captures(person / "own"))
+    else:
+        with pytest.raises(RuntimeError, match="refusing to write"):
+            _eln_fake.seed_captures(person / "own")
 
 
 def test_what_the_probe_could_not_remove_is_listed_and_printed(
@@ -605,3 +620,10 @@ def test_the_status_lists_every_shape_the_data_names_with_its_reason(
     for shape in eln_api.UNVERIFIED:
         assert after["shapes"][shape]["verified"] is True, after["shapes"]
         assert after["shapes"][shape]["server_version"] == SERVER
+
+
+@pytest.mark.parametrize("shape", ["", "wellplate.creat", "nobody.declared"])
+def test_a_shape_nobody_declared_is_refused(shape, tmp_path):
+    from delfin.lab import eln_write
+    assert "not in eln_api.UNVERIFIED" in eln_write._unverified(
+        shape, [tmp_path], body={"name": "x"})

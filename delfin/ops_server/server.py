@@ -1971,7 +1971,7 @@ def _eln(name: str, arguments: dict) -> str:
 
 def tool_eln_find(collection: str = "", element: str = "samples",
                   query: str = "", max_pages: int = 20, smiles: str = "",
-                  inchikey: str = "") -> str:
+                  inchikey: str = "", in_full: bool = False) -> str:
     """Chemotion ELN read: your collections, one collection's elements, or a STRUCTURE.
 
     ``element="collections"`` (no ``collection``) lists the collections
@@ -1986,6 +1986,11 @@ def tool_eln_find(collection: str = "", element: str = "samples",
     canonicalised (RDKit) to the InChIKey the notebook stores, and a row
     counts as a match only when its own molecule carries that exact key.
     Give one of the two, never both. Nothing is written.
+
+    ``in_full`` reads every match one by one: a list says nothing about a
+    sample's analyses or a reaction's materials, so a question about those
+    ("which samples have no analysis?") needs it. Research plans are listed
+    per collection and cannot be searched.
     """
     args: dict = {"element": element or "samples", "max_pages": max_pages}
     if collection:
@@ -1996,24 +2001,54 @@ def tool_eln_find(collection: str = "", element: str = "samples",
         args["smiles"] = smiles
     if inchikey:
         args["inchikey"] = inchikey
+    if in_full:
+        args["in_full"] = True
     return _eln("eln_find", args)
 
 
 def tool_eln_read(element: str = "samples", id: int = 0) -> str:
-    """Chemotion ELN read: one sample or reaction by id, with its analyses."""
+    """Chemotion ELN read: one sample, reaction or research plan in full."""
     return _eln("eln_read", {"element": element or "samples", "id": id})
 
 
 def tool_eln_pending() -> str:
-    """Chemotion ELN: the drafts waiting for a person's approval."""
+    """Chemotion ELN: the writes waiting for a person's approval, and the
+    approved ones not sent yet (``eln_send`` sends one)."""
     return _eln("eln_pending", {})
 
 
+def _keeps_its_call(fn):
+    """``fn`` with its call kept on the request it files, for ``eln_send``.
+
+    The agent's own dispatch has set the call already when it runs ``fn``.
+    """
+    import functools
+    import inspect
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        from delfin.lab import eln_write
+        if eln_write.CURRENT_CALL.get() is not None:
+            return fn(*args, **kwargs)
+        given = inspect.signature(fn).bind(*args, **kwargs).arguments
+        token = eln_write.CURRENT_CALL.set(
+            (fn.__name__[len("tool_"):], dict(given)))
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            eln_write.CURRENT_CALL.reset(token)
+    return run
+
+
+@_keeps_its_call
 def tool_eln_draft(element: str = "", name: str = "",
                    collection_id: int = 0, materials: str = "",
                    approval: str = "", scheme: str = "",
                    structure: str = "", allow_duplicate: bool = False) -> str:
     """Create ONE element in the Chemotion ELN as a DRAFT.
+
+    A name in a collection and little else; for a structure, amounts, a
+    reaction's materials or any text use ``eln_change``.
 
     ``materials`` is a JSON OBJECT as a string (``{"reactants": [ids]}``).
     ``scheme`` (a reaction drafted from a page or picture) is a JSON
@@ -2063,6 +2098,17 @@ def tool_eln_draft(element: str = "", name: str = "",
     return _eln("eln_draft", args)
 
 
+def tool_eln_send(approval: str = "") -> str:
+    """Send ONE ELN write a person approved, exactly as it was filed.
+
+    ``approval`` is the request id (``eln-...``) and all this takes: the
+    stored call is used, so nothing is typed again. One id, one send. A
+    request that is not approved yet, expired or used is refused, and so is
+    one whose element or file changed since.
+    """
+    return _eln("eln_send", {"approval": approval})
+
+
 def tool_eln_approve(request_id: str = "") -> str:
     """Refused: approving an ELN write is a person's command."""
     return _eln("eln_approve", {"request_id": request_id})
@@ -2096,17 +2142,18 @@ def tool_check_scheme(scheme: str = "") -> str:
     return _dumps(out)
 
 
+@_keeps_its_call
 def tool_eln_attach(path: str = "", element_type: str = "",
                     element_id: int = 0, filename: str = "",
                     approval: str = "") -> str:
-    """Attach ONE file to ONE ELN element, as a DRAFT a person approves.
+    """Attach ONE file to ONE ELN element, after a person's approval.
 
-    ``path`` is a file on this machine (a lab run's export from
-    ``delfin/lab/chemotion.py``, a spectrum). Without ``approval`` the
-    request is filed and the refusal names what would be written, its id and
-    the person's command; with one, the exporter's chunked sequence is sent
-    once. ``element_type`` is the API's own name for the kind (``Sample``,
-    ``Reaction``), because the link request carries it.
+    ``path`` is a file on this machine (a lab run's export, a spectrum). It
+    arrives as a new analysis named after the file; to give it a kind, a text
+    or several files, use ``eln_change`` with ``add_analysis``. Without
+    ``approval`` the request is filed and the refusal names what would be
+    written, its id and the person's command. ``element_type`` is
+    ``Sample``, ``Reaction`` or ``ResearchPlan``.
     """
     args: dict = {}
     for key, value in (("path", path), ("element_type", element_type),
@@ -2116,6 +2163,77 @@ def tool_eln_attach(path: str = "", element_type: str = "",
     if element_id:
         args["element_id"] = element_id
     return _eln("eln_attach", args)
+
+
+@_keeps_its_call
+def tool_eln_change(action: str = "", element: str = "", id: str = "",
+                    collection: str = "", fields: str = "",
+                    files: str = "", from_collection: str = "",
+                    allow_duplicate: bool = False,
+                    approval: str = "") -> str:
+    """Everyday work in the Chemotion ELN, after a person's approval.
+
+    ``action`` with what it needs (``fields`` is a JSON OBJECT as a string):
+
+    * ``create_sample`` (collection): name, smiles, amount "250 mg",
+      real_amount, purity "98 %", density, molarity, solvent, description,
+      external_label, location, cas, melting_point, boiling_point [low, high].
+    * ``create_reaction`` (collection): name, materials, status, temperature
+      "80 °C", duration "16 h", conditions, description, observation,
+      purification, start, stop, tlc_solvents, rf_value. ``materials`` is
+      {"starting_materials", "reactants", "solvents", "products": [...]} and
+      each entry is {"sample_id" or "smiles", name, amount, equivalent,
+      real_amount, reference}. A sample_id takes a portion of that sample.
+    * ``create_research_plan`` (collection): name, text, table {"columns",
+      "rows"}, link_samples, link_reactions.
+    * ``update_sample`` / ``update_reaction`` / ``update_research_plan``
+      (id): the same fields; append_description and append_observation keep
+      the present text; add_materials, and change_materials
+      [{"sample_id", "amount", "real_amount", "equivalent"}]. A plan's
+      text, table and links are added at its end.
+    * ``add_analysis`` (element, id, files): name, kind ("1H NMR", "IR",
+      "MS", "HPLC", ...), text, status, instrument.
+    * ``create_collection``: name; ``collection`` is the one it goes into,
+      left out for one at the top.
+    * ``add_to_collection`` / ``move_to_collection`` (element, id,
+      collection; from_collection for a move).
+
+    ``id`` is one id or a comma list for collections; ``files`` one path or a
+    JSON list. Without ``approval`` nothing is sent: the refusal names every
+    change and the person's command. Nothing here deletes an element.
+    """
+    args: dict = {"action": action, "element": element,
+                  "collection": collection,
+                  "from_collection": from_collection}
+    if fields:
+        try:
+            args["fields"] = (fields if isinstance(fields, dict)
+                              else json.loads(fields))
+        except ValueError as exc:
+            return _dumps({"error": f"fields must be a JSON object: {exc}",
+                           "code": "bad_fields"})
+    if files:
+        args["files"] = _list_argument(files)
+    if id:
+        args["id"] = [part.strip() for part in
+                      str(id).strip("[] ").split(",") if part.strip()]
+    if allow_duplicate:
+        args["allow_duplicate"] = True
+    if approval:
+        args["approval"] = approval
+    return _eln("eln_change", args)
+
+
+def _list_argument(value) -> list:
+    """One path, or a JSON list of them, as a list."""
+    if isinstance(value, list):
+        return value
+    if str(value).lstrip().startswith("["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return [value]
 
 
 def tool_eln_upload_run(run_id: str = "", collection_id: int = 1,
@@ -2534,6 +2652,8 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="eln_pending")(_safe("eln_pending", tool_eln_pending))
     mcp.tool(name="eln_draft")(_safe("eln_draft", tool_eln_draft))
     mcp.tool(name="eln_attach")(_safe("eln_attach", tool_eln_attach))
+    mcp.tool(name="eln_change")(_safe("eln_change", tool_eln_change))
+    mcp.tool(name="eln_send")(_safe("eln_send", tool_eln_send))
     mcp.tool(name="eln_approve")(_safe("eln_approve", tool_eln_approve))
     mcp.tool(name="eln_upload_run")(_safe("eln_upload_run",
                                           tool_eln_upload_run))
