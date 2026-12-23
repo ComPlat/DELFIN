@@ -45,6 +45,25 @@ each green against an older `main`, together broke a test on `main`).
 | `dependency review` | dependency-review.yml | no dependency with a high-severity advisory is added |
 | `window and service` | tui.yml | the terminal window and the agent service it talks to |
 
+On a pull request, `tests (py3.11)` checks a SELECTION of the fast suite:
+the test files the change can reach (`.github/ci/select_tests.py`, taken
+from the base commit, so a pull request cannot loosen it), plus an
+always-run set (`.github/ci/always-run.txt`, tests that walk the
+repository, tests of modules that read the package's sources). A change it
+cannot judge runs the full suite: a `conftest.py`, the build and dependency
+files, `.github/`, `tests/support/`, a file a conftest loads or names, a
+non-Python file no Python file names, a selection that would carry most of
+the suite anyway, any error. The check verifies that every selected test
+ran exactly once and passed, and its summary says whether it ran a
+selection (with its count against the collected suite) or the full suite.
+The trade-off: the selection does not follow a function-level import inside
+the package, so a test reached only that way is not run on the pull
+request. Every push to `main`, every batch pull request (head branch
+`batch/*`, the merge train's combination of several pull requests), every
+merge-queue group, the nightly and a manual dispatch run the full suite, and the check refuses a selection on
+those events, so such a miss turns `main` red right after the merge rather
+than passing unseen.
+
 A pull request's side workflows (codeql, dependency review, packaging,
 tui, audit, Windows launcher) do no work while it is a draft and start when
 it is marked ready, as ci.yml does; a check skipped that way counts as
