@@ -68,9 +68,10 @@ def test_the_shipped_file_loads_18_rules_in_file_order():
         "truncation, not a smaller collection")
     assert rules[0].comment.startswith("Aromatischer 6-Ring"), (
         "file order: the first written rule is first returned")
-    assert rules[0].line_number == 4, (
-        "the shipped file has three header comment lines; the first rule "
-        "is line 4, numbered as the file reads")
+    assert rules[0].line_number == 7, (
+        "the shipped file has six header comment lines (three describing "
+        "the format, three declaring the checked rule count); the first "
+        "rule is line 7, numbered as the file reads")
     assert rules[-1].comment.startswith("Aliphatisches"), (
         "file order keeps the written order; a sorted load would move it")
 
@@ -193,13 +194,20 @@ def test_the_control_character_boundaries_are_exact(tmp_path):
     c1.write_bytes(b"[#8]~c\xc2\x9f~[#8]\n")
     with pytest.raises(err):
         load(c1)
-    # 160 (U+00A0) accepted: the swap ``ord(c) > 160`` would accept 160,
-    # and ``< 160`` to ``<= 160`` would refuse it.  Also UTF-8 encoded.
+    # 160 (U+00A0) is NOT a control character here: the C1 window ends
+    # below it. RDKit cannot read a SMARTS with a non-breaking space in
+    # it, so the loader refuses the line all the same -- for being an
+    # unreadable pattern, which is the other refusal this loader has. The
+    # boundary is pinned by WHICH refusal comes back: a swap of ``< 160``
+    # to ``<= 160`` answers "control character" instead.
     nbsp = tmp_path / "nbsp.txt"
-    nbsp.write_bytes("[#8]~c\xa0~[#8]\n".encode("utf-8"))
-    assert load(nbsp) == ["[#8]~c\xa0~[#8]"], (
-        "160 is printable -- a swap of ``>= 160`` to ``> 160`` would "
-        "accept 160, and ``< 160`` to ``<= 160`` would refuse it")
+    nbsp.write_bytes(("[#8]~c" + chr(160) + "~[#8]\n").encode("utf-8"))
+    with pytest.raises(err) as nbsp_error:
+        load(nbsp)
+    assert "control character" not in str(nbsp_error.value), (
+        "160 is outside the C1 window; refusing it as a control character "
+        "would be the mutated boundary")
+    assert "cannot read this pattern" in str(nbsp_error.value)
 
 
 def test_a_missing_file_is_refused_not_none(tmp_path):
@@ -234,12 +242,35 @@ def test_loaded_order_is_deterministic_across_two_loads():
 
 
 def test_the_registry_iterates_sorted_while_the_file_keeps_its_order():
-    """Two orders, two jobs: the registry sorts, the file stays as written."""
-    from delfin.chemdarwin.registry import OPERATORS
-    assert sorted(OPERATORS) == sorted(OPERATORS.keys())
-    file_order = [r.comment for r in _rules().SHIPPED_ORGANIC_RULES]
-    assert file_order != sorted(file_order), (
-        "the shipped file's order is the written order, not a sorted one")
+    """Two orders, two jobs: a run sorts its operators, the file does not.
+
+    The earlier form compared ``sorted(OPERATORS)`` with
+    ``sorted(OPERATORS.keys())`` -- the same list twice, true whatever the
+    registry does. What the claim is about is the ORDER A RUN RECORDS, so
+    that is what this builds: a run over rules registered from a file whose
+    written order is not the sorted one.
+    """
+    from delfin.chemdarwin.registry import unregister_operator
+    from delfin.chemdarwin.run import Run, RunConfig
+    rules_module = _rules()
+    rule_file = Path(rules_module.__file__).parent / "rules" / "organic.txt"
+    names = rules_module.register_rule_file(rule_file)
+    try:
+        file_order = [r.comment for r in rules_module.SHIPPED_ORGANIC_RULES]
+        assert file_order != sorted(file_order), (
+            "the shipped file's order is the written order, not a sorted "
+            "one -- without that this test could not tell them apart")
+        assert names == file_order, "the loader keeps the file's order"
+        run = Run(RunConfig(seed=1, budget=2, oracle="qed", seeds=["CCO"],
+                            operators=list(names)))
+        assert run.operator_names == sorted(names), (
+            "the run records its operators in one fixed order, whatever "
+            "order they were asked for")
+        assert run.operator_names != names, (
+            "and that order is NOT the order they came in")
+    finally:
+        for name in names:
+            unregister_operator(name)
 
 
 def test_registered_rule_runs_through_the_product_operator():
@@ -248,15 +279,45 @@ def test_registered_rule_runs_through_the_product_operator():
     from delfin.chemdarwin.types import Candidate
     rules_module = _rules()
     rule_file = Path(rules_module.__file__).parent / "rules" / "organic.txt"
+    from delfin.chemdarwin.registry import unregister_operator
     names = rules_module.register_rule_file(rule_file)
-    nitro = "Aromat-CH -> Nitro"
-    assert nitro in OPERATORS
-    op = OPERATORS[nitro]()
-    outcome = op.apply([Candidate("c1ccccc1", ("seed",))], random.Random(1))
-    kept = [c.smiles for c in outcome.candidates]
-    assert "c1ccccc1" not in kept, "the parent is never its own offspring"
-    assert all(c for c in kept)
-    del OPERATORS[nitro]
+    try:
+        nitro = "Aromat-CH -> Nitro"
+        assert nitro in OPERATORS
+        op = OPERATORS[nitro]()
+        outcome = op.apply([Candidate("c1ccccc1", ("seed",))],
+                           random.Random(1))
+        kept = [c.smiles for c in outcome.candidates]
+        # Non-empty first: with only the two assertions that followed, an
+        # operator that always failed passed this test -- both hold
+        # vacuously for an empty list.
+        assert kept, f"the rule produced nothing: {outcome.reason}"
+        assert "c1ccccc1" not in kept, "the parent is never its own offspring"
+        assert all(c for c in kept)
+        # And the module's claim is about EVERY shipped rule, not this one:
+        # each registered rule is applied to a seed it can act on, and each
+        # either yields candidates or says why not.
+        seeds = [Candidate("c1ccc(O)cc1", ("seed",)),
+                 Candidate("CCCC(=O)O", ("seed",)),
+                 Candidate("c1ccccc1", ("seed",))]
+        produced = 0
+        for name in names:
+            for seed in seeds:
+                result = OPERATORS[name]().apply([seed], random.Random(7))
+                assert result.candidates or result.reason, (
+                    f"{name} answered with neither products nor a reason")
+                if result.candidates:
+                    produced += 1
+                    break
+        assert produced >= len(names) // 2, (
+            f"only {produced} of {len(names)} shipped rules produced "
+            f"anything on three ordinary seeds")
+    finally:
+        # Everything this test registered comes out again: the registry is
+        # process-global, and leaving 17 rule operators in it changed what
+        # every later test in the session saw.
+        for name in names:
+            unregister_operator(name)
 
 
 def test_forbidden_and_protected_ship_as_data():

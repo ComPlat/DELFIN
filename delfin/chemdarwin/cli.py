@@ -301,9 +301,10 @@ def run_cli(argv: list[str]) -> int:
         # Registered inside the try so a rule file's refusals — a path that
         # does not exist, a malformed line, a duplicate operator name — reach
         # the command line's answer like every other argument mistake.
+        registered: list[str] = []
         if args.rules:
             from .rules import register_rule_file
-            register_rule_file(args.rules)
+            registered = register_rule_file(args.rules)
         run = Run(config)
     except (KeyError, ValueError) as exc:
         # A name the registry does not hold (KeyError) or a value the config
@@ -340,7 +341,17 @@ def run_cli(argv: list[str]) -> int:
         except ManifestError as exc:
             print(f"REFUSED: {exc}", file=sys.stderr)
             return 4
-    record = run.execute()
+    try:
+        record = run.execute()
+    finally:
+        # Registered FOR THIS RUN, as the flag says. The registry is
+        # process-global, so without this a second run in the same
+        # process -- a test, a notebook, a dashboard session -- silently
+        # kept the first run's rule operators even with no --rules at all.
+        if registered:
+            from .registry import unregister_operator
+            for name in registered:
+                unregister_operator(name)
     if campaign is not None:
         # The record testifies to the manifest it ran under: the digest for
         # byte comparison, the full manifest so a later refusal can NAME the

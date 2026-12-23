@@ -269,6 +269,17 @@ class Run:
             self.operator_names = sorted(
                 name for name in _operator_names() if _fits(name)
             )
+        if not self.operator_names:
+            # An empty set means there is nothing to breed WITH, and the
+            # run used to discover that only in _breed(), after the seeds
+            # had been measured: with a binary oracle those evaluations are
+            # real time and real money, spent on a run that then died with
+            # "empty range for randrange()" and no finished record.
+            raise ValueError(
+                "a run needs at least one operator to breed with; "
+                + ("the operator list is empty"
+                   if config.operators is not None else
+                   "no registered operator fits this run's parent budget"))
         self.population: list[Scored] = []
         self.generations: list[dict] = []
         self.failures: list[dict] = []

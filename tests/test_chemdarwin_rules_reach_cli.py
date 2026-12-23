@@ -3,7 +3,8 @@
 RED ON ORIGIN/MAIN: ``build_parser`` there has no ``--rules`` argument, so
 ``parse_args`` exits 2 -- the flag does not exist. On the branch it parses,
 and a run with ``--rules`` registers the file's operators (shown by the run
-record's ``operators`` list, which the record writes in file order).
+record's ``operators`` list, which a run writes in one fixed order -- sorted,
+not the file's order; see test_chemdarwin_rules.py for that distinction).
 
 The control case parses ``--oracle`` on both sides: it passes on the base,
 showing a failure here is the missing flag, not the environment.
@@ -54,3 +55,9 @@ def test_a_run_with_rules_registers_the_file(tmp_path):
     assert "probe:cli_rules" in record["operators"], (
         "the run record's operators list names what --rules registered, "
         "so the flag is wired to the run and not parsed and dropped")
+    assert record["operators"] == sorted(record["operators"]), (
+        "a run records its operators in one fixed order")
+    from delfin.chemdarwin.registry import OPERATORS
+    assert "probe:cli_rules" not in OPERATORS, (
+        "the flag registers FOR THIS RUN: an operator left in the "
+        "process-global registry would join every later run in it")
