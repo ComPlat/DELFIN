@@ -71,24 +71,33 @@ FA2_MACROCYCLE_MIN = 9   # a ring of this many atoms or more is a macrocycle (po
 
 
 def fa2_ring_planarity_judged(m, ring) -> bool:
-    """A ring the SMILES calls aromatic is held to planarity unless it is a macrocycle (more than
-    eight atoms: the inner ring of a porphyrin ruffles) or a metal binds it through part of its
-    atoms.  Tropylium, azulene and the other seven- and eight-membered aromatics stay judged."""
-    return len(ring) < FA2_MACROCYCLE_MIN and not fa2_partial_hapto(m, ring)
+    """A ring the SMILES calls aromatic is held to planarity unless
+    * it is a macrocycle (more than eight atoms: the inner ring of a porphyrin ruffles), or
+    * it has seven or eight atoms and a heteroatom: there a heteroatom gives a lone pair, which
+      makes eight pi electrons and a boat (azepine, oxepine, a dibenzo-dioxaphosphepine that a
+      valence model draws aromatic); the carbocycles tropylium and azulene stay judged, or
+    * a metal binds it through part of its atoms."""
+    if len(ring) >= FA2_MACROCYCLE_MIN or fa2_partial_hapto(m, ring):
+        return False
+    return len(ring) <= 6 or all(m.GetAtomWithIdx(int(i)).GetSymbol() == "C" for i in ring)
 
 
 def fa2_ring_is_flat(m, ring, dbl) -> bool:
     """Flat by the SMILES: every ring atom aromatic, or every ring atom on a double bond, or every
     ring atom sp2 (maleimide N, a conjugated ring that no Kekule form makes aromatic).  A
     two-coordinate S/Se/Te counts only in an aromatic ring: its ~100 degree angle folds a
-    non-aromatic ring (thianthrene, phenothiazine)."""
+    non-aromatic ring (thianthrene, phenothiazine); so do two lone-pair atoms (phenoxazine)."""
     from rdkit import Chem
     atoms = [m.GetAtomWithIdx(i) for i in ring]
     if all(a.GetIsAromatic() for a in atoms) or all(i in dbl for i in ring):
         return True
     if any(a.GetSymbol() in ("S", "Se", "Te") and a.GetDegree() + a.GetTotalNumHs() <= 2 for a in atoms):
         return False
-    return all(a.GetHybridization() == Chem.HybridizationType.SP2 for a in atoms)
+    if not all(a.GetHybridization() == Chem.HybridizationType.SP2 for a in atoms):
+        return False
+    # atoms that are sp2 only through a lone pair (no double bond of their own): one keeps the ring
+    # flat (maleimide, acridone); two make a 4n ring that folds (phenoxazine, dihydrophenazine)
+    return sum(1 for a in atoms if a.GetIdx() not in dbl) <= 1
 
 
 def fa2_fallback_map(syms, P, smiles, m):
@@ -109,12 +118,30 @@ def fa2_fallback_map(syms, P, smiles, m):
 
 
 def fa2_group_has_metal_bound_carbon(m, smiles_idxs) -> bool:
-    """True when the SMILES bonds at least one carbon of the group to a metal."""
-    for i in smiles_idxs:
-        a = m.GetAtomWithIdx(int(i))
-        if a.GetSymbol() == "C" and any(_fa2_is_metal(nb.GetSymbol()) for nb in a.GetNeighbors()):
-            return True
-    return False
+    """True when the SMILES bonds at least one carbon of the group to a metal -- or one of its
+    carbons is, in the ligand graph without the metal bonds, equivalent to a metal-bound carbon:
+    a detached ring has lost exactly those bonds, so a mapping may put it on its twin (the free
+    phenyl rings of an eta-6 bound tetraphenylborate)."""
+    def bound(a):
+        return a.GetSymbol() == "C" and any(_fa2_is_metal(nb.GetSymbol()) for nb in a.GetNeighbors())
+    group = [int(i) for i in smiles_idxs]
+    if any(bound(m.GetAtomWithIdx(i)) for i in group):
+        return True
+    try:
+        from rdkit import Chem
+        rw = Chem.RWMol(m)
+        for b in list(rw.GetBonds()):
+            if _fa2_is_metal(b.GetBeginAtom().GetSymbol()) or _fa2_is_metal(b.GetEndAtom().GetSymbol()):
+                rw.RemoveBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+        for a in rw.GetAtoms():                       # equivalence of the bare ligand skeleton only
+            a.SetFormalCharge(0); a.SetNoImplicit(True); a.SetNumExplicitHs(0); a.SetIsAromatic(False)
+        for b in rw.GetBonds():
+            b.SetBondType(Chem.BondType.SINGLE); b.SetIsAromatic(False)
+        rank = list(Chem.CanonicalRankAtoms(rw, breakTies=False))
+    except Exception:
+        return True                                   # equivalence unknown: the geometric reading stands
+    twins = {rank[a.GetIdx()] for a in m.GetAtoms() if bound(a)}
+    return any(rank[i] in twins for i in group)
 
 
 def fa2_never_bound_group(syms, P, smiles, frame_idxs) -> bool:

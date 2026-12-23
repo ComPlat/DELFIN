@@ -240,7 +240,7 @@ def test_partial_eta_coordination_and_macrocycles_carry_no_planarity_demand():
         assert FA2.fa2_partial_hapto(aryl, r) is False     # sigma aryl and pyridine: one atom each
     seven = Chem.MolFromSmiles("c1ccc2c(c1)C=Cc1ccccc1N2")
     azepine = next(r for r in FA2.fa2_organic_rings(seven) if len(r) == 7)
-    assert FA2.fa2_ring_planarity_judged(seven, azepine) is True      # seven atoms: still judged
+    assert FA2.fa2_ring_planarity_judged(seven, azepine) is False     # a seven-ring with a lone-pair atom: a boat
     assert FA2.fa2_ring_planarity_judged(seven, range(FA2.FA2_MACROCYCLE_MIN)) is False
 
 
@@ -433,3 +433,27 @@ def test_an_aryl_ether_oxygen_is_judged_near_117_degrees_and_a_hydroxyl_near_109
     syms, P = fa2t_anisole(90.0)                                       # crushed: 27 degrees off 117
     assert "smiles_hyb-angle" in fa2t_kinds(fa2t_hard_findings(syms, P, "COc1ccccc1", monkeypatch, "0"))
     assert "smiles_hyb-angle" in fa2t_kinds(fa2t_hard_findings(syms, P, "COc1ccccc1", monkeypatch, "1"))
+
+
+def test_second_review_step_heteroatom_seven_rings_folding_sp2_rings_and_twin_rings():
+    # a seven-ring with heteroatoms that a valence model draws aromatic is a twisted biaryl, not a flat ring
+    phosphepine = Chem.MolFromSmiles("CP1Oc2ccccc2-c2ccccc2O1")
+    seven = next(r for r in FA2.fa2_organic_rings(phosphepine) if len(r) == 7)
+    assert FA2.fa2_ring_planarity_judged(phosphepine, seven) is False
+    azulene = Chem.MolFromSmiles("c1ccc2cccc2cc1")
+    assert all(FA2.fa2_ring_planarity_judged(azulene, r) for r in FA2.fa2_organic_rings(azulene))
+    # two lone-pair atoms fold a ring of sp2 atoms (phenoxazine); one does not (maleimide, see above)
+    assert ("C", "C", "C", "C", "N", "O") not in FA2.fa2_flat_ring_kinds("c1ccc2c(c1)Nc1ccccc1O2")
+    assert ("C", "C", "C", "C", "S", "S") not in FA2.fa2_flat_ring_kinds("c1ccc2c(c1)Sc1ccccc1S2")
+    # the free phenyl of a biphenyl whose other ring is eta-6 bound is the bound ring's twin once the
+    # metal bonds are gone: a detached ring mapped onto it must not be read as never bound
+    twin = Chem.MolFromSmiles(
+        "[O+]#[C][Cr]12345([C]#[O+])([C]#[O+])<-[CH]6=[CH]->1[CH]->2=[CH]->3[CH]->4=[C]->56C1=CC=CC=C1")
+    free = [a.GetIdx() for a in twin.GetAtoms() if a.GetSymbol() == "C" and a.GetIsAromatic()
+            and not any(nb.GetSymbol() == "Cr" for nb in a.GetNeighbors())]
+    assert len(free) == 6 and FA2.fa2_group_has_metal_bound_carbon(twin, free) is True
+    methyl = Chem.MolFromSmiles(
+        "[O+]#[C][Cr]12345([C]#[O+])([C]#[O+])<-[CH]6=[CH]->1[CH]->2=[CH]->3[CH]->4=[C]->56C1CC1")
+    ring3 = [a.GetIdx() for a in methyl.GetAtoms() if a.IsInRingSize(3) and a.GetSymbol() == "C"
+             and not any(nb.GetSymbol() == "Cr" for nb in a.GetNeighbors())]
+    assert FA2.fa2_group_has_metal_bound_carbon(methyl, ring3[-2:]) is False   # cyclopropyl CH2: no twin of a bound carbon
