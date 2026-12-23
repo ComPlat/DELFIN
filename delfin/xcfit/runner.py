@@ -21,14 +21,22 @@ def score(reactions, results):
         if missing:
             rows.append({**row, "status": "failed", "failed_species": missing})
             continue
-        prediction = (
-            math.fsum(
-                coeff * results[key]["energy_hartree"]
-                for key, coeff in reaction["stoichiometry"].items()
+        try:
+            prediction = (
+                math.fsum(
+                    coeff * results[key]["energy_hartree"]
+                    for key, coeff in reaction["stoichiometry"].items()
+                )
+                * HARTREE_TO_KCAL_MOL
             )
-            * HARTREE_TO_KCAL_MOL
-        )
-        error = prediction - reaction["reference_kcal_mol"]
+            error = prediction - reaction["reference_kcal_mol"]
+            if not math.isfinite(prediction) or not math.isfinite(error):
+                raise ValueError("Nonfinite reaction energy or error")
+        except (ValueError, OverflowError) as exc:
+            rows.append(
+                {**row, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            )
+            continue
         rows.append(
             {
                 **row,
@@ -42,17 +50,19 @@ def score(reactions, results):
     # Never reward failed calculations by silently dropping difficult reactions.
     metrics = None
     if complete:
-        subsets = sorted({row["subset"] for row in rows})
+        subsets = {}
+        for row in rows:
+            subsets.setdefault(row["subset"], []).append(row)
         metrics = {
-            "mae_kcal_mol": math.fsum(abs(r["error_kcal_mol"]) for r in rows)
-            / len(rows),
+            "mae_kcal_mol": math.fsum(
+                abs(r["error_kcal_mol"]) / len(rows) for r in rows
+            ),
             "max_abs_error_kcal_mol": max(abs(r["error_kcal_mol"]) for r in rows),
             "subset_mae_kcal_mol": {
                 subset: math.fsum(
-                    abs(r["error_kcal_mol"]) for r in rows if r["subset"] == subset
+                    abs(r["error_kcal_mol"]) / len(subset_rows) for r in subset_rows
                 )
-                / sum(r["subset"] == subset for r in rows)
-                for subset in subsets
+                for subset, subset_rows in sorted(subsets.items())
             },
         }
     return rows, metrics
@@ -90,10 +100,15 @@ def run(
         progress=progress,
     )
     rows, metrics = score(reactions, results)
+    scoring_error = None
     if metrics is not None and "benchmark" in dataset:
         from .benchmark import weighted_metrics
 
-        metrics["benchmark"] = weighted_metrics(rows, dataset["benchmark"])
+        try:
+            metrics["benchmark"] = weighted_metrics(rows, dataset["benchmark"])
+        except (ValueError, OverflowError) as exc:
+            scoring_error = f"{type(exc).__name__}: {exc}"
+            metrics = None
     from .trials import implementation_digest
 
     implementation = implementation_digest()
@@ -115,6 +130,7 @@ def run(
         "species": results,
         "reactions": rows,
         "metrics": metrics,
+        **({"scoring_error": scoring_error} if scoring_error is not None else {}),
         "cost": {
             "wall_seconds": time.perf_counter() - start,
             "species_requested": len(needed),

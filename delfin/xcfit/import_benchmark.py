@@ -12,19 +12,18 @@ import io
 import json
 from pathlib import Path
 
-from .schema import label, read_json, validate_dataset
+from .schema import label, parse_json, read_json, validate_dataset
 
 
 def import_dataset(reactions_path, species_path, *, name, source, benchmark=None):
     label(source, "benchmark source")
     paths = {"reactions": Path(reactions_path), "species": Path(species_path)}
+    # Hash and parse the same captured bytes even if a producer replaces a file.
+    payloads = {key: path.read_bytes() for key, path in paths.items()}
     hashes = {
-        key: hashlib.sha256(path.read_bytes()).hexdigest()
-        for key, path in paths.items()
+        key: hashlib.sha256(payload).hexdigest() for key, payload in payloads.items()
     }
-    reader = csv.DictReader(
-        io.StringIO(paths["reactions"].read_text(encoding="utf-8-sig"))
-    )
+    reader = csv.DictReader(io.StringIO(payloads["reactions"].decode("utf-8-sig")))
     columns = {"id", "subset", "split", "stoichiometry", "reference_kcal_mol"}
     if (
         reader.fieldnames is None
@@ -58,7 +57,7 @@ def import_dataset(reactions_path, species_path, *, name, source, benchmark=None
         "schema_version": 1,
         "name": name,
         "source": f"{source}; imported source SHA-256: {json.dumps(hashes, sort_keys=True)}",
-        "species": read_json(paths["species"]),
+        "species": parse_json(payloads["species"]),
         "reactions": reactions,
     }
     if benchmark is not None:

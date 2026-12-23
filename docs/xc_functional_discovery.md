@@ -224,7 +224,9 @@ python -m delfin.xcfit.import_benchmark --reactions reactions.csv \
 Die CSV besitzt genau `id,subset,split,stoichiometry,reference_kcal_mol`.
 `stoichiometry` ist ein korrekt CSV-quotiertes JSON-Objekt. `species.json`
 verwendet die vorhandenen Atom-/Ladungs-/Spin-/Gruppenverträge. Quelldatei-Hashes
-werden festgehalten; Split-Leakage wird wie bei nativen Datensätzen abgewiesen.
+werden aus exakt denselben einmal eingelesenen Bytes gebildet, die der Import
+verarbeitet; eine zwischenzeitliche Dateiänderung vermischt keine Datenstände.
+Split-Leakage wird wie bei nativen Datensätzen abgewiesen.
 Dies ist ein Import kuratierter Tabellen, kein automatischer Download oder
 Parser aller historischen GMTKN55-Rohformate. Referenzdaten, chemische Zustände
 und eine vollständige Abdeckungsprüfung bleiben separat zu kuratieren.
@@ -244,3 +246,8 @@ Methodischer Bezug zur Kombination von Bedingungen und numerischer Stabilität:
 https://arxiv.org/abs/2008.03374 (r²SCAN). Symbolische Optimierung nach
 https://arxiv.org/abs/2203.02540 bleibt ein nächster Schritt; dieser Ausbau
 implementiert noch keinen autonomen Suchlauf oder persistenten Dichtecache.
+
+Nichtendliche Reaktionsenergien oder Fehler sowie überlaufende gewichtete
+Metriken führen zu einem fehlgeschlagenen Versuch ohne Gesamtscore. Vorhandene
+Molekülergebnisse bleiben im Bericht erhalten; boolesche Werte werden nicht als
+Energien akzeptiert.

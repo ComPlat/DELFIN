@@ -288,3 +288,28 @@ def test_real_numerical_trial_through_delphin_application(tmp_path, monkeypatch)
     assert report["evaluation"]["species"]["h2_a"]["candidate_scf_converged"] is True
     assert report["evaluation"]["species"]["h2_a"]["energy_hartree"] < -1
     assert report["proposal_id"] == "pbe-control"
+
+
+def test_nonfinite_reaction_cannot_be_a_complete_trial(dataset):
+    dataset["reactions"][0]["stoichiometry"] = {"h2_a": 1e308}
+    result = run(
+        dataset,
+        Candidate("pbe", "libxc"),
+        Settings(),
+        evaluator=lambda *a: {"status": "ok", "energy_hartree": 2.0},
+    )
+    assert result["status"] == "failed"
+    assert result["metrics"] is None
+    assert result["reactions"][0]["status"] == "failed"
+    json.dumps(result, allow_nan=False)
+
+
+def test_boolean_energy_is_not_a_valid_evaluator_result(dataset):
+    result = run(
+        dataset,
+        Candidate("pbe", "libxc"),
+        Settings(),
+        evaluator=lambda *a: {"status": "ok", "energy_hartree": True},
+    )
+    assert result["status"] == "failed"
+    assert result["metrics"] is None

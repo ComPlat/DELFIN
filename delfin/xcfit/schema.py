@@ -19,7 +19,9 @@ def digest(value):
     ).hexdigest()
 
 
-def read_json(path):
+def parse_json(payload):
+    """Parse one captured JSON payload, rejecting duplicate object keys."""
+
     def pairs(items):
         result = {}
         for key, value in items:
@@ -28,7 +30,11 @@ def read_json(path):
             result[key] = value
         return result
 
-    return json.loads(Path(path).read_text(), object_pairs_hook=pairs)
+    return json.loads(payload, object_pairs_hook=pairs)
+
+
+def read_json(path):
+    return parse_json(Path(path).read_text())
 
 
 def fields(data, required, optional=()):

@@ -37,7 +37,11 @@ def evaluate_safe(species, candidate, settings, evaluator=None):
     start = time.perf_counter()
     try:
         result = evaluator(species, candidate, settings)
-        if result.get("status") != "ok" or not math.isfinite(result["energy_hartree"]):
+        if (
+            result.get("status") != "ok"
+            or isinstance(result.get("energy_hartree"), bool)
+            or not math.isfinite(result["energy_hartree"])
+        ):
             raise ValueError("Evaluator returned an invalid energy result")
         return result
     except Exception as exc:
