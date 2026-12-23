@@ -268,8 +268,15 @@ class RuleSetMorphingOperator:
         # carried all three parents' provenance, including partners that
         # took no part in its rule: a one-reactant mutation of ethanol
         # claimed a benzene and a propane ancestor.
-        by_partner = {canonical(p.smiles) or p.smiles: p
-                      for p in partner_parents}
+        # First instance wins, matching the product deduplication, which
+        # keeps the first route to a molecule: two parents that ARE the
+        # same molecule cannot be told apart by what the engine reports
+        # (it reports SMILES), so a last-one-wins map handed a product of
+        # the first instance the second instance's history.
+        by_partner: dict[str, Candidate] = {}
+        for parent in partner_parents:
+            by_partner.setdefault(canonical(parent.smiles) or parent.smiles,
+                                  parent)
         seen: set[str] = set()
         kept: list[Candidate] = []
         for smiles, _mol in result.products:
