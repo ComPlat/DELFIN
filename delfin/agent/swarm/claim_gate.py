@@ -31,27 +31,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-#: Path prefixes the safety frame lives in. A spec that claims one as a UI
-#: change owes a test that drives a page, not one that builds an object.
-UI_PATHS = ("delfin/dashboard/", "delfin/voila_assets/", "tui/",
-            "scripts/page_check.py")
-
-#: The words a report uses when it claims what a PERSON sees or does. Taken
-#: from this repository's own page tests, which say "measured in the real
-#: page", name "the agent tab"/"the sidebar"/"the button", and check what
-#: "the terminal" shows. Matched as whole words, so "day" is not "page".
-UI_WORDS = ("page", "pages", "browser", "tab", "tabs", "sidebar", "button",
-            "menu", "widget", "dashboard", "click", "clicks", "screen",
-            "terminal", "panel", "dialog", "window")
-
-#: How a test drives a page or a TUI rather than calling the code behind it:
-#: the repository's own driver, a browser automation library, or the terminal
-#: session's own channel. A test that imports a dashboard module and builds a
-#: widget matches none of these, which is exactly the gap: the object exists,
-#: and nothing paints it.
-PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
-                r"\bchromium\b", r"\badbrowser\b", r"pyppeteer",
-                r"\bpty\b", r"\bpexpect\b", r"tmux", r"\bxdotool\b")
+#: The UI rule (what a page claim is, what drives a page, what proves a moved
+#: render) is :mod:`.ui_proof`'s, imported, never copied: the class-4c answer
+#: below IS ``ui_proof.findings``, so the integrate-stage end and the land-test
+#: judge a UI claim with the same rule, render-equality proof included.
+from . import ui_proof
+from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
+                       drives_a_page, is_ui_path, ui_claims)
 
 #: The verbs and numbers a PR body claims a measurement with. Each needs the
 #: duty's own record behind it, or it is a claim nobody measured.
@@ -123,46 +109,6 @@ def negated(line: str, at: int) -> bool:
     return bool(hits) and len(clause[hits[-1].end():].split()) <= 3
 
 
-def ui_claims(text: str) -> list[str]:
-    """The UI behaviours a ``scratch/PR.md`` claims, one phrase each.
-
-    Input: the text of PR.md. Output: the sentences that say what a PERSON
-    SEES or DOES on a dashboard page or in the terminal UI -- the words this
-    repository's own page tests use for that claim. A sentence with no such
-    word is not a UI claim and is not returned.
-
-    Why a text rule and not a diff rule: whether a change reaches a page is
-    measured by DRIVING the page, and only the branch's own report says what
-    it claims about one. A lander answered "SHOULD LAND: YES" for a bundle
-    whose central functions were missing while every test it ran passed on
-    the Python side alone (2026-12-07); the claim was in the report and no
-    test drove it.
-    """
-    out: list[str] = []
-    for sentence in re.split(r"(?<=[.!?])\s+|\n{1,}", text or ""):
-        s = sentence.strip(" \t*-#>|")
-        if len(s) < 12:
-            continue
-        if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", s, re.I) for w in UI_WORDS):
-            out.append(s)
-    return out
-
-
-def drives_a_page(text: str) -> bool:
-    """Whether the source of a test file drives a page or a TUI, not just code."""
-    return any(re.search(p, text or "", re.I) for p in PAGE_DRIVERS)
-
-
-def is_ui_path(path: str) -> bool:
-    """Whether *path* (repository-relative) is read by a person on a screen.
-
-    The Python modules of the dashboard are UI paths as much as its static
-    assets: this dashboard builds its pages in Python, so a change to a
-    panel's module is a change to what a person sees.
-    """
-    return any(path == p or path.startswith(p) for p in UI_PATHS)
-
-
 def _read_pr(wt) -> tuple[str, bool]:
     """``(text, present)`` for scratch/PR.md; ``("", False)`` when absent."""
     from . import member_files
@@ -213,46 +159,6 @@ def _count_and_verb_claims(text: str, record: dict) -> list[dict]:
     return out
 
 
-def _ui_claims_unproven(wt, base: str, rev: str) -> tuple[list[str], str]:
-    """The UI claims nothing in the bundle drives (class 4c).
-
-    Returns ``(lines, why)``, ``why`` non-empty meaning the question could not
-    be answered -- in which case ``lines`` is empty and the caller reports the
-    failed measurement, never a clean answer.
-
-    Order matters and is pinned by
-    test_the_self_check_names_a_ui_claim_no_test_drives: the changed-path gate
-    runs BEFORE the report is read, so a bundle that changes no UI path owes no
-    report and cannot be failed for lacking one, while a bundle that changes a
-    UI path and ships no report is "not measured", never "clean".
-    """
-    from . import landcheck, member_files
-    try:
-        changed = landcheck.changed_paths(wt, base, rev)
-    except RuntimeError as exc:
-        return [], f"the bundle's changed paths cannot be read ({exc})"
-    ui_paths = [p for p in changed if is_ui_path(p)]
-    if not ui_paths:
-        return [], ""
-    try:
-        text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
-    except OSError as exc:
-        return [], f"scratch/PR.md cannot be read ({exc})"
-    claims = ui_claims(text)
-    if not claims:
-        return [], ""
-    for path in (p for p in changed
-                 if p.startswith("tests/") and p.endswith(".py")):
-        try:
-            if drives_a_page(member_files.read_text(wt, path, limit=1 << 22)):
-                return [], ""
-        except OSError as exc:
-            return [], f"{path} cannot be read ({exc})"
-    return [f"PR.md claims a UI behaviour and no test drives it: "
-            f"{claim!r} -- the bundle changes {', '.join(ui_paths[:3])}"
-            for claim in claims], ""
-
-
 def claim_findings(wt, record: dict | None = None, *, base: str = "HEAD",
                    rev: str = "HEAD",
                    kinds: tuple = ("count", "verb", "ui")) -> dict:
@@ -282,7 +188,7 @@ def claim_findings(wt, record: dict | None = None, *, base: str = "HEAD",
         # UI class first, in the land duty's own order, so the "owed a report?"
         # gate stays the changed-path test and not the file's presence.
         if "ui" in kinds:
-            out["ui"], out["ui_error"] = _ui_claims_unproven(wt, base, rev)
+            out["ui"], out["ui_error"] = ui_proof.findings(wt, base, rev=rev)
         if "count" in kinds or "verb" in kinds:
             text, present = _read_pr(wt)
             # A missing report claims nothing: the deliverable hold owns a

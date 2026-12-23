@@ -197,39 +197,52 @@ install_epic_mace() {
     return 0
   fi
   local env_dir="${ROOT}/.mamba_env/epic_mace"
-  local py="${env_dir}/bin/python"
   local log_file="${LOG_DIR}/epic_mace_install.log"
+  if ! env_lock_held epic_mace; then
+    with_env_lock epic_mace epic-MACE install_epic_mace
+    return 0
+  fi
+  env_recover "${env_dir}"
 
-  if [ -x "${py}" ] && epic_mace_python "${py}" -c "import mace" >/dev/null 2>&1 \
+  if [ -x "${env_dir}/bin/python" ] \
+      && epic_mace_python "${env_dir}/bin/python" -c "import mace" >/dev/null 2>&1 \
       && [ "${FORCE_REINSTALL}" != "1" ]; then
-    log "epic-MACE: already installed (${py})"
+    log "epic-MACE: already installed (${env_dir}/bin/python)"
+    return 0
+  fi
+  if env_link_refused epic-MACE "${env_dir}"; then
     return 0
   fi
 
   local mamba
   if ! mamba="$(find_micromamba)"; then
+    ENV_FAILURES="${ENV_FAILURES} epic-MACE"
     warn "epic-MACE needs micromamba (or conda) for its Python 3.7 environment, and none was found or could be fetched."
     return 0
   fi
-  if [ ! -x "${py}" ] || [ "${FORCE_REINSTALL}" = "1" ]; then
-    log "creating the epic-MACE environment at ${env_dir} with ${mamba} (${EPIC_MACE_CONDA_SPECS})..."
-    # shellcheck disable=SC2086
-    "${mamba}" create -y -p "${env_dir}" -c conda-forge --override-channels ${EPIC_MACE_CONDA_SPECS} \
-      2>&1 | tee -a "${log_file}" || true
-  fi
+  # An environment that is there is replaced only by one built completely
+  # beside it that imports, as in install_own_env.
+  local build
+  build="$(env_build_dir "${env_dir}")"
+  local py="${build}/bin/python"
   if [ ! -x "${py}" ]; then
-    warn "epic-MACE: the environment could not be created; see ${log_file}"
-    return 0
+    log "creating the epic-MACE environment at ${build} with ${mamba} (${EPIC_MACE_CONDA_SPECS})..."
+    if ! mamba_create "${mamba}" "${build}" "${EPIC_MACE_CONDA_SPECS}" "${log_file}"; then
+      env_failed epic-MACE "${env_dir}" "${build}" \
+        "its environment could not be created (micromamba did not make it with every package asked for); see ${log_file}"
+      return 0
+    fi
   fi
-  log "installing epic-MACE ${EPIC_MACE_REF:0:8} into ${env_dir}..."
+  log "installing epic-MACE ${EPIC_MACE_REF:0:8} into ${build}..."
   # Its dependencies (numpy, pyyaml, rdkit) come from conda-forge above.
   epic_mace_python "${py}" -m pip install --no-deps --no-cache-dir --force-reinstall "${EPIC_MACE_URL}" \
     2>&1 | tee -a "${log_file}" || true
   if epic_mace_python "${py}" -c "import mace" >/dev/null 2>&1; then
-    log "epic-MACE installed: ${py}"
+    env_done epic-MACE "${env_dir}" "${build}" .delfin-pins "${EPIC_MACE_CONDA_SPECS}" "" || return 0
+    log "epic-MACE installed: ${env_dir}/bin/python"
     log "  DELFIN finds it there; DELFIN_MACE_PYTHON=<python> points it elsewhere."
   else
-    warn "epic-MACE installation failed; see ${log_file}"
+    env_failed epic-MACE "${env_dir}" "${build}" "mace does not import; see ${log_file}"
   fi
 }
 
@@ -267,14 +280,22 @@ METALLOGEN_PIP_DEPS="${METALLOGEN_PIP_DEPS:-}"
 
 # MeCoBi (TheFreiLab, MIT), v0.1.1, pinned GitHub commit; its GFN2-xTB
 # relaxation needs xtb inside the environment (conda-forge), beside the
-# interpreter (build_complex's xtb_bin = <env>/bin/xtb).
+# interpreter (build_complex's xtb_bin = <env>/bin/xtb). Its dependencies are
+# the exact versions of MeCoBi's own lock (constraints.txt of that commit, the
+# set its CI and its Docker image install): stk, stko and MCHammer (MIT), a CPU
+# build of PyTorch (BSD-3) from the PyTorch index as its CI takes it, and polars
+# held at 1.34 as the lock holds it (stk -> atomlite -> polars). xtb 6.7.1 is
+# the version of its Docker image. Without them, MeCoBi imported and every
+# build failed with "No module named 'stk'".
 MECOBI_REF="${MECOBI_REF:-1e6b047ec3db}"
 MECOBI_URL="${MECOBI_URL:-https://github.com/TheFreiLab/MeCoBi/archive/${MECOBI_REF}.tar.gz}"
-# SHA-256 of the pinned tarball.  NOT KNOWN Offline: computed on the first
-# install from the network, or set here before installing offline.
-MECOBI_SHA256="${MECOBI_SHA256:-}"
-MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12 rdkit numpy xtb pip}"
-MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:-}"
+MECOBI_SHA256="${MECOBI_SHA256:-d145868258bcabdf440e91dca435189b7f586bd3d0f55ca41fe50cccfbe28a75}"
+MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12.16 xtb=6.7.1 pip}"
+MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:---extra-index-url https://download.pytorch.org/whl/cpu torch==2.12.1+cpu numpy==2.4.6 pandas==3.0.3 rdkit==2026.3.3 stk==2026.1.4.0 stko==2025.12.7.1 MCHammer==2024.2.29.0 tqdm==4.68.3 polars==1.34.0 polars-runtime-32==1.34.0}"
+# What a build imports (smiles_tools.run_mecobi: mecobi.pipeline, and through it
+# stk, MCHammer and polars) is the check that MeCoBi is there, not "import
+# mecobi", which succeeded without any of them.
+MECOBI_MODULE="${MECOBI_MODULE:-mecobi.pipeline}"
 
 sha256_of() {
   if have sha256sum; then sha256sum "$1" | awk '{print $1}'
@@ -299,12 +320,255 @@ fetch_checked() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Replacing an environment that works. An update (FORCE_REINSTALL=1 over an
+# environment that is there) builds the new one beside it, at
+# .mamba_env/.<name>.env-<stamp>, and swaps it in with one rename only when it
+# is complete and imports; until then, and whenever it fails, the old one is
+# left as it is. "micromamba create -y -p <the old prefix>" removed the old
+# environment first, and offline it printed "Could not connect", exited 0 and
+# created nothing: one update without a network deleted a working tool.
+# After the first swap .mamba_env/<name> is a link to the directory it was
+# built in (a conda environment cannot be moved: its scripts name their prefix).
+
+#: Labels of the environments that could not be installed or updated. The run
+#: exits non-zero when there are any, so an update that kept the old
+#: environment is not reported as done.
+ENV_FAILURES=""
+
+env_recover() {
+  # env_recover ENV_DIR: a swap interrupted between its two renames left the old
+  # environment at .<name>.old-*; put it back.
+  local env_dir="$1" parent name old
+  if [ -e "${env_dir}" ] || [ -L "${env_dir}" ]; then
+    return 0
+  fi
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  for old in "${parent}/.${name}.old-"*; do
+    if [ -d "${old}" ] && mv "${old}" "${env_dir}"; then
+      warn "${name}: an interrupted update was undone; the environment it was replacing is back"
+      return 0
+    fi
+  done
+}
+
+env_link_target() {
+  # env_link_target ENV_DIR: when ENV_DIR is a link, the directory an earlier update
+  # built beside it. Accepted only as a plain name in the same directory, named as
+  # env_build_dir names it (.<name>.env-<YYYYmmddHHMMSS>-<pid>): no '/', not '.' or
+  # '..'. Non-zero for a link to anything else -- a path, a directory of the
+  # person's own --, which nothing here replaces, sweeps beside or removes.
+  # Prints nothing and succeeds when ENV_DIR is not a link.
+  local env_dir="$1" name target stamp
+  [ -L "${env_dir}" ] || return 0
+  name="$(basename "${env_dir}")"
+  target="$(readlink "${env_dir}")" || return 1
+  case "${target}" in
+    ".${name}.env-"*) stamp="${target#".${name}.env-"}" ;;
+    *) return 1 ;;
+  esac
+  [[ "${stamp}" =~ ^[0-9]{14}-[0-9]+$ ]] || return 1
+  printf "%s\n" "${target}"
+}
+
+env_link_refused() {
+  # env_link_refused LABEL ENV_DIR: true -- said and recorded -- when ENV_DIR is a
+  # link env_link_target does not accept; the environment is then left as it is.
+  local label="$1" env_dir="$2"
+  if env_link_target "${env_dir}" >/dev/null; then
+    return 1
+  fi
+  ENV_FAILURES="${ENV_FAILURES} ${label}"
+  warn "${label}: ${env_dir} is a link to '$(readlink "${env_dir}")', not to an environment an earlier update built beside it; it is left as it is (not installed or updated). Remove the link to let DELFIN build the environment there."
+  return 0
+}
+
+env_sweep() {
+  # env_sweep ENV_DIR: what interrupted updates left beside ENV_DIR, except what it
+  # links to. Nothing when it is a link env_link_target does not accept.
+  local env_dir="$1" parent name live="" left
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  if [ -L "${env_dir}" ]; then
+    live="$(env_link_target "${env_dir}")" || return 0
+  fi
+  for left in "${parent}/.${name}.env-"* "${parent}/.${name}.old-"* "${parent}/.${name}.link-"*; do
+    if [ -e "${left}" ] || [ -L "${left}" ]; then
+      if [ "$(basename "${left}")" != "${live}" ]; then
+        rm -rf "${left}"
+      fi
+    fi
+  done
+}
+
+env_build_dir() {
+  # env_build_dir ENV_DIR: where to build. ENV_DIR itself when there is no
+  # environment there; a new directory beside it when one is to be replaced.
+  local env_dir="$1"
+  if [ -x "${env_dir}/bin/python" ] && [ "${FORCE_REINSTALL}" = "1" ]; then
+    env_sweep "${env_dir}"
+    printf "%s/.%s.env-%s-%s\n" "$(dirname "${env_dir}")" "$(basename "${env_dir}")" \
+      "$(date +%Y%m%d%H%M%S)" "$$"
+  else
+    printf "%s\n" "${env_dir}"
+  fi
+}
+
+replace_path() {
+  # replace_path SRC DEST: rename(2) SRC onto DEST, a link at DEST not followed
+  # (GNU mv -T, BSD mv -h).
+  mv -T "$1" "$2" 2>/dev/null || mv -h "$1" "$2" 2>/dev/null
+}
+
+env_swap() {
+  # env_swap ENV_DIR NEW_DIR: NEW_DIR becomes ENV_DIR; the environment it replaces is removed after.
+  local env_dir="$1" new="$2" parent name link old="" target
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  # Only a directory an earlier update built here (a plain name beside it) is
+  # replaced and removed; a link to anything else is refused and left as it is.
+  target="$(env_link_target "${env_dir}")" || return 1
+  link="${parent}/.${name}.link-$$"
+  rm -f "${link}"
+  ln -s "$(basename "${new}")" "${link}" || return 1
+  if [ -L "${env_dir}" ]; then
+    old="${parent}/${target}"
+    if ! replace_path "${link}" "${env_dir}"; then
+      rm -f "${link}"
+      return 1
+    fi
+  else
+    old="${parent}/.${name}.old-$$"
+    if ! mv "${env_dir}" "${old}"; then
+      rm -f "${link}"
+      return 1
+    fi
+    if ! replace_path "${link}" "${env_dir}"; then
+      mv "${old}" "${env_dir}"
+      rm -f "${link}"
+      return 1
+    fi
+  fi
+  if [ -n "${old}" ]; then
+    rm -rf "${old}"
+  fi
+  return 0
+}
+
+env_failed() {
+  # env_failed LABEL ENV_DIR BUILD_DIR WHY: say so, record it, and drop a half-built replacement.
+  local label="$1" env_dir="$2" build="$3" why="$4"
+  ENV_FAILURES="${ENV_FAILURES} ${label}"
+  if [ "${build}" != "${env_dir}" ]; then
+    rm -rf "${build}"
+    warn "${label} update failed: ${why}; the installed environment ${env_dir} is kept as it was"
+  else
+    warn "${label} installation failed: ${why}"
+  fi
+}
+
+env_done() {
+  # env_done LABEL ENV_DIR BUILD_DIR STAMP "CONDA_SPECS" "PIP_DEPS": record the pins
+  # the environment was built with in BUILD_DIR/STAMP (delfin.dashboard.tool_updates
+  # compares them with the pins here) and swap a replacement in. Non-zero when
+  # the swap failed; that is reported, and the old environment is kept.
+  local label="$1" env_dir="$2" build="$3" stamp="$4" specs="$5" deps="$6"
+  printf 'conda=%s\npip=%s\n' "${specs}" "${deps}" > "${build}/${stamp}" || true
+  if [ "${build}" != "${env_dir}" ] && ! env_swap "${env_dir}" "${build}"; then
+    env_failed "${label}" "${env_dir}" "${build}" "the new environment could not be put in place of the old one"
+    return 1
+  fi
+  return 0
+}
+
+mamba_create() {
+  # mamba_create MAMBA PREFIX "SPECS" LOG: create PREFIX, and say whether it is there --
+  # by what is there, not by the exit code alone: offline, micromamba printed
+  # "Could not connect" and exited 0. Every package asked for must be recorded
+  # in PREFIX/conda-meta, and PREFIX must have its python.
+  local mamba="$1" prefix="$2" specs="$3" log_file="$4" status=0 spec pkg
+  # shellcheck disable=SC2086
+  "${mamba}" create -y -p "${prefix}" -c conda-forge --override-channels ${specs} \
+    2>&1 | tee -a "${log_file}" || status=$?
+  [ "${status}" = "0" ] || return 1
+  [ -x "${prefix}/bin/python" ] || return 1
+  for spec in ${specs}; do
+    pkg="${spec##*::}"
+    pkg="${pkg%%[=<>!~]*}"
+    [ -n "${pkg}" ] || continue
+    compgen -G "${prefix}/conda-meta/${pkg}-[0-9]*.json" >/dev/null || return 1
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# One lock per environment: .mamba_env/.<name>.lock, the file DELFIN's installer
+# (delfin.installer.install) holds exclusively while it installs or updates an
+# environment and a build holds shared (delfin.common.external_builders.env_lock).
+# This script, run by hand, takes it too; run by DELFIN's installer it is told
+# which locks its caller holds already (DELFIN_HELD_ENV_LOCKS) and does not wait
+# on its own caller. Without flock(1) nothing is held, as before.
+
+#: The environments whose lock this run holds, besides DELFIN_HELD_ENV_LOCKS.
+ENV_LOCKS_TAKEN=""
+
+env_lock_held() {
+  # env_lock_held NAME: this run, or the process that started it, holds NAME's lock.
+  case " ${DELFIN_HELD_ENV_LOCKS:-} ${ENV_LOCKS_TAKEN} " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+with_env_lock() {
+  # with_env_lock NAME LABEL COMMAND...: COMMAND holding the lock of .mamba_env/NAME
+  # exclusively. Taken at once or not at all: an environment in use (a build from
+  # it, an install or update elsewhere), or a lock file that is a link or cannot be
+  # opened, is left as it is, said and recorded.
+  local name="$1" label="$2" lock taken
+  shift 2
+  taken="${ENV_LOCKS_TAKEN}"
+  if ! have flock; then
+    ENV_LOCKS_TAKEN="${ENV_LOCKS_TAKEN} ${name}"
+    "$@"
+    ENV_LOCKS_TAKEN="${taken}"
+    return 0
+  fi
+  lock="${ROOT}/.mamba_env/.${name}.lock"
+  mkdir -p "${ROOT}/.mamba_env" 2>/dev/null || true
+  if [ -L "${lock}" ]; then
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its lock file ${lock} is a symbolic link, not the lock DELFIN made; not installed or updated"
+    return 0
+  fi
+  if [ ! -e "${lock}" ]; then
+    (umask 077 && : >> "${lock}") 2>/dev/null || true
+  fi
+  # For reading: flock works on it, and a shared root's lock file may not be writable.
+  if ! { exec 9<"${lock}"; } 2>/dev/null; then
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its lock file ${lock} cannot be opened; not installed or updated"
+    return 0
+  fi
+  if ! flock -n 9; then
+    exec 9<&-
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its environment is in use (a build from it, or another install or update, is running); not installed or updated -- try again when that has finished"
+    return 0
+  fi
+  ENV_LOCKS_TAKEN="${ENV_LOCKS_TAKEN} ${name}"
+  "$@"
+  ENV_LOCKS_TAKEN="${taken}"
+  exec 9<&-
+  return 0
+}
+
 install_own_env() {
   # install_own_env SWITCH LABEL ENV_NAME MODULE "CONDA_SPECS" "PIP_DEPS" SPEC_OR_URL SHA256 [project]
   # The tool goes in with --no-deps after its exactly pinned dependencies; with a SHA256 the
   # SPEC_OR_URL is an archive that is downloaded and checked first. "project" keeps that
   # archive unpacked at ENV/project and installs the tool editable from there, for a tool
   # that reads its configs from its repository (CDVAE's conf/, MatterGen's sampling_conf/).
+  # An environment that is there is replaced only by one built completely beside it
+  # that imports (env_build_dir, env_done); a failure leaves it as it was.
   local switch="$1" label="$2" name="$3" module="$4" specs="$5" deps="$6" pip_spec="$7" sha="$8"
   local layout="${9:-}"
   if [ "${!switch:-0}" != "1" ]; then
@@ -312,66 +576,81 @@ install_own_env() {
     return 0
   fi
   local env_dir="${ROOT}/.mamba_env/${name}"
-  local py="${env_dir}/bin/python"
   local log_file="${LOG_DIR}/${name}_install.log"
+  if ! env_lock_held "${name}"; then
+    with_env_lock "${name}" "${label}" install_own_env "$@"
+    return 0
+  fi
+  env_recover "${env_dir}"
 
-  if [ -x "${py}" ] && epic_mace_python "${py}" -c "import ${module}" >/dev/null 2>&1 \
+  if [ -x "${env_dir}/bin/python" ] \
+      && epic_mace_python "${env_dir}/bin/python" -c "import ${module}" >/dev/null 2>&1 \
       && [ "${FORCE_REINSTALL}" != "1" ]; then
-    log "${label}: already installed (${py})"
+    log "${label}: already installed (${env_dir}/bin/python)"
+    return 0
+  fi
+  if env_link_refused "${label}" "${env_dir}"; then
     return 0
   fi
   local mamba
   if ! mamba="$(find_micromamba)"; then
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
     warn "${label} needs micromamba (or conda) for its own environment, and none was found or could be fetched."
     return 0
   fi
-  if [ ! -x "${py}" ] || [ "${FORCE_REINSTALL}" = "1" ]; then
-    log "creating the ${label} environment at ${env_dir} with ${mamba} (${specs})..."
-    # shellcheck disable=SC2086
-    "${mamba}" create -y -p "${env_dir}" -c conda-forge --override-channels ${specs} \
-      2>&1 | tee -a "${log_file}" || true
-  fi
+  local build status=0
+  build="$(env_build_dir "${env_dir}")"
+  local py="${build}/bin/python"
   if [ ! -x "${py}" ]; then
-    warn "${label}: the environment could not be created; see ${log_file}"
-    return 0
+    log "creating the ${label} environment at ${build} with ${mamba} (${specs})..."
+    if ! mamba_create "${mamba}" "${build}" "${specs}" "${log_file}"; then
+      env_failed "${label}" "${env_dir}" "${build}" \
+        "its environment could not be created (micromamba did not make it with every package asked for); see ${log_file}"
+      return 0
+    fi
   fi
   if [ -n "${deps}" ]; then
     log "installing the pinned dependencies of ${label} (${deps})..."
     # shellcheck disable=SC2086
     epic_mace_python "${py}" -m pip install --no-cache-dir ${deps} \
-      2>&1 | tee -a "${log_file}" || true
+      2>&1 | tee -a "${log_file}" || status=$?
+    if [ "${status}" != "0" ]; then
+      env_failed "${label}" "${env_dir}" "${build}" "its pinned dependencies could not be installed; see ${log_file}"
+      return 0
+    fi
   fi
   local target="${pip_spec}"
   if [ -n "${sha}" ]; then
-    target="${env_dir}/${name}-${sha:0:12}.tar.gz"
+    target="${build}/${name}-${sha:0:12}.tar.gz"
     # a wheel keeps its file name: pip reads the Python and platform tags from it
-    case "${pip_spec}" in *.whl) target="${env_dir}/${pip_spec##*/}" ;; esac
+    case "${pip_spec}" in *.whl) target="${build}/${pip_spec##*/}" ;; esac
     if ! fetch_checked "${pip_spec}" "${sha}" "${target}"; then
-      warn "${label} installation failed: the archive could not be fetched and checked; see ${log_file}"
+      env_failed "${label}" "${env_dir}" "${build}" "the archive could not be fetched and checked; see ${log_file}"
       return 0
     fi
   fi
   if [ "${layout}" = "project" ] && [ -n "${sha}" ]; then
-    local project="${env_dir}/project"
+    local project="${build}/project"
     rm -rf "${project}"
     mkdir -p "${project}"
     if ! tar -xzf "${target}" -C "${project}" --strip-components=1 >>"${log_file}" 2>&1; then
-      warn "${label} installation failed: ${target} could not be unpacked; see ${log_file}"
+      env_failed "${label}" "${env_dir}" "${build}" "${target} could not be unpacked; see ${log_file}"
       return 0
     fi
     target="${project}"
-    log "installing ${label} (${pip_spec}) into ${env_dir}, editable from ${project}..."
+    log "installing ${label} (${pip_spec}) into ${build}, editable from ${project}..."
     epic_mace_python "${py}" -m pip install --no-cache-dir --no-deps --use-pep517 -e "${target}" \
       2>&1 | tee -a "${log_file}" || true
   else
-    log "installing ${label} (${pip_spec}) into ${env_dir}..."
+    log "installing ${label} (${pip_spec}) into ${build}..."
     epic_mace_python "${py}" -m pip install --no-cache-dir --no-deps "${target}" \
       2>&1 | tee -a "${log_file}" || true
   fi
   if epic_mace_python "${py}" -c "import ${module}" >/dev/null 2>&1; then
-    log "${label} installed: ${py}"
+    env_done "${label}" "${env_dir}" "${build}" .delfin-pins "${specs}" "${deps}" || return 0
+    log "${label} installed: ${env_dir}/bin/python"
   else
-    warn "${label} installation failed; see ${log_file}"
+    env_failed "${label}" "${env_dir}" "${build}" "${module} does not import; see ${log_file}"
   fi
 }
 
@@ -383,7 +662,7 @@ install_smiles_tools() {
   # Its dependencies (rdkit, numpy, scipy, cclib, pulp) come pinned from conda-forge above.
   install_own_env INSTALL_METALLOGEN MetalloGen metallogen MetalloGen \
     "${METALLOGEN_CONDA_SPECS}" "${METALLOGEN_PIP_DEPS}" "${METALLOGEN_URL}" "${METALLOGEN_SHA256}"
-  install_own_env INSTALL_MECOBI MeCoBi mecobi mecobi \
+  install_own_env INSTALL_MECOBI MeCoBi mecobi "${MECOBI_MODULE}" \
     "${MECOBI_CONDA_SPECS}" "${MECOBI_PIP_DEPS}" "${MECOBI_URL}" "${MECOBI_SHA256}"
 }
 
@@ -433,6 +712,11 @@ install_orca_mlips_mace() {
     log "INSTALL_ORCA_MLIPS_MACE: skipped (INSTALL_ORCA_MLIPS_MACE=0)"
     return 0
   fi
+  if ! env_lock_held orca_mlips; then
+    # pip adds to the orca-mlips environment: under its lock, as an update of it
+    with_env_lock orca_mlips orca-mlips-MACE install_orca_mlips_mace
+    return 0
+  fi
   log "LICENCE: MACE foundation-model weights (MACE-OMOL-0, MACE-OFF, MACE-MP) are under the"
   log "LICENCE: Academic Software License -- non-commercial (academic) use only."
   log "LICENCE: See the MACE documentation, section Foundation Models (mace-docs.readthedocs.io)."
@@ -440,6 +724,7 @@ install_orca_mlips_mace() {
   local py="${env_dir}/bin/python"
   local log_file="${LOG_DIR}/orca_mlips_mace_install.log"
   if [ ! -x "${py}" ]; then
+    ENV_FAILURES="${ENV_FAILURES} orca-mlips-MACE"
     warn "orca-mlips MACE plugin: the orca-mlips environment (${env_dir}) is not there; see ${LOG_DIR}/orca_mlips_install.log"
     return 0
   fi
@@ -453,8 +738,11 @@ install_orca_mlips_mace() {
   epic_mace_python "${py}" -m pip install --no-cache-dir ${ORCA_MLIPS_MACE_PIP_DEPS} \
     2>&1 | tee -a "${log_file}" || true
   if epic_mace_python "${py}" -c "import mace, orca_mlips_plugins" >/dev/null 2>&1; then
+    # pip only adds to that environment, it is not rebuilt: its stamp beside the environment's own.
+    printf 'conda=\npip=%s\n' "${ORCA_MLIPS_MACE_PIP_DEPS}" > "${env_dir}/.delfin-pins-orca_mlips_mace" || true
     log "orca-mlips MACE plugin installed: ${env_dir}/bin/orca-mlips-mace"
   else
+    ENV_FAILURES="${ENV_FAILURES} orca-mlips-MACE"
     warn "orca-mlips MACE plugin installation failed; see ${log_file}"
   fi
 }
@@ -641,7 +929,7 @@ main() {
     printf "  %-24s %s\n" "epic-MACE" "not installed"
   fi
   for env_label in "rxembed:rxembed:rxembed" "molassembler:scine_molassembler:Molassembler" \
-      "metallogen:MetalloGen:MetalloGen" "mecobi:mecobi:MeCoBi" "orca_mlips:orca_mlips_plugins:orca-mlips" \
+      "metallogen:MetalloGen:MetalloGen" "mecobi:${MECOBI_MODULE}:MeCoBi" "orca_mlips:orca_mlips_plugins:orca-mlips" \
       "orca_mlips:mace:orca-mlips MACE" "orca_mlips_uma:fairchem.core:orca-mlips UMA" \
       "oet:oet:orca-external-tools" "reinvent:reinvent:REINVENT4" "mattergen:mattergen:MatterGen" \
       "cdvae:cdvae:CDVAE" "aizynthfinder:aizynthfinder:AiZynthFinder"; do
@@ -654,6 +942,10 @@ main() {
       printf "  %-24s %s\n" "${env_shown}" "not installed"
     fi
   done
+  if [ -n "${ENV_FAILURES}" ]; then
+    warn "not installed or not updated:${ENV_FAILURES}"
+    return 1
+  fi
 }
 
 main "$@"

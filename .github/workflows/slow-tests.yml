@@ -93,7 +93,7 @@ jobs:
         # pyproject ranges (numpy<2 / reference-environment.lock).
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -c .github/ci/constraints-ci.txt -e ".[agent,docs,dev]"
+          pip install -c .github/ci/constraints-ci.txt -e ".[full,dev]"
 
       # Make the runner's Rust toolchain usable, so the three cargo tasks in
       # test_generalist_tasks_score_the_end_state.py really run here instead

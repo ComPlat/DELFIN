@@ -1652,6 +1652,12 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.provenance_record import main as _provenance_main
 
         return _provenance_main(arg_list[1:])
+    if arg_list[:2] == ["weddell", "judge"]:
+        # Every frame of an ensemble, judged in parallel with progress on stderr
+        # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).
+        from delfin.cli_weddell_judge import main as _weddell_judge_main
+
+        return int(_weddell_judge_main(arg_list[2:]) or 0)
     if arg_list and arg_list[0] == "weddell":
         # Weddell, the structure judge (delfin/weddell/README.md): measure / full /
         # coverage / inspect / check on an xyz, reference-free unless a
@@ -1660,6 +1666,13 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.weddell.eye import main as _weddell_main
 
         return int(_weddell_main(arg_list[1:]) or 0)
+    if arg_list and arg_list[0] == "crystal-tables":
+        # The crystal-tables folder (docs/crystal_tables.md): status / verify /
+        # build / install of the crystal-derived tables of MANTA, WEDDELL and
+        # the ranking.
+        from delfin.crystaltables.cli import main as _crystal_tables_main
+
+        return int(_crystal_tables_main(arg_list[1:]) or 0)
     if arg_list and arg_list[0] == "doctor":
         return _run_doctor_subcommand(arg_list[1:])
     if arg_list and arg_list[0] == "qm_check":
@@ -1692,6 +1705,18 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.cli_chain import main as _chain_main
 
         return _chain_main(arg_list[1:])
+
+    if arg_list and arg_list[0] in {"--version", "-V"}:
+        # Answered from delfin/__init__.py, BEFORE the parser and everything it
+        # binds are imported. `--version` is a question about the install, not a
+        # run: on an agent-only install (the chemistry stack in `[chem]`, not in
+        # the core requirements) the full loader below raises ModuleNotFoundError
+        # and the question went unanswered. cli_helpers' argparse action renders
+        # the same string; a test holds the two to each other.
+        from delfin import __version__
+
+        print(f"DELFIN {__version__}")
+        return 0
 
     _load_full_cli_dependencies()
     from delfin.workflows.gpu_stage import GlobalOptStageDone

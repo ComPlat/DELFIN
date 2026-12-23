@@ -12,6 +12,7 @@ import json
 
 from delfin.common.logging import get_logger
 from delfin.common.units import HARTREE_TO_EV
+from delfin.orca_plot_menu import mo_plot_settings, run_plot
 
 logger = get_logger(__name__)
 
@@ -408,6 +409,20 @@ def _global_opt_method_label(control: Dict[str, Any]) -> str:
         plugin = method.split(":", 1)[1]
         name = _MLIP_REPORT_NAMES.get(plugin, plugin)
         return f"the {name} machine-learned potential (orca-mlips, ORCA ExtOpt)"
+    # global_opt_method can itself name an ORCA xTB keyword (XTB2/XTB1/
+    # XTB0/XTBFF/GXTB) — the GOAT input writes that keyword instead of
+    # xTB_method, so the label reads it before falling back to xTB_method.
+    method_upper = str(control.get("global_opt_method") or "").strip().upper()
+    if method_upper == "XTB2":
+        return "GFN2-xTB"
+    if method_upper == "XTB1":
+        return "GFN1-xTB"
+    if method_upper == "XTB0":
+        return "GFN0-xTB"
+    if method_upper == "XTBFF":
+        return "GFN-FF"
+    if method_upper == "GXTB":
+        return "g-xTB"
     xtb_method_raw = str(control.get("xTB_method", "")).strip().upper()
     if xtb_method_raw == "XTB2":
         return "GFN2-xTB"
@@ -2522,8 +2537,6 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
     Returns:
         Dictionary mapping orbital names (e.g., 'HOMO', 'LUMO+1') to PNG paths
     """
-    import subprocess
-
     try:
         import pymol
         from pymol import cmd
@@ -2601,10 +2614,9 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
             # 2 - Enter no of orbital -> abs_mo_number
             # 3 - Enter operator of orbital (0=alpha,1=beta)
             # 4 - Enter number of grid intervals -> 70
-            # 11 - Generate the plot
-            # 12 - exit
+            # then "Generate the plot" and "exit this program", whose numbers
+            # differ between ORCA versions (see delfin.orca_plot_menu).
             spin_op = 0 if spin in (None, "alpha") else 1
-            orca_input = f"1\n1\n2\n{abs_mo_number}\n3\n{spin_op}\n4\n70\n11\n12\n"
 
             # Run orca_plot in interactive mode from ESD directory
             orca_plot_exe = _orca_plot_binary()
@@ -2616,15 +2628,8 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
             env["ORCA_SCRDIR"] = str(esd_dir)
             env["ORCA_TMPDIR"] = str(esd_dir)
             env.setdefault("TMPDIR", str(esd_dir))
-            result = subprocess.run(
-                [orca_plot_exe, gbw_file.name, "-i"],
-                input=orca_input.encode(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=esd_dir,
-                env=env,
-                timeout=120
-            )
+            mo_settings = mo_plot_settings(abs_mo_number, spin_op)
+            result = run_plot(orca_plot_exe, gbw_file, mo_settings, env=env, timeout=120)
 
             if result.returncode != 0:
                 stderr_text = result.stderr.decode()
@@ -2641,15 +2646,8 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
                             shutil.copy2(dens_src, retry_path)
                             created_temp_files.append(retry_path)
                         logger.info("Copied %s to %s for orca_plot retry", dens_src.name, retry_path.parent)
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_file.name, "-i"],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=esd_dir,
-                            env=env,
-                            timeout=120
-                        )
+                        result = run_plot(orca_plot_exe, gbw_file, mo_settings,
+                                          env=env, timeout=120)
                     except Exception:
                         pass
                 if result.returncode != 0:

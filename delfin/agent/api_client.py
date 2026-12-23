@@ -38,6 +38,8 @@ from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
+from .image_input import (history_rows_with_notes, model_supports_vision,
+                          view_image_rows)
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
 # The cage a shell command runs in is built in delfin.agent.shell_sandbox.
@@ -200,6 +202,16 @@ class _BaseClient:
     #: name: blablador speaks the same format as kit, and the codex CLI
     #: client is built for provider ``openai`` but takes text only.
     accepts_image_parts: bool = False
+
+    def supports_images(self, caps: "Any | None" = None) -> bool:
+        """May a message built for THIS client carry image parts? One
+        question, both halves: the wire this client speaks AND the model
+        behind it (``model_supports_vision``, reused, no second table) --
+        never the provider name. Fails closed: an unknown model gets none.
+        """
+        if not self.accepts_image_parts:
+            return False
+        return model_supports_vision(getattr(self, "model", "") or "", caps)
 
     #: True for a client whose conversation lives in one persistent
     #: process that keeps its first system prompt across turns, so stable
@@ -15471,6 +15483,9 @@ _CLASSIFIER_RATE_LIMIT_STEP_S = 2.0
 _classifier_sleep = time.sleep
 
 
+from .action_classifier import ClassifierSelfJudgeError  # noqa: E402,F401  re-exported
+
+
 def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
     """Seconds before the watcher's ONE retry after *exc*, or None for none.
 
@@ -15489,6 +15504,8 @@ def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
       * a 429 stating no wait waits _CLASSIFIER_RATE_LIMIT_STEP_S;
       * anything else keeps _CLASSIFIER_RETRY_DELAY_S.
     """
+    if isinstance(exc, ClassifierSelfJudgeError):
+        return None   # refused before sending; a retry would be refused too
     stated: Optional[float] = None
     try:
         stated = _retry_after_stated_seconds(exc)
@@ -23437,9 +23454,13 @@ class _DocToolExecutor:
         # families". cfg["model"] is the configured or default; perms carried
         # the client's independence choice (model_capabilities). Tests and
         # direct drivers leave perms unset and fall back to a single model
-        # (no confirmation) -- the old behaviour.
-        _primary = str(getattr(perms, "classifier_model", None)
-                       or cfg.get("model") or _ac.DEFAULT_MODEL)
+        # (no confirmation) -- the old behaviour. An EMPTY classifier_model
+        # is the resolver saying no judge outside the actor's family is
+        # served: that is not "unset", and it never falls back to the
+        # configured model (which may be the actor's family).
+        _set = getattr(perms, "classifier_model", None)
+        _primary = (str(_set) if _set is not None
+                    else str(cfg.get("model") or _ac.DEFAULT_MODEL))
         _confirm = tuple(getattr(perms, "classifier_confirm_models", None)
                          or ())
         # A confirm slot identical to the primary is not a second opinion:
@@ -23562,41 +23583,15 @@ class _DocToolExecutor:
                 # deterministic allow (or a user rule), so no second-family
                 # confirmation is owed for it.
             else:
-                verdict = _ac.judge(
-                    action, context, model=_ask, runner=_bounded,
-                    rules=cfg["rules"], default_on_error=on_error)
-                decision, reason = verdict.decision, str(verdict.reason or "")
-                # "allow needs two families": the first model's own refuse/ask
-                # stands (decision is not "allow"), but an ALLOW is confirmed
-                # by a model of another family before it is granted. Gate the
-                # confirmation on the ORIGINAL _confirm (a second family is
-                # served at all) and iterate the usable _confirms. A confirm
-                # that gives no verdict (latched, timed out, failed) is
-                # skipped for the next; if NONE does, the allow is NOT granted
-                # -- it asks (or refuses when nobody can be asked). Never
-                # allowed on one vote when a second family was available; a
-                # lone allow stands only when _confirm was empty from the
-                # start (one family served, today's behaviour).
-                if decision == "allow" and _confirm:
-                    confirmed = False
-                    for cm in _confirms:
-                        vc = _ac.judge(
-                            action, context, model=cm, runner=_bounded,
-                            rules=cfg["rules"], default_on_error=on_error)
-                        if str(vc.reason or "").startswith(_ac.ERROR_PREFIX):
-                            continue  # this confirm gave no verdict; try next
-                        decision, reason = (vc.decision,
-                                            str(vc.reason or ""))
-                        confirmed = True
-                        break
-                    if not confirmed:
-                        # A second family was available but never gave a firm
-                        # verdict: not allowed on one vote.
-                        decision = "ask" if can_ask else "refuse"
-                        reason = ("the confirming model could not answer, so "
-                                  "the action needs two families to allow and "
-                                  "asks.")
-                        failed.append("no-confirmation")
+                # "allow needs two families": the first model's refuse/ask
+                # stands; an ALLOW is confirmed by another family, never by
+                # the actor's (action_classifier.judge_two_families).
+                decision, reason = _ac.judge_two_families(
+                    action, context, primary=_primary, ask=_ask,
+                    confirm_served=bool(_confirm), confirms=_confirms,
+                    resolved=_set is not None, runner=_bounded,
+                    rules=cfg["rules"], on_error=on_error, can_ask=can_ask,
+                    failed=failed)
         except Exception as exc:
             failed.append(type(exc).__name__)
             decision, reason = on_error, f"classifier error: {exc}"
@@ -31015,7 +31010,9 @@ class _DocToolExecutor:
             return json.dumps({"error": "query must be non-empty"})
         try:
             from . import web_tools as _wt
-            payload = _wt.web_search(query, max_results=max_results)
+            payload = _wt.web_search(query, max_results=max_results, **{
+                k: arguments[k] for k in ("allowed_domains", "blocked_domains")
+                if arguments.get(k)})
         except Exception as exc:
             return json.dumps({"error": f"web_search failed: {exc}"})
         return _wrap_untrusted(json.dumps(payload, ensure_ascii=False))
@@ -33209,140 +33206,36 @@ _STREAM_RETRY_MAX = int(os.environ.get("DELFIN_STREAM_RETRY_MAX", "7") or 7)
 #: an hour on a header nobody checked is indistinguishable from a hang, and
 #: a shared service answering with an hour is more likely misconfigured
 #: than serious. Beyond the cap the ladder decides instead.
-_RETRY_AFTER_MAX_S = 300.0
+# Retry timing lives in delfin.agent.transport_retry (a leaf module importing
+# stdlib only); the names stay importable from here.
+from .transport_retry import (
+    _RETRY_AFTER_MAX_S as _RETRY_AFTER_MAX_S,
+    _RETRY_AFTER_MIN_S as _RETRY_AFTER_MIN_S,
+    _retry_after_stated_seconds as _retry_after_stated_seconds,
+    _retry_after_seconds as _retry_after_seconds,
+    _retry_after_outlasts_patience as _retry_after_outlasts_patience,
+    _transient_retry_delay as _transient_retry_delay,
+    _QUOTA_429_MARKER as _QUOTA_429_MARKER,
+    _QUOTA_RESET_MAX_S as _QUOTA_RESET_MAX_S,
+    _quota_429_reset as _quota_429_reset,
+    _TRANSIENT_API_STATUS as _TRANSIENT_API_STATUS,
+    _INFRA_EXHAUSTION_MARKERS as _INFRA_EXHAUSTION_MARKERS,
+    _MODEL_UNAVAILABLE_PHRASES as _MODEL_UNAVAILABLE_PHRASES,
+    _CONTEXT_LENGTH_HINTS as _CONTEXT_LENGTH_HINTS,
+    _is_context_length_error as _is_context_length_error,
+)
+
 
 #: Below this a Retry-After is treated as "immediately, but not instantly":
 #: honouring a literal 0 would retry inside the same millisecond.
-_RETRY_AFTER_MIN_S = 1.0
 
 
-def _retry_after_stated_seconds(exc: Any, *, now: float | None = None
-                                ) -> Optional[float]:
-    """What the server asked for, in seconds, with no ceiling applied.
-
-    Input: the exception a failed request raised. Output: the wait the
-    SERVER asked for, floored at _RETRY_AFTER_MIN_S but NOT capped, or
-    None when there is no usable header.
-
-    The two callers want different things from the same number, and the
-    difference matters: :func:`_retry_after_seconds` wants a wait it is
-    willing to sleep, while :func:`_retry_after_outlasts_patience` wants
-    to know that the stated wait is longer than that. Parsing it once
-    keeps the two from disagreeing about what the header said.
-
-    Why read it at all: the backoff ladder is a guess made here, while
-    Retry-After is the one number the service actually knows. On a shared
-    research endpoint (Blablador, KIT) guessing long wastes the user's
-    turn and guessing short adds load to something already struggling.
-
-    Both forms RFC 9110 allows are accepted: delta-seconds, and an
-    HTTP-date, which is resolved against *now*. A date in the past yields
-    the floor rather than a negative wait.
-
-    Never raises and never trusts: an exception that carries no response,
-    no headers, or a header that is not a number or a date, answers None,
-    and the caller falls back to the ladder. A quota 429 is NOT handled
-    here -- that one carries its own reset (``_quota_429_reset``) and
-    parks the run until it, which is a different and longer decision.
-    """
-    try:
-        response = getattr(exc, "response", None)
-        headers = getattr(response, "headers", None)
-        if headers is None:
-            return None
-        raw = headers.get("retry-after") or headers.get("Retry-After")
-    except Exception:
-        return None
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    seconds: Optional[float] = None
-    try:
-        seconds = float(text)
-    except ValueError:
-        try:
-            from email.utils import parsedate_to_datetime
-            when = parsedate_to_datetime(text)
-        except Exception:
-            return None
-        if when is None:
-            return None
-        try:
-            import datetime as _dt
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=_dt.timezone.utc)
-            seconds = when.timestamp() - (now if now is not None
-                                          else time.time())
-        except Exception:
-            return None
-    if seconds is None or seconds != seconds:          # NaN
-        return None
-    return max(_RETRY_AFTER_MIN_S, float(seconds))
 
 
-def _retry_after_seconds(exc: Any, *, now: float | None = None
-                         ) -> Optional[float]:
-    """A Retry-After this client is willing to sleep, or None.
-
-    None means "no usable number, let the ladder decide" -- including a
-    stated wait beyond _RETRY_AFTER_MAX_S, because a turn that sleeps for
-    half an hour is indistinguishable from a hang. A caller that retries
-    on None must first ask :func:`_retry_after_outlasts_patience`,
-    since retrying SOONER than the server asked is the one response that
-    makes a rate limit worse.
-    """
-    seconds = _retry_after_stated_seconds(exc, now=now)
-    if seconds is None or seconds > _RETRY_AFTER_MAX_S:
-        return None
-    return seconds
 
 
-def _retry_after_outlasts_patience(exc: Any, *, now: float | None = None
-                                   ) -> Optional[float]:
-    """The stated wait when it is longer than we will sleep, else None.
-
-    Such a wait must end the attempt rather than shorten it. Blablador's
-    documented behaviour is the case that makes this concrete: exceeding
-    a per-minute limit blocks that model for 60 s, and EVERY further
-    violation doubles the block, to a maximum of 3600 s. The ladder's
-    longest step is 240 s, so a 20-minute block would be retried into
-    four times, each retry a fresh violation -- turning a 20-minute block
-    into an hour. The ladder is built for a proxy hiccup, where retrying
-    is free; against a counter that punishes retries it is the wrong
-    instrument.
-
-    Returns the number so the caller can name it: a person told "the
-    service asked for 18 minutes" can decide, while an unexplained
-    failure after four silent retries tells them nothing.
-    """
-    seconds = _retry_after_stated_seconds(exc, now=now)
-    if seconds is not None and seconds > _RETRY_AFTER_MAX_S:
-        return seconds
-    return None
 
 
-def _transient_retry_delay(attempt: int) -> float:
-    """Seconds to wait before transient-retry ``attempt`` (1-based).
-
-    The first three stay short (1.5, 3, 6 s: a proxy hiccup); later ones
-    back off to minutes (30, 60, 120, 240 s, then 240) with +-20 % jitter, so
-    a KIT outage of ~8 minutes is ridden out instead of ending the turn.
-    Measured 2026-11-06/07: 504/503 bursts of several minutes ended dozens of
-    unattended sessions after the old 1.5/3/6 s schedule (10.5 s in total).
-    ``DELFIN_STREAM_RETRY_DELAY_SCALE`` scales the wait (the test suite sets 0).
-    """
-    import random
-    base = (1.5, 3.0, 6.0, 30.0, 60.0, 120.0, 240.0)
-    d = base[attempt - 1] if attempt <= len(base) else base[-1]
-    if attempt > 3:
-        d *= random.uniform(0.8, 1.2)
-    try:
-        scale = float(os.environ.get("DELFIN_STREAM_RETRY_DELAY_SCALE", "1"))
-    except ValueError:
-        scale = 1.0
-    return max(0.0, d * scale)
 
 
 # The marker the endpoint's hourly token-quota 429 carries in its body.
@@ -33350,79 +33243,13 @@ def _transient_retry_delay(attempt: int) -> float:
 # separates the two: a quota means "the key is spent, wait until the
 # reset"; per-minute congestion means "slow down now", which the backoff
 # ladder already cures.
-_QUOTA_429_MARKER = "hourly token quota exceeded"
 
 # The furthest a quota reset may park a run: the quota is HOURLY, so a
 # reset further than 65 minutes away cannot be the body of this hour's
 # quota (a clock skew, a stale proxy cache or a mispelled unit) and is
 # clamped rather than trusted.
-_QUOTA_RESET_MAX_S = 65 * 60
 
 
-def _quota_429_reset(body: str, *, now: float | None = None
-                     ) -> tuple[float, int, int] | None:
-    """Parse the hourly token-quota 429's body, or None.
-
-    Input: the exception's text (the body, whatever ``str(exc)`` embeds).
-    Output: ``(reset_epoch_s, tokens_used, tokens_limit)`` when the body
-    is a quota 429 whose reset could be read, else ``None`` -- and
-    ``None`` for every NON-quota 429, so a plain per-minute rate limit
-    keeps the transient backoff ladder.
-
-    The reset instant prefers the absolute UTC time ("Quota resets at
-    2026-11-09 22:00 UTC"); the relative "in Ns" is the fallback, because
-    the absolute instant survives a stalled run's start-up delay while
-    "in Ns" was measured the moment the endpoint answered. A reset further
-    than :data:`_QUOTA_RESET_MAX_S` away is clamped to the window's edge:
-    an hourly quota cannot reset further out than that. Never raises.
-    """
-    import datetime
-    try:
-        text = str(body or "")
-        low = text.lower()
-        if _QUOTA_429_MARKER not in low:
-            return None
-        t_now = float(now if now is not None else time.time())
-        used = limit = None
-        try:
-            import re
-            m = re.search(r"exceeded:\s*([\d,.\s]+)\s*/\s*([\d,.\s]+)", low)
-            if m:
-                used = int(float(m.group(1).replace(",", "").replace(" ", "")))
-                limit = int(float(m.group(2).replace(",", "").replace(" ", "")))
-        except (ValueError, AttributeError):
-            used = limit = None
-        reset = None
-        try:
-            import re
-            m = re.search(r"quota resets at\s+(\d{4}-\d{2}-\d{2}[ T]"
-                          r"\d{2}:\d{2}(?::\d{2})?)\s*utc\b", low)
-            if m:
-                stamp = m.group(1)
-                fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16
-                       else "%Y-%m-%d %H:%M:%S")
-                dt = datetime.datetime.strptime(stamp, fmt).replace(
-                    tzinfo=datetime.timezone.utc)
-                reset = dt.timestamp()
-        except (ValueError, AttributeError):
-            reset = None
-        if reset is None:
-            try:
-                import re
-                m = re.search(r"resets in\s+(\d+)\s*s", low)
-                if not m:
-                    m = re.search(r"resets at\s+[^(]*\(in\s+(\d+)\s*s\)", low)
-                if m:
-                    reset = t_now + int(m.group(1))
-            except (ValueError, AttributeError):
-                reset = None
-        if reset is None:
-            return None
-        if reset > t_now + _QUOTA_RESET_MAX_S:
-            reset = t_now + _QUOTA_RESET_MAX_S
-        return (reset, used or 0, limit or 0)
-    except Exception:
-        return None
 
 # How many times a single turn may switch to another model because KIT does
 # not serve the one it asked for (either "Model not found" or "…temporarily
@@ -33586,7 +33413,6 @@ def _retry_notice(exc_name: str, elapsed_s: float, had_partial: bool,
                 f"Retrying {tail} joins its queue again; a different model "
                 "answers sooner…\n")
     return f"\n⏳ Transient API error ({exc_name}); retrying {tail}…\n"
-_TRANSIENT_API_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 _TRANSIENT_NAME_HINTS = (
     "timeout", "connection", "ratelimit", "internalserver",
     "serviceunavailable", "apiconnection", "remoteprotocol",
@@ -33597,34 +33423,6 @@ _TRANSIENT_NAME_HINTS = (
 # Signatures of a gateway failing on its own resources rather than on the
 # request. None of these can appear in a legitimate bad-request response to
 # a chat completion.
-_INFRA_EXHAUSTION_MARKERS: tuple[str, ...] = (
-    "operationalerror",
-    "remaining connection slots",
-    "too many connections",
-    "connection pool",
-    "sqlalche.me",
-    "temporarily unavailable",
-    # The gateway saying its OWN connection to the model server failed
-    # (Open WebUI in front of the KIT endpoint, measured 2026-09-21: the
-    # turn died on this 400 and the session stood 24 minutes at its
-    # prompt). A chat request cannot be malformed into this message.
-    "server connection error",
-    # The proxy's connection to vLLM broke off mid-response (litellm
-    # "Response payload is not completed" / aiohttp TransferEncodingError),
-    # and the litellm router's cooldown while every deployment of a model
-    # is down. Both measured 2026-09-25 on kit.glm-5.3, ending turns of
-    # four supervised sessions; neither can be caused by the request.
-    "response payload is not completed",
-    "transferencodingerror",
-    "no deployments available for selected model",
-    # Measured 2026-11-03: the same proxy fault reported with the
-    # completion marker spelled differently ("payload not completed",
-    # no "is") inside a 400 whose body is a bare
-    # litellm.APIConnectionError. The exception name in the body says
-    # the CONNECTION failed; a chat request cannot cause it.
-    "apiconnectionerror",
-    "response payload not completed",
-)
 
 
 #: The two spellings of the reasoning channel seen on OpenAI-compatible
@@ -33701,12 +33499,6 @@ def _is_transient_api_error(exc: Exception) -> bool:
     return False
 
 
-_MODEL_UNAVAILABLE_PHRASES = (
-    "is temporarily unavailable",
-    "is currently unavailable",
-    "is temporarily down",
-    "is not available",
-)
 
 
 def _is_model_unavailable_error(exc: Exception) -> bool:
@@ -33812,23 +33604,8 @@ def _kit_fallback_model(current: str, provider: str, base_url: str = "",
         return ""
 
 
-_CONTEXT_LENGTH_HINTS = (
-    "context_length_exceeded", "context length exceeded",
-    "maximum context length", "reduce the length", "too many tokens",
-    "exceeds the maximum", "prompt is too long", "input is too long",
-)
 
 
-def _is_context_length_error(exc: Exception) -> bool:
-    """Whether an API error means the request exceeded the model's context
-    window. Such a 400 is deterministic (retrying the identical request just
-    fails again), so instead of crashing the turn we end it cleanly and let the
-    engine compact before the next turn."""
-    msg = str(exc).lower()
-    if any(h in msg for h in _CONTEXT_LENGTH_HINTS):
-        return True
-    name = type(exc).__name__.lower()
-    return "contextwindow" in name or "contextlength" in name
 
 
 def _augment_api_error(exc: Exception, request_kwargs=None) -> Exception:
@@ -34698,7 +34475,7 @@ class OpenAIClient(_BaseClient):
         resp = self.client.with_options(
             timeout=_classifier_timeout_s(), max_retries=0,
         ).chat.completions.create(
-            model=wire or self.model,
+            model=wire,  # never the session's own model
             messages=[{"role": "user", "content": prompt}],
             max_tokens=budget, stream=False)
         choice = resp.choices[0]
@@ -34712,20 +34489,25 @@ class OpenAIClient(_BaseClient):
         Input: the classifier prompt and the configured model. Output: the
         verdict text, or "" when the model produced none.
 
-        Semantics: a session on a backend other than KIT asks its OWN model,
-        and that model may carry a reasoning channel which spends the token
-        budget before any verdict is written. That case -- empty content with
-        ``finish_reason="length"`` -- is truncation, not an unreachable
-        model, so it is retried once at a larger budget instead of being
-        returned as the empty reply that latches the gate into reporting the
-        watcher as down. Any other empty reply is returned as it is.
+        Semantics: exactly the model asked for is sent -- never the session's
+        own. A request for no model, or for a model of the acting model's
+        family, raises ``ClassifierSelfJudgeError`` before anything is sent:
+        the judge is never the actor's family, whatever path chose it, and the
+        gate turns the error into its usual ask/refuse. A model with a
+        reasoning channel may spend the token budget before any verdict is
+        written. That case -- empty content with ``finish_reason="length"``
+        -- is truncation, not an unreachable model, so it is retried once at
+        a larger budget instead of being returned as the empty reply that
+        latches the gate into reporting the watcher as down. Any other empty
+        reply is returned as it is.
         """
         wire = str(model or "")
-        if wire.startswith("kit.") and getattr(self, "_provider", "") != "kit":
-            # The configured classifier model lives on the KIT proxy; a
-            # session on another backend asks its own model instead of
-            # failing on every action.
-            wire = self.model
+        from .model_capabilities import model_family as _family
+        actor = _family(str(getattr(self, "model", "") or ""))
+        if not wire or (actor and _family(wire) == actor):
+            raise ClassifierSelfJudgeError(
+                "no classifier request is sent to the acting model's own "
+                f"family ({actor or 'no model named'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
@@ -34748,7 +34530,7 @@ class OpenAIClient(_BaseClient):
                 try:
                     from . import turn_metrics as _tm_cls
                     _tm_cls.record_request(
-                        session, model=wire or self.model, purpose="classifier",
+                        session, model=wire, purpose="classifier",
                         total_ms=int((time.monotonic() - t0) * 1000),
                         finish_reason=outcome)
                 except Exception:
@@ -34797,21 +34579,20 @@ class OpenAIClient(_BaseClient):
                 served=served, session_model=model,
                 cfg_model=cfg_model, cfg_explicit=explicit)
             permissions.classifier_model = primary
-            if explicit:
-                # An explicitly configured classifier model decides alone:
-                # the user chose it, and no roster pick second-guesses it.
-                permissions.classifier_confirm_models = ()
-            else:
-                # The ALLOW-confirmation chain: bench models of a family
-                # other than the primary's, so an allow needs two families.
-                permissions.classifier_confirm_models = (
-                    _mc.classifier_confirmation(
-                        served=served, primary=primary,
-                        cfg_model=cfg_model))
+            # The ALLOW-confirmation chain: served models of a family other
+            # than the primary's and the actor's, so an allow needs two judge
+            # families. An explicit primary is the user's choice; its allow
+            # is still confirmed by a second family.
+            permissions.classifier_confirm_models = (
+                _mc.classifier_confirmation(
+                    served=served, primary=primary,
+                    cfg_model=cfg_model, session_model=model))
         except Exception:
-            # A roster that could not be asked leaves the configured default:
-            # the old behaviour, never a missing classifier.
-            pass
+            # The judges could not be resolved: no independent judge, so
+            # the gate asks (refuses with nobody to ask). Leaving the
+            # configured default here let one model decide alone.
+            permissions.classifier_model = ""
+            permissions.classifier_confirm_models = ()
 
     def _attach_subagent_runner(
         self, permissions: Optional["KitToolPermissions"],
@@ -35047,14 +34828,8 @@ class OpenAIClient(_BaseClient):
             sys_role = "developer" if is_reasoning else "system"
             api_messages.append({"role": sys_role, "content": system})
 
-        for msg in messages:
-            row = {"role": msg["role"], "content": msg["content"]}
-            # Tool rounds kept from earlier turns travel with their
-            # pairing keys, or the history is not sendable.
-            for key in ("tool_calls", "tool_call_id", "name"):
-                if msg.get(key) is not None:
-                    row[key] = msg[key]
-            api_messages.append(row)
+        api_messages.extend(history_rows_with_notes(
+            messages, can_see=self.supports_images(_caps)))
         # The rows this turn adds are read back by the engine once the
         # stream has ended and kept in its history -- see
         # AgentEngine._take_turn_rows and delfin.agent.turn_history.
@@ -37408,20 +37183,10 @@ class OpenAIClient(_BaseClient):
                     self).take_pending_images()
                 if _pending_imgs:
                     try:
-                        from .image_input import model_supports_vision as _msv
-                        if _msv(self.model, _caps):
-                            for _img in _pending_imgs:
-                                _nm = (_img.source_path.name
-                                       if _img.source_path else "image")
-                                api_messages.append(_HarnessRow({
-                                    "role": "user",
-                                    "content": [
-                                        {"type": "text",
-                                         "text": f"[Image you opened: {_nm}]"},
-                                        {"type": "image_url",
-                                         "image_url": {"url": _img.data_uri()}},
-                                    ],
-                                }))
+                        for _r in view_image_rows(
+                                _pending_imgs,
+                                can_see=self.supports_images(_caps)):
+                            api_messages.append(_HarnessRow(_r))
                     except Exception:
                         pass
 

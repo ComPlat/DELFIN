@@ -14,8 +14,8 @@ each stage exists because leaving it out cost something measured:
   lander      once the integrators are final: bundles the landing branches
               into ONE branch for ONE full CI run (a serial lander starves
               every other merger) and asks for the real runs of the whole;
-  reviewers   four, of ANOTHER family than the lander, read-only, each with
-              one focus -- behaviour, tests, safety, claims;
+  reviewers   five, of ANOTHER family than the lander, read-only, each with
+              one focus -- behaviour, tests, safety, claims, adversary;
   fixer       works through every confirmed finding on the lander's branch
               and writes the final pull-request text.
 
@@ -251,13 +251,34 @@ and say why it is reused or why not. The land stage compares every definition \
 you add with main's and holds a close match the section does not name. The \
 commonest rework reason was a second, weaker copy: a cleanup that re-built \
 dashboard/branch_cleanup.py's delete without its undo log.""",
+    # M: the six escape classes behind the 2026-12-17 deep reviews, which
+    # found 5-6 blocking defects in EVERY PR that land check and the four
+    # swarm reviewers had passed (#1262, #1266, #1270, #1271, #1253-#1255).
+    # Same classes the adversary reviewer attacks from the other side
+    # (REVIEW_FOCUS["adversary"]): what cannot be answered in scratch/PR.md
+    # here is what the final reviewer is left to find there.
+    "M": """THE SIX FINAL-TIER QUESTIONS, ANSWERED IN scratch/PR.md \
+BEFORE YOU FINISH. (1) Can a rule, gate or proof of this bundle be satisfied \
+WITHOUT its intent -- a call whose result is ignored, a stub judged by the \
+bundle's own copy, a same-named local shadowing an import, a branch no \
+product path takes, a value compared with itself? (2) Every new state file \
+or marker: who creates it, who clears it, what happens the second time, \
+after a crash, on retry? (3) Is state written BEFORE the act it records, so \
+a failed act cannot lose it? (4) Does every text from a member, web page, \
+tool or file that reaches a terminal or a notice channel carry its control \
+characters stripped -- ESC, CR/LF line forging, OSC 52? (5) Name the product \
+caller that makes each rule the PR text describes FIRE: a rule only tests \
+reach is dead code. (6) What bounds CPU, memory and time for every parser \
+of hostile or heavy input, and what happens with two concurrent callers on \
+a loaded machine? A question you cannot answer is the finding to fix now, \
+not the one the final tier finds after four reviewers passed it.""",
 }
 
 #: The keys of each stage's share of ``LANDING_RULES``.
 LANDER_RULES = tuple(LANDING_RULES)
 #: The fixer edits the bundle itself, so it carries the two rules that decide
 #: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L")
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L", "M")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -271,8 +292,8 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
 #: What every stage that WRITES code carries, and every reviewer checks the
-#: bundle against: rules G-L.
-BUILD_RULES = ("G", "H", "I", "J", "K", "L")
+#: bundle against: rules G-M.
+BUILD_RULES = ("G", "H", "I", "J", "K", "L", "M")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
@@ -308,6 +329,37 @@ there, does the measurement it quotes come from a run that was made, does
 the real-runs table (scratch/arms/*/realrun/summary.md) show what the text
 says it shows? A prediction quoted as a result, a number without its run,
 a "works" without the call that showed it: each is a finding.""",
+    "adversary": """ATTACK the bundle -- and run every attack you build. These are
+the six classes that escaped land check and four reviewers on 2026-12-17, in
+EVERY one of the PRs they had passed ({base}..HEAD is the ground); for each
+class, BUILD an input that exercises it against this bundle, RUN it, and
+report what happened, command and output.
+1. A rule, gate or proof satisfied WITHOUT its intent: write the input that
+   passes the rule while violating it -- a proof call whose result is
+   ignored, a helper stub judged by the bundle's own copy of it, a
+   same-named local shadowing the import the rule reads, a call on a path
+   that never runs, a comparison of a thing with itself. If your input
+   passes, the rule is a finding.
+2. Every new state file or marker: who creates it, who clears it, what
+   happens the SECOND time, after a crash mid-way, on retry -- an answered
+   question asked again, a hold marker the resume path does not know. Run
+   the second time; do not reason about it.
+3. Order of side effects: state written BEFORE the act it records is lost
+   when the act fails (answer recorded, resume failed, retry refused).
+   Find a write-then-act pair, make the act fail, show what the state now
+   claims.
+4. Every text from a member, web page, tool or file that reaches a
+   person's terminal or notice channel: send ESC, a CR/LF line forge, an
+   OSC 52 clipboard escape through it. Anything that survives unstripped is
+   a finding.
+5. Every rule the PR text describes must have a PRODUCT caller that makes
+   it fire: trace from the CLI or the tick to the rule through the real
+   calls (grep the callers, run the entry point). A rule only tests reach
+   is dead code, and a helper whose only caller is its own test is the same.
+6. Hostile or heavy input and concurrency: a parser needs bounded CPU,
+   memory and wall time -- feed it the pathological input (deep nesting,
+   re-expansion, huge decompression); run two callers at once and on a
+   loaded machine. An unbounded parser is a finding even if it is correct.""",
 }
 
 
@@ -373,6 +425,19 @@ def _validate_packages(packages: Any) -> list[dict]:
     return packages
 
 
+def reviewer_focus(key: str) -> str:
+    """The focus text for reviewer role ``key``, from :data:`REVIEW_FOCUS`.
+
+    A key the wave does not run is a :class:`wave.WaveError`, so a
+    measurement cannot silently score a role that does not exist.
+    """
+    text = REVIEW_FOCUS.get(key)
+    if text is None:
+        raise wave.WaveError(f"no reviewer focus {key!r}; the wave runs "
+                             + ", ".join(sorted(REVIEW_FOCUS)))
+    return text
+
+
 def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     """The brief a ``zz-rev-<key>`` reviewer is given, as ONE text.
 
@@ -382,16 +447,13 @@ def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     text to a model answering a corpus case, so what it measures is the
     instruction the wave actually issues and not a description of it.
 
-    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS`; ``base``
-    is the branch the bundle is reviewed against and the only thing filled
-    into that focus text. A key the wave does not run is a
-    :class:`wave.WaveError`, so a measurement cannot silently score a role
-    that does not exist.
+    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS` through
+    :func:`reviewer_focus`; ``base`` is the branch the bundle is reviewed
+    against and the only thing filled into that focus text. A key the wave
+    does not run is a :class:`wave.WaveError`, so a measurement cannot
+    silently score a role that does not exist.
     """
-    text = REVIEW_FOCUS.get(key)
-    if text is None:
-        raise wave.WaveError(f"no reviewer focus {key!r}; the wave runs "
-                             + ", ".join(sorted(REVIEW_FOCUS)))
+    text = reviewer_focus(key)
     return f"""REVIEWER ({key}) of the bundle another model built.
 
 Your worktree is the lander's branch (wave/{land_ref}); its reports are in
@@ -413,15 +475,25 @@ Check the bundle against these rules too; each breach is a finding:
 
 {_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
 
-Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
-row per finding: severity (blocks / should fix / note), file:line, what is
-wrong, the evidence (command and its output, or the caller), and the
-smallest fix. A finding you could not confirm is not a finding -- leave it
-out or mark it "unconfirmed". No account names, home paths or person names."""
+Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings", second line
+"VERDICT: BLOCK" or "VERDICT: PASS". Then one row per finding: severity
+(blocks / should fix / note), file:line, "trigger: <the input, call or
+condition under which it goes wrong>", what is wrong, the evidence (command
+and its output, or the caller), and the smallest fix. A finding you could not
+confirm is not a finding -- leave it out or mark it "unconfirmed".
+
+The verdict has two values and one rule. BLOCK only with at least one finding
+ranked above a note that names a file and line of the bundle's diff AND a
+concrete trigger; otherwise PASS. A risk without a located, triggerable
+defect -- a wish for a test, a stale comment, a number in a report you could
+not re-derive -- is a note: write it down, it does not block. The bundle
+counts as blocked when reviewers of two model families block on the same
+file, or one blocking finding is "blocks" or about security.
+No account names, home paths or person names."""
 
 
 def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dict,
-            lander: dict, reviewer: dict, fixer: dict, base: str = "origin/main",
+            lander: dict, reviewer: dict | list[dict], fixer: dict, base: str = "origin/main",
             stages: tuple = ("arms", "integrate", "land", "review", "fix"),
             quorum: int = 2, quorum_wait_s: int = 10800, rules: str = DELIVERY_RULES,
             real_runs: str = REAL_RUNS, arm_refs: dict | None = None) -> list[dict]:
@@ -430,7 +502,8 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     ``packages``: ``[{"id", "title", "body"}]`` -- ``body`` is the package's
     own brief (what to do, which files, which suites, what to measure).
     ``arms``, ``integrator``, ``lander``, ``reviewer``, ``fixer``: each
-    ``{"provider", "model"}`` (``arms`` a list, one per arm). The reviewers
+    ``{"provider", "model"}`` (``arms`` a list, one per arm; ``reviewer`` a
+    spec or a list the review roles take in turn). The reviewers
     must be of another model family than the lander when both families are
     known. ``stages`` leaves out what is not wanted (no arms: the integrator
     works the package itself). ``arm_refs`` names arms that already ran, per
@@ -442,10 +515,17 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     arm_refs = dict(arm_refs or {})
     if "arms" in stages and len(arms) < 1:
         raise wave.WaveError("arms needs at least one {provider, model}")
-    lf, rf = _family(lander.get("model", "")), _family(reviewer.get("model", ""))
-    if "review" in stages and lf and rf and lf == rf:
-        raise wave.WaveError(f"the reviewers are of the lander's family ({lf}); "
-                             "a review of a model's work by its own family is not independent")
+    # ``reviewer`` may be a list: the roles take the specs in turn, so two
+    # families review one bundle and a block can rest on their agreement
+    # (``review_verdict.bundle_verdict``).
+    reviewers = list(reviewer) if isinstance(reviewer, (list, tuple)) else [reviewer]
+    if not reviewers:
+        raise wave.WaveError("reviewer needs at least one {provider, model}")
+    lf = _family(lander.get("model", ""))
+    for rf in (_family(r.get("model", "")) for r in reviewers):
+        if "review" in stages and lf and rf and lf == rf:
+            raise wave.WaveError(f"the reviewers are of the lander's family ({lf}); "
+                                 "a review of a model's work by its own family is not independent")
 
     def m(spec: dict) -> dict:
         return {k: spec[k] for k in ("provider", "model") if spec.get(k)}
@@ -577,11 +657,11 @@ THE LANDING RULES -- each one is a landing that measured its absence:
 {rules}"""})
     revs = []
     if "review" in stages and "land" in stages:
-        for key in REVIEW_FOCUS:
+        for i, key in enumerate(REVIEW_FOCUS):
             rid = f"zz-rev-{key}"
             revs.append(f"{run}/{rid}")
             tasks.append({"id": rid, "base": f"wave/{land_ref}", "seconds": 10800, "turns": 150,
-                          **m(reviewer), "after": [f"{land_ref}.final"],
+                          **m(reviewers[i % len(reviewers)]), "after": [f"{land_ref}.final"],
                           "collect": [land_ref, *finals],
                           "no_realrun": True, "land": "none",
                         "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})
@@ -589,7 +669,7 @@ THE LANDING RULES -- each one is a landing that measured its absence:
         tasks.append({"id": "zz-fix", "base": f"wave/{land_ref}", "seconds": 14400, "turns": 200,
                       **m(fixer), "after": revs, "collect": [land_ref] + revs,
                       "brief": f"""FIXER of the bundle. Your worktree starts on the lander's branch
-(wave/{land_ref}). Four reviewers read it; their reports are in
+(wave/{land_ref}). Five reviewers read it; their reports are in
 scratch/arms/zz-rev-*/REVIEW.md, the lander's in scratch/arms/zz-land/.
 
 1. For every finding: confirm it yourself (run the command, read the

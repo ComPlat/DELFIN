@@ -146,7 +146,10 @@ def test_an_invalid_loop_says_why(ws):
 def test_new_from_the_conversation_asks_the_model_to_draft(ws):
     ctx, ctl, _ = _ctx(ws)
     res = _run(ctx, "/loop new job-table")
-    assert res.prompt and ".delfin/loops/job-table.md" in res.prompt
+    expected = loops.project_dir(ws) / "job-table.md"
+    assert res.prompt and str(expected) in res.prompt
+    assert ws.resolve() not in expected.resolve().parents, (
+        "the loop folder the draft names is inside the repository")
     assert "loops" in res.prompt          # the skill it follows
     assert "confirm" in res.prompt.lower()
     assert not (ws / ".delfin" / "loops" / "job-table.md").exists()
@@ -155,7 +158,7 @@ def test_new_from_the_conversation_asks_the_model_to_draft(ws):
 def test_new_blank_writes_an_unconfirmed_template(ws):
     ctx, ctl, _ = _ctx(ws)
     out = _run(ctx, "/loop new weekly --blank").output
-    assert (ws / ".delfin" / "loops" / "weekly.md").is_file()
+    assert (loops.project_dir(ws) / "weekly.md").is_file()
     assert "/loop show weekly" in out
     assert not loops.is_confirmed(loops.load("weekly", ws))
 

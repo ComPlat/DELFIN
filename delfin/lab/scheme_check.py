@@ -100,6 +100,22 @@ def _species(smiles: str) -> dict:
             entry["canonical_smiles"] = Chem.MolToSmiles(mol)
         except Exception:                                   # noqa: BLE001
             entry["canonical_smiles"] = str(smiles)
+        # The InChIKey of the SAME parsed molecule, and the reason it is
+        # here rather than in a helper of its own: an InChIKey is what a
+        # notebook stores per molecule, so it is the one identifier that
+        # lets a structure be looked up elsewhere (``eln_find`` by
+        # structure). It is computed from the molecule RDKit already
+        # sanitised above -- one parse, two identifiers -- and it fails the
+        # same way, so a structure with no key is one no chemist can look
+        # up and the verdict says so instead of returning a blank.
+        try:
+            entry["inchikey"] = Chem.MolToInchiKey(mol) or ""
+        except Exception as exc:                            # noqa: BLE001
+            # Not a blank: a molecule RDKit could not key is one nobody can
+            # look up by structure, and the verdict has to say which it is
+            # rather than let a caller read "" as "no key asked for".
+            entry["inchikey"] = ""
+            entry["inchikey_error"] = f"no InChIKey from RDKit: {exc}"
         entry["formula"] = rdMolDescriptors.CalcMolFormula(mol)
         entry["charge"] = Chem.GetFormalCharge(mol)
         entry["elements"] = sorted({a.GetSymbol()
