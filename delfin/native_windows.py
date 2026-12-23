@@ -36,6 +36,12 @@ def refusal(what: str) -> str:
         "the Linux window")
 
 
+def refuse(what: str) -> int:
+    """Say why ``what`` does not start here; the exit code to return."""
+    print(refusal(what), file=sys.stderr)
+    return REFUSED
+
+
 def is_posix_only(exc: BaseException) -> bool:
     """Did this fail on something only POSIX has? Anything else is a bug."""
     if isinstance(exc, ModuleNotFoundError):

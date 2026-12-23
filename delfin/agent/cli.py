@@ -9117,13 +9117,12 @@ def main(argv: list[str] | None = None) -> int:
     _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
-    from delfin import native_windows as _native_windows
-    _native_windows.printable_output()
+    from delfin import native_windows as _nw
+    _nw.printable_output()
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))
-    if (_native_windows.is_native() and getattr(args, "func", None)
-            in (cmd_chat, cmd_run, cmd_doctor, cmd_capabilities)):
-        print(_native_windows.refusal("The DELFIN agent"), file=sys.stderr)
-        return _native_windows.REFUSED
+    if _nw.is_native() and getattr(args, "func", None) in (
+            cmd_chat, cmd_run, cmd_doctor, cmd_capabilities):
+        return _nw.refuse("The DELFIN agent")
     # Never on a shared cluster login node (account suspension 2026-11-10,
     # issue #640): a session, a turn or the TUI started there moves onto a
     # compute node (srun --pty); a swarm start or the schedule daemon is
@@ -9167,12 +9166,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\nInterrupted.", file=sys.stderr)
         return 130
     except (AttributeError, ModuleNotFoundError) as exc:
-        if not (_native_windows.is_native()
-                and _native_windows.is_posix_only(exc)):
+        if not (_nw.is_native() and _nw.is_posix_only(exc)):
             raise
-        print(_native_windows.refusal("This command of the DELFIN agent"),
-              file=sys.stderr)
-        return _native_windows.REFUSED
+        return _nw.refuse("This command of the DELFIN agent")
 
 
 if __name__ == "__main__":
