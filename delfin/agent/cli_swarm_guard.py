@@ -119,20 +119,25 @@ def run_or_refuse(run: str) -> int | None:
 
 #: Verbs that ask a question about ONE run the caller names, and so must
 #: refuse a run that was never started before any handler runs. ``runs``,
-#: ``tick``, ``capacity``, ``clear-stop``, ``emergency-stop`` and ``start``
-#: ask nothing of one existing run (``start`` creates it); ``land`` is a
-#: multi-run orchestrator that must not be driven from a misuse test at all.
+#: ``tick``, ``capacity``, ``clear-stop`` and ``start`` ask nothing of one
+#: existing run (``start`` creates it). ``land`` names a LIST of them, and its
+#: handler reads ``<run>/state.json`` directly (land.py:4268): a named run
+#: that was never started crashed with a traceback (measured), so it refuses
+#: here first -- an empty list still means "every run".
 NEEDS_A_RUN = {
     "status", "stop", "review", "resume", "add", "priority", "watch",
-    "land-test", "land-pcov", "land-check", "friction",
+    "land-test", "land-pcov", "land-check", "friction", "land",
 }
 
 
 def run_named_by_wave_verb(args: argparse.Namespace, verb: str) -> int | None:
     """The run a ``wave`` verb is asked about, refused when it is not there.
 
-    ``friction`` and ``watch`` declare a LIST of runs: the first named one is
-    asked about, and an empty list ("every run") is not a misuse.
+    ``friction``, ``watch`` and ``land`` declare a LIST of runs: the first
+    named one is asked about, and an empty list ("every run") is not a
+    misuse. ``land`` is one of them since its traceback was measured:
+    land.main reads ``<run>/state.json`` directly (land.py:4268), so a named
+    run that was never started crashed the verb instead of being refused.
     """
     if verb not in NEEDS_A_RUN:
         return None
