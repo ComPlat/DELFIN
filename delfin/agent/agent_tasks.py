@@ -103,7 +103,16 @@ class TaskStore:
                 f"{str(self.base_dir)!r}. A relative one lands under "
                 "whatever the process CWD happens to be."
             )
-        self.path = self.base_dir / ".delfin" / "session_tasks.json"
+        # FOUNDATION B5: the store lives OUTSIDE the workspace, in the
+        # workspace's own state directory — a session state file inside the
+        # repository shows up in `git status` and reaches a commit by
+        # accident. Writer and reader go through one answer, and an old
+        # in-repository store is MOVED to the new place once (move, not
+        # copy: the old path must stop existing, else the checkout stays
+        # dirty forever).
+        from .workspace_state import migrate_once as _migrate, state_file as _sf
+        self.path = _sf(self.base_dir, "session_tasks.json")
+        _migrate(self.base_dir / ".delfin" / "session_tasks.json", self.path)
         self._lock = threading.Lock()
         # Why the last load produced nothing, when that is not the same
         # fact as "no tasks". A store that cannot be read used to be

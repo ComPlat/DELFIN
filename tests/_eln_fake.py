@@ -625,6 +625,8 @@ class FakeELN:
                 else:
                     row.update({k: v for k, v in sent.items()
                                 if k not in needed})
+                # user_label_helpers.rb: what is not sent back is dropped.
+                row["user_labels"] = sent.get("user_labels") or []
                 if plural == "reactions":
                     self._set_materials(row, sent["materials"])
                 return self._json(200, {plural[:-1]: row})
@@ -682,7 +684,9 @@ class FakeELN:
             return self._json(404, {"error": "404 Not Found"})
         for row in rows:
             if row["id"] == wanted:
-                return self._json(200, {element[:-1]: row})
+                # Every entity answers its labels (``expose! :user_labels``).
+                return self._json(200, {element[:-1]: {"user_labels": [],
+                                                       **row}})
         # sample_api.rb / reaction_api.rb: `Sample.find(id)` raises and
         # collection_api.rb's rescue_from answers the text below.
         return self._json(404, {"error": "Couldn't find Sample"})

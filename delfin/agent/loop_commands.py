@@ -148,7 +148,8 @@ def _listing(ctl, workspace) -> str:
         lines.append("running: " + ctl.status_line())
     if not specs:
         lines.append("no loops defined. /loop new <name> drafts one from this "
-                     "conversation; files live in .delfin/loops/ (project) or "
+                     "conversation; files live in the workspace's loop folder "
+                     "(outside the repository) or "
                      "~/.delfin/loops/ (personal).")
         return "\n".join(lines)
     lines.append("loops:")
@@ -187,10 +188,12 @@ def _show(spec) -> str:
     return "\n".join(lines)
 
 
-def _draft_prompt(name: str, rest: str) -> str:
+def _draft_prompt(name: str, rest: str, folder: Path) -> str:
     return (
         f"Write a loop definition for what this conversation has been "
-        f"doing, as `.delfin/loops/{name}.md`, following the `loops` skill "
+        f"doing, as `{folder / (name + '.md')}` — this workspace's loop "
+        f"folder, outside the repository — "
+        f"following the `loops` skill "
         f"(load it first). {('The user adds: ' + rest + ' ') if rest else ''}"
         "Use the conversation's own commands for `check` when one measures "
         "the goal; list in `measure` every test or script the result is "
@@ -232,7 +235,7 @@ def _loop(args, ctl, engine, workspace, ask, say) -> tuple[str, str]:
                     f"/loop show {name} and /loop run {name}."), ""
         if loops.load(name, workspace) is not None:
             return f"{name} exists already: /loop show {name}", ""
-        return "", _draft_prompt(name, rest)
+        return "", _draft_prompt(name, rest, loops.project_dir(workspace))
     if sub in ("show", "confirm", "log") and not name:
         return f"usage: /loop {sub} <name>", ""
     if sub == "show":

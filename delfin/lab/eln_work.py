@@ -10,8 +10,10 @@ The request shapes were read from ComPlat/chemotion_ELN ``main`` on
 2026-12-21 (``sample_api.rb``, ``reaction_api.rb``, ``research_plan_api.rb``,
 ``container_api.rb``, ``attachment_api.rb``, ``collection_elements_api.rb``,
 ``usecases/reactions/update_materials.rb``,
-``usecases/containers/update_datamodel.rb``). Three facts shape this module:
+``usecases/containers/update_datamodel.rb``). Four facts shape this module:
 
+* An update without ``user_labels`` drops the labels this account put on the
+  element (``helpers/user_label_helpers.rb``).
 * An update is not a merge. ``PUT /samples/:id`` resets the solvent, the
   flags with a default and both temperature ranges when they are missing;
   ``PUT /reactions/:id`` DESTROYS every material the body leaves out and
@@ -158,10 +160,7 @@ def amount(value: Any) -> tuple:
     if known is None:
         raise WorkError(f"unit {key or 'missing'!r} is not one of "
                         "kg, g, mg, µg, L, mL, µL, mol, mmol, µmol")
-    text = str(number).strip()
-    if "," in text:
-        # "1,234" is 1.234 to one reader and 1234 to the next.
-        raise WorkError(f"{text!r}: write the decimal point as '.'")
+    text = _point(number)
     try:
         out = Decimal(text) * Decimal(known[1])
     except InvalidOperation:
@@ -175,7 +174,7 @@ def _number(value: Any, what: str) -> float:
     try:
         if isinstance(value, bool):
             raise ValueError
-        out = float(value)
+        out = float(_point(value) if isinstance(value, str) else value)
     except (TypeError, ValueError):
         raise WorkError(f"{what} must be a number, not {value!r}") from None
     if out != out or out in (float("inf"), float("-inf")):
@@ -326,8 +325,30 @@ def _known(fields: dict, allowed: set, action: str) -> None:
 
 
 def _shown(value: Any, limit: int = 120) -> str:
-    text = " ".join(str(value).split())
-    return text if len(text) <= limit else text[:limit] + "…"
+    text = _full(value)
+    return text if len(text) <= limit else (
+        f"{text[:limit]}… ({len(text)} characters)")
+
+
+def _full(value: Any) -> str:
+    """What is about to be written, uncut: a person approves every word.
+
+    A character that shows nothing or moves the cursor (a terminal escape, a
+    change of text direction) is written out as its code.
+    """
+    return "".join(c if c.isprintable() else f"<U+{ord(c):04X}>"
+                   for c in " ".join(str(value).split()))
+
+
+def _point(text: Any) -> str:
+    """``"8,1"`` -> ``"8.1"``. ``"1,234"`` is 1.234 to one reader and 1234
+    to the next, so it is refused."""
+    text = str(text).strip()
+    if "," in text:
+        if not re.fullmatch(r"[-+]?(0,\d+|\d+,(\d{1,2}|\d{4,}))", text):
+            raise WorkError(f"{text!r}: write the decimal point as '.'")
+        text = text.replace(",", ".")
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +378,15 @@ def _root(row: dict, what: str) -> dict:
 def _same_root(row: dict, what: str) -> dict:
     """The container an update must name; without children none changes."""
     return {"id": _root(row, what)["id"], "is_new": False}
+
+
+def _kept_labels(row: dict) -> dict:
+    """The labels an update must send back: a body without ``user_labels``
+    makes the server drop this account's own (``user_label_helpers.rb``).
+    A server that answers no such key knows no labels."""
+    if "user_labels" not in row:
+        return {}
+    return {"user_labels": list(row["user_labels"] or [])}
 
 
 def _label(row: dict) -> str:
@@ -413,14 +443,14 @@ def _sample_values(fields: dict) -> tuple:
             out["xref"] = {"cas": str(value).strip()}
         else:
             out[key] = str(value)
-        lines.append(f"{key.replace('_', ' ')}: {_shown(value)}")
+        lines.append(f"{key.replace('_', ' ')}: {_full(value)}")
     return out, lines
 
 
 def _amount_text(value: Any) -> str:
     if isinstance(value, dict):
-        return f"{value.get('value')} {value.get('unit')}"
-    return " ".join(str(value).split())
+        value = f"{value.get('value')} {value.get('unit')}"
+    return _full(value).replace(",", ".")       # as `amount` read it
 
 
 def create_sample(client: Any, fields: dict, collection: dict) -> Plan:
@@ -467,7 +497,7 @@ def update_sample(client: Any, element_id: int, fields: dict) -> Plan:
         raise WorkError("nothing to change was given")
     if extra is not None:
         lines = [line for line in lines if not line.startswith("description:")]
-        lines.append(f"adds to the description: {_shown(extra)}")
+        lines.append(f"adds to the description: {_full(extra)}")
     elif "description" in fields and str(row.get("description") or "").strip():
         lines.append("replaces the present description: "
                      + _shown(row["description"]))
@@ -484,7 +514,7 @@ def update_sample(client: Any, element_id: int, fields: dict) -> Plan:
         old = row.get("xref")
         values["xref"] = {**(old if isinstance(old, dict) else {}),
                           **values["xref"]}
-    body = {**kept, **values,
+    body = {**kept, **values, **_kept_labels(row),
             "container": _same_root(row, f"sample {element_id}")}
     return Plan("update_sample", "sample", _label(row),
                 [Step("PUT", f"/api/v1/samples/{element_id}", body,
@@ -546,7 +576,7 @@ def _reaction_values(fields: dict) -> tuple:
             out[key] = _choices(value, PURIFICATION, "purification")
         else:
             out[key] = str(value)
-        lines.append(f"{key.replace('_', ' ')}: {_shown(value)}")
+        lines.append(f"{key.replace('_', ' ')}: {_full(value)}")
     return out, lines
 
 
@@ -640,6 +670,8 @@ def _material(client: Any, group: str, item: Any, position: int) -> tuple:
                     f"{_amount_text(item[key])}"
     if entry.get("equivalent") is not None:
         line += f", {entry['equivalent']:g} equiv"
+    elif not amounts:
+        line += ", no amount given"
     return entry, facts, line
 
 
@@ -693,6 +725,14 @@ def _materials(client: Any, given: Any, start: Optional[dict] = None) -> tuple:
     return out, facts, lines
 
 
+def _agree(given: float, calculated: float, what: str) -> None:
+    """Refuse two numbers for one amount that differ by more than a tenth."""
+    if abs(given - calculated) > 0.1 * max(abs(given), abs(calculated)):
+        raise WorkError(f"{what} contradict each other ({given:.3g} given, "
+                        f"{calculated:.3g} calculated). Ask which one is "
+                        "right and give only that one")
+
+
 def _fill_amounts(facts: list, lines: list, reference: Optional[float]) -> None:
     """Amount from equivalents and the reverse, said as calculated.
 
@@ -713,12 +753,22 @@ def _fill_amounts(facts: list, lines: list, reference: Optional[float]) -> None:
                 ratio = made / (reference * (entry.get("coefficient") or 1))
                 entry["equivalent"] = round(ratio, 6)
                 lines[index] += f", yield {ratio * 100:.1f} % (calculated)"
+                if ratio > 1.02:
+                    lines[index] += (" -- ABOVE 100 %: check the weight and "
+                                     "the reference amount")
+            elif made:
+                _agree(entry["equivalent"], made / (
+                    reference * (entry.get("coefficient") or 1)),
+                    f"{lines[index]}: the yield and the weighed amount")
             continue
         have = _moles(entry.get("target_amount_value"),
                       entry.get("target_amount_unit"), fact["weight"], **kw)
         if entry.get("equivalent") is None and have:
             entry["equivalent"] = round(have / reference, 6)
             lines[index] += f", {have / reference:.3g} equiv (calculated)"
+        elif have:
+            _agree(entry["equivalent"], have / reference,
+                   f"{lines[index]}: the equivalents and the amount")
         elif (entry.get("equivalent") is not None
               and entry.get("target_amount_value") is None and fact["weight"]):
             grams = (entry["equivalent"] * reference * float(fact["weight"])
@@ -792,7 +842,7 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
             if key in plain:
                 raise WorkError(f"give {key} or append_{key}, not both")
             values[key] = _appended(row.get(key), extra)
-            lines.append(f"adds to the {key}: {_shown(extra)}")
+            lines.append(f"adds to the {key}: {_full(extra)}")
         elif key in plain:
             old = _plain(row.get(key))
             if old:
@@ -880,7 +930,7 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
         lines += [f"adds to {line}" for line in said]
     if not lines:
         raise WorkError("nothing to change was given")
-    body = {**values, "materials": materials,
+    body = {**values, "materials": materials, **_kept_labels(row),
             "container": _same_root(row, f"reaction {element_id}")}
     return Plan("update_reaction", "reaction", _label(row),
                 [Step("PUT", f"/api/v1/reactions/{element_id}", body,
@@ -919,7 +969,7 @@ def _blocks(fields: dict, seed: str) -> tuple:
 
     if fields.get("text"):
         block("richtext", _delta(fields["text"]), title="Text")
-        lines.append(f"text: {_shown(fields['text'])}")
+        lines.append(f"text: {_full(fields['text'])}")
     table = fields.get("table")
     if table:
         header = table.get("columns") if isinstance(table, dict) else None
@@ -936,7 +986,10 @@ def _blocks(fields: dict, seed: str) -> tuple:
             "rows": [{n: "" if v is None else str(v)
                       for n, v in zip(names, r)} for r in rows]})
         lines.append(f"table with {len(rows)} rows: "
-                     + _shown(", ".join(map(str, header))))
+                     + _full(" | ".join(map(str, header))))
+        lines += [f"  row {n}: " + _full(" | ".join(
+            "" if v is None else str(v) for v in r))
+            for n, r in enumerate(rows, 1)]
     for kind in ("sample", "reaction"):
         for element_id in _ids(fields.get(f"link_{kind}s"), f"link_{kind}s"):
             block(kind, {f"{kind}_id": element_id})
@@ -972,7 +1025,7 @@ def update_research_plan(client: Any, element_id: int, fields: dict) -> Plan:
         raise WorkError("the notebook answered no body for this plan; an "
                         "update would replace it")
     blocks, lines = _blocks(fields, f"{element_id}:{len(old)}")
-    body: dict = {"body": old + blocks,
+    body: dict = {"body": old + blocks, **_kept_labels(row),
                   "container": _same_root(row,
                                           f"research plan {element_id}")}
     expect: dict = {"blocks": len(old) + len(blocks)}
@@ -1064,7 +1117,7 @@ def add_analysis(client: Any, element: str, element_id: int, fields: dict,
     if stored:
         lines.append(f"kind: {stored}")
     if fields.get("text"):
-        lines.append(f"text: {_shown(fields['text'])}")
+        lines.append(f"text: {_full(fields['text'])}")
     for title, data, source in files:
         lines.append(f"file {title!r} from {source or 'the agent'} "
                      f"({len(data)} bytes, sha256 "
