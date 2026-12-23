@@ -90,6 +90,7 @@ SHAPE_ROUTES = {
     "reaction.update": ("PUT", "/api/v1/reactions/:id"),
     "research_plan.create": ("POST", "/api/v1/research_plans"),
     "research_plan.update": ("PUT", "/api/v1/research_plans/:id"),
+    "collection.create": ("POST", "/api/v1/collections"),
     "collection.add": ("POST", "/api/v1/collection_elements"),
     "collection.remove": ("DELETE", "/api/v1/collection_elements/:id"),
 }
@@ -705,7 +706,7 @@ def _probe_collection(run_: _Run) -> Optional[int]:
     label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
     made = run_.call("POST", "/api/v1/collections", body={"parent_id": None,
                                                          "label": label},
-                     as_person=True)
+                     shape="collection.create", as_person=True)
     collection_id = _id_in(made, "collection")
     run_.record["probe_collection"] = (
         f"{label} (id {collection_id})" if collection_id is not None else label)

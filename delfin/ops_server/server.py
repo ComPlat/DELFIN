@@ -2012,7 +2012,8 @@ def tool_eln_read(element: str = "samples", id: int = 0) -> str:
 
 
 def tool_eln_pending() -> str:
-    """Chemotion ELN: the drafts waiting for a person's approval."""
+    """Chemotion ELN: the writes waiting for a person's approval, and the
+    approved ones not sent yet (repeat that call with its ``approval``)."""
     return _eln("eln_pending", {})
 
 
@@ -2155,6 +2156,8 @@ def tool_eln_change(action: str = "", element: str = "", id: str = "",
       text, table and links are added at its end.
     * ``add_analysis`` (element, id, files): name, kind ("1H NMR", "IR",
       "MS", "HPLC", ...), text, status, instrument.
+    * ``create_collection``: name; ``collection`` is the one it goes into,
+      left out for one at the top.
     * ``add_to_collection`` / ``move_to_collection`` (element, id,
       collection; from_collection for a move).
 

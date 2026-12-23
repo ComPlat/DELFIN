@@ -44,6 +44,7 @@ from . import eln_api, eln_write
 from .chemotion import MAX_UPLOAD_CHUNK, root_container
 
 ACTIONS = ("create_sample", "create_reaction", "create_research_plan",
+           "create_collection",
            "update_sample", "update_reaction", "update_research_plan",
            "add_analysis", "add_to_collection", "move_to_collection")
 
@@ -1106,6 +1107,34 @@ def read_files(paths: Any, refuse: Any) -> list:
 # Collections
 # ---------------------------------------------------------------------------
 
+def create_collection(client: Any, fields: dict,
+                      parent: Optional[dict]) -> Plan:
+    """A new, empty collection of this account, inside ``parent`` if given."""
+    _known(fields, {"name"}, "create_collection")
+    name = str(fields.get("name") or "").strip()
+    if not name:
+        raise WorkError("name the new collection")
+    if parent and (parent.get("is_locked") or parent.get("label") == "All"):
+        raise WorkError("nothing goes inside 'All'; leave collection out for "
+                        "a collection at the top")
+    listing = client.collections()
+    for row in [*(listing.get("own") or []),
+                *(listing.get("shared_with_me") or [])]:
+        # Collections are named by their label here, so two of one name
+        # could not be told apart afterwards.
+        if isinstance(row, dict) and str(row.get("label")) == name:
+            raise WorkError(f"there is a collection {name!r} already "
+                            f"(id {row.get('id')})")
+    line = f"new collection {name!r}"
+    if parent:
+        line += f" inside {parent['label']!r}"
+    return Plan("create_collection", "collection", name,
+                [Step("POST", "/api/v1/collections",
+                      {"parent_id": parent["id"] if parent else None,
+                       "label": name}, "collection.create")],
+                [line], expect={"label": name})
+
+
 def to_collection(client: Any, element: str, ids: list, target: dict,
                   source: Optional[dict]) -> Plan:
     """Put elements into ``target``; with ``source``, take them out there."""
@@ -1163,6 +1192,11 @@ def build(client: Any, args: dict, refuse: Any) -> Plan:
     if not isinstance(fields, dict):
         raise WorkError("fields is a JSON object")
     verb, _, rest = action.partition("_")
+    if action == "create_collection":
+        inside = args.get("collection")
+        return create_collection(
+            client, fields,
+            _collection(client, inside) if inside not in (None, "") else None)
     if verb == "create":
         return globals()[action](client, fields,
                                  _collection(client, args.get("collection")))
@@ -1313,7 +1347,9 @@ def read_back(client: Any, plan: Plan, element_id: Any) -> list:
     if not plan.expect:
         return []
     try:
-        row = client.element(_PLURAL[plan.element], element_id)
+        row = (eln_api.resolve_collection(client, str(element_id))
+               if plan.element == "collection"
+               else client.element(_PLURAL[plan.element], element_id))
     except eln_api.ClientError as exc:
         return [f"the element could not be read back: {exc}"]
     missing: list = []

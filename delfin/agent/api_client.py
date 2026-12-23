@@ -9497,7 +9497,31 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
     if unknown:
         return json.dumps({"error": f"{base} has no argument "
                                     + ", ".join(map(repr, unknown))})
-    return fn(**args)
+    from delfin.lab import eln_write
+    token = eln_write.CURRENT_CALL.set(
+        eln_write.call_digest(base, arguments))
+    try:
+        return fn(**args)
+    finally:
+        eln_write.CURRENT_CALL.reset(token)
+
+
+def _person_approved_eln_call(name: str, args: dict) -> bool:
+    """A person signed a grant for exactly this ELN call (see
+    :func:`delfin.lab.eln_write.person_approved_call`).
+
+    Only DELFIN's own ops server: a tool of the same name on another server
+    is not the one that checks the grant again and uses it up.
+    """
+    prefix = "mcp__delfin-ops__"
+    base = name[len(prefix):] if name.startswith(prefix) else ""
+    if base not in ("eln_change", "eln_draft", "eln_attach"):
+        return False
+    try:
+        from delfin.lab import eln_write
+        return eln_write.person_approved_call(base, args)
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def _is_honoured_dry_run(name: str, arguments) -> bool:
@@ -23566,6 +23590,11 @@ class _DocToolExecutor:
             screened = (_bypass_screened_action(perms, action)
                         if bypass and not (cfg.get("broad") and base in (
                             "bash", "bash_background", "run_tests")) else None)
+            if screened is None and _person_approved_eln_call(name, args):
+                # The person was shown this very call and signed for it, once.
+                # The model sees less than they did (the tool's name), so it
+                # is not asked. The user's rules and the claim guard are.
+                screened = action
             if screened is not None:
                 # A message to a sibling session, a web search, a write in
                 # the session or agent workspace: the user's rules and the

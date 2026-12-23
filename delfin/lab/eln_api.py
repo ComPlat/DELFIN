@@ -111,6 +111,7 @@ UNVERIFIED = {
                        "body leaves out",
     "research_plan.create": "POST /research_plans with body blocks",
     "research_plan.update": "PUT /research_plans/:id, which replaces the body",
+    "collection.create": "POST /collections with a label and a parent",
     "collection.add": "POST /collection_elements with the selected ids",
     "collection.remove": "DELETE /collection_elements/:collection_id with "
                          "the selected ids",
@@ -479,8 +480,7 @@ class Client:
         pass the digest they just consumed. ``form`` and ``files`` send a
         multipart request, the one form the upload route takes.
 
-        A route the table marks ``person_only`` -- a delete, or the
-        collection a probe creates to hold what it creates -- is refused
+        A route the table marks ``person_only`` -- a delete -- is refused
         here whatever is passed: an approval answers "someone approved this
         request", never "a person's own process sends it". Those routes go
         through :meth:`send_as_person` with a :func:`person_ticket`, which is

@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from contextvars import ContextVar
 from typing import Any, Callable, Optional
 
 from . import eln_api
@@ -277,8 +278,38 @@ def describe(element: str, body: dict) -> str:
 # ---------------------------------------------------------------------------
 
 def _payload(rec: dict) -> bytes:
-    return json.dumps([rec["id"], rec["digest"], rec["expires"],
-                       rec["approver"]], separators=(",", ":")).encode()
+    # ``call`` is signed with the rest, so an edited ledger cannot make a
+    # grant answer for another call.
+    parts = [rec["id"], rec["digest"], rec["expires"], rec["approver"]]
+    if rec.get("call"):
+        parts.append(rec["call"])
+    return json.dumps(parts, separators=(",", ":")).encode()
+
+
+#: The tool call being executed (:func:`call_digest`), set by the dispatch
+#: for the time of the call and stored on a request it files.
+CURRENT_CALL: ContextVar[str] = ContextVar("eln_current_call", default="")
+
+
+def call_digest(tool: str, args: Any) -> str:
+    """SHA-256 over a tool call without its ``approval``.
+
+    Keys are sorted, and a JSON object or list given as a string counts as
+    its value: the same call spelled in another key order is the same call.
+    """
+    given = {}
+    for key, value in dict(args or {}).items():
+        if key == "approval":
+            continue
+        if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        given[str(key)] = value
+    blob = json.dumps([str(tool), given], sort_keys=True,
+                      separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _now() -> float:
@@ -303,6 +334,8 @@ def file_request(*, digest_: str, person: str, session: str,
             if (rec.get("digest") == digest_
                     and rec.get("status") in ("pending", "granted")
                     and rec.get("expires", 0) > now):
+                if rec["status"] == "pending" and CURRENT_CALL.get():
+                    rec["call"] = CURRENT_CALL.get()
                 return dict(rec)
         rid = "eln-" + secrets.token_hex(4)
         rec = {
@@ -312,7 +345,7 @@ def file_request(*, digest_: str, person: str, session: str,
             "collection_id": body.get("collection_id"),
             "base_url": eln_api.display_url(base_url),
             "created": now, "expires": now + TTL_S, "status": "pending",
-            "approver": "", "mac": "",
+            "approver": "", "mac": "", "call": CURRENT_CALL.get(),
         }
         # An attachment: the person approving it sees which file it is
         # (the model chooses the filename separately; the record used to
@@ -394,6 +427,19 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     grant, a grant for another body, an expired one and an unsigned one
     each say which they are.
     """
+    why = _not_granted(doc, request_id, digest_=digest_, person=person,
+                       now=now)
+    if why:
+        return why
+    rec = doc["eln_writes"][str(request_id)]
+    rec["status"] = "consumed"
+    rec["consumed"] = now
+    return None
+
+
+def _not_granted(doc: dict, request_id: str, *, digest_: Optional[str],
+                 person: str, now: float) -> Optional[str]:
+    """Why ``request_id`` is no usable grant, or None. Consumes nothing."""
     from delfin.agent import trust_store
 
     rec = doc.get("eln_writes", {}).get(str(request_id or ""))
@@ -408,7 +454,7 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     if rec.get("expires", 0) <= now:
         rec["status"] = "expired"
         return f"approval {request_id} has expired"
-    if rec.get("digest") != digest_:
+    if digest_ is not None and rec.get("digest") != digest_:
         return (f"approval {request_id} was given for a different write "
                 f"({rec.get('element')} {rec.get('name')!r} in collection "
                 f"{rec.get('collection_id')}); the body has changed since")
@@ -417,18 +463,46 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     if trust_store.check_mac(PURPOSE, _payload(rec), rec.get("mac")) is not True:
         return (f"approval {request_id} does not carry a valid signature "
                 "(not granted by a person)")
-    rec["status"] = "consumed"
-    rec["consumed"] = now
     return None
+
+
+def person_approved_call(tool: str, args: Any) -> bool:
+    """True when a person signed a grant for exactly this tool call.
+
+    Read from the ledger, never from what the call claims: the grant named
+    in ``approval`` is this person's, unused, unexpired and signed, and it
+    was filed by the same tool with the same arguments. It sends nothing and
+    consumes nothing. :func:`consume` still decides at the send, on the
+    digest of the requests and files themselves, so a file or an element
+    that changed since is refused there.
+    """
+    from . import store
+
+    request_id = str((args or {}).get("approval") or "").strip()
+    if not request_id:
+        return False
+    doc = store.snapshot()
+    if _not_granted(doc, request_id, digest_=None, person=store.person(),
+                    now=_now()):
+        return False
+    return doc["eln_writes"][request_id].get("call") == call_digest(tool, args)
+
+
+def _live(status: str) -> list[dict]:
+    from . import store
+    now = _now()
+    return [dict(r) for r in store.snapshot().get("eln_writes", {}).values()
+            if r.get("status") == status and r.get("expires", 0) > now]
 
 
 def pending() -> list[dict]:
     """The requests a person may approve now."""
-    from . import store
-    doc = store.snapshot()
-    now = _now()
-    return [dict(r) for r in doc.get("eln_writes", {}).values()
-            if r.get("status") == "pending" and r.get("expires", 0) > now]
+    return _live("pending")
+
+
+def approved() -> list[dict]:
+    """The requests a person approved that are not sent yet."""
+    return _live("granted")
 
 
 # ---------------------------------------------------------------------------

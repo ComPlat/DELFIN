@@ -238,6 +238,20 @@ def test_elements_are_added_to_and_moved_between_collections(lab):
     assert "take it out of" in changes[0]
 
 
+def test_a_collection_is_made_and_filled(lab):
+    sent, changes = lab.do(action="create_collection",
+                           fields={"name": "Esterification"})
+    assert changes == ["new collection 'Esterification'"]
+    lab.do(action="add_to_collection", element="sample", id=11,
+           collection="Esterification")
+    assert sent["id"] in lab.sample(11)["collections"]
+    _, changes = lab.do(action="create_collection", collection=HOME,
+                        fields={"name": "Batch 2"})
+    assert changes == [f"new collection 'Batch 2' inside {HOME!r}"]
+    made = [c for c in lab.writes() if c["path"] == "/api/v1/collections"]
+    assert made[-1]["body"]["parent_id"] == 3
+
+
 def test_a_research_plan_is_written_extended_and_found(lab):
     sent, _ = lab.do(action="create_research_plan", collection=HOME,
                      fields={"name": "screening", "text": "three solvents",
@@ -286,6 +300,9 @@ def test_an_element_seen_only_in_part_is_not_changed(lab):
          fields={"name": "x", "smiles": "C1CC"}),
     dict(action="move_to_collection", element="sample", id=11,
          collection=HOME, from_collection="All"),
+    dict(action="create_collection", fields={"name": HOME}),
+    dict(action="create_collection", fields={"name": " "}),
+    dict(action="create_collection", collection="All", fields={"name": "x"}),
 ])
 def test_what_is_not_done_from_here_is_refused_before_filing(lab, args):
     from delfin.lab import eln_write

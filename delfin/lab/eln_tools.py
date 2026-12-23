@@ -727,10 +727,9 @@ def _read(args: dict, transport=None) -> dict:
 
 
 def _pending(args: dict, transport=None) -> dict:
-    """The writes waiting for a person, with what each would write."""
-    rows = []
-    for rec in eln_write.pending():
-        rows.append({
+    """The writes waiting for a person, and those approved but not sent."""
+    def row(rec: dict) -> dict:
+        return {
             "id": rec.get("id"),
             "what": eln_write.describe(
                 rec.get("element", ""), {"name": rec.get("name"),
@@ -739,9 +738,17 @@ def _pending(args: dict, transport=None) -> dict:
             "server": rec.get("base_url"),
             "expires_in_s": max(0, int(rec.get("expires", 0)
                                        - eln_write._now())),
-            "approve_with": f"delfin-agent eln approve {rec.get('id')}",
-        })
+        }
+
+    rows = [{**row(rec),
+             "approve_with": f"delfin-agent eln approve {rec.get('id')}"}
+            for rec in eln_write.pending()]
+    ready = [{**row(rec),
+              "send_with": "the same call again, unchanged, with "
+                           f"approval={rec.get('id')!r}"}
+             for rec in eln_write.approved()]
     return {"pending": rows, "count": len(rows),
+            "approved_not_sent": ready, "approved_count": len(ready),
             "note": ("approving is a person's action; an agent session "
                      "cannot do it, and no permission mode can")}
 

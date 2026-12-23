@@ -325,11 +325,13 @@ ELN_ROUTES: tuple = (
           reason="deletes a name of a molecule; there is no undo in the API",
           source="@3657b15"),
     # -- the routes an ELN probe needs to leave the instance as it found it.
-    # They are DELETES, so they are `person_only`: an element model here is
+    # The DELETES are `person_only`: an element model here is
     # acts_as_paranoid and the API has no undelete, which is why a probe's
     # cleanup is a person's action and not something an approval filed by an
     # agent can reach (eln_api.Client.send_approved demands the ticket).
-    Route("POST", "/api/v1/collections", writes=True, person_only=True,
+    # Making a collection is no delete: it adds an empty folder, and a
+    # person's approval covers it like any other create.
+    Route("POST", "/api/v1/collections", writes=True,
           reason="creates a collection (parent_id + label). The probe creates "
                  "its own so a real collection never holds its element; "
                  "named after the probe",

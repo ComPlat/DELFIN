@@ -17,7 +17,9 @@ domains: code
    `delfin-agent eln approve <request_id>`. Nothing is written yet.
 4. After the person ran it, repeat the SAME call once with
    `approval=<request_id>`. If the element changed in between, the approval
-   no longer fits: read again and file again.
+   no longer fits: read again and file again. `eln_pending` lists under
+   `approved_not_sent` what was approved and still has to be sent. Several
+   approved requests are sent one after the other, each with its own id.
 5. Read `not_confirmed` in the answer. Empty means a fresh read showed what
    was sent. Anything in it is reported as it stands.
 
@@ -58,6 +60,9 @@ domains: code
 - `action: create_research_plan`: `name`, `text`, `table` ({"columns": [...],
   "rows": [[...]]}), `link_samples`, `link_reactions`. `update_research_plan`
   adds at the end and leaves the present blocks alone.
+
+- `action: create_collection` with `name`; `collection` names the one it
+  goes into. A name that exists already is refused.
 
 ## What is refused, and what to say
 

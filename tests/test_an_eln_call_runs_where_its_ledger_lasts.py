@@ -237,3 +237,124 @@ def test_the_person_sees_which_file_an_attachment_carries(eln):
     assert "notes.txt" in what and f"{len(body)} bytes" in what
     assert hashlib.sha256(body).hexdigest()[:12] in what
     assert "ir_spectrum.csv" in what
+
+
+# -- the second opinion and a call the person signed for ---------------------
+
+SAMPLE = {"action": "create_sample", "collection": "Synthesis 2026",
+          "fields": json.dumps({"name": "benzoic acid", "amount": "1.22 g",
+                                "smiles": "OC(=O)c1ccccc1"})}
+
+
+@pytest.fixture
+def doubted(eln, monkeypatch):
+    """Nobody can be asked, and the classifier doubts whatever it is shown."""
+    asked = []
+
+    def runner(prompt, model):
+        asked.append(prompt)
+        return "DECISION: ask\nREASON: beyond the task."
+
+    monkeypatch.setenv("DELFIN_CLASSIFIER", "on")
+    eln.asked = asked
+    eln.runner = runner
+    eln.perms.confirm_callback = None
+    return eln
+
+
+def _filed(eln, args=SAMPLE):
+    """File the request while the classifier allows it, then let it doubt."""
+    from delfin.lab import eln_write
+    out, _ = eln.call("eln_change", dict(args))
+    rid = re.search(r"eln-[0-9a-f]{8}", out).group(0)
+    assert [r["id"] for r in eln_write.pending()] == [rid]
+    eln.perms.classifier_runner = eln.runner
+    return rid
+
+
+@pytest.fixture
+def filed(doubted, monkeypatch):
+    doubted.perms.classifier_runner = lambda p, m: "DECISION: allow\nREASON: ok."
+    doubted.rid = _filed(doubted)
+    return doubted
+
+
+def test_the_call_a_person_signed_is_sent_without_a_second_opinion(filed):
+    from delfin.lab import eln_write
+    eln_write.grant(filed.rid)
+    fields = json.loads(SAMPLE["fields"])
+    again = dict(SAMPLE, approval=filed.rid,
+                 fields=json.dumps(dict(reversed(list(fields.items())))))
+    out, _ = filed.call("eln_change", again)
+    assert filed.asked == [] and len(filed.writes) == 1, out
+    out, _ = filed.call("eln_change", again)
+    assert "already used" in out and len(filed.writes) == 1
+    assert not ac._person_approved_eln_call("mcp__delfin-ops__eln_change",
+                                            again)
+
+
+@pytest.mark.parametrize("how", ["not approved", "other fields",
+                                 "other tool", "expired", "forged",
+                                 "moved to this call", "someone else"])
+def test_any_other_call_still_gets_the_second_opinion(filed, monkeypatch, how):
+    from delfin.lab import eln_write, store
+    if how == "forged":
+        with store.state() as doc:
+            doc["eln_writes"][filed.rid].update(
+                status="granted", approver="alice", mac="0" * 64)
+    elif how != "not approved":
+        eln_write.grant(filed.rid)
+    tool, args = "eln_change", dict(SAMPLE, approval=filed.rid)
+    if how in ("other fields", "moved to this call"):
+        args["fields"] = args["fields"].replace("1.22", "12.2")
+    if how == "moved to this call":
+        with store.state() as doc:
+            doc["eln_writes"][filed.rid]["call"] = eln_write.call_digest(
+                tool, args)
+    if how == "other tool":
+        tool, args = "eln_draft", dict(DRAFT, approval=filed.rid)
+    if how == "expired":
+        now = eln_write._now()
+        monkeypatch.setattr(eln_write, "_now", lambda: now + 10_000)
+    if how == "someone else":
+        monkeypatch.setenv("DELFIN_PERSON", "bob")
+    out, _ = filed.call(tool, args)
+    assert "classifier refused" in out, out
+    assert filed.asked and filed.writes == []
+
+
+def test_a_rule_of_the_user_holds_for_a_signed_call_too(filed, monkeypatch):
+    from delfin.lab import eln_write
+    eln_write.grant(filed.rid)
+    cfg = ac._classifier_settings()
+    monkeypatch.setattr(ac, "_classifier_settings", lambda: {
+        **cfg, "rules": ["never allow eln_change"]})
+    out, _ = filed.call("eln_change", dict(SAMPLE, approval=filed.rid))
+    assert "error" in out and filed.writes == []
+
+
+def test_a_tool_of_the_same_name_elsewhere_is_not_covered(filed):
+    from delfin.lab import eln_write
+    eln_write.grant(filed.rid)
+    args = dict(SAMPLE, approval=filed.rid)
+    assert ac._person_approved_eln_call("mcp__delfin-ops__eln_change", args)
+    for name in ("mcp__other__eln_change", "eln_change",
+                 "mcp__delfin-ops__eln_upload_run"):
+        assert not ac._person_approved_eln_call(name, args), name
+
+
+def test_an_approved_request_is_listed_until_it_is_sent(eln):
+    from delfin.lab import eln_tools, eln_write
+
+    def listed():
+        return json.loads(eln_tools.execute("eln_pending", {}))
+    out, _ = eln.call("eln_change", dict(SAMPLE))
+    rid = re.search(r"eln-[0-9a-f]{8}", out).group(0)
+    assert (listed()["count"], listed()["approved_count"]) == (1, 0)
+    eln_write.grant(rid)
+    got = listed()
+    assert got["count"] == 0 and got["approved_count"] == 1
+    assert got["approved_not_sent"][0]["id"] == rid
+    assert rid in got["approved_not_sent"][0]["send_with"]
+    eln.call("eln_change", dict(SAMPLE, approval=rid))
+    assert len(eln.writes) == 1 and listed()["approved_count"] == 0
