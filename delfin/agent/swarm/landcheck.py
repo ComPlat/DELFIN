@@ -59,8 +59,7 @@ from . import prechecks
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
 from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
-                       drives_a_page, findings as ui_findings, is_ui_path,
-                       ui_claims)
+                       drives_a_page, is_ui_path, ui_claims)
 from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-exported)
                           report_verdict, subtree_case)
 # The base-ref machinery (_operator_git, base_commit, refresh_base and the
@@ -110,6 +109,16 @@ CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini",
                           "setup.cfg", "pyproject.toml"})
 CONFIG_SUFFIXES = (".pth",)
 CONFIG_DIRS = frozenset({"sitecustomize"})
+# The claim checks (``unsupported_claims``, ``ui_findings`` and the record
+# adapters) live in :mod:`.claim_gate`: they are run by the land-test duty AND
+# at the end of the integrate stage, and the size ratchet forbids this module
+# growing a second copy. ``ui_findings`` reaches :func:`ui_proof.findings`
+# through ``claim_gate.claim_findings``. The names stay reachable here, as the
+# SAME function objects, for every existing caller and test.
+from .claim_gate import (  # noqa: E402,F401
+    CLAIMS_HOLD, claim_findings, claim_line, integrator_end, is_integrator,
+    negated as _negated, record_from_duty, record_from_scratch, ui_findings,
+    unsupported_claims)
 
 #: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
 #: selection. ``--continue-on-collection-errors``: without it one file that
@@ -1615,108 +1624,10 @@ def _read_by(wt, path: str) -> str:
     return ""
 
 
-#: The verbs and numbers a PR body claims a measurement with. Each needs the
-#: duty's own record behind it, or it is a claim nobody measured.
-#:
-#: "N passed" and "N failed" are counts. The rest are the VERBS a body claims a
-#: run with, and each is checked against the part of the record that could back
-#: it: "real run" against the run's recorded real-run rows, "measured"/"ran it"
-#: against whether the duty ran a selection at all. "verified"/"confirmed" are
-#: NOT here: no part of this record can back or refute them, and a verb that is
-#: matched but never checked is a check that only ever reads one way.
-_CLAIM_PASSED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?passed\b", re.IGNORECASE)
-_CLAIM_FAILED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?(?:failed|failures?)\b",
-                           re.IGNORECASE)
-_CLAIM_REAL_RUN = re.compile(r"\breal[- ]run\b", re.IGNORECASE)
-_CLAIM_MEASURED = re.compile(r"\b(measured|ran it)\b", re.IGNORECASE)
-
-#: A count in a TABLE: the header of a table, not a claim. ``| 12 passed |`` in
-#: a row of a measurement table is a number the table's own caption explains,
-#: and matching the header ``| N passed | total |`` flagged the column name.
-_TABLE_HEADER = re.compile(r"^\s*\|")
-
-
-def _negated(line: str, at: int) -> bool:
-    """Whether the verb at ``at`` is denied earlier in its own clause.
-
-    ``"the sample has not had a real run"`` claims the opposite of a real run,
-    and a check that reads it as the claim refuses the honest sentence. A
-    negation inside the same clause (since the last sentence stop, comma, or
-    table cell) with at most three words between it and the verb is what
-    English uses; anything further back belongs to another clause.
-    """
-    head = line[:at]
-    cut = max(head.rfind(c) for c in ".;|,")
-    clause = head[cut + 1:]
-    # The words between the LAST negation and the verb, not the clause's
-    # length: "the sample has not had a real run" has six words before the
-    # verb and two after the "not", and it is the two that decide. Matched in
-    # any case -- "NOT measured" and "No run" deny as much as "not".
-    hits = list(_NEGATION.finditer(clause))
-    return bool(hits) and len(clause[hits[-1].end():].split()) <= 3
-
-
-_NEGATION = re.compile(r"\b(?:not|no|never|neither|nor|cannot|without)\b",
-                       re.IGNORECASE)
-
-
-def unsupported_claims(wt, result: dict) -> list[dict]:
-    """Class 4: a number or verb in ``scratch/PR.md`` the record does not support.
-
-    Input: the member's worktree and the duty's own result. Output: one dict
-    per claim ``{line, claim, kind, why}`` -- ``kind`` "count" for a
-    "N passed"/"0 failures" and "verb" for "measured"/"real run"/"ran it".
-
-    Compared with what the duty MEASURED: ``tests_run`` for the counts, the
-    merged run's own failures for "0 failures", and the run's real-run rows and
-    test run for the verbs. A body that says "1200 passed" when the run measured
-    40 is refused, and so is "real run" for a bundle whose record holds no
-    real-run row.
-
-    Two selections keep the check from crying wolf, because a claim check that
-    refuses honest bodies is read as noise and then ignored:
-
-    * a NEGATED verb is the opposite claim ("the sample has not had a real
-      run"): :func:`_negated` skips it;
-    * a TABLE row is a measurement table's data, not a claim about the duty --
-      its numbers are the member's to explain in the caption beneath it.
-    """
-    from . import member_files
-    try:
-        text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
-    except OSError:
-        return []
-    ran = int(result.get("tests_run") or 0)
-    measured = bool(result.get("tests")) and not result.get("truncated") \
-        and not result.get("not_measured")
-    realrun = bool(result.get("realrun_rows"))
-    out: list[dict] = []
-    for i, line in enumerate(text.splitlines(), 1):
-        if _TABLE_HEADER.match(line):
-            continue                    # a table row, not a claim sentence
-        for m in _CLAIM_PASSED.finditer(line):
-            n = int(m.group(1).replace(",", ""))
-            if not measured or n > ran:
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": ("no test run in the record" if not measured
-                                    else f"the record measured {ran} cases")})
-        for m in _CLAIM_FAILED.finditer(line):
-            n = int(m.group(1).replace(",", ""))
-            if not measured:
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": "no test run in the record"})
-            elif n == 0 and len(result.get("own") or []):
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": f"the record carries {len(result['own'])} own failure(s)"})
-        for m in _CLAIM_REAL_RUN.finditer(line):
-            if not realrun and not _negated(line, m.start()):
-                out.append({"line": i, "claim": m.group(0), "kind": "verb",
-                            "why": "the record holds no real-run row"})
-        for m in _CLAIM_MEASURED.finditer(line):
-            if not measured and not _negated(line, m.start()):
-                out.append({"line": i, "claim": m.group(0), "kind": "verb",
-                            "why": "the record holds no test run"})
-    return out
+# Classes 4a/4b (the "N passed"/"measured"/"real run" claims of a PR body) live
+# in :func:`claim_gate.claim_findings`; ``unsupported_claims`` above is that one
+# implementation, re-exported. The land-test calls it from ``run`` below, and
+# the end of the integrate stage calls it through ``claim_gate.integrator_end``.
 
 
 #: A deny/refuse/allow decision is matched by a substring or a regex somewhere
@@ -1906,7 +1817,7 @@ def blocking_findings(result: dict) -> list[str]:
     for f in result.get("untouched_tests") or []:
         out.append(_untouched_finding(f))
     for f in result.get("claims") or []:
-        out.append(f"scratch/PR.md:{f['line']} claims {f['claim']!r} -- {f['why']}")
+        out.append(claim_line(f))
     for f in result.get("text_only") or []:
         out.append(f"{f['file']}:{f['line']} decides by text alone ({f['rule']!r}); "
                    f"no test names these spellings of the same act: "
