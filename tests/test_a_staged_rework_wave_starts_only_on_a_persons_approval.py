@@ -511,3 +511,26 @@ def test_an_ordinary_wave_starts_as_always(world):
     out = wave.start("plain-run", tasks, str(world["repo"]), wait=False)
     assert out["started"] == ["t1"]
     assert [l["id"] for l in _tick_launches(world)] == ["t1"]
+
+
+def test_an_approved_staged_wave_still_puts_the_harness_on_main(world, monkeypatch, capsys):
+    """A staged run already has its tasks.json before ``wave.start`` sees it,
+    so "a new run" is read from the absent state file, not the task file: the
+    approved wave's start refreshes the harness like any first start, and a
+    restart of a run with state does not."""
+    calls = []
+    real = wave.settings
+    monkeypatch.setattr(wave, "settings", lambda: dict(real(), harness="/nonexistent-h"))
+    monkeypatch.setattr(wave, "refresh_harness",
+                        lambda cfg=None: calls.append(1) or {"moved": False})
+    rec = _record(world, verdicts=["REWORK"])
+    guard.tick(start_tasks=True)
+    assert calls == [], "the tick refreshed the harness for a wave it only staged"
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    assert cli.main(["swarm", "wave", "approve", str(rec["pr"]),
+                     "--repo", str(world["repo"])]) == 0, capsys.readouterr().out
+    assert calls == [1], "the approved wave started on a stale harness"
+    run = rework._rework_run(rec["pr"])
+    wave.start(run, json.loads((wave.run_dir(run) / "tasks.json").read_text()),
+               str(world["repo"]), wait=False)
+    assert calls == [1], "a restart of a run with state refreshed the harness again"

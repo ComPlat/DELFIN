@@ -1573,7 +1573,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
-    record_harness = refresh_harness(cfg) if cfg.get("harness") and not (d / "tasks.json").exists() else None  # a new run: harness on main
+    record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main
     with _state_lock(run):
         st = load_state(run)
         _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
