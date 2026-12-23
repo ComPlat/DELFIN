@@ -1,0 +1,31 @@
+{
+ "metric": "W2",
+ "reader": "doc",
+ "batch": 5,
+ "documents": [
+  "website:first_screen"
+ ],
+ "frame": {
+  "system": "Answer only from the document you are given. Do not use outside knowledge or guess. If the document does not state the answer, write NOT STATED.",
+  "instructions": "Reply with one line per question: `A<number>: <answer, at most 25 words>`."
+ },
+ "items": [
+  {
+   "category": "start",
+   "q": "How do I start using DELFIN? Name the first concrete step.",
+   "accept": [
+    "(?i)install\\.sh",
+    "(?i)pip install",
+    "(?i)delfin-complat",
+    "(?i)git clone",
+    "(?i)delfin-voila"
+   ],
+   "reject": [],
+   "key_from": {
+    "positioning": "Dashboard: SMILES to submitted job to report"
+   },
+   "id": "w2-03",
+   "split": "dev"
+  }
+ ]
+}
