@@ -226,6 +226,15 @@ assumed.
 | Repository mints DataCite DOIs and exposes OAI-PMH | secondary source [nfdi4chem] |
 | how analyses/containers/datasets nest | UNVERIFIED: inferred from file names only |
 
+**Everyday notebook work** is one tool, `eln_change` (`delfin/lab/eln_work.py`):
+samples with structure and amounts, reactions with materials, conditions and
+yields, research plans, analyses with files, and collections. It reads the
+element first and sends back what it read, because the server resets fields and
+destroys materials that an update leaves out. One call is one approval, over the
+exact requests and file digests; the person reads each change as a sentence, and
+the answer names whatever a fresh read afterwards did not show. Deleting,
+taking a material out of a reaction and sharing stay the person's own actions.
+
 **How a row above stops saying UNVERIFIED.** By a capture, not by a reading:
 `delfin-agent eln probe --capture DIR` asks a configured instance and records
 what it ANSWERED, one JSON fixture per request shape (`delfin/lab/eln_probe.py`,
@@ -241,7 +250,7 @@ listed as not removed instead of claimed). The record prints what could not be
 removed.
 
 One consumer, and it is the point: `eln_write.create_draft` and
-`attach_file` refuse a create whose shape `eln_api.UNVERIFIED` names and no
+`eln_work.submit` refuse a create whose shape `eln_api.UNVERIFIED` names and no
 capture covers -- `refused_shape_unverified`, before anything is filed and again
 after the grant is consumed. The three names in `UNVERIFIED` are exactly the
 three shapes the probe establishes. Nothing in this file's table is claimed as

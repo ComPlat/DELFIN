@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 #: equal to this, so a new tool must be added in both (and then to the
 #: catalogue and the dispatcher, which the other tests here check).
 EXPECTED = {"eln_find", "eln_read", "eln_pending", "eln_draft", "eln_approve",
-            "eln_attach"}
+            "eln_attach", "eln_change", "eln_send"}
 
 PRESET = REPO / "delfin" / "agent" / "pack" / "agents" / "chemotion-eln_subagent.md"
 
@@ -241,10 +241,10 @@ def test_an_attachment_refuses_a_secret_shaped_path_unread(home, tmp_path):
     plain.write_text('{"samples": []}', encoding="utf-8")
     ok = json.loads(eln_tools.execute(
         "eln_attach",
-        {"path": str(plain), "element_type": "Sample", "element_id": 3,
+        {"path": str(plain), "element_type": "Sample", "element_id": 11,
          "filename": plain.name, "_transport": fake.send}, None))
     assert ok.get("code") == "needs_approval", ok
-    assert (ok.get("draft") or {})["filename"] == "run-export.json"
+    assert "run-export.json" in " ".join(ok["draft"]["changes"])
 
 
 def test_an_attachment_needs_an_approval_and_sends_nothing_without_one(home):
@@ -269,7 +269,7 @@ def test_an_attachment_needs_an_approval_and_sends_nothing_without_one(home):
     assert out["request_id"].startswith("eln-")
     assert "run-export.json" in out["error"]
     assert "11000 bytes" in out["error"]
-    assert "Element 11" in out["error"] or "Sample 11" in out["error"]
+    assert "(id 11)" in out["error"]
     assert f"delfin-agent eln approve {out['request_id']}" in out["error"]
     # Nothing was sent: not the chunk, not the complete, not the link.
     assert [c for c in fake.calls if "attachments" in c["path"]] == []
@@ -281,11 +281,13 @@ def test_an_attachment_needs_an_approval_and_sends_nothing_without_one(home):
         "eln_attach", {**args, "approval": out["request_id"],
                        "_transport": fake.send}, None))
     assert sent["ok"] is True, sent
-    assert sent["chunks"] == 3
+    assert sent["not_confirmed"] == [], sent
+    assert fake.uploaded[0]["chunks"] == 3
+    assert fake.uploaded[0]["data"] == payload
     assert fake.uploaded[0]["filename"] == "run-export.json"
     assert len(fake.uploaded[0]["checksum"]) == 32
-    assert fake.attached == [{"element_type": "Sample",
-                              "attachment_ids": [sent["key"]]}]
+    assert fake.attached == [{"element_id": 11,
+                              "key": fake.uploaded[0]["key"]}]
 
     # The grant is single use.
     again = json.loads(eln_tools.execute(

@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from contextvars import ContextVar
 from typing import Any, Callable, Optional
 
 from . import eln_api
@@ -192,9 +193,7 @@ def create_shape(element: str) -> str:
     One vocabulary for the gate and the data: the key is built from the
     element by the same rule :data:`_CREATE_PATH` uses, and
     :func:`_unverified` refuses when that key is one :data:`UNVERIFIED`
-    names. A shape the data does not name (a future element) is not gated
-    here -- an element nobody wrote a shape for is refused by
-    :func:`draft_body` first, which is where its own refusal belongs.
+    names without a capture, and every key it does not name.
     """
     return f"{str(element or '').strip().lower()}.create"
 
@@ -214,7 +213,8 @@ def _unverified(shape: str, dirs: Any = None, body: Optional[dict] = None) -> st
     from . import eln_api, eln_probe
 
     if shape not in eln_api.UNVERIFIED:
-        return ""
+        return (f"the shape {shape!r} is not in eln_api.UNVERIFIED, so no "
+                "capture can establish it.")
     got = eln_probe.verified(shape, dirs)
     if got is None:
         return (f"{shape}: {eln_probe.unverified_reason(shape, dirs)}. Run "
@@ -253,6 +253,8 @@ def describe(element: str, body: dict) -> str:
     """What will be written, in one sentence a person can check."""
     kind = str(element or "").strip().lower()
     name = str(body.get("name") or "").strip() or "(unnamed)"
+    if body.get("changes"):
+        return "; ".join(str(line) for line in body["changes"])
     att = body.get("attachment")
     if isinstance(att, dict):
         src = str(att.get("source") or "").strip() or "bytes the agent held"
@@ -275,8 +277,60 @@ def describe(element: str, body: dict) -> str:
 # ---------------------------------------------------------------------------
 
 def _payload(rec: dict) -> bytes:
-    return json.dumps([rec["id"], rec["digest"], rec["expires"],
-                       rec["approver"]], separators=(",", ":")).encode()
+    # ``call`` is signed with the rest, so an edited ledger cannot make a
+    # grant answer for another call.
+    parts = [rec["id"], rec["digest"], rec["expires"], rec["approver"]]
+    if rec.get("call"):
+        parts.append(rec["call"])
+    return json.dumps(parts, separators=(",", ":")).encode()
+
+
+#: The tool call being executed, ``(tool, arguments)``, set by the dispatch
+#: for the time of the call and stored on a request it files.
+CURRENT_CALL: ContextVar[Optional[tuple]] = ContextVar(
+    "eln_current_call", default=None)
+
+
+def _call_record() -> dict:
+    """What a filed request keeps of its call: digest, tool and arguments.
+
+    Only ``call`` is signed; it is the digest of the other two, so a stored
+    call that was edited no longer fits it (:func:`signed_call`).
+    """
+    if CURRENT_CALL.get() is None:
+        return {}
+    tool, args = CURRENT_CALL.get()
+    return {"call": call_digest(tool, args), "tool": tool,
+            "args": {k: v for k, v in args.items() if k != "approval"}}
+
+
+def how_to_send(rec: dict) -> str:
+    """The agent's next step once a person approved ``rec``."""
+    if rec.get("args") is not None:
+        return f"eln_send with approval={rec['id']!r} sends it as filed"
+    return f"the same call is repeated with approval={rec['id']!r}"
+
+
+def call_digest(tool: str, args: Any) -> str:
+    """SHA-256 over a tool call without its ``approval``.
+
+    Keys are sorted, and a JSON object or list given as a string counts as
+    its value: the same call spelled in another key order is the same call.
+    An argument left out equals its empty default, which a server fills in.
+    """
+    given = {}
+    for key, value in dict(args or {}).items():
+        if key == "approval" or value in ("", None, False, 0):
+            continue
+        if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        given[str(key)] = value
+    blob = json.dumps([str(tool), given], sort_keys=True,
+                      separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _now() -> float:
@@ -286,8 +340,13 @@ def _now() -> float:
 
 def file_request(*, digest_: str, person: str, session: str,
                  element: str, body: dict, base_url: str,
-                 scheme_verdict: Optional[dict] = None) -> dict:
-    """File (or return the still-pending) request for this exact write."""
+                 scheme_verdict: Optional[dict] = None,
+                 changes: Optional[list] = None) -> dict:
+    """File (or return the still-pending) request for this exact write.
+
+    ``changes`` is what the write does, one sentence per line, for the
+    person who approves it (:mod:`delfin.lab.eln_work`).
+    """
     from . import store
     now = _now()
     with store.state() as doc:
@@ -296,6 +355,8 @@ def file_request(*, digest_: str, person: str, session: str,
             if (rec.get("digest") == digest_
                     and rec.get("status") in ("pending", "granted")
                     and rec.get("expires", 0) > now):
+                if rec["status"] == "pending":
+                    rec.update(_call_record())
                 return dict(rec)
         rid = "eln-" + secrets.token_hex(4)
         rec = {
@@ -305,7 +366,7 @@ def file_request(*, digest_: str, person: str, session: str,
             "collection_id": body.get("collection_id"),
             "base_url": eln_api.display_url(base_url),
             "created": now, "expires": now + TTL_S, "status": "pending",
-            "approver": "", "mac": "",
+            "approver": "", "mac": "", **_call_record(),
         }
         # An attachment: the person approving it sees which file it is
         # (the model chooses the filename separately; the record used to
@@ -314,6 +375,8 @@ def file_request(*, digest_: str, person: str, session: str,
         if isinstance(att, dict):
             rec["attachment"] = {k: att.get(k) for k in
                                  ("source", "bytes", "sha256", "element_id")}
+        if changes:
+            rec["changes"] = [str(line) for line in changes]
         if isinstance(scheme_verdict, dict):
             # A draft whose structures were read off a page/figure and
             # checked by the REAL path (eln_tools._draft refuses an
@@ -385,6 +448,19 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     grant, a grant for another body, an expired one and an unsigned one
     each say which they are.
     """
+    why = _not_granted(doc, request_id, digest_=digest_, person=person,
+                       now=now)
+    if why:
+        return why
+    rec = doc["eln_writes"][str(request_id)]
+    rec["status"] = "consumed"
+    rec["consumed"] = now
+    return None
+
+
+def _not_granted(doc: dict, request_id: str, *, digest_: Optional[str],
+                 person: str, now: float) -> Optional[str]:
+    """Why ``request_id`` is no usable grant, or None. Consumes nothing."""
     from delfin.agent import trust_store
 
     rec = doc.get("eln_writes", {}).get(str(request_id or ""))
@@ -399,7 +475,7 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     if rec.get("expires", 0) <= now:
         rec["status"] = "expired"
         return f"approval {request_id} has expired"
-    if rec.get("digest") != digest_:
+    if digest_ is not None and rec.get("digest") != digest_:
         return (f"approval {request_id} was given for a different write "
                 f"({rec.get('element')} {rec.get('name')!r} in collection "
                 f"{rec.get('collection_id')}); the body has changed since")
@@ -408,18 +484,88 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     if trust_store.check_mac(PURPOSE, _payload(rec), rec.get("mac")) is not True:
         return (f"approval {request_id} does not carry a valid signature "
                 "(not granted by a person)")
-    rec["status"] = "consumed"
-    rec["consumed"] = now
     return None
+
+
+def person_approved_call(tool: str, args: Any) -> bool:
+    """True when a person signed a grant for exactly this tool call.
+
+    Read from the ledger, never from what the call claims: the grant named
+    in ``approval`` is this person's, unused, unexpired and signed, and it
+    was filed by the same tool with the same arguments. It sends nothing and
+    consumes nothing. :func:`consume` still decides at the send, on the
+    digest of the requests and files themselves, so a file or an element
+    that changed since is refused there.
+    """
+    from . import store
+
+    request_id = str((args or {}).get("approval") or "").strip()
+    if not request_id:
+        return False
+    doc = store.snapshot()
+    if _not_granted(doc, request_id, digest_=None, person=store.person(),
+                    now=_now()):
+        return False
+    return doc["eln_writes"][request_id].get("call") == call_digest(tool, args)
+
+
+def signed_call(request_id: Any) -> tuple:
+    """The tool and arguments a person approved as ``request_id``.
+
+    Refuses with the reason when that is no usable grant of this person's,
+    or when the stored call is not the one the signature covers. Sends and
+    consumes nothing: the call goes the way of any other call from here.
+    """
+    from . import store
+
+    rid = str(request_id or "").strip()
+    doc = store.snapshot()
+    why = _not_granted(doc, rid, digest_=None, person=store.person(),
+                       now=_now())
+    if why:
+        raise WriteRefused(f"{why}. Nothing was sent", request_id=rid,
+                           code="refused_approval")
+    rec = doc["eln_writes"][rid]
+    tool, args = str(rec.get("tool") or ""), rec.get("args")
+    if not rec.get("call") or not isinstance(args, dict):
+        raise WriteRefused(
+            f"{rid} was filed without a copy of its call; repeat that call "
+            f"with approval={rid!r}. Nothing was sent", request_id=rid,
+            code="refused_no_copy")
+    if call_digest(tool, args) != rec["call"]:
+        raise WriteRefused(
+            f"the call stored for {rid} is not the one that was approved. "
+            "Nothing was sent", request_id=rid, code="refused_approval")
+    return tool, {**args, "approval": rid}
+
+
+def approved_twin(tool: str, args: Any) -> str:
+    """The id of a usable grant for exactly this call, or ""."""
+    from . import store
+    call, who, now = call_digest(tool, args), store.person(), _now()
+    doc = store.snapshot()
+    for rid, rec in doc.get("eln_writes", {}).items():
+        if rec.get("call") == call and not _not_granted(
+                doc, rid, digest_=None, person=who, now=now):
+            return rid
+    return ""
+
+
+def _live(status: str) -> list[dict]:
+    from . import store
+    now = _now()
+    return [dict(r) for r in store.snapshot().get("eln_writes", {}).values()
+            if r.get("status") == status and r.get("expires", 0) > now]
 
 
 def pending() -> list[dict]:
     """The requests a person may approve now."""
-    from . import store
-    doc = store.snapshot()
-    now = _now()
-    return [dict(r) for r in doc.get("eln_writes", {}).values()
-            if r.get("status") == "pending" and r.get("expires", 0) > now]
+    return _live("pending")
+
+
+def approved() -> list[dict]:
+    """The requests a person approved that are not sent yet."""
+    return _live("granted")
 
 
 # ---------------------------------------------------------------------------
@@ -468,8 +614,8 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
             f"needs a person's approval. It would write "
             f"{describe(kind, body)} to {eln_api.display_url(client.base_url)}"
             f" (request {rec['id']}, digest {digest_[:12]}). A person runs: "
-            f"`delfin-agent eln approve {rec['id']}`, then this is repeated "
-            f"with approval={rec['id']!r}. Nothing was sent.",
+            f"`delfin-agent eln approve {rec['id']}`, then "
+            f"{how_to_send(rec)}. Nothing was sent.",
             code="needs_approval", draft={"element": kind, "body": body},
             request_id=rec["id"], digest=digest_)
 
@@ -525,133 +671,3 @@ def send_with_approval(client: "eln_api.Client", call: Callable[[], Any],
         raise WriteRefused(why, code="refused_approval",
                            request_id=str(approval), digest=digest_)
     return call()
-
-
-#: The route each step of a chunked attachment upload takes, read from the
-#: exporter's own request sequence (``chemotion.build_import``) and listed
-#: as writes in :data:`eln_routes.ELN_ROUTES`. Named, not guessed.
-_ATTACH_CHUNK = "/api/v1/attachments/upload_chunk"
-_ATTACH_COMPLETE = "/api/v1/attachments/upload_chunk_complete"
-_ATTACH_LINK = "/api/v1/attachments"
-
-
-def attach_digest(base_url: str, *, filename: str, content: bytes,
-                  element_type: str, element_id: int) -> str:
-    """SHA-256 over the whole upload this grant would authorise.
-
-    Over the CONTENT, not over one chunk: the person is approving "this file
-    goes onto this element", and a grant that only covered the first chunk
-    would let the second half be anything.
-    """
-    blob = json.dumps(
-        [eln_api.display_url(base_url), _ATTACH_CHUNK, _ATTACH_COMPLETE,
-         _ATTACH_LINK, filename, len(content),
-         hashlib.sha256(content).hexdigest(),
-         str(element_type), int(element_id)],
-        sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
-def describe_attachment(filename: str, content: bytes, *,
-                        element_type: str, element_id: int) -> str:
-    """What an attach would write, in one sentence a person can check."""
-    return (f"attachment {filename!r} ({len(content)} bytes, sha256 "
-            f"{hashlib.sha256(content).hexdigest()[:12]}) onto "
-            f"{element_type} {element_id}")
-
-
-def attach_file(client: "eln_api.Client", *, filename: str, content: bytes,
-                element_type: str, element_id: int, approval: str = "",
-                person: str = "", session: str = "", source: str = "") -> dict:
-    """Attach one file to one element -- only against a person's approval.
-
-    The same two-call shape as :func:`create_draft`, for the same reason:
-    without ``approval`` it FILES the request and raises with everything a
-    person needs to judge it; with one it sends the exporter's chunked
-    sequence once, and the grant is consumed.
-
-    The sequence is ``chemotion.build_import``'s, which is established from
-    the API source: chunk(s) with a shared ``key`` and a ``counter``, then
-    ``upload_chunk_complete`` with the md5 the server checks, then the
-    ``attachments`` link that names the element. ``MAX_UPLOAD_CHUNK`` is
-    that module's constant, so a payload over one chunk is split here the
-    way the exporter splits it.
-    """
-    from . import chemotion as _exporter
-    from . import store
-
-    kind = str(element_type or "").strip()
-    if not kind:
-        raise WriteRefused(
-            "attach needs the element type the file belongs to (e.g. "
-            "'Sample', 'Reaction'), because the link request names it.",
-            code="refused_shape")
-    if not filename:
-        raise WriteRefused("attach needs a filename.", code="refused_shape")
-    data = bytes(content or b"")
-    if not data:
-        raise WriteRefused("attach needs content; an empty file is not a "
-                           "lab record.", code="refused_shape")
-    who = person or store.person()
-    digest_ = attach_digest(client.base_url, filename=filename, content=data,
-                            element_type=kind, element_id=element_id)
-
-    why = _unverified("attachment.attach")
-    if why:
-        raise WriteRefused(
-            f"{why} Nothing was filed and nothing was sent.",
-            code="refused_shape_unverified",
-            draft={"element": kind, "filename": filename,
-                   "element_id": element_id, "bytes": len(data)})
-
-    if not approval:
-        rec = file_request(digest_=digest_, person=who, session=session,
-                           element=kind,
-                           body={"name": filename, "collection_id": element_id,
-                                 "attachment": {
-                                     "source": str(source or ""),
-                                     "bytes": len(data),
-                                     "sha256": hashlib.sha256(data).hexdigest(),
-                                     "element_id": element_id}},
-                           base_url=client.base_url)
-        raise WriteRefused(
-            f"needs a person's approval. It would write "
-            f"{describe_attachment(filename, data, element_type=kind, element_id=element_id)}"
-            f" to {eln_api.display_url(client.base_url)} "
-            f"(request {rec['id']}, digest {digest_[:12]}). A person runs: "
-            f"`delfin-agent eln approve {rec['id']}`, then this is repeated "
-            f"with approval={rec['id']!r}. Nothing was sent.",
-            code="needs_approval",
-            draft={"element": kind, "filename": filename,
-                   "element_id": element_id, "bytes": len(data)},
-            request_id=rec["id"], digest=digest_)
-
-    md5 = hashlib.md5(data).hexdigest()
-    key = __import__("uuid").uuid4().hex
-
-    def _send() -> dict:
-        """The exporter's chunk -> complete -> link sequence, once."""
-        counter = 0
-        for start in range(0, len(data), _exporter.MAX_UPLOAD_CHUNK):
-            chunk = data[start:start + _exporter.MAX_UPLOAD_CHUNK]
-            client.send_approved(
-                "POST", _ATTACH_CHUNK, digest=digest_,
-                body={"key": key, "counter": str(counter),
-                      "filename": filename, "chunk_sha256":
-                          hashlib.sha256(chunk).hexdigest(),
-                      "chunk_len": len(chunk)})
-            counter += 1
-        client.send_approved("POST", _ATTACH_COMPLETE, digest=digest_,
-                             body={"key": key, "filename": filename,
-                                   "checksum": md5})
-        answer = client.send_approved(
-            "POST", _ATTACH_LINK, digest=digest_,
-            body={"element_type": kind, "attachment_ids": [key]})
-        return {"status": answer.status, "answer": answer.body,
-                "key": key, "chunks": counter}
-
-    sent = send_with_approval(client, _send, approval=approval,
-                              digest_=digest_, person=who)
-    return {"ok": True, "request_id": str(approval), "digest": digest_,
-            "element_type": kind, "element_id": element_id,
-            "filename": filename, "bytes": len(data), **sent}
