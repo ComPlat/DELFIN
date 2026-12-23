@@ -85,8 +85,18 @@ PROBE_LABEL_PREFIX = "delfin-probe-"
 SHAPE_ROUTES = {
     "reaction.create": ("POST", "/api/v1/reactions"),
     "sample.create": ("POST", "/api/v1/samples"),
-    "attachment.attach": ("POST", "/api/v1/attachments"),
+    "attachment.attach": ("PUT", "/api/v1/containers/container"),
+    "sample.update": ("PUT", "/api/v1/samples/:id"),
+    "reaction.update": ("PUT", "/api/v1/reactions/:id"),
+    "research_plan.create": ("POST", "/api/v1/research_plans"),
+    "research_plan.update": ("PUT", "/api/v1/research_plans/:id"),
+    "collection.create": ("POST", "/api/v1/collections"),
+    "collection.add": ("POST", "/api/v1/collection_elements"),
+    "collection.remove": ("DELETE", "/api/v1/collection_elements/:id"),
 }
+
+#: The one shape whose success has no body (``status 204; body false``).
+NO_BODY = ("collection.remove",)
 
 #: The read shapes a capture always establishes: what the list endpoints
 #: answer today. Not gated (a read needs no shape), recorded so an operator
@@ -132,11 +142,21 @@ _MAX_DEPTH = 12
 PROBE_UPLOAD = b"delfin eln probe\n"
 PROBE_UPLOAD_NAME = "delfin_probe.txt"
 
-#: The materials object the probe's reaction create sends: the four lists a
-#: reaction holds (``reaction_api.rb``), all empty, so the capture proves the
-#: ``materials`` key without putting a substance on the server.
-PROBE_MATERIALS = {"starting_materials": [], "reactants": [], "products": [],
-                   "solvents": []}
+#: Every field the everyday tool can send, so that one capture covers them.
+PROBE_SAMPLE = {
+    "smiles": "CCO", "amount": "250 mg", "real_amount": "251 mg",
+    "description": "delfin probe", "external_label": "probe",
+    "location": "probe", "purity": "98 %", "density": 0.789,
+    "molarity": "1 M", "solvent": "Water", "dry_solvent": False,
+    "boiling_point": [78, 79], "melting_point": [-115, -114],
+    "cas": "64-17-5", "top_secret": False}
+PROBE_REACTION = {
+    "status": "Planned", "description": "delfin probe",
+    "observation": "delfin probe", "conditions": "probe",
+    "temperature": "80 °C", "duration": "16 h", "start": "2026-01-01 08:00",
+    "stop": "2026-01-02 00:00", "purification": ["TLC"],
+    "tlc_solvents": "probe", "tlc_description": "probe", "rf_value": "0.5",
+    "rxno": ""}
 
 #: Patterns scrubbed out of free text. A token, a JWT and an e-mail address.
 _SCRUB_PATTERNS = (
@@ -252,7 +272,11 @@ def _secrets_of(client: "eln_api.Client") -> list:
         pass                                            # no credential: no needle
     try:
         from . import store
-        found.append(store.person())
+        person = store.person()
+        # A shared account named after the program: that word is in every
+        # record this module writes and names nobody.
+        if person.lower() != "delfin":
+            found.append(person)
     except Exception:                                   # noqa: BLE001
         pass
     return [s for s in found if s]
@@ -334,7 +358,9 @@ def _record_ok(record: Any) -> tuple:
     if not isinstance(status, int) or status >= 400:
         return False, f"the server answered {status}, not a success"
     response = record.get("response")
-    if not isinstance(response, dict) or "object" not in response:
+    if status == 204 and record.get("shape") in NO_BODY:
+        pass
+    elif not isinstance(response, dict) or "object" not in response:
         return False, "the answer carried no object body to describe"
     if record.get("sha256") != _digest(record):
         return False, "the fixture's sha256 does not cover its own content"
@@ -509,7 +535,8 @@ class _Run:
     # -- one request ------------------------------------------------------
 
     def call(self, method: str, path: str, *, shape: str = "",
-             body: Any = None, as_person: bool = False) -> Any:
+             body: Any = None, as_person: bool = False,
+             form: Optional[dict] = None, files: Any = ()) -> Any:
         """Send one request, record its shape, and return the parsed answer.
 
         A :class:`delfin.lab.eln_api.ClientError` is a MEASUREMENT here, not
@@ -526,7 +553,8 @@ class _Run:
         headers: Any = {}
         try:
             if as_person:
-                answer = self.client.send_as_person(method, path, body=body)
+                answer = self.client.send_as_person(method, path, body=body,
+                                                    form=form, files=files)
                 status_code, parsed, headers = answer.status, answer.body, \
                     answer.headers
             else:
@@ -563,7 +591,8 @@ class _Run:
             "shape": shape,
             "verified": bool(status is not None
                              and status < 400
-                             and isinstance(body, dict) and "object" in body),
+                             and ((isinstance(body, dict) and "object" in body)
+                                  or (status == 204 and shape in NO_BODY))),
             "absent": absent,
             "date": self.date,
             "server_version": self.record["server_version"],
@@ -677,7 +706,7 @@ def _probe_collection(run_: _Run) -> Optional[int]:
     label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
     made = run_.call("POST", "/api/v1/collections", body={"parent_id": None,
                                                          "label": label},
-                     as_person=True)
+                     shape="collection.create", as_person=True)
     collection_id = _id_in(made, "collection")
     run_.record["probe_collection"] = (
         f"{label} (id {collection_id})" if collection_id is not None else label)
@@ -719,40 +748,82 @@ def _probe_writes(run_: _Run, collection_id: int) -> None:
     later draft will make, and a field the routes require cannot be missing
     from one and present in the other.
     """
-    from . import eln_write
+    from . import eln_work
 
     label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
+    home = {"id": collection_id, "label": label}
     sample_id = reaction_id = None
+
+    def send(plan: Any) -> Any:
+        step = plan.steps[0]
+        return run_.call(step.method, step.path, body=step.body,
+                         shape=step.shape, as_person=True)
+
+    def made(plan: Any) -> Any:
+        got = _id_in(send(plan), plan.element)
+        if got is not None:
+            run_.created(plan.element, got)
+        return got
+
     try:
-        sample = run_.call("POST", "/api/v1/samples",
-                           body=eln_write.draft_body("sample", {
-                               "name": f"{label}-sample",
-                               "collection_id": collection_id}),
-                           shape="sample.create", as_person=True)
-        sample_id = _id_in(sample, "sample")
+        sample_id = made(eln_work.create_sample(
+            run_.client, {**PROBE_SAMPLE, "name": f"{label}-sample"}, home))
+        given: list = [{"smiles": "CC(=O)O", "name": f"{label}-acid",
+                        "amount": "60 mg"}]
         if sample_id is not None:
-            run_.created("sample", sample_id)
-
-        # The reaction is created WITH a materials object (empty lists): a
-        # reaction draft carries ``materials`` whenever a scheme was given,
-        # and a write may send only the keys a capture sent.
-        reaction_id = _id_in(
-            run_.call("POST", "/api/v1/reactions",
-                      body=eln_write.draft_body("reaction", {
-                          "name": f"{label}-reaction",
-                          "collection_id": collection_id,
-                          "materials": dict(PROBE_MATERIALS)}),
-                      shape="reaction.create", as_person=True), "reaction")
-        if reaction_id is not None:
-            run_.created("reaction", reaction_id)
-
+            given.append({"sample_id": sample_id, "equivalent": 1.5})
+        reaction_id = made(eln_work.create_reaction(
+            run_.client, {**PROBE_REACTION, "name": f"{label}-reaction",
+                          "materials": {
+                              "starting_materials": given,
+                              "products": [{"smiles": "CCOC(C)=O",
+                                            "name": f"{label}-ester",
+                                            "real_amount": "44 mg"}]}}, home))
+        plan_id = made(eln_work.create_research_plan(
+            run_.client, {"name": f"{label}-plan", "text": "delfin probe"},
+            home))
         if sample_id is not None:
+            changed = {k: v for k, v in PROBE_SAMPLE.items() if k != "smiles"}
+            send(eln_work.update_sample(
+                run_.client, sample_id, {**changed, "name": f"{label}-sample"}))
             _attach(run_, sample_id)
+            _collections(run_, sample_id, home)
+        if reaction_id is not None:
+            send(eln_work.update_reaction(
+                run_.client, reaction_id,
+                {**PROBE_REACTION, "name": f"{label}-reaction"}))
+        if plan_id is not None:
+            send(eln_work.update_research_plan(
+                run_.client, plan_id,
+                {"name": f"{label}-plan", "text": "a second text"}))
     finally:
         # Cleanup runs whatever the create phase raised (a refused capture
         # write, a disk error): an element the probe made is removed, or
         # named as not removed, never left behind unrecorded.
         _cleanup(run_, collection_id, sample_id, reaction_id)
+
+
+def _collections(run_: _Run, sample_id: int, home: dict) -> None:
+    """Put the probe's sample into a second collection of its own and back."""
+    from . import eln_work
+
+    label = f"{home['label']}-second"
+    second = _id_in(run_.call("POST", "/api/v1/collections",
+                              body={"parent_id": None, "label": label},
+                              as_person=True), "collection")
+    if second is None:
+        return
+    run_.created("collection", second)
+    target = {"id": second, "label": label}
+    # Out of the first collection last: a sample a reaction there uses is
+    # kept back by the server, which is an answer and not a failure.
+    for plan in (eln_work.to_collection(run_.client, "sample", [sample_id],
+                                        target, None),
+                 eln_work.to_collection(run_.client, "sample", [sample_id],
+                                        home, target)):
+        step = plan.steps[-1]
+        run_.call(step.method, step.path, body=step.body, shape=step.shape,
+                  as_person=True)
 
 
 def _cleanup(run_: _Run, collection_id: Any, sample_id: Any,
@@ -765,13 +836,24 @@ def _cleanup(run_: _Run, collection_id: Any, sample_id: Any,
     """
     steps = []
     if reaction_id is not None:
+        # Its materials are samples of their own; they go with it.
         steps.append(("reaction", f"/api/v1/reactions/{reaction_id}",
                       reaction_id))
+        for material_id in _materials_of(run_, reaction_id):
+            steps.append(("material", f"/api/v1/samples/{material_id}",
+                          material_id))
     for row in run_.record["created"]:
         if row["what"] == "attachment":
             run_.not_removed("attachment", row["id"],
                              "no attachment delete route was read from the "
                              "API source; it goes when its element does")
+        elif row["what"] == "research_plan":
+            run_.not_removed("research_plan", row["id"],
+                             "the API has no delete for one research plan; "
+                             "delete it in the notebook")
+        elif row["what"] == "collection":
+            steps.append(("collection", f"/api/v1/collections/{row['id']}",
+                          row["id"]))
     if sample_id is not None:
         steps.append(("sample", f"/api/v1/samples/{sample_id}", sample_id))
     steps.append(("collection", f"/api/v1/collections/{collection_id}",
@@ -785,28 +867,51 @@ def _cleanup(run_: _Run, collection_id: Any, sample_id: Any,
                                    run_.secrets))
 
 
-def _attach(run_: _Run, sample_id: int) -> None:
-    """The exporter's chunk -> complete -> link sequence, captured.
+def _materials_of(run_: _Run, reaction_id: Any) -> list:
+    """The ids of the samples the probe's reaction made for itself."""
+    from . import eln_work
+    try:
+        row = run_.client.element("reactions", reaction_id)
+    except eln_api.ClientError:
+        return []
+    return [m["id"] for group in eln_work.GROUPS for m in row.get(group) or []
+            if isinstance(m, dict) and _as_id(m.get("id")) is not None]
 
-    The same three requests :func:`delfin.lab.eln_write.attach_file` makes
-    (``chemotion.build_import``'s sequence), so the shape captured here is
-    the shape that writer will send.
+
+def _attach(run_: _Run, sample_id: int) -> None:
+    """A file's way onto a sample: chunks, checksum, then a new analysis.
+
+    The requests :func:`delfin.lab.eln_work.submit` makes, from the same
+    plan, so the shape captured here is the one a later write sends.
     """
     import uuid
 
-    key = uuid.uuid4().hex
-    run_.call("POST", "/api/v1/attachments/upload_chunk",
-              body={"key": key, "counter": "0", "filename": PROBE_UPLOAD_NAME,
-                    "chunk_sha256": hashlib.sha256(PROBE_UPLOAD).hexdigest(),
-                    "chunk_len": len(PROBE_UPLOAD)}, as_person=True)
+    from . import eln_work
+
+    plan = eln_work.add_analysis(
+        run_.client, "sample", sample_id,
+        {"name": "delfin probe", "kind": "IR", "text": "delfin probe"},
+        [(PROBE_UPLOAD_NAME, PROBE_UPLOAD, "")])
+    key = str(uuid.uuid4())
+    run_.call("POST", "/api/v1/attachments/upload_chunk", as_person=True,
+              form={"key": key, "counter": "0"},
+              files=[("file", PROBE_UPLOAD_NAME, PROBE_UPLOAD)])
     run_.call("POST", "/api/v1/attachments/upload_chunk_complete",
               body={"key": key, "filename": PROBE_UPLOAD_NAME,
                     "checksum": hashlib.md5(PROBE_UPLOAD).hexdigest()},  # noqa: S324
               as_person=True)
-    run_.call("POST", "/api/v1/attachments",
-              body={"element_type": "Sample", "attachment_ids": [key]},
-              shape="attachment.attach", as_person=True)
+    step = plan.steps[0]
+    run_.call(step.method, step.path, shape=step.shape, as_person=True,
+              body=eln_work.with_keys(step.body, {eln_work._KEY_MARK % 0: key}))
     run_.created("attachment", key, note=f"on sample {sample_id}")
+    missing = eln_work.read_back(run_.client, plan, sample_id)
+    if missing:
+        # The link answers 200 whether or not it found the upload.
+        entry = next(c for c in reversed(run_.record["calls"])
+                     if c["shape"] == step.shape)
+        run_._write_shape(step.shape, {
+            **entry, "status": None,
+            "detail": scrub("; ".join(missing), run_.secrets)})
 
 
 def _delete(run_: _Run, what: str, path: str, element_id: Any) -> None:

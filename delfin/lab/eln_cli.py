@@ -69,6 +69,33 @@ def _confirm(base_url: str) -> bool:
     return bool(typed) and typed == base_url.rstrip("/")
 
 
+def _what(rec: dict) -> str:
+    from . import eln_write
+    return eln_write.describe(
+        rec.get("element", ""),
+        {"name": rec.get("name"), "collection_id": rec.get("collection_id"),
+         "attachment": rec.get("attachment"), "changes": None})
+
+
+def _show_first(request_id: str, yes: bool) -> bool:
+    """Print what one request writes, then ask. True means approve."""
+    from . import eln_write, store
+    rec = store.snapshot().get("eln_writes", {}).get(str(request_id))
+    if rec is None or rec.get("status") != "pending":
+        return True                 # `grant` refuses it and says why
+    print(f"{rec['id']}: {_what(rec)} at {rec.get('base_url')}")
+    for line in rec.get("changes") or []:
+        print(f"  {eln_write.visible(line)}")
+    if yes:
+        return True
+    print("Write this once? Type yes: ", end="", flush=True)
+    try:
+        return input().strip().lower() in ("yes", "y", "ja", "j")
+    except EOFError:
+        print()
+        return False
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="delfin-agent eln",
@@ -79,6 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("request_id")
     a = sub.add_parser("approve", help="Approve one write (person only)")
     a.add_argument("request_id")
+    a.add_argument("--yes", action="store_true",
+                   help="Do not ask: you have read what it writes")
     sub.add_parser("collections",
                    help="The collections the ELN lets this account read")
     pb = sub.add_parser(
@@ -109,7 +138,8 @@ def main(argv=None) -> int:
                     rec.get("element", ""),
                     {"name": rec.get("name"),
                      "collection_id": rec.get("collection_id"),
-                     "attachment": rec.get("attachment")}),
+                     "attachment": rec.get("attachment"),
+                     "changes": rec.get("changes")}),
                 "server": rec.get("base_url"),
                 "expires_in_s": max(0, int(rec.get("expires", 0)
                                            - eln_write._now())),
@@ -128,6 +158,9 @@ def main(argv=None) -> int:
     if args.cmd == "approve":
         _person_only("approve")
         from . import eln_write
+        if not _show_first(args.request_id, args.yes):
+            print("not approved; nothing will be sent", file=sys.stderr)
+            return 1
         try:
             rec = eln_write.grant(args.request_id)
         except eln_write.WriteRefused as exc:
