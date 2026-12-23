@@ -1705,6 +1705,11 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.cli_chain import main as _chain_main
 
         return _chain_main(arg_list[1:])
+    if arg_list and arg_list[0] == "tools":
+        # A thin front end to delfin.installer.main: one list, one place.
+        from delfin.cli_tools import main as _tools_main
+
+        return _tools_main(arg_list[1:])
 
     if arg_list and arg_list[0] in {"--version", "-V"}:
         # Answered from delfin/__init__.py, BEFORE the parser and everything it
