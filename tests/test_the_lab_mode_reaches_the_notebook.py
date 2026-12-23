@@ -18,15 +18,16 @@ ROLE = "lab-specialist"
 
 
 @pytest.mark.parametrize("tool", [
-    "eln_find", "eln_read", "eln_pending", "eln_change", "eln_attach",
-    "eln_send", "eln_upload_run"])
+    "eln_find", "eln_search", "eln_read", "eln_files", "eln_pending",
+    "eln_change", "eln_attach", "eln_send", "eln_upload_run"])
 def test_the_lab_role_has_the_notebook_tool(tool):
     from delfin.ops_server import server
     assert not ac._tool_denied_for_role(ROLE, f"mcp__delfin-ops__{tool}")
     assert callable(getattr(server, f"tool_{tool}"))
 
 
-@pytest.mark.parametrize("tool", ["mcp__delfin-ops__eln_approve", "bash",
+@pytest.mark.parametrize("tool", ["mcp__delfin-ops__eln_approve",
+                                  "mcp__delfin-ops__eln_download", "bash",
                                   "write_file", "lab_set"])
 def test_the_lab_role_got_nothing_else(tool):
     assert ac._tool_denied_for_role(ROLE, tool)
@@ -57,7 +58,7 @@ def test_the_coverage_table_agrees_with_the_route_table():
     rows = list(_rows())
     assert len(rows) > 30
     for what, state, routes in rows:
-        if state == "Works":
+        if state in ("Works", "Works, not yet on a server"):
             for verb, path in routes:
                 got = _row(verb, path)
                 assert got is not None and not got.person_only, (what, path)
@@ -65,7 +66,6 @@ def test_the_coverage_table_agrees_with_the_route_table():
             for verb, path in routes:
                 got = _row(verb, path)
                 assert (got is None or got.person_only
-                        or path in ("/ui_state", "/versions/revert",
-                                    "/reactions/:id")), (what, path)
+                        or path == "/reactions/:id"), (what, path)
         else:
             assert state == "Possible", (what, state)

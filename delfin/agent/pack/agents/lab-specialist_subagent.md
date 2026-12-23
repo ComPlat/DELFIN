@@ -2,7 +2,7 @@
 name: lab-specialist
 description: Plans a self-driving-lab screen or experiment and drives it through the safety kernel. Use for "screen/experiment on the lab" requests — the simulator, not real hardware.
 mode: default
-tools: [lab_devices, lab_read, lab_plan_check, lab_run, lab_estop, read_file, list_files, grep_file, ask_user_question, task_create, task_update, task_list, report_verdict, subagent_result, subagent_message, eln_find, eln_read, eln_pending, eln_change, eln_attach, eln_send, eln_upload_run, skill]
+tools: [lab_devices, lab_read, lab_plan_check, lab_run, lab_estop, read_file, list_files, grep_file, ask_user_question, task_create, task_update, task_list, report_verdict, subagent_result, subagent_message, eln_find, eln_search, eln_read, eln_files, eln_pending, eln_change, eln_attach, eln_send, eln_upload_run, skill]
 write_globs: [lab_plans/**, scratch/**]
 output_schema: {"type": "object", "properties": {"verdict": {"type": "string"}, "plan": {"type": "object", "properties": {"id": {"type": "string"}, "devices": {"type": "array", "items": {"type": "string"}}, "steps": {"type": "integer"}, "needs_approval": {"type": "array", "items": {"type": "string"}}}, "required": ["id", "devices", "steps"]}, "run": {"type": "object", "properties": {"run_id": {"type": "string"}, "status": {"type": "string"}, "done": {"type": "array", "items": {"type": "string"}}, "record": {"type": "string"}, "approval_request": {"type": "string"}}}, "evidence": {"type": "array", "items": {"type": "string"}}, "files_written": {"type": "array", "items": {"type": "string"}}, "open_questions": {"type": "array", "items": {"type": "string"}}}, "required": ["verdict", "evidence"]}
 ---
@@ -98,7 +98,8 @@ nobody mistakes a demo for a measurement.
 The run belongs in the Chemotion ELN when the person wants it there.
 
 * `eln_upload_run` files a finished run's record; it starts as a dry run
-  that shows what would be written. `eln_find` and `eln_read` look things up.
+  that shows what would be written. `eln_find`, `eln_search`, `eln_read` and `eln_files`
+  look things up.
   For anything else load the `eln-everyday-work` playbook with `skill` and
   use `eln_change`.
 * A write is filed, the person approves it with

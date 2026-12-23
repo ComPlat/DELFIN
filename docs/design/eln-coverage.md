@@ -5,6 +5,8 @@ Routes read from the server's source, `ComPlat/chemotion_ELN@20e13f164b3b`
 server of another version can lack a route; the probe finds out.
 
 **Works**: a tool does it. Writes need one approval each and a probe capture.
+**Works, not yet on a server**: the tool exists and ran against a fake only. A
+write stays refused until the probe has captured it on the server.
 **Possible**: the server has the route, no tool uses it yet.
 **Closed**: the route exists and is kept shut on purpose.
 **No route**: the API does not offer it.
@@ -22,34 +24,36 @@ server of another version can lack a route; the probe finds out.
 | add an analysis with files | Works | `POST /attachments/upload_chunk`, `PUT /containers/container` |
 | make a collection, put elements in, move them | Works | `POST /collections`, `POST /collection_elements`, `DELETE /collection_elements/:id` |
 | upload a finished lab run | Works | the create routes above |
-| search by text, filters, substructure or similarity | Possible | `POST /search/all`, `POST /search/advanced`, `POST /search/structure` |
-| read or download an attached file or a whole dataset | Possible | `GET /attachments/:id`, `GET /attachments/zip/:container_id`, `GET /export_ds/dataset/:container_id` |
+| search by text, filters, substructure or similarity | Works, not yet on a server | `POST /search/all`, `POST /search/advanced`, `POST /search/structure` |
+| read or download an attached file | Works, not yet on a server | `GET /attachments/:id` |
+| download a whole dataset | Possible | `GET /attachments/zip/:container_id`, `GET /export_ds/dataset/:container_id` |
 | change an analysis: name, text, status | Possible | `PUT /containers/container` |
-| change or reorder blocks of a research plan | Possible | `PUT /research_plans/:id` |
-| several entries in one request | Possible | the create routes, one after the other |
+| change or reorder blocks of a research plan | Works, not yet on a server | `PUT /research_plans/:id` |
+| several entries in one request | Works, not yet on a server | the create routes, one after the other |
 | split a sample into portions | Possible | `POST /samples/subsamples` |
-| variations of a reaction | Possible | `PUT /reactions/:id` |
-| add literature to an element | Possible | `GET /literatures`, `POST /literatures` |
+| variations of a reaction | Works, not yet on a server | `PUT /reactions/:id` |
+| add literature to an element | Works, not yet on a server | `GET /literatures`, `POST /literatures` |
 
 ## Other elements
 
 | A chemist wants to | State | Route |
 |---|---|---|
-| create, change or fill a wellplate | Possible | `POST /wellplates`, `PUT /wellplates/:id`, `PUT /wellplates/import_spreadsheet/:id` |
-| create or change a screen | Possible | `POST /screens`, `PUT /screens/:id` |
-| cell lines | Possible | `GET /cell_lines`, `POST /cell_lines`, `PUT /cell_lines` |
-| device descriptions | Possible | `GET /device_descriptions`, `POST /device_descriptions`, `PUT /device_descriptions/:id` |
-| proteins and other macromolecules | Possible | `POST /sequence_based_macromolecule_samples`, `PUT /sequence_based_macromolecule_samples/:id` |
+| create, change or fill a wellplate | Works, not yet on a server | `POST /wellplates`, `PUT /wellplates/:id` |
+| fill a wellplate from a spreadsheet | Possible | `PUT /wellplates/import_spreadsheet/:id` |
+| create or change a screen | Works, not yet on a server | `POST /screens`, `PUT /screens/:id` |
+| cell lines | Works, not yet on a server | `GET /cell_lines`, `POST /cell_lines`, `PUT /cell_lines` |
+| device descriptions | Works, not yet on a server | `GET /device_descriptions`, `POST /device_descriptions`, `PUT /device_descriptions/:id` |
+| proteins and other macromolecules | Works, not yet on a server | `POST /sequence_based_macromolecule_samples`, `PUT /sequence_based_macromolecule_samples/:id` |
 | mixtures: the components of a sample | Possible | `GET /components/:sample_id`, `PUT /components` |
 | chemical inventory, safety data sheets | Possible | `GET /chemicals`, `POST /chemicals/create`, `PUT /chemicals` |
-| vessels | Possible | `GET /vessels`, `POST /vessels/instances/create` |
-| elements an administrator defined | Possible | served by the `labimotion` gem, not by this source tree |
+| vessels | Works, not yet on a server | `GET /vessels`, `POST /vessels/instances/create` |
+| elements an administrator defined | Works, not yet on a server | served by the `labimotion` gem, not by this source tree |
 
 ## Around the entries
 
 | A chemist wants to | State | Route |
 |---|---|---|
-| reports as a document, lists as a spreadsheet | Possible | `POST /reports`, `POST /reports/export_samples_from_selections` |
+| reports as a document, lists as a spreadsheet | Works, not yet on a server | `POST /reports`, `POST /reports/export_samples_from_selections` |
 | export a research plan or a collection | Possible | `GET /research_plans/:id/export`, `POST /collections/export` |
 | import a collection or a sample list | Possible | `POST /collections/import`, `POST /samples/import` |
 | assign files from the inbox | Possible | `GET /inbox`, `POST /inbox/samples/:id` |
