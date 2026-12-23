@@ -2555,7 +2555,7 @@ def offered_tool_names(tools) -> list:
 
 
 @pytest.fixture(autouse=True)
-def _every_test_gets_its_own_runtime_dir(tmp_path, monkeypatch):
+def _every_test_gets_its_own_runtime_dir(tmp_path_factory, monkeypatch):
     """A private ``DELFIN_RUNTIME_DIR`` per test.
 
     ``rundir.runtime_dir()`` resolves to ``$DELFIN_RUNTIME_DIR/delfin-<uid>``
@@ -2567,11 +2567,15 @@ def _every_test_gets_its_own_runtime_dir(tmp_path, monkeypatch):
     (issue #1323 failed that way).
 
     A private empty directory cannot be shared: a test's 429 stays in its
-    own ``tmp_path`` and is removed with it.  ``monkeypatch`` restores the
-    variable after the test.
+    own directory under pytest's base temp and is removed with it.
+    ``monkeypatch`` restores the variable after the test.
+
+    A sibling of the test's ``tmp_path``, not inside it: tests that list
+    their ``tmp_path`` (an atomic write leaves no temp file, a refused write
+    leaves nothing) would otherwise find this directory there.
     """
-    runtime = tmp_path / "runtime"
-    runtime.mkdir(mode=0o700)
+    runtime = tmp_path_factory.mktemp("runtime")
+    runtime.chmod(0o700)
     monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
 
 
