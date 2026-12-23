@@ -269,7 +269,7 @@ family	shell_segments	delfin/agent/sandbox.py::_split_pipeline
 family	shell_segments	delfin/agent/tool_output_hygiene.py::_segments
 family	shell_segments	delfin/hpc_io_check.py::_cd_dir_of_segment
 family	shell_segments	delfin/hpc_io_check.py::_gate_sbatch_segment
-fork	13	delfin/agent/api_client.py
+fork	11	delfin/agent/api_client.py
 fork	2	delfin/agent/backend_parity.py
 fork	1	delfin/agent/boundaries.py
 fork	1	delfin/agent/cli.py
