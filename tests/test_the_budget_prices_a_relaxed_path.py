@@ -3514,7 +3514,10 @@ def test_a_path_can_be_marked_one_structure_at_a_time():
     # nothing.
     assert "description='Mark the beginning'" in source
     assert "'Mark the end' if state.get('path_from')" in source
-    assert "state['path_from'] = xyz" in source
+    # Marking is an action Undo takes back, so the press lives beside the
+    # history it records into: editor_marks.press.
+    from delfin.dashboard import editor_marks
+    assert "state['path_from'] = xyz" in open(editor_marks.__file__).read()
     assert 'submit_path_from_btn.on_click(on_submit_path_from)' in source
     # Which of the two sources is used is asked rather than assumed: it used
     # to prefer the marked pair silently, so a scan walked after marking
@@ -4266,6 +4269,11 @@ def test_the_budget_goes_with_the_hand_that_pulls():
     assert part._thermal_live() is True
 
     part.submit_hand_dd.value = "move"
+    # The temperature itself stays: "What is it?" is on the row under GFN2
+    # and reads it, and the box is shown whenever something reads it.
+    group = group[:1] + group[2:]
+    assert _shown(part.submit_temperature)
+    assert "budget" not in part.submit_temperature.tooltip
     assert not any(_shown(w) for w in group), "it has nothing exact to say here"
     assert not _shown(part.submit_pull_slider), "a placement has no force"
     assert part._thermal_live() is False, "and nothing reads it while it is off"
