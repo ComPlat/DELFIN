@@ -54,6 +54,7 @@ import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
+from . import prechecks
 #: Item 7's rule -- what proves a claim about a page -- lives in its own module
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
@@ -1722,15 +1723,12 @@ def blocking_findings(result: dict) -> list[str]:
 
     Input: a duty result. Output: ``[]`` when nothing blocks, otherwise one
     sentence per finding: a failure only the merged bundle has (``yours``), an
-    added test that passes on the base and carries no reason (``not red on the
-    base``), a surviving mutant on a security-relevant line, a test that fails
-    only because a line was inserted (``pins lines``), a merge conflict (which
-    leaves the merged run unmeasured, so nothing about main is known), a run
-    that did not finish (``truncated``: the window it did not reach is not a
-    window with no survivor), a tree that ships its own pytest configuration
-    (P6), a test run that gave no verdict, a base that could not be refreshed (a STALE base is not current main),
-    and an invariant suite the bundle deletes. Every one of them is a person's to
-    settle; none of them can be a measured pass.
+    added test green on the base with no reason (``not red on the base``), a
+    surviving security-relevant mutant, a test that fails only because a line
+    was inserted (``pins lines``), a merge conflict, a run that did not finish
+    (``truncated``), a tree shipping its own pytest configuration (P6), a test
+    run with no verdict, a STALE base, an invariant suite the bundle deletes,
+    and the :mod:`prechecks` classes. None of them can be a measured pass.
     """
     out: list[str] = []
     if result.get("base_unresolved"):
@@ -1823,6 +1821,7 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"{f['file']}:{f['line']} decides by text alone ({f['rule']!r}); "
                    f"no test names these spellings of the same act: "
                    f"{', '.join(f['missing'][:5])}")
+    out.extend(prechecks.lines(result))      # stale pins, git identity, base imports
     for why in result.get("classes_not_measured") or []:
         out.append(f"the review-class checks did NOT run: {why} -- NOT MEASURED, "
                    f"not clean")
@@ -1988,7 +1987,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # which ``blocking_findings`` reports as NOT MEASURED, never as clean.
     for key, fn in (("evidence_files", lambda: evidence_files(wt, at)),
                     ("untouched_tests", lambda: product_untouched_tests(wt, at)),
-                    ("text_only", lambda: text_only_decisions(wt, at))):
+                    ("text_only", lambda: text_only_decisions(wt, at)),
+                    ("prechecks", lambda: prechecks.run(wt, at))):
         try:
             result[key] = fn()
         except Exception as exc:
