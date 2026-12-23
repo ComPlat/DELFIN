@@ -1,8 +1,9 @@
 """The lab specialist enters its runs in the ELN, and approves nothing.
 
-Also holds ``docs/design/eln-coverage.md`` to the route table: a row that
-says "Works" names routes the client may use, a row that says "Possible" or
-"Closed" names at least one it may not send yet.
+Also holds ``docs/design/eln-coverage.md`` to the route table: every route
+of a row that says "Works" is one the client may use, every route of a row
+that says "Closed" is absent, person-only or named as kept shut, and every
+other row says "Possible".
 """
 import re
 from pathlib import Path
