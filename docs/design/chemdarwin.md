@@ -138,7 +138,7 @@ Two seams, deliberately separate, both in `space.py`:
 
 | Seam | Contract |
 |---|---|
-| `Source` | `propose(parents, rng)` → `(smiles, rule)` pairs or a reason; declares `parents_wanted` and `needs_data`; never scores, never selects |
+| `Source` | `propose(parents, rng)` → `(smiles, rule)` pairs, or `(smiles, rule, parents)` triples naming the parents that took part, or a reason; declares `parents_wanted` and `needs_data`; never scores, never selects |
 | `Strategy` | `frontier(space, round)` → which molecules this round expands; never builds a molecule |
 
 Every registered operator is a source through `OperatorSource`, so a curated
@@ -155,7 +155,12 @@ is measured rather than asserted.
 
 De-duplication is by canonical SMILES, and the two questions are kept apart:
 `origin` is the first path that reached a molecule, `found_by` is every
-source that reached it. A space is bounded by `--max-molecules`, and reaching
+source that reached it. The origin names the **concrete reaction** and only
+the molecules that took part in it: a source driving many rules reports per
+product which rule fired (`OperatorOutcome.origins`), because recording the
+source name as the rule, with every supplied parent credited, both invents
+ancestry and leaves the molecule unreproducible (measured: a one-reactant
+mutation of `CCO` recorded as `morphing:ruleset` with benzene as a parent). A space is bounded by `--max-molecules`, and reaching
 the cap is recorded as the reason, so a truncated space is never read as a
 finished one.
 

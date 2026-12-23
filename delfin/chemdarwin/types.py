@@ -79,6 +79,14 @@ class OperatorOutcome:
     #: How many raw products the reaction SMARTS returned before validity
     #: filtering. Kept for the conformance test, which reports the gap.
     raw: int = 0
+    #: Per candidate, what made it: ``(smiles, rule, parents)``, where
+    #: ``rule`` is the concrete reaction text and ``parents`` the SMILES
+    #: that took part in it. An operator that drives MANY rules has to
+    #: say which one fired, or a record of its product names the operator
+    #: and not the reaction -- too little to reproduce the molecule. Empty
+    #: for an operator whose single rule and whole parent list are already
+    #: the answer.
+    origins: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 class OracleFailure(RuntimeError):

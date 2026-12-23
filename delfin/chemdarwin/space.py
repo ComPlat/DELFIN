@@ -101,13 +101,15 @@ class Origin:
 class SourceOutcome:
     """What a source answers: the molecules it found, or why it found none.
 
-    ``found`` holds ``(smiles, rule)`` pairs. ``reason`` is filled when the
-    source produced nothing -- an empty answer with no reason is a source
-    that failed silently, which the driver counts as a refusal under the
-    name ``unexplained``.
+    ``found`` holds ``(smiles, rule)`` pairs, or ``(smiles, rule,
+    parents)`` triples where a source knows which of the molecules it was
+    given took part in that product -- a pair means all of them did.
+    ``reason`` is filled when the source produced nothing -- an empty
+    answer with no reason is a source that failed silently, which the
+    driver counts as a refusal under the name ``unexplained``.
     """
 
-    found: tuple[tuple[str, str], ...] = ()
+    found: tuple[tuple[str, ...], ...] = ()
     reason: str = ""
     raw: int = 0
 
@@ -140,6 +142,14 @@ class OperatorSource:
     a parent, a reason when nothing survives); this adapter adds only the
     rule text, so the record says WHICH reaction made a molecule and not
     merely that an operator did.
+
+    An operator that drives many rules reports per product which rule
+    fired and which molecules took part (``OperatorOutcome.origins``), and
+    that is what the entry records. Without it the morphing source wrote
+    the operator name as the rule and credited every supplied parent: a
+    one-reactant alcohol mutation of ``CCO`` was recorded as
+    ``morphing:ruleset`` with benzene among its parents -- an ancestry it
+    never had, and no reaction to reproduce it with.
     """
 
     def __init__(self, operator) -> None:
@@ -154,8 +164,15 @@ class OperatorSource:
     def propose(self, parents: Sequence[Candidate],
                 rng: random.Random) -> SourceOutcome:
         outcome = self._operator.apply(parents, rng)
+        origins = {smiles: (rule, used) for smiles, rule, used
+                   in getattr(outcome, "origins", ()) or ()}
+        found = []
+        for candidate in outcome.candidates:
+            rule, used = origins.get(candidate.smiles, (self._rule, ()))
+            found.append((candidate.smiles, rule, tuple(used))
+                         if used else (candidate.smiles, rule))
         return SourceOutcome(
-            found=tuple((c.smiles, self._rule) for c in outcome.candidates),
+            found=tuple(found),
             reason=outcome.reason,
             raw=int(getattr(outcome, "raw", 0) or 0),
         )
@@ -343,7 +360,12 @@ def _absorb(space: Space, row: dict, source: Source,
         _note_refusal(stats, outcome.reason)
         row["refused"] += 1
         return
-    for smiles, rule in outcome.found:
+    for entry_found in outcome.found:
+        smiles, rule = entry_found[0], entry_found[1]
+        # A source may name the parents that took part; one that does not
+        # is taken at its word that all of them did.
+        contributors = (tuple(entry_found[2]) if len(entry_found) > 2
+                        else tuple(p.smiles for p in parents))
         canon = canonical(smiles)
         if canon is None:
             # A source that answers with something RDKit cannot read is not
@@ -372,7 +394,7 @@ def _absorb(space: Space, row: dict, source: Source,
         space.entries[canon] = {
             "round": round_number,
             "origin": Origin(source=source.name, rule=rule,
-                             parents=tuple(p.smiles for p in parents),
+                             parents=contributors,
                              round=round_number),
             "found_by": {source.name},
         }
