@@ -4,7 +4,7 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	39067	delfin/agent/api_client.py
+module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
 module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
@@ -12,14 +12,14 @@ module	6342	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
-module	3728	delfin/agent/prompt_loader.py
-module	2937	delfin/agent/swarm/landcheck.py
+module	3607	delfin/agent/prompt_loader.py
+module	2633	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
 module	2556	delfin/agent/repl_commands.py
 module	2440	delfin/agent/search_sources.py
-module	2391	delfin/agent/swarm/wave.py
+module	2387	delfin/agent/swarm/wave.py
 module	2386	delfin/agent/memory_store.py
 module	2317	delfin/agent/swarm/stages.py
 module	2306	delfin/agent/bench_ab.py
@@ -27,8 +27,8 @@ module	2291	delfin/agent/session_store.py
 module	2154	delfin/agent/service/worker.py
 module	1920	delfin/agent/swarm/guard.py
 module	1901	delfin/agent/web_tools.py
-module	1836	delfin/agent/benchmark_runner.py
-module	1757	delfin/agent/audit_log.py
+module	1764	delfin/agent/benchmark_runner.py
+module	1670	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
 module	1723	delfin/agent/calc_policy.py
 module	1705	delfin/agent/service/bridge.py
@@ -37,7 +37,7 @@ module	1677	delfin/agent/honeytoken.py
 module	1666	delfin/agent/doctor.py
 module	1608	delfin/agent/swarm/capacity.py
 module	1599	delfin/agent/dup_census.py
-module	1583	delfin/agent/swarm/branch_cage.py
+module	1565	delfin/agent/swarm/branch_cage.py
 module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py
@@ -79,12 +79,11 @@ function	317	delfin/dashboard/gfn_optimize.py::contacts_holding
 function	660	delfin/dashboard/gfn_optimize.py::optimize_with_gfn
 function	427	delfin/dashboard/ketcher_panel.py::build
 function	721	delfin/dashboard/live_tab.py::build_live_tab
-function	340	delfin/dashboard/local_runner.py::_run_mode
 function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
 function	344	delfin/dashboard/saddle.py::optimise_to_saddle
-function	21648	delfin/dashboard/structure_editor.py::build
+function	21586	delfin/dashboard/structure_editor.py::build
 function	386	delfin/dashboard/structure_editor.py::build._climb_now
 function	1343	delfin/dashboard/structure_editor.py::build._gfn_follow_step
 function	1259	delfin/dashboard/structure_editor.py::build._gfn_follow_step._work
@@ -110,12 +109,12 @@ function	1298	delfin/dashboard/tab_literature.py::create_tab
 function	3251	delfin/dashboard/tab_orca_builder.py::create_tab
 function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5469	delfin/dashboard/tab_settings.py::create_tab
-function	2363	delfin/dashboard/tab_submit.py::create_tab
+function	1887	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
 module	1825	delfin/dashboard/__init__.py
-module	5485	delfin/dashboard/agent_sessions.py
+module	4401	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
@@ -123,16 +122,16 @@ module	4843	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
-module	8037	delfin/dashboard/molecule_viewer.py
+module	7289	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	26693	delfin/dashboard/tab_agent.py
+module	25241	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
 module	3501	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
 module	5569	delfin/dashboard/tab_settings.py
-module	2452	delfin/dashboard/tab_submit.py
+module	1975	delfin/dashboard/tab_submit.py

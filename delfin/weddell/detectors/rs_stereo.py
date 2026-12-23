@@ -75,7 +75,7 @@ def chirality_descriptors(syms, P) -> List[dict]:
     """Signed chirality volume of every 4-coordinate sp3 non-metal centre
     (index-ordered neighbours).  DATA for an enumerated-isomer comparison."""
     P = np.asarray(P, dtype=float)
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     adj = _all_adj(syms, P, bonds)
     out = []
     for c in range(len(syms)):

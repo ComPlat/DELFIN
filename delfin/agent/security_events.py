@@ -48,6 +48,9 @@ _KINDS = {
     "script_dir_unknown": ("📜", "Script in an unknown directory"),
     "self_mod":       ("🛡", "Self-modification guarded"),
     "memory_refused": ("🧠", "Instruction-shaped memory refused"),
+    # A workspace instruction file (AGENTS.md, DELFIN.MD, ...) the loader
+    # refused: attacker-writable text carrying an instruction shape.
+    "context_file_refused": ("📄", "Instruction-shaped context file refused"),
     # An outward call after untrusted text, the user's words not covering
     # it (tainted_turn): asked, or refused with nobody to ask.
     "tainted_outward": ("📤", "Outward call after untrusted text held"),
@@ -130,6 +133,8 @@ _KINDS = {
     # was changed outside DELFIN between two writes.
     "audit_write_failed": ("📒", "Audit log could not be written"),
     "audit_chain_broken": ("📒", "Audit log changed outside DELFIN"),
+    # A person restarted the chain after a break (audit_restart).
+    "audit_chain_restarted": ("📒", "Audit chain restarted by a person"),
     # The tool-call trace (tool_trace.py): the record of what the agent did
     # in a session could not be appended, so that session's actions are not
     # on disk. Same doctrine as the audit log, same shape of event.

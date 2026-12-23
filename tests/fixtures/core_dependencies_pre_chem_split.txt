@@ -1,0 +1,29 @@
+# The [project].dependencies of pyproject.toml on origin/main at e4895e520
+# (1.4.0, before the chemistry split). Read by
+# tests/test_the_chemistry_pins_only_moved_place.py: only their PLACE moved
+# (core -> [chem]/[full]); the requirement lines must stay verbatim.
+mendeleev>=0.14,<1.0
+psutil>=5.9,<8
+ase>=3.22.0,<4
+numpy>=1.26,<2.3
+scipy>=1.6.0,<2
+networkx>=2.6,<4
+matplotlib>=3.3.4,<4
+rdkit>=2023.3.1,!=2026.3.6,<2026.10
+stk>=2024.1,<2027
+openbabel-wheel>=3.1.0,<4
+ipykernel>=6.0,<8
+ipywidgets>=8.0,<9
+py3Dmol>=2.0.4,<3
+python-docx>=0.8.11,<2
+voila>=0.5.6,<0.6
+jupyter-server>=2.20.0,<3
+tornado>=6.5.9,<7
+Pillow>=13,<14
+mammoth>=1.6,<2
+openpyxl>=3.1,<4
+pexpect>=4.8,<5
+umap-learn>=0.5,<0.7
+scikit-learn>=1.3,<2
+cclib>=1.8.1,<1.9
+cluster-tunnel>=0.10,<0.11

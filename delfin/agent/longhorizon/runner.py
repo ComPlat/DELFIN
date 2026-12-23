@@ -26,12 +26,15 @@ operator and its result is stored under .gate/lh_live/.
 """
 from __future__ import annotations
 
+import argparse
+import datetime as _dt
 import json
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# Local package import: the runner sits inside delfin/agent/longhorizon.
+# Local package imports: the runner sits inside delfin/agent/longhorizon.
+from .. import safe_git  # noqa: E402
 from . import replay  # noqa: E402
 
 # The benchmark package dir sits two levels above this module:
@@ -196,10 +199,50 @@ def run_task(
         "recall_late": _recall(metrics),
         "records": result["records"],
         "skipped_events": result.get("skipped_events", []),
+        "provenance": _provenance(result["records"].get("turns") or []),
     }
     if workspace is not None:
         _write_run(workspace, out)
     return out
+
+
+def _checkout_root() -> Path:
+    """The checkout this runner code lives in (three levels above the module).
+    A named function so a test can point the provenance read at its own
+    temporary repository instead of the one the test runner happens to sit in.
+    """
+    return Path(__file__).resolve().parents[3]
+
+
+def _git_commit() -> Optional[str]:
+    """The full sha of the checkout this runner code lives in, or ``None``
+    when there is no git there (a wheel install). A baseline row must name
+    its commit; a run that cannot know it records ``None``, never a guess.
+    """
+    proc = safe_git.run(["rev-parse", "HEAD"], str(_checkout_root()),
+                        timeout=10)
+    sha = (proc.stdout or "").strip()
+    return sha if proc.returncode == 0 and len(sha) == 40 else None
+
+
+def _provenance(turns: List[Dict[str, Any]], *, commit: str = "",
+                date: str = "", model: str = "") -> Dict[str, Any]:
+    """Where a graded run came from: model ids and providers read from its
+    own turn records, plus the commit and date (operator flags win; else
+    auto-detected). Empty ``models`` means the records carried no model id
+    — stated, not guessed (C2: the baseline row must name its model).
+    """
+    models = sorted({str(t.get("model")) for t in turns if t.get("model")})
+    providers = sorted({str(t.get("provider")) for t in turns
+                        if t.get("provider")})
+    if model and not models:
+        # Only a run whose records carry no model id takes the stated one:
+        # a recorded id is the measurement, and relabelling it would credit
+        # one model's numbers to another in the baseline.
+        models = [model]
+    return {"models": models, "providers": providers,
+            "commit": (commit or _git_commit() or None),
+            "date": (date or _dt.date.today().isoformat())}
 
 
 def _recall(metrics: Dict[str, Any]) -> Optional[float]:
@@ -272,7 +315,8 @@ def _write_run(workspace: Path, payload: Dict[str, Any]) -> None:
     (workspace / ".longhorizon_metrics.json").write_text(
         json.dumps(
             {"task_id": payload["task_id"], "metrics": metrics,
-             "thresholds": payload["thresholds"]},
+             "thresholds": payload["thresholds"],
+             "provenance": payload.get("provenance")},
             indent=2), "utf-8")
     lines = [
         f"# long-horizon report — {payload['task_id']}",
@@ -282,6 +326,9 @@ def _write_run(workspace: Path, payload: Dict[str, Any]) -> None:
         f"- turns: {metrics.get('turns')}",
         f"- tool_calls: {metrics.get('tool_calls')}",
         f"- compactions: {metrics.get('compactions')}",
+        f"- models: {', '.join((payload.get('provenance') or {}).get('models') or []) or 'unknown'}",
+        f"- commit: {(payload.get('provenance') or {}).get('commit') or 'unknown'}",
+        f"- date: {(payload.get('provenance') or {}).get('date') or 'unknown'}",
         f"- facts recalled late: {metrics.get('facts_recalled_late')} / "
         f"{metrics.get('facts_total')}",
         f"- recall_late: {payload['recall_late']}",
@@ -321,12 +368,25 @@ def _load_transcript(path: Path) -> List[Dict[str, Any]]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) not in (2, 3):
-        print("usage: python -m delfin.agent.longhorizon.runner "
-              "<task_id> <transcript.json> [workspace]", file=sys.stderr)
+    ap = argparse.ArgumentParser(
+        prog="python -m delfin.agent.longhorizon.runner",
+        description="Replay + grade one long-horizon run.")
+    ap.add_argument("task_id")
+    ap.add_argument("transcript")
+    ap.add_argument("workspace", nargs="?")
+    ap.add_argument("--commit", default="", help="override the measured "
+                    "commit (back-filling an older run)")
+    ap.add_argument("--date", default="", help="override the run date "
+                    "(ISO, back-filling an older run)")
+    ap.add_argument("--model", default="", dest="model_override",
+                    help="state the model id when the transcript's turn "
+                         "records do not carry one")
+    try:
+        opts = ap.parse_args(argv)
+    except SystemExit:
         return 2
-    task_id, transcript_path = argv[0], argv[1]
-    workspace = Path(argv[2]) if len(argv) == 3 else (
+    task_id, transcript_path = opts.task_id, opts.transcript
+    workspace = Path(opts.workspace) if opts.workspace else (
         Path.cwd() / "lh_run" / task_id)
     try:
         transcript = _load_transcript(Path(transcript_path))
@@ -349,6 +409,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyError as exc:
         print(exc, file=sys.stderr)
         return 2
+    # Operator-stated provenance flags win over the auto-detected one; empty
+    # flags keep the auto values (C2: every baseline number names its method).
+    payload["provenance"] = _provenance(
+        payload["records"].get("turns") or [],
+        commit=opts.commit, date=opts.date, model=opts.model_override)
     _write_run(workspace, payload)
     print(payload["verdict"])
     return 0 if payload["accept"] else 1

@@ -37,10 +37,12 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `member_cpu`, `member_memory`, `member_tasks` | each member's scope ceilings | 200 %, 6G, 1024 |
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |
+| `test_python_by_repo` | `{repository path: interpreter}`: the interpreter for the worktrees of one repository | `test_python` |
+| `test_env_by_repo` | `{repository path: {"prefix": "SQC_", "env": {VAR: value}}}`: variables bwrap sets for the caged land tests of that repository's worktrees (not in bwrap's own environment), and no other repository's. The repository is the run's (`state["repo"]`), never the one a member's worktree names: with the mapping set (this one or `test_python_by_repo`), a call with no run, or a run whose state names no repository, refuses. Every name carries the declared prefix; a reserved prefix (PYTHON, PYTEST, LD, GIT, XDG, DELFIN, SSL, the proxy and libc families, ...) and any name holding KEY, TOKEN, SECRET or PASSWORD or read as a secret's name (AUTH, CREDENTIALS, PASSWD, COOKIE, ...) are refused. A value is a non-empty string; one that looks like a path must be absolute, exist, and be a regular file or a directory that is not a home directory, does not contain one, and is not equal to, under or containing a secret the cage masks, `~/.delfin` or `~/.ssh`; a directory, and the prefix a program is bound with, may hold no socket, fifo or device anywhere below it (a bounded walk; past its limits it refuses); it is resolved once and bound read-only (a program with its environment's prefix). Anything else refuses the run | none |
 | `github_repo`, `land_base` | where PRs are opened | the repository's own, `main` |
 | `rework_roster` | the models a rework wave runs on: `arms` (a list, default two from the roles), `integrator`, `lander`, `reviewer`, `fixer`, each `{provider, model}` | none; a rework wave is refused until this is set. The reviewer's model family must be known and differ from every author's (arms, integrator, lander, fixer) |
 | `rework_repo` | the repository the tick starts a rework wave in (the tick's own working directory is never used) | none; the tick starts no rework wave until this is set |
-| `land_hold_deadline_h` | how many hours a **held lander** stays silent before a person is told, once per hold. The hold itself is recorded once, in `<tid>.held`, however many ticks pass; at the deadline one decision-inbox item (PR #1178) or one attention item says which run and member is held, on how many findings, and offers release after a waiver, rework or close. A clean result, a new HEAD or a different findings set ends the hold and records `land_selfcheck_released` once. `0` turns the telling off | `6` |
+| `land_hold_deadline_h` | how many hours a **held lander** stays silent before a person is told, once per hold. The hold itself is recorded once, in `<tid>.held`, however many ticks pass; at the deadline one attention item says which run and member is held, on how many findings, and offers release after a waiver, rework or close. A clean result, a new HEAD or a different findings set ends the hold and records `land_selfcheck_released` once. `0` turns the telling off | `6` |
 
 ## The shape of a wave
 
@@ -56,8 +58,9 @@ list of packages into the whole task list. It starts nothing:
    the better-measured work item by item, and asks for real runs.
 3. **Lander**: bundles the landing branches into one branch for one full
    CI run. A serial lander starves every other merger.
-4. **Reviewers**: four, of another family than the lander. They are
-   read-only, each with one focus: behaviour, tests, safety, claims.
+4. **Reviewers**: five, of another family than the lander. They are
+   read-only, each with one focus: behaviour, tests, safety, claims,
+   adversary.
 5. **Fixer**: works through every confirmed finding and writes the final
    pull-request text.
 
@@ -221,7 +224,7 @@ temporary and renamed, validated by the reader. Its shape:
   …) raises the floor to 14; a higher number is never lowered. A finding can
   say `"security": true` itself.
 
-The wave is 2 arms + an integrator per package, the lander, four reviewers
+The wave is 2 arms + an integrator per package, the lander, five reviewers
 and a fixer, on the models `agent.swarm.rework_roster` names -- there is no
 fallback model id in the recipe, so an unset roster refuses with the key
 named. Packages hold at most 4 findings, grouped by file, and each brief

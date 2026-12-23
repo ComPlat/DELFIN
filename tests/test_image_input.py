@@ -111,7 +111,8 @@ def test_to_openai_content_falls_back_to_text_for_non_vision_model(tmp_path):
         "what do you see?", images=[img], model="text-only-model"
     )
     assert isinstance(content, str)
-    assert "image attachments suppressed" in content
+    # b1images: one note sentence everywhere (image_input.text_image_note).
+    assert "image omitted" in content
     assert "x.png" in content
 
 

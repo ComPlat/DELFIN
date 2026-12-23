@@ -19,7 +19,8 @@ from . import stages, wave
 #: keeps failing), and a final mark the land hold refused. Both are the
 #: stage's own words, so the tick reads them rather than re-deriving the
 #: counts that produced them.
-_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held")
+_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held",
+                      "builder_proof_blocked", "builder_proof_held")
 
 #: The ``<tid>.<mark>`` markers that say a STEP the stage took about a member:
 #: ``asked``, ``realrun``, ``dirty_resumed`` … All of them are read together to
@@ -43,7 +44,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
                 "held", "landtest_asked", "landtest_running", "landtest_done",
-                "landtest_failed", "landtest_seen")
+                "landtest_failed", "landtest_seen", "proof_held")
 
 #: The ``(kind, id)`` of one run's events, in the order they were written. One
 #: parse per run, shared by every member whose question is "what did the stage
@@ -105,8 +106,8 @@ def _held_by_its_stage(stream: list[tuple[str, str]], tid: str) -> str:
         if kind in _STAGE_HOLD_EVENTS:
             return (f"its stage held it ({kind}) and nothing started it again: a "
                     "person decides")
-        if kind == _RESUME_EVENT:
-            return ""                       # the stage started it again after that
+        if kind == _RESUME_EVENT or kind == "land_selfcheck_released":
+            return ""                       # the stage started it again (or ended the hold)
     return ""
 
 

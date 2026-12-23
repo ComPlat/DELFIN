@@ -47,24 +47,28 @@ RUN, TID = "w98i", "zz-plant"
 #: duty runs the SAME code CI runs -- not a stand-in that mimics it.
 LEDGER_TEST = "tests/test_the_unmounted_ledger_points_at_live_code.py"
 
-#: The planted product module: ``calibration_record`` is defined at line 5
-#: of the BASE copy; the branch prepends three comment lines, which shifts
-#: the definition to line 8. The ledger row stays at :5 -- that is the
-#: planted drift, and it is the ONLY change the branch makes.
+#: The planted product module: ``calibration_record`` is its one definition.
+#: The branch RENAMES it and leaves the ledger row naming the old name (it
+#: used to prepend three comment lines and leave the row's ``:5`` stale -- a
+#: line anchor, which the ledger no longer reads: 2026-12-08 the row's anchor
+#: became the symbol's NAME, so only a rename or a move can break a row now,
+#: and a plain line shift must NOT. That line-shift case is pinned by
+#: ``tests/test_the_ledger_anchors_a_row_by_the_symbols_name.py``.)
 PLANTED_LAND = """\
 # planted copy of a product module
 from __future__ import annotations
 
 
 def calibration_record(model: str):
-    \"\"\"Planted definition; the ledger anchors it at line 5.\"\"\"
+    \"\"\"Planted definition; the ledger anchors this name.\"\"\"
     return None
 """
-SHIFT = "# line added by the member branch\n" * 3
+RENAME = "calibration_record"
+RENAMED_TO = "calibration_record_v2"
 
 PLANTED_LEDGER = (
     "# A planted ledger with the SAME row format as the real one.\n"
-    "test-only\tcalibration_record\tdelfin/agent/swarm/land.py:5\n"
+    "test-only\tcalibration_record\tdelfin/agent/swarm/land.py\n"
 )
 
 
@@ -76,15 +80,17 @@ def _git(*args, cwd):
 
 @pytest.fixture
 def planted_tree(tmp_path, monkeypatch):
-    """A member worktree whose ONLY change shifts a ledger anchor.
+    """A member worktree whose ONLY change renames a ledger-anchored symbol.
 
     Base commit: planted ``delfin/agent/swarm/land.py`` (calibration_record
-    at line 5), a ledger fixture anchoring it there, a verbatim copy of the
-    real ledger suite, and one old green test. The branch commit prepends
-    three lines to land.py and touches NOTHING else -- no test of the
-    branch's own, no consumer of land anywhere. The input that would break
-    the old duty and not the new one is exactly this shape: a product-only
-    diff that no ``tests/`` file imports.
+    its one definition), a ledger fixture naming it, a verbatim copy of the
+    real ledger suite, and one old green test. The branch commit RENAMES the
+    definition and touches NOTHING else -- no test of the branch's own, no
+    consumer of land anywhere. A row is anchored by the symbol's NAME now, so
+    a rename is what breaks it (a plain line shift must not; pinned in
+    ``tests/test_the_ledger_anchors_a_row_by_the_symbols_name.py``). The
+    input that would break the old duty and not the new one is exactly this
+    shape: a product-only diff that no ``tests/`` file imports.
     """
     wt = tmp_path / "wt"
     (wt / "delfin" / "agent" / "swarm").mkdir(parents=True)
@@ -109,11 +115,13 @@ def planted_tree(tmp_path, monkeypatch):
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
     _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
-    # The branch: shift the definition, leave the ledger row pointing at 5.
+    # The branch: RENAME the definition and leave the ledger row naming the
+    # old name. That is the rot a name anchor catches; a line shift is no
+    # longer one.
     land_p = wt / "delfin" / "agent" / "swarm" / "land.py"
-    land_p.write_text(SHIFT + land_p.read_text())
+    land_p.write_text(land_p.read_text().replace(RENAME, RENAMED_TO))
     _git("add", "-A", cwd=wt)
-    _git("commit", "-qm", "shift the definition, forget the ledger", cwd=wt)
+    _git("commit", "-qm", "rename the definition, forget the ledger", cwd=wt)
 
     run = tmp_path / RUN
     run.mkdir()
@@ -179,8 +187,8 @@ def test_a_product_only_diff_still_selects_the_ledger_suite(planted_tree):
     got, why = pr_bot.consuming_tests(planted_tree["wt"], "origin/main")
     assert why == "", why
     assert LEDGER_TEST in got, (
-        f"the duty selected {got} for a diff that shifts a ledger anchor: "
-        "the suite the diff breaks is not in its own test duty")
+        f"the duty selected {got} for a diff that renames a ledger-anchored "
+        "symbol: the suite the diff breaks is not in its own test duty")
     assert got == [LEDGER_TEST], got
 
 
@@ -244,6 +252,23 @@ def test_control_a_tests_only_branch_still_selects_its_own_test(planted_tree):
     got, why = pr_bot.consuming_tests(planted_tree["wt"], "origin/main")
     assert why == "", why
     assert "tests/test_member_added.py" in got, got
+
+
+def test_a_listed_test_the_worktree_no_longer_has_is_not_a_read_error(planted_tree):
+    """A replay measures an older tip (``rev``) in a worktree that has moved
+    on: a test file the tip lists and a later commit deleted is not in the
+    worktree. The guard derivation reads the listed files the worktree HAS;
+    handing it the missing one raised "cannot read tests/..." and ended the
+    whole selection."""
+    wt = planted_tree["wt"]
+    tip = _git("rev-parse", "HEAD", cwd=wt).strip()
+    _git("rm", "-q", "tests/test_old.py", cwd=wt)
+    _git("commit", "-qm", "a later commit deletes a listed test", cwd=wt)
+    assert not (wt / "tests" / "test_old.py").exists()
+    selected, why = pr_bot.consuming_tests(wt, "origin/main", rev=tip)
+    assert why == ""
+    assert LEDGER_TEST in selected
+    assert "tests/test_old.py" not in selected
 
 
 def test_the_named_invariant_suites_are_files_of_the_repo():

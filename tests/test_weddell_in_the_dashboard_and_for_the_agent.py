@@ -141,7 +141,7 @@ def test_coverage_counts_the_built_isomers_against_polya():
 def test_a_plain_smiles_reaches_the_judge_through_its_own_pool(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["request"] = request
         seen["pool"] = Path(env["EYE_SMILES_POOL"]).read_text()
         seen["env"] = env
@@ -185,7 +185,7 @@ def test_no_key_or_token_reaches_the_judge_child(monkeypatch):
 def test_the_paper_configuration_reaches_only_the_child(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["env"] = env
         return [{"findings": []}], None
 
@@ -203,13 +203,13 @@ def test_error_paths_answer_and_never_raise(monkeypatch):
     assert "no structure" in wj.judge_xyz("not an xyz", "O")["error"]
     assert "stopped after" in wj.judge_xyz(EX1.read_text(), SMI1, timeout=0.2)["error"]
 
-    def dying_child(request, env, timeout):
+    def dying_child(request, env, timeout, **_kw):
         return [], "the judge ended without an answer (exit 1): Traceback"
 
     monkeypatch.setattr(wj, "_run_judge_child", dying_child)
     assert "without an answer" in wj.judge_xyz(WATER, "O")["error"]
 
-    def raising_child(request, env, timeout):
+    def raising_child(request, env, timeout, **_kw):
         raise OSError("no interpreter")
 
     monkeypatch.setattr(wj, "_run_judge_child", raising_child)
@@ -266,7 +266,8 @@ def test_run_check_judges_the_shown_frame_and_the_ensemble(monkeypatch):
     calls.clear()
     out = wc.run_check(shown, isomers=isomers)               # no SMILES: no coverage
     assert [c[2] for c in calls] == ["full"] and out["coverage"] is None
-    assert any("needs one" in n for n in out["notes"])
+    assert any("geometry alone" in n and "type it beside WEDDELL CHECK" in n
+               for n in out["notes"])
 
 
 def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
@@ -281,10 +282,12 @@ def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
                 "severity": 1.092, "hard": False, "atoms": [1, 9],
                 "atom_names": ["C1", "N9"]}]}]}}
     page = wc.check_html(result)
-    for text in ("realism_score 0.0", "n_findings 1", "n_hard 0", "aromatic_bla",
-                 "C1, N9", "advisory", "1.092", "a note",
-                 "isomers built 2 vs. Polya 2, gap 0", "complete"):
+    for text in ("score 0.0", "1 point to check", "aromatic bla",
+                 "Aromatic ring with alternating bond lengths", "Worth a look",
+                 "C1, N9", "1.092", "a note",
+                 "2 of 2 possible isomers built", "gap 0", "complete"):
         assert text in page, text
+    assert "Must be fixed" not in page          # no empty group heading
     assert "<script>" not in page and "BLA &lt;0.27A&gt;" in page
     failed = wc.check_html({"error": "no structure on screen"})
     assert "no structure on screen" in failed
@@ -295,12 +298,13 @@ def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
 def test_the_whole_check_on_ex_0001_as_the_dashboard_runs_it(tmp_path):
     isomers = _isomers_of(EX1)
     shown = f"{isomers[0][1]}\nConverted from SMILES\n{isomers[0][0]}"
-    out = wc.run_check(shown, isomers=isomers, built_from=SMI1)
+    # As installed, the check reads what the command line reads.
+    out = wc.run_check(shown, isomers=isomers, built_from=SMI1, config="default")
     frame = out["full"]["frames"][0]
     assert frame["n_findings"] == _cli_full(EX1, SMI1, tmp_path)["n_findings"]
     assert out["coverage"]["coverage"]["isomers"]["metal"] == "Pd"
     page = wc.check_html(out)
-    assert "realism_score" in page and "Ensemble" in page
+    assert "score " in page and "Ensemble" in page
 
 
 def _an_editor(text):
@@ -352,11 +356,13 @@ def test_the_button_on_a_real_editor(monkeypatch):
 
     monkeypatch.setattr(wc, "run_check", fake_run_check)
     part, state = _an_editor(WATER)
+    # Nothing was built from a SMILES: the field for one is offered.
+    assert part.weddell_smiles.layout.display == ""
     part.weddell_smiles.value = "O"
-    part.weddell_config.value = "paper_2026"
     part.weddell_check_button.click()
-    assert _wait_for(part.weddell_output, "realism_score 0.25")
-    assert seen["shown"] == WATER and seen["config"] == "paper_2026"
+    assert _wait_for(part.weddell_output, "score 0.25")
+    # Always the best judge configuration DELFIN ships; there is no choice to make.
+    assert seen["shown"] == WATER and seen["config"] == "best"
     assert seen["typed_smiles"] == "O" and seen["scope"] == "shown"
 
     def broken_run_check(shown, **request):
@@ -397,7 +403,7 @@ def test_the_tool_schema():
     params = inspect.signature(ops.tool_weddell_judge).parameters
     assert list(params) == ["path", "xyz", "smiles", "mode", "config", "max_findings"]
     assert all(p.default is not inspect.Parameter.empty for p in params.values())
-    assert params["mode"].default == "full" and params["config"].default == "default"
+    assert params["mode"].default == "full" and params["config"].default == "best"
 
 
 @pytest.mark.parametrize("mode", ["default", "acceptEdits", "bypassPermissions", "plan"])
@@ -445,3 +451,39 @@ def test_the_tool_error_paths():
     assert "no such file" in missing["error"]
     bad_mode = json.loads(ops.tool_weddell_judge(xyz=WATER, mode="inspect"))
     assert "unknown mode" in bad_mode["error"]
+
+
+def test_a_finding_reads_in_plain_words_and_says_what_to_do():
+    """What is wrong, in words; must it be fixed or is it worth a look; where."""
+    result = {"smiles": "CC(=O)O", "notes": [], "coverage": None, "full": {
+        "config": "default", "notes": [], "frames": [{
+            "index": 0, "gate_score": 4.168, "n_findings": 2, "n_hard": 1,
+            "findings": [
+                {"type": "topodiag_missing", "hard": True, "severity": 3.0123456,
+                 "atoms": [1, 2], "atom_names": ["C1", "O2"],
+                 "detail": "SMILES organic bond C-O missing"},
+                {"type": "smiles_hyb-angle", "hard": False, "severity": 0.91923956399,
+                 "atoms": [1], "atom_names": ["C1"], "detail": "SP2 angle off"}]}]}}
+    page = wc.check_html(result, scope_id="s1")
+    assert "Not realistic yet: 1 problem to fix, 1 point to check" in page
+    assert page.index("Must be fixed") < page.index("Bond from the SMILES is missing") \
+        < page.index("Worth a look") < page.index("Angle does not fit")
+    assert "0.91923956399" not in page and "0.919" in page     # rounded, in the tooltip
+    assert "score 4.17" in page and "lower is better" in page
+    assert "click it to keep them marked" in page
+    assert wc.plain_words("some_new_kind") == "Some new kind"   # unknown: its own name
+    assert wc.plain_words("core_bond") == "Bond length outside the usual range"
+
+
+def test_a_click_keeps_the_atoms_marked_and_a_second_click_lets_go():
+    page = wc.check_html({"smiles": None, "notes": [], "coverage": None, "full": {
+        "config": "default", "notes": [], "frames": [{
+            "index": 0, "n_findings": 1, "n_hard": 1, "findings": [{
+                "type": "severe_overlap", "hard": True, "severity": 2,
+                "atoms": [0, 2], "atom_names": ["O0", "H2"]}]}]}}, scope_id="s1")
+    assert "onclick=" in page and "__delfinWeddellPin" in page
+    assert "[&quot;O0&quot;, &quot;H2&quot;]" in page          # names for the labels
+    js = wc.mark_js()
+    for part in ("__delfinWeddellPin=function", "addLabel", "addCylinder",
+                 "W.__delfinWeddellPins[scope]=null"):
+        assert part in js, part

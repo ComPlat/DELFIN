@@ -436,23 +436,32 @@ def _redact(text: str, secrets=()) -> str:
     return re.sub(r"/home/[^/\s\"'`]*", "<home>", text)
 
 
-def probe_python(repo) -> str:
-    """The interpreter a probe of *repo* resolves ``python`` to, or "" for
-    none of its own (then DELFIN's, which is what every probe had).
+def probe_python(wt, run: str) -> tuple[str, dict]:
+    """What a probe of worktree *wt* (of *run*) gets for its repository: the
+    interpreter ``python`` resolves to, or "" for none of its own (then
+    DELFIN's, which is what every probe had), and the cage additions
+    ``{"setenv": {VAR: value}, "read": [paths]}`` or ``{}``.
 
-    ONE resolver: the gate's own ``land_routes.test_python`` answers which
-    interpreter a repository's tests run on (the ``agent.swarm.
-    test_python_by_repo`` mapping, defaulting to ``land.PYCI``). This function
-    only translates that answer into what the probe's environment needs: the
-    interpreter when the mapping names one for *repo*, and "" when it does not
-    -- because "" is the signal :func:`_probe_env` reads as "leave the PATH
-    exactly as it was", and prepending DELFIN's own interpreter directory to a
-    PATH that already begins with it would be a change for every existing run.
+    ONE resolver for both, and the land gate's: ``land_routes.test_python``
+    answers which interpreter a repository's tests run on (``agent.swarm.
+    test_python_by_repo``, defaulting to ``land.PYCI``), and
+    ``land_routes.test_cage`` the variables and read binds they run with
+    (``agent.swarm.test_env_by_repo``). The two are asked together because
+    they are one environment: a probe that ran the project's interpreter
+    without the project's variables (an SQC wave's ``SQC_TBLITE``) would
+    measure an environment no land test of that repository ever sees. Every
+    check of ``test_cage`` holds here unchanged -- prefix-only names, no
+    secret's name, no socket below a bind -- and so does its refusal with
+    the mapping set and no run, or a run whose state names no repository
+    (``branch_cage.CageUnavailable``; :func:`_one` reports the run as not
+    started). The repository is the run's (``state["repo"]``), never one the
+    worktree names; with neither mapping set git is not asked at all.
 
-    The repository of a member's linked WORKTREE is its git common
-    directory's parent, so a mapping written for the checkout answers for the
-    wave's worktree too -- that resolution lives in ``land_routes.test_python``
-    and is not repeated here.
+    The interpreter is translated into what the probe's environment needs:
+    "" when it is DELFIN's own, because "" is the signal :func:`_probe_env`
+    reads as "leave the PATH exactly as it was", and prepending DELFIN's own
+    interpreter directory to a PATH that already begins with it would be a
+    change for every existing run.
 
     The interpreter has to be reachable INSIDE the cage: under the worktree
     (bound read-write) or outside every hidden home (the cage binds an
@@ -461,9 +470,9 @@ def probe_python(repo) -> str:
     fails -- the cage's rule, unchanged by this.
     """
     from . import land, land_routes
-    answered = str(land_routes.test_python(repo) or "")
-    return "" if not answered or answered == str(land.PYCI) else answered
-
+    answered, cage = (str(land_routes.test_python(wt, run) or ""),
+                      land_routes.test_cage(wt, run))
+    return ("" if not answered or answered == str(land.PYCI) else answered), cage
 
 
 def _probe_env(code: Path, python: str = "") -> dict:
@@ -697,7 +706,7 @@ def _is_sha(ref: str) -> bool:
 
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
          out: Path, *, worktree: Path | None = None, grants: dict | None = None,
-         repo: Path | None = None, ref: str = "") -> dict:
+         repo: Path | None = None, ref: str = "", run_name: str = "") -> dict:
     """One probe on one side; the row ``_summary`` makes of its log. The log
     is written below ``worktree`` (``scratch/realrun/<probe>-<side>.jsonl``)
     through ``member_files``; without a worktree, below ``out`` itself.
@@ -709,6 +718,9 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
     commit to build a ``repo`` workspace at (:func:`_workspace`); without them
     that mode refuses rather than handing the probe an archive with no
     ``.git`` in it.
+    *run_name* is the run whose repository's interpreter, variables and read
+    binds the probe gets (:func:`probe_python`); with ``test_env_by_repo`` or
+    ``test_python_by_repo`` set and no run, the probe is not started.
 
     :func:`run` passes *ref* as the sha it resolved ONCE for the side, before
     the first probe. Resolving ``HEAD`` here instead -- in every probe -- is
@@ -782,7 +794,12 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         # The repository's own interpreter, when it has one, is the `python`
         # the probe's own commands resolve (``_probe_env``); DELFIN's CLI
         # below still runs on ``sys.executable``.
-        base_env = _probe_env(code, probe_python(repo) if repo is not None else "")
+        from .branch_cage import CageUnavailable
+        try:
+            python, extra = probe_python(repo, run_name) if repo is not None else ("", {})
+        except CageUnavailable as exc:
+            return {"error": f"the run was not started: {exc}"}
+        base_env = _probe_env(code, python)
         # systemd-run (wave._scoped) reaches the user manager through these;
         # the cage removes them before the run starts.
         outer = {name: os.environ[name] for name in ("XDG_RUNTIME_DIR",
@@ -791,14 +808,14 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
 
         def caged(cmd, *, timeout, wrap=None):
             from . import branch_cage
-            return branch_cage.run(cmd, worktree=ws, read=[code], home=home,
-                                   base_env=base_env,
+            return branch_cage.run(cmd, worktree=ws,
+                                   read=[code, *extra.get("read", ())], home=home,
+                                   base_env=base_env, setenv=extra.get("setenv") or None,
                                    env={**granted_env, "DELFIN_NO_BROWSER": "1"},
                                    grant=placeholders or None, endpoint=endpoint,
                                    inject=inject, cwd=ws,
                                    timeout=timeout, wrap=wrap, outer_env=outer)
 
-        from .branch_cage import CageUnavailable
         try:
             where = caged([sys.executable, "-P", "-c",
                            "import delfin, os; print(os.path.realpath(delfin.__file__))"],
@@ -911,7 +928,7 @@ def run(run_name: str, tid: str) -> dict:
         for probe in req["probes"]:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out,
-                           worktree=wt, grants=grants,
+                           worktree=wt, grants=grants, run_name=run_name,
                            # The side's repository, for a ``repo`` workspace:
                            # the member's tree on the branch side, the
                            # operator's checkout on the base side, at the

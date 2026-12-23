@@ -103,7 +103,8 @@ def _land_hold_release(run: str, tid: str, why: str) -> None:
 
 
 def _land_hold(run: str, tid: str, kind: str, key: str, *,
-                findings: int = 0, attempts: int = 0, result: str = "") -> dict:
+                findings: int = 0, attempts: int = 0,
+                result: str = "scratch/landtest/result.json") -> dict:
     """The one holder for a lander: record its hold ONCE, and tell a person later.
 
     THE DEFECT this replaces: four sites in ``stages.py`` each called

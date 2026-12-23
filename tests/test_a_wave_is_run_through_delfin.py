@@ -708,7 +708,7 @@ def test_every_wave_verb_is_on_the_command_line():
     for argv in (["wave", "runs"], ["wave", "status", "r"], ["wave", "watch", "r", "--timeout", "1"],
                  ["wave", "review", "r", "a"], ["wave", "resume", "r", "a", "--note", "n"],
                  ["wave", "stop", "r"], ["wave", "tick"], ["wave", "emergency-stop", "why"],
-                 ["wave", "clear-stop"], ["wave", "friction"], ["wave", "capacity"], ["wave", "guard", "install"],
+                 ["wave", "clear-stop"], ["wave", "release-hold", "m", "--reason", "r"], ["wave", "friction"], ["wave", "capacity"], ["wave", "guard", "install"],
                  ["wave", "tick", "--every", "60"], ["wave", "guard", "install", "--systemd"],
                  ["wave", "mcp"], ["wave", "start", "r", "tasks.json"], ["wave", "add", "r", "more.json"],
                  ["wave", "land", "r1", "--push"], ["wave", "land", "--calibrate-pair", "a", "b"],
@@ -722,7 +722,7 @@ def test_the_mcp_tools_name_every_handler():
     tools = set(re.findall(r"@mcp\.tool\(\)\n    def (\w+)", src))
     assert tools == {"wave_compose", "wave_runs", "wave_status", "wave_start", "wave_add_tasks", "wave_watch", "wave_review",
                      "wave_log", "wave_resume", "wave_stop", "wave_tick", "wave_emergency_stop",
-                     "wave_clear_stop", "wave_friction", "wave_capacity", "wave_guard_install", "wave_guard_remove",
+                     "wave_clear_stop", "wave_release_hold", "wave_friction", "wave_capacity", "wave_guard_install", "wave_guard_remove",
                        "wave_land", "wave_land_test", "wave_priority"}
     assert os.path.basename(M.__file__) == "mcp_server.py"
 
@@ -740,7 +740,8 @@ def test_a_wave_is_composed_in_the_shape_every_wave_had():
                             lander=_M["ds"], reviewer=_M["glm"], fixer=_M["ds"])
     ids = [t["id"] for t in tasks]
     assert ids == ["p1-a1", "p1-a2", "p1-int", "p2-a1", "p2-a2", "p2-int", "zz-land",
-                   "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety", "zz-rev-claims", "zz-fix"]
+                   "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety", "zz-rev-claims",
+                   "zz-rev-adversary", "zz-fix"]
     by = {t["id"]: t for t in tasks}
     assert by["p1-a1"]["model"] != by["p1-a2"]["model"] and by["p1-a1"]["no_realrun"]
     assert by["p1-int"]["after"] == ["w/p1-a1", "w/p1-a2"] == by["p1-int"]["collect"]

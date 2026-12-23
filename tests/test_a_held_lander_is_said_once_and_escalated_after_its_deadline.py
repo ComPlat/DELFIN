@@ -594,3 +594,16 @@ def test_a_member_marked_held_is_reported_as_held_on_its_self_check(tmp_path):
     assert why == "held on its self-check", (
         f"the held mark read as {why!r}: a held lander with the land_hold "
         f"marker would be read as an ordinary ending")
+
+
+def test_a_released_hold_is_no_longer_read_as_the_stage_holding_it():
+    """``land_selfcheck_released`` after ``land_selfcheck_held`` gives the
+    member its next step back; a held event alone still reads as held."""
+    from delfin.agent.swarm import stall_reader
+
+    held = [("land_selfcheck_held", "zz-land")]
+    assert stall_reader._held_by_its_stage(held, "zz-land"), (
+        "a recorded hold with nothing after it is not read as held")
+    released = held + [("land_selfcheck_released", "zz-land")]
+    assert stall_reader._held_by_its_stage(released, "zz-land") == "", (
+        "a released hold is still read as the stage holding the member")

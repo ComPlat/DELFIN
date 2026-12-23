@@ -17,6 +17,9 @@ import uuid
 import numpy as np
 
 from . import structure_editor as _structure_editor
+from . import orca_blocks as _orca_blocks
+from . import submit_steps as _submit_steps
+from . import submit_frames as _submit_frames
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from . import upload_limits as _upload_limits
 
@@ -542,6 +545,7 @@ def create_tab(ctx):
              name[:-4] if name.lower().endswith('.xyz') else name)
             for name, xyz in (state.get('xyz_blocks') or [])],
         write_input=_write_orca_coords,
+        order_structures=lambda order: _order_blocks(order),
     )
     orca_editor_scope = orca_editor.submit_scope_id
     # The editor's own fullscreen button, at the head of its toolbar where the
@@ -1503,6 +1507,12 @@ def create_tab(ctx):
         orca_coords.value = '\n\n'.join(blocks)
         return True
 
+    def _mark_frame_edited(idx):
+        """Mark the shown block edited; see submit_frames.mark_edited_block."""
+        orca_coords.value = _submit_frames.mark_edited_block(
+            orca_coords.value, idx,
+            _orca_parse_xyz_block_records, _orca_blocks.blocks_text)
+
     def _blocks_with_edit(full_xyz):
         """The coordinates box with the shown block replaced by *full_xyz*.
 
@@ -1519,13 +1529,11 @@ def create_tab(ctx):
             # as a list of coordinates with no count and no comment.
             return full_xyz
         records[idx]['full_xyz'] = full_xyz
-        rebuilt = []
-        for record in records:
-            label = record.get('raw_name') or record.get('filename') or 'block'
-            suffix = record.get('suffix_comment', '')
-            header = f'{label};{suffix}' if suffix else f'{label};'
-            rebuilt.append(f'{header}\n{record["full_xyz"].strip()}\n*')
-        return '\n\n'.join(rebuilt)
+        return _orca_blocks.blocks_text(records)
+
+    def _order_blocks(order):   # WEDDELL's SORT FRAMES: the most realistic block first
+        orca_coords.value = _orca_blocks.in_order(
+            _orca_parse_xyz_block_records(orca_coords.value), order) or orca_coords.value
 
     def _orca_editor_wrote(change=None):
         """The editor has changed the structure. Put it in the block on screen.
@@ -1562,6 +1570,9 @@ def create_tab(ctx):
                 state['xyz_blocks'] = blocks
                 state['xyz_view_idx'] = min(state.get('xyz_view_idx', 0),
                                             len(blocks) - 1)
+                # Mark the edited frame the Submit way (submit_frames).
+                idx = state['xyz_view_idx']
+                _mark_frame_edited(idx)
         finally:
             state['editor_quiet'] = False
         if not drawn_already and not _draw_through_the_editor(full_xyz):
@@ -1695,9 +1706,13 @@ def create_tab(ctx):
         n = len(blocks)
         if n > 1:
             idx = state['xyz_view_idx']
+            # The Submit tab's frame wording, through submit_frames.numbered.
+            frame = _submit_frames.numbered(idx, str(blocks[idx][0] or ''))
+            # F6: numbered() words the frame, the Builder adds the total.
+            frame = f'{idx + 1} / {n}: {frame}'
             orca_mol_nav_label.value = (
                 f'<span style="font-size:12px;">'
-                f'{idx + 1}&thinsp;/&thinsp;{n}: {html.escape(str(blocks[idx][0]))}'
+                f'{html.escape(frame)}'
                 f'</span>'
             )
             orca_mol_prev_btn.layout.display = ''
@@ -3101,8 +3116,12 @@ def create_tab(ctx):
     orca_save_submit_row.layout.margin = '14px 0 0 0'
 
     orca_left = widgets.VBox([
+        # The Submit tab's numbered order: molecule, structure, method,
+        # output.
+        _submit_steps.step('①', 'Molecule'),
         _row([orca_job_name], wrap=False),
         _row([orca_coords], wrap=False),
+        _submit_steps.step('②', 'Structure', 'build it from the SMILES, or paste XYZ'),
         # The conversions and the 2D editor are the editor's, the same ones
         # the Submit tab has.
         _row([orca_editor.submit_draw_open_btn,
@@ -3117,7 +3136,6 @@ def create_tab(ctx):
               orca_editor.molassembler_button,
               orca_editor.metallogen_button,
               orca_editor.mecobi_button]),
-        orca_editor.manta_settings_row,
         orca_editor.weddell_check_row,
         _row([orca_editor.submit_draw_get_btn,
               orca_editor.submit_draw_update_btn]),
@@ -3131,6 +3149,7 @@ def create_tab(ctx):
         orca_template_save_dialog,
         orca_template_delete_dialog,
         orca_template_status,
+        _submit_steps.step('③', 'Method & Settings', 'charge, method, basis, solvation, PAL'),
         _row([orca_charge, orca_multiplicity]),
         _row([orca_method, orca_job_type]),
         _row([orca_preopt_slot, orca_mlip_preopt]),
@@ -3144,6 +3163,7 @@ def create_tab(ctx):
         widgets.VBox([orca_drop_zone, orca_file_upload, orca_uploaded_files_label],
                      layout=widgets.Layout(width='100%', min_width='0', overflow='hidden', padding='0 8px 0 0')),
         _row([orca_path_files], wrap=False),
+        _submit_steps.step('④', 'Output', 'the input the tab writes, and the job it runs'),
         orca_save_submit_row,
         orca_output,
     ], layout=widgets.Layout(
@@ -3198,38 +3218,14 @@ def create_tab(ctx):
 
     split = widgets.HBox(
         [orca_left, orca_right],
-        layout=widgets.Layout(width='100%', align_items='stretch', overflow_x='hidden', gap='10px'),
+        # clip, not hidden: hidden would make this box a scroll container
+        # and trap the sticky column (the Submit tab's rule).
+        layout=widgets.Layout(width='100%', align_items='stretch', overflow_x='clip', gap='10px'),
     )
     orca_css = widgets.HTML(
         """
         <style>
-        .orca-split-root, .orca-split-root * {
-            box-sizing: border-box;
-        }
 """ + PREOPT_CSS + """
-        .orca-split-root {
-            width: 100% !important;
-            overflow-x: hidden !important;
-        }
-        .orca-split-pane {
-            min-width: 0 !important;
-            overflow-x: hidden !important;
-        }
-        .orca-split-pane .widget-box,
-        .orca-split-pane .widget-hbox,
-        .orca-split-pane .widget-vbox {
-            max-width: 100% !important;
-        }
-        .orca-split-pane .widget-output,
-        .orca-split-pane .output_area,
-        .orca-split-pane .output_subarea,
-        .orca-split-pane .output_wrapper,
-        .orca-split-pane .jp-OutputArea,
-        .orca-split-pane .jp-OutputArea-child,
-        .orca-split-pane .jp-OutputArea-output {
-            max-width: 100% !important;
-            overflow-x: hidden !important;
-        }
         .orca-mol-output .widget-output,
         .orca-mol-output .output_area,
         .orca-mol-output .output_subarea,
@@ -3275,14 +3271,18 @@ def create_tab(ctx):
             pointer-events: none !important;
         }
         """
+        + _submit_steps.split_viewer_css()
         + structure_viewer_fullscreen_css()
         + """
         </style>
         """
     )
-    split.add_class('orca-split-root')
-    orca_left.add_class('orca-split-pane')
-    orca_right.add_class('orca-split-pane')
+    split.add_class('submit-split-root')
+    orca_left.add_class('submit-split-pane')
+    orca_right.add_class('submit-split-pane')
+    orca_mol_output.add_class('submit-mol-output')
+    # The classes scope the shared sheet; this one sticks the column.
+    orca_right.add_class('submit-right-sticky')
 
     tab_widget = widgets.VBox([
         widgets.HTML('<h3>ORCA Input Builder</h3>'),
