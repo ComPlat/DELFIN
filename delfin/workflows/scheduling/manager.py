@@ -663,7 +663,9 @@ class GlobalJobManager:
                 logger.warning("stdin monitor: no attachable fd (stdin/tty) – Ctrl+C bytes may not be detected")
                 return
 
-            while True:
+            # Ends with the manager: reset() retires it, and a retired
+            # manager's monitor must not keep reading stdin for the next one.
+            while not manager_self._retired.is_set():
                 try:
                     rlist, _, _ = select.select(fds, [], [], 1.0)
                     if not rlist:
@@ -693,7 +695,7 @@ class GlobalJobManager:
                 except Exception:
                     pass
 
-        t = threading.Thread(target=_monitor, daemon=True)
+        t = threading.Thread(target=_monitor, name="delfin-stdin-monitor", daemon=True)
         t.start()
         self._stdin_monitor_started = True
 

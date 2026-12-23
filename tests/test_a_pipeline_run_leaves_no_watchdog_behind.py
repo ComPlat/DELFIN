@@ -97,3 +97,29 @@ def test_the_watchdog_never_calls_time_sleep(monkeypatch):
 def test_a_manager_a_test_leaves_running():
     """Left running for the module fixture above to find gone."""
     _start()
+
+
+def test_reset_ends_the_stdin_monitor(monkeypatch):
+    """The Ctrl+C byte monitor reads stdin or the tty in a loop of its own;
+    a retired manager's monitor must not keep reading for the next one."""
+    import os
+    import sys
+
+    read_end, write_end = os.pipe()
+
+    class _Stdin:
+        def fileno(self):
+            return read_end
+
+    monkeypatch.setattr(sys, "stdin", _Stdin())
+    try:
+        _start()
+        monitors = [t for t in threading.enumerate()
+                    if t.name == "delfin-stdin-monitor" and t.is_alive()]
+        assert len(monitors) == 1
+        GlobalJobManager.reset()
+        monitors[0].join(timeout=3.0)
+        assert not monitors[0].is_alive()
+    finally:
+        os.close(write_end)
+        os.close(read_end)
