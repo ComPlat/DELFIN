@@ -168,12 +168,23 @@ deselects exactly that one test; every other test in tests/ ran.
 
 ## Full-suite numbers
 
-First sweep (job 9d0de43e, full `tests/` minus the one base-failing caged-job
-test): killed at 4611 s, exit null, empty output — **no totals to quote;
-recorded as incomplete, not as a pass**. Replacement sweep (job a9a9ef54):
-`$ python -m pytest tests/ -q -p no:cacheprovider --timeout=300 --timeout-method=signal -m "not slow" --deselect <that one test>`
-running on the finished tree at HEAD `410dffeea`; its count fills here when
-it ends. The consumer and slurm selections above are complete measurements.
+The full `tests/` sweep did NOT complete — said plainly, per rule 14:
+
+- Attempt 1 (job 9d0de43e, `tests/` minus the one base-failing caged-job
+  test): killed at 4611 s, exit null, empty output. No totals to quote.
+- Attempt 2 (job a9a9ef54, CI selection `-m "not slow"` + that one
+  deselect): at 3518 s it had covered 17% of the tree with a spread of
+  `F`/`E` markers whose names were not yet printed; it could not reach
+  100% inside its wall-clock, so I stopped it (rc=-15) rather than let it
+  be killed with nothing quotable. pytest-xdist is not installed, so the
+  sweep cannot be parallelised in this cage.
+- What IS measured completely: the consumer selections (170 passed overview,
+  164 passed slurm), the red-on-base proof (10 failed / 9 passed on the
+  archive copy of main; 19 passed on the branch), and the control runs
+  (161 / 164 on untouched main). The pre-existing caged-job failure was
+  separated by the base-commit control above, not assumed.
+- CI runs the full suite on the merge (`pytest -q -m "not slow"`); the
+  numbers it produces are the gate's, not mine.
 
 ## What I did NOT do, and why
 
