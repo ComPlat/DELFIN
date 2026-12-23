@@ -19,6 +19,8 @@ import json
 import sys
 from pathlib import Path
 
+from . import cli_swarm_guard as G
+
 
 #: What `delfin-agent swarm --help` says above the subcommand list.
 _DESCRIPTION = (
@@ -500,7 +502,28 @@ def _add_weakness_parser(sub) -> None:
 
 def run_args(args: argparse.Namespace) -> int:
     """Run the swarm subcommand *args* names (parsed by a parser that
-    :func:`configure_parser` set up)."""
+    :func:`configure_parser` set up).
+
+    The stdout flush at the end is what tells a lost answer from a delivered
+    one; it lives here because BOTH entry points reach it -- ``main`` above and
+    ``cli.main``, which dispatches straight to this function through the
+    parser's ``func`` -- so a caller with a closed pipe is answered the same
+    way whichever door it came through.
+    """
+    return G.stdout_reaches_the_reader(lambda: _dispatch(args))
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    """The verb's own handler, and what it returned.
+
+    The id gate runs BEFORE any verb is dispatched: a run name that is a path,
+    or carries ``..``, a space or a newline, must touch no directory at all
+    (the handlers take locks that mkdir the run directory before they read the
+    name -- measured on the base).
+    """
+    refused = G.check_ids(args)
+    if refused is not None:
+        return refused
     if not getattr(args, "swarm_cmd", None):
         print(args.swarm_help(), end="")
         return 0
@@ -591,8 +614,7 @@ def _cmd_weakness(args: argparse.Namespace) -> int:
             print("delfin-agent swarm weakness VERB -- see --help")
             return 2
     except (weakness.WeaknessError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}, indent=1))
-        return 1
+        return G.answer_refusal(json.dumps({"error": str(exc)}, indent=1))
     print(json.dumps(out, indent=1, default=str))
     return 0
 
@@ -602,6 +624,14 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     same name, so the terminal and an orchestrator get the same answer."""
     from .swarm import mcp_server as M
     verb = getattr(args, "wave_cmd", None)
+    # A verb that asks about one run must refuse a run that was never
+    # started BEFORE its handler runs: load_state reads a missing state as an
+    # empty run (status/stop answered rc 0), and the state lock creates the
+    # run directory. ``friction`` and ``watch`` name a LIST of runs; an empty
+    # list means "every run" and is not a misuse.
+    refused = G.run_named_by_wave_verb(args, verb)
+    if refused is not None:
+        return refused
     if verb == "mcp":
         M.run_server([])
         return 0
@@ -651,11 +681,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             run = rework._rework_run(args.pr)
             if args.close:
                 if rework.rework_verdicts(rec) < 2:
-                    print(json.dumps({"error": (
+                    return G.answer_refusal(json.dumps({"error": (
                         f"PR {args.pr} has not failed its second review "
                         f"({rework.rework_verdicts(rec)} REWORK verdict(s)); closing "
                         "it is not what the recipe asks for")}, indent=1))
-                    return 1
                 closed = _close_or_answer(rework, rec, run, args)
                 return 0 if closed else 1
             if args.dry_run:
@@ -665,9 +694,11 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         except (rework.RecordError, _wave.WaveError) as exc:
             # A wave this recipe will not compose is answered, never a
             # traceback: the refusal names the setting or the record a person
-            # has to change, and that text is the whole point of it.
-            print(json.dumps({"error": str(exc)}, indent=1))
-            return 1
+            # has to change, and that text is the whole point of it. The
+            # reason is mirrored to stderr by the shared refusal channel, so
+            # a caller that pipes stdout sees it too (measured on the base:
+            # stdout only).
+            return G.answer_refusal(json.dumps({"error": str(exc)}, indent=1))
         print(json.dumps(out, indent=1, default=str))
         return 0
     if verb == "approve":
@@ -691,15 +722,13 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         try:
             findings = json.loads(Path(args.findings).read_text())
         except (OSError, ValueError) as exc:
-            print(f"cannot read the findings: {exc}")
-            return 2
+            return G.say_read_failure(f"the findings {args.findings}", exc)
         try:
             written = rework.write_record(args.pr, args.verdict, findings,
                                           branch=args.branch,
                                           path=args.path or None)
         except rework.RecordError as exc:
-            print(json.dumps({"error": str(exc)}, indent=1))
-            return 1
+            return G.answer_refusal(json.dumps({"error": str(exc)}, indent=1))
         print(json.dumps({"written": str(written), "pr": args.pr,
                           "verdict": args.verdict}, indent=1))
         return 0
@@ -709,8 +738,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         try:
             tasks = json.loads(Path(args.tasks).read_text())
         except (OSError, ValueError) as exc:
-            print(f"cannot read the task list: {exc}")
-            return 2
+            return G.say_read_failure(f"the task list {args.tasks}", exc)
+        if (bad := G.malformed_tasks(tasks)) is not None:
+            return bad
         out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
                         not args.no_stages, args.parallel, args.priority,
                         args.test_python)
@@ -718,7 +748,15 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         try:
             spec = json.loads(Path(args.spec).read_text())
         except (OSError, ValueError) as exc:
-            print(f"cannot read the wave spec: {exc}")
+            return G.say_read_failure(f"the wave spec {args.spec}", exc)
+        if not isinstance(spec, dict):
+            # Valid JSON of the wrong shape: `[]` and `"x"` both parse, and
+            # `spec.get` on either raised AttributeError out of the handler
+            # (measured on the base). The spec is an object of named parts.
+            print(f"ERROR: the wave spec {args.spec} is a "
+                  f"{type(spec).__name__}, not an object of named parts "
+                  f"(packages, arms, integrator, lander, reviewer, fixer, base)",
+                  file=sys.stderr)
             return 2
         out = M.h_compose(args.run, spec.get("packages"), spec.get("arms") or [],
                           spec.get("integrator") or {}, spec.get("lander") or {},
@@ -734,8 +772,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         try:
             more = json.loads(Path(args.tasks).read_text())
         except (OSError, ValueError) as exc:
-            print(f"cannot read the task list: {exc}")
-            return 2
+            return G.say_read_failure(f"the task list {args.tasks}", exc)
         out = M.h_add_tasks(args.run, more)
     elif verb == "status":
         out = M.h_status(args.run)
@@ -775,7 +812,16 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         print("delfin-agent swarm wave VERB -- see --help")
         return 2
     print(out)
-    return 1 if '"error"' in out[:40] else 0
+    # PARSE the answer rather than search its first 40 characters: a success
+    # whose JSON merely mentions error (a member's log can) is not a refusal,
+    # and a refusal's reason belongs on stderr as well as in the JSON, so a
+    # caller piping the verb to a file still reads why (measured on the base:
+    # every wave refusal answered on stdout only).
+    reason = G.error_reason(out)
+    if reason:
+        print(f"ERROR: {reason}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _no_spec(path: str) -> int:
@@ -990,10 +1036,28 @@ def _cmd_status(args: argparse.Namespace) -> int:
 def _cmd_triage(args: argparse.Namespace) -> int:
     from .swarm.triage import TriageError, classify, triage_list
 
-    if args.queue:
-        queue = json.loads(Path(args.queue).read_text(encoding="utf-8"))
-    else:
-        queue = json.load(sys.stdin)
+    try:
+        if args.queue:
+            queue = json.loads(Path(args.queue).read_text(encoding="utf-8"))
+        else:
+            queue = json.load(sys.stdin)
+    except (OSError, ValueError) as exc:
+        # A queue that cannot be read is said, on stderr, with where it came
+        # from -- on the base a missing file and stdin that is not JSON both
+        # raised out of the handler (JSONDecodeError / AttributeError, rc None).
+        where = args.queue or "stdin"
+        print(f"ERROR: the triage queue from {where} is not JSON: {exc}",
+              file=sys.stderr)
+        return 2
+    if not isinstance(queue, list) or not all(isinstance(i, dict) for i in queue):
+        # Valid JSON of the wrong shape. `triage_list` treats the queue as a
+        # list of item objects; a bare string raised AttributeError out of the
+        # handler and a `{"a": 1}` object was iterated key by key
+        # (measured on the base).
+        where = args.queue or "stdin"
+        print(f"ERROR: the triage queue from {where} is not a list of items "
+              f"(got {type(queue).__name__})", file=sys.stderr)
+        return 2
     try:
         listed = triage_list(queue)
     except TriageError as exc:
@@ -1024,8 +1088,9 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         else:
             st = wave.load_state(args.run)["agents"]
             if not st:
-                print(f"{args.run}: no started member "
-                      f"(is the run name right? `swarm wave runs` lists them)")
+                print(f"ERROR: {args.run}: no started member "
+                      f"(is the run name right? `swarm wave runs` lists them)",
+                      file=sys.stderr)
                 return 1
             rows, errs = [], []
             for tid in sorted(st):
@@ -1081,9 +1146,21 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _cmd_behaviour(args: argparse.Namespace) -> int:
-    """`delfin-agent swarm behaviour [RUN...]` — the counts per model and role."""
+    """`delfin-agent swarm behaviour [RUN...]` — the counts per model and role.
+
+    ``inspect.behaviour`` skips a run it cannot read BY DESIGN (it reports it
+    under ``skipped`` so a crashed member is never silently dropped), so a run
+    name that names nothing was counted as zero members and answered exit 0
+    (measured on the base). The named runs are checked here first: a name that
+    is not an id, or names a run that was never started, is refused before the
+    report is built.
+    """
     from .swarm import inspect as _view, wave
 
+    for named in args.runs:
+        refused = G.run_or_refuse(str(named))
+        if refused is not None:
+            return refused
     try:
         rep = _view.behaviour(list(args.runs) or None,
                               trace_root=args.trace_root)
