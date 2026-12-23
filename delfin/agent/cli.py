@@ -3472,26 +3472,13 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return _cmd_bench_baseline(args, action)
 
     if action == "audit":
-        run_path = Path(getattr(args, "run", "")).expanduser().resolve()
-        if not run_path.exists():
-            # Try looking it up in the default runs dir
-            rd = _bm.runs_dir()
-            candidate = rd / getattr(args, "run", "")
-            if candidate.exists():
-                run_path = candidate
-            else:
-                print(f"ERROR: run file not found: {args.run}",
-                      file=sys.stderr)
-                return 2
-        records = _bm.read_run(run_path)
-        if not records:
-            print(f"Run file empty or unreadable: {run_path}",
-                  file=sys.stderr)
-            return 1
-        entries = _bm.audit_run(records)
-        print(_bm.format_audit_report(entries))
-        _print_behavior_rates(_bm, records)
-        return 0
+        return _cmd_bench_audit(args, _bm)
+
+    if action == "arms":
+        # The full-vs-baseline pair report; the whole verb answers in
+        # bench_arms so the parser and the report cannot drift.
+        from . import bench_arms as _barm
+        return _barm.cli_arms(args)
 
     if action == "latest":
         import time as _time
@@ -3724,6 +3711,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
             return 2
         print(f"  learning home: {_learning_home} (kept across runs)")
 
+    # Which agent answers: full is the shipped factory unchanged; baseline
+    # refuses the specialists and procedures at the executor (bench_arms).
+    from . import bench_arms as _barm
+    try:
+        _arm = _barm.validate_arm_name(getattr(args, "bench_arm", "") or "")
+        _factory = _barm.engine_factory_for(_arm, _br._default_engine_factory)
+    except _barm.ArmRefused as exc:
+        print(f"\nbenchmark not started: {exc}", file=sys.stderr)
+        return 2
+
     try:
         results = _br.run_suite(
             tasks,
@@ -3736,6 +3733,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             progress=_progress,
             on_replicate=_on_rep if repeats > 1 else None,
             learning_home=_learning_home,
+            engine_factory=_factory,
         )
     except _br.BenchmarkRunInProgress as exc:
         # The lock's message already names the holder and the two ways
@@ -3747,7 +3745,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 3
     path = _bm.write_run(results, model=model, run_args={
         "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
-        "provider": provider})
+        "provider": provider, "arm": _arm})
     s = _bm.summarise_run(results)
     _pm = s.get("process_means") or {}
     if _pm:
@@ -3828,6 +3826,30 @@ def cmd_bench(args: argparse.Namespace) -> int:
                   "arithmetic — check the answer arrived before blaming it.")
     _print_behavior_rates(_bm, results)
     print(f"\nWritten to: {path}")
+    return 0
+
+
+def _cmd_bench_audit(args, _bm) -> int:
+    """Answer ``bench audit <run>``: the behaviour audit of one run file."""
+    run_path = Path(getattr(args, "run", "")).expanduser().resolve()
+    if not run_path.exists():
+        # Try looking it up in the default runs dir
+        rd = _bm.runs_dir()
+        candidate = rd / getattr(args, "run", "")
+        if candidate.exists():
+            run_path = candidate
+        else:
+            print(f"ERROR: run file not found: {args.run}",
+                  file=sys.stderr)
+            return 2
+    records = _bm.read_run(run_path)
+    if not records:
+        print(f"Run file empty or unreadable: {run_path}",
+              file=sys.stderr)
+        return 1
+    entries = _bm.audit_run(records)
+    print(_bm.format_audit_report(entries))
+    _print_behavior_rates(_bm, records)
     return 0
 
 
@@ -7024,39 +7046,11 @@ def build_parser() -> argparse.ArgumentParser:
     bench_sub = bench.add_subparsers(dest="bench_action", required=False)
 
     bench_run = bench_sub.add_parser("run", help="Run the suite vs a model")
-    bench_run.add_argument("--model", required=True,
-                           help="Model name (e.g. kit.deepseek-v4-flash, opus)")
-    bench_run.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_run.add_argument("--provider", default="",
-                           help="claude / openai / kit / blablador")
-    # Repeatable AND comma-separated. It used to be a plain single-value
-    # option, so `--task a --task b` silently kept only the last one:
-    # asking for six tasks ran one, and the run announced "on 1 tasks"
-    # as if that had been the request.
-    bench_run.add_argument("--task", default=[], action="append",
-                           help=("Task IDs (default: all). Comma-separated, "
-                                 "and the flag may be repeated — both forms "
-                                 "accumulate. Shell globs select a family: "
-                                 "--task 'generalist_*'"))
-    bench_run.add_argument("--lang", default="de", choices=["de", "en"],
-                           help=("Prompt language. en runs each selected "
-                                 "task's prompt_en under the id <id>.en and "
-                                 "skips tasks without one (default: de)"))
-    bench_run.add_argument("--max-tokens", type=int, default=0,
-                           dest="max_tokens")
-    bench_run.add_argument(
-        "--repeats", type=int, default=1,
-        help=("N retries per task to defeat single-sample noise; "
-              "result is median quality + majority success + quality_stdev "
-              "(default: 1)"),
-    )
-    bench_run.add_argument(
-        "--learning-home", default="", dest="learning_home",
-        help=("Keep the agent's state under DIR across runs, one lineage "
-              "per task and replicate: the two arms of a learning "
-              "measurement (PREREG_W15.md) pass the same DIR. Never the "
-              "user's home. Default: a fresh scratch home per attempt"),
-    )
+    # The run options live in bench_arms with the arm flag the pair needs
+    # (the `swarm`/cli_swarm pattern: parser and answering module in one
+    # file so they cannot drift).
+    from . import bench_arms as _barm
+    _barm.install_run_options(bench_run)
 
     bench_ls = bench_sub.add_parser("list", help="List packaged tasks")
     bench_ls.set_defaults(bench_action="list")
@@ -7435,6 +7429,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 "this flag the exit codes are 0/1/2 and the "
                                 "decision is a report line only"))
     bench_ab.set_defaults(bench_action="ab")
+
+    # The full-vs-baseline arm pair report (bench_arms).
+    from . import bench_arms as _barm2
+    _barm2.install_arms_verb(bench_sub)
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
