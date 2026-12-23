@@ -6,7 +6,7 @@
 # Columns are TAB-separated: kind, lines, name.
 module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
-module	9176	delfin/agent/cli.py
+module	8449	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
 module	6342	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
@@ -53,7 +53,7 @@ function	463	delfin/agent/repl.py::TerminalAgent.read_boxed
 function	461	delfin/agent/api_client.py::_DocToolExecutor._execute_bash
 function	411	delfin/agent/api_client.py::_DocToolExecutor._classifier_second_opinion
 function	416	delfin/agent/swarm/stages.py::advance
-function	391	delfin/agent/cli.py::cmd_bench
+function	391	delfin/agent/cli_bench.py::cmd_bench
 function	371	delfin/agent/api_client.py::_bash_isolation_argv
 function	385	delfin/agent/bench_ab.py::run
 function	384	delfin/agent/api_client.py::_DocToolExecutor._execute_pinned
