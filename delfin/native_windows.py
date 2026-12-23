@@ -50,6 +50,32 @@ def is_posix_only(exc: BaseException) -> bool:
             and str(exc).startswith("module 'os' has no attribute "))
 
 
+def refuses_agent(args, starts) -> bool:
+    """Refuse an agent command that starts a session; True when refused.
+
+    Input: the parsed arguments and the command functions that start the
+    agent. On Windows such a command is answered before anything starts.
+    """
+    if not (is_native() and getattr(args, "func", None) in starts):
+        return False
+    refuse("The DELFIN agent")
+    return True
+
+
+def answered(func, args):
+    """Run ``func(args)``; on Windows a POSIX-only failure is answered.
+
+    Output: what ``func`` returns, or ``REFUSED`` when it failed on
+    something only POSIX has. Any other failure keeps its traceback.
+    """
+    try:
+        return func(args)
+    except (AttributeError, ModuleNotFoundError) as exc:
+        if not (is_native() and is_posix_only(exc)):
+            raise
+        return refuse("This command of the DELFIN agent")
+
+
 def printable_output() -> None:
     """Let output go to a pipe or file in a Windows code page.
 

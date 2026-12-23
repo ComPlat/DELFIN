@@ -9090,7 +9090,6 @@ def cmd_automations(args) -> int:
     return 2
 
 
-
 def main(argv: list[str] | None = None) -> int:
     # A probe or an interview driven through here is nobody's session:
     # with DELFIN_SCRATCH_STATE set it keeps its history, memory, profile
@@ -9117,17 +9116,15 @@ def main(argv: list[str] | None = None) -> int:
     _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
-    from delfin import native_windows as _nw
+    from delfin import hpc_guard as _hpc_guard, native_windows as _nw
     _nw.printable_output()
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))
-    if _nw.is_native() and getattr(args, "func", None) in (
-            cmd_chat, cmd_run, cmd_doctor, cmd_capabilities):
-        return _nw.refuse("The DELFIN agent")
+    if _nw.refuses_agent(args, (cmd_chat, cmd_run, cmd_doctor, cmd_capabilities)):
+        return _nw.REFUSED
     # Never on a shared cluster login node (account suspension 2026-11-10,
     # issue #640): a session, a turn or the TUI started there moves onto a
     # compute node (srun --pty); a swarm start or the schedule daemon is
     # refused. Light commands stay. Off a login node this does nothing.
-    from delfin import hpc_guard as _hpc_guard
     _hpc_guard.keep_cli_off_login_node(getattr(args, "func", None), args, argv)
     if getattr(args, "func", None) in (cmd_chat, cmd_run):
         guard_principles_or_exit()
@@ -9147,12 +9144,10 @@ def main(argv: list[str] | None = None) -> int:
         _exported = _process_guard.exported_provider_keys()
         # One line and no question (a question here took the task typed
         # ahead as its answer); unconditional, for a key only a file holds.
-        _done = _process_guard.put_exported_keys_away(_exported)
-        if _done:
+        if _done := _process_guard.put_exported_keys_away(_exported):
             print(_done, file=sys.stderr)
         elif _exported:
-            print("Warning: "
-                  + _process_guard.exported_key_advice(_exported),
+            print("Warning: " + _process_guard.exported_key_advice(_exported),
                   file=sys.stderr)
 
         def _end_with_everything() -> None:
@@ -9161,14 +9156,10 @@ def main(argv: list[str] | None = None) -> int:
 
         _lifeline.watch(_end_with_everything)
     try:
-        return int(args.func(args) or 0)
+        return int(_nw.answered(args.func, args) or 0)
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return 130
-    except (AttributeError, ModuleNotFoundError) as exc:
-        if not (_nw.is_native() and _nw.is_posix_only(exc)):
-            raise
-        return _nw.refuse("This command of the DELFIN agent")
 
 
 if __name__ == "__main__":
