@@ -45,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "registered one that fits the parent budget). "
                           "Names an arity-3 operator such as "
                           "morphing:ruleset, which the default set skips.")
+    run.add_argument("--rules", default=None,
+                     help="reaction-SMARTS rule file (SMARTS  # name per "
+                          "line) registered as operators for this run")
     run.add_argument("--mode", choices=("ga", "archive"), default="ga",
                      help="'ga' (the shipped tournament loop) or "
                           "'archive' (parents are drawn from the niche "
@@ -97,6 +100,12 @@ def run_cli(argv: list[str]) -> int:
                        oracle_options={"gate": _policy_gate,
                                        "timeout_s": _wall_limit()})
     try:
+        # Registered inside the try so a rule file's refusals — a path that
+        # does not exist, a malformed line, a duplicate operator name — reach
+        # the command line's answer like every other argument mistake.
+        if args.rules:
+            from .rules import register_rule_file
+            register_rule_file(args.rules)
         run = Run(config)
     except (KeyError, ValueError) as exc:
         # A name the registry does not hold (KeyError) or a value the config
