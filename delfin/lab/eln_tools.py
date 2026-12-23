@@ -56,7 +56,8 @@ from . import eln_api, eln_write
 #: ``api_client._LAB_TOOL_NAMES`` and the catalogue schemas; the test
 #: ``tests/test_eln_tools_are_wired.py`` holds the three together.
 TOOL_NAMES = frozenset({"eln_find", "eln_read", "eln_pending", "eln_draft",
-                        "eln_approve", "eln_attach", "eln_change"})
+                        "eln_approve", "eln_attach", "eln_change",
+                        "eln_send"})
 
 #: Read names only. These need no approval and never write.
 READ_NAMES = frozenset({"eln_find", "eln_read", "eln_pending"})
@@ -744,8 +745,7 @@ def _pending(args: dict, transport=None) -> dict:
              "approve_with": f"delfin-agent eln approve {rec.get('id')}"}
             for rec in eln_write.pending()]
     ready = [{**row(rec),
-              "send_with": "the same call again, unchanged, with "
-                           f"approval={rec.get('id')!r}"}
+              "send_with": eln_write.how_to_send(rec)}
              for rec in eln_write.approved()]
     return {"pending": rows, "count": len(rows),
             "approved_not_sent": ready, "approved_count": len(ready),
@@ -1347,6 +1347,15 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
         if name == "eln_attach":
             return _dump(_attach(args, permissions=permissions,
                                  transport=transport))
+        if name == "eln_send":
+            # The agent's dispatch turns this into the stored call before it
+            # gets here (api_client.execute_mcp_call). A server used without
+            # that dispatch keeps no copy of a call.
+            rid = str(args.get("approval") or "").strip()
+            return _dump({"error": "no copy of the approved call is kept "
+                                   "here; repeat that call unchanged with "
+                                   f"approval={rid!r}. Nothing was sent.",
+                          "code": "refused_no_copy", "request_id": rid})
         if name == "eln_approve":
             return _dump(_approve(args))
     except eln_api.ClientError as exc:

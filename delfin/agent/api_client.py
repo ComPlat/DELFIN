@@ -7566,7 +7566,8 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     # so a chemist's read question could not be answered at all.
     #
     # The writes stay off this list on purpose. ``eln_draft``,
-    # ``eln_change``, ``eln_attach``, ``eln_approve`` each need an approval,
+    # ``eln_change``, ``eln_attach``, ``eln_approve`` each need an approval
+    # (``eln_send`` becomes one of them before the gate),
     # and ``eln_approve`` exists so the agent cannot give that approval.
     "eln_find", "eln_read", "eln_pending",
     # --- MCP resource/prompt meta-tools (not namespaced, so they answer
@@ -9401,7 +9402,15 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
     """
     base = (name.rsplit("__", 1)[-1]
             if name.startswith("mcp__") else name)
-    refusal = _mcp_call_refusal(name, arguments, permissions)
+    if name == _ELN_SEND:
+        # An id for a stored call: from here on it IS that call, and every
+        # gate below judges its real tool and arguments.
+        refusal, name, arguments = _signed_eln_call(arguments, permissions)
+        base = name.rsplit("__", 1)[-1]
+    else:
+        refusal = _approved_eln_call_without_its_id(name, arguments)
+    if refusal is None:
+        refusal = _mcp_call_refusal(name, arguments, permissions)
     if refusal is not None:
         result = refusal
     else:
@@ -9498,12 +9507,69 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
         return json.dumps({"error": f"{base} has no argument "
                                     + ", ".join(map(repr, unknown))})
     from delfin.lab import eln_write
-    token = eln_write.CURRENT_CALL.set(
-        eln_write.call_digest(base, arguments))
+    token = eln_write.CURRENT_CALL.set((base, dict(arguments or {})))
     try:
         return fn(**args)
     finally:
         eln_write.CURRENT_CALL.reset(token)
+
+
+_ELN_SEND = "mcp__delfin-ops__eln_send"
+_ELN_WRITES = ("eln_change", "eln_draft", "eln_attach")
+
+
+def _signed_eln_call(arguments: dict, permissions) -> tuple:
+    """``(refusal, name, arguments)`` of the call an ``eln_send`` names.
+
+    A rule, a role list or a session list that names ``eln_send`` itself is
+    answered here; everything else is asked of the call it stands for.
+    """
+    from delfin.lab import eln_write
+    given = dict(arguments or {})
+    if (_permission_rule_hit(permissions, _ELN_SEND, given) is not None
+            or _mcp_refused_before_dialog(permissions, _ELN_SEND)):
+        refusal = _mcp_call_refusal(_ELN_SEND, given, permissions)
+        if refusal is not None:
+            return refusal, _ELN_SEND, given
+    if set(given) != {"approval"}:
+        return json.dumps({"error": "eln_send takes approval (the request "
+                                    "id) and nothing else. Nothing was sent."
+                           }), _ELN_SEND, given
+    try:
+        tool, args = eln_write.signed_call(given["approval"])
+        if tool not in _ELN_WRITES:
+            raise eln_write.WriteRefused(f"{tool!r} is not sent this way")
+    except Exception as exc:                            # noqa: BLE001
+        return json.dumps({"error": str(exc),
+                           "code": getattr(exc, "code", "refused_approval"),
+                           "request_id": str(given["approval"])}), \
+            _ELN_SEND, given
+    return None, f"mcp__delfin-ops__{tool}", args
+
+
+def _approved_eln_call_without_its_id(name: str, args: dict
+                                      ) -> Optional[str]:
+    """The answer to a call a person approved, made without its id.
+
+    Not sent on that ground, and not judged either: the answer names the id,
+    so a forgotten argument does not count as a refused action.
+    """
+    prefix = "mcp__delfin-ops__"
+    base = name[len(prefix):] if name.startswith(prefix) else ""
+    if base not in _ELN_WRITES or str(
+            (args or {}).get("approval") or "").strip():
+        return None
+    try:
+        from delfin.lab import eln_write
+        rid = eln_write.approved_twin(base, args)
+    except Exception:                                   # noqa: BLE001
+        return None
+    if not rid:
+        return None
+    return json.dumps({
+        "error": f"a person approved exactly this call as {rid}; without "
+                 f"its id nothing was sent. Call eln_send with approval="
+                 f"{rid!r}.", "code": "approved_send_it", "request_id": rid})
 
 
 def _person_approved_eln_call(name: str, args: dict) -> bool:
@@ -9515,7 +9581,7 @@ def _person_approved_eln_call(name: str, args: dict) -> bool:
     """
     prefix = "mcp__delfin-ops__"
     base = name[len(prefix):] if name.startswith(prefix) else ""
-    if base not in ("eln_change", "eln_draft", "eln_attach"):
+    if base not in _ELN_WRITES:
         return False
     try:
         from delfin.lab import eln_write

@@ -48,8 +48,8 @@ CIF -- and wants it on a sample or reaction in the ELN.
 ## 4. The second call belongs to the person's command
 
 - This procedure ends here until the person runs that command themselves
-  and tells you to continue: only then repeat the SAME call once with
-  `approval=<request_id>`. The grant is single-use and bound to this
+  and tells you to continue: only then call `eln_send` once with
+  `approval=<request_id>`. It sends the filed call. The grant is single-use and bound to this
   exact body -- changing file, element or name voids it.
 - `eln_approve` as a tool always refuses: approving is the person's
   terminal command, and no call of yours can stand in for it.

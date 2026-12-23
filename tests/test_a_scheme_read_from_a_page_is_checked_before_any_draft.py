@@ -365,7 +365,7 @@ def test_control_the_five_eln_tools_are_unchanged(home):
     from delfin.lab import eln_tools
     assert eln_tools.TOOL_NAMES == {"eln_find", "eln_read", "eln_pending",
                                     "eln_draft", "eln_approve",
-                                    "eln_attach", "eln_change"}
+                                    "eln_attach", "eln_change", "eln_send"}
     block = _SERVER_SRC[_SERVER_SRC.index("# Chemotion ELN."):]
     block = block[:block.index("mcp.run(")]
     assert set(re.findall(r'mcp\.tool\(name="([a-z_]+)"\)', block)) == \

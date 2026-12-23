@@ -343,6 +343,109 @@ def test_a_tool_of_the_same_name_elsewhere_is_not_covered(filed):
         assert not ac._person_approved_eln_call(name, args), name
 
 
+def test_the_id_alone_sends_what_was_filed_once(filed):
+    from delfin.lab import eln_write
+    out, _ = filed.call("eln_send", {"approval": filed.rid})
+    assert "pending, not granted" in out and filed.writes == []
+    eln_write.grant(filed.rid)
+    out, _ = filed.call("eln_send", {"approval": filed.rid})
+    assert '"ok": true' in out and "benzoic acid" in out, out
+    assert len(filed.writes) == 1 and filed.asked == []
+    out, _ = filed.call("eln_send", {"approval": filed.rid})
+    assert "already used" in out and len(filed.writes) == 1
+
+
+@pytest.mark.parametrize("how", ["edited", "edited with its digest",
+                                 "forged", "expired", "someone else",
+                                 "more than the id", "unknown id"])
+def test_the_id_sends_nothing_but_the_approved_call(filed, monkeypatch, how):
+    from delfin.lab import eln_write, store
+    if how == "forged":
+        with store.state() as doc:
+            doc["eln_writes"][filed.rid].update(
+                status="granted", approver="alice", mac="0" * 64)
+    else:
+        eln_write.grant(filed.rid)
+    args = {"approval": filed.rid}
+    if how.startswith("edited"):
+        with store.state() as doc:
+            rec = doc["eln_writes"][filed.rid]
+            rec["args"]["fields"] = rec["args"]["fields"].replace("1.22", "9")
+            if how == "edited with its digest":
+                rec["call"] = eln_write.call_digest(rec["tool"], rec["args"])
+    if how == "expired":
+        now = eln_write._now()
+        monkeypatch.setattr(eln_write, "_now", lambda: now + 10_000)
+    if how == "someone else":
+        monkeypatch.setenv("DELFIN_PERSON", "bob")
+    if how == "more than the id":
+        args["fields"] = "{}"
+    if how == "unknown id":
+        args = {"approval": "eln-00000000"}
+    out, _ = filed.call("eln_send", args)
+    assert "error" in out and filed.writes == [], out
+
+
+def test_a_request_filed_by_the_server_is_sent_by_its_id_too(eln):
+    """Without the containment the server answers, with its defaults filled."""
+    from delfin.lab import eln_write
+    from delfin.ops_server import server
+    tool = server.tool_eln_change
+    out = json.loads(tool(element="", id="", files="", **SAMPLE))
+    assert "eln_send" in out["error"], out
+    eln_write.grant(out["request_id"])
+    assert ac._person_approved_eln_call(
+        "mcp__delfin-ops__eln_change",
+        dict(SAMPLE, approval=out["request_id"]))
+    refusal, name, args = ac._signed_eln_call(
+        {"approval": out["request_id"]}, eln.perms)
+    assert refusal is None and name == "mcp__delfin-ops__eln_change"
+    assert json.loads(tool(**args))["ok"] is True and len(eln.writes) == 1
+
+
+def test_a_file_that_changed_since_is_not_sent_by_its_id(eln):
+    from delfin.lab import eln_write
+    data = eln.tmp / "ws" / "run.csv"
+    data.write_text("t,y\n")
+    out, _ = eln.call("eln_attach", dict(ATTACH, path="run.csv"))
+    rid = re.search(r"eln-[0-9a-f]{8}", out).group(0)
+    eln_write.grant(rid)
+    data.write_text("t,y\n1,2\n")
+    out, _ = eln.call("eln_send", {"approval": rid})
+    assert "changed since" in out and eln.writes == []
+
+
+@pytest.mark.parametrize("named", ["eln_send", "eln_change"])
+def test_a_deny_rule_and_plan_mode_hold_for_the_id(eln, monkeypatch, named):
+    from delfin.lab import eln_write
+    out, _ = eln.call("eln_change", dict(SAMPLE))
+    rid = re.search(r"eln-[0-9a-f]{8}", out).group(0)
+    eln_write.grant(rid)
+    plan = ac.KitToolPermissions(workspace=eln.tmp / "ws", mode="plan")
+    out, _ = eln.call("eln_send", {"approval": rid}, perms=plan)
+    assert "error" in out and eln.writes == []
+    real = ac._tool_denied_for_session
+    monkeypatch.setattr(ac, "_tool_denied_for_session", lambda perms, name:
+                        name.endswith(named) or real(perms, name))
+    out, _ = eln.call("eln_send", {"approval": rid})
+    assert "error" in out and eln.writes == [], out
+
+
+def test_an_approved_call_without_its_id_is_told_the_id(filed):
+    """Three of these used up the turn: each counted as a refused action."""
+    from delfin.lab import eln_write
+    eln_write.grant(filed.rid)
+    for _ in range(4):
+        out, _ = filed.call("eln_change", dict(SAMPLE))
+        assert "approved_send_it" in out and filed.rid in out, out
+    assert filed.asked == [] and filed.writes == []
+    other = dict(SAMPLE, fields=SAMPLE["fields"].replace("1.22", "12.2"))
+    out, _ = filed.call("eln_change", other)
+    assert "classifier refused" in out and filed.asked, out
+    out, _ = filed.call("eln_send", {"approval": filed.rid})
+    assert len(filed.writes) == 1, out
+
+
 def test_an_approved_request_is_listed_until_it_is_sent(eln):
     from delfin.lab import eln_tools, eln_write
 
