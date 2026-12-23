@@ -374,7 +374,7 @@ def test_a_parallel_pair_of_verifiers_stays_in_the_tree(monkeypatch):
         seen.append(dict(args))
         return "{}"
 
-    monkeypatch.setattr(ac._doc_executor, "execute", fake_exec)
+    monkeypatch.setitem(vars(ac._doc_executor), "execute", fake_exec)
     tcs = [{"id": f"v{i}", "function": {"name": "subagent", "arguments":
             json.dumps({"subagent_type": t, "description": f"d{i}",
                         "prompt": "p"})}}
