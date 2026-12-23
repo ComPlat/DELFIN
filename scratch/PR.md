@@ -55,54 +55,80 @@ all-pass confirmed), slurm control **164** (inside prediction), new test
 8 passed on branch; **6 failed / 2 passed on the base copy** — exactly the
 2 controls.
 
-## RED ON MAIN, with control (rule 4; the land gate runs these)
+## RED ON MAIN (rule 4; the land gate runs these) — ROUND 2
 
-Test file for the gate: `tests/test_the_stage_selector_offers_what_the_run_has.py`
-(primary test `test_a_rescan_offers_exactly_the_stages_the_run_has`).
+Round 1 refused: two tests inside the added file passed on the base (they
+were labelled "controls") and three mutants survived on
+results_overview.py:2548/2555 (the extracted `smiles_from_coordinate_block`,
+which no added test exercised). Round 2 fixed the tests, not the excuses
+(commit fbc4f7739):
+
+- `test_a_selection_surviving_the_rescan_is_kept` now asserts the
+  DISCOVERED options first (static tuple on the base → red there), then the
+  kept selection.
+- `test_an_empty_scan_leaves_the_options_alone` populates a run, rescans,
+  then deletes the run and rescans: first assertion red on base (options
+  never refresh), second pins the keep-on-empty guard.
+- New `test_a_stages_coordinate_text_reaches_the_export_as_smiles` pins
+  `smiles_from_coordinate_block` case by case (clean block → "O=C=O";
+  truncated 3-field line skipped; non-numeric coordinate skipped — the two
+  guards at :2548 and :2550 whose failure modes differ; no-atom-lines →
+  None at :2555; stage charge → net charge 1; product caller
+  `tab._stage_smiles` non-empty). Red on base: the function does not exist
+  in the base module (there it was a tab-private copy).
+- `test_the_selector_offers_every_stage_delfin_writes` (xlsx file) now
+  measures the ONE-discovery contract on the real run folder: options equal
+  ("initial","ox_step_2","red_step_1","red_step_2") AND the sheet's
+  "SMILES *" columns equal options-minus-initial. Red on base (selector
+  static while columns discover). Why the old expectation was wrong, not
+  the code: it pinned the pre-change static STAGE_CHOICES tuple — the exact
+  behaviour this package removes — so after the change it measured the
+  defect; round 1's empty-root re-pin sidestepped that and the land check
+  correctly required red-on-base.
 
 ```
 $ mkdir -p scratch/base && git archive origin/main | tar -x -C scratch/base
 $ cp tests/test_the_stage_selector_offers_what_the_run_has.py scratch/base/tests/
-$ (cd scratch/base && python3 -m pytest -q tests/test_the_stage_selector_offers_what_the_run_has.py)
-6 failed, 2 passed          # red on base for the named reason
-E  AssertionError: the selector still offers the static STAGE_CHOICES tuple
-   instead of what the scanned run holds
+$ cp tests/test_the_xlsx_header_and_rows_share_one_column_order.py scratch/base/tests/
+$ (cd scratch/base && python3 -m pytest -q tests/test_the_stage_selector_offers_what_the_run_has.py tests/test_the_xlsx_header_and_rows_share_one_column_order.py)
+9 failed, 1 passed   # red on base
+E  AssertionError: the selector still offers the static STAGE_CHOICES tuple ...
+E  AttributeError: module 'delfin.analysis.results_overview' has no attribute 'smiles_from_coordinate_block'
 ```
 (The base copy must run with cwd=scratch/base — an editable delfin install
-would otherwise shadow the archived tree; that is how the first attempt came
-back 8 passed and was caught.)
+would otherwise shadow the archived tree.) The selector file alone on base:
+`9 failed` — every test in it red. The 1 pass in the combined line is
+`test_the_stage_columns_follow_delfins_stage_order` in the xlsx file, an
+unchanged pre-existing test of column order, not part of this change.
+On the branch: `9 passed` (selector file), `10 passed` (xlsx file),
+`19 passed` together.
 
-Control (green on BOTH trees, not weakened):
-`tests/test_the_xlsx_header_and_rows_share_one_column_order.py` —
-`10 passed` on the base copy with the updated file, `10 passed` on the
-branch. The two controls inside the new file (`test_a_selection_surviving_the_rescan_is_kept`,
-`test_an_empty_scan_leaves_the_options_alone`) also passed on the base.
+## MUTATION PROOF (round 2: 8 mutants on the changed lines, 8 killed)
 
-One consumer test was re-pinned, not weakened:
-`test_the_selector_offers_every_stage_delfin_writes` asserted the static
-tuple on a populated root without joining the scan thread — under the new
-behaviour that is a race (the scan refreshes the options from that root).
-It now builds its panel on an EMPTY root (deterministic: nothing discovered
-⇒ options stay the documented default, same assertion verbatim) and the
-populated-root behaviour moved to the new file. Old form raced on base too;
-the base just never changed the options.
+Scripted single-string substitution, both suites re-run per mutant, files
+restored in `finally`; measured command output:
 
-## MUTATION PROOF (4 mutants on the changed lines, 4 killed)
+| mutant (line) | killed by |
+|---|---|
+| `results_overview.py:2548` `if len(parts) < 4` → `>= 4` | test_a_stages_coordinate_text_reaches_the_export_as_smiles (+ xlsx header tests) |
+| `:2548` `< 4` → `<= 4` | same |
+| `:2555` `if not atoms` → `if atoms` | same (None-case line) |
+| `:2527` `if stage not in seen` → `in seen` | test_a_rescan_offers_exactly_the_stages_the_run_has (+3) |
+| tab `sel.value = kept or labels` → `labels` | test_a_selection_surviving_the_rescan_is_kept |
+| tab drop `if not found: return` | test_an_empty_scan_leaves_the_options_alone |
+| tab `labels` no S0→initial map | test_a_rescan_offers_exactly_the_stages_the_run_has (+2) |
+| tab `sel.value = kept` (no fallback) | test_a_selection_the_rescan_invalidates_falls_back_to_all |
 
-Run by scripted single-string substitution, suite re-run per mutant
-(output above in transcript; baseline restored after):
-- M1 `sel.value = kept or labels` → `= labels` (drop keep-selection): 1 failed.
-- M2 remove `if not found: return` (empty scan empties selector): 1 failed.
-- M3 `labels` keeps "S0" instead of mapping to "initial": 5 failed.
-- M4 order drops leading `"S0"`: 5 failed.
-`killed: 4 of 4`; baseline after restore `8 passed`.
+`killed: 8 of 8`; baseline after restore `19 passed ... rc= 0`,
+`git status --porcelain` empty.
 
 ## Suites run (numbers on the finished tree)
 
 - consumers (16 overview files + tests/test_a_complex_with_two_metals_keeps_both.py
   + tests/test_one_source_for_energy_factors.py + the size ratchet
   test_no_agent_module_grows_past_its_budget.py + new file):
-  `189 passed, 112 warnings in 35.11s` (0 failed).
+  `190 passed, 112 warnings in 39.20s` (0 failed) — round-2 rerun on the
+  finished tree (189 in round 1; +1 = the new reader test).
 - slurm_tests consumers (all 14 files importing slurm_tests):
   `164 passed in 6.64s` (0 failed).
 - new file alone: `8 passed in 1.59s`; twice-run race check on the xlsx file:
