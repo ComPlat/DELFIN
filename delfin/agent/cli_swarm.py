@@ -260,8 +260,8 @@ def configure_parser(
     w.add_argument("--priority", type=int, default=0,
                    help="Run priority: the tick starts a higher-priority ready "
                         "run before a lower one (default 0). Order only, never the caps.")
-    w.add_argument("--no-stages", action="store_true",
-                   help="No real runs and resumes after a member ends")
+    w.add_argument("--no-stages", action="store_true", help="No real runs and resumes after a member ends")
+    w.add_argument("--test-python", default="", help="The interpreter this run's tests run on (default: the gate's own)")
     w = wsub.add_parser("compose", help="Write a wave's task list from a packages file")
     w.add_argument("run")
     w.add_argument("spec", help="JSON: {packages, arms, integrator, lander, reviewer, fixer, base?}")
@@ -641,7 +641,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             print(f"cannot read the task list: {exc}")
             return 2
         out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
-                        not args.no_stages, args.parallel, args.priority)
+                        not args.no_stages, args.parallel, args.priority,
+                        args.test_python)
     elif verb == "compose":
         try:
             spec = json.loads(Path(args.spec).read_text())
