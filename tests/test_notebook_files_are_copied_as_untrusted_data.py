@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from _eln_read_fake import eln  # noqa: F401  (fixture)
+from _eln_read_fake import eln_fixture  # noqa: F401  (the fixture "eln")
 
 from delfin.lab import eln_api, eln_files, eln_routes  # noqa: E402
 

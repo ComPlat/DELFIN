@@ -52,8 +52,8 @@ NUMBERS = ("density", "purity", "target_amount_value", "temperature",
            "duration")
 
 
-@pytest.fixture
-def eln(monkeypatch):
+@pytest.fixture(name="eln")
+def eln_fixture(monkeypatch):
     """``(client, fake)`` with this change's rows in the route table."""
     from delfin.lab import eln_api, eln_files, eln_routes, eln_search
 

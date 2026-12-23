@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from _eln_read_fake import eln  # noqa: F401  (fixture)
+from _eln_read_fake import eln_fixture  # noqa: F401  (the fixture "eln")
 
 pytest.importorskip("rdkit")
 
