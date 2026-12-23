@@ -4142,7 +4142,7 @@ def test_the_page_does_not_write_its_own_coordinates_under_a_budget():
     # measured.  It is a narrower branch of its own, because with no wall at
     # all the release is meant to leave the structure where the hand put it.
     assert "lit = _thermal_live() or bool(submit_topology_btn.value)" in source
-    assert "if pulling and lit and int(state.get('gfn_follow_steps') or 0):" \
+    assert "if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):" \
         in source
     # An undo is not a drag: it hands back a geometry that was already there,
     # so held to the budget it would be answered with the very structure it is
