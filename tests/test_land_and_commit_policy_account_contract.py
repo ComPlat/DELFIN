@@ -18,19 +18,30 @@ This is the prior-art answer the land duty asks for (scratch/PR.md,
 the other's contract changes what the other caller refuses -- a changed
 default is a changed meaning for every caller.
 
-RED on ``origin/main`` for the reason it names: ``delfin/agent/commit_policy``
-does not exist there, so the module import fails at collection. Green on the
-bundle. The control case (both readers answer the same configured account)
-passes wherever both readers exist.
+RED on ``origin/main`` as a FINISHED run, not a collection crash: the two
+module-reader tests name their reason ("delfin.agent.commit_policy does
+not exist on this tree -- the contract under test is absent") and fail;
+``test_land_reader_fails_closed_when_no_account_is_configured`` is the
+control and passes on both trees, because land.py's reader exists there.
+Green on the bundle: all three pass.
 """
+import pytest
+
 import delfin.agent.swarm.land as land
-from delfin.agent import commit_policy
 from delfin.user_settings import DEFAULT_SETTINGS
+
+try:
+    from delfin.agent import commit_policy
+except ImportError:  # origin/main: the module does not exist there yet.
+    commit_policy = None
+
+_NO_MODULE = "delfin.agent.commit_policy does not exist on this tree -- the contract under test is absent"
 
 
 def test_land_reader_fails_closed_when_no_account_is_configured(monkeypatch):
-    """land.py's reader answers ``""`` with nothing configured: the land
-    check refuses rather than credit an account nobody set."""
+    """CONTROL, green on both trees: land.py's reader exists on origin/main
+    and answers ``""`` with nothing configured -- the land check refuses
+    rather than credit an account nobody set."""
     monkeypatch.setattr("delfin.user_settings.load_settings", lambda: {"agent": {}})
     assert land.coauthor_email() == "", (
         "land reader must answer '' when no account is configured"
@@ -40,6 +51,8 @@ def test_land_reader_fails_closed_when_no_account_is_configured(monkeypatch):
 def test_module_reader_falls_back_to_the_packaged_default(monkeypatch):
     """commit_policy's reader answers the packaged default when the user
     store carries nothing -- the trailer stays resolvable for the gate."""
+    if commit_policy is None:
+        pytest.fail(_NO_MODULE)
     monkeypatch.setattr("delfin.user_settings.load_settings", lambda: {"agent": {}})
     expected = str(
         (DEFAULT_SETTINGS.get("agent") or {}).get("commit_coauthor_email", "") or ""
@@ -50,10 +63,12 @@ def test_module_reader_falls_back_to_the_packaged_default(monkeypatch):
 
 
 def test_both_readers_answer_the_same_configured_account(monkeypatch):
-    """CONTROL: when the settings carry the key, both readers answer the
-    same address -- the gate and the commits it checks cannot disagree
+    """CONTROL PAIR: when the settings carry the key, both readers answer
+    the same address -- the gate and the commits it checks cannot disagree
     about which account is meant. The failing input is a reader that reads
     a different key: then the two answers diverge and this fails."""
+    if commit_policy is None:
+        pytest.fail(_NO_MODULE)
     monkeypatch.setattr(
         "delfin.user_settings.load_settings",
         lambda: {"agent": {"commit_coauthor_email": "listed@example.invalid"}},
