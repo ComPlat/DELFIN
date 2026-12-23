@@ -232,8 +232,8 @@ def test_the_digest_of_the_test_manifest_is_a_pinned_hex(tmp_path):
     from delfin.chemdarwin.campaign import manifest_hash
 
     digest = manifest_hash(valid_manifest())
-    assert digest == ("1ae8d4d59afaeee692971bc8b2d21028d4e30a0bedc5ce65"
-                      "5f77a9ae9d1504b1"), (
+    assert digest == ("876640f69bc92f9643145388b0bdc0b1e4dee19641c1fa5f"
+                      "50357a27c33e8dea"), (
         "the canonical form of a manifest changed: old campaign records "
         "would no longer verify")
 

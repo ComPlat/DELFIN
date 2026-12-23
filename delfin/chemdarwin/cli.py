@@ -27,10 +27,24 @@ import json
 import sys
 from pathlib import Path
 
-from .campaign import (ManifestError, check_existing_record, freeze_manifest,
-                       manifest_from_file, manifest_hash, validate_manifest)
+from .campaign import (
+    FREEZE_NAME,
+    ManifestError,
+    check_existing_record,
+    declared_run,
+    freeze_manifest,
+    manifest_from_file,
+    manifest_hash,
+    run_mismatches,
+    validate_manifest,
+)
 from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
 from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
+
+#: The molecules the run route starts from when no manifest declares its
+#: own. With --manifest, comparison.initial_candidates replaces these: the
+#: declaration drives the run rather than standing beside it.
+DEFAULT_RUN_SEEDS: tuple[str, ...] = ("CCO", "c1ccccc1", "CC(=O)O", "CCCO")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -124,17 +138,37 @@ def run_cli(argv: list[str]) -> int:
         except ManifestError as exc:
             print(f"REFUSED: {exc}", file=sys.stderr)
             return 4
+        # The manifest must describe the run that is about to happen, not
+        # one beside it: measured before this check, a manifest declaring
+        # xTB measurements and two operators accompanied an --oracle qed run
+        # from four hard-coded seeds, and the record attested to it anyway.
+        contradictions = run_mismatches(campaign, rng_seed=args.seed,
+                                        oracle=args.oracle,
+                                        operators=args.operators)
+        if contradictions:
+            print("REFUSED: the manifest declares a campaign this command "
+                  "line does not run:", file=sys.stderr)
+            for problem in contradictions:
+                print(f"  - {problem}", file=sys.stderr)
+            return 4
     # Made before the run, not after: an oracle that runs a binary writes the
     # geometry and its output into this directory while it measures, so
     # creating it at the end meant the first measurement had nowhere to go.
     out_dir = Path(args.out)
+    # The declaration drives the run: with a manifest, the molecules the
+    # search starts from and the operators it may use come from
+    # comparison.initial_candidates and comparison.operators. Without one,
+    # the route's own four seeds.
+    declared = (declared_run(campaign) if campaign is not None
+                else {"seeds": [], "operators": []})
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
-                       seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       seeds=declared["seeds"] or list(DEFAULT_RUN_SEEDS),
                        mode=args.mode,
                        archive_axes=args.archive_axis,
                        archive_bins=args.archive_bins,
-                       operators=args.operators,
+                       operators=(args.operators
+                                  or declared["operators"] or None),
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
                        # measurement never lands in the checkout the command
@@ -163,6 +197,18 @@ def run_cli(argv: list[str]) -> int:
     # Created only once the arguments were accepted: a refused command line
     # leaves no empty directory behind.
     out_dir.mkdir(parents=True, exist_ok=True)
+    # A declared campaign's record is not overwritten by an undeclared run:
+    # measured before this check, omitting --manifest on the same --out
+    # rewrote run.json and the evidence and left the old freeze file beside
+    # them, so the directory claimed a campaign discipline its record no
+    # longer followed.
+    freeze_path = out_dir / FREEZE_NAME
+    if campaign is None and freeze_path.is_file():
+        print(f"REFUSED: {freeze_path} holds a frozen campaign declaration "
+              f"and this run was started without --manifest; a run that is "
+              f"not declared must not overwrite the record of one that is",
+              file=sys.stderr)
+        return 4
     # The campaign discipline, executed BEFORE the first measurement and in
     # this order: an existing run record is vouched for first (a record
     # written without the manifest cannot be overwritten), then the freeze

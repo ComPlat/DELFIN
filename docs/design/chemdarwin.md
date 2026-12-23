@@ -66,13 +66,30 @@ evidence contract, declared once, in full.
   REFUSES (exit 4) and names the dotted fields that changed — a hash
   comparison, not a diff of prose. Reformatting the file is not an edit;
   changing any value is.
+* The declaration DRIVES the run, and contradictions refuse (exit 4,
+  measured 2026-12-23, each naming its field): the molecules the search
+  starts from are `comparison.initial_candidates`, the operators it may use
+  are `comparison.operators`, the run's `--seed` must be one of
+  `comparison.random_seeds`, and `measurement.method_version` together with
+  `objective.formula` must name the measurement the oracle performs — so
+  `--oracle qed` under a manifest declaring `xtb-6.7.1/gfn2` and
+  `-homo_lumo_gap_ev` is refused instead of recorded. What is NOT bound is
+  said in `run_mismatches`: the prose declarations (pruning, aggregation,
+  audit protocol) have no machine-readable counterpart in a run record, and
+  the budget section declares its accounting in words rather than a number,
+  so `--budget` cannot be checked against it. Those fields need a reader.
+* A run started WITHOUT `--manifest` against a directory that holds a
+  `campaign_freeze.json` refuses (exit 4): before that check, omitting the
+  flag rewrote `run.json` and the evidence and left the frozen declaration
+  beside a record that no longer followed it.
 
 The evidence contract section declares the fields every occupied cell must
 link to; the checking of that contract is package cd-evidence's job, not
 this module's. Suites:
 `tests/test_chemdarwin_a_manifest_missing_a_required_field_refuses_the_run.py`,
 `tests/test_chemdarwin_a_manifest_edited_after_the_record_refuses_the_run.py`,
-`tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`.
+`tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`,
+`tests/test_the_manifest_binds_the_run_it_declares.py`.
 
 ## Interfaces
 
