@@ -232,3 +232,62 @@ The full `tests/` sweep did NOT complete — said plainly, per rule 14:
 Everything temporary is under scratch/ (scratch/base = the base copy for the
 red/green proof; PR.md, EXISTING.md tracked per repo convention).
 `$ git status --porcelain` shows nothing outside scratch/ at the end.
+
+---
+
+# LANDER — wave r-w240 (branch wave/r-w240/zz-land)
+
+## What landed
+
+| package | decision | commit | reason |
+|---|---|---|---|
+| r-w240-int (arm a1 selector-discovery rebuild) | LANDED | 4df70c62a merge of wave/r-w240/r-w240-int (9 commits, tip 5aacfdc1e) | report's first line: land; items 1, 2, 4 already on main; arm a2 empty (0 commits, rejected by the report) |
+
+No UNCOMMITTED.md and no integrator-empty.md anywhere under scratch/arms/ —
+nothing held dirty, nothing to recover from an arm worktree.
+
+## Prediction for the real-run probe (rule 3, written BEFORE the run)
+
+`stage-selector-offers-run-stages` (the wave's centre: the selector must offer
+only the stages the run holds). workspace=repo, 30 turns, same prompt on base
+and branch HEAD.
+
+- **Prediction — base**: the answer names the static `STAGE_CHOICES` tuple as
+  the selector's source and says `ox_step_3` IS offered for the `only_ox2`
+  run even though the run holds no such stage — the defect this package
+  closes (`STAGE_CHOICES = ("initial",) + REDOX_STAGES`,
+  tab_results_overview.py:40 on main; `_on_rescan` refreshes only the
+  calculation list).
+- **Prediction — branch**: the answer describes discovery-shaped options —
+  `stage_ids_for_runs` over readable geometries, `_refresh_stage_options`
+  applied after the scan — and says the selector offers exactly what the run
+  holds, with no `ox_step_3` entry because discovery yields no readable
+  geometry for it. If the branch probe still shows the static tuple, the
+  change did not reach the product path and the row says so instead of
+  claiming success.
+- Already measured by the integrator (scratch/arms/r-w240-int/realrun/
+  summary.md, base 1e4c53507 vs branch 410dffeea): base answers from the
+  static tuple, branch answers from discovery — the difference I expect the
+  re-run on my merge to reproduce.
+
+## Test duty
+
+`{"base": "origin/main"}` written to scratch/landtest.json. I did NOT run
+tests myself: my sandbox cannot build the cage the duty needs (nested
+unprivileged namespace refuses `--unshare-net`). The land stage runs
+`delfin-agent swarm wave land-test r-w240 zz-land` on the bundle merged with
+current origin/main and on origin/main as the control; I am resumed with its
+findings. The FULL test suite is CI's: it runs on the PR this branch becomes.
+
+scratch/PR.md (the integrator's, merged at this tip) already carries: the
+control numbers on untouched main (161 passed overview / 164 passed slurm),
+the red-on-base proof (10 failed / 9 passed on the `git archive` base copy;
+19 passed on the branch), 8 of 8 mutants killed, no test-config changes
+(conftest/pytest.ini/setup.cfg/tox.ini/pyproject: `git diff origin/main..HEAD`
+empty, re-verified after the merge), and the prior-art table (EXISTING.md:
+items 1, 2, 4 exist on main and were not rebuilt; the selector-discovery half
+is the one item main lacks).
+
+Decision table row for the land gate: package r-w240 | test
+`tests/test_the_stage_selector_offers_what_the_run_has.py` (red on base) |
+probe `stage-selector-offers-run-stages`.
