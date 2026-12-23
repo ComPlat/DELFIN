@@ -99,6 +99,21 @@ def test_changing_one_field_of_a_sample_loses_no_other(lab):
         assert after[key] == before[key], key
 
 
+@pytest.mark.parametrize("element, fields", [
+    ("sample", {"location": "B4"}),
+    ("reaction", {"append_observation": "turned yellow"}),
+    ("research_plan", {"text": "one more line"})])
+def test_an_update_keeps_the_labels_of_the_element(lab, element, fields):
+    """The server drops the account's own labels when the body names none."""
+    made, _ = lab.do(action=f"create_{element}", collection=HOME,
+                     fields={"name": "labelled"})
+    row = next(r for r in getattr(lab.fake, f"{element}s")
+               if r["id"] == made["id"])
+    row["user_labels"] = [4, 9]
+    lab.do(action=f"update_{element}", id=row["id"], fields=fields)
+    assert row["user_labels"] == [4, 9]
+
+
 def test_a_reaction_is_set_up_with_amounts_from_equivalents(lab):
     bottle = copy.deepcopy(lab.sample(11))
     sent, changes = lab.do(

@@ -10,8 +10,10 @@ The request shapes were read from ComPlat/chemotion_ELN ``main`` on
 2026-12-21 (``sample_api.rb``, ``reaction_api.rb``, ``research_plan_api.rb``,
 ``container_api.rb``, ``attachment_api.rb``, ``collection_elements_api.rb``,
 ``usecases/reactions/update_materials.rb``,
-``usecases/containers/update_datamodel.rb``). Three facts shape this module:
+``usecases/containers/update_datamodel.rb``). Four facts shape this module:
 
+* An update without ``user_labels`` drops the labels this account put on the
+  element (``helpers/user_label_helpers.rb``).
 * An update is not a merge. ``PUT /samples/:id`` resets the solvent, the
   flags with a default and both temperature ranges when they are missing;
   ``PUT /reactions/:id`` DESTROYS every material the body leaves out and
@@ -359,6 +361,15 @@ def _same_root(row: dict, what: str) -> dict:
     return {"id": _root(row, what)["id"], "is_new": False}
 
 
+def _kept_labels(row: dict) -> dict:
+    """The labels an update must send back: a body without ``user_labels``
+    makes the server drop this account's own (``user_label_helpers.rb``).
+    A server that answers no such key knows no labels."""
+    if "user_labels" not in row:
+        return {}
+    return {"user_labels": list(row["user_labels"] or [])}
+
+
 def _label(row: dict) -> str:
     parts = [str(row.get(k) or "").strip() for k in ("short_label", "name")]
     return " ".join(p for p in parts if p) or f"id {row.get('id')}"
@@ -484,7 +495,7 @@ def update_sample(client: Any, element_id: int, fields: dict) -> Plan:
         old = row.get("xref")
         values["xref"] = {**(old if isinstance(old, dict) else {}),
                           **values["xref"]}
-    body = {**kept, **values,
+    body = {**kept, **values, **_kept_labels(row),
             "container": _same_root(row, f"sample {element_id}")}
     return Plan("update_sample", "sample", _label(row),
                 [Step("PUT", f"/api/v1/samples/{element_id}", body,
@@ -880,7 +891,7 @@ def update_reaction(client: Any, element_id: int, fields: dict) -> Plan:
         lines += [f"adds to {line}" for line in said]
     if not lines:
         raise WorkError("nothing to change was given")
-    body = {**values, "materials": materials,
+    body = {**values, "materials": materials, **_kept_labels(row),
             "container": _same_root(row, f"reaction {element_id}")}
     return Plan("update_reaction", "reaction", _label(row),
                 [Step("PUT", f"/api/v1/reactions/{element_id}", body,
@@ -972,7 +983,7 @@ def update_research_plan(client: Any, element_id: int, fields: dict) -> Plan:
         raise WorkError("the notebook answered no body for this plan; an "
                         "update would replace it")
     blocks, lines = _blocks(fields, f"{element_id}:{len(old)}")
-    body: dict = {"body": old + blocks,
+    body: dict = {"body": old + blocks, **_kept_labels(row),
                   "container": _same_root(row,
                                           f"research plan {element_id}")}
     expect: dict = {"blocks": len(old) + len(blocks)}

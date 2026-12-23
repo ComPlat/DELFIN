@@ -15,6 +15,7 @@ import pytest
 
 from _eln_fake import FAKE_URL, FakeELN
 from delfin.agent import api_client as ac
+from delfin.agent import eln_calls
 from delfin.agent import mcp_client as mc
 from delfin.agent.mcp_isolation import Isolation
 
@@ -289,7 +290,7 @@ def test_the_call_a_person_signed_is_sent_without_a_second_opinion(filed):
     assert filed.asked == [] and len(filed.writes) == 1, out
     out, _ = filed.call("eln_change", again)
     assert "already used" in out and len(filed.writes) == 1
-    assert not ac._person_approved_eln_call("mcp__delfin-ops__eln_change",
+    assert not eln_calls.person_approved_eln_call("mcp__delfin-ops__eln_change",
                                             again)
 
 
@@ -337,10 +338,10 @@ def test_a_tool_of_the_same_name_elsewhere_is_not_covered(filed):
     from delfin.lab import eln_write
     eln_write.grant(filed.rid)
     args = dict(SAMPLE, approval=filed.rid)
-    assert ac._person_approved_eln_call("mcp__delfin-ops__eln_change", args)
+    assert eln_calls.person_approved_eln_call("mcp__delfin-ops__eln_change", args)
     for name in ("mcp__other__eln_change", "eln_change",
                  "mcp__delfin-ops__eln_upload_run"):
-        assert not ac._person_approved_eln_call(name, args), name
+        assert not eln_calls.person_approved_eln_call(name, args), name
 
 
 def test_the_id_alone_sends_what_was_filed_once(filed):
@@ -394,10 +395,10 @@ def test_a_request_filed_by_the_server_is_sent_by_its_id_too(eln):
     out = json.loads(tool(element="", id="", files="", **SAMPLE))
     assert "eln_send" in out["error"], out
     eln_write.grant(out["request_id"])
-    assert ac._person_approved_eln_call(
+    assert eln_calls.person_approved_eln_call(
         "mcp__delfin-ops__eln_change",
         dict(SAMPLE, approval=out["request_id"]))
-    refusal, name, args = ac._signed_eln_call(
+    refusal, name, args = eln_calls.signed_eln_call(
         {"approval": out["request_id"]}, eln.perms)
     assert refusal is None and name == "mcp__delfin-ops__eln_change"
     assert json.loads(tool(**args))["ok"] is True and len(eln.writes) == 1
