@@ -1,4 +1,4 @@
-"""The ELN tools: four reads, two draft writes a person approves.
+"""The ELN tools: three reads, and the writes a person approves.
 
 Input: a tool name, its arguments as a model sent them, and the session's
 ``KitToolPermissions``. Output: a JSON string, like every other lab tool
@@ -8,14 +8,28 @@ Input: a tool name, its arguments as a model sent them, and the session's
 eln_find    the person's collections (element "collections"), one
             collection, or the samples / reactions in it, or the ones a
             question selects -- a READ, nothing changes on the server
-eln_read    one sample or reaction by id with its analyses; a READ
+eln_read    one element by id with its analyses; a READ
+eln_search  finds by structure, text, field or date, and shows comments and
+            references (:mod:`delfin.lab.eln_search`); a READ
+eln_files   lists the files on an element, the inbox and the reports
+            (:mod:`delfin.lab.eln_files`); a READ
+eln_download copies files or an export into the agent's workspace. Changes
+            nothing in the notebook, but writes on this machine: only where
+            the caller hands in the session's own write gate
 eln_pending the writes waiting for a person's approval, in words they can
             check; a READ of the lab's own ledger
 eln_draft   creates ONE element as a DRAFT; filed for approval, and only a
             person's approval makes the second call send
-eln_attach  attaches ONE file (a run's export, a spectrum) to ONE element,
-            in the exporter's chunked sequence; filed for approval the same
-            way, and the grant covers the whole file by its sha256
+eln_change  everyday notebook work (:mod:`delfin.lab.eln_work`): creates
+            samples, reactions and research plans with structures, amounts
+            and texts, changes them, adds analyses with files, and puts
+            elements into collections; several linked entries at once
+            (:mod:`eln_entries`), edits inside one (:mod:`eln_details`) and
+            the other element types (:mod:`eln_elements`); filed for
+            approval the same way
+eln_attach  attaches ONE file (a run's export, a spectrum) to ONE element, as
+            a new analysis; filed for approval the same way, and the grant
+            covers the whole file by its sha256
 eln_approve REFUSES an agent session. The person's command is
             ``delfin-agent eln approve <id>``; this name exists so a model
             that tries it is told which route is the person's, rather than
@@ -52,10 +66,13 @@ from . import eln_api, eln_write
 #: ``api_client._LAB_TOOL_NAMES`` and the catalogue schemas; the test
 #: ``tests/test_eln_tools_are_wired.py`` holds the three together.
 TOOL_NAMES = frozenset({"eln_find", "eln_read", "eln_pending", "eln_draft",
-                        "eln_approve", "eln_attach"})
+                        "eln_approve", "eln_attach", "eln_change",
+                        "eln_send", "eln_search", "eln_files",
+                        "eln_download"})
 
 #: Read names only. These need no approval and never write.
-READ_NAMES = frozenset({"eln_find", "eln_read", "eln_pending"})
+READ_NAMES = frozenset({"eln_find", "eln_read", "eln_pending", "eln_search",
+                        "eln_files"})
 
 #: The element types a read may ask for. The plural the route spells.
 READ_ELEMENTS = ("samples", "reactions", "research_plans", "wellplates",
@@ -363,6 +380,9 @@ def _find(args: dict, transport=None) -> dict:
         out["collection"] = {"id": resolved.get("id"),
                              "label": resolved.get("label")
                                       or resolved.get("name")}
+    kind = _other_kind(element)
+    if kind and kind not in ("wellplate", "screen"):
+        return _find_other(client, kind, query or {}, resolved, out, args)
     if structure:
         # A search must name a collection the account can reach
         # (``search_api.rb``: ``requires :collection_id``, and
@@ -403,6 +423,26 @@ def _find(args: dict, transport=None) -> dict:
             args.get("max_pages") or 20))
         return _structure_answer(element, rows, structure["key"], out)
 
+    if element in ("research_plans", "research_plan"):
+        # The search API has no route for research plans.
+        if resolved is None:
+            return {"error": "research plans are listed per collection: pass "
+                             "`collection` (its name or id), one of those "
+                             "listed", **_collections(client)}
+        plans = client.research_plans(resolved.get("id"), max_pages=int(
+            args.get("max_pages") or 20))
+        out["rows"] = [{"id": p.get("id"), "name": p.get("name"),
+                        "short_label": p.get("short_label"),
+                        "created_at": p.get("created_at"),
+                        "updated_at": p.get("updated_at")} for p in plans]
+        out["count"] = len(plans)
+        out["population"] = (f"{len(plans)} research plans in collection "
+                             f"{out['collection']['label']!r}")
+        if query:
+            out["note"] = ("research plans cannot be searched on the server; "
+                           "these are all plans of the collection")
+        return out
+
     if resolved is not None:
         body = eln_api.search_body(collection_id=resolved.get("id"),
                                    query=query)
@@ -428,6 +468,21 @@ def _find(args: dict, transport=None) -> dict:
         body["selection"] = dict(eln_api.DEFAULT_SELECTION)
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
+    if args.get("in_full") and element.startswith(("sample", "reaction")):
+        # The list leaves out analyses, amounts and materials, so a question
+        # about them reads each element.
+        if len(rows) > _FULL_READS:
+            return {**out, "error": f"{len(rows)} {element} are too many to "
+                                    f"read one by one (at most {_FULL_READS})"
+                                    "; narrow the search with query"}
+        rows = [client.element(element, r.get("id")) for r in rows
+                if isinstance(r, dict)]
+    elif rows and element.startswith("reaction"):
+        out["note"] = ("a list does not carry materials; eln_read shows them "
+                       "for one reaction, in_full=true for all of these")
+    elif any(isinstance(r, dict) and "container" not in r for r in rows):
+        out["note"] = ("the list does not say which samples have an "
+                       "analysis; ask again with in_full=true")
     out["rows"] = _condense(element, rows)
     out["count"] = len(out["rows"])
     out["population"] = (
@@ -439,6 +494,56 @@ def _find(args: dict, transport=None) -> dict:
                        f"{body!r}; an empty answer can also mean the element "
                        "is not visible to this account")
     return out
+
+
+def _other_kind(element: str) -> str:
+    """The name in ``eln_element_io.KINDS`` that ``element`` means, or ""."""
+    from . import eln_element_io
+    text = element.lower().replace("-", "_").replace(" ", "_")
+    for name, kind in eln_element_io.KINDS.items():
+        if text in (name, kind.plural):
+            return name
+    return "generic_element" if text == "generic_classes" else ""
+
+
+def _find_other(client, kind: str, query: dict, collection: Optional[dict],
+                out: dict, args: dict) -> dict:
+    """The list of an element type the search has no block for."""
+    from . import eln_element_io, eln_elements_more
+    if kind == "generic_element":
+        classes = eln_elements_more.classes(client)
+        named = str(query.get("class") or "").strip()
+        if not named or out["element"] == "generic_classes":
+            return {**out, "classes": [
+                {"name": c.get("name"), "label": c.get("label")}
+                for c in classes],
+                "note": "generic elements are listed per class: query="
+                        '{"class": NAME}, with a collection'}
+        if collection is None:
+            return {**out, "error": "name the collection as well"}
+    else:
+        named = ""
+    pages = max(1, min(int(args.get("max_pages") or 20), 40))
+    rows, complete = eln_element_io.listing(
+        client, kind, (collection or {}).get("id"), klass=named,
+        max_pages=pages)
+    out["rows"] = [{k: v for k, v in {
+        "id": r.get("id"), "name": eln_element_io.label(r),
+        "short_label": r.get("short_label"),
+        "updated_at": r.get("updated_at")}.items() if v not in (None, "")}
+        for r in rows]
+    out["count"] = len(rows)
+    out["population"] = (
+        f"{len(rows)} {out['element']} in "
+        + (f"collection {out['collection']['label']!r}" if collection
+           else "this account's own collections"))
+    if not complete:
+        out["more"] = f"there are more than these {len(rows)}"
+    return out
+
+
+#: How many elements one search may read in full, one request each.
+_FULL_READS = 100
 
 
 def _collections(client) -> dict:
@@ -603,7 +708,8 @@ def _condense(element: str, rows: list) -> list:
             for key in ("reactants", "products", "solvents",
                         "starting_materials"):
                 value = row.get(key)
-                if isinstance(value, list):
+                # The list form empties these whatever the reaction holds.
+                if isinstance(value, list) and value:
                     item[key] = [_material_name(m) for m in value]
         else:
             item["body"] = bool(row.get("body"))
@@ -658,41 +764,57 @@ def _analysis_names(row: dict) -> Optional[list]:
 
 
 def _read(args: dict, transport=None) -> dict:
-    """One element by id, with its analyses spelled out."""
+    """One element by id, in full: its materials, texts and analyses."""
+    from . import eln_work
     client = _client(transport)
     element = str(args.get("element") or "").strip() or "samples"
     element_id = args.get("id")
     if element_id in (None, ""):
         return {"error": "eln_read needs an id; eln_find lists the ids in a "
                          "collection"}
+    kind = _other_kind(element)
+    if kind:
+        from . import eln_element_io, eln_elements
+        return {"element": element, "id": element_id, "row": eln_elements.view(
+            kind, eln_element_io.load(client, kind, element_id))}
     row = client.element(element, element_id)
-    out = {"element": element, "id": element_id, "row": row}
-    if element.startswith("sample"):
-        names = _analysis_names(row)
-        out["analyses"] = names
-        out["has_analysis"] = None if names is None else bool(names)
-        if names is None:
-            out["note"] = ("this answer carries no container, so it does not "
-                           "say whether the sample has an analysis")
+    out = {"element": element, "id": element_id,
+           "row": eln_work.readable(row)}
+    if isinstance(row.get("container"), dict):
+        found = eln_work.analyses(row)
+        # The kind names stay as they were; the details carry text and files.
+        out["analyses"] = _analysis_names(row)
+        out["analysis_details"] = found
+        out["has_analysis"] = bool(out["analyses"] or found)
+    else:
+        out["analyses"] = out["has_analysis"] = None
+        out["note"] = ("this answer carries no container, so it does not "
+                       "say whether the element has an analysis")
     return out
 
 
 def _pending(args: dict, transport=None) -> dict:
-    """The writes waiting for a person, with what each would write."""
-    rows = []
-    for rec in eln_write.pending():
-        rows.append({
+    """The writes waiting for a person, and those approved but not sent."""
+    def row(rec: dict) -> dict:
+        return {
             "id": rec.get("id"),
             "what": eln_write.describe(
                 rec.get("element", ""), {"name": rec.get("name"),
-                                         "collection_id": rec.get(
-                                             "collection_id")}),
+                                         "collection_id": rec.get("collection_id"),
+                "changes": rec.get("changes")}),
             "server": rec.get("base_url"),
             "expires_in_s": max(0, int(rec.get("expires", 0)
                                        - eln_write._now())),
-            "approve_with": f"delfin-agent eln approve {rec.get('id')}",
-        })
+        }
+
+    rows = [{**row(rec),
+             "approve_with": f"delfin-agent eln approve {rec.get('id')}"}
+            for rec in eln_write.pending()]
+    ready = [{**row(rec),
+              "send_with": eln_write.how_to_send(rec)}
+             for rec in eln_write.approved()]
     return {"pending": rows, "count": len(rows),
+            "approved_not_sent": ready, "approved_count": len(ready),
             "note": ("approving is a person's action; an agent session "
                      "cannot do it, and no permission mode can")}
 
@@ -870,10 +992,12 @@ _STRUCTURE_KEYS = ("cano_smiles", "smiles")
 
 
 def _row_smiles(row: dict) -> str:
-    for key in _STRUCTURE_KEYS:
-        value = row.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    # The server keeps them on the row's molecule (``molecule_entity.rb``).
+    for holder in (row, _molecule_of(row) or {}):
+        for key in _STRUCTURE_KEYS:
+            value = holder.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
     return ""
 
 
@@ -921,7 +1045,8 @@ def _duplicates(client, element: str, collection_id, structures) -> list:
             # The entity exposed no SMILES. Compare the formula when BOTH
             # sides have one; a formula is a weaker identity, so the answer
             # says which comparison a chemist is being handed.
-            row_formula = str(row.get("sum_formula") or "").strip()
+            row_formula = str(row.get("sum_formula") or (
+                _molecule_of(row) or {}).get("sum_formular") or "").strip()
             if row_formula:
                 for smiles in wanted:
                     formula = _formula_of(smiles)
@@ -930,6 +1055,11 @@ def _duplicates(client, element: str, collection_id, structures) -> list:
                         break
         if not matched_by:
             continue
+        try:
+            # The list leaves the amount out.
+            row = client.element(element, row.get("id"))
+        except eln_api.ClientError:
+            pass
         out.append({
             "id": row.get("id"),
             "name": row.get("name") or row.get("short_label"),
@@ -1133,62 +1263,153 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
         return out
 
 
-def _attach(args: dict, transport=None) -> dict:
-    """Attach one file to one element, or file the approval that would.
+def _submit(client, plan, args: dict, permissions=None,
+            module=None) -> dict:
+    """File or send one plan; a refusal keeps its code, id and command.
 
-    ``path`` is a file on this machine (a lab run's export, a spectrum);
-    ``content`` is accepted as an alternative for a caller that already
-    holds the bytes. One of the two. The element type is required because
-    the link request names it, and the id because the file has to land
-    somewhere.
+    ``module`` is the one that built it (default :mod:`eln_work`).
     """
-    path = str(args.get("path") or "").strip()
-    content = args.get("content")
-    if path:
-        # BEFORE the read: this tool is a reader of the machine's files, and
-        # the agent's file tools refuse a deny-listed path -- keys, ssh
-        # material, credential stores, .env. Hashing the bytes first and filing
-        # an approval that shows only a name, a size and a digest would make
-        # this route around that gate, not carry it.
-        refused = _refuse_secret_path(path)
-        if refused is not None:
-            return refused
-        try:
-            content = Path(path).read_bytes()
-        except OSError as exc:
-            return {"error": f"cannot read {path!r}: {exc}", "code": "bad_path"}
-    if content is None:
-        return {"error": "eln_attach needs a path to a file (or content "
-                         "bytes); nothing was read and nothing was sent."}
-    if isinstance(content, str):
-        content = content.encode("utf-8")
-    element_type = str(args.get("element_type") or "").strip()
-    element_id = args.get("element_id")
+    from . import eln_work
+    mode = str(getattr(permissions, "mode", "") or "")
     try:
-        element_id = int(element_id)
-    except (TypeError, ValueError):
-        return {"error": "eln_attach needs an integer element_id: the file "
-                         "must land on an element, and the id is what names "
-                         "it.", "code": "bad_element_id"}
-    filename = str(args.get("filename") or "").strip() or (
-        path.rsplit("/", 1)[-1] if path else "attachment")
-    client = _client(transport)
-    try:
-        return eln_write.attach_file(
-            client, filename=filename, content=content,
-            element_type=element_type, element_id=element_id,
-            approval=str(args.get("approval") or ""),
-            source=str(Path(path).resolve()) if path else "")
+        return (module or eln_work).submit(
+            client, plan, approval=str(args.get("approval") or "").strip(),
+            session=str(getattr(permissions, "task_session_id", "") or ""))
     except eln_write.WriteRefused as exc:
         out = {"error": str(exc), "code": exc.code, "draft": exc.draft,
                "request_id": exc.request_id, "digest": exc.digest}
         if exc.code == "needs_approval":
             out["note"] = (
-                "this is not decided by the permission mode, by a prompt, or "
-                "by a claimed approval. Only the person's `delfin-agent eln "
-                f"approve {exc.request_id}` makes it sendable.")
+                f"this is not decided by the permission mode (this call's "
+                f"was {mode or 'unset'}), by a prompt, or by a claimed "
+                "approval. Only the person's `delfin-agent eln approve "
+                f"{exc.request_id}` makes it sendable.")
             out["approve_with"] = f"delfin-agent eln approve {exc.request_id}"
         return out
+
+
+def _change(args: dict, permissions=None, transport=None) -> dict:
+    """Everyday work: build the requests, then file or send them.
+
+    A new sample or a material given as SMILES is looked for in the target
+    collection first, as :func:`_draft` does, unless the call carries an
+    approval or ``allow_duplicate``.
+    """
+    from . import eln_details, eln_elements, eln_entries, eln_work
+    client = _client(transport)
+    action = str(args.get("action") or "").strip()
+    for module in (eln_entries, eln_details):
+        if action in module.ACTIONS:
+            return module.change(client, args, permissions)
+    module = eln_elements if action in eln_elements.ACTIONS else eln_work
+    try:
+        if action and action not in (*eln_work.ACTIONS, *eln_elements.ACTIONS):
+            raise eln_work.WorkError(
+                f"action {action!r} is not one of " + ", ".join((
+                    *eln_work.ACTIONS, *eln_entries.ACTIONS,
+                    *eln_details.ACTIONS, *eln_elements.ACTIONS)))
+        if action in ("create_sample", "create_reaction") and isinstance(
+                args.get("fields"), dict):
+            # The same reading as inside create_entries: an amount given
+            # twice, a formula to check, sup and sub in a text.
+            plan = eln_entries.single(client, args)
+        else:
+            plan = module.build(client, args, _refuse_secret_path)
+    except eln_work.WorkError as exc:
+        return {"error": f"{exc}. Nothing was filed and nothing was sent.",
+                "code": "refused_input"}
+    fields = args.get("fields") or {}
+    if (plan.action in ("create_sample", "create_reaction")
+            and not str(args.get("approval") or "").strip()
+            and not args.get("allow_duplicate")):
+        if plan.action == "create_sample":
+            wanted = [fields["smiles"]] if fields.get("smiles") else []
+        else:
+            wanted = _material_smiles({
+                k: v for k, v in (fields.get("materials") or {}).items()
+                # A product is new by nature, and solvents and reagents come
+                # in fresh portions; only the starting material is likely to
+                # be the bottle that is already in the notebook.
+                if k == "starting_materials"})
+        found = _duplicates(client, "samples", plan.collection_id, wanted)
+        if found:
+            return _duplicate_refusal(plan.element, found)
+    return _submit(client, plan, args, permissions, module)
+
+
+def _attach(args: dict, permissions=None, transport=None) -> dict:
+    """Attach one file to one element as a new analysis, or file the approval.
+
+    ``path`` is a file on this machine (a lab run's export, a spectrum);
+    ``content`` is accepted as an alternative for a caller that already
+    holds the bytes. The notebook keeps a file in the dataset of an analysis,
+    so the file arrives as one, named after the file.
+    """
+    from . import eln_work
+    path = str(args.get("path") or "").strip()
+    content = args.get("content")
+    if not path and content is None:
+        return {"error": "eln_attach needs a path to a file (or content "
+                         "bytes); nothing was read and nothing was sent."}
+    if path:
+        # Before the read, and with its own code: see _refuse_secret_path.
+        refused = _refuse_secret_path(path)
+        if refused is not None:
+            return refused
+    try:
+        element_id = int(args.get("element_id"))
+    except (TypeError, ValueError):
+        return {"error": "eln_attach needs an integer element_id: the file "
+                         "must land on an element, and the id is what names "
+                         "it.", "code": "bad_element_id"}
+    element = str(args.get("element_type") or "").strip().lower()
+    element = {"researchplan": "research_plan"}.get(element, element)
+    element = element.replace(" ", "_").rstrip("s")
+    if element not in eln_work._PLURAL:
+        return {"error": "element_type is Sample, Reaction or ResearchPlan",
+                "code": "refused_shape"}
+    filename = str(args.get("filename") or "").strip()
+    try:
+        if path:
+            files = eln_work.read_files([path], _refuse_secret_path)
+        else:
+            data = content.encode("utf-8") if isinstance(content, str) \
+                else bytes(content)
+            if not data:
+                raise eln_work.WorkError("an empty file is not a lab record")
+            files = [("attachment", data, "")]
+    except eln_work.WorkError as exc:
+        return {"error": str(exc), "code": "bad_path"}
+    files = [(Path(filename).name or files[0][0], *files[0][1:])]
+    client = _client(transport)
+    try:
+        plan = eln_work.add_analysis(client, element, element_id,
+                                     {"name": files[0][0]}, files)
+    except eln_work.WorkError as exc:
+        return {"error": f"{exc}. Nothing was filed and nothing was sent.",
+                "code": "refused_input"}
+    return _submit(client, plan, args, permissions)
+
+
+def _files(name: str, args: dict, save: Optional[tuple],
+           transport=None) -> dict:
+    """``eln_files`` lists; ``eln_download`` alone writes on this machine."""
+    from . import eln_files
+    action = str(args.get("action") or "").strip().lower()
+    saving = action in eln_files.SAVING
+    if saving != (name == "eln_download"):
+        own = sorted(set(eln_files.ACTIONS) - eln_files.SAVING) \
+            if name == "eln_files" else sorted(eln_files.SAVING)
+        return {"error": f"{name} takes action {', '.join(own)}. Nothing was "
+                         "saved.", "code": "refused_input"}
+    if saving and save is None:
+        return {"error": "a file is saved by the agent's own process, whose "
+                         "write rules decide where. This server only lists "
+                         "files. Nothing was saved.",
+                "code": "refused_no_workspace"}
+    workspace, gate = save if saving else (None, None)
+    return eln_files.run(_client(transport), args, workspace=workspace,
+                         gate=gate)
 
 
 def _approve(args: dict, transport=None) -> dict:
@@ -1206,7 +1427,8 @@ def _approve(args: dict, transport=None) -> dict:
 # The entry point the executor already dispatches to
 # ---------------------------------------------------------------------------
 
-def execute(name: str, arguments: dict, permissions=None) -> str:
+def execute(name: str, arguments: dict, permissions=None, *,
+            save: Optional[tuple] = None) -> str:
     """Run one ELN tool. Returns a JSON string, never raises.
 
     ``transport`` (a test's fake server) is taken from ``arguments`` ONLY
@@ -1214,6 +1436,9 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     can send over the wire. That is deliberate: it keeps the fake server
     out of the product's surface while letting a test drive the real entry
     point instead of the helper.
+
+    ``save`` is ``(workspace, gate)`` of the session for ``eln_download``: a
+    parameter and never an argument, so no caller over the wire can name it.
     """
     args = arguments if isinstance(arguments, dict) else {}
     transport = args.pop("_transport", None)
@@ -1224,11 +1449,29 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
             fn = {"eln_find": _find, "eln_read": _read,
                   "eln_pending": _pending}[name]
             return _dump(fn(args, transport=transport))
+        if name == "eln_search":
+            from . import eln_search
+            return _dump(eln_search.run(_client(transport), args))
+        if name in ("eln_files", "eln_download"):
+            return _dump(_files(name, args, save, transport))
         if name == "eln_draft":
             return _dump(_draft(args, permissions=permissions,
                                 transport=transport))
+        if name == "eln_change":
+            return _dump(_change(args, permissions=permissions,
+                                 transport=transport))
         if name == "eln_attach":
-            return _dump(_attach(args, transport=transport))
+            return _dump(_attach(args, permissions=permissions,
+                                 transport=transport))
+        if name == "eln_send":
+            # The agent's dispatch turns this into the stored call before it
+            # gets here (api_client.execute_mcp_call). A server used without
+            # that dispatch keeps no copy of a call.
+            rid = str(args.get("approval") or "").strip()
+            return _dump({"error": "no copy of the approved call is kept "
+                                   "here; repeat that call unchanged with "
+                                   f"approval={rid!r}. Nothing was sent.",
+                          "code": "refused_no_copy", "request_id": rid})
         if name == "eln_approve":
             return _dump(_approve(args))
     except eln_api.ClientError as exc:
