@@ -23,8 +23,17 @@ import pytest
 
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
+from test_a_member_cage_cannot_unregister_another_worktree import (
+    BYPASSES, _state)
+# The fixture is re-declared under its canonical name, not merely imported.
 from test_a_member_cage_cannot_unregister_another_worktree import (  # noqa: F401
-    BYPASSES, _state, world)
+    world as _world)
+
+
+@pytest.fixture
+def world(request):
+    return request.getfixturevalue("_world")
+
 
 PLANTS = [
     "echo '[core]' >> ../repo/.git/config; git config core.hooksPath /tmp/x",
