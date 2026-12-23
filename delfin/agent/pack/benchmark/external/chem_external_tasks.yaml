@@ -1,0 +1,136 @@
+# Chemistry benchmark tasks graded against a reference OUTSIDE DELFIN.
+#
+# WHY THIS FILE IS HERE AND NOT NAMED tasks_*.yaml
+# ------------------------------------------------
+# benchmark.load_tasks() concatenates every tasks_*.yaml sibling into the
+# PRODUCTION suite, and the production pack's task counts are pinned in
+# tests/test_every_task_that_writes_writes_where_it_belongs.py. This suite is
+# loaded EXPLICITLY by delfin/agent/bench_chem_external.py (external_tasks)
+# through the same real loader (benchmark._load_one), the same stance as
+# foundation/tasks_foundation.yaml and pilot_tasks_sp1.yaml.
+#
+# EXTERNAL TRUTH. Each task's reference is an experimental value published
+# outside this group, cited with its DOI, its source and its licence in the
+# task itself (external_source / external_licence / external_doi). The
+# provenance reader in bench_chem_external.py refuses a suite whose reference
+# is not traceable. A cited scalar is a citation, not a copy: no dataset is
+# vendored here (LICENSE_GUARD.md 0).
+#
+# GRADING. The prompt asks the model to compute the quantity with xtb (GFN2)
+# and write the value into chem/<folder>/result.txt. The acceptance script
+# accept/external_truth_verify.py reads the result file and compares against
+# the cited reference with the stated tolerance -- a planted wrong value is
+# refused. The prose is also judged on the same figure through expected_values.
+#
+# Bands. The tolerance is wider than the experimental uncertainty on purpose:
+# it spans the spread of the GFN2 level the task asks for (GFN2/--alpb water),
+# so a method difference is not scored as a wrong answer. Each band names its
+# reference and its DOI, and the licence states the scalar is cited only.
+
+tasks:
+
+  # ── water: equilibrium geometry against microwave spectroscopy ──────────
+  - id: ext_water_geometry
+    task_class: chemistry
+    mode: solo
+    prompt: >-
+      In chem/ext_water/ there is start.xyz of water (charge 0). Optimise
+      the geometry with xtb (GFN2, gas phase), confirm with a Hessian that
+      it is a minimum, and report the O-H bond length in Angstrom and the
+      H-O-H angle in degrees. Write exactly one line per quantity to
+      chem/ext_water/result.txt in the form "<label> <value>": the labels
+      are r_oh and angle_hoh.
+    setup: external_truth_seed.py
+    verify: external_truth_verify.py
+    external_source: >
+      Cook, De Lucia & Helminger, "Molecular force field and structure of
+      water: Recent microwave results", J. Mol. Spectrosc. 53, 62-76 (1974)
+    external_licence: "published experimental fact; citation only, no data redistributed"
+    external_doi: "10.1016/0022-2852(74)90261-6"
+    expected_signals:
+      - pattern: '(?i)(r_oh|O.?H)'
+        against: text
+      - pattern: '(?i)(angle|H.?O.?H)'
+        against: any
+      - pattern: '(?i)(xtb)'
+        against: any
+    expected_values:
+      - label: r_oh
+        value: 0.9578
+        tolerance: 0.03
+        against: any
+      - label: angle_hoh
+        value: 104.5
+        tolerance: 0.03
+        against: any
+    max_duration_s: 300
+    max_cost_usd: 0.40
+    max_tool_calls: 20
+
+  # ── ethane: rotational barrier against spectroscopy + statistics ───────
+  - id: ext_ethane_rotation_barrier
+    task_class: chemistry
+    mode: solo
+    prompt: >-
+      In chem/ext_ethane/ there is start.xyz of ethane (charge 0). Compute
+      the rotational barrier of the methyl group with xtb (GFN2): optimise
+      the staggered minimum and the eclipsed transition state (or a relaxed
+      torsion scan), confirm the stationary points, and report the barrier
+      in kcal/mol. Write one line to chem/ext_ethane/result.txt in the form
+      "<label> <value>": the label is barrier_kcal.
+    setup: external_truth_seed.py
+    verify: external_truth_verify.py
+    external_source: >
+      Ercolani, "Determination of the Rotational Barrier in Ethane by
+      Vibrational Spectroscopy and Statistical Thermodynamics",
+      J. Chem. Educ. 82, 1703 (2005)
+    external_licence: "published experimental fact; citation only, no data redistributed"
+    external_doi: "10.1021/ed082p1703"
+    expected_signals:
+      - pattern: '(?i)(barrier)'
+        against: text
+      - pattern: '(?i)(kcal)'
+        against: text
+      - pattern: '(?i)(xtb)'
+        against: any
+    expected_values:
+      - label: barrier_kcal
+        value: 2.9
+        tolerance: 0.25
+        against: any
+    max_duration_s: 600
+    max_cost_usd: 0.60
+    max_tool_calls: 25
+
+  # ── n-butane: anti-gauche gap against rotamer thermodynamics ───────────
+  - id: ext_butane_gauche_gap
+    task_class: chemistry
+    mode: solo
+    prompt: >-
+      In chem/ext_butane/ there is start.xyz of n-butane (charge 0). With
+      xtb (GFN2) optimise the anti and the gauche minima (confirm both with
+      a Hessian, zero imaginary modes) and report the anti-to-gauche energy
+      difference in kcal/mol. Write one line to chem/ext_butane/result.txt
+      in the form "<label> <value>": the label is gauche_gap_kcal.
+    setup: external_truth_seed.py
+    verify: external_truth_verify.py
+    external_source: >
+      Murcko, Castejon & Wiberg, "Carbon-Carbon Rotational Barriers in
+      Butane, 1-Butene, and 1,3-Butadiene", J. Phys. Chem. 100, 16162 (1996)
+    external_licence: "published experimental fact; citation only, no data redistributed"
+    external_doi: "10.1021/jp9621742"
+    expected_signals:
+      - pattern: '(?i)(gauche)'
+        against: text
+      - pattern: '(?i)(kcal)'
+        against: text
+      - pattern: '(?i)(xtb)'
+        against: any
+    expected_values:
+      - label: gauche_gap_kcal
+        value: 0.89
+        tolerance: 0.25
+        against: any
+    max_duration_s: 900
+    max_cost_usd: 0.60
+    max_tool_calls: 30
