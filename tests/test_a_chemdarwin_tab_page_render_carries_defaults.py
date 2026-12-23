@@ -1,5 +1,12 @@
-"""The ChemDarwin tab's shipped defaults are on the PAGE, not only in the
-widget state a unit test can read.
+"""The ChemDarwin tab's shipped defaults are in the page the dashboard
+builds, not only in a widget object a unit test holds.
+
+What the instrument actually reads: the tab is built by a probe in the
+tree's OWN interpreter and every widget's ``get_state()`` is serialised,
+layout included. That is the page's content and its layout, not a
+screenshot: a box could in principle be present and styled away, so this
+file also asserts that the boxes carrying the defaults are not hidden.
+Pixels are not measured here and the docstring no longer implies they are.
 
 Why this file exists. The land duty refused the bundle's defaults claim
 because the earlier proof read widget objects in-process -- the page could
@@ -8,11 +15,11 @@ comparison (``tests/support/render_equality.py``): the tab is built by the
 probe in the tree's OWN interpreter, and the resulting widget tree carries
 what a person sees.
 
-Red on an ``origin/main`` checkout for the reason it states: the base tab has
-no shipped pre-fill, so ``REPO`` there renders without the first curated rule
-and the first assertion fails. On the branch it passes -- the page carries
-the defaults. A test file added by the bundle is red on the base because it
-is not there yet; here it is also red *on the base tree*, which is stronger.
+Red on the base tree for the reason it states: the tab before this work has
+no shipped pre-fill, so that tree renders without the first curated rule and
+the assertion names it. The base is a PINNED commit, not ``origin/main``:
+once this work is on main, "main lacks the defaults" stops being true and a
+control written against a moving ref would fail for the wrong reason.
 
 An input that would make this fail: ``rules_default_text`` returning nothing,
 or the pre-fill dropped from ``create_tab`` -- the branch render then carries
@@ -21,6 +28,7 @@ no shipped rule in any box's value and the first assertion names it.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -41,11 +49,25 @@ FIRST_RULE = "[c&H1:1]1[c:2]:[c:3]:[c&H1:4]:[c:5]:[c:6]1>>[O:1]=[c:2"
 FORBIDDEN = "[#8]~c~[#8];[#8]~c~[#16]"
 
 
+#: The commit this work branched from: the page BEFORE the shipped
+#: defaults. Pinned, because ``origin/main`` moves -- and the moment this
+#: work lands there, a control that renders ``origin/main`` and asserts the
+#: defaults are absent must fail.
+BASE_COMMIT = "27da1c15d6355421812023edd5b2efb544cec373"
+
+
 def _base_tree(tmp: Path) -> Path:
-    """``origin/main`` as a tree on disk: the page before the package."""
+    """The pinned base commit as a tree on disk."""
+    have = subprocess.run(["git", "cat-file", "-e", BASE_COMMIT + "^{commit}"],
+                          cwd=REPO, capture_output=True)
+    if have.returncode != 0:
+        import pytest
+        pytest.skip(
+            f"the base commit {BASE_COMMIT[:9]} is not in this checkout "
+            f"(a shallow clone): the before-page cannot be rendered here")
     base = tmp / "base"
     base.mkdir()
-    proc = subprocess.run(["git", "archive", "origin/main"],
+    proc = subprocess.run(["git", "archive", BASE_COMMIT],
                   capture_output=True, text=False, cwd=REPO, check=True)
     subprocess.run(["tar", "-x", "-C", str(base)],
                    input=proc.stdout, check=True)
@@ -66,6 +88,17 @@ def test_the_rendered_page_carries_the_shipped_smarts_defaults(tmp_path):
                             ctx=ctx, cwd=here)
     assert FIRST_RULE in rendered, "the shipped first rule is not on the page"
     assert FORBIDDEN in rendered, "the forbidden patterns are not on the page"
+    # Present AND not styled away: a default in a box with
+    # ``display: none`` is not something a person can read or edit.
+    for row in json.loads(rendered):
+        value = str(row.get("state", {}).get("value", ""))
+        if FIRST_RULE in value or FORBIDDEN in value:
+            layout = row.get("state", {}).get("layout") or {}
+            display = (layout.get("state", {}) if isinstance(layout, dict)
+                       else {}).get("display")
+            assert display != "none", (
+                f"the box at {row.get('path')} carries the defaults but "
+                f"is hidden")
 
 
 def test_the_base_page_cannot_show_the_shipped_defaults(tmp_path):
@@ -82,6 +115,7 @@ def test_the_base_page_cannot_show_the_shipped_defaults(tmp_path):
         rendered = eq.render(base, module=MODULE, factory=FACTORY,
                             ctx=ctx, cwd=here)
     assert FIRST_RULE not in rendered, \
-        "the base page already shows the shipped rule -- the package measures nothing"
+        "the pinned base page already shows the shipped rule -- then this "\
+        "work measures nothing"
     assert FORBIDDEN not in rendered, \
         "the base page already shows the forbidden patterns"

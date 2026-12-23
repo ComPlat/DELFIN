@@ -103,6 +103,38 @@ CASES = [
 ]
 
 
+
+#: Where the lifted engine deliberately answers DIFFERENTLY, and why.
+#: Before the lift the engine counted five of its eight rejection reasons,
+#: so a call whose products were ALL dropped by the ring filter or all
+#: failed sanitisation raised "Reaction SMARTS produced no products." -- a
+#: false statement to the person at the dashboard, who had produced
+#: products and watched them be filtered. Those reasons are counted now and
+#: the message names them. The difference is pinned here, case by case, so
+#: this file still fails on any change that is NOT one of these.
+INTENDED_DIFFERENCES = {
+    ("C1CCCCC1", "[CH2:1]>>[CH:1]=O", (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 6 unsanitisable."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]c1ccccc1",
+     (("max_growth_factor", 2.0),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]C1CC1", (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]c1ccccc1",
+     (("keep_rings", True), ("max_growth_factor", 4.0))):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("C1CCCCC1",
+     "[CH2:1]1[CH2:2][CH2:3][CH2:4][CH2:5][CH2:6]1"
+     ">>[cH:1]1[cH:2][cH:3][cH:4][cH:5][cH:6]1",
+     (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 12 by ring count."),
+}
+
 def _require_engine():
     """Fail with the reason, rather than letting the import break collection."""
     if morphing is None:
@@ -151,6 +183,18 @@ def test_the_lifted_engine_answers_as_the_tab_engine_did(seed, rules, kwargs):
     _require_engine()
     before = _answer(_engine_before_the_lift(), seed, rules, **kwargs)
     after = _answer(morphing.apply_rules, seed, rules, **kwargs)
+    intended = INTENDED_DIFFERENCES.get(
+        (seed, rules, tuple(sorted(kwargs.items()))))
+    if intended is not None:
+        was, now = intended
+        assert before == ("raised", "ValueError", was), (
+            f"the pre-lift engine no longer answers {was!r} for {seed!r} "
+            f"with {kwargs!r}: it answers {before}")
+        assert after == ("raised", "ValueError", now), (
+            f"the lifted engine was expected to answer {now!r} for "
+            f"{seed!r} with {kwargs!r} -- the counted rejection reason -- "
+            f"but answers {after}")
+        return
     assert before == after, (
         f"the lifted engine answers differently for {seed!r} with {kwargs!r}:\n"
         f"  before the lift: {before}\n  after the lift:  {after}")
