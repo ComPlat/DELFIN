@@ -33,17 +33,16 @@ import os
 import shutil
 import subprocess
 
+from . import provider_table as _provider_table
+
 #: The flag of the CLI backend's command line (api_client.CLIClient) that an
 #: older program does not know.
 CLI_REQUIRED_FLAG = "--include-hook-events"
 CLI_PROGRAM = "claude"
 
 #: Key name, provider id, label -- for the providers a key connects.
-KEYED_PROVIDERS = (
-    ("KIT_TOOLBOX_API_KEY", "kit", "KIT Toolbox"),
-    ("OPENAI_API_KEY", "openai", "OpenAI"),
-    ("ANTHROPIC_API_KEY", "claude", "API"),
-)
+#: Derived from the one provider table, in the order a person is offered them.
+KEYED_PROVIDERS = _provider_table.keyed_providers()
 
 _HELP_CACHE: dict[tuple[str, int], str] = {}
 
