@@ -72,6 +72,11 @@ from typing import Any, Optional, Sequence
 
 from .benchmark import EvaluationFailed, run_arm
 
+#: QED and heavy-atom count per SMILES, shared by fitness() and
+#: behaviour(). Bounded, so a long campaign cannot grow it without end.
+_QED_MEMO: dict[str, tuple[float, int]] = {}
+_QED_MEMO_LIMIT = 50000
+
 __all__ = [
     "ARCHIVE_ABLATION",
     "ARCHIVE_DRIVEN",
@@ -136,6 +141,27 @@ def _mol(smiles: str):
     return mol_from_smiles(smiles)
 
 
+def _qed_and_atoms(smiles: str) -> tuple[float, int]:
+    """The molecule's QED and heavy-atom count, computed once per SMILES.
+
+    fitness() and behaviour() both need the same two numbers, and both
+    computed them again: measured at budget 3 (seed 1), the archive arm
+    computed RDKit's QED eleven times for three evaluations, because the
+    validity filter, the fitness and two archive insertions each recomputed
+    it. The memo is sound because both are pure functions of the SMILES.
+    """
+    from rdkit.Chem import QED
+    known = _QED_MEMO.get(smiles)
+    if known is not None:
+        return known
+    mol = _mol(smiles)
+    if mol is None:
+        raise EvaluationFailed(f"{smiles!r} is not a molecule")
+    answer = (float(QED.qed(mol)), mol.GetNumHeavyAtoms())
+    if len(_QED_MEMO) < _QED_MEMO_LIMIT:
+        _QED_MEMO[smiles] = answer
+    return answer
+
 def fitness(smiles: str) -> float:
     """QED x a triangular peak at 10 heavy atoms; higher is better.
 
@@ -145,13 +171,9 @@ def fitness(smiles: str) -> float:
     by optimising one coordinate alone, which is what makes the archive's
     niches cost something to fill.
     """
-    from rdkit.Chem import QED
-    mol = _mol(smiles)
-    if mol is None:
-        raise EvaluationFailed(f"{smiles!r} is not a molecule")
-    n = mol.GetNumHeavyAtoms()
+    q, n = _qed_and_atoms(smiles)
     size_score = max(0.0, 1.0 - abs(n - 10) / 10.0)
-    return float(QED.qed(mol)) * size_score
+    return q * size_score
 
 
 def behaviour(smiles: str) -> tuple[int, int]:
@@ -161,12 +183,7 @@ def behaviour(smiles: str) -> tuple[int, int]:
     a named behaviour space is a number about nothing.  Raises
     EvaluationFailed for a non-molecule, like :func:`fitness`.
     """
-    from rdkit.Chem import QED
-    mol = _mol(smiles)
-    if mol is None:
-        raise EvaluationFailed(f"{smiles!r} is not a molecule")
-    n = mol.GetNumHeavyAtoms()
-    q = float(QED.qed(mol))
+    q, n = _qed_and_atoms(smiles)
     ai = next((i for i, e in enumerate(ATOM_EDGES) if n < e), N_ATOM_BINS - 1)
     qi = next((i for i, e in enumerate(QED_EDGES) if q < e), len(QED_EDGES))
     return (ai, qi)
@@ -211,12 +228,7 @@ class MoleculeDomain:
         return rng.choice(self.seed_smiles)
 
     def evaluate(self, candidate: str) -> float:
-        if candidate in self._cache:
-            known = self._cache[candidate]
-        else:
-            self.physical_evaluations += 1
-            known = self._measure(candidate)
-            self._cache[candidate] = known
+        known = self._cached_measure(candidate)
         if known is None:
             raise EvaluationFailed(
                 f"{candidate!r} is invalid: not a molecule or more than "
@@ -237,13 +249,32 @@ class MoleculeDomain:
             return None
         return fitness(smiles)
 
+    def _cached_measure(self, smiles: str) -> Optional[float]:
+        """The cache and the physical counter, for EVERY caller.
+
+        valid() asked _measure directly, so a validity check computed the
+        full fitness outside the cache and outside physical_evaluations.
+        Measured at budget 3 (seed 1): the archive arm reported three
+        physical evaluations while computing the descriptor eleven times,
+        so the number meant to compare the arms' real work left out the
+        work that differs most between them.
+        """
+        if smiles in self._cache:
+            return self._cache[smiles]
+        self.physical_evaluations += 1
+        value = self._measure(smiles)
+        self._cache[smiles] = value
+        return value
+
     def valid(self, smiles: str) -> bool:
         """Whether *smiles* passes the shared validity filter.
 
         Used by the operators' proposals; kept on the domain so "the same
-        validity filters" names ONE definition, not four copies.
+        validity filters" names ONE definition, not four copies. It goes
+        through the same cache and the same counter as a scored
+        evaluation: the chemistry a validity check computes is real work.
         """
-        return self._measure(smiles) is not None
+        return self._cached_measure(smiles) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -729,13 +760,26 @@ class RandomNeighbourhoodStrategy:
         self.pool = int(pool)
         self.reporting = QDArchive()
         self._seen: list[str] = []
+        self._frozen = False
 
     def begin_arm(self) -> None:
         self.reporting = QDArchive()
         self._seen = []
+        self._frozen = False
 
     def observe(self, candidate: str, fitness_value: float) -> None:
+        """Report the candidate; grow the prior only before it is used.
+
+        The sampling population is the molecules this arm was given
+        BEFORE it started sampling, at most ``pool`` of them. Measured
+        before this: observe() appended every candidate the arm ever saw,
+        including its own discoveries, so the "frozen" control drifted
+        with the search it was supposed to be compared against, and
+        ``pool`` had no reader at all.
+        """
         self.reporting.add(candidate, float(fitness_value))
+        if self._frozen or len(self._seen) >= self.pool:
+            return
         if candidate not in self._seen:
             self._seen.append(candidate)
 
@@ -745,6 +789,9 @@ class RandomNeighbourhoodStrategy:
         # visited set -- NOT over the best or the niches), one edit, and
         # if even that fails, resample from the prior unchanged.  The
         # distribution never adapts: that is the frozen part.
+        # From the first draw on, the prior is fixed: a discovery made
+        # after sampling began does not enter the distribution.
+        self._frozen = True
         base = rng.choice(self._seen) if self._seen else parent
         child = GraphEdit().propose(base, rng, self.domain)
         if child is None:
