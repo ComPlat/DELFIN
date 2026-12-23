@@ -65,6 +65,11 @@ from .space import (
 #: declaration drives the run rather than standing beside it.
 DEFAULT_RUN_SEEDS: tuple[str, ...] = ("CCO", "c1ccccc1", "CC(=O)O", "CCCO")
 
+#: The molecules the run route starts from when no manifest declares its
+#: own. With --manifest, comparison.initial_candidates replaces these: the
+#: declaration drives the run rather than standing beside it.
+DEFAULT_RUN_SEEDS: tuple[str, ...] = ("CCO", "c1ccccc1", "CC(=O)O", "CCCO")
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
