@@ -72,32 +72,37 @@ def run_cli(argv: list[str]) -> int:
                        # by the calculation policy and killed at the bound.
                        oracle_options={"gate": _policy_gate,
                                        "timeout_s": _wall_limit()})
+    registered: list[str] = []
     try:
-        # Registered inside the try so a rule file's refusals — a path that
-        # does not exist, a malformed line, a duplicate operator name — reach
-        # the command line's answer like every other argument mistake.
-        registered: list[str] = []
-        if args.rules:
-            from .rules import register_rule_file
-            registered = register_rule_file(args.rules)
-        run = Run(config)
-    except (KeyError, ValueError) as exc:
-        # A name the registry does not hold (KeyError) or a value the config
-        # refuses (ValueError: a negative budget) is an argument mistake, and
-        # a person typing one gets the command line's answer, not a traceback.
-        # ``parser.error`` prints the message and exits 2, which is what argu-
-        # ment errors already do here, so a script sees one shape.
-        parser.error(exc.args[0] if exc.args else str(exc))
-    # Created only once the arguments were accepted: a refused command line
-    # leaves no empty directory behind.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    try:
+        try:
+            # Registered inside the try so a rule file's refusals — a path
+            # that does not exist, a malformed line, a duplicate operator
+            # name — reach the command line's answer like every other
+            # argument mistake.
+            if args.rules:
+                from .rules import register_rule_file
+                registered = register_rule_file(args.rules)
+            run = Run(config)
+        except (KeyError, ValueError) as exc:
+            # A name the registry does not hold (KeyError) or a value the
+            # config refuses (ValueError: a negative budget) is an argument
+            # mistake, and a person typing one gets the command line's
+            # answer, not a traceback. ``parser.error`` prints the message
+            # and exits 2, which is what argument errors already do here,
+            # so a script sees one shape.
+            parser.error(exc.args[0] if exc.args else str(exc))
+        # Created only once the arguments were accepted: a refused command
+        # line leaves no empty directory behind.
+        out_dir.mkdir(parents=True, exist_ok=True)
         record = run.execute()
     finally:
         # Registered FOR THIS RUN, as the flag says. The registry is
-        # process-global, so without this a second run in the same
-        # process -- a test, a notebook, a dashboard session -- silently
-        # kept the first run's rule operators even with no --rules at all.
+        # process-global, so without this a second run in the same process
+        # -- a test, a notebook, a dashboard session -- silently kept the
+        # first run's rule operators even with no --rules at all. The
+        # cleanup covers the refusals too: parser.error raises SystemExit
+        # after the file was registered, and an unknown oracle left all 18
+        # of its operators in the registry for whatever ran next.
         if registered:
             from .registry import unregister_operator
             for name in registered:
