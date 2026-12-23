@@ -94,7 +94,7 @@ def test_delfin_step_gets_a_partition_a_time_and_its_memory(fake_sbatch, tmp_pat
 
     assert cli_step._submit_step_slurm(args, 40, {"maxcore": 6000}) == 0
 
-    script = (tmp_path / "delfin-orca_sp_slurm.sh").read_text()
+    script = next((tmp_path.parent / ".delfin-submissions").glob("delfin-orca_sp_*/delfin-orca_sp_slurm.sh")).read_text()
     assert "#SBATCH --threads-per-core=1" in script, "40 cores, not 20 cores and their threads"
     assert "#SBATCH --time=2-00:00:00" in script
     assert "#SBATCH --mem=240000M" in script

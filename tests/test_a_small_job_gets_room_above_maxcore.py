@@ -19,6 +19,7 @@ more; above eight cores PAL x maxcore, as before. One rule
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import pytest
 import test_a_job_from_the_command_line_is_placed_like_one_from_the_dashboard as _placed
@@ -75,7 +76,9 @@ def test_delfin_step_asks_what_the_dashboard_asks(fake_sbatch, tmp_path):
     args = argparse.Namespace(step_name="orca_sp", geometry=None, work_dir=str(tmp_path),
                               slurm_time="2h")
     assert cli_step._submit_step_slurm(args, 2, {"maxcore": 3000}) == 0
-    script = (tmp_path / "delfin-orca_sp_slurm.sh").read_text()
+    script_path = Path(fake_sbatch["calls"][-1][-1])
+    assert not script_path.is_relative_to(tmp_path)
+    script = script_path.read_text()
     assert f"#SBATCH --mem={job_memory_mb(2, 3000)}M" in script
     assert "#SBATCH --mem=8000M" in script
 

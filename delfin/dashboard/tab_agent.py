@@ -3937,28 +3937,7 @@ _AGENT_PAGE_JS = """
             e.stopPropagation();
         }, {capture: true, passive: true});
 
-        // The look of a molecule comes from the global viewer settings,
-        // carried on the card (data-mol3d-style, data-mol3d-config); the
-        // inline card and its fullscreen view both read it here, so the
-        // two differ only in size. A style is applied AFTER the model is
-        // added: 3Dmol's setStyle on an empty viewer styles no atoms, and
-        // the model then draws in the library default (thin lines).
-        var FALLBACK_STYLE = {stick: {radius: 0.12}, sphere: {scale: 0.22}};
-        function lookOf(card) {
-            if (!card.__delfinMol3DStyle) {
-                var st = card.getAttribute('data-mol3d-style');
-                if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
-            }
-            if (!card.__delfinMol3DConfig) {
-                var cf = card.getAttribute('data-mol3d-config');
-                if (cf) { try { card.__delfinMol3DConfig = JSON.parse(cf); } catch (e) {} }
-            }
-            var config = {};
-            var src = card.__delfinMol3DConfig || {backgroundColor: 'white'};
-            for (var k in src) config[k] = src[k];
-            return {style: card.__delfinMol3DStyle || FALLBACK_STYLE,
-                    config: config};
-        }
+        /* DELFIN_BIO_CHAT_STYLE */
 
         function build(card, stage) {
             var data = card.getAttribute('data-mol3d') || '';
@@ -3994,6 +3973,8 @@ _AGENT_PAGE_JS = """
             }
             var look = lookOf(card);
             var viewer = $3Dmol.createViewer(stage, look.config);
+            var bioText = card.getAttribute('data-mol3d-bio');
+            if (bioText) card.__delfinMol3DBio = JSON.parse(bioText);
             if (fmt === 'cube') {
                 viewer.addModel(data, 'cube');
                 viewer.setStyle({}, look.style);
@@ -4031,6 +4012,8 @@ _AGENT_PAGE_JS = """
             card.__delfinMol3DTitle = label;
             card.removeAttribute('data-mol3d');
             card.__delfinViewer = viewer;
+            wireBio(card, viewer);
+            if (card.__delfinMol3DBio) viewer.render();
             wireFullscreen(card, viewer, frames, iso);
             return true;
         }
@@ -4142,6 +4125,11 @@ _AGENT_PAGE_JS = """
                     v2.addModel(txt, f2 || 'xyz');
                     v2.setStyle({}, look.style);
                 }
+                if (card.__delfinMol3DBio) {
+                    var bioControls = card.querySelector('.delfin-bio-controls');
+                    if (bioControls) bar.appendChild(bioControls.cloneNode(true));
+                    wireBio(card, v2, bar);
+                }
                 v2.zoomTo();
                 if (f2 !== 'cube') v2.zoom(1.25);
                 v2.render();
@@ -4184,7 +4172,10 @@ _AGENT_PAGE_JS = """
         }
         function keyOf(stage, card) {
             var d = card.getAttribute('data-mol3d') || '';
-            return (stage.id || '') + '|' + d.length + '|' + hashOf(d);
+            var configuration = (card.getAttribute('data-mol3d-bio') || '') + '|'
+                + (card.getAttribute('data-mol3d-fmt') || '') + '|'
+                + (card.getAttribute('data-mol3d-style') || '');
+            return (stage.id || '') + '|' + d.length + '|' + hashOf(d) + '|' + hashOf(configuration);
         }
         function release(kept) {
             var cv = kept.stage.querySelector('canvas');
@@ -4227,11 +4218,14 @@ _AGENT_PAGE_JS = """
                 card.__delfinMol3DData = kept.data;
                 card.__delfinMol3DTitle = kept.title;
                 card.__delfinMol3DStyle = kept.style;
+                card.__delfinMol3DBio = kept.bio;
+                card.__delfinMol3DBioState = kept.bioState;
                 card.__delfinViewerData = kept.data;
                 if (kept.frames > 1) {
                     wireTrajectory(card, kept.stage, kept.viewer, kept.frames);
                 }
                 wireFullscreen(card, kept.viewer, kept.frames, kept.iso);
+                wireBio(card, kept.viewer);
                 try { kept.viewer.resize(); kept.viewer.render(); } catch (e) {}
                 kept.gone = 0;
                 kept3d.splice(i, 1);
@@ -4280,6 +4274,8 @@ _AGENT_PAGE_JS = """
                             data: card.__delfinMol3DData || card.__delfinViewerData,
                             title: card.__delfinMol3DTitle,
                             style: card.__delfinMol3DStyle,
+                            bio: card.__delfinMol3DBio,
+                            bioState: card.__delfinMol3DBioState,
                             frames: parseInt(card.getAttribute('data-mol3d-frames') || '1', 10),
                             iso: parseFloat(card.getAttribute('data-mol3d-iso') || '0.02'),
                             gone: 0
@@ -4669,6 +4665,9 @@ _AGENT_PAGE_JS = """
         });
     })();
 """
+
+from .bio_viewer import CHAT_STYLE_JS as _BIO_CHAT_STYLE_JS  # noqa: E402
+_AGENT_PAGE_JS = _AGENT_PAGE_JS.replace("/* DELFIN_BIO_CHAT_STYLE */", _BIO_CHAT_STYLE_JS)
 
 
 def _agent_workspace_from_launch(launch_cwd: str, fallback) -> "Path":
