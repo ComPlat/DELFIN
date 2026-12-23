@@ -496,6 +496,12 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
 
     exhausted = False
     while meter.uses < meter.budget and not exhausted:
+        # What the meter had already charged before this proposal: a
+        # strategy that measures THROUGH the meter while proposing has paid
+        # for its failed attempt already, and charging it again spent one
+        # call more than the budget allows (measured: over_budget_calls=1
+        # for a strategy that never exceeded it).
+        uses_before = meter.uses
         try:
             candidate = strategy.mutate(current, rng=rng, problem=meter)
         except BudgetExhausted:
@@ -515,11 +521,14 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
             # equal-spend rule reads.  (The evaluate() failure path below
             # needs no such charge: the meter counted that call already.)
             n_failed += 1
-            try:
-                meter.evaluate(current)
-            except BudgetExhausted:
-                exhausted = True
-                break
+            if meter.uses == uses_before:
+                # Nothing was charged while proposing, so the attempt is
+                # still unpaid: re-measure the incumbent.
+                try:
+                    meter.evaluate(current)
+                except BudgetExhausted:
+                    exhausted = True
+                    break
             continue
         try:
             fitness = meter.evaluate(candidate)
