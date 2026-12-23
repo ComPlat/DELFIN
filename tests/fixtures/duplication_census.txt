@@ -149,7 +149,7 @@ clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_rea
 clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
 clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
 clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
-clone-size	65	delfin/dashboard/tab_chemdarwin.py::check_forbidden_patterns|delfin/dashboard/tab_chemdarwin.py::check_protected_patterns
+clone-size	65	delfin/chemdarwin/morphing.py::check_forbidden_patterns|delfin/chemdarwin/morphing.py::check_protected_patterns
 clone-size	63	delfin/dashboard/structure_editor.py::build._structure_fingerprint|delfin/dashboard/tab_orca_builder.py::create_tab._input_structure_elements
 clone-size	62	delfin/agent/api_client.py::_DocToolExecutor._execute_history_get|delfin/agent/api_client.py::_DocToolExecutor._execute_history_search
 clone-size	61	delfin/reporting/delfin_collector.py::_extract_orca_input_job_text|delfin/reporting/delfin_collector.py::_extract_orca_output_job_text
