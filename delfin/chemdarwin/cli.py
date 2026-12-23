@@ -39,6 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    run.add_argument("--operators", nargs="+", default=None, metavar="NAME",
+                     help="operators this run may draw from (default: every "
+                          "registered one that fits the parent budget). "
+                          "Names an arity-3 operator such as "
+                          "morphing:ruleset, which the default set skips.")
     return parser
 
 
@@ -53,6 +58,7 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       operators=args.operators,
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
                        # measurement never lands in the checkout the command
