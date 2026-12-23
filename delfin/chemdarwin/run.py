@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
-from .archive import NicheMap, descriptor_axes
+from .archive import SUPPORTED_AXES, NicheMap, descriptor_axes
 from .molecule import canonical
 from .oracles import BudgetedOracle
 from .registry import (
@@ -134,6 +134,15 @@ class RunConfig:
                  archive_bins: int | list[int] | None = None,
                  operators: list[str] | None = None) -> None:
         self.seed = int(seed)
+        if self.seed < 0:
+            # RDKit reads a negative embedding seed as "use randomness",
+            # so a run with --seed -1 was accepted and then produced a
+            # different number and different evidence on every call --
+            # against the same-input-same-seed guarantee this run makes.
+            raise ValueError(
+                f"the run seed must not be negative (got {self.seed}): a "
+                f"negative seed makes RDKit embed at random and the run "
+                f"stops being reproducible")
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
@@ -151,13 +160,26 @@ class RunConfig:
         # for the shipped operator set (heavy-atom count separates the
         # reachable molecules; the paper's own descriptors are masses and
         # logP-like axes -- any named axis of `descriptor_axes` works).
-        # 32 cells of one heavy atom each spans the molecules the shipped
-        # operators can build from the route's seeds (up to the 24-atom
-        # crossover products) and leaves the rest of the grid visibly
-        # empty -- this span is this package's stated choice, not the
-        # paper's: the paper grids masses, not atom counts.
+        # 32 cells of one heavy atom each. It does NOT span everything the
+        # shipped operators can build: measured at budget 48, repeated
+        # biaryl couplings reach 42, 36 and 48 heavy atoms and 8, 2 and 9
+        # measurements land outside the grid at seeds 1, 2 and 3 (counted
+        # as off_grid, never as a cell). The grid is this package's stated
+        # choice of WHERE it maps, not a claim to cover the reachable set;
+        # the paper grids masses, not atom counts.
         self.archive_axes = (tuple(archive_axes) if archive_axes else
                              ("heavy_atoms",))
+        unknown_axes = [name for name in self.archive_axes
+                        if name not in SUPPORTED_AXES]
+        if unknown_axes:
+            # An unknown axis used to RUN: descriptor_axes returned None
+            # for every molecule, so the budget was spent and the report
+            # called a 0/32 map "not found under these rules and this
+            # budget" instead of naming the typo.
+            raise ValueError(
+                f"unknown archive axis {unknown_axes[0]!r}; the axes this "
+                f"grid can be built on are "
+                f"{', '.join(SUPPORTED_AXES)}")
         self.archive_bins = (ARCHIVE_BINS_DEFAULT if archive_bins is None
                              else archive_bins)
         # Which operators a run may draw from. ``None`` — the default every
@@ -450,26 +472,39 @@ class Run:
                         # The region was PROPOSED again and lost to what
                         # already lives there -- per-cell evidence.
                         self.archive.note_binned(coords, "duplicate")
+                    # The siblings the draw passed over are evidence
+                    # about THEIR cells whether or not the pick itself
+                    # was new: this branch returned before counting them,
+                    # so one known pick beside a novel sibling left that
+                    # sibling's cell with no record of being reached.
+                    self._note_unselected(outcome.candidates, pick)
                 continue
             known.add(pick.smiles)
             if self.archive is not None:
                 self._count("children")
-                # Valid siblings the draw did not pick still fell in a
-                # cell: they were proposed there and discarded, which is
-                # per-cell evidence the run-wide counts cannot show.
-                for sibling in outcome.candidates:
-                    if sibling.smiles == pick.smiles:
-                        continue
-                    s_coords = descriptor_axes(sibling.smiles,
-                                               self.archive.axes)
-                    if s_coords is not None and \
-                            self.archive.cell_of(s_coords) >= 0:
-                        self.archive.note_binned(s_coords,
-                                                 "describable_unselected")
+                self._note_unselected(outcome.candidates, pick)
             bred_from.setdefault(pick.smiles,
                                  [parent.smiles for parent in choice])
             children.append(pick)
         return (children, proposed, [p.smiles for p in parents], bred_from)
+
+    def _note_unselected(self, candidates: list[Candidate],
+                         pick: Candidate) -> None:
+        """Per-cell evidence for the valid siblings the draw did not take.
+
+        They were proposed INTO their cells and discarded, which the
+        run-wide counts cannot show. One call site for both outcomes of
+        the draw, so a duplicate pick cannot swallow the siblings' record.
+        """
+        if self.archive is None:
+            return
+        for sibling in candidates:
+            if sibling.smiles == pick.smiles:
+                continue
+            s_coords = descriptor_axes(sibling.smiles, self.archive.axes)
+            if s_coords is not None and \
+                    self.archive.cell_of(s_coords) >= 0:
+                self.archive.note_binned(s_coords, "describable_unselected")
 
     def _score_generation(self, index: int, children: list[Candidate],
                           proposed: int, parents: list[str],
@@ -532,6 +567,12 @@ class Run:
             # oracle call failed or was unavailable has no score to place
             # and cannot get here.
             coords = descriptor_axes(candidate.smiles, self.archive.axes)
+            if candidate.provenance == ("seed",):
+                # Every successfully MEASURED seed, which is what the
+                # field claims to count: counting it inside the placement
+                # branch reported seeds_scored=0 for a run whose seed
+                # measured fine but fell outside the grid.
+                self._count("seed_scored")
             if coords is None:
                 self._count("undescribable")
             elif self.archive.cell_of(coords) < 0:
@@ -540,11 +581,6 @@ class Run:
                 self._count("off_grid")
             else:
                 self._count("scored")
-                if candidate.provenance == ("seed",):
-                    # Provenance, not arithmetic: a child that fell off the
-                    # grid is in `children` but not in `scored`, so
-                    # `scored - children` would understate the seeds.
-                    self._count("seed_scored")
                 self.archive.add(candidate, coords, value)
         return True
 

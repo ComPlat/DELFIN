@@ -231,20 +231,27 @@ def _distances(adj: dict[int, set[int]], src: int) -> dict[int, int]:
 
 
 def _shortest_path(adj: dict[int, set[int]], src: int, dst: int) -> list[int]:
-    """Deterministic shortest path: smallest index at every tie."""
-    dist = _distances(adj, src)
-    if dst not in dist:
+    """The lexicographically smallest shortest path, as the record claims.
+
+    Distances are taken from the DESTINATION and the walk goes forward from
+    the source, taking the smallest next atom that stays on a shortest
+    path. Walking backward from the acceptor and taking the smallest index
+    each time minimises the indices in reverse order, which is a different
+    path: for the equal-length pair [0, 1, 4, 5] and [0, 3, 2, 5] it
+    returned the second, while the evidence contract promises the first.
+    """
+    back = _distances(adj, dst)
+    if src not in back:
         return []
-    path = [dst]
-    node = dst
-    while node != src:
+    path = [src]
+    node = src
+    while node != dst:
         candidates = [n for n in adj[node]
-                      if dist.get(n) == dist[node] - 1]
+                      if back.get(n) == back[node] - 1]
         if not candidates:
             return []
         node = min(candidates)
         path.append(node)
-    path.reverse()
     return path
 
 
@@ -415,8 +422,15 @@ def _conformers_within_window(rows, window=LOW_ENERGY_WINDOW_KCAL):
     """
     if not rows:
         return []
-    lowest = min(row["energy_kcal"] for row in rows)
-    return [row for row in rows
+    # A conformer whose minimisation did not converge is not a minimum: its
+    # energy may not define the window either, so it is dropped BEFORE the
+    # lowest energy is taken. Rows that say nothing about convergence (the
+    # fabricated rows this rule is proven on) count as converged.
+    settled = [row for row in rows if row.get("converged", True)]
+    if not settled:
+        return []
+    lowest = min(row["energy_kcal"] for row in settled)
+    return [row for row in settled
             if row["departure_deg"] is not None
             and row["energy_kcal"] - lowest <= window]
 
@@ -496,25 +510,44 @@ def backbone_twist(smiles: str, mol: "Chem.Mol | None" = None, *,
                 "backbone_twist", None,
                 f"the {FORCE_FIELD} force field refused conformer {cid}",
                 {"path": list(path)})
-        field.Minimize(maxIts=_MAX_ITERS)
+        # Minimize returns 0 when the force field converged and 1 when it
+        # ran out of iterations. Ignoring it let a conformer that exhausted
+        # all 500 iterations contribute its energy and its twist, and even
+        # win the minimum, while the record said nothing.
+        converged = int(field.Minimize(maxIts=_MAX_ITERS)) == 0
         energy = float(field.CalcEnergy())
         conf = mol_h.GetConformer(cid)
         angles = []
+        undefined = []
         for _k, _i1, _i2, (i0, i1, i2, i3) in quads:
             angle = _dihedral_degrees(conf, i0, i1, i2, i3)
+            if angle is None:
+                undefined.append([int(i0), int(i1), int(i2), int(i3)])
             angles.append(angle)
-        usable = [a for a in angles if a is not None]
+        # The backbone twist is the LARGEST departure over the junctions,
+        # so dropping an undefined one understates it: a junction that
+        # cannot be measured could be the twisted one. Such a conformer
+        # reports no departure at all, and names the junctions it failed.
+        complete = angles and all(a is not None for a in angles)
         per_conformer.append({
             "conformer": int(cid),
             "energy_kcal": energy,
-            "departure_deg": max(usable) if usable else None,
+            "converged": converged,
+            "departure_deg": max(angles) if complete else None,
+            **({"undefined_junctions": undefined} if undefined else {}),
         })
     kept = _conformers_within_window(per_conformer)
     if not kept:
+        if not any(row["converged"] for row in per_conformer):
+            return DescriptorResult(
+                "backbone_twist", None,
+                f"no conformer converged within {_MAX_ITERS} iterations "
+                f"of {FORCE_FIELD}",
+                {"path": list(path), "conformer_twists_deg": per_conformer})
         return DescriptorResult(
             "backbone_twist", None,
-            "no kept conformer has a measurable junction dihedral",
-            {"path": list(path)})
+            "no converged conformer has every junction dihedral defined",
+            {"path": list(path), "conformer_twists_deg": per_conformer})
     chosen = min(kept, key=lambda row: (row["departure_deg"], row["conformer"]))
     evidence = {
         "path": list(path),
