@@ -35,7 +35,7 @@ def test_a_leg_that_is_not_a_distance_takes_the_push_off_the_field():
 def test_and_the_three_come_back_when_the_legs_are_distances_again():
     body = _refresh()
     after = body.split('else')[1] if 'else' in body else body
-    for one in ('push with a force', 'walk the value', 'pull along the arrows'):
+    for one in ('push with a force', 'walk the value', 'ramp the arrows'):
         assert one in body, one
 
 

@@ -2245,7 +2245,9 @@ def test_how_hard_the_hand_pulls_is_the_users_to_set():
     # handed its parameters so a reload keeps the feel the user set.
     source = SUBMIT_SOURCE
     assert 'submit_pull_slider = widgets.FloatSlider(' in source
-    assert "description='Pull'" in source
+    # Named Grip: "Pull" also named the arrows press, the hand, a Hold mode
+    # and a scan mode, so the slider has a name of its own.
+    assert "description='Grip'" in source
     assert 'submit_pull_slider.observe(on_submit_pull_changed' in source
     # Handed over with the parameters, moved by hand, and re-sent when the
     # budget goes on or off -- the page's hand has a ceiling exactly while

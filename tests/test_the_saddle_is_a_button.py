@@ -805,9 +805,12 @@ def test_one_press_of_the_real_button_walks_climbs_and_draws_it_once():
     assert len(gfn.atom_lines(written[0])) == 16
     # Which Undo takes back whole: two structures went in and one came out,
     # and halfway back is not a place anyone asked for.
+    # Marking each end is an action of its own (Undo takes a mark back), so
+    # the two marks are the steps before it -- and the chain is still one.
     history = state.get('history') or []
-    assert len(history) == 1, history
-    assert history[-1].get('what') == 'the path and the climb', history[-1]
+    assert [one.get('what') for one in history] == [
+        'marking the beginning', 'marking the end',
+        'the path and the climb'], history
 
 
 def test_a_run_that_did_not_converge_is_still_told_what_it_reached():

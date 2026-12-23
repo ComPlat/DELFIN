@@ -80,6 +80,13 @@ class MapPanel:
                      'relax everything else at each, and draw the energies. '
                      'A click on a cell puts that geometry into the box.'),
             layout=widgets.Layout(width='130px', height='30px', display='none'))
+        #: What the press needs and is one setting short of: two armed legs
+        #: under xtb with the scan set to push or to ramp the arrows.  Said
+        #: on the row, in place of the press, so the map is found without
+        #: knowing the scan mode behind the cog decides it.
+        self.hint = widgets.HTML(
+            "<i>Two coordinates armed: set the scan (cog) to 'walk the value' "
+            'to map them.</i>', layout=widgets.Layout(display='none'))
         self.caption = widgets.HTML()
         self.grid = widgets.GridBox()
         self.close = widgets.Button(description='Hide the map', icon='times',
@@ -108,9 +115,13 @@ class MapPanel:
             return
         state = h['state']
         running = bool(state.get('map_run'))
-        shown = running or (can_map(h['legs'](), h['settings']()[0], h['how']())
-                            and bool(h['xyz']()))
+        legs, method, how = h['legs'](), h['settings']()[0], h['how']()
+        shown = running or (can_map(legs, method, how) and bool(h['xyz']()))
         self.button.layout.display = '' if shown else 'none'
+        # One setting short of a map: the same legs walked by their values.
+        short = (not shown and str(how) != 'hold' and bool(h['xyz']())
+                 and can_map(legs, method, 'hold'))
+        self.hint.layout.display = '' if short else 'none'
         self.button.description = 'Stop' if running else 'Map the two'
         self.button.icon = 'stop' if running else 'th'
 
