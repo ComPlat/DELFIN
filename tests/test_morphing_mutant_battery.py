@@ -237,7 +237,16 @@ def test_parse_rules_label_only_lines_are_dropped():
     but a box with no reaction line still raises — the raise is what a
     mutant removes."""
     _require_morphing()
+    # The documented inline label is CUT, which is what the docstring
+    # promises ("a name:A>>B line keeps its reaction"). This test used to
+    # assert the opposite -- that the label stays -- so it pinned the very
+    # contradiction it was meant to catch: the labelled line went to RDKit
+    # whole and failed to compile.
     assert parse_rules("my rule: [CH3:1]>>[CH3:1]Cl") == [
-                                "my rule: [CH3:1]>>[CH3:1]Cl"]
+        "[CH3:1]>>[CH3:1]Cl"]
+    # An atom map is not a label: the colon inside brackets must survive.
+    assert parse_rules("[CH3:1]>>[CH3:1]Cl") == ["[CH3:1]>>[CH3:1]Cl"]
+    assert parse_rules("[CX4:1][OX2H1:2]>>[CX4:1][NH2:2]") == [
+        "[CX4:1][OX2H1:2]>>[CX4:1][NH2:2]"]
     with pytest.raises(ValueError, match="A>>B format"):
         parse_rules("name only, no reaction")
