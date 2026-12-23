@@ -24,6 +24,13 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review on top of the defaults: a draft runs only lint (see
+    # the `if:` on the heavy jobs below), and the full gate starts the
+    # moment it is marked ready. 20 of 30 open pull requests were drafts on
+    # 2026-12-22, each push started seven shards on the 20 runners the
+    # organisation shares, and a run on main waited 1 h 40 min for a runner.
+    # A draft cannot be merged, so nothing that merges skips the gate.
+    types: [opened, synchronize, reopened, ready_for_review]
   # A merge queue tests the combination it is about to merge on a
   # gh-readonly-queue/main/* ref and waits for every required check there;
   # a workflow without this trigger never reports and the entry times out.
@@ -92,13 +99,18 @@ jobs:
     # The plan is a function of the commit alone, so a re-run of one shard
     # runs the same files.
     name: tests (py3.11, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # A shard is a seventh of the suite (about 15.5 min of tests on
     # 2026-12-15, 18 with collection); 30 leaves room for a runner 1.3x
     # slower, which is measured. The unsharded job needed 60 on 2026-10-15 (#276)
     # after reaching 100 % at 49.5 min. Each test keeps its own 300 s
     # limit (--timeout below), so a hang still fails at once.
-    timeout-minutes: 30
+    # 35 since 2026-12-22: shard 5 was cancelled at 30 min at 89-94 %
+    # three times that day (collection alone took 146 s, the plan assumes
+    # 52 s), until the shard plan is re-weighted.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +140,7 @@ jobs:
         # numpy 2 and nothing would notice a break of the 1.x line.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[agent,docs,dev]" "numpy<2"
+          pip install -e ".[full,dev]" "numpy<2"
 
       # A real xtb for the tests that read its results (conftest.real_xtb;
       # without one they skip). The conda-forge build, pinned to version and
@@ -215,6 +227,9 @@ jobs:
     # is a failure.
     name: tests (py3.11)
     needs: test-shard
+    # Also on a draft, on purpose: there the shards are skipped, so this
+    # check fails ("shards: skipped") and a draft never shows the gate as
+    # passed. A skipped required check would count as passed.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -265,6 +280,7 @@ jobs:
     # skips the real run where no runtime exists; here Docker and Podman
     # are installed, and DELFIN_CONTAINER_REAL turns a missing runtime or
     # image into a failure instead of a skip. One small image, pulled once.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -305,6 +321,7 @@ jobs:
     # installed and DELFIN_OPI_REQUIRED=1 turns a skip for a missing OPI into
     # a failure (tests/conftest.py), so the job cannot pass by not having it.
     # No ORCA binary: the tests parse committed fixtures.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -325,7 +342,9 @@ jobs:
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt pytest pytest-timeout
           # Not constrained: the CI constraints pin numpy<2, OPI needs numpy>=2.2.6.
-          pip install -e ".[orca]"
+          # [chem]: the chemistry stack (ase, and bs4 through voila) these tests
+          # import; it was a core dependency before 1.5.0.
+          pip install -e ".[orca,chem]"
 
       - name: OPI-dependent tests
         env:
@@ -342,6 +361,7 @@ jobs:
     # env), and DELFIN_TOOLCHAIN_REQUIRED turns a missing toolchain into
     # a failure, so the job cannot pass by not having the tools. Every
     # fixture is dependency-free and runs offline.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -396,6 +416,7 @@ jobs:
           tests/test_generalist_tasks_score_the_end_state.py
 
   reference-env:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
     # 3.12.11 build for actions/setup-python (2026-11-15).
@@ -436,7 +457,7 @@ jobs:
         # installs the same command without the extra.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[agent,docs,dev,pymol]" -c env/reference-environment.lock
+          pip install -e ".[full,dev,pymol]" -c env/reference-environment.lock
           python -c "import numpy, rdkit, scipy, openbabel, pymol; print('numpy', numpy.__version__, '| rdkit', rdkit.__version__, '| scipy', scipy.__version__)"
 
       - name: MANTA parity, formula and isomer tests (slow cases included)
@@ -557,7 +578,7 @@ jobs:
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt coverage
-          pip install -e ".[agent,docs,dev]" "numpy<2"
+          pip install -e ".[full,dev]" "numpy<2"
 
       - name: Measure coverage over this shard of the fast suite
         env:
