@@ -43,14 +43,13 @@ BEST = REPO / "delfin/weddell/configs/best_2026_12.env"
 
 @pytest.fixture(autouse=True)
 def fa2t_best_judge_without_crystal_data(monkeypatch, tmp_path):
-    """The shipped best configuration, no local tables, no crystal folder, the switch unset."""
+    """The shipped best configuration with its shipped tables, no crystal folder, the switch unset."""
     monkeypatch.setitem(sys.modules, "ccdc", None)
     for raw in BEST.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
             monkeypatch.setenv(key.strip(), value.strip())
-    monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(tmp_path / "no_tables"))
     monkeypatch.setenv("WEDDELL_CRYSTAL_DIR", str(tmp_path / "no_crystals"))
     monkeypatch.delenv(SWITCH, raising=False)
 
