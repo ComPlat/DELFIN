@@ -190,8 +190,8 @@ def check_connection(transport=None) -> dict:
 
 def _credential(name: str) -> str:
     """The credential store's answer, by NAME. The only route to a secret."""
-    from delfin.agent.credentials import load_credential
-    return load_credential(name) or ""
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name)
 
 
 def _client(transport=None) -> eln_api.Client:

@@ -1066,14 +1066,11 @@ def _provider_key(name: str) -> str:
 
     Mirrors the lookup in delfin/agent/api_client.py so the dashboard's
     provider-availability checks see file-stored keys, not just env-var
-    keys.  Falls back to bare ``os.environ.get`` if the credentials
-    module is unavailable for any reason.
+    keys.  Read through the shared reader, which answers the environment
+    variable if the credentials module is unavailable for any reason.
     """
-    try:
-        from delfin.agent.credentials import load_credential as _lc
-        return _lc(name)
-    except Exception:
-        return os.environ.get(name, "")
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, env_fallback=True)
 
 
 # ---------------------------------------------------------------------------

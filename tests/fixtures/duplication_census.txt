@@ -159,6 +159,7 @@ clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_prev
 family	credential_read	delfin/agent/api_client.py::APIClient.__init__
 family	credential_read	delfin/agent/api_client.py::OpenAIClient.__init__
 family	credential_read	delfin/agent/api_client.py::create_client
+family	credential_read	delfin/agent/credential_read.py::read_credential
 family	credential_read	delfin/agent/credentials.py::adopt_from_environment
 family	credential_read	delfin/agent/credentials.py::held_secret_values
 family	credential_read	delfin/agent/credentials.py::load_credential
@@ -188,7 +189,6 @@ family	credential_read	delfin/agent/web_tools.py::_credential
 family	credential_read	delfin/agent/web_tools.py::_known_secret_values
 family	credential_read	delfin/cli_voila.py::_launch_token
 family	credential_read	delfin/cli_voila.py::main
-family	credential_read	delfin/dashboard/__init__.py::create_dashboard
 family	credential_read	delfin/dashboard/local_runner.py::_delfin_version_string
 family	credential_read	delfin/dashboard/tab_agent.py::create_tab._on_refresh_models
 family	credential_read	delfin/doctor.py::_stored_key

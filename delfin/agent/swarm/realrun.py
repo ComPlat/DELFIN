@@ -275,7 +275,7 @@ def resolve_grants(run_name: str, requested, *, member: str = "",
         table = {}
     if not isinstance(table, dict):
         table = {}
-    from delfin.agent.credentials import load_credential
+    from delfin.agent.credential_read import read_credential
     for name in requested:
         spec = table.get(name)
         why = ""
@@ -303,7 +303,7 @@ def resolve_grants(run_name: str, requested, *, member: str = "",
                         why = (f"{c[:60]} is not a grantable credential (grantable: "
                                + ", ".join(sorted(GRANTABLE_CREDENTIALS)) + ")")
                         break
-                    value = load_credential(c) or ""
+                    value = read_credential(c)
                     if not value:
                         why = f"{c} is not stored for the operator on this host"
                         break
@@ -880,8 +880,8 @@ def run(run_name: str, tid: str) -> dict:
         raise wave.WaveError("no model: name one in realrun.json or in the task")
     key = ""
     if provider in PROVIDER_KEYS:
-        from delfin.agent.credentials import load_credential
-        key = load_credential(PROVIDER_KEYS[provider]) or ""
+        from delfin.agent.credential_read import read_credential
+        key = read_credential(PROVIDER_KEYS[provider])
     repo = Path(st.get("repo") or ".")
     asked, grant_notes = _requested_grants(req)
     grants = resolve_grants(run_name, asked, member=tid, provider_key=key)
@@ -979,13 +979,10 @@ def known_secrets() -> tuple:
     """Every value a real run's harness may hold: each provider's key and
     each grantable credential, as stored for the operator. For redacting a
     text that was made outside :func:`run` (a refusal it raised)."""
-    from delfin.agent.credentials import load_credential
+    from delfin.agent.credential_read import read_credential
     out = []
     for name in (*PROVIDER_KEYS.values(), *GRANTABLE_CREDENTIALS):
-        try:
-            value = load_credential(name) or ""
-        except Exception:
-            value = ""
+        value = read_credential(name)
         if value:
             out.append(value)
     return tuple(out)

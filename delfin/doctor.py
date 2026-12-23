@@ -292,11 +292,9 @@ def check_slurm() -> CheckResult:
 
 
 def _stored_key(name: str) -> str:
-    try:
-        from delfin.agent.credentials import load_credential
-        return str(load_credential(name) or "")
-    except Exception:
-        return os.environ.get(name, "")
+    """One key, through the shared reader. Never raises, never logs it."""
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, env_fallback=True)
 
 
 def _reread_after_refusal(name: str, sent: str) -> str:
@@ -539,8 +537,9 @@ def check_kit_toolbox_key() -> CheckResult:
     environment reported the key missing for every user who had stored it.
     """
     try:
-        from delfin.agent.credentials import load_credential
-        present = bool(load_credential("KIT_TOOLBOX_API_KEY"))
+        from delfin.agent.credential_read import read_credential
+        present = bool(read_credential("KIT_TOOLBOX_API_KEY",
+                                       env_fallback=True))
     except Exception:
         present = bool(os.environ.get("KIT_TOOLBOX_API_KEY"))
     if present:
