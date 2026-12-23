@@ -21411,17 +21411,17 @@ class _DocToolExecutor:
             return json.dumps({"error": "name (slug or filename) is required"})
         root = perms.workspace if perms is not None else self._repo_root()
         try:
-            from .memory_store import delete_typed_memory
-            deleted = delete_typed_memory(root, name, scope="all")
+            from .memory_guard import forget_typed_memory
+            result = forget_typed_memory(root, name, scope="all")
         except Exception as exc:
             return json.dumps({"error": f"could not delete memory: {exc}"})
-        if deleted is None:
+        if not result.removed:
             return json.dumps({"error": (
                 f"no memory named '{name}' — list current names via the "
                 "recalled External Memory block or ask the user to run "
                 "/memories."
             )})
-        return json.dumps({"status": "deleted", "name": name})
+        return json.dumps(result.tool_answer())
 
     def _execute_remember(
         self, arguments: dict, perms: Optional["KitToolPermissions"] = None
