@@ -223,6 +223,7 @@ unchanged; then it takes seconds.
 | `messenger_accounts_realrun.sh` | a TEST host (root) | a real run of per-person phone pairing with two throw-away accounts and a fake SimpleX daemon; refuses a real box |
 | `pi_accounts_migrate.sh` | Pi (root, via `pi_bootstrap.sh`) | moves a running default-layout box to the per-person variant (`DELFIN_PI_MIGRATE=1`) and back (`DELFIN_PI_MIGRATE=back`) |
 | `delfin_deploy.sh` | Pi (root, admin) | `delfin-deploy`: the root step that deploys the shared installation of the per-person variant (`deploy_pi.sh --shared`) |
+| `delfin_deploy_report.py` | Pi (last step of a deploy) | Report only: whose dashboards and agent services still run older code and since when, a pending reboot, waiting package updates |
 | `lab/delfin-lab-estop.service`, `lab/delfin-lab-watchdog.service` | Pi (agent user, systemd user units) | Lab control: the e-stop owner and the dead-man, installed and restarted by `pi_install.sh`; the deploy then runs `python -m delfin.lab.smoke` (prints `smoke lab ok`). Admin steps: lingering (`pi_bootstrap.sh` does it), and GPIO only with `LAB_GPIO=1` (adds the agent user to `gpio`). See `docs/design/lab-control.md` |
 
 ## New card (Windows)
@@ -569,6 +570,13 @@ Under Git Bash, `*.local` names are resolved through Windows (Git's ssh has no
 mDNS). Only files git tracks or would track are deployed, so `.gitignore`d secrets,
 venvs and caches stay on your PC. Files are sent with LF line endings even
 from a `core.autocrlf=true` checkout.
+
+A deploy ends with a short report: the dashboards, agent services and messenger
+bridges that still run older code (person, start time), whether the box asks
+for a reboot and since when, and how many package updates wait. It only
+reports; nobody's dashboard is stopped, and nothing is updated or rebooted. On a
+box with one account per person, `deploy_pi.sh --bootstrap` is needed once
+before the first report (it installs the new `delfin-deploy`).
 
 An existing Pi without a prepared card: `deploy_pi.sh --bootstrap pi@<host>`
 once, then deploy as above; then, as `pi`,

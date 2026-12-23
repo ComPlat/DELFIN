@@ -153,7 +153,7 @@ def _pair(ctx, args: str) -> CommandResult:
     and the gateway's later answers are printed to this terminal only."""
     from delfin.messenger import pairing
     sid = str(ctx.session_id or getattr(ctx.engine, "session_id", "") or "")
-    return CommandResult(output=pairing.session_command(
+    return CommandResult(output=pairing.terminal_command(
         args, requester="session:" + sid if sid else "", show=lambda text: print("\n" + text, flush=True)))
 
 

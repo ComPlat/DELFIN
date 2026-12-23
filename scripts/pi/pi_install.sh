@@ -617,6 +617,15 @@ smoke() {
     cat "$ROOT/src/DEPLOYED_VERSION"
 }
 
+# The last words of a deploy (one-account box; the shared layout's is
+# delfin-deploy's): what still runs older code, a pending reboot, waiting
+# updates. It changes nothing, and failing it does not fail the deploy.
+report() {
+    [[ -f "$ROOT/src/scripts/pi/delfin_deploy_report.py" ]] || return 0
+    python3 -I "$ROOT/src/scripts/pi/delfin_deploy_report.py" "$ROOT" "$1" \
+        || echo "warning: no report after this deploy" >&2
+}
+
 case "${1:-}" in
 install)
     version="${2:?version missing}"
@@ -631,6 +640,7 @@ install)
         mv src src.prev
     fi
     mv src.new src
+    swapped="$(date +%s.%N)"
 
     if ! deps_current; then
         echo "==> dependency inputs changed (pyproject, Pi overrides, skipped extras) or first deploy: installing dependencies"
@@ -649,17 +659,21 @@ install)
     restart_dashboard
     install_lab_units
     smoke_lab
+    tests_rc=0
     if [[ "$run_tests" == "--test" ]]; then
         echo "==> pytest (not slow)"
         # Activate: code under test shells out to a bare `python`.
         # shellcheck disable=SC1091
         source "$ROOT/.venv/bin/activate"
-        cd src && python -m pytest -q -m "not slow" -p no:cacheprovider
+        (cd src && python -m pytest -q -m "not slow" -p no:cacheprovider) || tests_rc=$?
     fi
+    report "$swapped"
+    exit "$tests_rc"
     ;;
 rollback)
     [[ -d src.prev ]] || { echo "error: no src.prev to roll back to" >&2; exit 1; }
     mv src src.bad && mv src.prev src && mv src.bad src.prev
+    swapped="$(date +%s.%N)"
     carry_tui_modules src.prev src
     deps_current || install_deps
     ensure_compat_editable
@@ -673,6 +687,7 @@ rollback)
     restart_dashboard
     install_lab_units
     smoke_lab
+    report "$swapped"
     ;;
 shared-build)
     # As the install account, through delfin-deploy (root swapped src/ in

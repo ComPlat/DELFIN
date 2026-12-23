@@ -25,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 
+from delfin import build_marker
+
 
 def _get_voila_static_root() -> str | None:
     """Return the installed Voilà static root when available."""
@@ -135,6 +137,122 @@ def _restore_signals(previous: dict) -> None:
             signal.signal(sig, handler)
         except (ValueError, OSError, TypeError):
             pass
+
+
+class _RestartOrder:
+    """SIGUSR2 to the launcher: end the server the way Ctrl+C does, then
+    start this launcher again in place (:func:`_start_again`).
+
+    The handler looks once more at what a restart would cut
+    (server_restart.blockers) and declines when anything runs. It ends the
+    server; ``main`` waits for that as always and sees ``asked``.
+
+    Everything the handler needs is imported when it is made: after a
+    deploy a first import would load the new code into the old process."""
+
+    def __init__(self, proc):
+        from delfin.agent import lifeline, subagents  # noqa: F401
+        from delfin.agent.service import supervisor  # noqa: F401
+        from delfin.dashboard import (  # noqa: F401
+            kept_agent_sessions, server_record, server_restart, session)
+        self._sr, self._restart = server_record, server_restart
+        self._kept = kept_agent_sessions
+        self.proc = proc
+        self.asked = False
+        self.agents: list = []
+        self._kill = None
+
+    def install(self) -> bool:
+        import signal
+        try:
+            signal.signal(signal.SIGUSR2, self)
+        except (AttributeError, ValueError, OSError):
+            return False                # no such signal, or not the main thread
+        return True
+
+    def __call__(self, signum, frame) -> None:
+        if self.asked:
+            return
+        try:
+            cut = self._restart.blockers(self._sr.read())
+            self.agents = [str(r["session_id"]) for r in self._sr.kept_agent_sessions()
+                           if not self._kept.holder_gone(r)]
+        except Exception as exc:  # noqa: BLE001 - cannot be told: not now
+            cut = [f"what runs could not be checked ({type(exc).__name__})"]
+        if cut:
+            print(f"Restart asked for and declined: {', '.join(cut)}.", flush=True)
+            return
+        self.asked = True
+        print("\nRestarting the dashboard ...", flush=True)
+        self.proc.terminate()
+        self._kill = threading.Timer(15.0, self.proc.kill)
+        self._kill.daemon = True
+        self._kill.start()
+
+    def close(self) -> None:
+        """The server has ended, or everything stops: no more orders. The
+        signal is ignored from here -- its default would end the launcher."""
+        import signal
+        if self._kill is not None:
+            self._kill.cancel()
+        try:
+            signal.signal(signal.SIGUSR2, signal.SIG_IGN)
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def _again_argv(argv, port: int) -> list:
+    """This launcher's own command line, on the port its server had. The
+    token goes in the environment; no second browser window opens."""
+    out, skip = [], False
+    for arg in list(argv):
+        if skip:
+            skip = False
+        elif arg in ("--port", "--token"):
+            skip = True
+        elif arg not in ("--open-browser", "--no-browser") \
+                and not arg.startswith(("--port=", "--token=")):
+            out.append(arg)
+    return out + ["--port", str(int(port)), "--no-browser"]
+
+
+def _start_again(args, token: str, agents=()) -> None:
+    """Replace this process by a fresh launcher: same pid, terminal, working
+    folder, options, port and token, the installed code. Returns only when
+    that failed."""
+    if agents:
+        _await_hand_over(agents, _HANDOVER_WAIT_S)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", int(args.port))) != 0:
+                break
+        time.sleep(0.2)
+    from delfin.dashboard import server_record as _sr
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("DELFIN_LIFELINE_PID", "DELFIN_LIFELINE_TICKS")}
+    env["DELFIN_VOILA_TOKEN"] = token
+    if _sr.is_detached():
+        env["DELFIN_VOILA_IMPORT_ROOT"] = build_marker.root()     # _CHILD_BOOT takes it out
+    # The note of where the dashboard is stays: same process, port and
+    # token. The Windows launcher watches it and would leave.
+    try:
+        from delfin.agent import where as _where
+        atexit.unregister(_where.withdraw_dashboard)
+    except Exception:  # noqa: BLE001
+        pass
+    atexit._run_exitfuncs()                 # execve runs none (the token file)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    argv = [sys.executable, *_again_argv(sys.orig_argv[1:], args.port)]
+    try:
+        os.execve(sys.executable, argv, env)
+    except OSError as exc:
+        print(f"The dashboard could not be started again ({exc}); start it with "
+              "delfin-voila.", file=sys.stderr)
 
 
 def _end_agent_processes() -> None:
@@ -1315,6 +1433,7 @@ def _use_running(record, args, argv) -> int:
               "`delfin-voila stop` ends it.", file=sys.stderr)
         return 1
     print(f"The DELFIN dashboard already runs on this host (port {port}).")
+    _print_code_state(record)
     ignored = _new_server_options(argv, record)
     if ignored:
         print(f"  {', '.join(ignored)} shape a new server; this one keeps "
@@ -1339,6 +1458,44 @@ def _await_hand_over(ids, timeout: float) -> tuple:
         time.sleep(0.25)
 
 
+def _print_code_state(record) -> None:
+    """Whether the dashboard and the agent service run the installed build
+    (server_restart.status_lines); nothing without a build marker."""
+    try:
+        from delfin.dashboard import server_restart
+        for line in server_restart.status_lines(record):
+            print(line)
+    except Exception as exc:  # noqa: BLE001 - the rest of the status stands
+        print(f"  Which build runs could not be told ({type(exc).__name__}).")
+
+
+def _restart() -> int:
+    """Start this host's dashboard again in place, on the installed code."""
+    from delfin.dashboard import server_record as _sr
+    from delfin.dashboard import server_restart
+
+    record = _sr.running()
+    why = server_restart.refusal(record)
+    if why:
+        print(why, file=sys.stderr)
+        return 1
+    print("Restarting the dashboard ...", flush=True)
+    if not server_restart.order(record):
+        print("Not restarted: the dashboard's launcher could not be reached.",
+              file=sys.stderr)
+        return 1
+    again = server_restart.wait_restarted(
+        record, STOP_TIMEOUT_S + _HANDOVER_WAIT_S + DETACHED_START_TIMEOUT_S)
+    if again is None:
+        print("The dashboard has not come back. `delfin-voila status` shows what "
+              f"runs; its log: {record.get('log') or 'the terminal it was started in'}",
+              file=sys.stderr)
+        return 1
+    print(f"The dashboard runs again on port {again.get('port')}; reload its page.")
+    _print_code_state(again)
+    return 0
+
+
 def _status() -> int:
     from delfin.dashboard import server_record as _sr
 
@@ -1346,6 +1503,7 @@ def _status() -> int:
     if record is None:
         print("No dashboard server runs on this host. Start one with: "
               "delfin-voila")
+        _print_code_state(None)
         return 1
     try:
         up = _sr.span(time.time() - float(record.get("started_at") or 0))
@@ -1354,6 +1512,7 @@ def _status() -> int:
     how = "detached" if record.get("detached") else "in a terminal"
     print(f"Dashboard server: running on {record.get('host')}, port "
           f"{record.get('port')}, up {up} (pid {record.get('pid')}, {how})")
+    _print_code_state(record)
     kernel_list = _sr.kernels(record)
     if kernel_list is None:
         print("  The server did not answer; its windows are not listed.")
@@ -1442,15 +1601,19 @@ def _server_command(name: str, rest) -> int:
         prog=f"delfin-voila {name}",
         description=("Show this host's dashboard server, what it keeps and "
                      "how to reach it." if name == "status" else
+                     "Start this host's dashboard server again in place, on the "
+                     "installed code: same port and login. Refuses while an agent "
+                     "turn, a background shell or a subagent runs; kept agent "
+                     "sessions go on in the agent service." if name == "restart" else
                      "End this host's dashboard server the way Ctrl+C did: "
                      "its dashboards end, kept agent sessions go on in the "
                      "agent service."))
     parser.parse_args(list(rest))
-    return _status() if name == "status" else _stop()
+    return {"status": _status, "restart": _restart, "stop": _stop}[name]()
 
 
 def _record_when_ready(proc, args, *, token: str, url: str, scheme: str,
-                       resume_path: str):
+                       resume_path: str, restart: bool = False):
     """Write this host's server record once the server answers, from a
     thread (the launcher waits for its server meanwhile); register its
     removal for when the launcher ends. Returns the thread."""
@@ -1475,7 +1638,8 @@ def _record_when_ready(proc, args, *, token: str, url: str, scheme: str,
             "url": url, "resume_path": resume_path, "token": token,
             "log": str(_sr.log_file()) if _sr.is_detached() else "",
             "detached": _sr.is_detached(), "started_at": time.time(),
-            "version": str(version),
+            "version": str(version), "build": build_marker.STARTED,
+            "restart": bool(restart),
         })
         try:
             _sr.write(record)
@@ -1505,7 +1669,8 @@ def _parse_args(argv):
             "Launch the DELFIN Dashboard with Voila. Typed at a terminal, "
             "the server runs in the background and outlives the terminal; "
             "a second delfin-voila opens the one that runs. "
-            "`delfin-voila status` shows it, `delfin-voila stop` ends it."),
+            "`delfin-voila status` shows it, `delfin-voila stop` ends it, "
+            "`delfin-voila restart` starts it again on the installed code."),
     )
     from delfin import __version__ as _delfin_version
     parser.add_argument(
@@ -1648,7 +1813,7 @@ def _parse_args(argv):
 
 def main(argv=None):
     raw = list(argv) if argv is not None else sys.argv[1:]
-    if raw and raw[0] in ("status", "stop"):
+    if raw and raw[0] in ("status", "stop", "restart"):
         return _server_command(raw[0], raw[1:])
     args = _parse_args(raw)
     from delfin.dashboard import server_record as _server_record
@@ -1840,6 +2005,7 @@ def main(argv=None):
     env = _prepare_voila_env(open_browser=open_browser)
     env.setdefault("DELFIN_VOILA_ROOT_DIR", root_dir)
     env["DELFIN_VOILA_PORT"] = str(args.port)
+    env["DELFIN_VOILA_BUILD"] = build_marker.STARTED    # server_restart.BUILD_ENV
 
     # Quieter startup (cosmetic only — no endpoint/auth change). Suppress the
     # third-party DeprecationWarning spam (traitlets) and the Node url.parse
@@ -2202,9 +2368,17 @@ def main(argv=None):
         preexec_fn=_lifeline.parent_death_signal if os.name == "posix" else None,
     )
     _previous_signals = _install_stop_signals()
+    _again = None
     if _single:
+        try:
+            _again = _RestartOrder(proc)
+            if not _again.install():
+                _again = None
+        except Exception:  # noqa: BLE001 - a dashboard without restart
+            _again = None
         _record_when_ready(
             proc, args, token=_token, url=dashboard_url, scheme=scheme,
+            restart=_again is not None,
             resume_path=resume_url_path.split("?")[0] if resume_url_path else "")
     stderr_stream = getattr(proc, "stderr", None)
     stderr_thread = None
@@ -2225,11 +2399,17 @@ def main(argv=None):
             _open_browser_url(direct_url, env)
     try:
         rc = proc.wait()
+        if _again is not None:
+            _again.close()
         if stderr_thread is not None:
             stderr_thread.join(timeout=2)
         _end_agent_processes()
-        sys.exit(rc)
+        if _again is None or not _again.asked:
+            sys.exit(rc)
     except KeyboardInterrupt:
+        if _again is not None:
+            _again.close()
+            _again.asked = False                # a stop wins over a restart
         # Ctrl+C, SIGTERM or the terminal closing: the end of everything,
         # kept sessions included. A second Ctrl+C must not cut it short.
         try:
@@ -2255,6 +2435,9 @@ def main(argv=None):
             _sr_end.withdraw(_sr_end.record_file())
             if _server_lock is not None:
                 _server_lock.release()
+    if _again is not None and _again.asked:
+        _start_again(args, _token, _again.agents)
+        return 1
 
 
 if __name__ == "__main__":

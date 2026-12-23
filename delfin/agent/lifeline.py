@@ -130,6 +130,26 @@ def record_child(pid: int, kind: str = "") -> None:
         pass
 
 
+def children(pid: int) -> list[tuple[int, str]]:
+    """``(pid, kind)`` of every process on the ledger of the root ``pid``
+    that still runs; ends nothing."""
+    out: list[tuple[int, str]] = []
+    try:
+        lines = _ledger((pid, _start_ticks(pid))).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            child = int(entry.get("pid") or 0)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        row = (child, str(entry.get("kind") or ""))
+        if row not in out and _alive(child, entry.get("ticks")):
+            out.append(row)
+    return out
+
+
 def _signal_group(pid: int, sig: int) -> None:
     """A detached child leads its own process group: signal the group, so a
     shell's children go with it; fall back to the pid alone."""

@@ -1201,7 +1201,7 @@ class Bridge:
                     continue
                 # At most POLL_PER_PERSON of each person, oldest first: one
                 # person's flood never hides another person's request.
-                for item in pairing.collect(path)[:pairing.POLL_PER_PERSON]:
+                for item in pairing.hand_on(path):
                     found.append({**item, "person": name})
             return {"ok": True, "requests": found}
         name = str(params.get("person") or "")
