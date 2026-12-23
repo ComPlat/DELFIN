@@ -22,8 +22,13 @@ pass vacuously:
 * runners-up are kept, not discarded: the loser of the cell is readable
   from the cell afterwards;
 * the same molecule re-observed is neither an event nor a runner-up;
-* continuous coordinates sit beside the bin and ``near_edge`` flags a
-  value on a boundary.
+* continuous coordinates sit beside the bin, and ``near_edge`` flags a
+  value within 10 % of its bin width from a boundary -- on an axis where
+  that is a question, which an integer-valued axis is not;
+* a signed axis (logP) is gridded around zero, so a negative value has a
+  cell instead of falling off the map;
+* the constructor ships a usable grid: binning does not need the caller
+  to have set the widths first.
 """
 
 from __future__ import annotations
@@ -263,12 +268,99 @@ def test_binned_rejections_are_counted_per_cell_and_off_class_is_refused():
                                    "describable_unselected"}
 
 
+def _signed_map(bins=8):
+    """A map on logP: a shipped axis that is neither an integer nor
+    positive, so both the centred grid and the edge flag apply to it.
+
+    With the shipped width of 1.0 and eight bins the extent is -4 .. +4
+    and bin k covers [-4 + k, -3 + k).
+    """
+    _, NicheMap, _ = _archive_imports()
+    m = NicheMap(("logp",), bins)
+    m.set_bin_widths(NicheMap.default_widths(m.axes))
+    return m
+
+
 def test_the_continuous_coordinate_sits_beside_the_bin_and_shows_the_edge():
+    """The cell keeps the elite's float, and the edge flag answers from it.
+
+    Measured on a continuous axis, because that is where the question has
+    an answer: the mutant that drops the continuous coordinate from the
+    cell fails on ``elite_coords``, and the mutant that returns a constant
+    fails on one of the two ``elite_near_edge`` values -- one elite sits
+    0.04 past a boundary (4 % of its bin width, inside the 10 % band), the
+    other in the middle of its bin.
+    """
+    m = _signed_map(bins=8)
+    m.add(Candidate("c1ccccc1"), (2.04,), 0.44)   # cell 6, just past 2.0
+    m.add(Candidate("CCO"), (-1.5,), 0.4)         # cell 2, mid-bin
+    inside, on_edge = m.cells()          # sorted by cell key: 2 then 6
+    assert inside["elite_coords"] == [-1.5]    # the float, not just bin 2
+    assert inside["elite_near_edge"] is False  # 0.5 of a width inside
+    assert on_edge["elite_coords"] == [2.04]
+    assert on_edge["elite_near_edge"] is True  # 0.04 past the boundary
+
+
+def test_an_integer_axis_is_never_reported_near_the_edge():
+    """Restoring the old behaviour must fail here.
+
+    ``heavy_atoms`` is an int by construction (RDKit answers
+    ``GetNumHeavyAtoms``) and its shipped bin width is one unit, so EVERY
+    value a run can produce sits exactly on a boundary: the flag was true
+    for every molecule ever archived on that axis and false only for the
+    fractional count a test invented. A flag that is on for everything
+    carries nothing, so the question is not answered for such an axis.
+
+    The second half is the control: the flag is not simply off everywhere
+    -- on a continuous axis the same map class still answers yes.
+    """
     m = _map(bins=8)
-    m.add(Candidate("c1ccccc1"), (6.0,), 0.44)
-    m.add(Candidate("CCO"), (3.4,), 0.4)
-    inside, on_edge = m.cells()          # sorted by cell key: 3 then 6
-    assert inside["elite_coords"] == [3.4]     # the float, not just bin 3
-    assert inside["elite_near_edge"] is False  # 0.4 inside the bin
-    assert on_edge["elite_coords"] == [6.0]
-    assert on_edge["elite_near_edge"] is True  # 6.0 sits ON the boundary
+    for count in (3.0, 4.0, 6.0, 7.0):
+        assert m.near_edge((count,)) is False, f"heavy atoms {count}"
+    assert _signed_map(bins=8).near_edge((2.04,)) is True
+
+
+def test_a_signed_axis_is_gridded_around_zero_so_negative_values_have_cells():
+    """A negative logP has a cell. It did not: the grid started at zero.
+
+    ``Crippen.MolLogP`` is negative for most of what a polar push-pull
+    system looks like, and with an origin fixed at zero every such
+    candidate answered -1 (no cell) and was refused by ``add`` -- the map
+    silently covered half of the axis it declared. The mutant that puts
+    the origin back at zero fails on the first assertion.
+
+    The last two lines are the control: an unsigned axis is unchanged, its
+    grid still starts at zero, so this is about signed axes and not about
+    the binning as a whole.
+    """
+    m = _signed_map(bins=8)              # extent -4 .. +4
+    assert m.cell_of((-3.5,)) == 0
+    assert m.cell_of((-0.5,)) == 3
+    assert m.cell_of((0.0,)) == 4
+    assert m.cell_of((3.5,)) == 7
+    assert m.cell_of((-4.5,)) == -1      # beyond the extent: still no cell
+    assert m.cell_of((4.0,)) == -1       # exactly the far edge: no cell
+    assert _map(bins=8).cell_of((0.0,)) == 0
+    assert _map(bins=8).cell_of((6.0,)) == 6
+
+
+def test_the_grid_bins_straight_from_the_constructor():
+    """A map that was never handed explicit widths still bins.
+
+    ``NicheMap(axes, bins)`` left the widths unset, so the first
+    ``cell_of`` raised ``TypeError: 'float' object is not subscriptable``
+    unless the caller had called ``set_bin_widths`` first. The run does,
+    and so did every test in this file (``_map`` calls it), which is why
+    nothing said it was required: the constructor shipped a half-built
+    object. The mutant that removes the widths from ``__init__`` raises
+    that ``TypeError`` here.
+
+    The tail is the control: an explicit call still overrides the default,
+    so the fix did not freeze the grid.
+    """
+    _, NicheMap, _ = _archive_imports()
+    m = NicheMap(("heavy_atoms",), 8)            # no set_bin_widths
+    assert m.cell_of((6.0,)) == 6
+    assert m.near_edge((6.0,)) is False
+    m.set_bin_widths([2.0])
+    assert m.cell_of((6.0,)) == 3

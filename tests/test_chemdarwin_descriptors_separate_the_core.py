@@ -296,21 +296,28 @@ def test_the_s3_s4_pair_is_not_reported_as_a_twist_separation():
     """The pair expected to come out wrong: S4 vs S3.
 
     S4 carries a phenyl and a CF3 where S3 has gem-dimethyl on the acceptor
-    ring. The raw difference on the default seed is a few degrees, and the
-    seed spread at 64 conformers overlaps it for S4 (twist 38.93-40.45 on
-    four seeds) against S3 (38.79-38.92). This test pins the honest verdict:
-    on the default seed the descriptor is not separated robustly, so the pair
-    is reported as NOT separated by twist in scratch/PR.md.
+    ring. The twist difference on the default seed is a fraction of a
+    degree -- far below the 5 deg that
+    ``test_twisting_substituent_pairs_separate_on_twist`` requires of a
+    real separation -- so the pair is reported as NOT separated by twist in
+    scratch/PR.md, and the span is identical by construction.
+
+    The criterion is that 5 deg threshold and nothing else. An earlier
+    version also demanded that the difference stay inside the two-seed
+    spread; that spread is a few hundredths of a degree and both numbers
+    move with the RDKit build (measured here: a 0.197 deg difference
+    against a 0.039 deg spread, which the branch's cage did not see), so
+    the pair counted as "separated" by 0.2 deg in one environment and not
+    in the other. The physical verdict -- two tenths of a degree is no
+    separation -- is the same in both.
     """
     v3 = _twists(S3)
     v4 = _twists(S4)
     diff = min(v4) - max(v3)
-    spread = max(abs(v3[0] - v3[1]), abs(v4[0] - v4[1]))
     assert D.conjugated_span(S3).value == D.conjugated_span(S4).value == 13
-    assert diff < 5.0 and spread >= diff, (
-        "the S3/S4 pair now separates by twist beyond the seed spread; if "
-        "that is a real fix, update this test and scratch/PR.md together")
-
+    assert diff < 5.0, (
+        f"the S3/S4 pair now separates by twist by {diff:.3f} deg; if that "
+        "is a real fix, update this test and scratch/PR.md together")
 
 # ---------------------------------------------------------------------------
 # STABILITY and DETERMINISM
@@ -349,31 +356,64 @@ def test_same_input_same_seed_same_value_to_the_last_digit():
 def test_only_low_energy_conformers_are_kept():
     """Every kept conformer is within the documented kcal/mol window.
 
-    S1_METHYL has a high-energy conformer with a SMALLER departure (about
-    50 deg) than every conformer inside the window (about 64 deg): a
-    descriptor that ignored the energy window would report that 50 deg
-    conformer. The evidence carries every conformer's energy, so the window
-    is checkable from the result itself, not only by reading the code.
+    What this asserts is the contract: the reported twist is the smallest
+    junction departure among the conformers the window keeps, the evidence
+    counts exactly those, and the conformer named in the evidence is one of
+    them. The window RULE is proven separately, on fabricated rows, by
+    ``test_the_energy_window_decides_which_conformers_a_twist_may_come``.
+
+    It is proven there and not here because the earlier version of this
+    test asserted that a conformer OUTSIDE the window had a smaller
+    departure than the one reported (S1_METHYL was measured with a ~50 deg
+    conformer at about +10 kcal/mol). Whether an ensemble contains such a
+    member is a property of the RDKit build: in a plain shell on the same
+    host every conformer outside the window departs FURTHER (68.9 deg)
+    than the one reported (64.05 deg), so that assertion failed there
+    while passing where the branch was built. A number that is an accident
+    of the force field cannot carry the proof.
     """
     result = D.backbone_twist(S1_METHYL, seed=42)
     rows = result.evidence["conformer_twists_deg"]
-    energies = [row["energy_kcal"] for row in rows]
-    lowest = min(energies)
-    kept = [row for row in rows
-            if row["departure_deg"] is not None
-            and row["energy_kcal"] - lowest <= D.LOW_ENERGY_WINDOW_KCAL]
-    outside = [row for row in rows
-               if row["departure_deg"] is not None
-               and row["energy_kcal"] - lowest > D.LOW_ENERGY_WINDOW_KCAL]
-    assert result.evidence["conformers"]["kept"] == len(kept)
+    lowest = min(row["energy_kcal"] for row in rows)
+    kept = D._conformers_within_window(rows)
+    outside = [row for row in rows if row["conformer"] not in
+               {r["conformer"] for r in kept}]
+    assert kept, "no conformer survived the window"
     assert outside, (
-        "the S1_METHYL conformer set has no high-energy member to drop, so "
-        "this test cannot see the window")
+        "the S1_METHYL conformer set has no member outside the window, so "
+        "this test cannot see that the window removes anything")
+    assert result.evidence["conformers"]["kept"] == len(kept)
+    for row in kept:
+        assert row["departure_deg"] is not None
+        assert row["energy_kcal"] - lowest <= D.LOW_ENERGY_WINDOW_KCAL
     assert result.value == min(row["departure_deg"] for row in kept)
-    assert result.value > min(row["departure_deg"] for row in outside), (
-        "a conformer outside the window carries the chosen twist, so the "
-        "window is not enforced")
+    assert result.evidence["chosen_conformer"] in {
+        row["conformer"] for row in kept}
 
+
+def test_the_energy_window_decides_which_conformers_a_twist_may_come_from():
+    """The window rule, on rows this test writes, so it holds anywhere.
+
+    The decisive case is the third row: a conformer far above the minimum
+    whose departure is SMALLER than every low-energy one. A descriptor
+    that ignored the energy window would report that one. The mutant that
+    drops the window comparison keeps it here and fails; so does the
+    mutant that stops dropping rows without a measurable dihedral.
+    """
+    rows = [
+        {"conformer": 0, "energy_kcal": 10.0, "departure_deg": 64.0},
+        {"conformer": 1, "energy_kcal": 14.9, "departure_deg": 70.0},
+        {"conformer": 2, "energy_kcal": 20.0, "departure_deg": 50.0},
+        {"conformer": 3, "energy_kcal": 10.5, "departure_deg": None},
+    ]
+    kept = D._conformers_within_window(rows)
+    assert [row["conformer"] for row in kept] == [0, 1]
+    assert min(row["departure_deg"] for row in kept) == 64.0
+    # The window is a parameter, not a constant buried in the loop: widen
+    # it and the 50 deg conformer becomes eligible.
+    wide = D._conformers_within_window(rows, window=15.0)
+    assert [row["conformer"] for row in wide] == [0, 1, 2]
+    assert D._conformers_within_window([]) == []
 
 def test_the_seed_reaches_the_embedding():
     """Two seeds give two different conformer ensembles, as documented.

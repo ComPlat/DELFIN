@@ -116,8 +116,13 @@ class NicheMap:
         bins: one int (same count on every axis) or one int per axis. Each
             axis's range is divided into that many equal-width bins; the
             first observation on an axis fixes nothing — the grid is
-            unbounded, it is *shifted* to the data (see ``_origin``), which
-            keeps binning deterministic for any arrival order.
+            unbounded in neither direction: each axis has a fixed origin
+            (zero for a quantity that cannot be negative, and the grid's
+            lower half for one that can, so logP's negative range has
+            cells too). The origin is fixed for the run's life and never
+            shifted to the data, because a first candidate that later
+            turns out to be an outlier would otherwise move every cell's
+            key under the record that named them.
         max_runners: how many beaten candidates a cell keeps alongside its
             elite. Runners-up are kept, not discarded: they are what the
             elite had to beat.
@@ -150,7 +155,8 @@ class NicheMap:
         # run's life), NOT at the first observation: a first candidate that
         # later turns out to be an outlier would otherwise shift every
         # cell's key under the record that named them.
-        self._bin_width = self.BIN_WIDTH_DEFAULT
+        self._bin_width = self.default_widths(axes)
+        self._origin = self._origins_for(axes, self.bins, self._bin_width)
         self._cells: dict[int, dict] = {}
         self._history: list[dict] = []
         self._empty_phrase = "not found under these rules and this budget"
@@ -171,6 +177,26 @@ class NicheMap:
     _WIDTHS = {"heavy_atoms": 1.0, "mol_wt": 24.0, "logp": 1.0, "tpsa": 20.0,
                "molar_refractivity": 4.0, "num_rings": 1.0, "frac_csp3": 0.25}
 
+    #: Descriptors whose value is an integer by construction. "Near the
+    #: edge" is not a question for them: at a width of one unit every
+    #: value sits exactly on a boundary, so the flag was true for every
+    #: heavy-atom count a run ever produced and false only for the one
+    #: fractional value a test passed it.
+    _INTEGER_AXES = frozenset({"heavy_atoms", "num_rings"})
+
+    #: Descriptors that take negative values. Their grid is centred on
+    #: zero instead of starting there; with an origin at zero every
+    #: negative logP fell outside the map, which is most of what a polar
+    #: push-pull system has.
+    _SIGNED_AXES = frozenset({"logp"})
+
+    @classmethod
+    def _origins_for(cls, axes, bins, widths) -> list[float]:
+        """The lower edge of each axis's first bin."""
+        return [-(bins[i] * widths[i]) / 2.0
+                if axis in cls._SIGNED_AXES else 0.0
+                for i, axis in enumerate(axes)]
+
     def set_bin_widths(self, widths) -> None:
         """Per-axis bin widths (float or one per axis); default per-axis table."""
         if isinstance(widths, (int, float)):
@@ -182,6 +208,7 @@ class NicheMap:
         if any(w <= 0 for w in widths):
             raise ValueError(f"every bin width must be > 0, got {widths}")
         self._bin_width = widths
+        self._origin = self._origins_for(self.axes, self.bins, widths)
 
     @staticmethod
     def default_widths(axes: tuple[str, ...]) -> list[float]:
@@ -194,7 +221,7 @@ class NicheMap:
         # [k*w, (k+1)*w). A value exactly on a boundary belongs to the
         # higher bin; that is a convention, and the continuous value stays
         # on the candidate so the convention is never the whole truth.
-        return int(value // self._bin_width[axis])
+        return int((value - self._origin[axis]) // self._bin_width[axis])
 
     def cell_of(self, coords: tuple[float, ...]) -> int:
         """The cell key *coords* falls in. Values outside the grid's extent
@@ -373,8 +400,13 @@ class NicheMap:
         its bin's nearer boundary — the candidate could change niche by a
         small float change, and the record should be read knowing that."""
         for axis, value in enumerate(coords):
+            if self.axes[axis] in self._INTEGER_AXES:
+                # An integer cannot drift by a small float change, and at
+                # width 1.0 it always sits on a boundary: the question does
+                # not apply, so it is not answered "yes" by default.
+                continue
             width = self._bin_width[axis]
-            offset = float(value) % width
+            offset = (float(value) - self._origin[axis]) % width
             if min(offset, width - offset) <= 0.1 * width:
                 return True
         return False

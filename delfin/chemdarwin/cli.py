@@ -21,7 +21,7 @@ import shlex
 from pathlib import Path
 
 from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
-from .run import Run, RunConfig, run_record
+from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,7 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "heavy_atoms, mol_wt, logp, tpsa, "
                           "molar_refractivity, num_rings, frac_csp3")
     run.add_argument("--archive-bins", type=int, default=None,
-                     help="bin count per archive axis (default 24)")
+                     help=f"bin count per archive axis (default "
+                          f"{ARCHIVE_BINS_DEFAULT})")
     describe = sub.add_parser(
         "describe",
         help="conjugated span and backbone twist of SMILES strings",

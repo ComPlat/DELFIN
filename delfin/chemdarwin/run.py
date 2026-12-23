@@ -109,6 +109,12 @@ def _accepts_work_root(cls: type) -> bool:
 check_registrations()
 
 
+#: The bin count per archive axis when the caller names none. Defined here,
+#: where the run reads it, and quoted by the command line's help text: the
+#: two said different numbers (the help promised 24, the run used 32), and a
+#: person reading --help got a grid they did not ask for.
+ARCHIVE_BINS_DEFAULT = 32
+
 class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
 
@@ -151,7 +157,8 @@ class RunConfig:
         # paper's: the paper grids masses, not atom counts.
         self.archive_axes = (tuple(archive_axes) if archive_axes else
                              ("heavy_atoms",))
-        self.archive_bins = (32 if archive_bins is None else archive_bins)
+        self.archive_bins = (ARCHIVE_BINS_DEFAULT if archive_bins is None
+                             else archive_bins)
         # Where an oracle that runs a binary writes its geometry and output.
         # The registry constructs a class with no arguments, so a registered
         # oracle that REQUIRES a destination cannot be built that way; the run

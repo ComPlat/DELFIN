@@ -402,6 +402,24 @@ def conjugated_span(smiles: str, mol: "Chem.Mol | None" = None) -> DescriptorRes
     return DescriptorResult("conjugated_span", int(info["span"]), "", evidence)
 
 
+def _conformers_within_window(rows, window=LOW_ENERGY_WINDOW_KCAL):
+    """The conformers a twist may be read from: energy within *window*
+    kcal/mol of the lowest, and a measurable junction dihedral.
+
+    Pure arithmetic over the per-conformer rows, kept apart from the
+    embedding so the window can be proven on fabricated rows on any
+    machine. Whether a real ensemble happens to contain a high-energy
+    conformer whose departure is SMALLER than every low-energy one is a
+    property of the RDKit build, not of this rule, and two environments on
+    one host disagreed about it; the rule itself is checkable here.
+    """
+    if not rows:
+        return []
+    lowest = min(row["energy_kcal"] for row in rows)
+    return [row for row in rows
+            if row["departure_deg"] is not None
+            and row["energy_kcal"] - lowest <= window]
+
 def backbone_twist(smiles: str, mol: "Chem.Mol | None" = None, *,
                    seed: int = DEFAULT_SEED) -> DescriptorResult:
     """Largest coplanarity departure at the conjugating junctions, in degrees.
@@ -470,7 +488,6 @@ def backbone_twist(smiles: str, mol: "Chem.Mol | None" = None, *,
             f"the {FORCE_FIELD} force field cannot parameterise this molecule",
             {"path": list(path)})
 
-    energies: list[float] = []
     per_conformer: list[dict] = []
     for cid in cids:
         field = AllChem.MMFFGetMoleculeForceField(mol_h, props, confId=cid)
@@ -481,7 +498,6 @@ def backbone_twist(smiles: str, mol: "Chem.Mol | None" = None, *,
                 {"path": list(path)})
         field.Minimize(maxIts=_MAX_ITERS)
         energy = float(field.CalcEnergy())
-        energies.append(energy)
         conf = mol_h.GetConformer(cid)
         angles = []
         for _k, _i1, _i2, (i0, i1, i2, i3) in quads:
@@ -493,10 +509,7 @@ def backbone_twist(smiles: str, mol: "Chem.Mol | None" = None, *,
             "energy_kcal": energy,
             "departure_deg": max(usable) if usable else None,
         })
-    lowest = min(energies)
-    kept = [row for row in per_conformer
-            if row["departure_deg"] is not None
-            and row["energy_kcal"] - lowest <= LOW_ENERGY_WINDOW_KCAL]
+    kept = _conformers_within_window(per_conformer)
     if not kept:
         return DescriptorResult(
             "backbone_twist", None,
