@@ -1445,7 +1445,7 @@ def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Opt
         if config.get("_recalc_rebuild_structure"):
             return ""
         return "the structure the finished jobs were computed from is kept (start.txt)."
-    if smiles and _resolve_smiles_converter(config) in ("MANTA", "GUPPY"):
+    if smiles and _resolve_smiles_converter(config) in ("MANTA", "GUPPY", "AUTO", "BEST"):
         built_from = workdir / "guppy_input.txt"
         try:
             same = built_from.read_text(encoding="utf-8", errors="replace").strip() == smiles.strip()
@@ -1562,24 +1562,15 @@ def _keep_built_structure(config: Dict[str, Any], workdir: Path) -> str:
     return ""
 
 
-def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any]) -> None:
-    """Run GUPPY sampling for a SMILES string and write best geometry to start_path.
+def _manta_run_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+    """What CONTROL says about building and funnelling the frames, read once.
 
-    Used when ``smiles_converter=GUPPY`` is selected in CONTROL.txt. After
-    completion, start_path contains the lowest-energy
-    XTB2-optimised geometry in DELFIN coordinate format (no XYZ header),
-    ready for XTB_OPT / XTB_GOAT / GOAT / subsequent ORCA steps.
+    Shared by the MANTA route (``_run_guppy_for_smiles``) and the constructor
+    funnel (``delfin.workflows.constructor_funnel``), so a key means the same
+    in both.  Moved here verbatim from ``_run_guppy_for_smiles``; it also
+    resets ``_guppy_goat_completed`` as that function always did.
     """
     import os
-    from delfin.guppy_sampling import run_sampling
-
-    workdir = start_path.parent / "GUPPY"
-    guppy_input = start_path.parent / "guppy_input.txt"
-    guppy_output = workdir / "GUPPY_try.xyz"
-    best_coord = workdir / "best_coordniation.xyz"
-    guppy_settings_path = start_path.parent / "guppy_settings.json"
-
-    guppy_input.write_text(smiles + "\n", encoding="utf-8")
 
     pal_raw = config.get('PAL') or os.environ.get('SLURM_CPUS_PER_TASK') or '40'
     maxcore_raw = config.get('maxcore') or os.environ.get('DELFIN_MAXCORE') or '6000'
@@ -1676,6 +1667,163 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     rmsd_cutoff = _setting('MANTA_RMSD_CUTOFF', 'GUPPY_RMSD_CUTOFF', 0.3, float)
     energy_window_kcal = _setting(
         'MANTA_ENERGY_WINDOW', 'GUPPY_ENERGY_WINDOW_KCAL', 25.0, float)
+    return {
+        'pal': pal,
+        'maxcore': maxcore,
+        'runs': runs,
+        'seed': seed,
+        'method': method,
+        'build_options': build_options,
+        'selection': selection,
+        'goat_topk': goat_topk,
+        'parallel_jobs': parallel_jobs,
+        'goat_parallel_jobs': goat_parallel_jobs,
+        'manta_solvent': manta_solvent,
+        'manta_solvation': manta_solvation,
+        'start_strategy': start_strategy,
+        'max_isomers': max_isomers,
+        'rmsd_cutoff': rmsd_cutoff,
+        'energy_window_kcal': energy_window_kcal,
+        '_LAST_CONSTRUCTION': _LAST_CONSTRUCTION,
+    }
+
+
+def _refine_that_ran(selection: Dict[str, Any],
+                     summary: Dict[str, Any] | None) -> str | Dict[str, Any]:
+    """The refinement that actually ran, for the provenance ``methods``.
+
+    Honesty over configuration: ``refine_topk`` 0 means no refinement was
+    requested, and a summary without a ``winner_source`` means none ran --
+    both record "none".  When GOAT refinement ran, the value records the
+    method with the number of frames it refined (``refine_topk``), so the
+    provenance says what happened, not what the CONTROL default hoped.
+    """
+    topk = selection.get("refine_topk") or 0
+    if not topk:
+        return "none"
+    source = str((summary or {}).get("winner_source") or "").strip().lower()
+    if source in ("", "sampling"):
+        return "none"
+    return {"method": source, "refined": topk}
+
+
+def _write_manta_start_info(smiles: str, start_path: Path,
+                            settings: Dict[str, Any]) -> None:
+    """start_info.json beside start.txt for the old MANTA route (best-effort).
+
+    This route runs GUPPY sampling with no WEDDELL judging and no isomer
+    ranking, so weddel_verdict, weddel_config and the isomer fields are
+    honest nulls rather than invented verdicts; the energy and its method
+    come from the sampling settings, the multiplicity is the geometry's
+    own -- OCCUPIER decides the spin downstream.
+    """
+    try:
+        from delfin.common.best_version import resolved_versions
+
+        versions = resolved_versions(smiles)
+        summary = {}
+        summary_path = start_path.parent / "GUPPY" / "guppy_goat_summary.json"
+        if summary_path.exists():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                summary = {}
+        # guppy_sampling writes the winner nested ("winner": {label,
+        # energy_eh, multiplicity}, guppy_sampling.py:2318-2329); no writer
+        # emits a top-level "winner_label".  Absent summary -> honest null,
+        # never the constant fallback for a frame nobody labelled.
+        winner = summary.get("winner") or {}
+        label = str(winner.get("label") or "").strip() or None
+        winner_energy = winner.get("energy_eh")
+        selection = settings.get("selection") or {}
+        # The screen method CONTROL actually set (default none when
+        # everything is optimised) -- not a hard-coded "energy", which
+        # states a method that did not run.
+        screen = str(selection.get("screen") or "none")
+        # The spin the geometry was actually made at: the summary's own
+        # winner record, else the requested multiplicity list.  The list
+        # lives at settings["selection"]["multiplicities"] -- the
+        # top-level key is never set in production (see the review's
+        # probe of _manta_run_settings).
+        multiplicity = winner.get("multiplicity")
+        if multiplicity is None:
+            requested = (settings.get("selection") or {}).get("multiplicities") or []
+            multiplicity = requested[0] if requested else None
+
+        payload = {
+            "constructor": "MANTA",
+            # The version fields are JSON-native, not a str()-ed settings
+            # dict: best_construction() returns build settings, and a
+            # Python repr inside a JSON string is not a version.
+            "constructor_version": versions.get("manta") or None,
+            "frame_label": label,
+            "isomer_key": None,
+            "isomer_rank": None,
+            "weddell_verdict": None,
+            # This route runs no WEDDELL judging, so the config name is
+            # also an honest null -- recording a resolved-but-unused
+            # config beside a null verdict would say "judged with it".
+            "weddell_config": None,
+            "methods": {
+                "screen": screen,
+                "opt": str(settings.get("method") or "XTB2"),
+                # What actually ran, not what was configured: no
+                # refinement (refine_topk 0) or no refinement result is
+                # "none"; when GOAT ran, the count of refined frames
+                # travels with it.
+                "refine": _refine_that_ran(selection, summary),
+            },
+            "energy": {"value": winner_energy, "method": settings.get("method")}
+                       if winner_energy is not None else None,
+            "multiplicity": {
+                "value": multiplicity,
+                "note": "geometry-only; OCCUPIER decides the spin",
+            },
+            "point_group": _frame_point_group(start_path),
+            "smiles": smiles,
+        }
+        write_start_info_json(start_path, payload)
+    except Exception as exc:                          # noqa: BLE001
+        logger.warning("GUPPY: start_info.json not written (%s).",
+                       type(exc).__name__)
+
+
+def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any]) -> None:
+    """Run GUPPY sampling for a SMILES string and write best geometry to start_path.
+
+    Used when ``smiles_converter=GUPPY`` is selected in CONTROL.txt. After
+    completion, start_path contains the lowest-energy
+    XTB2-optimised geometry in DELFIN coordinate format (no XYZ header),
+    ready for XTB_OPT / XTB_GOAT / GOAT / subsequent ORCA steps.
+    """
+    from delfin.guppy_sampling import run_sampling, _recorded_screen_method
+
+    workdir = start_path.parent / "GUPPY"
+    guppy_input = start_path.parent / "guppy_input.txt"
+    guppy_output = workdir / "GUPPY_try.xyz"
+    best_coord = workdir / "best_coordniation.xyz"
+    guppy_settings_path = start_path.parent / "guppy_settings.json"
+
+    guppy_input.write_text(smiles + "\n", encoding="utf-8")
+
+    settings = _manta_run_settings(config)
+    pal = settings['pal']
+    maxcore = settings['maxcore']
+    runs = settings['runs']
+    seed = settings['seed']
+    method = settings['method']
+    build_options = settings['build_options']
+    selection = settings['selection']
+    goat_topk = settings['goat_topk']
+    parallel_jobs = settings['parallel_jobs']
+    goat_parallel_jobs = settings['goat_parallel_jobs']
+    manta_solvent = settings['manta_solvent']
+    manta_solvation = settings['manta_solvation']
+    start_strategy = settings['start_strategy']
+    max_isomers = settings['max_isomers']
+    rmsd_cutoff = settings['rmsd_cutoff']
+    energy_window_kcal = settings['energy_window_kcal']
+    _LAST_CONSTRUCTION = settings['_LAST_CONSTRUCTION']
 
     # Everything the builder can be told.  Without this it runs on the library
     # default profile -- 20 seeds against the 60 that `delfin-manta` uses by
@@ -1706,6 +1854,11 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
         'selection': dict(selection),
         'solvent': manta_solvent,
         'solvation': manta_solvation or 'gas phase',
+        # The screen method that actually ran, not the one MANTA_SCREEN
+        # asked for: an ordinary xtb served GFN2 under --gxtb is the exact
+        # failure the helper's verification guards against, and this is
+        # where the run summary says which one answered.
+        'screen_method_run': _recorded_screen_method() or 'none',
         'rmsd_cutoff': rmsd_cutoff,
         'energy_window_kcal': energy_window_kcal,
         'input_file': guppy_input.name,
@@ -1756,6 +1909,13 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     if ret != 0:
         raise RuntimeError("GUPPY sampling returned non-zero status")
 
+    # The settings file was written before the sampling ran, so its
+    # screen_method_run was computed too early and reads 'none'.  Now the
+    # screen has actually run, rewrite the key from the recorder global:
+    # the artifact must name the method that was really used.
+    from delfin.guppy_sampling import _recorded_screen_method_writeback
+    _recorded_screen_method_writeback(guppy_settings_path)
+
     summary_path = workdir / "guppy_goat_summary.json"
     if summary_path.exists():
         try:
@@ -1777,6 +1937,7 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     coord_lines = [ln for ln in lines[2:] if ln.strip()]
     start_path.write_text("\n".join(coord_lines) + "\n", encoding="utf-8")
     logger.info("GUPPY: best geometry written to %s (%d atoms)", start_path.name, len(coord_lines))
+    _write_manta_start_info(smiles, start_path, settings)
 
 
 def _resolve_smiles_converter(config: Dict[str, Any]) -> str:
@@ -1789,15 +1950,55 @@ def _resolve_smiles_converter(config: Dict[str, Any]) -> str:
     always did: the CONTROL route builds it as NORMAL, the thermodynamics route
     as MANTA.
     """
-    from delfin.common.control_validator import SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES
+    from delfin.common.control_validator import (
+        SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES, SMILES_CONVERTER_ROUTES)
 
     raw_value = str(config.get('smiles_converter', '') or '').strip().upper()
     mode = SMILES_CONVERTER_ALIASES.get(raw_value, raw_value)
-    if mode in SMILES_CONVERTER_MODES:
+    if mode in SMILES_CONVERTER_MODES or mode in SMILES_CONVERTER_ROUTES:
         return mode
     if str(config.get('GUPPY', 'no')).strip().lower() == 'yes':
         return 'GUPPY'
     return 'NORMAL'
+
+
+#: CONTROL keys that are new with the constructor funnel.  Any of them set --
+#: or smiles_converter=AUTO|BEST, or MANTA_OPT=xtb_held_shell -- sends the
+#: SMILES through delfin.workflows.constructor_funnel.  The older MANTA_* keys
+#: are not among them: the CONTROL template writes them for every converter,
+#: and under a non-MANTA converter they have always done nothing.
+_CONSTRUCTOR_FUNNEL_KEYS = ("SELECTION", "PRESET", "MANTA_SCREEN_ORDER", "MANTA_SPIN_CARRY",
+                            "MANTA_SPIN_WINDOW", "MANTA_BRANCHES", "AUTO_THOROUGH")
+_CONSTRUCTOR_FUNNEL_OFF = {"", "none", "no", "off", "false", "0"}
+
+
+def _apply_preset_fills(config: Dict[str, Any]) -> None:
+    """Put back what PRESET filled in (control_validator records it as
+    ``_preset_fills``): the template defaults merged after validation may have
+    overwritten a filled key the CONTROL file itself never wrote."""
+    fills = config.get('_preset_fills')
+    if isinstance(fills, dict):
+        for key, value in fills.items():
+            config[key] = value
+        if fills.get('global_optimizer'):
+            from delfin.config import _apply_global_optimizer_compat
+            _apply_global_optimizer_compat(config)
+
+
+def _wants_constructor_funnel(config: Dict[str, Any], converter: str) -> bool:
+    """Whether this SMILES goes through the constructor funnel (new path)."""
+    if not config or converter == 'GUPPY':
+        return converter in ('AUTO', 'BEST')
+    _apply_preset_fills(config)
+    if converter in ('AUTO', 'BEST'):
+        return True
+    for key in _CONSTRUCTOR_FUNNEL_KEYS:
+        text = str(config.get(key) or '').strip()
+        if text.startswith('[') and text.endswith(']'):
+            continue
+        if text.lower() not in _CONSTRUCTOR_FUNNEL_OFF:
+            return True
+    return str(config.get('MANTA_OPT') or '').strip().lower() == 'xtb_held_shell'
 
 
 def _write_smiles_xyz_to_start(start_path: Path, xyz_content: str) -> None:
@@ -1805,6 +2006,91 @@ def _write_smiles_xyz_to_start(start_path: Path, xyz_content: str) -> None:
     start_path.write_text(xyz_content, encoding='utf-8')
     coord_count = len([line for line in xyz_content.splitlines() if line.strip()])
     logger.info("Converted SMILES to XYZ coordinates in %s (%d atoms)", start_path.name, coord_count)
+
+
+#: start_info.json's stable schema: both build routes (the constructor funnel
+#: and the MANTA/GUPPY route) write it beside start.txt, in this key order.
+#: Nothing reads it yet except the dashboard's calculation browser, which
+#: shows it when present.
+START_INFO_KEYS = (
+    "constructor",
+    "constructor_version",
+    "frame_label",
+    "isomer_key",
+    "isomer_rank",
+    "weddell_verdict",
+    "weddell_config",
+    "methods",
+    "energy",
+    "multiplicity",
+    "point_group",
+    "smiles",
+)
+
+
+def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
+    """Write ``start_info.json`` beside *start_path* and return its path.
+
+    Both build routes call this after the winner frame is written to
+    start.txt, so the frame's provenance travels with it.  start.txt itself
+    is never touched: coordinates only, read by OCCUPIER and the DFT modules
+    exactly as before.
+
+    Raises ``ValueError`` when a required key is absent, so a malformed
+    payload never reaches the browser pretending to be complete.  A key
+    present but ``None`` is honest absence -- the old MANTA route runs no
+    WEDDELL judging and no isomer ranking, and writes null there rather
+    than inventing a verdict.
+    """
+    missing = [key for key in START_INFO_KEYS if key not in payload]
+    if missing:
+        raise ValueError(f"start_info.json is missing '{missing[0]}'")
+
+    info_path = start_path.parent / "start_info.json"
+    info_path.write_text(
+        json.dumps({key: payload[key] for key in START_INFO_KEYS}, indent=2, default=str),
+        encoding="utf-8",
+    )
+    logger.info("Wrote %s (constructor %s, frame %s).", info_path.name,
+                payload["constructor"], payload["frame_label"])
+    return info_path
+
+
+def _frame_point_group(start_path: Path) -> Dict[str, Any]:
+    """The frame's point group with its tolerance, from the coordinates in
+    *start_path*.
+
+    Uses the existing routine (delfin.manta._symmetry_detection, Tier D) on a
+    mol read from the written frame itself; the tolerance is the routine's
+    ``tolerance`` argument, recorded so the symbol is reproducible.
+    Best-effort: ``None`` on any error, never raises.
+    """
+    try:
+        from numpy import asarray
+        from rdkit.Chem import MolFromXYZBlock
+        from rdkit.Chem.rdmolops import SanitizeMol
+        from delfin.manta._symmetry_detection import detect_global_point_group
+        from delfin.guppy_sampling import RDKIT_AVAILABLE
+        if not RDKIT_AVAILABLE:
+            return None
+        rows = [ln for ln in start_path.read_text(encoding="utf-8").splitlines()
+                if ln.strip()]
+        coords = asarray(
+            [[float(v) for v in ln.split()[1:4]] for ln in rows
+             if len(ln.split()) >= 4],
+            dtype=float,
+        )
+        if coords.shape[0] < 1:
+            return None
+        block = f"{coords.shape[0]}\nframe\n" + "\n".join(rows) + "\n"
+        mol = MolFromXYZBlock(block)
+        if mol is None:
+            return None
+        SanitizeMol(mol)
+        pg, _ops, _perms = detect_global_point_group(mol, coords)
+        return {"symbol": pg or "C1", "tolerance": 0.3}
+    except Exception:                                # noqa: BLE001
+        return None
 
 
 def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
@@ -1824,6 +2110,19 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
         smiles_to_xyz_quick,
         smiles_to_xyz_with,
     )
+
+    if _wants_constructor_funnel(config, converter):
+        # AUTO, BEST, or a constructor the CONTROL file sends through the
+        # selection and funnel (delfin.workflows.constructor_funnel).  Only
+        # keys new with that module lead here, so an older CONTROL file never
+        # does.
+        from delfin.workflows.constructor_funnel import run_constructor_funnel
+        try:
+            run_constructor_funnel(smiles, start_path, config, converter)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("%s constructor funnel failed: %s", converter, exc)
+            raise ValueError(f"{converter} constructor funnel failed: {exc}") from exc
+        return start_path.read_text(encoding='utf-8')
 
     if converter == 'MANTA':
         try:

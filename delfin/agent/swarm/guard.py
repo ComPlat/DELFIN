@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, stages, stall_reader, startable, wave
+from . import builder_proof, friction, holdscan, stages, stall_reader, startable, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -632,6 +632,11 @@ _AFTER_A_REBOOT = (
     "the machine going down, not by a review of your work. Your worktree "
     "and every commit on your branch are intact. Go on where you stopped.")
 
+_AFTER_A_RELEASED_HOLD = (
+    "Your session ended on the endpoint's failure while your model was held "
+    "after an outage. A person fixed the cause and released the hold, so the "
+    "endpoint is expected to answer again. Go on where you stopped.")
+
 
 def _boot_epoch() -> float | None:
     """When this machine booted, from the product's one reader of it.
@@ -827,6 +832,71 @@ def _release_lost_holds() -> None:
                "re-earns its hold from its members' own endings")
 
 
+#: Releases a person made, per model: ``{model: epoch}``. They live IN the
+#: tick's own store so ``_holds`` cannot resurrect a lifted hold from the old
+#: failures (``release_hold``); a restarted tick inherits them like the holds.
+_HOLD_RELEASES = "hold_releases"
+
+
+def release_hold(model: str, reason: str) -> dict:
+    """Lift a model's hold on a person's decision, once its cause is fixed.
+
+    A mass-failure hold stands ``MASS_FAILURE_WINDOW_S`` after the LAST
+    failure, so when an operator has fixed the cause (a new key, verified)
+    the only ways out were waiting an hour or hand-editing ``.guard.json``
+    under the running tick -- an edit the tick's next ``_save`` silently
+    overwrote (measured 2026-12-17, the key outage). This is the door: it
+    takes the TICK's own lock for its whole load-change-save, so a tick pass
+    can neither lose the release (it saves over it) nor resurrect the hold
+    (its scan sees the release recorded), and it refuses a model that is not
+    held -- a release of nothing must not suppress a future real hold. The
+    failures the release covers are then deaf to ``_holds``: only a failure
+    NEWER than the release re-earns the hold, so a model that still fails is
+    held again from its members' own new endings. The members the outage
+    already left under their ``endpoint_failed`` markers are resumed by the
+    same verb, through ``holdscan.resume_through_queue`` -- the ONE
+    queue-bound resume path ``clear_stop`` takes (follow-up item 4 of
+    #1293: the operator who fixed the key got the model back while every
+    held member still waited for a hand-resume). Only members still
+    carrying that marker are resumed -- a hold another verdict wrote is
+    not this release's to lift.
+    """
+    if not model:
+        return {"released": False, "error": "no model named"}
+    if not (reason or "").strip():
+        return {"released": False, "error": "a release names its reason"}
+    try:
+        with wave._flock(wave.root() / ".tick.lock"):
+            st = _load()
+            holds = st.get("model_holds") or {}
+            row = holds.get(model)
+            if not isinstance(row, dict):
+                return {"released": False,
+                        "error": f"{model} is not held (nothing to release)"}
+            holds.pop(model)
+            st.setdefault(_HOLD_RELEASES, {})[model] = round(_now(), 1)
+            _save(st)
+    except _CannotRecord as exc:
+        return {"released": False,
+                "error": f"the release could not be recorded: {exc}"}
+    members = [str(m) for m in (row.get("members") or [])]
+    if members:                                  # the run that saw the outage
+        wave.record(members[0].split("/")[0], "hold_released", model,
+                    model=model, hold_kind=row.get("kind"),
+                    reason=str(reason)[:200], members=members)
+    resumed = holdscan.resume_through_queue(
+        holdscan.endpoint_failed_members(
+            model, since=float(row.get("since") or 0) - MASS_FAILURE_WINDOW_S),
+        _AFTER_A_RELEASED_HOLD)
+    _attention("session_state", f"Swarm hold on {model} released by a person",
+               f"released ({row.get('kind')}, {len(members)} members) by a "
+               f"person's decision: {str(reason)[:160]}. The failures before "
+               "the release no longer hold the model; a NEW failure re-earns "
+               "the hold from the members' own endings.")
+    return {"released": True, "model": model, "kind": row.get("kind"),
+            "members": members, "resumed": resumed}
+
+
 def clear_stop() -> dict:
     """Remove the flag a stop wrote (a person's decision), and queue the
     resume of every member the host guard stopped.
@@ -837,33 +907,18 @@ def clear_stop() -> dict:
     the queue (``via_queue``), so the tick's drain launches the members under
     the caps and the host's room in the queue's order, instead of all of
     them now. A member someone else stopped -- a person, a security check --
-    keeps its stop."""
+    keeps its stop. The queue-bound resume itself is ``holdscan``'s shared
+    helper (one resume path, shared with ``release_hold``)."""
     try:
         _flag().unlink()
         cleared = True
     except FileNotFoundError:
         cleared = False
     _release_lost_holds()
-    resumed = []
-    for run in wave.runs():
-        try:
-            agents = wave.load_state(run)["agents"]
-        except wave.WaveError:
-            continue
-        for tid, a in agents.items():
-            mark = a.get("stopped") or {}
-            if (mark.get("by") != wave.STOPPED_BY_THE_HOST_GUARD
-                    or not wave.stopped_by_a_person(run, tid)):
-                continue
-            if (wave.run_dir(run) / f"{tid}.final").exists():
-                continue          # its stage is done with it: nothing to go on with
-            try:
-                resumed.append(wave.resume(run, tid, _AFTER_A_HOST_STOP,
-                                           after_stop=True, via_queue=True))
-            except (wave.WaveError, OSError) as exc:
-                resumed.append({"run": run, "id": tid, "resumed": False,
-                                "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
-    return {"cleared": cleared, "resumed": resumed}
+    return {"cleared": cleared,
+            "resumed": holdscan.resume_through_queue(
+                holdscan.host_guard_stopped(), _AFTER_A_HOST_STOP,
+                after_stop=True)}
 
 
 def _honeytoken() -> dict:
@@ -1480,69 +1535,14 @@ def raise_stalls(found: list[dict], seen: dict) -> int:
 
 # -- endpoint failures: held members, mass failures, unhealthy models -----------
 
-def _normalise_error(text: str) -> str:
-    """The message two members' identical endpoint errors must share. Numbers
-    and ids vary between responses of the same outage (a status code stays,
-    a request id does not); digits are folded to ``N`` so the group is the
-    outage, not one unlucky response."""
-    return re.sub(r"\d+", "N", (text or "").strip().lower())[:300]
-
-
-def _member_scan(now: float) -> list[dict]:
-    """Every member of every run, scanned ONCE per tick: one log parse and
-    one stat per member, shared by all of ``_holds``' passes. Before this
-    ``_holds`` parsed every member log twice per tick (once for the endpoint
-    failures, once again per model for the unhealthy window): 2 s per tick on
-    a full root, ~10 s once several models were failing (2026-12-03 review).
-
-    Row: ``run``, ``id``, ``model``, ``alive``, ``final``, ``mtime`` (None
-    when the log could not be stat'ed) and ``res`` (its last result line,
-    ``{}`` when there is none)."""
-    rows = []
-    for run in wave.runs():
-        try:
-            state = wave.load_state(run)
-        except wave.WaveError:
-            continue
-        d = wave.run_dir(run)
-        for tid, a in state["agents"].items():
-            log = Path(a["log"])
-            try:
-                mtime = log.stat().st_mtime
-            except OSError:
-                mtime = None
-            rows.append({"run": run, "id": tid,
-                         "model": str((a.get("task") or {}).get("model") or ""),
-                         "alive": wave.member_alive(a),
-                         "final": (d / f"{tid}.final").exists(),
-                         "mtime": mtime,
-                         "res": wave._last_result(log)})
-    return rows
-
-
-def _endpoint_failures(now: float, rows: list[dict] | None = None) -> list[dict]:
-    """Every member of every run whose last result is an endpoint error, one
-    row each: run, id, model, normalised message, when its log last grew.
-    ``rows`` is the tick's single member scan (it is computed there when
-    given, so no log is read twice in one tick)."""
-    out = []
-    for r in rows if rows is not None else _member_scan(now):
-        if r["alive"]:
-            continue
-        res = r["res"]
-        if res.get("stop_reason") != "error":
-            continue
-        # A member that made tool calls before its error DID get answers
-        # from the model: it is not the field case (the first request
-        # dying) and its normal stage flow owns it. Only a member that
-        # never received a single answer counts here.
-        if res.get("tool_calls"):
-            continue
-        out.append({"run": r["run"], "id": r["id"], "model": r["model"],
-                    "error": (res.get("error") or "")[:300],
-                    "norm": _normalise_error(res.get("error") or ""),
-                    "at": r["mtime"] if r["mtime"] is not None else now})
-    return out
+# The three scan helpers live in ``holdscan`` since 2026-12-17 (package
+# opsout): the hold store grew a second writer a person can call
+# (``release_hold``), and the module had to give the lines back to stay
+# inside its budget. The names stay here: this is where the tick and the
+# tests reach them from, and the move changed no behaviour.
+_normalise_error = holdscan._normalise_error
+_member_scan = holdscan._member_scan
+_endpoint_failures = holdscan._endpoint_failures
 
 
 def _holds(state: dict, now: float, lim: dict | None = None,
@@ -1564,7 +1564,7 @@ def _holds(state: dict, now: float, lim: dict | None = None,
     lim = lim or _limits()
     holds: dict = state.setdefault("model_holds", {})
     scan = rows if rows is not None else _member_scan(now)   # ONE parse per member
-    fails = _endpoint_failures(now, scan)
+    fails = _endpoint_failures(now, scan, state.get(_HOLD_RELEASES))
     # -- mass failures ---------------------------------------------------
     groups: dict = {}
     for f in fails:
@@ -1804,7 +1804,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
             did = tick()
             runs = did.get("runs") or {}
             moved = {r: sorted({e.get("kind", "?") for e in d.get("events") or []}
-                               | ({"started"} if d.get("started") else set()))
+                               | ({"started"} if d.get("started") else set())
+                               | builder_proof.waits(d.get("stage")))
                      for r, d in runs.items()}
             log(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": len(runs),
                             "moved": {r: k for r, k in moved.items() if k},

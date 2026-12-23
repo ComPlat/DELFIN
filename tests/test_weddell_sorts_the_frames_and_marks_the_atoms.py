@@ -74,10 +74,10 @@ def test_the_row_appears_with_a_structure_and_the_ensemble_part_with_an_ensemble
     assert part.weddell_check_row.layout.display == "none"
     coords.value = WATER
     assert part.weddell_check_row.layout.display == ""
-    assert part.weddell_ensemble_part.layout.display == "none"
+    assert part.weddell_sort_button.layout.display == "none"
     state["isomers"] = [(_rows(0.0), 3, "a"), (_rows(1.0), 3, "b")]
     coords.value = WATER + "\n"
-    assert part.weddell_ensemble_part.layout.display == ""
+    assert part.weddell_sort_button.layout.display == ""
 
 
 def test_sort_frames_puts_the_most_realistic_first(monkeypatch):
@@ -97,7 +97,7 @@ def test_sort_frames_puts_the_most_realistic_first(monkeypatch):
 
     monkeypatch.setattr(wc, "run_check", fake_run_check)
     part.weddell_sort_button.click()
-    assert _wait_for(part.weddell_output, "3 frames judged")
+    assert _wait_for(part.weddell_output, "3 different structures (3 frames)")
     assert [item[2] for item in state["isomers"]] == ["good", "meh", "bad"]
     assert state["isomer_index"] == 0 and "good" in coords.value
     page = part.weddell_output.value

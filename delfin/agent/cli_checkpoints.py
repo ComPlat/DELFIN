@@ -62,7 +62,54 @@ def configure_parser(sessions_parser: argparse.ArgumentParser
                        dest="conversation_only",
                        help="Truncate the conversation, leave the files")
     rewind.set_defaults(func=_cmd_rewind)
+
+    branch = sub.add_parser(
+        "branch",
+        help="Start a NEW session at a checkpoint: the conversation cut "
+             "there and a copy of the workspace restored to it "
+             "(the original is untouched)")
+    branch.add_argument("session", help="The session id to branch from")
+    branch.add_argument("--at", required=True, dest="target", metavar="ID",
+                        help="The checkpoint to start at (T2.S1, T3.end)")
+    branch.add_argument("--workspace", default="", dest="workspace",
+                        help="Where the workspace copy goes (default: a "
+                             "sibling <name>.branch-<id> beside the original)")
+    branch.set_defaults(func=_cmd_branch)
     return sessions_parser
+
+
+def _cmd_branch(args: argparse.Namespace) -> int:
+    """``sessions branch SID --at ID`` -- a new session on a copy."""
+    from . import checkpoints as cp
+
+    session_id = str(getattr(args, "session", "") or "")
+    target = str(getattr(args, "target", "") or "")
+    wanted = str(getattr(args, "workspace", "") or "") or None
+    result = cp.branch(session_id, target, workspace=wanted)
+    if not result["ok"]:
+        print(f"Refused branch at {result.get('checkpoint') or target}; "
+              "nothing was changed.")
+        if result.get("refused") == "too_large":
+            print(f"  {result['message']}")
+        else:
+            print(f"  {result.get('message') or 'refused'}")
+        for row in result.get("conflicts") or []:
+            print(f"  CONFLICT: {_short(row.get('path', ''))} -- "
+                  f"{row.get('reason', '')}; left exactly as it is")
+        return 2 if result.get("refused") == "checkpoint" else 1
+
+    print(f"branched {result['source']} at {result['checkpoint']}")
+    print(f"  new session: {result['session_id']}")
+    print(f"  workspace:   {result['workspace']}")
+    conv = result["conversation"]
+    if conv.get("cut"):
+        print(f"  conversation: {conv['before']} -> {conv['after']} messages")
+    files = result["files"]
+    if files.get("restored"):
+        print(f"  restored {len(files['restored'])} file(s): "
+              f"{', '.join(_short(p) for p in files['restored'])}")
+    print("  the original session and workspace were not changed.")
+    return 0
 
 
 def _cmd_checkpoints(args: argparse.Namespace) -> int:

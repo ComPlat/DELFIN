@@ -675,3 +675,24 @@ __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
            "member_index", "member_key", "member_of", "member_records",
            "resolve_index", "settings_block", "shared_index",
            "step", "target", "view"]
+
+
+def own_cap_full(provider: str, model: str, cfg: dict, live: list[dict]) -> bool:
+    """Whether ``provider`` or ``model`` is at ITS OWN cap among ``live``.
+
+    A per-provider (or per-model) fact: the resume drain skips such an entry
+    and still launches a later one with room (2026-12-03 review, S1: one
+    capped provider's queue blocked every other provider's drain; 2026-12-04:
+    one model's deployment refused calls while its siblings answered). A
+    global no-room (max_live, the host) is not this, and stops the drain.
+    """
+    cap = int((cfg.get("provider_caps") or {}).get(provider, 10 ** 6))
+    if sum(1 for m in live if m.get("provider") == provider) >= cap:
+        return True
+    if not model:
+        return False
+    from .capacity import cap_of      # capacity imports this module
+    mcap = cap_of(model, cfg, provider)
+    return mcap is not None and sum(
+        1 for m in live
+        if m.get("model") == model and m.get("provider") == provider) >= mcap

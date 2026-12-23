@@ -21,6 +21,49 @@ budget, the seeds and the metric definitions cannot be compared to anything.
     determinism:     seeded random.Random per (arm, seed); a row reproduces
     host:            independent of what the machine has installed (no skip)
 
+## RUN 3 — the GA arm selects among measured candidates (2026-12-21)
+
+Recorded on `agent/chemdarwin` after the selection defect in `GaStrategy` was
+fixed. Same protocol block as RUN 2: same seeds 1..12, same budgets, same
+problem, `over_budget_calls = 0` and `spent = budget` on every row.
+
+**What was wrong.** The strategy filled its population up to `population` with
+copies of the parent that carried no fitness, and ranked an unknown fitness as
+`-inf`. A tournament drawn from a pool of unknowns is a tournament of ties,
+and `max` returns the first maximal element — so selection followed draw order
+rather than fitness for as long as the unpriced copies outnumbered the measured
+candidates, which is most of a 200-evaluation run. The population now holds
+only candidates the arm has paid for, which is what `_trim` already assumed
+when it sorted by fitness.
+
+**Prediction, written before the run:** the gap to the baseline at L=40 closes
+from 2.25 to under 1.0 `best_of_run_mean`, and the GA still loses.
+
+    L=20  budget 200   random_mutation  best_of_run_mean 20.000  top10_mean 19.100
+                       ga               best_of_run_mean 19.833  top10_mean 18.900
+    L=40  budget 200   random_mutation  best_of_run_mean 39.917  top10_mean 38.983
+                       ga               best_of_run_mean 37.833  top10_mean 36.675
+    L=60  budget 300   random_mutation  best_of_run_mean 59.833  top10_mean 58.900
+                       ga               best_of_run_mean 56.083  top10_mean 54.975
+
+**The prediction was wrong, and that is the result.** The gap at L=40 moved
+from 2.25 to 2.08 — 0.17, not the predicted 1.3 — and at the other two lengths
+the GA got slightly *worse* than it was with the defect (L=20: 20.000 → 19.833,
+so it no longer saturates; L=60: 56.583 → 56.083). The unpriced random copies
+were accidentally supplying exploration, and removing them removed it.
+
+**What follows.** The defect was not what held the GA back here, so no
+superiority claim changes. What changed is that the arm now does what its
+docstring says: the comparison measures search rather than an artefact of draw
+order. The conclusion of RUN 1 and RUN 2 stands unchanged — on this
+configuration the GA does not beat the random-mutation baseline — and the
+caveat on that conclusion is now the important part: onemax is separable and
+unimodal, single-bit hill-climbing from the incumbent is near-optimal on it,
+and a GA with crossover cannot win there. **Tuning the GA's constants against
+onemax would therefore produce a hill-climber named GA.** A strategy comparison
+that says something about ChemDarwin needs a real problem behind the same
+`Problem` interface.
+
 ## RUN 2 — the same configuration, top10_mean over distinct candidates
 
 Recorded 2026-12-05 on `tmp/fix-1051` (second review of #1051): RUN 1's

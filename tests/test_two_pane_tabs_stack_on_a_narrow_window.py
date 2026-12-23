@@ -30,11 +30,23 @@ def _flat(name: str) -> str:
 
 
 def test_submit_job_stacks_its_panes_at_960px():
-    src = _flat("tab_submit.py")
+    from delfin.dashboard import submit_steps
+    src = " ".join(submit_steps.split_viewer_css().split())
     start = src.index("@media (max-width: 960px) {")
     block = src[start:src.index("} }", start) + 3]
     assert ".submit-split-root.widget-hbox { flex-direction: column !important; }" in block
     assert ".submit-split-root > .submit-split-pane { flex: 0 0 auto !important; width: 100% !important;" in block
+
+
+def test_the_builder_stacks_its_panes_at_960px():
+    """The Builder carries the same root classes, so the same media rule
+    stacks it: the sheet is one home for both tabs."""
+    from delfin.dashboard import submit_steps
+    src = " ".join(submit_steps.split_viewer_css().split())
+    assert "@media (max-width: 960px)" in src
+    assert ".submit-split-root.widget-hbox { flex-direction: column !important; }" in src
+    builder_src = _flat("tab_orca_builder.py")
+    assert "add_class('submit-split-root')" in builder_src
 
 
 def test_the_file_browsers_stack_their_panes_at_700px():

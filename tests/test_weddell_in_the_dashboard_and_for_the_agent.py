@@ -141,7 +141,7 @@ def test_coverage_counts_the_built_isomers_against_polya():
 def test_a_plain_smiles_reaches_the_judge_through_its_own_pool(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["request"] = request
         seen["pool"] = Path(env["EYE_SMILES_POOL"]).read_text()
         seen["env"] = env
@@ -185,7 +185,7 @@ def test_no_key_or_token_reaches_the_judge_child(monkeypatch):
 def test_the_paper_configuration_reaches_only_the_child(monkeypatch):
     seen = {}
 
-    def fake_child(request, env, timeout):
+    def fake_child(request, env, timeout, **_kw):
         seen["env"] = env
         return [{"findings": []}], None
 
@@ -203,13 +203,13 @@ def test_error_paths_answer_and_never_raise(monkeypatch):
     assert "no structure" in wj.judge_xyz("not an xyz", "O")["error"]
     assert "stopped after" in wj.judge_xyz(EX1.read_text(), SMI1, timeout=0.2)["error"]
 
-    def dying_child(request, env, timeout):
+    def dying_child(request, env, timeout, **_kw):
         return [], "the judge ended without an answer (exit 1): Traceback"
 
     monkeypatch.setattr(wj, "_run_judge_child", dying_child)
     assert "without an answer" in wj.judge_xyz(WATER, "O")["error"]
 
-    def raising_child(request, env, timeout):
+    def raising_child(request, env, timeout, **_kw):
         raise OSError("no interpreter")
 
     monkeypatch.setattr(wj, "_run_judge_child", raising_child)
@@ -266,7 +266,8 @@ def test_run_check_judges_the_shown_frame_and_the_ensemble(monkeypatch):
     calls.clear()
     out = wc.run_check(shown, isomers=isomers)               # no SMILES: no coverage
     assert [c[2] for c in calls] == ["full"] and out["coverage"] is None
-    assert any("needs one" in n for n in out["notes"])
+    assert any("geometry alone" in n and "type it beside WEDDELL CHECK" in n
+               for n in out["notes"])
 
 
 def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
@@ -297,7 +298,8 @@ def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
 def test_the_whole_check_on_ex_0001_as_the_dashboard_runs_it(tmp_path):
     isomers = _isomers_of(EX1)
     shown = f"{isomers[0][1]}\nConverted from SMILES\n{isomers[0][0]}"
-    out = wc.run_check(shown, isomers=isomers, built_from=SMI1)
+    # As installed, the check reads what the command line reads.
+    out = wc.run_check(shown, isomers=isomers, built_from=SMI1, config="default")
     frame = out["full"]["frames"][0]
     assert frame["n_findings"] == _cli_full(EX1, SMI1, tmp_path)["n_findings"]
     assert out["coverage"]["coverage"]["isomers"]["metal"] == "Pd"
@@ -354,11 +356,13 @@ def test_the_button_on_a_real_editor(monkeypatch):
 
     monkeypatch.setattr(wc, "run_check", fake_run_check)
     part, state = _an_editor(WATER)
+    # Nothing was built from a SMILES: the field for one is offered.
+    assert part.weddell_smiles.layout.display == ""
     part.weddell_smiles.value = "O"
-    part.weddell_config.value = "paper_2026"
     part.weddell_check_button.click()
     assert _wait_for(part.weddell_output, "score 0.25")
-    assert seen["shown"] == WATER and seen["config"] == "paper_2026"
+    # Always the best judge configuration DELFIN ships; there is no choice to make.
+    assert seen["shown"] == WATER and seen["config"] == "best"
     assert seen["typed_smiles"] == "O" and seen["scope"] == "shown"
 
     def broken_run_check(shown, **request):
@@ -399,7 +403,7 @@ def test_the_tool_schema():
     params = inspect.signature(ops.tool_weddell_judge).parameters
     assert list(params) == ["path", "xyz", "smiles", "mode", "config", "max_findings"]
     assert all(p.default is not inspect.Parameter.empty for p in params.values())
-    assert params["mode"].default == "full" and params["config"].default == "default"
+    assert params["mode"].default == "full" and params["config"].default == "best"
 
 
 @pytest.mark.parametrize("mode", ["default", "acceptEdits", "bypassPermissions", "plan"])

@@ -68,7 +68,7 @@ HARNESS_RESULT_TOOLS: frozenset[str] = frozenset({
 #: put a fence around a fence (and in front of a delegate's hint line).
 FENCED_AT_SOURCE: frozenset[str] = frozenset({
     "web_fetch", "web_search", "verify_source", "session_search",
-    "subagent", "subagent_result", "orchestrate",
+    "subagent",
     "cluster_status", "cluster_read", "cluster_run",
 })
 
@@ -86,7 +86,25 @@ def needs_fence(fn_name: str, text: str) -> bool:
     the named exemptions, not an error envelope, for the shell tools a
     JSON object."""
     base = _base(fn_name)
-    if base in HARNESS_RESULT_TOOLS or base in FENCED_AT_SOURCE:
+    if base in HARNESS_RESULT_TOOLS:
+        return False
+    # FENCED_AT_SOURCE is a promise, not an exemption: the tool is waived
+    # only when its result demonstrably CARRIES the fence it claims. The
+    # membership test alone trusted a producer that stopped marking --
+    # subagent_result's stored background report and orchestrate's return
+    # both reached the model as bare JSON (measured on origin/main), and
+    # the loop, reading only the list, skipped them. The check reads the
+    # text, so a producer cannot lose its marking silently.
+    #
+    # subagent_result and orchestrate are NOT on the list: their results
+    # are JSON ENVELOPES built by the harness around marked prose. A fence
+    # anywhere in that text can sit inside a delegate's JSON string, so
+    # ``contains_fence`` would waive the whole envelope on a forged opener.
+    # Those envelopes are always fenced by the loop; the prose inside is
+    # marked at its producer (``mark_delegate_text``).
+    from . import untrusted
+    if base in FENCED_AT_SOURCE and untrusted.contains_fence(
+            str(text or "")):
         return False
     head = str(text or "").lstrip()
     if not head or head.startswith('{"error"'):
