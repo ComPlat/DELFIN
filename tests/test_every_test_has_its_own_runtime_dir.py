@@ -21,12 +21,16 @@ from delfin.agent import endpoint_gate as G
 from delfin.agent.service import rundir
 
 
-def test_the_runtime_dir_is_inside_the_tests_own_tmp_path(tmp_path):
+def test_the_runtime_dir_is_private_and_outside_the_tests_tmp_path(
+        tmp_path, tmp_path_factory):
     resolved = rundir.runtime_dir().resolve()
-    assert resolved.is_relative_to(tmp_path.resolve()), (
-        f"rundir.runtime_dir() is {resolved}, not under this test's "
-        f"tmp_path {tmp_path} -- a 429 would leak into the host's shared "
-        "endpoint-gate state")
+    assert resolved.is_relative_to(tmp_path_factory.getbasetemp().resolve()), (
+        f"rundir.runtime_dir() is {resolved}, not under pytest's base temp "
+        f"-- a 429 would leak into the host's shared endpoint-gate state")
+    assert not resolved.is_relative_to(tmp_path.resolve()), (
+        "the runtime dir sits inside the test's own tmp_path, where tests "
+        "that list their tmp_path find it")
+    assert list(tmp_path.iterdir()) == [], list(tmp_path.iterdir())
 
 
 def test_a_429_through_report_result_writes_only_under_the_tests_runtime(tmp_path):
@@ -42,7 +46,8 @@ def test_a_429_through_report_result_writes_only_under_the_tests_runtime(tmp_pat
     assert gate.enabled, "the gate is disabled in this test's private runtime"
     dirpath = gate._dir()
     assert dirpath is not None, "no gate directory under the private runtime"
-    assert dirpath.resolve().is_relative_to(tmp_path.resolve())
+    assert not dirpath.resolve().is_relative_to(
+        (Path("/tmp") / f"delfin-{os.getuid()}").resolve())
     G.report_result(gate, base_url="https://gate.example.org/api/v1", model="m",
                     exception=RateLimitError("429"), first_byte_s=None)
 
