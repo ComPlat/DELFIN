@@ -8,6 +8,13 @@ on:
     paths:
       - 'tools/windows-launcher/**'
       - 'delfin/cli_voila.py'
+      - 'delfin/native_windows.py'
+      - 'delfin/main.py'
+      - 'delfin/doctor.py'
+      - 'delfin/qm_health.py'
+      - 'delfin/agent/cli.py'
+      - 'tests/test_native_windows_gets_an_answer_not_a_traceback.py'
+      - '.gitattributes'
       - '.github/workflows/windows-launcher.yml'
   workflow_dispatch:
 # Superseded runs: the expression and flag of ci.yml (see the comment
@@ -36,3 +43,21 @@ jobs:
       - name: Install, update and uninstall in an isolated folder
         shell: powershell
         run: ./tools/windows-launcher/Test-InstallRoundTrip.ps1
+  python-commands:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: The commands answer on Windows instead of ending in a traceback
+        shell: powershell
+        # tests/conftest.py prepares a POSIX home and imports modules that
+        # need one, so these tests run without it.
+        run: |
+          python -m pip install -c .github/ci/constraints-ci.txt pytest pyyaml
+          python -m pytest -q --noconftest -p no:cacheprovider tests/test_native_windows_gets_an_answer_not_a_traceback.py
