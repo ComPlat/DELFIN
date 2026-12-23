@@ -26,10 +26,14 @@ def desk(eln, tmp_path):
     class Desk:
         client, fake = eln
         workspace = work
+        asked = []
+
+        def gate(self, path):
+            self.asked.append(path)
 
         def ask(self, **args):
             return eln_files.run(self.client, args, workspace=work,
-                                 may_save=True)
+                                 gate=self.gate)
 
         def on_disk(self):
             return sorted(p.relative_to(tmp_path).as_posix()
@@ -140,7 +144,10 @@ def test_nothing_is_written_through_a_link(desk, tmp_path, link):
     place.symlink_to(away)
     desk.fake.analysis(11, [desk.fake.store(1, "a.txt", b"x")])
     out = desk.ask(action="download", id=11, files=[1])
-    assert out["code"] == "refused_input" and "link" in out["error"]
+    assert out["code"] == "nothing_saved"
+    assert "link" in out["not_saved"][0]["why"]
+    out = desk.ask(action="export", kind="table", ids=[11])
+    assert link != "eln_files" or "link" in out["error"]
     assert list(away.iterdir()) == [] and desk.fetched() == []
 
 
@@ -227,11 +234,63 @@ def test_nothing_is_saved_where_the_session_may_not_write(desk):
                  {"action": "export", "kind": "table", "ids": [11]}):
         out = eln_files.run(desk.client, args, workspace=desk.workspace)
         assert "does not allow" in out["error"]
-        out = eln_files.run(desk.client, args, workspace="", may_save=True)
+        out = eln_files.run(desk.client, args, workspace="",
+                            gate=desk.gate)
         assert out["code"] == "refused_input"
     out = desk.ask(action="download", id=11, files=[1], workspace="/tmp")
     assert out["code"] == "refused_input", "the model chose the folder"
     assert desk.on_disk() == [] and desk.fetched() == []
+
+
+def test_every_file_is_asked_of_the_write_gate_before_it_is_fetched(desk):
+    desk.fake.analysis(11, [desk.fake.store(1, "a.txt", b"x"),
+                            desk.fake.store(2, "b.txt", b"y")])
+    folder = desk.workspace / "eln_files" / "sample_11"
+
+    def only_b(path):
+        return None if path.endswith("2_b.txt") else "outside the scope"
+
+    out = eln_files.run(desk.client, {"action": "download", "id": 11,
+                                      "files": [1, 2]},
+                        workspace=desk.workspace, gate=only_b)
+    assert [f["path"] for f in out["saved"]] == [str(folder / "2_b.txt")]
+    assert "outside the scope" in out["not_saved"][0]["why"]
+    assert desk.fetched() == ["/api/v1/attachments/2"]
+    assert desk.ask(action="download", id=11, files=[1])["count"] == 1
+    assert desk.asked == [str(folder / "1_a.txt")]
+
+
+def test_the_agents_own_write_gate_fits_and_refuses(desk):
+    """The gate the agent's file tools use, given as ``gate``."""
+    from delfin.agent import api_client
+    desk.fake.analysis(11, [desk.fake.store(1, "a.txt", b"x")])
+    question = {"action": "download", "id": 11, "files": [1]}
+
+    def ask(**session):
+        perms = api_client.KitToolPermissions(
+            workspace=str(desk.workspace), mode="acceptEdits", **session)
+        tools = api_client._DocToolExecutor()
+        return eln_files.run(
+            desk.client, question, workspace=perms.workspace,
+            gate=lambda path: tools._gate_write_path(
+                path, perms, "eln_files", question))
+
+    out = ask(write_allow_globs=("src/**",))
+    assert "write scope" in out["not_saved"][0]["why"]
+    assert list(desk.workspace.iterdir()) == [] and desk.fetched() == []
+    assert ask()["count"] == 1
+
+
+def test_a_refused_write_leaves_nothing_behind(desk):
+    desk.fake.analysis(11, [desk.fake.store(1, "a", b"x")])
+    for answer in ("no", "", False):
+        for args in ({"action": "download", "id": 11, "files": [1]},
+                     {"action": "export", "kind": "table", "ids": [11]}):
+            out = eln_files.run(desk.client, args, workspace=desk.workspace,
+                                gate=lambda path, a=answer: a)
+            assert out["code"] in ("nothing_saved", "refused_input")
+    assert list(desk.workspace.iterdir()) == [] and desk.fetched() == []
+    assert not [c for c in desk.fake.calls if "/reports/" in c["path"]]
 
 
 def test_the_inbox_shows_files_without_their_storage_data(desk):
@@ -334,6 +393,49 @@ def test_a_stored_report_is_a_request_for_a_person(desk):
                 {"name": "x", "samples": [11], "to": "a@b"}):
         with pytest.raises(eln_work.WorkError):
             eln_files.plan_report(desk.client, bad)
+
+
+def test_an_approved_report_is_sent_once_from_the_stored_call(
+        desk, tmp_path, monkeypatch):
+    """What ``eln_send`` does: the call is taken from the request, the plan is
+    built again and has to fit the approval."""
+    from delfin.lab import eln_work, eln_write
+    from delfin.agent import trust_store
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DELFIN_LAB_DIR", str(tmp_path / "lab"))
+    monkeypatch.setenv("DELFIN_PERSON", "alice")
+    trust_store.forget_cached_keys()
+    call = {"action": "create_report",
+            "fields": {"name": "December", "samples": [11]}}
+    token = eln_write.CURRENT_CALL.set(("eln_change", call))
+    try:
+        with pytest.raises(eln_write.WriteRefused) as filed:
+            eln_work.submit(desk.client,
+                            eln_files.plan_report(desk.client, call["fields"]))
+    finally:
+        eln_write.CURRENT_CALL.reset(token)
+    rid = filed.value.request_id
+    assert filed.value.code == "needs_approval" and "eln_send" in str(
+        filed.value)
+    posted = [c for c in desk.fake.calls if c["method"] == "POST"]
+    assert posted == []
+    eln_write.grant(rid, approver="alice")
+    tool, args = eln_write.signed_call(rid)
+    assert tool == "eln_change"
+
+    def send():
+        return eln_work.submit(
+            desk.client, eln_files.plan_report(desk.client, args["fields"]),
+            approval=args["approval"])
+
+    sent = send()
+    assert sent["ok"] is True and sent["id"] == 6
+    assert not sent.get("not_confirmed")
+    with pytest.raises(eln_write.WriteRefused):
+        send()
+    posted = [c for c in desk.fake.calls if c["method"] == "POST"]
+    assert [c["body"]["fileName"] for c in posted] == ["December"]
+    trust_store.forget_cached_keys()
 
 
 def test_the_gate_decides_and_a_write_is_never_fetched(desk, monkeypatch):

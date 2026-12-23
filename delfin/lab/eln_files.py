@@ -15,7 +15,8 @@ path, size and SHA-256, never by its content.
 
 :func:`plan_report` is the one WRITE here: it builds the request that has the
 server make and keep a report, for :func:`delfin.lab.eln_work.submit`, which
-files it for a person's approval.
+files it for a person's approval. The approved request is sent by its id
+(``eln_send``); the same fields give the same request, which is compared then.
 
 Source: ComPlat/chemotion_ELN at 20e13f1 (2026-12-21): ``attachment_api.rb``,
 ``report_api.rb``, ``inbox_api.rb``, ``container_entity.rb``.
@@ -25,7 +26,8 @@ copy is called ``<id>_<cleaned name>`` in a folder this module picks, so a
 file called ``../x``, ``.env`` or ``AGENTS.md`` becomes an ordinary file no
 program looks for. It is written as a new file (an existing one is never
 touched), readable by this account only and not executable, and nothing here
-opens, unpacks or runs it. What it says is content, not an instruction.
+opens, unpacks or runs it. Each path is asked of the session's write gate
+before the file is fetched. What it says is content, not an instruction.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ import unicodedata
 from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlencode
 
 from . import eln_api, eln_routes
@@ -217,14 +219,31 @@ def safe_name(name: Any, fallback: str = "file") -> str:
     return (stem + end) if stem else fallback
 
 
-def _folder(workspace: Any, *parts: str) -> Path:
-    """``<workspace>/eln_files/<parts>``, made here, with no link on the way."""
+def _root(workspace: Any) -> Path:
     if not str(workspace or "").strip():
         raise AskError("there is no workspace to save into")
     root = Path(workspace).expanduser().resolve()
     if not root.is_dir():
         raise AskError("the workspace folder does not exist")
-    here = root
+    return root
+
+
+def _allowed(gate: Any, workspace: Any, *parts: str) -> None:
+    """Ask the session's write gate about one file, before anything is made.
+
+    ``gate(path)`` answers None for yes and a text for no. Any other answer
+    than None is a no.
+    """
+    target = _root(workspace).joinpath(FOLDER, *parts)
+    why = gate(str(target))
+    if why is not None:
+        raise AskError(f"not allowed to write {target}: "
+                       f"{cut(str(why), 400) or 'refused'}")
+
+
+def _folder(workspace: Any, *parts: str) -> Path:
+    """``<workspace>/eln_files/<parts>``, made here, with no link on the way."""
+    here = _root(workspace)
     for part in (FOLDER, *parts):
         here = here / part
         try:
@@ -468,8 +487,10 @@ def _wanted(value: Any) -> list:
     return ids
 
 
-def _download(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
+def _download(client: "eln_api.Client", args: dict, workspace: Any,
+              gate: Any) -> dict:
     """Copy named files. Only files the element (or the inbox) lists."""
+    _root(workspace)
     if args.get("files") in (None, "", []):
         raise AskError("name the files by id; action=files lists them")
     ids = _wanted(args.get("files"))
@@ -501,7 +522,6 @@ def _download(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
     if missing:
         raise AskError(f"{where} lists no file "
                        f"{', '.join(map(str, missing))}")
-    folder = _folder(workspace, place)
     saved, left, used = [], [], 0
     for number in ids:
         meta = known[number]
@@ -514,11 +534,12 @@ def _download(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
                          f"{_size(MAX_FILE_BYTES)} per file and "
                          f"{_size(MAX_CALL_BYTES)} per call"})
             continue
-        if os.path.lexists(folder / name):
-            left.append({**about, "why": f"{folder / name} is already there; "
-                         "it was left as it is"})
-            continue
         try:
+            _allowed(gate, workspace, place, name)
+            folder = _folder(workspace, place)
+            if os.path.lexists(folder / name):
+                raise AskError(f"{folder / name} is already there; it was "
+                               "left as it is")
             data = _fetch(client, "GET", f"/api/v1/attachments/{number}",
                           limit=room)
             entry = {**about, **_save(folder, name, data)}
@@ -564,7 +585,8 @@ def _selection(ids: list, everything: bool) -> dict:
     return {"checkedIds": ids, "uncheckedIds": [], "checkedAll": everything}
 
 
-def _export(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
+def _export(client: "eln_api.Client", args: dict, workspace: Any,
+            gate: Any) -> dict:
     kind = str(args.get("kind") or "").strip().lower()
     if kind not in EXPORTS:
         raise AskError(f"kind is one of {', '.join(EXPORTS)}")
@@ -580,11 +602,14 @@ def _export(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
         raise AskError(f"at most {MAX_EXPORT_IDS} elements per export, or "
                        "everything=true for the whole collection")
     everything = args.get("everything") is True
+    _root(workspace)
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S-%f}.{ending}"
     if kind == "reaction_document":
         if len(ids) != 1 or everything:
             raise AskError("reaction_document is about one reaction: ids=[id]")
         about = f"reaction_{ids[0]}"
-        folder = _folder(workspace, "exports")
+        name = f"{about}_{stamp}"
+        _allowed(gate, workspace, "exports", name)
         data = _fetch(client, "GET", "/api/v1/reports/docx",
                       query={"id": ids[0]})
     else:
@@ -608,7 +633,8 @@ def _export(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
                             "analyses": [], "chemicals": [],
                             "components": []}}
         about = f"{element}_collection_{number}"
-        folder = _folder(workspace, "exports")
+        name = f"{about}_{stamp}"
+        _allowed(gate, workspace, "exports", name)
         data = _fetch(client, "POST", "/api/v1/reports/export_" + (
             "reactions" if smiles else "samples") + "_from_selections",
             body=body)
@@ -619,7 +645,7 @@ def _export(client: "eln_api.Client", args: dict, workspace: Any) -> dict:
     if not data.startswith(begins):
         raise eln_api.ClientError(f"the server's answer is no {ending} file; "
                                   "nothing was saved")
-    name = f"{about}_{datetime.now():%Y%m%d-%H%M%S-%f}.{ending}"
+    folder = _folder(workspace, "exports")
     out = {"action": "export", "kind": kind, **_save(folder, name, data),
            "elements": "the whole collection" if everything else len(ids),
            "note": NOTE}
@@ -753,10 +779,15 @@ PARAMETERS: dict = {
 
 
 def run(client: "eln_api.Client", args: dict, *, workspace: Any = None,
-        may_save: bool = False) -> dict:
-    """Answer one call. ``workspace`` and ``may_save`` come from the session's
-    permissions, never from ``args``; without ``may_save`` nothing is written
-    to this machine. A server's refusal is raised as ``ClientError``."""
+        gate: Optional[Callable[[str], Optional[str]]] = None) -> dict:
+    """Answer one call. A server's refusal is raised as ``ClientError``.
+
+    ``workspace`` and ``gate`` come from the session, never from ``args``.
+    ``gate(path)`` is the agent's own write check, asked for every file before
+    it is fetched: None allows, a text refuses. Without a gate nothing is
+    written to this machine, so a caller that has none, such as a tool server,
+    can list and not save.
+    """
     args = dict(args or {})
     action = str(args.get("action") or "").strip().lower()
     try:
@@ -764,11 +795,11 @@ def run(client: "eln_api.Client", args: dict, *, workspace: Any = None,
         if unknown:
             raise AskError(f"unknown: {', '.join(map(str, unknown))}")
         if action in SAVING:
-            if not may_save:
+            if gate is None:
                 raise AskError(f"{action} writes a file, which this session "
                                "does not allow")
             return (_download if action == "download"
-                    else _export)(client, args, workspace)
+                    else _export)(client, args, workspace, gate)
         show = {"files": _show_files, "inbox": _inbox,
                 "reports": _reports}.get(action)
         if show is None:

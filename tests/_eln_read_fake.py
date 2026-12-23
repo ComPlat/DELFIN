@@ -150,6 +150,7 @@ class ReadELN(FakeELN):
             ("GET", "inbox"): self._get_inbox,
             ("GET", "inbox/unlinked_attachments"): self._get_unlinked,
             ("GET", "archives/all"): self._archives,
+            ("POST", "reports"): self._make_report,
             ("GET", "reports/docx"): lambda *a: self._bytes(self.export),
             ("POST", "reports/export_samples_from_selections"): self._export,
             ("POST", "reports/export_reactions_from_selections"):
@@ -384,6 +385,19 @@ class ReadELN(FakeELN):
             {"id": 5, "file_name": "ELN_Report", "report_type": "standard",
              "downloadable": True, "objects": [{"id": 1, "type": "sample"}],
              "configs": {"Page Break": True}}]})
+
+    def _make_report(self, _path, _query, body) -> tuple:
+        """``post :reports``: its ``requires``, and the report as answer."""
+        for name in ("objTags", "splSettings", "rxnSettings", "siRxnSettings",
+                     "configs", "molSerials", "prdAtts"):
+            if not isinstance(body.get(name), list):
+                return self._json(400, {"error": f"{name} is missing"})
+        if body.get("imgFormat") not in ("png", "eps", "emf") \
+                or not isinstance(body.get("templateId"), str):
+            return self._json(400, {"error": "imgFormat or templateId"})
+        return self._json(201, {"report": {
+            "id": 6, "file_name": body.get("fileName"),
+            "objects": body["objTags"], "downloadable": False}})
 
     def _export(self, path, _query, body) -> tuple:
         """``params :export_params``: all three selections are required."""
