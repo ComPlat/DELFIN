@@ -151,6 +151,16 @@ call, before it runs. It applies, among others:
   definition: the dashboard's approval runner reaches it through this gate
   (`shell_gate.decide`), and the swarm's member policy extends it
   (`delfin.agent.swarm.policy.COMMON_DENY_PATTERNS`);
+- one reading of the command text for every shell gate (the batch gate,
+  the read-only test, auto-allow, the irreversible-act and unrestorable
+  checks): `shell_words._scan_segments_ops` splits a line into commands
+  under each reader's policy. A `#` that begins a word is a comment up to
+  the newline, as bash reads it: no quote, backslash or here-document
+  inside it hides the next line's command (a separator inside it still
+  splits, which can only add a command to judge). A here-document body is
+  data, so a quote in it opens nothing. A command shlex cannot read
+  (`$'a\'b'`) is split on white space rather than dropped, so its program
+  is still judged;
 - the path deny globs for writes (`api_client._DEFAULT_PATH_DENY_GLOBS`:
   `.git/**`, `.env`, keys, `.ssh`, credential files) and the secret-path
   checks for reads;
