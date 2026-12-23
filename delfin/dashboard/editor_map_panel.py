@@ -97,7 +97,8 @@ class MapPanel:
     def wire(self, **hooks: Any) -> None:
         """What the map acts on, as callables: *state*, *legs*, *xyz*,
         *settings* (method, charge, uhf, solvent), *how*, *say*, *background*,
-        *schedule*, *keep* (one Undo step and the box)."""
+        *schedule*, *keep* (one Undo step and the box), and optionally
+        *model* (the solvation model the editor runs xtb with)."""
         self.hooks = hooks
 
     def refresh(self) -> None:
@@ -136,6 +137,8 @@ class MapPanel:
                        'xyz': xyz, 'energies': None, 'geometries': None}
         self._draw(values, None)
         state['map_run'], state['map_stop'] = True, False
+        generation = state.get('gfn_generation')
+        model = self.hooks.get('model', lambda: None)()
         self.refresh()
         capped = [one for one in legs if int(one.get('steps') or 0) + 1 > MAX_SIDE]
         h['say'](f'Mapping {len(values[0])} x {len(values[1])} cells, walked '
@@ -154,18 +157,35 @@ class MapPanel:
                           f'{cell["total"]}.', spinner=True)
 
         def work():
-            got = (self.mapper or _relaxed_map.relaxed_map)(xyz, coords[0], coords[1], values[0], values[1],
-                              method, charge, uhf, solvent,
-                              should_stop=lambda: bool(state.get('map_stop')),
-                              on_cell=on_cell)
+            try:
+                got = (self.mapper or _relaxed_map.relaxed_map)(
+                    xyz, coords[0], coords[1], values[0], values[1], method,
+                    charge, uhf, solvent,
+                    should_stop=lambda: bool(state.get('map_stop')),
+                    on_cell=on_cell, **({'solvation_model': model} if model
+                                        else {}))
+            except Exception as trouble:        # noqa: BLE001 - said, not lost
+                # The press is given back and the line says why: the
+                # editor's background guard clears map_run, not the button.
+                got = {'status': f'the map stopped on an error: '
+                                 f'{trouble.__class__.__name__}: {trouble}'}
 
             def done():
                 state['map_run'], state['map_stop'] = False, False
-                self.result.update(energies=got.get('energies'),
-                                   geometries=got.get('geometries'))
-                self._draw(values, got.get('energies'))
                 self.refresh()
-                h['say'](*self.summary(got))
+                # A map finished after Undo (or an edit) belongs to the
+                # structure that was replaced: nothing of it is kept.
+                lines, kept = _press.unless_undone(
+                    state, generation, self.summary(got), True)
+                if not kept:
+                    self.result, self.panel.layout.display = None, 'none'
+                    return h['say'](*lines)
+                self.result.update(energies=got.get('energies'),
+                                   geometries=got.get('geometries'),
+                                   not_run={tuple(one) for one in
+                                            got.get('not_run') or ()})
+                self._draw(values, got.get('energies'))
+                h['say'](*lines)
             h['schedule'](done)
 
         h['background'](work, 'The relaxed map', guards={'map_run': False})
@@ -229,13 +249,17 @@ class MapPanel:
         span = (max(known) - min(known)) if known else 0.0
         floor = min(known) if known else 0.0
         values = self.result['values']
+        never = self.result.get('not_run') or set()
         for (i, j), cell in self.cells.items():
             e = energies[i][j]
             where = f'{values[0][i]:.3g}, {values[1][j]:.3g}'
             if e is None:
-                cell.description, cell.disabled = 'x', True
+                cell.description, cell.disabled = (
+                    '' if (i, j) in never else 'x'), True
                 cell.style.button_color = '#d0d0d0'
-                cell.tooltip = f'{where}: no relaxed answer'
+                cell.tooltip = (f'{where}: not computed, the map was stopped '
+                                'first' if (i, j) in never else
+                                f'{where}: no relaxed answer')
                 continue
             fraction = (e - floor) / span if span > 0 else 0.0
             cell.description, cell.disabled = f'{e:.1f}', False
@@ -262,7 +286,12 @@ class MapPanel:
         got = self.result or {}
         shapes = got.get('geometries') or []
         xyz = shapes[i][j] if i < len(shapes) and j < len(shapes[i]) else None
-        if not xyz or h['state'].get('map_run'):
+        if not xyz:
+            return
+        if _press.busy(h['state']):
+            # A band or a climb would write its answer over this cell.
+            h['say']('Something is already running on this structure; let it '
+                     'finish or stop it first.')
             return
         here = h['xyz']() or ''
         if ([line.split()[0] for line in _gfn.atom_lines(here)]

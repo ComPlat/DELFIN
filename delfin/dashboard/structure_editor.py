@@ -15369,6 +15369,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['saddle_run'] = True
         state['saddle_stop'] = False
+        generation = state.get('gfn_generation')
         # The picture belongs to this climb and to nothing else.  A number the
         # page has not seen yet, so whatever was queued from before cannot
         # play out over it.
@@ -15433,15 +15434,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # whole cost and none of the result.  A press that is running
                 # too long is the user's to end, and Stop is beside it.
                 timeout=None,
-                on_frame=_watch,
-                should_stop=lambda: bool(state.get('saddle_stop')))
+                on_frame=_watch, should_stop=_press.stop_of(state, 'saddle'))
             ends = _press.named_ends(found, method, charge=charge, uhf=uhf,
-                                     solvent=wet) if found.get('ok') else None
+                                     solvent=wet, should_stop=_press.stop_of(
+                                         state, 'saddle')) if found.get('ok') else None
 
             def _done():
                 state['saddle_run'] = False
                 state['saddle_stop'] = False
                 _name_the_saddle_press()
+                lines, kept = _press.unless_undone(state, generation, [], 1)
+                if not kept:        # Undo stopped it: what it reached is not kept
+                    return _set_mol_status(*lines)
                 rows = [line for line in (found.get('xyz') or '').splitlines()[2:]
                         if line.strip()]
                 if not found.get('ok'):
@@ -17534,7 +17538,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             if line.strip()]
                     ends = _press.named_ends(
                         got, method, start=aimed_from, held=held,
-                        charge=charge, uhf=uhf, solvent=wet, on_stage=_route)
+                        charge=charge, uhf=uhf, solvent=wet, on_stage=_route,
+                        should_stop=_stopped)
             except Exception as trouble:            # noqa: BLE001
                 got, rows = None, []
                 steps, seconds = 0, time.time() - began
@@ -17829,11 +17834,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('chain_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
-            joins = _saddle_joins.checked(found, ends, method, charge=charge,
-                                          uhf=uhf, solvent=wet)
-            warm = _press.free_energy_lines(
-                found, joins, ends[0], method, charge=charge, uhf=uhf,
-                solvent=wet, kelvin=submit_temperature.value)
+            joins, warm = _press.joins_and_barrier(
+                found, ends, method, kelvin=submit_temperature.value,
+                charge=charge, uhf=uhf, solvent=wet, solvation_model=model,
+                should_stop=_press.stop_of(state, 'chain'))
 
             def _done():
                 state['chain_run'] = False
@@ -17842,17 +17846,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 lines, kept = _press.unless_undone(state, generation, [], 1)
                 if not kept:
                     return _set_mol_status(*lines)
-                if found.get('barrier') is not None:
-                    near = found.get('rmsd')
-                    lines.append(
-                        f'{label} walked a path in '
-                        f'{found["path_seconds"]:.1f} s \u00b7 '
-                        f'{found["barrier"]:.1f} kcal/mol forward'
-                        + (f', {found["back"]:.1f} back'
-                           if found.get('back') is not None else '')
-                        + ('' if near is None else
-                           f' \u00b7 {near:.2f} A RMSD from what it aimed '
-                           f'at'))
+                lines.extend(_press.walked_lines(found, label))
                 # What is shown is what the climb reached, or -- if it never
                 # got that far -- the estimate the walk left, which is still
                 # an answer and is named as the one it is.
@@ -17953,7 +17947,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_saddle_btn.icon = 'stop'
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
-        wet = str(submit_gfn_solvent.value or '') or None
+        wet, model = str(submit_gfn_solvent.value or '') or None, _solv_model()
         label = _server_label(method)
         # How long to say it will be is a question about the machine and not
         # about the method: the images are computed at once, so the same
@@ -17974,12 +17968,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 lambda n: f'The band is relaxing: {n} images accepted so far.')
             stage = (lambda said: schedule_ui_update(
                 _set_mol_status, said, spinner=True))
-            marks, landed = ends, []
+            halt = lambda: bool(state.get('band_stop'))   # noqa: E731
+            marks, landed, joins = ends, [], None
             if pushed:
                 found, joins, product = _press.band_after_push(
                     ends[0], ends[1], method, charge=charge, uhf=uhf,
                     solvent=wet, on_frame=_watch, on_stage=stage,
-                    should_stop=lambda: bool(state.get('band_stop')))
+                    should_stop=halt, solvation_model=model)
                 marks = (ends[0], product or ends[1])
                 landed = _press.landing_lines(ends[0], product, pushed)
             else:
@@ -17993,15 +17988,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # itself -- and it is the one whose answer is being
                     # checked against a faster one.  Stopping it early
                     # would leave exactly the doubt it exists to settle.
-                    timeout=None,
-                    should_stop=lambda: bool(state.get('band_stop')),
-                    on_stage=stage)
-                joins = _saddle_joins.checked(found, ends, method,
-                                              charge=charge, uhf=uhf,
-                                              solvent=wet)
-            warm = _press.free_energy_lines(
-                found, joins, marks[0], method, charge=charge, uhf=uhf,
-                solvent=wet, kelvin=submit_temperature.value)
+                    timeout=None, should_stop=halt, on_stage=stage)
+            joins, warm = _press.joins_and_barrier(
+                found, marks, method, kelvin=submit_temperature.value,
+                check=not pushed, joins=joins, charge=charge, uhf=uhf,
+                solvent=wet, solvation_model=model, should_stop=halt)
 
             def _done():
                 state['band_run'] = False
@@ -18009,9 +18000,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 _name_the_saddle_press()
                 # One step for the whole band, which Undo takes back whole:
                 # two structures went in and one came out.
-                lines, kept = _press.band_outcome(found, joins, landed, warm)
-                lines, kept = _press.unless_undone(state, generation, lines,
-                                                   kept)
+                lines, kept = _press.unless_undone(
+                    state, generation, *_press.band_outcome(found, joins, landed,
+                                                            warm),
+                    edited=coords_widget.value != before['coords'])
                 if kept:
                     _remember('the band')
                     _press.as_it_stood(state, before)
@@ -20189,6 +20181,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                            submit_scan_price_btn, submit_load_dd,
                            submit_load_del):
                 widget.layout.display = 'none'
+            submit_map.refresh()        # its press goes with the scan row
             if _scan_legs():
                 _set_mol_status(
                     f'{_server_label(submit_ff_dd.value)} cannot walk a scan '
@@ -20692,7 +20685,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 schedule_ui_update(_enable_live_forcefield)
             return
 
-        live = released and _hand_is_live() and not lit and state.get('gfn_follow')
+        live = released and _hand_is_live() and state.get('gfn_follow')
         if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):
             # A wall is switched on and is not holding, or the live hand is
             # letting go, and something has been answering.  What has answered
@@ -20866,7 +20859,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         how=lambda: str(submit_scan_how.value), schedule=schedule_ui_update,
         settings=lambda: (str(submit_ff_dd.value), int(submit_gfn_charge.value or 0),
                           _gfn_uhf_now(), str(submit_gfn_solvent.value or '') or None),
-        background=_start_background, keep=lambda rows, what, said: (
+        background=_start_background, model=_solv_model,
+        keep=lambda rows, what, said: (
             _remember(what), _write_coords(xyz_document(rows, said))))
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')

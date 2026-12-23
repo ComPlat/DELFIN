@@ -29,6 +29,13 @@ from . import thermal as _thermal
 LINEAR_WITHIN = 1e-3
 
 
+def _given(ask: Dict[str, Any], **more: Any) -> Dict[str, Any]:
+    """*ask* with those of *more* that are set: a callee that takes no stop
+    or no solvation model is not handed one it was never asked for."""
+    return dict(ask, **{key: value for key, value in more.items()
+                        if value is not None})
+
+
 def frame_watch(state: Dict[str, Any], run_key: str, schedule: Callable,
                 frame_box: Any, say: Callable, label: Callable[[int], str]):
     """A watcher that plays every accepted frame down the frame channel.
@@ -192,9 +199,11 @@ def landing_lines(start: str, product: Optional[str],
         ((met if bonded == (way == 'together') else missed)
          .append(f'{name} ({"formed" if way == "together" else "broken"})'))
     if missed:
+        # A landing that fell back runs no band (push_ts.band_from_push).
         lines.append('Not the product that was pushed for: '
-                     + ', '.join(missed) + ' did not happen there. The band '
-                     'runs to the product the push reached.')
+                     + ', '.join(missed) + ' did not happen there.'
+                     + (' The band runs to the product the push reached.'
+                        if change else ''))
     elif met:
         lines.append('Every pushed pair ended the way it was pushed: '
                      + ', '.join(met) + '.')
@@ -210,7 +219,8 @@ def band_after_push(start: str, landing: str, method: str, *,
                     run: Optional[Callable[..., Dict[str, Any]]] = None,
                     to_saddle: Optional[Callable[..., Dict[str, Any]]] = None,
                     joins_of: Optional[Callable[..., Dict[str, Any]]] = None,
-                    relax: Optional[Callable[..., Dict[str, Any]]] = None):
+                    relax: Optional[Callable[..., Dict[str, Any]]] = None,
+                    solvation_model: Optional[str] = None):
     """:func:`push_ts.band_from_push` on a push the editor already walked.
 
     Nothing is pushed again: the landing is minimised, the band runs from
@@ -219,7 +229,8 @@ def band_after_push(start: str, landing: str, method: str, *,
     minimised landing.  Returns ``(found, joins, product)``: *found* in
     :func:`saddle.neb_to_saddle`'s shape, *joins* the
     :func:`saddle_joins.connects` dict or None, *product* the minimised
-    landing or None.
+    landing or None.  *should_stop* also ends the landing's minimisation and
+    the joins check; *solvation_model* goes to the joins check.
     """
     run = run or _push_ts.band_from_push
     to_saddle = to_saddle or _saddle.neb_to_saddle
@@ -236,13 +247,19 @@ def band_after_push(start: str, landing: str, method: str, *,
         return seen['found']
 
     def check(saddle_xyz, reactant, product, how, **ask):
-        seen['joins'] = joins_of(saddle_xyz, reactant, product, how, **ask)
+        seen['joins'] = joins_of(saddle_xyz, reactant, product, how,
+                                 **_given(ask, should_stop=should_stop,
+                                          solvation_model=solvation_model))
         return seen['joins']
+
+    def minimise(xyz, how, **ask):
+        return (relax or _gfn.optimize_with_gfn)(
+            xyz, how, **_given(ask, should_stop=should_stop))
 
     if on_stage is not None:
         on_stage('Minimising where the push landed...')
     got = run(start, landing, method, charge=charge, uhf=uhf,
-              solvent=solvent, relax=relax, to_saddle=climb, joins_of=check)
+              solvent=solvent, relax=minimise, to_saddle=climb, joins_of=check)
     found = seen.get('found') or {'ok': False, 'status': got.get('status')}
     return found, seen.get('joins'), got.get('product')
 
@@ -260,6 +277,7 @@ def release_landing(grabbed: str, released: str, method: str, *,
                     solvent: Optional[str] = None,
                     stereo: Optional[bool] = None,
                     relax: Optional[Callable[..., Dict[str, Any]]] = None,
+                    should_stop: Optional[Callable[[], bool]] = None,
                     ) -> Dict[str, Any]:
     """Where the structure a drag left relaxes to, against where it began.
 
@@ -269,15 +287,19 @@ def release_landing(grabbed: str, released: str, method: str, *,
     have different bond graphs, ``'stereo'`` when they share them and a clear
     centre or double bond disagrees (only when *stereo*, default
     :data:`RELEASE_BAND_STEREO`), else None -- the release falls back to
-    where it began.  Not *ok* when either does not minimise.
+    where it began.  Not *ok* when either does not minimise, or when
+    *should_stop* (handed to both minimisations) says stop.
     """
     relax = relax or _gfn.optimize_with_gfn
     stereo = RELEASE_BAND_STEREO if stereo is None else stereo
     out: Dict[str, Any] = {'ok': False, 'start': None, 'landing': None,
                            'differs': None}
     for key, xyz in (('start', grabbed), ('landing', released)):
+        if should_stop is not None and should_stop():
+            return out
         got = relax(xyz, method, charge=charge, uhf=uhf, solvent=solvent,
-                    level=_gfn.OPTIMISE_LEVEL)
+                    level=_gfn.OPTIMISE_LEVEL,
+                    **_given({}, should_stop=should_stop))
         if not got.get('ok') or not got.get('xyz'):
             return out
         out[key] = got['xyz']
@@ -319,7 +341,7 @@ def band_after_release(grabbed: str, released: str, method: str, *,
         on_stage('Minimising where you let go and where you began...')
     landed = release_landing(grabbed, released, method, charge=charge,
                              uhf=uhf, solvent=solvent, stereo=stereo,
-                             relax=relax)
+                             relax=relax, should_stop=should_stop)
     out: Dict[str, Any] = {'route': 'climb', 'landed': landed, 'found': None,
                            'joins': None}
     if not landed['ok'] or not landed['differs']:
@@ -456,6 +478,8 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
                       method: str, *, charge: int = 0, uhf: int = 0,
                       solvent: Optional[str] = None, kelvin: Any = 298.15,
                       optimize: Optional[Callable[..., Dict[str, Any]]] = None,
+                      should_stop: Optional[Callable[[], bool]] = None,
+                      solvation_model: Optional[str] = None,
                       ) -> List[str]:
     """The Eyring barrier of a checked saddle over the reactant mark, or [].
 
@@ -465,7 +489,15 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
     saddle and one on the reactant mark; when the mark is not standing still
     (xtb's gradient, :func:`gfn_optimize.not_a_stationary_point`) the
     minimum the saddle's reactant side relaxed to in the joins check is the
-    anchor instead, and the line says so.  Runs off the page's thread.
+    anchor instead, and the line says so.  Runs off the page's thread;
+    *should_stop* goes to both Hessians, and a stopped run says nothing.
+
+    A reactant mark of two or more fragments is one xtb run, so it is one
+    species (a complex, one translation and one rotation) and the barrier is
+    complex-to-saddle: no molecule count changes, and it does not depend on
+    the standard state (:func:`thermal.standard_state_shift` is for
+    separately computed reactants).  The line says it is measured from the
+    complex.
     """
     if not found.get('ok') or not found.get('xyz') or not joins:
         return []
@@ -476,15 +508,22 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
     temperature = float(kelvin or 298.15)
 
     def hessian(xyz):
+        if should_stop is not None and should_stop():
+            return {}
         return optimize(xyz, method, charge=charge, uhf=uhf, timeout=None,
                         solvent=solvent, optimise=False, free_energy=True,
-                        thermo_kelvin=temperature)
+                        thermo_kelvin=temperature, **_given(
+                            {}, should_stop=should_stop,
+                            solvation_model=solvation_model))
 
     def slope(got, xyz):
         return _gfn.not_a_stationary_point(got.get('gradient'),
                                            len(_gfn.atom_lines(xyz)))
 
     top = hessian(found['xyz'])
+    stopped = lambda: should_stop is not None and should_stop()  # noqa: E731
+    if stopped():
+        return []
     if not top.get('ok') or not top.get('thermo'):
         return [f'No free-energy barrier: xtb gave no thermochemistry for '
                 f'{method} on the saddle.']
@@ -503,15 +542,50 @@ def free_energy_lines(found: Dict[str, Any], joins: Any, reactant: str,
         note = (' Measured from the minimum the saddle\'s reactant side '
                 'relaxes to, because the reactant mark is not standing '
                 'still.')
+    if stopped():
+        return []
     if not foot.get('ok') or not foot.get('thermo') or slope(foot, anchor):
         return ['No free-energy barrier: the reactant side has no '
                 'stationary point with thermochemistry to measure from.']
     sentence = _thermal.free_energy_sentence(
         foot['thermo'], top['thermo'], stationary=True,
-        imag_cm=(found.get('imaginary') or {}).get('modes', [None])[0],
-        linear=any(is_linear(one) for one in (found['xyz'], anchor)),
-        molecules=len(pieces(anchor).split(' + ')))
+        imag_cm=((found.get('imaginary') or {}).get('modes') or [None])[0],
+        linear=any(is_linear(one) for one in (found['xyz'], anchor)))
+    fragments = len(pieces(anchor).split(' + '))
+    if sentence and fragments > 1:
+        sentence += (f'; measured from the complex of the {fragments} '
+                     'molecules as one species (one Hessian), so it does not '
+                     'depend on the standard state')
     return [sentence + '.' + note] if sentence else []
+
+
+def walked_lines(found: Dict[str, Any], label: str) -> List[str]:
+    """The chain's line for the path its walk found: how long, the barrier
+    forward (and back), and how near it came to what it aimed at -- or none
+    when the walk reported no barrier."""
+    if found.get('barrier') is None:
+        return []
+    near = found.get('rmsd')
+    return [f'{label} walked a path in {found["path_seconds"]:.1f} s \u00b7 '
+            f'{found["barrier"]:.1f} kcal/mol forward'
+            + (f', {found["back"]:.1f} back'
+               if found.get('back') is not None else '')
+            + ('' if near is None else
+               f' \u00b7 {near:.2f} A RMSD from what it aimed at')]
+
+
+def joins_and_barrier(found: Dict[str, Any], marks: Sequence[str],
+                      method: str, *, kelvin: Any, check: bool = True,
+                      joins: Any = None, **ask: Any) -> Tuple[Any, List[str]]:
+    """``(joins, lines)`` after a press between two *marks*: the joins check
+    (:func:`saddle_joins.checked`, unless *check* is False and *joins* was
+    had already) and the free-energy line over the reactant mark.  *ask*
+    (charge, uhf, solvent, solvation_model, should_stop) goes to both, so the
+    press's Stop and Undo end their xtb runs too."""
+    if check:
+        joins = _joins.checked(found, marks, method, **ask)
+    return joins, free_energy_lines(found, joins, marks[0], method,
+                                    kelvin=kelvin, **ask)
 
 
 # -- what a saddle joins -------------------------------------------------------
@@ -572,6 +646,7 @@ def ends_lines(read: Dict[str, Any], start: Optional[str] = None,
                held: Any = None) -> List[str]:
     """The status lines for :func:`ends_reading`: which two structures."""
     kind, ends = read['kind'], read['ends']
+    start = read.get('start', start)    # the minimum named_ends matched with
     if kind == 'unknown':
         return ['Which two minima it joins could not be checked: a side of '
                 'its imaginary mode did not minimise.']
@@ -606,6 +681,9 @@ def ends_lines(read: Dict[str, Any], start: Optional[str] = None,
         lines.append(f'Neither side is the structure you started from '
                      f'({pieces(start)}), so it is the saddle of another '
                      'reaction.')
+    if read.get('unmatched'):
+        lines.append('The structure you started from did not minimise, so it '
+                     'could not be matched against either side.')
     if read['held_changes'] is not None:
         pair = tuple(sorted(int(n) for n in held))
         name = _gfn.pair_named(pair, symbols)
@@ -646,22 +724,40 @@ def named_ends(found: Dict[str, Any], method: str, *,
                charge: int = 0, uhf: int = 0, solvent: Optional[str] = None,
                on_stage: Optional[Callable[[str], None]] = None,
                ends_of: Optional[Callable[..., Dict[str, Any]]] = None,
+               should_stop: Optional[Callable[[], bool]] = None,
+               relax: Optional[Callable[..., Dict[str, Any]]] = None,
                ) -> Optional[Dict[str, Any]]:
     """:func:`ends_reading` of what a climb or a press *found*, or None.
 
     Only for a geometry with exactly one mode going the wrong way: the two
     sides of that mode are stepped down and minimised
     (:func:`saddle_joins.ends_of`, the same steps
-    :func:`saddle_joins.connects` takes).  Runs off the page's thread.
+    :func:`saddle_joins.connects` takes).  Runs off the page's thread;
+    *should_stop* goes to every minimisation.
+
+    *start* is minimised first and the ends are matched against that
+    minimum: a climb a grab interrupted hands over a mid-climb frame, which
+    matches neither end and would call a correct saddle another reaction's.
+    The reading keeps it as *start* (None, with *unmatched*, when it does not
+    minimise), which :func:`ends_lines` reads in place of the raw one.
     """
     if not found.get('xyz') or (found.get('imaginary') or {}).get('count') != 1:
         return None
     if on_stage is not None:
         on_stage('Stepping down both sides of its imaginary mode, to name '
                  'the two structures it joins...')
-    got = (ends_of or _joins.ends_of)(found['xyz'], method, charge=charge,
-                                      uhf=uhf, solvent=solvent)
-    return ends_reading(got, start, held)
+    ask = dict(charge=charge, uhf=uhf, solvent=solvent)
+    unmatched = False
+    if start:
+        low = (relax or _gfn.optimize_with_gfn)(
+            start, method, level=_gfn.OPTIMISE_LEVEL,
+            **_given(ask, should_stop=should_stop))
+        start, unmatched = ((low['xyz'], False) if low.get('ok')
+                            and low.get('xyz') else (None, True))
+    got = (ends_of or _joins.ends_of)(found['xyz'], method, **_given(
+        ask, should_stop=should_stop))
+    return dict(ends_reading(got, start, held), start=start,
+                unmatched=unmatched)
 
 
 def climb_advice(held: Any) -> List[str]:
@@ -696,6 +792,12 @@ def busy(state: Dict[str, Any]) -> bool:
             or state.get('optimize_run') is not None)
 
 
+def stop_of(state: Dict[str, Any], name: str) -> Callable[[], bool]:
+    """The *should_stop* of the press *name*: its ``<name>_stop`` flag,
+    which its own press and Undo set (:func:`stop_the_presses`)."""
+    return lambda: bool(state.get(f'{name}_stop'))
+
+
 def stop_the_presses(state: Dict[str, Any]) -> bool:
     """Ask every running press to stop; True when one was running.  Undo and
     Reset call this: what a press reaches afterwards is about a structure
@@ -709,12 +811,14 @@ def stop_the_presses(state: Dict[str, Any]) -> bool:
 
 
 def unless_undone(state: Dict[str, Any], generation: Any, lines: List[str],
-                  kept: Any) -> Tuple[List[str], Any]:
+                  kept: Any, edited: bool = False) -> Tuple[List[str], Any]:
     """*lines* and *kept* of a press, or nothing to keep when the structure
     it was started for has since been replaced (Undo, Reset, a drag: the
-    editor's generation counter moved on).  Its barrier and its saddle belong
-    to that structure, so neither is said over the one now in the box."""
-    if state.get('gfn_generation') == generation:
+    editor's generation counter moved on; or *edited*: the box no longer holds
+    what the press began on -- a typed edit or a map cell, which move no
+    counter).  Its barrier and its saddle belong to that structure, so
+    neither is said over the one now in the box."""
+    if state.get('gfn_generation') == generation and not edited:
         return lines, kept
     return (['What this press reached was about a structure that Undo or an '
              'edit has since replaced, so nothing it found was kept.'], None)

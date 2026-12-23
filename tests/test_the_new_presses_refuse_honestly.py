@@ -4,9 +4,9 @@ edges: with nothing to act on, with another job running, and across an Undo.
 A press that starts beside another job writes two answers over one
 structure; a job that finishes after Undo writes its answer over the
 structure Undo put back, which from outside is an Undo that did nothing.
-And the free-energy line of a step where two molecules meet is quoted at
-xtb's 1 atm, which a reader comparing with solution-phase numbers at 1 M
-has to be told.
+And the free-energy line from a reactant mark of two molecules is measured
+from them as one complex (one xtb Hessian), so it says so and carries no
+1 M standard-state clause: no molecule count changes on the way up.
 
 Nothing here runs xtb or ORCA: every expensive call is a fake.
 """
@@ -60,11 +60,13 @@ def test_a_bimolecular_line_says_1_atm_and_what_1m_would_take_off():
     assert '1 M' not in one and one.startswith(_DG + ' = 18.8')
 
 
-def test_the_press_counts_the_molecules_of_the_reactant_it_measured_from():
+def test_a_reactant_of_two_molecules_is_measured_as_one_complex():
     found = {'ok': True, 'xyz': _SADDLE, 'imaginary': _FIRST}
     apart = press.free_energy_lines(found, {'joins': 'both', 'ends': []},
                                     _COMPLEX, 'gfn2', optimize=_hessians([]))
-    assert 'for these 2 molecules coming together 1 M' in apart[0], apart
+    assert '1 M' not in apart[0], apart
+    assert ('measured from the complex of the 2 molecules as one species (one '
+            'Hessian), so it does not depend on the standard state') in apart[0]
     joined = press.free_energy_lines(found, {'joins': 'both', 'ends': []},
                                      _LANDED, 'gfn2', optimize=_hessians([]))
     assert '1 M' not in joined[0]
