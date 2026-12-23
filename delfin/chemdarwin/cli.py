@@ -183,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"hard cap on molecules; reaching it stops the "
                             f"build and is recorded as the reason "
                             f"(default {MAX_MOLECULES_DEFAULT})")
-    space.add_argument("--rng-seed", type=int, default=1,
+    space.add_argument("--rng-seed", type=_seed_value, default=1,
                        help="the RNG seed handed to every source "
                             "(default 1)")
     space.add_argument("--out", required=True,
