@@ -82,6 +82,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 __all__ = [
@@ -299,15 +300,15 @@ def _curve(entries: list[dict], manifest: Manifest) -> list[tuple[int, float]]:
     points: list[tuple[int, float]] = []
     elites: dict[tuple[int, ...], float] = {}
     norm_sum = 0.0
-    for entry in entries:
-        cell = entry["cell"]
-        norm = manifest.normalisation.apply(entry["value"])
-        old = elites.get(cell)
-        if old is None or norm > old:
-            elites[cell] = norm
-            norm_sum += norm - (old if old is not None else 0.0)
-        points.append((entry["budget_used"],
-                       norm_sum / manifest.cell_count))
+    for budget, group in groupby(entries, key=lambda e: e["budget_used"]):
+        for entry in group:
+            cell = entry["cell"]
+            norm = manifest.normalisation.apply(entry["value"])
+            old = elites.get(cell)
+            if old is None or norm > old:
+                elites[cell] = norm
+                norm_sum += norm - (old if old is not None else 0.0)
+        points.append((budget, norm_sum / manifest.cell_count))
     return points
 
 

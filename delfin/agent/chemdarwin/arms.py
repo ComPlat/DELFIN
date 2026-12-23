@@ -168,7 +168,7 @@ def behaviour(smiles: str) -> tuple[int, int]:
     n = mol.GetNumHeavyAtoms()
     q = float(QED.qed(mol))
     ai = next((i for i, e in enumerate(ATOM_EDGES) if n < e), N_ATOM_BINS - 1)
-    qi = min(int(q * len(QED_EDGES)), len(QED_EDGES))
+    qi = next((i for i, e in enumerate(QED_EDGES) if q < e), len(QED_EDGES))
     return (ai, qi)
 
 
