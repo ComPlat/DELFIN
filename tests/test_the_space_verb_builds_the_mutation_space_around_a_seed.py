@@ -194,14 +194,20 @@ def test_the_same_definition_twice_is_the_same_bytes(tmp_path):
     """
     args = ("--seed", BENZENE, "--source", COUPLING, "--depth", "2",
             "--max-molecules", "40")
-    first = _build(tmp_path, *args, out="a")[1]
-    second = _build(tmp_path, *args, out="b")[1]
-    other = _build(tmp_path, "--seed", "c1ccncc1", "--source", COUPLING,
-                   "--depth", "2", "--max-molecules", "40", out="c")[1]
+    assert _build(tmp_path, *args, out="a")[0] == 0
+    assert _build(tmp_path, *args, out="b")[0] == 0
+    assert _build(tmp_path, "--seed", "c1ccncc1", "--source", COUPLING,
+                  "--depth", "2", "--max-molecules", "40", out="c")[0] == 0
 
-    dumped = json.dumps(first, sort_keys=True)
-    assert dumped == json.dumps(second, sort_keys=True)
-    assert dumped != json.dumps(other, sort_keys=True)
+    # The FILES, not the parsed objects: comparing two records that were
+    # re-serialised with sorted keys would pass on any whitespace or key
+    # order the writer happened to produce, which is not what the name of
+    # this test claims.
+    first = (tmp_path / "a" / "space.json").read_bytes()
+    second = (tmp_path / "b" / "space.json").read_bytes()
+    other = (tmp_path / "c" / "space.json").read_bytes()
+    assert first == second
+    assert first != other
 
 
 def test_the_order_the_sources_are_given_in_does_not_reach_the_record(
@@ -437,7 +443,180 @@ def test_control_the_sources_are_whatever_the_registry_holds():
     import delfin.chemdarwin.operators  # noqa: F401 -- registers them
     from delfin.chemdarwin.registry import OPERATORS
 
-    assert sorted(OPERATORS) == ["crossover:biaryl", "morphing:ruleset",
-                                 "mutation:oh_to_nh2"]
+    assert {"crossover:biaryl", "morphing:ruleset",
+            "mutation:oh_to_nh2"} <= set(OPERATORS)
+    # The claim is the mapping, not a fixed list: a rule file registers its
+    # own operators into the same registry (and, run in one session with the
+    # rule-file tests, leaves them there), so pinning three names would make
+    # this control fail on test ORDER rather than on the seam it guards.
     assert sorted(_space_module().source_names()) == [
         "operator:" + name for name in sorted(OPERATORS)]
+
+
+def test_a_seed_a_source_re_proposes_is_not_its_unique_contribution(tmp_path):
+    """A source that hands back a starting molecule has found nothing new.
+
+    With CCO and CCN as seeds the alcohol mutation answers CCN, which is
+    already a seed: the space is unchanged, and crediting the source with a
+    unique contribution reported a widening that did not happen.
+    """
+    space = _space_module()
+    source = space.get_source(MUTATION)
+    built = space.build_space([ETHANOL, "CCN"], [source],
+                              space.get_strategy("exhaustive"), depth=1,
+                              rng=random.Random(1))
+
+    assert built.molecules() == sorted({ETHANOL, "CCN"})
+    assert built.unique_to(source.name) == []
+    assert built.per_source[source.name]["new"] == 0
+    assert built.per_source[source.name]["unique"] == 0
+    # The control: the same source DOES get credit for a molecule that was
+    # not already there.
+    grown = space.build_space([ETHANOL], [source],
+                              space.get_strategy("exhaustive"), depth=1,
+                              rng=random.Random(1))
+    assert grown.unique_to(source.name) == ["CCN"]
+
+
+def test_the_cap_is_a_bound_the_space_never_crosses(tmp_path):
+    """A hard cap is hard: the space holds at most that many molecules.
+
+    The cap was checked only after a molecule had been inserted, so one seed
+    and a cap of 1 left a space of two molecules -- the cap named by the
+    caller, exceeded by the build that promised to honour it. A cap below
+    the number of seeds is refused instead of silently dropping a seed.
+    """
+    space = _space_module()
+    source = space.get_source(MUTATION)
+    strategy = space.get_strategy("exhaustive")
+
+    built = space.build_space([ETHANOL], [source], strategy, depth=1,
+                              max_molecules=1, rng=random.Random(1))
+    assert built.molecules() == [ETHANOL]
+    assert built.stopped == "max_molecules"
+
+    with pytest.raises(ValueError) as refusal:
+        space.build_space([ETHANOL, "CCN"], [source], strategy, depth=1,
+                          max_molecules=1, rng=random.Random(1))
+    assert "smaller than the 2 seed molecules" in str(refusal.value)
+
+
+def test_a_capped_round_still_counts_what_the_source_proposed(tmp_path):
+    """The cap bounds the space, not the accounting of a proposal.
+
+    Self-coupling biphenyl returns several distinct products in ONE
+    proposal. Stopping at the first molecule over the cap left the rest of
+    that proposal uncounted, so a capped build reported fewer proposals
+    than the source had actually made -- the number a capped comparison of
+    two sources is read from.
+    """
+    space = _space_module()
+    source = space.get_source(COUPLING)
+    strategy = space.get_strategy("exhaustive")
+    full = space.build_space([BIPHENYL], [source], strategy, depth=1,
+                             rng=random.Random(1))
+    capped = space.build_space([BIPHENYL], [source], strategy, depth=1,
+                               max_molecules=2, rng=random.Random(1))
+
+    assert capped.stopped == "max_molecules"
+    assert len(capped.molecules()) == 2
+    assert (capped.per_source[source.name]["proposed"]
+            == full.per_source[source.name]["proposed"])
+    assert capped.per_source[source.name]["over_cap"] > 0
+    assert full.per_source[source.name]["over_cap"] == 0
+
+
+def test_expanded_counts_the_molecules_the_round_really_expanded(tmp_path):
+    """``expanded`` is work done, ``shell`` is work offered.
+
+    When the cap stops a round in the middle of its shell, the molecules
+    after the stop are never expanded. Reporting the whole shell as expanded
+    claimed work that did not happen, and a reader comparing rounds could
+    not see where the build was cut off.
+    """
+    space = _space_module()
+    source = space.get_source(MUTATION)
+    strategy = space.get_strategy("exhaustive")
+    built = space.build_space([ETHANOL, "CCCO", "CCCCO"], [source], strategy,
+                              depth=1, max_molecules=4,
+                              rng=random.Random(1))
+
+    assert built.stopped == "max_molecules"
+    assert len(built.molecules()) == 4
+    row = built.rounds[0]
+    assert row["shell"] == 3           # three molecules were offered
+    assert row["expanded"] == 2        # the third was never reached
+    assert row["over_cap"] == 1
+
+
+def test_the_same_source_twice_is_refused_rather_than_counted_twice(tmp_path):
+    """Two instances of one source would add their counts under one name.
+
+    The accounting is kept per NAME while the build iterates every instance,
+    so the same source handed in twice proposed twice and recorded the
+    second pass as a rediscovery of the first: a number about the caller,
+    not about the chemistry. The command line de-duplicates its --source
+    names; the library now refuses the collision instead of counting it.
+    """
+    space = _space_module()
+    source = space.get_source(MUTATION)
+    with pytest.raises(ValueError) as refusal:
+        space.build_space([ETHANOL], [source, space.get_source(MUTATION)],
+                          space.get_strategy("exhaustive"), depth=1,
+                          rng=random.Random(1))
+    assert MUTATION in str(refusal.value)
+    assert "more than once" in str(refusal.value)
+
+
+def test_the_sources_are_there_when_the_library_is_reached_first():
+    """Importing this module alone must offer the shipped sources.
+
+    The registry is filled by import side effect. Measured before the fix:
+    a fresh interpreter that imported only ``delfin.chemdarwin.space``
+    answered ``source_names() == []`` and refused every operator name with
+    ``available: []`` -- the command line worked only because it imports the
+    run route, and through it the operators, first.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "from delfin.chemdarwin.space import get_source, source_names\n"
+        "names = source_names()\n"
+        "assert names, 'no sources in a fresh interpreter'\n"
+        "source = get_source(names[0])\n"
+        "print(len(names), source.name)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr
+    count, first = done.stdout.split()
+    assert int(count) >= 2
+    assert first.startswith("operator:")
+
+
+def test_the_partner_rule_is_visible_in_what_the_space_does_not_hold():
+    """The documented bound, measured: no seven-ring product from benzene.
+
+    A round offers a combining source the molecule itself and each SEED as
+    its partner, never every pair of molecules found so far -- that is what
+    makes the build finish rather than grow quadratically. The consequence is
+    checkable: at depth 3 the biaryl coupling from benzene reaches molecules
+    with 1 to 6 and 8 rings and none with 7, because a seven-ring product
+    needs a three-ring and a four-ring partner and neither is a seed.
+
+    The test exists so the bound stays a STATED property: a strategy that
+    starts pairing what the space already holds has to change this test, and
+    with it the paragraph in docs/design/chemdarwin.md that promises it.
+    """
+    from rdkit import Chem
+
+    space = _space_module()
+    built = space.build_space([BENZENE], [space.get_source(COUPLING)],
+                              space.get_strategy("exhaustive"), depth=3,
+                              max_molecules=2000, rng=random.Random(1))
+    assert built.stopped == "depth_reached"
+    rings = {Chem.MolFromSmiles(smiles).GetRingInfo().NumRings()
+             for smiles in built.molecules()}
+    assert rings == {1, 2, 3, 4, 5, 6, 8}
+    assert len(built.molecules()) == 428

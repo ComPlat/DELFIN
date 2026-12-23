@@ -161,14 +161,30 @@ class OperatorSource:
         )
 
 
+def _ensure_operators_registered() -> None:
+    """Fill the operator registry, which is filled by import side effect.
+
+    Measured before this existed: in a fresh interpreter,
+    ``from delfin.chemdarwin.space import get_source`` followed by
+    ``get_source("operator:mutation:oh_to_nh2")`` raised KeyError with
+    ``available: []``, and ``source_names()`` answered ``[]``. The command
+    line hid it, because it imports ``run`` (and through it the operators)
+    first -- so the library answered one way and the CLI another, decided
+    by import order.
+    """
+    from . import operators  # noqa: F401 -- registers the shipped operators
+
+
 def operator_sources() -> tuple[OperatorSource, ...]:
     """Every registered operator as a source, in sorted name order."""
+    _ensure_operators_registered()
     return tuple(OperatorSource(get_operator(name))
                  for name in sorted(OPERATORS))
 
 
 def source_names() -> list[str]:
     """Every source name this build can serve, sorted."""
+    _ensure_operators_registered()
     return sorted(f"operator:{name}" for name in OPERATORS)
 
 
@@ -178,6 +194,7 @@ def get_source(name: str) -> Source:
     ``all`` is not accepted here: expanding it is the caller's decision and
     the record must name the sources it actually used, never a shorthand.
     """
+    _ensure_operators_registered()
     if name.startswith("operator:"):
         operator = name.split(":", 1)[1]
         if operator in OPERATORS:
@@ -241,9 +258,16 @@ class Space:
         return sorted(self.entries)
 
     def unique_to(self, source: str) -> list[str]:
-        """Molecules only *source* found -- no seed, no other source."""
+        """Molecules only *source* found -- no seed, no other source.
+
+        A seed the source re-proposes is not its unique contribution: with
+        seeds CCO and CCN the alcohol mutation answers CCN, and counting
+        that credited the source with widening a space that still held
+        nothing but its starting molecules.
+        """
         return sorted(smiles for smiles, entry in self.entries.items()
-                      if entry["found_by"] == {source})
+                      if entry["found_by"] == {source}
+                      and smiles not in self.seeds)
 
 
 def _parent_sets(source: Source, smiles: str,
@@ -331,22 +355,29 @@ def _absorb(space: Space, row: dict, source: Source,
         stats["proposed"] += 1
         row["proposed"] += 1
         entry = space.entries.get(canon)
-        if entry is None:
-            space.entries[canon] = {
-                "round": round_number,
-                "origin": Origin(source=source.name, rule=rule,
-                                 parents=tuple(p.smiles for p in parents),
-                                 round=round_number),
-                "found_by": {source.name},
-            }
-            stats["new"] += 1
-            row["new"] += 1
-            if len(space.entries) >= max_molecules:
-                space.stopped = "max_molecules"
-                return
-        else:
+        if entry is not None:
             entry["found_by"].add(source.name)
             stats["rediscovered"] += 1
+            continue
+        if len(space.entries) >= max_molecules:
+            # The cap bounds the SPACE, not this proposal. The rest of what
+            # the source returned is still counted above as proposed and
+            # recorded here as over the cap, because returning at the first
+            # molecule over it left the proposal half-counted: a capped
+            # comparison then read six distinct products as one proposal.
+            space.stopped = "max_molecules"
+            stats["over_cap"] += 1
+            row["over_cap"] += 1
+            continue
+        space.entries[canon] = {
+            "round": round_number,
+            "origin": Origin(source=source.name, rule=rule,
+                             parents=tuple(p.smiles for p in parents),
+                             round=round_number),
+            "found_by": {source.name},
+        }
+        stats["new"] += 1
+        row["new"] += 1
 
 
 def build_space(seeds: Sequence[str], sources: Sequence[Source],
@@ -394,6 +425,17 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
             f"these sources were given no data to work from: {detail}. "
             f"A source without its data produces an empty space, which "
             f"reads like a space with nothing in it.")
+    names = [s.name for s in sources]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        # The accounting is kept per NAME while the build iterates every
+        # instance: the same source handed in twice proposed twice and
+        # recorded the second pass as a rediscovery of the first, which
+        # is a number about the caller and not about the chemistry.
+        raise ValueError(
+            f"these sources were given more than once: "
+            f"{', '.join(twice)}. One source per name, or their counts "
+            f"would be added together under that one name.")
     rng = rng if rng is not None else random.Random(0)
 
     canon_seeds: list[str] = []
@@ -405,25 +447,45 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         if canon not in canon_seeds:
             canon_seeds.append(canon)
 
+    if len(canon_seeds) > max_molecules:
+        # A cap below the number of seeds cannot be honoured: the seeds are
+        # in the space before any source runs, so the alternative would be
+        # to drop one silently or to exceed the cap the caller named.
+        raise ValueError(
+            f"max_molecules {max_molecules} is smaller than the "
+            f"{len(canon_seeds)} seed molecules the space starts from")
+
     space = Space(
         seeds=tuple(canon_seeds),
         entries={smiles: {"round": 0, "origin": None, "found_by": set()}
                  for smiles in canon_seeds},
         rounds=[],
         per_source={s.name: {"proposed": 0, "new": 0, "rediscovered": 0,
-                             "refused": 0, "examples": []}
+                             "refused": 0, "over_cap": 0, "examples": []}
                     for s in sources},
     )
     ordered = sorted(sources, key=lambda s: s.name)
+    if len(space.entries) >= max_molecules:
+        # The seeds already fill the cap: no round can add a molecule, and
+        # the reason the space stops is the cap, not the depth it reached.
+        space.stopped = "max_molecules"
 
     for round_index in range(depth):
+        if space.stopped:
+            break
         frontier = strategy.frontier(space, round_index)
         if not frontier:
             space.stopped = "no_new_molecules"
             break
-        row = {"round": round_index + 1, "expanded": len(frontier),
-               "proposed": 0, "new": 0, "refused": 0}
+        # shell: what the strategy offered this round. expanded: what was
+        # actually processed, which is smaller once the cap stops the
+        # round mid-shell -- counting the shell as expanded reported work
+        # that never happened.
+        row = {"round": round_index + 1, "shell": len(frontier),
+               "expanded": 0, "proposed": 0, "new": 0, "refused": 0,
+               "over_cap": 0}
         for parent_smiles in frontier:
+            row["expanded"] += 1
             for source in ordered:
                 for parents in _parent_sets(source, parent_smiles,
                                             space.seeds):

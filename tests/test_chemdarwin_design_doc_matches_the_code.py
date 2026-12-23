@@ -119,20 +119,30 @@ def test_the_doc_names_the_next_operator_to_lift(text):
 def test_the_doc_states_what_one_ga_path_does_not_search(text):
     """The bound on the search is written down, not left to be discovered.
 
-    Measured: the two shipped operators reach nine distinct molecules from the
-    route's four seeds, so a budget of 100000 stops when the operators run
-    out. A foundation that does not say so invites a reader to read the stop
-    as a bug.
+    What it is bounded BY was wrong until 2026-12-23: the doc said the two
+    shipped operators reach nine distinct molecules in total, and a run at
+    --budget 200 with the qed oracle refutes it -- RNG seed 0 scores 196
+    distinct children over 68 generations and stops on the budget, while
+    seeds 2 and 3 score one child and stop after two generations. The spread
+    is the RNG seed, not the operator set, and both stop reasons must be in
+    the doc so a reader can tell a saturated run from a broken one and an
+    early stop from the operators' limit.
 
-    Fails on the base, which says nothing about the bound anywhere; the
-    assertion names the count, so a vague "the search is limited" does not
-    satisfy it.
+    Fails on the base, which says nothing about the bound anywhere, and on
+    the version that named a single total: the assertions name the measured
+    spread, so neither a vague "the search is limited" nor one number
+    satisfies them.
     """
     lowered = text.lower()
-    assert "nine" in lowered, (
-        "the doc does not state how many molecules the shipped operators can "
-        "reach, so a reader cannot tell a saturated run from a broken one")
-
+    assert "no_valid_offspring" in lowered and "budget_exhausted" in lowered, (
+        "the doc does not name both stop reasons, so a reader cannot tell a "
+        "saturated run from a broken one")
+    assert "distinct children scored" in lowered, (
+        "the doc does not state what the GA reaches per RNG seed, so a "
+        "reader cannot tell an early stop from the operators' limit")
+    assert "| 0 | 196 | 68 |" in text, (
+        "the measured row for seed 0 is missing: without it the doc states a "
+        "spread it does not back with a number")
 
 def test_contributing_sends_a_chemdarwin_contributor_to_the_rules():
     """CONTRIBUTING has a ChemDarwin entry naming the doc and the suite.

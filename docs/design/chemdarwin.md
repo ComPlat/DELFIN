@@ -33,21 +33,31 @@ step, so it is not.
 
 ### What this path does and does not search
 
-Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`), and from
-the four seeds the run route passes, the GA reaches **nine** distinct
-molecules in total — at seed 3 it scores five and stops after two
-generations, whatever the budget. `--budget 100000` therefore buys nothing
-more, and the record says which stop happened: `stopped` is
-`budget_exhausted` or `no_valid_offspring`, so a saturated run is not read
-as a broken one.
+Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`). What the
+GA reaches from the four seeds the run route passes depends on its RNG seed,
+and the spread is large. Measured at `--budget 200` with the `qed` oracle
+(2026-12-23):
 
-That bound is the BREEDING rule, not the operator set. Enumerating the same
-two operators exhaustively from the same four seeds reaches 7 molecules at
-depth 1, 16 at depth 2 and 433 at depth 3 (3.6 s; `delfin chemdarwin space`,
-measured 2026-12-23) — so the operators do not run out anywhere near nine.
-What runs out is the supply of NEW children from the parents a generation
-happens to pair. The space verb below is the path that does not depend on
-that supply.
+| `--seed` | distinct children scored | generations | `stopped` |
+|---|---|---|---|
+| 0 | 196 | 68 | `budget_exhausted` |
+| 1 | 5 | 5 | `no_valid_offspring` |
+| 2 | 1 | 2 | `no_valid_offspring` |
+| 3 | 1 | 2 | `no_valid_offspring` |
+| 4 | 5 | 6 | `no_valid_offspring` |
+| 5 | 196 | 70 | `budget_exhausted` |
+
+Four of these six runs dry up after two to six generations, and for them a
+larger budget buys nothing: the parents a generation happens to pair stop
+producing children that are new. The other two keep producing until the
+budget is spent. The record says which happened, so a saturated run is not
+read as a broken one and an early stop is not read as the operators' limit.
+
+What dries up is the supply of NEW children from the parents a generation
+pairs, not the chemistry the two operators can reach: enumerating them from
+the same four seeds reaches 7 molecules at depth 1, 16 at depth 2 and 433 at
+depth 3 (3.6 s; `delfin chemdarwin space`, measured 2026-12-23). The space
+verb below is the path that does not depend on the breeding supply.
 
 An empty generation is retried up to `RunConfig.breed_retries` (3) times with
 parents re-selected each round before the run calls itself stuck. A retry
@@ -92,7 +102,18 @@ The second question of the package: not "which molecule scores best" but
 "what is reachable from this system at all". `delfin/chemdarwin/space.py`
 applies every requested SOURCE to every molecule a STRATEGY hands it and
 writes `DIR/space.json` — every molecule with the rule that made it, the
-parents it came from and the round it appeared in. Nothing is scored: a
+parents it came from and the round it appeared in.
+
+What `exhaustive` means here, exactly: every molecule of the round's shell
+is expanded, and a source that combines molecules is offered the molecule
+itself and each SEED as its partner — not every pair of molecules found so
+far. That bound is what makes the build finish instead of growing
+quadratically, and it is visible in the result: from benzene with the biaryl
+coupling at depth 3 the space holds 428 molecules with 1, 2, 3, 4, 5, 6 and
+8 rings, and none with 7, because a seven-ring product needs a three-ring
+and a four-ring partner and neither is a seed (measured 2026-12-23). A
+strategy that pairs what the space already holds is a separate
+implementation of the same seam, not a change to this one. Nothing is scored: a
 space costs RDKit time and no oracle calls, which is what lets a person look
 at what is reachable before deciding what is worth measuring.
 
