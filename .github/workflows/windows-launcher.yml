@@ -30,6 +30,7 @@ jobs:
         shell: powershell
         run: ./tools/windows-launcher/Test-InstallRoundTrip.ps1
   python-commands:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
