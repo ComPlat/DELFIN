@@ -1597,7 +1597,7 @@ class Supervisor:
         client.name = protocol.clean_line(params.get("client"), 64)
         return {"protocolVersion": protocol.PROTOCOL_VERSION,
                 "serviceVersion": SERVICE_VERSION, "release": _release(), "pid": os.getpid(),
-                "host": rundir.hostname(), "mayAct": client.may_act,
+                "host": rundir.hostname(), "mayAct": client.may_act, **rundir.build_fields(),
                 "sessions": self._summaries()}
 
     async def _m_sessions_list(self, _client: Client, _params: dict) -> dict:
@@ -2949,7 +2949,7 @@ def main(argv: list[str] | None = None) -> int:
     rundir.write_run_file({"pid": os.getpid(), "host": rundir.hostname(),
                            "socket": str(path), "startedAt": rundir.started_at(),
                            "protocolVersion": protocol.PROTOCOL_VERSION,
-                           "serviceVersion": SERVICE_VERSION})
+                           "serviceVersion": SERVICE_VERSION, **rundir.build_fields()})
     try:
         loop.run_until_complete(supervisor.serve(path))
     finally:

@@ -33,6 +33,7 @@ def test_with_a_bridge_socket_the_invitation_is_announced(monkeypatch, tmp_path)
     path = tmp_path / "b.sock"
     srv = socket.socket(socket.AF_UNIX)
     srv.bind(str(path))
+    srv.listen(1)
     try:
         monkeypatch.setenv("DELFIN_MESSENGER_SOCKET", str(path))
         out = activation.configure("s1", "on", directory=tmp_path / "rec")

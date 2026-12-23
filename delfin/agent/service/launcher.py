@@ -18,6 +18,7 @@ import sys
 import time
 from pathlib import Path
 
+from ... import build_marker
 from . import client, eventlog, protocol, rundir
 
 #: How long a starting service gets before the window gives up on it.
@@ -108,7 +109,7 @@ _SERVICE_DROP_EXACT = frozenset({
     "DELFIN_RESUME_URL_PATH", "DELFIN_AGENT_TERMINAL",
     "DELFIN_AGENT_TERMINAL_ARGV", "DELFIN_AGENT_TERMINAL_CWD",
     "DELFIN_KETCHER_URL", "DELFIN_KEEP_SESSIONS", "DELFIN_DASHBOARD_URL_PATH",
-    "DELFIN_VOILA_DETACHED", "BROWSER", "TERM_PROGRAM",
+    "DELFIN_VOILA_DETACHED", "DELFIN_VOILA_BUILD", "BROWSER", "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION", "MPLBACKEND", "PYTHONSTARTUP",
     "JUPYTER_CONFIG_DIR", "JUPYTER_RUNTIME_DIR",
 })
@@ -161,7 +162,8 @@ def ensure_service(*, timeout: float = START_TIMEOUT_S,
     one that is starting answers soon, one that is stopping (`service
     stop` a moment ago) is gone soon, and a new one is started then.
 
-    One of an older DELFIN release is moved over to this one when nothing
+    One of an older DELFIN release, or of another deployed build of this
+    installation (_other_build), is moved over to this one when nothing
     in it would be cut -- each session is asked (a turn, a question, a
     background shell, a subagent): it stops (its sessions are saved and
     come back asleep, its windows reconnect) and a new one starts. One of
@@ -180,7 +182,7 @@ def ensure_service(*, timeout: float = START_TIMEOUT_S,
     # A service being moved over to this release: never the one to use.
     old = 0
     if hello is not None:
-        if not _older_release(hello) or not _move_over(hello):
+        if not (_older_release(hello) or _other_build(hello)) or not _move_over(hello):
             return hello
         old, hello, why = int(hello.get("pid") or 0), None, "none"
     elif why.startswith("it speaks another protocol"):
@@ -262,6 +264,37 @@ def _older_release(hello: dict) -> bool:
         return False
 
 
+def _other_build(hello: dict) -> bool:
+    """The running service started with another deployed build than the one
+    installed now: a new one, started from here, runs the installed code.
+
+    Against the installed marker, not this process's own build: a dashboard
+    from before the deploy must not take a service of the new code for the
+    outdated one. A service of another installation (its own root) is not
+    this deploy's business -- two installations would move each other's
+    service over in turns. One that names no build is from before services
+    did; without a marker here nothing changes."""
+    now = build_marker.installed()
+    if not now:
+        return False
+    if hello.get("build") is None:
+        theirs, ours = str(hello.get("release") or ""), _release()
+        # Without a root to compare, only a service of this very release.
+        return not theirs or theirs == ours
+    if str(hello.get("installRoot") or "") != build_marker.root():
+        return False
+    return build_marker.outdated(hello.get("build"), now)
+
+
+def _codes(hello: dict) -> tuple[str, str]:
+    """(what the service runs, what is installed), in words."""
+    theirs, ours = str(hello.get("release") or "") or "of before", _release()
+    if theirs != ours:
+        return theirs, ours
+    return (f"{theirs} ({build_marker.words(hello.get('build'))})",
+            f"{ours} ({build_marker.words(build_marker.installed())})")
+
+
 def _idle(sessions: list) -> bool:
     """Nothing a restart would cut, as the summaries say: no turn running,
     no question open."""
@@ -296,6 +329,7 @@ def _move_over(hello: dict) -> bool:
     are saved and come back asleep; its windows reconnect. A busy one is
     left as it is (said once): its turns must not be cut."""
     pid = int(hello.get("pid") or 0)
+    runs, installed = _codes(hello)
     sessions = list(hello.get("sessions") or [])
     live = [s for s in sessions if not (isinstance(s, dict) and s.get("state") in ("sleeping", "ended"))]
     try:
@@ -317,12 +351,12 @@ def _move_over(hello: dict) -> bool:
         except Exception as exc:                 # noqa: BLE001
             busy = [f"it could not be asked ({exc})"]
     if busy:
-        print(f"note: the agent service runs DELFIN {hello.get('release') or 'of before'}, "
-              f"this is {_release()}; `delfin-agent service restart` moves it over once its "
+        print(f"note: the agent service runs DELFIN {runs}, "
+              f"this is {installed}; `delfin-agent service restart` moves it over once its "
               f"sessions are done ({'; '.join(busy)[:200]})", file=sys.stderr)
         return False
-    print(f"moving the agent service from DELFIN {hello.get('release') or 'of before'} to "
-          f"{_release()} ({len(sessions)} session{'s' * (len(sessions) != 1)} kept)...",
+    print(f"moving the agent service from DELFIN {runs} to "
+          f"{installed} ({len(sessions)} session{'s' * (len(sessions) != 1)} kept)...",
           file=sys.stderr, flush=True)
     try:
         with client.ServiceClient(client="delfin-agent tui") as svc:

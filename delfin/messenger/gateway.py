@@ -2131,8 +2131,23 @@ class Rooms:
             try:
                 await self.pairing_request(item)
             except Exception as exc:  # noqa: BLE001 - one request never stops the others
-                print(f'[gateway] pairing: {type(exc).__name__}', file=sys.stderr, flush=True)
+                print(f'[gateway] pairing: {type(exc).__name__}: {pairing.mask(str(exc))[:300]}',
+                      file=sys.stderr, flush=True)
+                await self._pairing_failed(item)
         await self.pairing_clock()
+
+    async def _pairing_failed(self, item):
+        """A request that broke half way is answered: its id is used up, so
+        the next poll would not take it again and the person would wait for
+        nothing. Its invitation, if one was made, is withdrawn."""
+        person, rid = str(item.get('person') or ''), str(item.get('id') or '')
+        try:
+            if item.get('kind') == 'pair':
+                for conn, _inv in store.cancel_invitations(person, request=rid):
+                    await self._drop_pending(conn)
+            await self._answer(person, rid, {'state': 'refused', 'reason': 'error'})
+        except Exception as exc:  # noqa: BLE001 - the bridge is gone too: the person is told by timeout
+            print(f'[gateway] pairing answer: {type(exc).__name__}', file=sys.stderr, flush=True)
 
     async def _answer(self, person, rid, result):
         return await asyncio.to_thread(self.bridge.ask, {'cmd': 'pairing', 'action': 'answer',
@@ -2155,7 +2170,10 @@ class Rooms:
                     or rid in self._pairing_now:
                 return                                  # answered already, waiting
             if not store.mark_handled(person, rid):
-                return                                  # a replayed request id
+                # A replayed id, or this gateway was stopped while it made
+                # the invitation: never a second one, but an answer.
+                await self._answer(person, rid, {'state': 'refused', 'reason': 'again'})
+                return
             self._pairing_now.add(rid)
             try:
                 await self._invite(person, rid)
@@ -2163,6 +2181,7 @@ class Rooms:
                 self._pairing_now.discard(rid)
         elif kind == 'verify':
             if not store.mark_handled(person, rid):
+                await self._answer(person, rid, {'state': 'refused', 'reason': 'again'})
                 return
             await self._verify(person, rid, str(item.get('pair') or ''), str(item.get('code') or ''))
         elif kind == 'phones':

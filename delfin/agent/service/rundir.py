@@ -37,6 +37,7 @@ import sys
 import time
 from pathlib import Path
 
+from ... import build_marker
 from .eventlog import service_dir
 
 RUNTIME_DIR_ENV = "DELFIN_RUNTIME_DIR"
@@ -122,6 +123,12 @@ class ServiceLock:
             except OSError:
                 pass
         self._fds.clear()
+
+
+def build_fields() -> dict:
+    """The deployed build this process runs and where it is installed, for
+    the run file and a client's hello (launcher._other_build)."""
+    return {"build": build_marker.STARTED, "installRoot": build_marker.root()}
 
 
 def write_run_file(info: dict) -> Path:
