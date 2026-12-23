@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .approval import refuse_launch  # circular-safe: approval imports wave lazily
+from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, landline
 from .collect import collected_refs  # noqa: F401  (the pair rule)
@@ -1731,25 +1731,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
 def add_tasks(run: str, tasks: list[dict]) -> dict:
     """Append tasks to a run that exists -- a later stage the orchestrator
     decides on once it has seen the first (reviewers after a lander, a fixer
-    after the reviewers). An id the run already has is refused; the tick
-    starts the new tasks when they are ready.
-
-    A run a person APPROVED is refused outright: the approval digests the task
-    file's bytes, so an append would hold every later launch (``approval.py``).
-    A later stage is a new composition -- re-stage and re-approve the wave.
-    """
+    after the reviewers). A known id, or an APPROVED run (``refuse_append``),
+    is refused; the tick starts the new tasks when they are ready."""
     d = run_dir(run)
     # Read, check and write under the one lock ``start`` holds too: read
     # outside it, a concurrent start's write between the read and this
     # write was lost.
     with _state_lock(run):
-        from . import approval
-        if approval.is_staged(run) and approval.record_path(run).exists():
-            raise WaveError(
-                f"run {run} is approved as composed: appending a task would "
-                "make that approval stale and hold every launch of the wave. "
-                "A later stage is a new composition -- re-stage the wave and "
-                "have its approval given again")
+        refuse_append(run)
         try:
             current = json.loads((d / "tasks.json").read_text())
         except (OSError, ValueError):

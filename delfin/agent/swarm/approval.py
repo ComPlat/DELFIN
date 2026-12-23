@@ -207,6 +207,20 @@ def refuse_launch(run: str) -> None:
         raise wave.WaveError(f"run {_run_name(run)} is held: {held}")
 
 
+def refuse_append(run: str) -> None:
+    """Raise ``wave.WaveError`` when RUN is staged AND approved: the approval
+    digests the task file's bytes, so an appended task would make it stale and
+    hold every later launch. A later stage is a new composition -- re-stage the
+    wave and have its approval given again. Called by ``wave.add_tasks``."""
+    if is_staged(run) and record_path(run).exists():
+        from . import wave
+        raise wave.WaveError(
+            f"run {run} is approved as composed: appending a task would "
+            "make that approval stale and hold every launch of the wave. "
+            "A later stage is a new composition -- re-stage the wave and "
+            "have its approval given again")
+
+
 def approve(run: str, *, tty: bool | None = None) -> dict:
     """Write the person's approval for the staged run -- a terminal or nothing.
 
