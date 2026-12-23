@@ -381,7 +381,10 @@ def compare_to_baseline(rows: Iterable[dict], baseline: Baseline) -> dict[str, A
         int(ref_passed), int(ref_samples - ref_passed),
         int(cand_passed), int(cand_samples - cand_passed))
 
-    if cand_passed < ref_passed and suite_p < _SIG_ALPHA:
+    # The direction is by RATE: on unequal sample sizes a count comparison
+    # calls 3/3 against 6/60 a drop. Cross-multiplied, so no division.
+    dropped = cand_passed * ref_samples < ref_passed * cand_samples
+    if dropped and suite_p < _SIG_ALPHA:
         regressions.append(
             f"suite pass rate {cand_rate:.1%} is below the reference "
             f"{baseline.suite_pass_rate:.1%} beyond sampling "

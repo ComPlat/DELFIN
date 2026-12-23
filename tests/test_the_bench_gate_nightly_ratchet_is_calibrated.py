@@ -174,16 +174,30 @@ def test_alpha_boundary_pExactly005_suite_rule_stays_silent():
     assert suite_lines == [], suite_lines
 
 
-def test_direction_boundary_equal_counts_suite_rule_stays_silent():
-    """MUTANT KILL (direction swap): ``cand_passed <= ref_passed`` at equality.
-
-    Pooled reference 2/2 vs candidate 2/16 (p = 0.039 < _SIG_ALPHA): the
-    candidate matches the reference's pass count exactly, so ``cand_passed
-    < ref_passed`` is False and the shipped suite rule stays silent (verdict
-    ``pass``). The ``<=`` mutant crosses the equality boundary and fires.
+def test_equal_counts_on_more_samples_is_a_drop():
+    """A candidate with the reference's pass COUNT on eight times the samples
+    has dropped: pooled reference 2/2 vs candidate 2/16 (p = 0.039 <
+    _SIG_ALPHA). A direction read from raw counts (2 < 2 is False) stayed
+    silent here; the rate comparison names the regression.
     """
     ref = _reference(**dict(t1=(1, 1), t2=(1, 1), t3=(0, 0)))
     candidate = _rows(**dict(t1=(1, 8), t2=(1, 8), t3=(0, 0)))
     result = compare_to_baseline(candidate, ref)
     assert result["summary"]["suite_p_value"] < 0.05, result["summary"]
-    assert result["regressions"] == [], result["regressions"]
+    assert any("suite pass rate" in r for r in result["regressions"]), (
+        result["regressions"])
+
+
+def test_direction_is_by_rate_not_by_count_when_sample_sizes_differ():
+    """An improvement measured on fewer samples is never a regression.
+
+    The drop direction compares pass RATES. Compared by raw counts, a
+    candidate at 3/3 (100%) against a reference at 6/60 (10%) "dropped"
+    (3 < 6), and Fisher's two-sided p = 0.002 then called the improvement a
+    regression.
+    """
+    base = _reference(t1=(2, 20), t2=(2, 20), t3=(2, 20))
+    got = compare_to_baseline(_rows(t1=(1, 1), t2=(1, 1), t3=(1, 1)), base)
+    assert got["summary"]["suite_p_value"] < 0.05
+    assert got["verdict"] != "regressed", got["regressions"]
+    assert not any("suite pass rate" in r for r in got["regressions"])
