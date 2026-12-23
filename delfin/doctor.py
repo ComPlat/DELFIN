@@ -568,6 +568,13 @@ def check_command_isolation() -> CheckResult:
     ``agent.bash_isolation = "off"`` is named: it switches the isolation off
     by choice.
     """
+    from delfin import native_windows
+    if native_windows.is_native():
+        return CheckResult("command_isolation", MISSING,
+                           "none on Windows; the DELFIN agent and dashboard "
+                           "do not start here",
+                           "use the DELFIN app for Windows "
+                           "(tools/windows-launcher/README.md) or WSL")
     try:
         from delfin.agent import shell_sandbox as SS
         from delfin.agent import socket_guard as SG
