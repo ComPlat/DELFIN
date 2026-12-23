@@ -1003,12 +1003,22 @@ def apply_custom_reaction_iter(
     ``(canonical_smiles, molecule)`` pairs, same ValueErrors on an empty
     or unreadable run.
     """
-    if debug:
+    def _debug_print(counters=None, results=0):
+        # Printed when the engine got that far, as before the lift: a
+        # header over zero counters says the rules ran and filtered none.
         print(f"[DEBUG] Seed SMILES: {seed_smiles}")
-        try:
-            print(f"[DEBUG] Reaction SMARTS: {_morph.parse_rules(rxn_smarts)}")
-        except ValueError:
-            pass
+        print(f"[DEBUG] Reaction SMARTS: {_morph.parse_rules(rxn_smarts)}")
+        if counters is None:
+            return
+        print("")
+        for key, label in (("filtered", "Filtered by forbidden patterns"),
+                           ("protected", "Filtered by protected patterns"),
+                           ("fragmented", "Filtered fragmented"),
+                           ("radical", "Filtered radicals"),
+                           ("oversized", "Filtered oversized")):
+            print(f"[DEBUG] {label}: {counters.get(key, 0)}")
+        print(f"[DEBUG] Results: {results}")
+
     try:
         result = _morph.apply_rules(
             seed_smiles, rxn_smarts, iterations=iterations,
@@ -1018,23 +1028,13 @@ def apply_custom_reaction_iter(
             max_growth_factor=max_growth_factor,
         )
     except ValueError as exc:
-        if debug:
-            for key, label in (("filtered", "Filtered by forbidden patterns"),
-                               ("protected", "Filtered by protected patterns"),
-                               ("fragmented", "Filtered fragmented"),
-                               ("radical", "Filtered radicals"),
-                               ("oversized", "Filtered oversized")):
-                print(f"[DEBUG] {label}: {getattr(exc, 'counters', {}).get(key, 0)}")
-            print(f"[DEBUG] Results: 0")
+        # How far the engine got, in its own words (morphing sets it).
+        stage = getattr(exc, "stage", "input")
+        if debug and stage != "input":
+            _debug_print(exc.counters if stage == "products" else None)
         raise
     if debug:
-        c = result.counters
-        print(f"\n[DEBUG] Filtered by forbidden patterns: {c['filtered']}")
-        print(f"[DEBUG] Filtered by protected patterns: {c['protected']}")
-        print(f"[DEBUG] Filtered fragmented: {c['fragmented']}")
-        print(f"[DEBUG] Filtered radicals: {c['radical']}")
-        print(f"[DEBUG] Filtered oversized: {c['oversized']}")
-        print(f"[DEBUG] Results: {len(result.products)}")
+        _debug_print(result.counters, len(result.products))
     return list(result.products)
 
 

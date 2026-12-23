@@ -413,7 +413,15 @@ def apply_rules(
             rxns.append(rxn)
             rule_lines.append(smarts)
     if not rxns:
-        raise ValueError('Could not read reaction SMARTS.')
+        # Past the input checks (the seed reads, the box is in A>>B form)
+        # but nothing compiled. A caller that prints a debug trace has to
+        # tell these apart: before the lift the tab printed nothing for an
+        # unreadable seed, the header alone for this, and the header with
+        # the counters when the rules ran. ``stage`` is how the engine says
+        # which, instead of every caller re-deriving it from the message.
+        error = ValueError('Could not read reaction SMARTS.')
+        error.stage = 'compile'
+        raise error
 
     # Which compiled rule needs a second reactant, and who supplies it.
     partner_mols: dict[int, tuple] = {}
@@ -606,9 +614,11 @@ def apply_rules(
             exc = ValueError('All products were filtered: '
                              + ', '.join(reasons) + '.')
             exc.counters = dict(counters)
+            exc.stage = 'products'
             raise exc
         exc = ValueError('Reaction SMARTS produced no products.')
         exc.counters = dict(counters)
+        exc.stage = 'products'
         raise exc
     return MorphingResult(products=tuple(out), counters=counters,
                           debug=debug, origins=origins)
