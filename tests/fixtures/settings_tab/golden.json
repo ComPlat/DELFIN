@@ -65,21 +65,6 @@
     "tooltip": "",
     "type": "Dropdown"
    },
-   "agent_model_input": {
-    "disabled": false,
-    "display": "",
-    "label": "Model:",
-    "options": [
-     "Sonnet (recommended)",
-     "Haiku (fast/cheap)",
-     "Opus (powerful)"
-    ],
-    "placeholder": "",
-    "section": "DELFIN Agent",
-    "shown": true,
-    "tooltip": "",
-    "type": "Dropdown"
-   },
    "agent_save_btn": {
     "disabled": false,
     "display": "",
@@ -1693,16 +1678,6 @@
     "tooltip": "",
     "type": "Button"
    },
-   "verify_bwunicluster_btn": {
-    "disabled": false,
-    "display": "",
-    "label": "Verify install",
-    "placeholder": "",
-    "section": "Runtime Backend",
-    "shown": true,
-    "tooltip": "",
-    "type": "Button"
-   },
    "viewer_ambient_occlusion_toggle": {
     "disabled": false,
     "display": "",
@@ -2118,7 +2093,6 @@
    "_ros_shape_checks[git_hash_object]": false,
    "_ros_shape_checks[git_switch_pr]": false,
    "agent_backend_input": false,
-   "agent_model_input": false,
    "archive_path_input": true,
    "automem_enabled_toggle": true,
    "automem_maxfacts_input": true,
@@ -2146,14 +2120,14 @@
    "jobmon_model_input": true,
    "jobmon_provider_input": true,
    "jobmon_webhook_input": true,
-   "local_live_cpu_target_input": false,
-   "local_live_load_toggle": false,
-   "local_live_min_ram_input": false,
+   "local_live_cpu_target_input": true,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": true,
    "local_max_cores_input": true,
    "local_max_ram_input": true,
    "local_orca_input": true,
-   "local_oversubscribe_factor_input": false,
-   "local_oversubscribe_toggle": false,
+   "local_oversubscribe_factor_input": true,
+   "local_oversubscribe_toggle": true,
    "max_action_rounds_input": false,
    "max_tool_rounds_input": false,
    "memory_key_input": false,
@@ -2172,7 +2146,7 @@
    "role_model_dropdowns[session_manager]": false,
    "role_model_dropdowns[solo_agent]": false,
    "role_model_dropdowns[test_agent]": false,
-   "slurm_mem_headroom_input": false,
+   "slurm_mem_headroom_input": true,
    "slurm_orca_input": true,
    "slurm_profile_input": true,
    "slurm_templates_input": true,
@@ -2212,7 +2186,6 @@
    "_ros_shape_checks[git_hash_object]": true,
    "_ros_shape_checks[git_switch_pr]": true,
    "agent_backend_input": "api",
-   "agent_model_input": "sonnet",
    "archive_path_input": "$TMP/seed/archive",
    "automem_enabled_toggle": false,
    "automem_maxfacts_input": 7,
@@ -2298,7 +2271,6 @@
    "agent_save_btn/sentinel": {
     "changed": {
      "agent.backend": "cli",
-     "agent.model": "opus",
      "agent.read_only_shapes.enabled": false,
      "agent.read_only_shapes.enabled_shapes": [],
      "agent.role_models.builder_agent": "haiku",
@@ -2313,7 +2285,6 @@
    },
    "agent_save_btn/untouched": {
     "changed": {
-     "agent.model": "sonnet",
      "agent.read_only_shapes.enabled": true,
      "agent.read_only_shapes.enabled_shapes": [
       "git_apply_check",
@@ -2353,7 +2324,6 @@
    "jobmon_save_btn/sentinel": {
     "changed": {
      "agent.job_monitor.auto_diagnose": false,
-     "agent.job_monitor.backend": "",
      "agent.job_monitor.enabled": false,
      "agent.job_monitor.interval_s": 1260,
      "agent.job_monitor.model": "sentinel-jobmon-model",
@@ -2362,9 +2332,7 @@
     }
    },
    "jobmon_save_btn/untouched": {
-    "changed": {
-     "agent.job_monitor.backend": ""
-    }
+    "changed": {}
    },
    "prepare_qm_tools_btn/sentinel": {
     "changed": {
@@ -2417,7 +2385,6 @@
      "agent.eval_loop.enabled": true,
      "agent.eval_loop.window": 310,
      "agent.job_monitor.auto_diagnose": false,
-     "agent.job_monitor.backend": "",
      "agent.job_monitor.enabled": false,
      "agent.job_monitor.interval_s": 1260,
      "agent.job_monitor.model": "sentinel-jobmon-model",
@@ -2482,7 +2449,6 @@
    },
    "save_btn/untouched": {
     "changed": {
-     "agent.job_monitor.backend": "",
      "runtime.slurm.partitions": ""
     },
     "removed": [
@@ -2494,7 +2460,6 @@
     "changed": {
      "paths.archive_dir": "$TMP/sentinel/archive_path_input",
      "paths.calculations_dir": "$TMP/sentinel/calc_path_input",
-     "paths.office_dir": "",
      "runtime.backend": "slurm",
      "runtime.local.allow_live_load_bypass": false,
      "runtime.local.allow_oversubscribe": false,
@@ -2528,7 +2493,6 @@
    },
    "setup_bwunicluster_btn/untouched": {
     "changed": {
-     "paths.office_dir": "",
      "runtime.backend": "slurm",
      "runtime.local.allow_live_load_bypass": false,
      "runtime.local.allow_oversubscribe": false,
@@ -2556,7 +2520,6 @@
    "_ros_shape_checks[git_hash_object]": false,
    "_ros_shape_checks[git_switch_pr]": false,
    "agent_backend_input": "cli",
-   "agent_model_input": "opus",
    "archive_path_input": "$TMP/sentinel/archive_path_input",
    "automem_enabled_toggle": true,
    "automem_maxfacts_input": 8,
@@ -2703,21 +2666,6 @@
     "options": [
      "CLI - Anthropic CLI (uses your subscription, no key needed)",
      "API - Anthropic API (pay-per-token, needs key)"
-    ],
-    "placeholder": "",
-    "section": "DELFIN Agent",
-    "shown": true,
-    "tooltip": "",
-    "type": "Dropdown"
-   },
-   "agent_model_input": {
-    "disabled": false,
-    "display": "",
-    "label": "Model:",
-    "options": [
-     "Sonnet (recommended)",
-     "Haiku (fast/cheap)",
-     "Opus (powerful)"
     ],
     "placeholder": "",
     "section": "DELFIN Agent",
@@ -4336,16 +4284,6 @@
     "tooltip": "",
     "type": "Button"
    },
-   "verify_bwunicluster_btn": {
-    "disabled": false,
-    "display": "",
-    "label": "Verify install",
-    "placeholder": "",
-    "section": "Runtime Backend",
-    "shown": true,
-    "tooltip": "",
-    "type": "Button"
-   },
    "viewer_ambient_occlusion_toggle": {
     "disabled": false,
     "display": "",
@@ -4761,7 +4699,6 @@
    "_ros_shape_checks[git_hash_object]": false,
    "_ros_shape_checks[git_switch_pr]": false,
    "agent_backend_input": false,
-   "agent_model_input": false,
    "archive_path_input": true,
    "automem_enabled_toggle": true,
    "automem_maxfacts_input": true,
@@ -4786,14 +4723,14 @@
    "jobmon_model_input": true,
    "jobmon_provider_input": true,
    "jobmon_webhook_input": true,
-   "local_live_cpu_target_input": false,
-   "local_live_load_toggle": false,
-   "local_live_min_ram_input": false,
+   "local_live_cpu_target_input": true,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": true,
    "local_max_cores_input": true,
    "local_max_ram_input": true,
    "local_orca_input": true,
-   "local_oversubscribe_factor_input": false,
-   "local_oversubscribe_toggle": false,
+   "local_oversubscribe_factor_input": true,
+   "local_oversubscribe_toggle": true,
    "max_action_rounds_input": false,
    "max_tool_rounds_input": false,
    "memory_key_input": false,
@@ -4812,7 +4749,7 @@
    "role_model_dropdowns[session_manager]": false,
    "role_model_dropdowns[solo_agent]": false,
    "role_model_dropdowns[test_agent]": false,
-   "slurm_mem_headroom_input": false,
+   "slurm_mem_headroom_input": true,
    "slurm_orca_input": true,
    "slurm_profile_input": true,
    "slurm_templates_input": true,
@@ -4849,7 +4786,6 @@
    "_ros_shape_checks[git_hash_object]": true,
    "_ros_shape_checks[git_switch_pr]": true,
    "agent_backend_input": "cli",
-   "agent_model_input": "sonnet",
    "archive_path_input": "",
    "automem_enabled_toggle": true,
    "automem_maxfacts_input": 5,
@@ -4935,7 +4871,6 @@
    "agent_save_btn/sentinel": {
     "changed": {
      "agent.backend": "api",
-     "agent.model": "opus",
      "agent.read_only_shapes.enabled": false,
      "agent.read_only_shapes.enabled_shapes": [],
      "agent.role_models.builder_agent": "haiku",
@@ -5192,7 +5127,6 @@
    "_ros_shape_checks[git_hash_object]": false,
    "_ros_shape_checks[git_switch_pr]": false,
    "agent_backend_input": "api",
-   "agent_model_input": "opus",
    "archive_path_input": "$TMP/sentinel/archive_path_input",
    "automem_enabled_toggle": false,
    "automem_maxfacts_input": 6,

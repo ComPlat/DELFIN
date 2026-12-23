@@ -455,8 +455,14 @@ def _read(path: Path) -> dict:
 def _press(built: Built, button: str) -> dict:
     from delfin.user_settings import load_settings
 
+    import threading
+
     before = _stable(_flatten(_norm(load_settings(), built.tmp)))
+    running = set(threading.enumerate())
     built.control(button).click()
+    # A long action runs on a thread of its own; its write is what counts.
+    for thread in set(threading.enumerate()) - running:
+        thread.join(timeout=120)
     after = _stable(_flatten(_norm(_read(built.settings_path), built.tmp)))
     changed = {k: v for k, v in sorted(after.items())
                if k not in before or before[k] != v}
