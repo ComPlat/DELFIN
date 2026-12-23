@@ -8,7 +8,8 @@ import pytest
 pytest.importorskip("rdkit")
 
 from _eln_entries_fake import Lab, lab_environment, lab_home       # noqa: E402
-from _eln_lab_entries import CASES, prepare              # noqa: E402
+from _eln_lab_entries import prepare              # noqa: E402
+from _eln_published_entries import ALL_CASES as CASES    # noqa: E402
 
 BY_NAME = {c.name: c for c in CASES}
 
@@ -59,3 +60,37 @@ def test_the_checks_notice_an_invented_value(lab):
     lab.do(**call)
     wrong = " | ".join(case.check(lab))
     assert "duration" in wrong and "nobody gave one" in wrong
+
+
+def test_the_bench_enters_and_grades_a_case(tmp_path):
+    """Its own process, as an agent calls it: new, call, answer, grade."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    bench, run = Path(__file__).with_name("_eln_entry_bench.py"), tmp_path / "r"
+    args = tmp_path / "call.json"
+
+    def do(*words) -> str:
+        return subprocess.run(
+            [sys.executable, str(bench), *map(str, words)], check=True,
+            capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
+
+    assert "GC sah" in do("new", run, "not_weighed")
+    call = {"action": "create_entries", "collection": "Synthesis 2026",
+            "fields": {"entries": [{
+                "action": "create_sample", "fields": {
+                    "name": "4-Methoxybiphenyl", "description":
+                    "noch nicht gewogen, GC gut",
+                    "smiles": "COc1ccc(-c2ccccc2)cc1"}}]}}
+    args.write_text(json.dumps(call), encoding="utf-8")
+    filed = json.loads(do("call", run, "eln_change", args))
+    assert filed["code"] == "needs_approval", filed
+    assert not json.loads(do("grade", run))["right"]
+    args.write_text(json.dumps({**call, "approval": filed["request_id"]}),
+                    encoding="utf-8")
+    assert json.loads(do("call", run, "eln_change", args))["ok"]
+    graded = json.loads(do("grade", run))
+    assert graded["right"] and graded["approvals"] == 1, graded

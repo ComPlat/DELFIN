@@ -566,7 +566,8 @@ def prepare(lab, case: Case) -> None:
     """The notebook as the text finds it; what is new is counted from here."""
     if case.seed is not None:
         case.seed(lab)
-    lab.start = {"sample": {s["id"] for s in lab.fake.samples},
+    lab.start = {"collection": {c["id"] for c in lab.fake.own},
+                 "sample": {s["id"] for s in lab.fake.samples},
                  "reaction": {r["id"] for r in lab.fake.reactions},
                  "plan": {p["id"] for p in lab.fake.research_plans}}
     lab.fake.calls.clear()

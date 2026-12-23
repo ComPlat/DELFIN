@@ -22,6 +22,14 @@ refused with their ids. A call that repeats entries of a finished request is
 refused as ``already_sent``. ``fields.start_over`` sets both aside, and then
 the approval says that these entries were sent before.
 
+REACTION PRODUCTS. ``"@ref.product"`` (or ``product2``) is the product of an
+earlier reaction, so the next step starts from it. A product may carry its
+label, melting range and ``analyses``, a sample its ``analyses``, a reaction
+its ``literature``: each becomes a part of its own, sent after the element it
+belongs to with the id the notebook gave. Those parts are approved with the
+rest; what is read from the new element before they are sent are its ids and
+the values an update has to send back.
+
 HUMAN WORDING. ``8,1 ml`` is read as 8.1 mL; ``1,234 g`` is not, because it
 has two readings. An amount may be a list of statements about one portion
 (``["122 mg", "1.0 mmol"]``): the first is entered, and the call is refused as
@@ -48,11 +56,19 @@ MEMBERS = ("create_sample", "create_reaction", "create_research_plan",
            "add_literature")
 _MAKES = {"create_sample": "sample", "create_reaction": "reaction",
           "create_research_plan": "research_plan"}
+#: Parts made from ``analyses`` and a product's own values. They are written
+#: to elements of the same request only.
+_ON_NEW = ("update_sample", "add_analysis")
+_PRODUCT_FIELDS = ("external_label", "melting_point", "boiling_point",
+                   "description", "location", "cas")
 
-MAX_ENTRIES = 20
+MAX_ENTRIES = 40
+MAX_PARTS = 200
 
 #: An element that does not exist yet stands in the approved request as this
-#: number plus its place; the real id takes its place when it is sent.
+#: number plus 1000 times its place; its k-th product is 10 k above that, and
+#: the root and ``analyses`` containers of either follow it as + 1 and + 2.
+#: The real id takes its place when it is sent.
 _PENDING_ID = 10 ** 15
 
 #: How far two statements about one amount may differ. A rounded equivalent
@@ -97,6 +113,9 @@ def _duration(value: Any) -> Any:
 def _reworded(item: dict) -> tuple:
     """``(fields for eln_work, {key: further statements})``."""
     out, more = dict(item), {}
+    if isinstance(out.get("density"), str):
+        out["density"] = re.sub(r"\s*(g/m[lL]|g/cm(3|³)|kg/[lL])\s*$", "",
+                                out["density"])
     for key in _NUMBERS:
         if out.get(key) is None:
             continue
@@ -108,6 +127,77 @@ def _reworded(item: dict) -> tuple:
     if out.get("duration") is not None:
         out["duration"] = _duration(out["duration"])
     return out, more
+
+
+_TAGS = {"sup": ("script", "super"), "sub": ("script", "sub"),
+         "i": ("italic", True), "b": ("bold", True)}
+
+
+def _rich(text: Any) -> dict:
+    """``<sup>13</sup>C`` and the like as the notebook's formatted text.
+
+    Only complete pairs of the four tags count; "p < 0.05" stays as it is.
+    """
+    ops: list = []
+
+    def put(piece: str, attributes: dict) -> None:
+        while piece:
+            got = re.search(r"<(sup|sub|i|b)>(.*?)</\1>", piece, re.DOTALL)
+            plain = piece[:got.start()] if got else piece
+            if plain:
+                ops.append({"insert": plain, **(
+                    {"attributes": attributes} if attributes else {})})
+            if not got:
+                return
+            key, value = _TAGS[got.group(1)]
+            put(got.group(2), {**attributes, key: value})
+            piece = piece[got.end():]
+
+    put(str(text), {})
+    if not ops or ops[-1].get("attributes") or not ops[-1]["insert"].endswith(
+            "\n"):
+        ops.append({"insert": "\n"})
+    # As eln_work writes a plain text: one piece with its line end.
+    if len(ops) == 2 and not ops[0].get("attributes"):
+        ops = [{"insert": ops[0]["insert"] + "\n"}]
+    return {"ops": ops}
+
+
+def _format(plan: Plan, fields: dict) -> None:
+    """Put the formatted text where :mod:`eln_work` wrote it plainly."""
+    body = plan.steps[0].body
+    if plan.action == "create_reaction":
+        for key in ("description", "observation"):
+            if fields.get(key) is not None:
+                body[key] = plan.expect[key] = _rich(fields[key])
+    elif plan.action == "create_research_plan" and fields.get("text"):
+        body["body"][0]["value"] = _rich(fields["text"])
+    elif plan.action == "add_analysis" and fields.get("text"):
+        analysis = body["container"]["children"][0]["children"][0]
+        analysis["extended_metadata"]["content"] = _rich(fields["text"])
+
+
+def _in_full(lines: list, fields: Any) -> list:
+    """``lines`` with every text the plan shortened written out."""
+    long: list = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, list):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str):
+            text = " ".join(node.split())
+            if eln_work._shown(text) != text:
+                long.append((eln_work._shown(text), text))
+
+    walk(fields)
+    # The longest first: one text may be the beginning of another.
+    for short, text in sorted(set(long), key=lambda p: -len(p[1])):
+        lines = [line[:-len(short)] + text if line.endswith(short) else line
+                 for line in lines]
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -148,6 +238,32 @@ def _compare(what: str, item: dict, more: dict, fact: dict) -> list:
                             else "which could not be compared (density or "
                                  "structure missing)"))
     return lines
+
+
+def _elements(formula: str) -> dict:
+    text = re.sub(r"[\s.·*]|[+-]\d*$", "", formula)
+    if not re.fullmatch(r"([A-Z][a-z]?\d*)+", text):
+        raise WorkError(f"formula {formula!r}: write a plain sum formula such "
+                        "as C14H14N2O2")
+    out: dict = {}
+    for symbol, number in re.findall(r"([A-Z][a-z]?)(\d*)", text):
+        out[symbol] = out.get(symbol, 0) + int(number or 1)
+    return out
+
+
+def _check_formula(item: dict, what: str) -> list:
+    """Takes ``formula`` out of ``item`` and holds it against the structure."""
+    said = item.pop("formula", None)
+    if said in (None, ""):
+        return []
+    if not item.get("smiles"):
+        raise WorkError(f"{what}: a formula is checked against a structure, "
+                        "and none is given")
+    drawn = eln_work.structure(item["smiles"])["formula"]
+    if _elements(str(said)) != _elements(drawn):
+        raise WorkError(f"{what}: the structure is {drawn}, not {said}. Check "
+                        "the structure")
+    return [f"{what}: the structure has the stated formula {drawn}"]
 
 
 def _check_reaction(client: Any, more: list) -> list:
@@ -296,6 +412,9 @@ def _read(args: dict) -> tuple:
             raise WorkError(f"entry {place}: {action!r} is not one of "
                             + ", ".join(MEMBERS))
         ref = str(item.get("ref") or f"entry{place}").lstrip("@").strip()
+        if re.search(r"\.product\d*$", ref):
+            raise WorkError(f"{ref!r}: '.product' names a reaction's product; "
+                            "call the entry something else")
         if ref in refs:
             raise WorkError(f"two entries are called {ref!r}")
         refs.add(ref)
@@ -303,10 +422,73 @@ def _read(args: dict) -> tuple:
         if not isinstance(own, dict) or not own:
             raise WorkError(f"entry {ref!r} has no fields")
         _no_stand_in(item)
-        out.append({"ref": ref, "action": action, "fields": own,
-                    "element": str(item.get("element") or "").strip().lower()
-                    .rstrip("s"), "id": item.get("id")})
+        out += _expanded({
+            "ref": ref, "action": action, "fields": own,
+            "element": str(item.get("element") or "").strip().lower()
+            .rstrip("s"), "id": item.get("id")})
+    if len(out) > MAX_PARTS:
+        raise WorkError(f"with their analyses and references these are "
+                        f"{len(out)} parts (at most {MAX_PARTS}); split them")
     return out, fields.get("start_over") is True
+
+
+def _expanded(entry: dict) -> list:
+    """An entry, then a part for each thing that hangs on its element."""
+    fields, ref = dict(entry["fields"]), entry["ref"]
+    name, out = str(fields.get("name") or "").strip(), []
+
+    def part(action: str, target: str, own: Any, called: str) -> None:
+        if not isinstance(own, dict) or not own:
+            raise WorkError(f"entry {ref!r}: {called} is an object with "
+                            "fields")
+        out.append({"ref": f"{ref}: {called}", "action": action,
+                    "fields": own, "element": "", "id": f"@{target}",
+                    "called": f"{name}: {called}"})
+
+    def analyses(target: str, given: Any, of: str) -> None:
+        for item in given if isinstance(given, list) else [given]:
+            title = str((item.get("name") or item.get("kind") or "").strip()
+                        if isinstance(item, dict) else "")
+            if not title:
+                raise WorkError(f"entry {ref!r}: an analysis is an object "
+                                "with name, kind and text")
+            part("add_analysis", target, {**item, "name": title},
+                 f"{of}analysis {title}")
+
+    if entry["action"] == "create_sample" and fields.get("analyses"):
+        analyses(ref, fields.pop("analyses"), "")
+    if entry["action"] == "create_reaction":
+        papers = fields.pop("literature", None) or []
+        for paper in papers if isinstance(papers, list) else [papers]:
+            part("add_literature", ref, paper, "reference")
+            out[-1].pop("called")
+        groups = fields.get("materials")
+        made = groups.get("products") if isinstance(groups, dict) else None
+        if made:
+            kept = []
+            for number, item in enumerate(
+                    made if isinstance(made, list) else [made], 1):
+                if isinstance(item, dict):
+                    item = dict(item)
+                    own = {k: item.pop(k) for k in _PRODUCT_FIELDS
+                           if k in item}
+                    own = {k: v for k, v in own.items()
+                           if v not in (None, "", [])}
+                    more = item.pop("analyses", None)
+                    of = "product" + (str(number) if number > 1 else "")
+                    if (own or more) and not item.get("smiles"):
+                        raise WorkError(
+                            f"entry {ref!r}: {', '.join(own) or 'analyses'} "
+                            "go with a new product. This one is a sample of "
+                            "its own; give them there")
+                    if own:
+                        part("update_sample", f"{ref}.{of}", own,
+                             f"{of} details")
+                    if more:
+                        analyses(f"{ref}.{of}", more, f"{of} ")
+                kept.append(item)
+            fields["materials"] = {**groups, "products": kept}
+    return [{**entry, "fields": fields}] + out
 
 
 def _no_stand_in(node: Any) -> None:
@@ -325,10 +507,25 @@ def _no_stand_in(node: Any) -> None:
 
 def _name(entry: dict) -> str:
     fields = entry["fields"]
+    if entry.get("called"):
+        return entry["called"]
     if entry["action"] == "add_literature":
         return str(fields.get("title") or fields.get("doi")
                    or fields.get("url") or "")
     return str(fields.get("name") or "").strip()
+
+
+def _split(ref: str) -> tuple:
+    """``"rxn.product2"`` -> ``("rxn", ".product", 2)``."""
+    got = re.fullmatch(r"(.+)(\.product)(\d*)", ref)
+    return (got.group(1), got.group(2), int(got.group(3) or 1)) if got \
+        else (ref, "", 0)
+
+
+def _key(action: str, name: str, print_: str) -> tuple:
+    """What makes two parts the same one: an element its name, anything that
+    hangs on an element its content and place."""
+    return (action, name) if action in _MAKES else (action, print_)
 
 
 def _prints(entries: list, base_url: str, collection: Any) -> list:
@@ -336,7 +533,8 @@ def _prints(entries: list, base_url: str, collection: Any) -> list:
     known: dict = {}
     for entry in entries:
         def put(_kind: str, ref: str) -> str:
-            return "@" + known.get(ref, ref)
+            base, of, number = _split(ref)
+            return f"@{known.get(base, base)}{of}{number if of else ''}"
         target = entry["id"]
         if isinstance(target, str) and target.startswith("@"):
             target = put("", target[1:])
@@ -370,15 +568,18 @@ def _earlier(client: Any, collection: Any, entries: list, prints: list,
     failure must not begin a third time.
     """
     from . import store
-    names = {(e["action"], _name(e)) for e in entries}
+    names = {(e["action"], _name(e)) for e in entries
+             if e["action"] in _MAKES}
     for rec in _mine(store.snapshot(), client, collection):
         if start_over and not (rec.get("start_over")
                                and rec["status"] != "done"):
             continue
-        begun = [p for p in rec["parts"] if p["state"] != "waiting"]
+        # A reference or an analysis alone says nothing: the same paper may
+        # belong to another reaction.
+        begun = [p for p in rec["parts"] if p["state"] != "waiting"
+                 and p["action"] in _MAKES]
         if rec["status"] == "done":
-            again = [p for p in begun if p["print"] in prints
-                     and p["action"] != "add_literature"]
+            again = [p for p in begun if p["print"] in prints]
             if again:
                 raise eln_write.WriteRefused(
                     "already in the notebook from request "
@@ -399,8 +600,16 @@ def _listed(parts: list) -> str:
                      for p in parts)
 
 
-def _same_name(client: Any, collection: Any, action: str, name: str) -> list:
-    """The ids of the elements of this name in the collection."""
+def _same_name(client: Any, collection: Any, action: str, name: str,
+               seen: Optional[dict] = None) -> list:
+    """The ids of the elements of this name in the collection.
+
+    ``seen`` keeps what was read, for several names in one go.
+    """
+    if seen is not None and action in seen:
+        rows = seen[action]
+        return sorted(r["id"] for r in rows if isinstance(r, dict)
+                      and str(r.get("name") or "").strip() == name)
     kind = _MAKES[action]
     if kind == "research_plan":
         rows = client.research_plans(collection, max_pages=_LOOK_PAGES)
@@ -410,6 +619,8 @@ def _same_name(client: Any, collection: Any, action: str, name: str) -> list:
     if len(rows) >= _LOOK_PAGES * eln_api.MAX_PER_PAGE:
         raise WorkError("this collection is too large to tell whether "
                         f"{name!r} arrived; look for it in the notebook")
+    if seen is not None:
+        seen[action] = rows
     return sorted(r["id"] for r in rows if isinstance(r, dict)
                   and str(r.get("name") or "").strip() == name)
 
@@ -421,6 +632,8 @@ def _settle(client: Any, rec: dict, part: dict) -> str:
     """
     if part["action"] == "add_literature":
         return "sent again; the notebook keeps a reference only once"
+    if part["action"] == "update_sample":
+        return "sent again; it sets the same values"
     if part.get("before") is None:
         raise WorkError(f"it is not known whether {part['name']!r} arrived. "
                         "Look for it in the notebook")
@@ -448,7 +661,7 @@ def _loose_ends(client: Any, collection: Any, names: list) -> list:
             continue
         for part in rec["parts"]:
             if part["state"] not in ("sending", "unclear") or part[
-                    "action"] == "add_literature" or (
+                    "action"] not in _MAKES or (
                     part["action"], part["name"]) in names:
                 continue
             try:
@@ -497,8 +710,10 @@ def build(client: Any, args: dict) -> Batch:
     collection = eln_work._collection(client, args.get("collection"))
     prints = _prints(entries, client.base_url, collection["id"])
     names = [(e["action"], _name(e)) for e in entries]
-    for entry, name in zip(entries, names):
-        if names.count(name) > 1:
+    alike = [n + ((str(e["id"]),) if n[0] not in _MAKES else ())
+             for e, n in zip(entries, names)]
+    for name in alike:
+        if alike.count(name) > 1:
             raise WorkError(f"two entries of the same kind are named "
                             f"{name[1]!r}; give each its own name")
     record = _earlier(client, collection["id"], entries, prints, start_over)
@@ -511,18 +726,25 @@ def build(client: Any, args: dict) -> Batch:
     batch = Batch(client.base_url, collection, copy.deepcopy(record),
                   start_over)
     before = {} if record is None else {
-        (p["action"], p["name"]): p for p in batch.record["parts"]
-        if p["state"] != "waiting"}
+        _key(p["action"], p["name"], p["print"]): p
+        for p in batch.record["parts"] if p["state"] != "waiting"}
     planned = _Planned(client)
     ids: dict = {}
     for place, (entry, print_, name) in enumerate(
             zip(entries, prints, names), 1):
         part = {"entry": entry, "print": print_, "name": name[1],
-                "plan": None, "id": None, "stand_in": _PENDING_ID + place}
+                "plan": None, "id": None,
+                "stand_in": _PENDING_ID + 1000 * place}
         batch.parts.append(part)
         head = f"{place}. {entry['ref']}: "
-        old, note = before.get(name), ""
-        if old is not None:
+        old, note = before.get(_key(*name, print_)), ""
+        if entry["action"] == "add_analysis":
+            old, note = _on_it(planned, entry, ids, old)
+            if note:
+                batch.lines.append(f"{head}{note}")
+                part["id"] = old["id"]
+                continue
+        elif old is not None:
             if old["state"] == "sent":
                 note = "is in the notebook already" + (
                     f" as id {old['id']}" if old["id"] else "") \
@@ -536,12 +758,23 @@ def build(client: Any, args: dict) -> Batch:
                         f"{name[1]!r} {note}, but this call gives it other "
                         "content. Leave its entry as it was sent, and change "
                         "it afterwards with an update")
-                ids[entry["ref"]] = (_MAKES.get(entry["action"]), old["id"])
+                kind = _MAKES.get(entry["action"])
+                ids[entry["ref"]] = (kind, old["id"])
+                if kind == "reaction":
+                    for number, made in enumerate(
+                            _products(client, old["id"]), 1):
+                        ids[f"{entry['ref']}.product{number}"] = ("sample",
+                                                                  made)
                 batch.lines.append(f"{head}{name[1]!r} {note}")
                 continue
         try:
             plan, extra = _member(planned, entry, ids, collection)
         except WorkError as exc:
+            if old is not None and entry["action"] == "add_literature" \
+                    and "has this reference already" in str(exc):
+                batch.lines.append(f"{head}{name[1]!r} was not confirmed, but "
+                                   "is on its element; not sent again")
+                continue
             raise WorkError(f"entry {entry['ref']!r}: {exc}") from None
         part["plan"] = plan
         kind = _MAKES.get(entry["action"])
@@ -549,14 +782,22 @@ def build(client: Any, args: dict) -> Batch:
             ids[entry["ref"]] = (kind, part["stand_in"])
             planned.rows[part["stand_in"]] = _will_be(
                 plan, part["stand_in"], entry)
+            for number, item in enumerate(_new_products(plan), 1):
+                own = item.get("id") or part["stand_in"] + 10 * number
+                ids[f"{entry['ref']}.product{number}"] = ("sample", own)
+                if own >= _PENDING_ID:
+                    planned.rows[own] = _made(item, own, entry, number)
         shown = plan.lines + extra + ([f"{name[1]!r} {note}"] if note else [])
         batch.lines.append(head + shown[0])
-        batch.lines += [f"   - {line}" for line in shown[1:]]
+        batch.lines += [f"   - {line}" for line in
+                        _in_full(shown[1:], entry["fields"])]
     batch.lines = [_readable(line, batch) for line in batch.lines]
-    todo = len(batch.missing())
+    todo = [p["entry"]["action"] for p in batch.missing()]
+    hung = sum(action in _ON_NEW for action in todo)
     batch.lines.insert(0, (
-        f"{todo} linked entries in collection {collection['label']!r}, sent "
-        "in this order. If one fails, the rest is not sent and what is there "
+        f"{len(todo) - hung} linked entries"
+        + (f" with {hung} product details and analyses" if hung else "")
+        + f" in collection {collection['label']!r}, sent in this order. If one fails, the rest is not sent and what is there "
         "stays"))
     if start_over and record is None:
         try:
@@ -576,20 +817,29 @@ def build(client: Any, args: dict) -> Batch:
 def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
     """``(plan, further lines)`` of one entry."""
     def put(kind: str, ref: str) -> int:
-        made, value = ids.get(ref, (None, None))
+        base, of, number = _split(ref)
+        made, value = ids.get(f"{base}{of}{number}" if of else ref,
+                              (None, None))
+        if value is None and base in ids:
+            raise WorkError(f"'@{ref}': that reaction has no such product")
         if value is None:
             raise WorkError(f"'@{ref}' names no entry before this one")
         if kind and made != kind:
-            raise WorkError(f"'@{ref}' is a {made}, not a {kind}")
+            raise WorkError(f"'@{ref}' is a {made}, not a {kind}" + (
+                f"; its product is '@{ref}.product'"
+                if (made, kind) == ("reaction", "sample") else ""))
         return value
 
     fields, action = _references(entry, put), entry["action"]
+    if action in _ON_NEW:
+        return _on_new(client, entry, put("sample", entry["id"][1:])), []
     if action == "add_literature":
         target, element = entry["id"], entry["element"]
         fresh = isinstance(target, str) and target.startswith("@")
         if fresh:
             ref = target[1:]
-            target, element = put("", ref), ids[ref][0]
+            target = put("", ref)
+            element = "sample" if _split(ref)[1] else ids[ref][0]
             fresh = target >= _PENDING_ID
         wanted = eln_work._ids(target, "id")
         if len(wanted) != 1 or element not in eln_work._PLURAL:
@@ -599,6 +849,7 @@ def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
                                           fresh=fresh), []
     fields, more = _reworded(fields)
     items: list = []
+    lines: list = []
     if action == "create_reaction" and isinstance(fields.get("materials"),
                                                   dict):
         groups: dict = {g: [] for g in fields["materials"]}
@@ -608,10 +859,12 @@ def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
                 extra: dict = {}
                 if isinstance(item, dict):
                     item, extra = _reworded(item)
+                    lines += _check_formula(item, _called(item, client))
                 groups[group].append(item)
                 items.append((group, item, extra))
         fields["materials"] = groups
-    lines: list = []
+    if action == "create_sample":
+        lines += _check_formula(fields, repr(str(fields.get("name"))))
     if action == "create_sample" and more:
         got = eln_work.structure(fields["smiles"]) if fields.get("smiles") \
             else {}
@@ -623,7 +876,78 @@ def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
     if items:
         lines += _check_reaction(client, items)
     plan = getattr(eln_work, action)(client, fields, collection)
+    _format(plan, fields)
+    if action == "create_research_plan" and fields.get("table"):
+        # The plan names only the columns; a person approves the cells too.
+        lines += ["row: " + " | ".join("" if v is None else str(v) for v in r)
+                  for r in fields["table"]["rows"]]
     return plan, lines + _left_empty(plan, items, client)
+
+
+def _on_new(client: Any, entry: dict, target: int) -> Plan:
+    """The plan of a part that is written to an element of this request."""
+    fields = dict(entry["fields"])
+    if entry["action"] == "update_sample":
+        row = client.element("samples", target)
+        if row.get("user_labels"):
+            raise WorkError(f"{eln_work._label(row)!r} has labels by now, "
+                            "which this update would take off; change it with "
+                            "update_sample")
+        return eln_work.update_sample(client, target, _reworded(fields)[0])
+    plan = eln_work.add_analysis(client, "sample", target, fields, [])
+    _format(plan, fields)
+    return plan
+
+
+def _on_it(client: Any, entry: dict, ids: dict, old: Optional[dict]) -> tuple:
+    """``(part, note)`` when an analysis of this name is on its sample."""
+    base, of, number = _split(entry["id"][1:])
+    target = ids.get(f"{base}{of}{number}" if of else base, (None, None))[1]
+    if target is None or target >= _PENDING_ID:
+        return old, ""
+    name = entry["fields"]["name"]
+    found = [a for a in eln_work.analyses(client.element("samples", target))
+             if a["name"] == name]
+    if not found:
+        return old, ""
+    if old is None:
+        raise WorkError(f"sample {target} has an analysis {name!r} already, "
+                        "and it was not sent with this content. Look at it in "
+                        "the notebook")
+    return {**old, "id": found[-1]["id"]}, (
+        f"{_name(entry)!r} is in the notebook already; not sent again")
+
+
+def _products(client: Any, reaction_id: Any) -> list:
+    """The sample ids of a reaction's products, in their order."""
+    rows = [m for m in client.element("reactions", reaction_id).get(
+        "products") or [] if isinstance(m, dict) and m.get("id")]
+    return [m["id"] for m in sorted(
+        rows, key=lambda m: m.get("position") or 0)]
+
+
+def _new_products(plan: Plan) -> list:
+    return plan.steps[0].body["materials"]["products"] \
+        if plan.action == "create_reaction" else []
+
+
+def _box(stand_in: int) -> dict:
+    """The containers the server gives every new element."""
+    return {"id": stand_in + 1, "container_type": "root", "children": [
+        {"id": stand_in + 2, "container_type": "analyses", "name": "",
+         "description": "", "extended_metadata": {}, "children": []}]}
+
+
+def _made(item: dict, stand_in: int, entry: dict, number: int) -> dict:
+    """A product as later entries need to read it before it exists."""
+    from rdkit import Chem
+    from rdkit.Chem import Descriptors
+    row = {k: v for k, v in item.items() if k not in ("molfile", "position")}
+    row.update(id=stand_in, metrics="mmm", container=_box(stand_in),
+               name=item.get("name") or f"product {number} of {_name(entry)}",
+               molecule={"molecular_weight": Descriptors.MolWt(
+                   Chem.MolFromMolBlock(item["molfile"]))})
+    return row
 
 
 def _will_be(plan: Plan, stand_in: int, entry: dict) -> dict:
@@ -631,7 +955,7 @@ def _will_be(plan: Plan, stand_in: int, entry: dict) -> dict:
     body = plan.steps[0].body
     row = {k: v for k, v in body.items()
            if k not in ("container", "molfile", "materials", "body")}
-    row.update(id=stand_in, metrics="mmm")
+    row.update(id=stand_in, metrics="mmm", container=_box(stand_in))
     if plan.element == "sample" and entry["fields"].get("smiles"):
         row["molecule"] = {"molecular_weight": eln_work.structure(
             entry["fields"]["smiles"])["weight"]}
@@ -644,7 +968,31 @@ def _readable(line: str, batch: Batch) -> str:
         number, ref = str(part["stand_in"]), part["entry"]["ref"]
         line = line.replace(f"(id {number})", f"(new, entry {ref!r})") \
             .replace(number, f"{part['name']!r} (new, entry {ref!r})")
+        base = re.escape(number[:-3])
+        line = re.sub(rf"\(id {base}(\d\d)0\)", lambda m: (
+            f"(new, product {int(m.group(1))} of entry {ref!r})"), line)
+        line = re.sub(rf"{base}(\d\d)0", lambda m: (
+            f"product {int(m.group(1))} of entry {ref!r}"), line)
     return line
+
+
+class _Ids(dict):
+    """Stand-in -> real id; a product's is read once it is needed."""
+
+    def __init__(self, client: Any, known: dict) -> None:
+        super().__init__(known)
+        self._client = client
+
+    def __contains__(self, number: Any) -> bool:
+        if super().__contains__(number):
+            return True
+        base = number - number % 1000
+        if number % 10 or not number % 1000 or not super().__contains__(base):
+            return False
+        for place, made in enumerate(
+                _products(self._client, self[base]), 1):
+            self[base + 10 * place] = made
+        return super().__contains__(number)
 
 
 def _real(node: Any, ids: dict) -> Any:
@@ -693,7 +1041,8 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
             body={"name": whole.name, "collection_id": whole.collection_id},
             changes=batch.lines)
         raise eln_write.WriteRefused(
-            f"needs a person's approval: {'; '.join(batch.lines)} -- at "
+            f"needs a person's approval: {batch.lines[0]} (every line is in "
+            "draft.changes; show them all) -- at "
             f"{eln_api.display_url(client.base_url)} (request {rec['id']}, "
             f"digest {digest[:12]}). A person runs `delfin-agent eln approve "
             f"{rec['id']}`, then the same call is repeated with "
@@ -703,12 +1052,13 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
 
     # Read before the approval is used: this is what tells an element that
     # arrived without an answer from one that was there all along.
+    seen: dict = {}
     for part in parts:
         action = part["entry"]["action"]
         if action in _MAKES:
             try:
                 part["before"] = _same_name(client, batch.collection["id"],
-                                            action, part["name"])
+                                            action, part["name"], seen)
             except (WorkError, eln_api.ClientError):
                 part["before"] = None
     key = batch.record["id"] if batch.record else str(approval)
@@ -732,14 +1082,21 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
         with store.state() as doc:
             _save(doc, batch, key, "running", store.now())
 
-    ids = {p["stand_in"]: p["id"] for p in batch.parts
-           if p["id"] is not None}
+    ids = _Ids(client, {p["stand_in"]: p["id"] for p in batch.parts
+                        if p["id"] is not None})
     sent: list = []
     for part in parts:
         step = part["plan"].steps[0]
         failed: Optional[BaseException] = None
         try:
-            body = _real(step.body, ids)
+            if part["entry"]["action"] in _ON_NEW:
+                # Built again on the element as it is: the approved values
+                # with its own container ids and the values it has to keep.
+                step = _on_new(client, part["entry"], _real(
+                    part["plan"].element_id, ids)).steps[0]
+                body = step.body
+            else:
+                body = _real(step.body, ids)
             mark(part, "sending")
             answer = client.send_approved(step.method, step.path,
                                           digest=digest, body=body)
@@ -782,6 +1139,8 @@ def _read_back(client: Any, part: dict, ids: dict) -> list:
     plan = part["plan"]
     if part["entry"]["action"] in _MAKES:
         return eln_work.read_back(client, plan, part["id"])
+    if part["entry"]["action"] in _ON_NEW:
+        return eln_work.read_back(client, plan, _real(plan.element_id, ids))
     try:
         return eln_details.unconfirmed(client, plan,
                                        _real(plan.element_id, ids))
@@ -805,7 +1164,10 @@ def _stopped(batch: Batch, part: dict, sent: list, why: Any) -> str:
 
 def _result(batch: Batch, sent: list) -> list:
     return [{"ref": p["entry"]["ref"], "name": p["name"],
-             "element": _MAKES.get(p["entry"]["action"], "literature"),
+             "element": _MAKES.get(p["entry"]["action"],
+                                   {"add_literature": "literature",
+                                    "add_analysis": "analysis"}.get(
+                                        p["entry"]["action"], "details")),
              "id": p["id"], "sent_now": any(p is s for s in sent)}
             for p in batch.parts]
 
@@ -818,12 +1180,13 @@ def _save(doc: dict, batch: Batch, key: str, status: str,
     for old in [k for k, r in ledger.items() if r["status"] == "done"
                 and now - r["touched"] > _KEEP_S]:
         del ledger[old]
-    names = {(p["entry"]["action"], p["name"]) for p in batch.parts}
+    names = {_key(p["entry"]["action"], p["name"], p["print"])
+             for p in batch.parts}
     # Parts that are in the notebook stay recorded when a later call leaves
     # them out.
     kept = [p for p in (batch.record or {}).get("parts", ())
-            if p["state"] != "waiting" and (p["action"], p["name"])
-            not in names]
+            if p["state"] != "waiting"
+            and _key(p["action"], p["name"], p["print"]) not in names]
     parts = [{"action": p["entry"]["action"], "name": p["name"],
               "print": p["print"], "id": p["id"],
               "before": p.get("before"),

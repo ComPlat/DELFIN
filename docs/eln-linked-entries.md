@@ -33,6 +33,45 @@ report `not_confirmed`.
 - It is also the way to enter ONE reaction or sample whose amounts the person
   stated twice.
 
+## Entries as complete as in a repository
+
+A whole route or a published table is one `create_entries` request (at most 40
+entries; make the collection first with `create_collection`). Give each
+reaction what the source says about it:
+
+- **The next step starts from the product before**: `"sample_id":
+  "@rxn.product"` (`@rxn.product2` for a second product).
+- **A product** takes, besides `smiles` and `name`: `real_amount` (weighed),
+  `external_label`, `melting_point` ([low, high]), `boiling_point`,
+  `description`, and `analyses`:
+  `[{"kind": "1H NMR", "text": "...", "status": "Confirmed"}]`. One entry per
+  method: "1H NMR", "13C NMR", "MS", "IR", "HPLC", "EA". `create_sample` takes
+  `analyses` too.
+- **`formula`** next to any `smiles` ("C8H8O2") is compared with the
+  structure. Give it whenever the source prints one.
+- **The source** goes on the reaction as `"literature": {"doi": "...",
+  "kind": "citedRef"}`.
+- **Procedure**: amounts, work-up and appearance in `description`; conditions
+  in `temperature`, `duration`, `rf_value`, `tlc_solvents` and `purification`
+  (Flash-Chromatography, TLC, HPLC, Extraction, Distillation, Dialysis,
+  Filtration, Sublimation, Crystallisation, Recrystallisation,
+  Precipitation; a list for several).
+- **Formatting** in `description`, `observation`, a plan's `text` and an
+  analysis `text`: `<sup>13</sup>C`, `CDCl<sub>3</sub>`, `<i>J</i>`, `<b>`.
+- **The plan** has aim, source, a `table` and `link_reactions` to every
+  reaction.
+
+What a publication leaves out or contradicts:
+
+- A compound without a certain structure goes in WITHOUT `smiles`, as its own
+  `create_sample` with a sentence that says why, and is used by `@ref`.
+- A yield without a weight is the product's `equivalent` (0.62 for 62 %), not
+  a `real_amount`. A mass you calculated is called calculated in the
+  `description`.
+- A run that gave nothing is an entry with status "Not Successful".
+- Two places in the source that disagree: enter the one that fits the rest,
+  and name both numbers in the plan's text and in your answer.
+
 ## Say what the person said
 
 - A mass AND an amount of substance ("471 mg (5.0 mmol)") go in together as a

@@ -331,3 +331,145 @@ def test_a_decimal_comma_is_read_only_where_it_can_be_nothing_else(given,
                                                                    read):
     from delfin.lab import eln_entries
     assert eln_entries._point(given) == read
+
+
+# -- products, their analyses, and the next step ----------------------------
+
+SPECTRUM = "<sup>1</sup>H NMR (CDCl<sub>3</sub>): <i>J</i> = 7 Hz, p < 0.05"
+
+
+def route(**product) -> dict:
+    def step(ref, start, smiles, name, **more):
+        return {"ref": ref, "action": "create_reaction", "fields": {
+            "name": f"step {ref}", "literature": {"doi": "10.9999/route"},
+            "materials": {"starting_materials": [start], "products": [
+                {"smiles": smiles, "name": name, **more}]}}}
+    made = {"external_label": "AB-1", "melting_point": [52, 55],
+            "real_amount": "100 mg", "analyses": [
+                {"kind": "1H NMR", "text": SPECTRUM, "status": "Confirmed"},
+                {"kind": "MS", "text": "m/z 150"}], **product}
+    return {"action": "create_entries", "collection": "Synthesis 2026",
+            "fields": {"entries": [
+                step("a", {"smiles": ACID, "amount": "122 mg"},
+                     "CCOC(=O)c1ccccc1", "ester", **made),
+                step("b", {"sample_id": "@a.product", "amount": "50 mg"},
+                     "OCc1ccccc1", "alcohol")]}}
+
+
+def product_of(lab, name) -> dict:
+    return lab.row("sample", lab.row("reaction", name)["products"][0]["id"])
+
+
+def spectra(lab) -> list:
+    from delfin.lab import eln_work
+    return [(a["name"], a["text"])
+            for a in eln_work.analyses(product_of(lab, "step a"))]
+
+
+BOTH = [("1H NMR", "1H NMR (CDCl3): J = 7 Hz, p < 0.05"), ("MS", "m/z 150")]
+
+
+def test_the_next_step_starts_from_the_product_before(lab):
+    _, lines = lab.do(**route())
+    made = product_of(lab, "step a")
+    assert lab.row("reaction", "step b")["starting_materials"][0][
+        "parent_id"] == made["id"]
+    assert made["external_label"] == "AB-1"
+    assert made["melting_point"] == "52.0..55.0"
+    assert made["real_amount_value"] == 0.1
+    assert spectra(lab) == BOTH
+    ops = made["container"]["children"][0]["children"][0][
+        "extended_metadata"]["content"]["ops"]
+    assert ops[0] == {"insert": "1", "attributes": {"script": "super"}}
+    assert {"insert": "J", "attributes": {"italic": True}} in ops
+    said = "\n".join(lines)
+    assert "product 1 of entry 'a'" in said and "10000000" not in said, said
+    for call in lab.fake.calls:
+        assert "10000000000" not in str(call["body"]) + call["path"]
+
+
+@pytest.mark.parametrize("fault, method, path", [
+    (kind, method, path) for kind in ("refuse", "lost_before", "lost_after")
+    for method, path in (("PUT", "/api/v1/samples"),
+                         ("PUT", "/api/v1/containers"),
+                         ("POST", "/api/v1/literatures"))])
+def test_a_failed_detail_is_made_up_for_and_nothing_twice(lab, fault, method,
+                                                          path):
+    lab.fake.faults = [(fault, method, path)]
+    assert send(lab, route())["code"] == "partly_sent"
+    assert named(lab, "step b") == []
+    lab.do(**route())
+    assert spectra(lab) == BOTH
+    assert product_of(lab, "step a")["melting_point"] == "52.0..55.0"
+    assert len(named(lab, "step a")) == len(named(lab, "step b")) == 1
+    assert len(lab.fake.literals) == 2
+    assert lab.call(**route())["code"] == "already_sent"
+
+
+def test_a_paper_of_a_stopped_request_does_not_count_for_another(lab):
+    lab.fake.faults = [("refuse", "PUT", "/api/v1/samples")]
+    args = route()
+    args["fields"]["entries"][0]["fields"]["literature"] = {
+        "doi": "10.9999/x"}
+    send(lab, args)
+    lab.do(action="create_entries", collection="Synthesis 2026",
+           allow_duplicate=True, fields={"entries": [{
+               "ref": "a", "action": "create_reaction", "fields": {
+                   "name": "another", "literature": {"doi": "10.9999/x"},
+                   "materials": {"products": [{"smiles": ACID}]}}}]})
+    assert ("reaction", lab.row("reaction", "another")["id"]) in [
+        x["on"] for x in lab.fake.literals]
+
+
+def test_a_changed_analysis_does_not_stand_next_to_the_sent_one(lab):
+    lab.fake.faults = [("lost_after", "PUT", "/api/v1/containers")]
+    send(lab, route())
+    out = lab.call(**route(analyses=[{"kind": "1H NMR", "text": "other"}]))
+    assert out["code"] == "refused_input"
+    assert "has an analysis '1H NMR' already" in out["error"]
+
+
+def test_labels_put_on_the_product_meanwhile_are_not_taken_off(lab):
+    lab.fake.faults = [("refuse", "PUT", "/api/v1/samples")]
+    send(lab, route())
+    product_of(lab, "step a")["user_labels"] = [3]
+    out = lab.call(**route())
+    assert out["code"] == "refused_input" and "has labels" in out["error"]
+
+
+def test_the_person_sees_every_word_and_every_cell(lab):
+    long = "stirred, then filtered. " * 20 + "THE END"
+    args = route(analyses=[{"kind": "MS", "text": long}])
+    args["fields"]["entries"][0]["fields"]["description"] = long + " (2)"
+    args["fields"]["entries"].append({
+        "ref": "p", "action": "create_research_plan", "fields": {
+            "name": "p", "text": long + " (3)", "table": {
+                "columns": ["run", "yield"], "rows": [["1", "12 %"],
+                                                      ["2", None]]}}})
+    said = "\n".join(lab.file(**args)["draft"]["changes"])
+    for text in (long, long + " (2)", long + " (3)", "1 | 12 %", "2 | "):
+        assert text in said, text
+    assert "…" not in said
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"formula": "C9H10O"}, "the structure is C9H10O2, not C9H10O"),
+    ({"formula": "Et(OH)2"}, "plain sum formula"),
+    ({"analyses": [{"text": "no name"}]}, "name, kind and text"),
+    ({"analyses": [{"kind": "MS"}, {"kind": "MS"}]}, "own name"),
+])
+def test_a_product_that_does_not_hold_together_is_refused(lab, change, why):
+    out = lab.call(**route(**change))
+    assert out["code"] == "refused_input" and why in out["error"], out
+    assert lab.writes() == []
+
+
+@pytest.mark.parametrize("ref, why", [
+    ("@a", "its product is '@a.product'"),
+    ("@a.product2", "no such product"), ("@c.product", "names no entry")])
+def test_a_product_that_is_not_there_is_not_used(lab, ref, why):
+    args = route()
+    args["fields"]["entries"][1]["fields"]["materials"][
+        "starting_materials"][0]["sample_id"] = ref
+    out = lab.call(**args)
+    assert out["code"] == "refused_input" and why in out["error"], out

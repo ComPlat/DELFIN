@@ -35,11 +35,12 @@ def _enter(directory: Path, first: bool = False):
     """The throwaway environment of one run, and its notebook."""
     import pytest
 
-    from _eln_entries_fake import FAKE_URL, Lab, lab_environment, wire
+    from _eln_entries_fake import (
+        FAKE_URL, Lab, lab_environment, lab_home, wire)
     patch = pytest.MonkeyPatch()
     if first:
         directory.mkdir(parents=True, exist_ok=False)
-        lab_environment(directory, patch)
+        lab_environment(lab_home(directory), patch)
         return Lab()
     for key, value in (("HOME", directory / "home"),
                        ("DELFIN_LAB_DIR", directory / "lab"),
@@ -63,8 +64,8 @@ def _keep(directory: Path, lab) -> None:
 
 
 def _case(name: str):
-    from _eln_lab_entries import CASES
-    return next(c for c in CASES if c.name == name)
+    from _eln_published_entries import ALL_CASES
+    return next(c for c in ALL_CASES if c.name == name)
 
 
 def new(directory: Path, name: str) -> str:

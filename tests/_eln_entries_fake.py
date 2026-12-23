@@ -58,6 +58,15 @@ class EntriesELN(FakeELN):
                     out = self._json(200, {"sample": row})
         return out
 
+    def _set_materials(self, reaction, sent) -> None:
+        """``create_subsample``: a portion knows what it was taken from."""
+        super()._set_materials(reaction, sent)
+        for group in _VARIATION_GROUPS.values():
+            for entry, row in zip(sent.get(group) or [], reaction[group]):
+                if isinstance(entry, dict) and entry.get("is_new") \
+                        and entry.get("parent_id"):
+                    row["parent_id"] = entry["parent_id"]
+
     def _molecules(self) -> None:
         """``find_or_create_by_molfile``: the molecule of a drawn sample."""
         from rdkit import Chem
