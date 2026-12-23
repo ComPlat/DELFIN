@@ -53,6 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, landline
 from .collect import collected_refs  # noqa: F401  (the pair rule)
@@ -1310,6 +1311,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    refuse_launch(run)                # a held staged rework wave launches nothing
     _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
@@ -1553,6 +1555,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
+    refuse_launch(run)                       # the one start path, every caller
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
@@ -1570,10 +1573,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
-    if not (d / "tasks.json").exists() and cfg.get("harness"):
-        record_harness = refresh_harness(cfg)        # a new run: the harness on main
-    else:
-        record_harness = None
+    record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main
     with _state_lock(run):
         st = load_state(run)
         _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
@@ -1731,13 +1731,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
 def add_tasks(run: str, tasks: list[dict]) -> dict:
     """Append tasks to a run that exists -- a later stage the orchestrator
     decides on once it has seen the first (reviewers after a lander, a fixer
-    after the reviewers). An id the run already has is refused; the tick
-    starts the new tasks when they are ready."""
+    after the reviewers). A known id, or an APPROVED run (``refuse_append``),
+    is refused; the tick starts the new tasks when they are ready."""
     d = run_dir(run)
     # Read, check and write under the one lock ``start`` holds too: read
     # outside it, a concurrent start's write between the read and this
     # write was lost.
     with _state_lock(run):
+        refuse_append(run)
         try:
             current = json.loads((d / "tasks.json").read_text())
         except (OSError, ValueError):
@@ -2263,7 +2264,6 @@ def _size_view() -> dict:
         return autoscale.view()
     except Exception as exc:      # a size view must never break status
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
 
 
 # -- events ------------------------------------------------------------------------
