@@ -42,6 +42,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import provider_table as _provider_table
+
 
 _DELFIN_DIR = Path.home() / ".delfin"
 _WATCHED_PATH = _DELFIN_DIR / "watched_jobs.json"
@@ -1080,11 +1082,7 @@ _DIAGNOSIS_PROMPT = (
 )
 
 
-_PROVIDER_KEY_NAMES = {
-    "kit": "KIT_TOOLBOX_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "claude": "ANTHROPIC_API_KEY",
-}
+_PROVIDER_KEY_NAMES = _provider_table.key_names()
 
 
 def _resolve_provider_and_key(model: str, explicit_provider: str = "") -> tuple[str, str]:

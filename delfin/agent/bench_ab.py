@@ -49,6 +49,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from . import provider_table as _provider_table
+
 #: Two-sided interval, the same z ``benchmark.wilson_interval`` uses for
 #: ``success_rate``. Kept here as a named constant so the report can state it.
 Z = 1.96
@@ -872,16 +874,11 @@ def task_digest(task: Any) -> str:
 
 
 #: Provider -> the environment variable the credential loader reads for it.
-#: Mirrors ``api_client.build_client``'s per-provider ``key_env_var`` and
-#: ``credentials._WELL_KNOWN_KEYS``, and a test keeps the three in step. Only
-#: the provider under test crosses into a side's worker: see ``_child_env``.
-PROVIDER_KEY_NAMES: dict[str, str] = {
-    "kit": "KIT_TOOLBOX_API_KEY",
-    "blablador": "BLABLADOR_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "claude": "ANTHROPIC_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-}
+#: Derived from the one provider table, so the three places this comment used
+#: to keep in step (this map, ``build_client``'s ``key_env_var`` and
+#: ``credentials._WELL_KNOWN_KEYS``) are answered from one record.  Only the
+#: provider under test crosses into a side's worker: see ``_child_env``.
+PROVIDER_KEY_NAMES: dict[str, str] = _provider_table.run_key_names()
 
 #: The provider whose key crosses when the caller names none. ``build_client``
 #: with ``backend="api"`` and no provider resolves ``APIClient``, which reads
