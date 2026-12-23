@@ -240,6 +240,44 @@ def test_the_debug_text_a_person_reads_is_unchanged():
         "the dashboard's [DEBUG] output changed with the lift")
 
 
+def _printed(call) -> str:
+    """The stdout a call produces; an exception is part of the path."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            call()
+        except Exception:
+            pass
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("seed,rules,kwargs", CASES,
+                         ids=[f"{i}-{c[0][:14]}" for i, c in enumerate(CASES)])
+def test_the_counters_a_person_reads_match_case_by_case(seed, rules, kwargs):
+    """The COUNTERS, every case: the products were compared case by case
+    above and the printed counters for one case only, so a lift that
+    miscounted a rejection in any other path stayed invisible. The tab
+    prints its [DEBUG] block from the engine's counters dict, so comparing
+    that text compares the counters themselves.
+
+    The three reasons the lifted engine counts in addition (ring count,
+    failed sanitisation, duplicates) are not in this block: the pre-lift
+    engine never counted them, so there is nothing here to compare them
+    with. They are measured in
+    ``test_the_morphing_engine_hands_back_what_it_made.py``.
+    """
+    _require_engine()
+    marked = {**kwargs, "debug": True}
+    before = _printed(
+        lambda: _engine_before_the_lift()(seed, rules, **marked))
+    after = _printed(
+        lambda: tab.apply_custom_reaction_iter(seed, rules, **marked))
+    assert after == before, (
+        f"the counters a person reads changed for {seed!r} with "
+        f"{kwargs!r}:\n  before the lift:\n{before}\n  after the lift:\n"
+        f"{after}")
+
+
 def test_the_engine_prints_nothing_of_its_own():
     """The library function is silent: printing belongs to the call site.
 
