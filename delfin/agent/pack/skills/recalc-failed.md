@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Recalc failed jobs
 > Find calculations that need recalc and prepare a confirmation list.
