@@ -31657,6 +31657,16 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     return args
 
 
+def _member_git_reach(perms):
+    """A swarm member's ``(writable, held)`` in the shared git directory, read
+    off :func:`_member_git_binds` (one computation) for the cages that grant
+    write roots instead of binding (Landlock, Seatbelt); None for anyone else."""
+    ws = getattr(perms, "workspace", ".")
+    b = _member_git_binds(ws, _shell_sandbox._git_metadata_roots(ws))
+    return None if not b else tuple([b[i + 1] for i in range(0, len(b), 3)
+                                     if b[i] == f] for f in ("--bind-try", "--ro-bind-try"))
+
+
 _CHILD_NETWORK_ANNOUNCED = False
 
 
@@ -31777,7 +31787,8 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     roots += [str(Path(p).resolve()) for p in extra_write]
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
-    roots += [r for r in git_roots if r not in roots]
+    reach = _member_git_reach(perms)
+    roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
     hook_dirs = [str(Path(g) / name) for g in git_roots
                  for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
     tmp = _shell_sandbox._private_tmp_dir()
@@ -31809,7 +31820,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_shell_sandbox._home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
-                       write_deny=hook_dirs + undo_dirs)
+                       write_deny=hook_dirs + undo_dirs + (reach[1] if reach else []))
     return env_prefix + _sb.argv(plain, prof)
 
 
@@ -32852,7 +32863,7 @@ def _bash_isolation_argv(
             mode = "bwrap"
         elif kind == "landlock":
             _shell_sandbox._announce_isolation_via_landlock("locked session")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True, git_reach=_member_git_reach(perms)), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         else:
@@ -32891,7 +32902,7 @@ def _bash_isolation_argv(
             _shell_sandbox._announce_isolation_via_landlock(
                 "unattended (bypass) run"
                 if perm_mode == "bypassPermissions" else "attended session")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, git_reach=_member_git_reach(perms)), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         elif perm_mode == "bypassPermissions":
@@ -32910,7 +32921,7 @@ def _bash_isolation_argv(
         # without it the command is refused rather than run without.
         if kind == "landlock":
             _shell_sandbox._announce_isolation_via_landlock("forced isolation")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True, git_reach=_member_git_reach(perms)), run_cwd, perms)
         if kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         # Unless the user approved this one command unconfined ([NO
@@ -33229,14 +33240,6 @@ from .transport_retry import (
 
 #: Below this a Retry-After is treated as "immediately, but not instantly":
 #: honouring a literal 0 would retry inside the same millisecond.
-
-
-
-
-
-
-
-
 
 
 # The marker the endpoint's hourly token-quota 429 carries in its body.

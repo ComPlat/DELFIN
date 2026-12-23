@@ -760,6 +760,20 @@ The mechanisms of `auto`, in order of preference:
   command is refused too, strict or not. Only on a platform for which
   `socket_guard` has no filter program at all does a run that is not strict
   go on under Landlock alone (`landlock_exec._block_unix_sockets`).
+
+For a swarm member (`DELFIN_SWARM_RUN`) in a linked worktree, every cage
+narrows the repository's shared git directory to what the member's own work
+writes (`api_client._member_git_binds`, read by `_member_git_reach` for the
+other two: one answer for all three):
+`objects/`, its own `worktrees/<admin>/` and the directories of its own
+branch's ref and reflog. Bubblewrap binds the rest read-only and holds each
+sibling's ref in that directory read-only over itself; Landlock and
+Seatbelt grant only those directories as write roots, and Seatbelt also
+denies the sibling refs. So a member cannot unregister or remove another
+worktree, move or delete another branch, or write the repository's
+`config`, `hooks/`, `info/` or `packed-refs`, in any spelling; it still
+commits on its own branch. A reading that fails leaves none of the shared
+directory writable. A person's session is not narrowed.
 - **Seatbelt** (`seatbelt`, macOS `sandbox-exec`) — writes only in the roots,
   the git metadata (hooks write-denied) and a private temp directory; the
   credential locations unreadable; Unix sockets only in the roots.
@@ -1519,7 +1533,7 @@ stopped and its batch is not submitted.
 |------|--------|------------------|------|---------|-----------|------|
 | **Container** (`agent.bash_isolation` = `container`, a runtime and image present) | roots + git metadata only; hooks and answer locations read-only; nothing else of `$HOME` mounted | covered where inside a mounted root, otherwise not mounted | not mounted | none; the runtime's own network only in `open` mode (the proxy is not reachable inside) | the container runs on if its Podman or Docker client is killed with SIGKILL; not in the process cage | runs in the container |
 | **Linux, bubblewrap** (with seccomp user notification) | roots + git metadata only; `.git/hooks` and answer locations read-only | masked | masked; with seccomp user notification, connects also judged by the socket guard | egress proxy only; without seccomp user notification, a network namespace whose only way out is a forwarder to the proxy | killed with the command (PID namespace) | runs isolated |
-| **Linux, Landlock** (bubblewrap refused; with seccomp user notification) | roots + git metadata + private temp + `/dev`; hooks writable (only the text check on hook paths stops a planted hook) | unreadable | refused by the socket guard | egress proxy only | can outlive the command; the lifeline and `delfin-agent stop-all` end what they find | runs isolated |
+| **Linux, Landlock** (bubblewrap refused; with seccomp user notification) | roots + git metadata + private temp + `/dev`; hooks writable (only the text check on hook paths stops a planted hook; a swarm member gets only its own part of the shared git directory) | unreadable | refused by the socket guard | egress proxy only | can outlive the command; the lifeline and `delfin-agent stop-all` end what they find | runs isolated |
 | **Linux, partial** (Landlock without seccomp user notification) | as above | unreadable | every Unix socket refused by a plain seccomp filter | Landlock ABI 4: TCP only to the proxy's forwarder port and the direct endpoints (by port, not address; UDP not covered); older ABI: **not restricted** | can outlive the command | **refused** while the network mode is `proxy` or `none` |
 | **macOS, Seatbelt** | roots + git metadata + private temp; hooks write-denied | unreadable | Unix sockets only in the roots and the private temp | TCP only to the proxy's loopback port; in `open` mode the metadata address is not refused by address | can outlive the command; no process guard (Linux only) | runs isolated |
 | **None** (no bubblewrap, Landlock or Seatbelt — for example Linux with neither layer working; directly on Windows the agent and the dashboard do not start) | **not restricted** — only the permission gate's reading of the command text | **not restricted** for the shell; the file tools keep their secret-path checks | where seccomp user notification exists, the session doors are refused by the socket guard; otherwise not restricted | egress proxy only, held by the socket guard, where seccomp user notification exists; otherwise **not restricted** | can outlive the command | **refused** |
@@ -1944,8 +1958,10 @@ users fall back to the unkeyed form, which they report as unverified.
   and git run by DELFIN's own code goes through `safe_git`, which
   overrides every program-naming key the repository defines and runs git
   with no fsmonitor, hooks, pager, textconv or external diff. Remaining:
-  on the Landlock row a hook or an `info/attributes` file can be written
-  (Landlock cannot make a path read-only inside a writable root); the
+  on the Landlock row a person's command can write a hook or an
+  `info/attributes` file (Landlock cannot make a path read-only inside a
+  writable root; a swarm member is not granted that root at all), and a
+  member's sibling refs in its own ref directory are not held there; the
   watch acts after the command, so a background job's entry exists until
   the job ends; and git run by the user in a terminal reads whatever the
   config holds at that moment. DELFIN's git commands that do not go
