@@ -220,6 +220,21 @@ def _parse_seed(seed_smiles: str):
     return base
 
 
+def _compiles(smarts: str) -> bool:
+    """Whether RDKit reads *smarts* as a reaction."""
+    if ">>" not in smarts:
+        return False
+    from rdkit import RDLogger
+    from rdkit.Chem import AllChem
+    RDLogger.DisableLog("rdApp.error")
+    try:
+        return AllChem.ReactionFromSmarts(smarts) is not None
+    except Exception:
+        return False
+    finally:
+        RDLogger.EnableLog("rdApp.error")
+
+
 def parse_rules(rxn_smarts: str) -> list[str]:
     """The rule lines a multi-line box holds, in typing order.
 
@@ -246,8 +261,18 @@ def parse_rules(rxn_smarts: str) -> list[str]:
             # compile.
             head = line.split(">>", 1)[0]
             match = _INLINE_LABEL.match(head)
-            if match:
-                line = line[match.end():].strip()
+            # ... and only when the line does not compile as it stands:
+            # a colon outside brackets is also an aromatic bond, so
+            # "n:[cH:1]>>[c:1]Cl" (a CH with an aromatic nitrogen
+            # neighbour) looked exactly like a label and lost its
+            # nitrogen requirement -- on benzene the rule produced
+            # nothing before and chlorobenzene after. A valid reaction is
+            # never rewritten; a label is cut only when cutting it is
+            # what makes the line a reaction at all.
+            if match and not _compiles(line):
+                stripped_label = line[match.end():].strip()
+                if _compiles(stripped_label):
+                    line = stripped_label
         if '>>' in line:
             smarts_list.append(line)
     if not smarts_list:
@@ -267,7 +292,11 @@ def _compile_filters(text, n_rules: int) -> list[list]:
     """
     compiled: list[list] = []
     if text:
-        for line in text.splitlines():
+        # split("\n"), not splitlines(): "N\n" is a filter for the FIRST
+        # rule and an empty one for the second, and splitlines() dropped
+        # the empty second line, so the broadcast below turned a filter
+        # meant for one rule into a filter on every rule.
+        for line in text.split("\n"):
             compiled.append(_compile_smarts_list(_parse_forbidden_line(line)))
     if len(compiled) == 1 and n_rules > 1:
         # ONE filter line against many rules means that line is meant for
@@ -476,16 +505,25 @@ def apply_rules(
         "rings": 0,           # ring or aromatic-ring count changed
         "unsanitisable": 0,   # RDKit could not sanitise the product
         "duplicate": 0,       # the same product, already kept
+        # Product sets the engine made and never judged, because the
+        # ceiling was reached inside the application that made them.
+        "over_ceiling": 0,
     }
     origins: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     cap = int(max_products) if max_products else None
 
-    current = [base]
+    # Each molecule in flight carries the partners that went into making
+    # it: a product of round 2 came from its round-1 precursor AND from
+    # whatever that precursor was coupled with, and a lineage that lists
+    # only the last application drops a molecule that is physically in
+    # the product (measured: CCO coupled with CBr, then fluorinated,
+    # recorded only the seed).
+    current: list[tuple] = [(base, ())]
     try:
         for _iter_num in range(max(1, int(iterations))):
             next_round: list = []
-            for mol in current:
+            for mol, inherited in current:
                 for rxn_idx, rxn in enumerate(rxns):
                     forb_comp = forbidden_compiled[rxn_idx] if rxn_idx < len(forbidden_compiled) else []
                     prot_comp = protected_compiled[rxn_idx] if rxn_idx < len(protected_compiled) else []
@@ -504,7 +542,7 @@ def apply_rules(
                             ps = rxn.RunReactants(reactants)
                         except Exception:
                             continue
-                        for p in ps:
+                        for product_index, p in enumerate(ps):
                             m = _product_molecule(p, join_products)
                             try:
                                 Chem.SanitizeMol(m)
@@ -575,9 +613,11 @@ def apply_rules(
                                 except Exception:
                                     pass
                             seen.add(s)
-                            origins[s] = (rule_lines[rxn_idx], partner_smis)
+                            used = tuple(dict.fromkeys(
+                                inherited + partner_smis))
+                            origins[s] = (rule_lines[rxn_idx], used)
                             out.append((s, m))
-                            next_round.append(m)
+                            next_round.append((m, used))
                             # The ceiling, in the one place a product is
                             # kept. Raised, not broken out of: the four
                             # nested loops would need four breaks that all
@@ -587,6 +627,15 @@ def apply_rules(
                             # reaching it. One exception leaves the whole
                             # nest at once, so no further reaction runs.
                             if cap is not None and len(out) >= cap:
+                                # RunReactants built every product set of
+                                # this application before the first one was
+                                # judged, so the ones left unjudged were
+                                # made and must be counted: without this
+                                # the raw total -- which the GA records as
+                                # children_proposed -- read 1 for a capped
+                                # call that produced six.
+                                counters["over_ceiling"] += (
+                                    len(ps) - product_index - 1)
                                 raise _CeilingReached
             current = next_round
             if not current:

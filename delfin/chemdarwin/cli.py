@@ -179,75 +179,83 @@ def run_cli(argv: list[str]) -> int:
     # the route's own four seeds.
     declared = (declared_run(campaign) if campaign is not None
                 else {"seeds": [], "operators": []})
+    registered: list[str] = []
     try:
-        config = RunConfig(seed=args.seed, budget=args.budget,
-                           oracle=args.oracle,
-                           seeds=declared["seeds"] or list(DEFAULT_RUN_SEEDS),
-                           mode=args.mode,
-                           archive_axes=args.archive_axis,
-                           archive_bins=args.archive_bins,
-                           operators=(args.operators
-                                      or declared["operators"] or None),
-                           # Where an oracle that runs a binary writes. The run
-                           # directory is the one the user asked for, so a
-                           # measurement never lands in the checkout the command
-                           # was typed in.
-                           work_root=out_dir,
-                           # Only an oracle built with a destination (one that
-                           # runs a binary) receives these: every launch is judged
-                           # by the calculation policy and killed at the bound.
-                           oracle_options={"gate": _policy_gate,
-                                           "timeout_s": _wall_limit()})
-        # Registered inside the try so a rule file's refusals — a path that
-        # does not exist, a malformed line, a duplicate operator name — reach
-        # the command line's answer like every other argument mistake.
-        registered: list[str] = []
-        if args.rules:
-            from .rules import register_rule_file
-            registered = register_rule_file(args.rules)
-        run = Run(config)
-    except (KeyError, ValueError) as exc:
-        # A name the registry does not hold (KeyError) or a value the config
-        # refuses (ValueError: a negative budget) is an argument mistake, and
-        # a person typing one gets the command line's answer, not a traceback.
-        # ``parser.error`` prints the message and exits 2, which is what argu-
-        # ment errors already do here, so a script sees one shape.
-        parser.error(exc.args[0] if exc.args else str(exc))
-    # Created only once the arguments were accepted: a refused command line
-    # leaves no empty directory behind.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # A declared campaign's record is not overwritten by an undeclared run:
-    # measured before this check, omitting --manifest on the same --out
-    # rewrote run.json and the evidence and left the old freeze file beside
-    # them, so the directory claimed a campaign discipline its record no
-    # longer followed.
-    freeze_path = out_dir / FREEZE_NAME
-    if campaign is None and freeze_path.is_file():
-        print(f"REFUSED: {freeze_path} holds a frozen campaign declaration "
-              f"and this run was started without --manifest; a run that is "
-              f"not declared must not overwrite the record of one that is",
-              file=sys.stderr)
-        return 4
-    # The campaign discipline, executed BEFORE the first measurement and in
-    # this order: an existing run record is vouched for first (a record
-    # written without the manifest cannot be overwritten), then the freeze
-    # file is written or verified. Both refusals exit 4 -- arguments that
-    # parse but describe a campaign that no longer matches its own record
-    # are not a usage mistake -- and both name the offending fields.
-    if campaign is not None:
         try:
-            check_existing_record(out_dir, campaign, campaign_digest)
-            freeze_manifest(out_dir, campaign, campaign_digest)
-        except ManifestError as exc:
-            print(f"REFUSED: {exc}", file=sys.stderr)
+            config = RunConfig(seed=args.seed, budget=args.budget,
+                               oracle=args.oracle,
+                               seeds=(declared["seeds"]
+                                      or list(DEFAULT_RUN_SEEDS)),
+                               mode=args.mode,
+                               archive_axes=args.archive_axis,
+                               archive_bins=args.archive_bins,
+                               operators=(args.operators
+                                          or declared["operators"] or None),
+                               # Where an oracle that runs a binary writes.
+                               # The run directory is the one the user asked
+                               # for, so a measurement never lands in the
+                               # checkout the command was typed in.
+                               work_root=out_dir,
+                               # Only an oracle built with a destination (one
+                               # that runs a binary) receives these: every
+                               # launch is judged by the calculation policy
+                               # and killed at the bound.
+                               oracle_options={"gate": _policy_gate,
+                                               "timeout_s": _wall_limit()})
+            # Registered inside the try so a rule file's refusals — a path
+            # that does not exist, a malformed line, a duplicate operator
+            # name — reach the command line's answer like every other
+            # argument mistake.
+            if args.rules:
+                from .rules import register_rule_file
+                registered = register_rule_file(args.rules)
+            run = Run(config)
+        except (KeyError, ValueError) as exc:
+            # A name the registry does not hold (KeyError) or a value the
+            # config refuses (ValueError: a negative budget) is an argument
+            # mistake, and a person typing one gets the command line's
+            # answer, not a traceback. ``parser.error`` prints the message
+            # and exits 2, which is what argument errors already do here,
+            # so a script sees one shape.
+            parser.error(exc.args[0] if exc.args else str(exc))
+        # Created only once the arguments were accepted: a refused command
+        # line leaves no empty directory behind.
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # A declared campaign's record is not overwritten by an undeclared
+        # run: measured before this check, omitting --manifest on the same
+        # --out rewrote run.json and the evidence and left the old freeze
+        # file beside them, so the directory claimed a campaign discipline
+        # its record no longer followed.
+        freeze_path = out_dir / FREEZE_NAME
+        if campaign is None and freeze_path.is_file():
+            print(f"REFUSED: {freeze_path} holds a frozen campaign "
+                  f"declaration and this run was started without "
+                  f"--manifest; a run that is not declared must not "
+                  f"overwrite the record of one that is", file=sys.stderr)
             return 4
-    try:
+        # The campaign discipline, executed BEFORE the first measurement and
+        # in this order: an existing run record is vouched for first (a
+        # record written without the manifest cannot be overwritten), then
+        # the freeze file is written or verified. Both refusals exit 4 --
+        # arguments that parse but describe a campaign that no longer
+        # matches its own record are not a usage mistake -- and both name
+        # the offending fields.
+        if campaign is not None:
+            try:
+                check_existing_record(out_dir, campaign, campaign_digest)
+                freeze_manifest(out_dir, campaign, campaign_digest)
+            except ManifestError as exc:
+                print(f"REFUSED: {exc}", file=sys.stderr)
+                return 4
         record = run.execute()
     finally:
         # Registered FOR THIS RUN, as the flag says. The registry is
-        # process-global, so without this a second run in the same
-        # process -- a test, a notebook, a dashboard session -- silently
-        # kept the first run's rule operators even with no --rules at all.
+        # process-global, so without this a second run in the same process
+        # -- a test, a notebook, a dashboard session -- silently kept the
+        # first run's rule operators even with no --rules at all. The
+        # cleanup covers the refusals too: parser.error raises SystemExit
+        # after the file was registered, and an unknown oracle left all 18
+        # of its operators in the registry for whatever ran next.
         if registered:
             from .registry import unregister_operator
             for name in registered:
