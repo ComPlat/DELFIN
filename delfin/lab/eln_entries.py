@@ -110,9 +110,6 @@ def _duration(value: Any) -> Any:
 def _reworded(item: dict) -> tuple:
     """``(fields for eln_work, {key: further statements})``."""
     out, more = dict(item), {}
-    if isinstance(out.get("density"), str):
-        out["density"] = re.sub(r"\s*(g/m[lL]|g/cm(3|³)|kg/[lL])\s*$", "",
-                                out["density"])
     for key in ("amount", "real_amount"):
         if out.get(key) is None:
             continue
@@ -364,8 +361,12 @@ def _read(args: dict) -> tuple:
                         f"entry {place}")
         action = str(item.get("action") or "")
         if action not in MEMBERS:
-            raise WorkError(f"entry {place}: {action!r} is not one of "
-                            + ", ".join(MEMBERS))
+            raise WorkError(
+                f"entry {place}: action {action!r} is not one of "
+                + ", ".join(MEMBERS) + (
+                    "; '@' names another entry and stands inside fields, as "
+                    'in "starting_materials": [{"sample_id": "@acid"}]'
+                    if action.startswith("@") else ""))
         ref = str(item.get("ref") or f"entry{place}").lstrip("@").strip()
         if re.search(r"\.product\d*$", ref):
             raise WorkError(f"{ref!r}: '.product' names a reaction's product; "
@@ -996,18 +997,21 @@ def submit(client: Any, batch: Batch, *, approval: str = "",
                 f"{why} Nothing was filed and nothing was sent.",
                 code="refused_shape_unverified", draft=draft)
     if not approval:
+        points = eln_work.open_points(whole.steps)
+        if points:
+            draft["not_in_this_request"] = points
         rec = eln_write.file_request(
             digest_=digest, person=person, session=session,
             element=whole.element, base_url=client.base_url,
             body={"name": whole.name, "collection_id": whole.collection_id},
-            changes=batch.lines)
+            changes=batch.lines + [f"PLEASE CHECK: {p}" for p in points])
         raise eln_write.WriteRefused(
             f"needs a person's approval: {batch.lines[0]} (every line is in "
             "draft.changes; show them all) -- at "
             f"{eln_api.display_url(client.base_url)} (request {rec['id']}, "
             f"digest {digest[:12]}). A person runs `delfin-agent eln approve "
             f"{rec['id']}`, then {eln_write.how_to_send(rec)}. Nothing was "
-            "sent.",
+            f"sent.{eln_work.missing_note(points)}",
             code="needs_approval", draft=draft, request_id=rec["id"],
             digest=digest)
 

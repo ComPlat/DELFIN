@@ -75,7 +75,7 @@ MAX_FILTERS = 10
 ELEMENTS = ("samples", "reactions", "wellplates", "screens",
             "research_plans", "cell_lines", "device_descriptions",
             "sequence_based_macromolecule_samples")
-LISTED = ELEMENTS[:5]
+LISTED = (*ELEMENTS[:5], "device_descriptions")
 
 #: element -> field -> ``search_by_method`` (``search_api.rb``,
 #: ``search_elements``). ``any`` is the server's word search over everything.
@@ -209,7 +209,9 @@ def element_name(value: Any, allowed: tuple = ELEMENTS,
     name = eln_api._element_name(str(value or "").strip() or default)
     if name not in allowed:
         raise AskError(f"element is one of {', '.join(allowed)}, "
-                       f"not {cut(value, 40)!r}")
+                       f"not {cut(value, 40)!r}"
+                       + (". eln_find lists the other kinds"
+                          if allowed is LISTED else ""))
     return name
 
 

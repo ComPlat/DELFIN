@@ -119,8 +119,9 @@ def draft_body(element: str, fields: dict) -> dict:
     kind = str(element or "").strip().lower()
     if kind not in DRAFT_ELEMENTS:
         raise WriteRefused(
-            f"cannot draft a {kind or 'nameless'} element: this writer "
-            f"creates {', '.join(DRAFT_ELEMENTS)} as drafts",
+            (f"cannot draft {kind!r}" if kind
+             else "the argument element is missing")
+            + f": element is one of {', '.join(DRAFT_ELEMENTS)}",
             code="refused_unknown_element")
     data = dict(fields or {})
     if not str(data.get("name") or "").strip():
@@ -460,9 +461,13 @@ def consume(doc: dict, request_id: str, *, digest_: str, person: str,
     """
     why = _not_granted(doc, request_id, digest_=digest_, person=person,
                        now=now)
+    rec = doc.get("eln_writes", {}).get(str(request_id or ""))
     if why:
+        if rec is not None and rec.get("digest") != digest_:
+            # Still good for the body it was given for, and for no other; but
+            # the call it came from is to be filed anew (approved_twin).
+            rec["outdated"] = now
         return why
-    rec = doc["eln_writes"][str(request_id)]
     rec["status"] = "consumed"
     rec["consumed"] = now
     return None
@@ -488,7 +493,8 @@ def _not_granted(doc: dict, request_id: str, *, digest_: Optional[str],
     if digest_ is not None and rec.get("digest") != digest_:
         return (f"approval {request_id} was given for a different write "
                 f"({rec.get('element')} {rec.get('name')!r} in collection "
-                f"{rec.get('collection_id')}); the body has changed since")
+                f"{rec.get('collection_id')}); the body has changed since. "
+                "File the call again, without an id, for a new approval")
     if rec.get("person") != person or rec.get("approver") != person:
         return f"approval {request_id} belongs to {rec.get('person')}"
     if trust_store.check_mac(PURPOSE, _payload(rec), rec.get("mac")) is not True:
@@ -555,7 +561,8 @@ def approved_twin(tool: str, args: Any) -> str:
     call, who, now = call_digest(tool, args), store.person(), _now()
     doc = store.snapshot()
     for rid, rec in doc.get("eln_writes", {}).items():
-        if rec.get("call") == call and not _not_granted(
+        if rec.get("call") == call and not rec.get("outdated") \
+                and not _not_granted(
                 doc, rid, digest_=None, person=who, now=now):
             return rid
     return ""
