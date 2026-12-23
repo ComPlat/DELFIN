@@ -44,7 +44,7 @@ _ELN_READS = ("eln_find", "eln_read", "eln_pending")
 
 #: The ELN writes: each needs one person's approval, in every mode.
 _ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve", "eln_upload_run",
-               "eln_change")
+               "eln_change", "eln_send")
 
 
 def _perms(tmp_path, mode="default", **kw):

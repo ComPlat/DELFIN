@@ -28,7 +28,7 @@ takes it out of the old one. Neither copies nor deletes the element.
 
 ## 3. After the person's approval
 
-- Repeat the SAME call once with `approval=<request_id>`.
+- Call `eln_send` once with `approval=<request_id>`.
 - Confirm with `eln_find` on both collections. `not_confirmed` names samples
   that stayed because a reaction in the old collection uses them; report
   them, that is a rule of the notebook.

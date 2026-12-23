@@ -2013,10 +2013,34 @@ def tool_eln_read(element: str = "samples", id: int = 0) -> str:
 
 def tool_eln_pending() -> str:
     """Chemotion ELN: the writes waiting for a person's approval, and the
-    approved ones not sent yet (repeat that call with its ``approval``)."""
+    approved ones not sent yet (``eln_send`` sends one)."""
     return _eln("eln_pending", {})
 
 
+def _keeps_its_call(fn):
+    """``fn`` with its call kept on the request it files, for ``eln_send``.
+
+    The agent's own dispatch has set the call already when it runs ``fn``.
+    """
+    import functools
+    import inspect
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        from delfin.lab import eln_write
+        if eln_write.CURRENT_CALL.get() is not None:
+            return fn(*args, **kwargs)
+        given = inspect.signature(fn).bind(*args, **kwargs).arguments
+        token = eln_write.CURRENT_CALL.set(
+            (fn.__name__[len("tool_"):], dict(given)))
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            eln_write.CURRENT_CALL.reset(token)
+    return run
+
+
+@_keeps_its_call
 def tool_eln_draft(element: str = "", name: str = "",
                    collection_id: int = 0, materials: str = "",
                    approval: str = "", scheme: str = "",
@@ -2074,6 +2098,17 @@ def tool_eln_draft(element: str = "", name: str = "",
     return _eln("eln_draft", args)
 
 
+def tool_eln_send(approval: str = "") -> str:
+    """Send ONE ELN write a person approved, exactly as it was filed.
+
+    ``approval`` is the request id (``eln-...``) and all this takes: the
+    stored call is used, so nothing is typed again. One id, one send. A
+    request that is not approved yet, expired or used is refused, and so is
+    one whose element or file changed since.
+    """
+    return _eln("eln_send", {"approval": approval})
+
+
 def tool_eln_approve(request_id: str = "") -> str:
     """Refused: approving an ELN write is a person's command."""
     return _eln("eln_approve", {"request_id": request_id})
@@ -2107,6 +2142,7 @@ def tool_check_scheme(scheme: str = "") -> str:
     return _dumps(out)
 
 
+@_keeps_its_call
 def tool_eln_attach(path: str = "", element_type: str = "",
                     element_id: int = 0, filename: str = "",
                     approval: str = "") -> str:
@@ -2129,6 +2165,7 @@ def tool_eln_attach(path: str = "", element_type: str = "",
     return _eln("eln_attach", args)
 
 
+@_keeps_its_call
 def tool_eln_change(action: str = "", element: str = "", id: str = "",
                     collection: str = "", fields: str = "",
                     files: str = "", from_collection: str = "",
@@ -2616,6 +2653,7 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="eln_draft")(_safe("eln_draft", tool_eln_draft))
     mcp.tool(name="eln_attach")(_safe("eln_attach", tool_eln_attach))
     mcp.tool(name="eln_change")(_safe("eln_change", tool_eln_change))
+    mcp.tool(name="eln_send")(_safe("eln_send", tool_eln_send))
     mcp.tool(name="eln_approve")(_safe("eln_approve", tool_eln_approve))
     mcp.tool(name="eln_upload_run")(_safe("eln_upload_run",
                                           tool_eln_upload_run))

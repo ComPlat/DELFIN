@@ -15,8 +15,9 @@ domains: code
 3. The answer is a refusal with code `needs_approval`. It lists every change
    in `draft.changes`; show those lines, and the command
    `delfin-agent eln approve <request_id>`. Nothing is written yet.
-4. After the person ran it, repeat the SAME call once with
-   `approval=<request_id>`. If the element changed in between, the approval
+4. After the person ran it, call `eln_send` once with
+   `approval=<request_id>`. It sends the filed call; do not type that call
+   again. If the element changed in between, the approval
    no longer fits: read again and file again. `eln_pending` lists under
    `approved_not_sent` what was approved and still has to be sent. Several
    approved requests are sent one after the other, each with its own id.

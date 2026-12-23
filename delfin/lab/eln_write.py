@@ -286,9 +286,30 @@ def _payload(rec: dict) -> bytes:
     return json.dumps(parts, separators=(",", ":")).encode()
 
 
-#: The tool call being executed (:func:`call_digest`), set by the dispatch
+#: The tool call being executed, ``(tool, arguments)``, set by the dispatch
 #: for the time of the call and stored on a request it files.
-CURRENT_CALL: ContextVar[str] = ContextVar("eln_current_call", default="")
+CURRENT_CALL: ContextVar[Optional[tuple]] = ContextVar(
+    "eln_current_call", default=None)
+
+
+def _call_record() -> dict:
+    """What a filed request keeps of its call: digest, tool and arguments.
+
+    Only ``call`` is signed; it is the digest of the other two, so a stored
+    call that was edited no longer fits it (:func:`signed_call`).
+    """
+    if CURRENT_CALL.get() is None:
+        return {}
+    tool, args = CURRENT_CALL.get()
+    return {"call": call_digest(tool, args), "tool": tool,
+            "args": {k: v for k, v in args.items() if k != "approval"}}
+
+
+def how_to_send(rec: dict) -> str:
+    """The agent's next step once a person approved ``rec``."""
+    if rec.get("args") is not None:
+        return f"eln_send with approval={rec['id']!r} sends it as filed"
+    return f"the same call is repeated with approval={rec['id']!r}"
 
 
 def call_digest(tool: str, args: Any) -> str:
@@ -296,10 +317,11 @@ def call_digest(tool: str, args: Any) -> str:
 
     Keys are sorted, and a JSON object or list given as a string counts as
     its value: the same call spelled in another key order is the same call.
+    An argument left out equals its empty default, which a server fills in.
     """
     given = {}
     for key, value in dict(args or {}).items():
-        if key == "approval":
+        if key == "approval" or value in ("", None, False, 0):
             continue
         if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
             try:
@@ -334,8 +356,8 @@ def file_request(*, digest_: str, person: str, session: str,
             if (rec.get("digest") == digest_
                     and rec.get("status") in ("pending", "granted")
                     and rec.get("expires", 0) > now):
-                if rec["status"] == "pending" and CURRENT_CALL.get():
-                    rec["call"] = CURRENT_CALL.get()
+                if rec["status"] == "pending":
+                    rec.update(_call_record())
                 return dict(rec)
         rid = "eln-" + secrets.token_hex(4)
         rec = {
@@ -345,7 +367,7 @@ def file_request(*, digest_: str, person: str, session: str,
             "collection_id": body.get("collection_id"),
             "base_url": eln_api.display_url(base_url),
             "created": now, "expires": now + TTL_S, "status": "pending",
-            "approver": "", "mac": "", "call": CURRENT_CALL.get(),
+            "approver": "", "mac": "", **_call_record(),
         }
         # An attachment: the person approving it sees which file it is
         # (the model chooses the filename separately; the record used to
@@ -488,6 +510,48 @@ def person_approved_call(tool: str, args: Any) -> bool:
     return doc["eln_writes"][request_id].get("call") == call_digest(tool, args)
 
 
+def signed_call(request_id: Any) -> tuple:
+    """The tool and arguments a person approved as ``request_id``.
+
+    Refuses with the reason when that is no usable grant of this person's,
+    or when the stored call is not the one the signature covers. Sends and
+    consumes nothing: the call goes the way of any other call from here.
+    """
+    from . import store
+
+    rid = str(request_id or "").strip()
+    doc = store.snapshot()
+    why = _not_granted(doc, rid, digest_=None, person=store.person(),
+                       now=_now())
+    if why:
+        raise WriteRefused(f"{why}. Nothing was sent", request_id=rid,
+                           code="refused_approval")
+    rec = doc["eln_writes"][rid]
+    tool, args = str(rec.get("tool") or ""), rec.get("args")
+    if not rec.get("call") or not isinstance(args, dict):
+        raise WriteRefused(
+            f"{rid} was filed without a copy of its call; repeat that call "
+            f"with approval={rid!r}. Nothing was sent", request_id=rid,
+            code="refused_no_copy")
+    if call_digest(tool, args) != rec["call"]:
+        raise WriteRefused(
+            f"the call stored for {rid} is not the one that was approved. "
+            "Nothing was sent", request_id=rid, code="refused_approval")
+    return tool, {**args, "approval": rid}
+
+
+def approved_twin(tool: str, args: Any) -> str:
+    """The id of a usable grant for exactly this call, or ""."""
+    from . import store
+    call, who, now = call_digest(tool, args), store.person(), _now()
+    doc = store.snapshot()
+    for rid, rec in doc.get("eln_writes", {}).items():
+        if rec.get("call") == call and not _not_granted(
+                doc, rid, digest_=None, person=who, now=now):
+            return rid
+    return ""
+
+
 def _live(status: str) -> list[dict]:
     from . import store
     now = _now()
@@ -551,8 +615,8 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
             f"needs a person's approval. It would write "
             f"{describe(kind, body)} to {eln_api.display_url(client.base_url)}"
             f" (request {rec['id']}, digest {digest_[:12]}). A person runs: "
-            f"`delfin-agent eln approve {rec['id']}`, then this is repeated "
-            f"with approval={rec['id']!r}. Nothing was sent.",
+            f"`delfin-agent eln approve {rec['id']}`, then "
+            f"{how_to_send(rec)}. Nothing was sent.",
             code="needs_approval", draft={"element": kind, "body": body},
             request_id=rec["id"], digest=digest_)
 
