@@ -343,7 +343,7 @@ def test_the_cli_approves_through_main(home):
     rid = filed.value.request_id
 
     from delfin.agent import cli
-    code = cli.main(["eln", "approve", rid])
+    code = cli.main(["eln", "approve", rid, "--yes"])
     assert code == 0
     rec = eln_write.pending()          # gone from pending once granted
     assert not [r for r in rec if r["id"] == rid]
