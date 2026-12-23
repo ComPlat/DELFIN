@@ -154,7 +154,13 @@ def test_every_evidence_field_of_an_occupied_cell_is_present_and_resolves(tmp_pa
         "the score is derived from the recorded oracle call, so a reader "
         "can re-derive the number rather than trust the headline")
 
-    assert cell["policy_decision"]["admitted"] is True
+    # This oracle was built without a calculation policy, so the record
+    # must say that nobody was asked rather than report an admission.
+    # Measured before 2026-12-23: any oracle-stage failure anywhere in the
+    # run became this candidate's refusal, and no failures at all read as
+    # admitted=true.
+    assert cell["policy_decision"]["admitted"] is None
+    assert "no calculation policy" in cell["policy_decision"]["reason"]
 
     manifest = read_run_manifest(manifest_path.parent)
     assert manifest["code_hash"] or manifest["module_hash"], (

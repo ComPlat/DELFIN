@@ -138,8 +138,8 @@ def write_evidence(record: dict, work_root: Path,
 
     # Starting coordinates: the seed SMILES the run began from; final: the
     # best candidate's geometry written by the oracle, copied here.
-    seed_smiles = _first_seed_smiles(record, generations)
-    start_path = _write_start_coordinates(cell_dir, seed_smiles)
+    seed_smiles = _root_seed_smiles(record, generations, best_smiles)
+    start_path = _write_start_coordinates(cell_dir, seed_smiles, work_root)
     geometry = _find_geometry(work_root, best_smiles)
     final_path: Optional[Path] = None
     if geometry is not None and Path(geometry).is_file():
@@ -194,10 +194,11 @@ def write_evidence(record: dict, work_root: Path,
             "parents": _parents_from_generations(generations, best_smiles),
         },
         "coordinates": {
-            "start": _resolved(start_path),
-            "final": _resolved(final_path),
+            "start": _resolved(start_path, evidence_root),
+            "final": _resolved(final_path, evidence_root),
         },
-        "conformer_outcomes": [_resolved(p) for p in conformer_paths],
+        "conformer_outcomes": [_resolved(p, evidence_root)
+                               for p in conformer_paths],
         "commands_and_settings": {
             "oracle": record.get("oracle"),
             "budget": record.get("budget"),
@@ -208,8 +209,8 @@ def write_evidence(record: dict, work_root: Path,
             "property_name": property_name,
             "stopped": record.get("stopped"),
         },
-        "policy_decision": _policy_decision(record),
-        "raw_output": _resolved(raw_path),
+        "policy_decision": _policy_decision(record, best_smiles),
+        "raw_output": _resolved(raw_path, evidence_root),
         "resource_usage": {
             "oracle_calls": len(oracle_calls),
             "cache_hits": record.get("cache_hits"),
@@ -240,7 +241,8 @@ def write_evidence(record: dict, work_root: Path,
                      "seed_setting": record.get("seed"),
                      "seed_smiles": seed_smiles},
         "cells": {best_smiles: {"stem": stem,
-                                "candidate_record": _resolved(candidate_path)}},
+                                "candidate_record": _resolved(
+                                    candidate_path, evidence_root)}},
         "code_hash": code_hash or None,
         "module_hash": _code_hashes(),
         "manifest_hash": None,  # filled below, over the finished bytes
@@ -286,25 +288,62 @@ def _stem(smiles: str) -> str:
     return _safe_name(smiles)
 
 
-def _resolved(path: Optional[Path]) -> Optional[str]:
-    """The path as the record names it, or ``None`` -- never a fake one."""
+def _resolved(path: Optional[Path], base: Path) -> Optional[str]:
+    """The path as the record names it: relative to the evidence root.
+
+    A record that names paths the way the CALLER typed them is readable
+    only from the directory the run was started in: with --out results,
+    every path in the evidence read "results/evidence/...", and a reader
+    handed the evidence directory itself resolved them against its own
+    working directory and found nothing. Relative to the evidence root,
+    the tree is readable wherever it is copied to, and the readers below
+    resolve the paths against the directory they were handed.
+    """
     if path is None:
         return None
-    return str(path)
+    target = Path(path).resolve()
+    root = Path(base).resolve()
+    try:
+        return target.relative_to(root).as_posix()
+    except ValueError:
+        # Outside the evidence tree (nothing writes there today): named in
+        # full rather than as a relative path that climbs out of it.
+        return str(target)
 
 
-def _first_seed_smiles(record: dict, generations: list) -> str:
-    """The SMILES the run started from: the first scored candidate's line.
+def _root_seed_smiles(record: dict, generations: list,
+                      smiles: str) -> str:
+    """The seed MOLECULE *smiles* descends from, walked parent by parent.
 
-    ``Candidate.provenance`` carries ``("seed",)`` for the seeds, so the
-    first generation's scored list names them.
+    The run records the declared seeds and, per scored candidate, the
+    molecules it was bred from, so the line can be walked back to the
+    seed it actually started at. Before that, this function returned the
+    first scored candidate whose provenance began with "seed" -- and a
+    descendant inherits that prefix, so a run from ethanol and benzene
+    reported its biphenyl offspring as its own seed.
+
+    Falls back to the first declared seed (a best candidate that IS a
+    seed, or a record written before the lineage was kept), and to "" when
+    the record declares none: a fabricated seed is worse than none.
     """
+    declared = [str(s) for s in (record.get("seeds") or [])]
+    parents_of: Dict[str, List[str]] = {}
     for generation in generations:
         for scored in generation.get("scored") or []:
-            provenance = scored.get("provenance") or []
-            if provenance and provenance[0] == "seed":
-                return scored.get("smiles", "")
-    return (record.get("best") or {}).get("smiles", "")
+            parents_of.setdefault(str(scored.get("smiles", "")),
+                                  [str(p) for p in
+                                   (scored.get("parents") or [])])
+    seen = set()
+    frontier = [str(smiles)]
+    while frontier:
+        current = frontier.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        if current in declared:
+            return current
+        frontier.extend(parents_of.get(current) or [])
+    return declared[0] if declared else ""
 
 
 def _parents_from_generations(generations: list, best_smiles: str) -> List[str]:
@@ -317,29 +356,30 @@ def _parents_from_generations(generations: list, best_smiles: str) -> List[str]:
     for generation in generations:
         for scored in generation.get("scored") or []:
             if scored.get("smiles") == best_smiles:
-                provenance = scored.get("provenance") or []
-                # Every element but the last: the last is the operator that
-                # bred this candidate, the ones before it are its ancestry.
-                # No length test -- a seed's one-element provenance and an
-                # empty one both yield the empty list through this same
-                # slice, so a branch on the length would be two ways of
-                # saying one thing (measured: > and >= agree on every
-                # input, which is why the land proof found a mutant of it
-                # that no test could kill).
-                return list(provenance[:-1])
+                # The molecules the run bred this candidate from, as the
+                # run recorded them. provenance is NOT a parent list: it
+                # names the rules, so slicing it published ["seed",
+                # "seed"] as the parents of a biaryl coupling product.
+                return [str(p) for p in (scored.get("parents") or [])]
     return []
 
 
-def _write_start_coordinates(cell_dir: Path, seed_smiles: str) -> Path:
+def _write_start_coordinates(cell_dir: Path, seed_smiles: str,
+                             work_root: Path) -> Path:
     """The starting coordinates: the seed's own embedded geometry.
 
     The oracle embeds every seed it measures, so the seed's xyz is the
     run's real starting structure; where the seed was never measured
     (an oracle that needs no geometry), the record says so as a SMILES
     file rather than a fabricated coordinate block.
+
+    It is looked up where the oracle WRITES, under work_root/<stem>/ --
+    the same place _find_geometry reads. Before that this function looked
+    under the evidence directory (cell_dir.parent), one level away from
+    the geometry, so a measured starting structure was always recorded as
+    start.smiles while its xyz sat beside the run.
     """
-    stem = _stem(seed_smiles) if seed_smiles else ""
-    geometry = (Path(cell_dir).parent / stem / f"{stem}.xyz") if stem else None
+    geometry = _find_geometry(work_root, seed_smiles) if seed_smiles else None
     if geometry is not None and geometry.is_file():
         target = cell_dir / "start.xyz"
         shutil.copyfile(geometry, target)
@@ -392,6 +432,15 @@ def _find_raw_output(work_root: Path, smiles: str) -> Optional[Path]:
         for candidate in sorted(root.glob(f"{stem}*{suffix}")):
             if candidate.is_file():
                 return candidate
+    # The molecule's own stem is not the only name an adapter uses: the
+    # registered xtb_sp adapter writes xtb_sp.out into the same directory,
+    # which the stem-prefixed globs above never matched -- so a real xTB
+    # run fell through to the oracle call record, and the "raw output"
+    # behind the score was the already-parsed score.
+    for suffix in (".out", ".txt", ".log"):
+        for candidate in sorted(root.glob(f"*{suffix}")):
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -405,17 +454,40 @@ def _property_name(record: dict) -> Optional[str]:
     return record.get("property_name") or None
 
 
-def _policy_decision(record: dict) -> Dict[str, Any]:
-    """The calculation-policy decision for the launch, as recorded.
+def _policy_decision(record: dict, smiles: str) -> Dict[str, Any]:
+    """The calculation-policy decision for THIS candidate's launch.
 
-    A refusal is already a recorded failure (``oracle`` stage); the
-    evidence names it rather than re-deriving it.
+    The oracle records what the policy answered per molecule, so the
+    evidence reads that decision rather than inferring one. Three answers,
+    kept apart because they are three different facts:
+
+    * admitted True with the policy's own wording -- the policy was asked
+      about this launch and allowed it;
+    * admitted False with the refusal -- it was asked and refused;
+    * admitted None -- no policy was consulted for this launch.
+
+    Measured before this: ANY oracle-stage failure anywhere in the run
+    became the winning candidate's policy refusal (a parse failure on one
+    molecule made another molecule's evidence say admitted=false with that
+    molecule's error), and the absence of failures was reported as
+    admission even where no policy had been asked anything.
     """
+    recorded = (record.get("policy_decisions") or {}).get(smiles)
+    if isinstance(recorded, dict):
+        return {"admitted": bool(recorded.get("admitted")),
+                "reason": str(recorded.get("reason", ""))}
     for failure in record.get("failures") or []:
-        if failure.get("stage") == "oracle":
-            return {"admitted": False, "reason": failure.get("reason", "")}
-    return {"admitted": True,
-            "reason": "no policy refusal recorded in the run"}
+        if failure.get("stage") != "oracle":
+            continue
+        reason = str(failure.get("reason", ""))
+        named = str(failure.get("smiles", ""))
+        if named and named != smiles:
+            continue
+        if "policy" in reason.lower():
+            return {"admitted": False, "reason": reason}
+    return {"admitted": None,
+            "reason": "no calculation policy decision was recorded for "
+                      "this launch"}
 
 
 def _deviations(record: dict) -> List[Dict[str, str]]:
@@ -462,50 +534,87 @@ def _superseded_elites(record: dict, evidence_root: Path,
             path.write_text(json.dumps(entry, indent=2, sort_keys=True)
                             + "\n", encoding="utf-8")
             superseded.append({"smiles": previous_best,
-                               "record": str(path), "reason": reason})
+                               "record": _resolved(path, evidence_root),
+                               "reason": reason})
         if current:
             previous_best = current
             previous_score = generation.get("best_score")
     return superseded
 
 
+def _against(evidence_dir: Path, value: str) -> Path:
+    """A path the record names, resolved against the evidence directory.
+
+    The record stores paths relative to its own root, so the tree can be
+    copied or read from anywhere; an absolute path (one written outside
+    the tree) is taken as it stands.
+    """
+    candidate = Path(value)
+    return candidate if candidate.is_absolute() else Path(evidence_dir) / candidate
+
+
 def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
     """Read one occupied cell's evidence WITHOUT the run.
 
-    Every path the record names is resolved here: a path that does not
-    exist raises, never silently reads as absent. This is the acceptance
-    half -- the record is only evidence when a reader can follow it.
+    Every path the record names is resolved here -- against the evidence
+    directory handed in, not against the reader's working directory -- and
+    a path that does not exist raises instead of silently reading as
+    absent. The returned record carries the resolved paths, so a caller
+    can open them wherever it stands. This is the acceptance half: the
+    record is only evidence when a reader can follow it.
     """
     stem = _stem(smiles)
-    path = Path(evidence_dir) / stem / "candidate.json"
+    root = Path(evidence_dir)
+    path = root / stem / "candidate.json"
     record = json.loads(path.read_text(encoding="utf-8"))
     for key in ("coordinates",):
-        for name, value in (record.get(key) or {}).items():
-            if value is not None and not Path(value).is_file():
+        for name, value in list((record.get(key) or {}).items()):
+            if value is None:
+                continue
+            resolved = _against(root, value)
+            if not resolved.is_file():
                 raise FileNotFoundError(
                     f"{key}.{name} does not resolve: {value}")
+            record[key][name] = str(resolved)
+    outcomes = []
     for value in record.get("conformer_outcomes") or []:
-        if not Path(value).is_file():
+        resolved = _against(root, value)
+        if not resolved.is_file():
             raise FileNotFoundError(f"conformer outcome does not resolve: "
                                     f"{value}")
-    if record.get("raw_output") and not Path(record["raw_output"]).is_file():
-        raise FileNotFoundError(f"raw_output does not resolve: "
-                               f"{record['raw_output']}")
+        outcomes.append(str(resolved))
+    if outcomes:
+        record["conformer_outcomes"] = outcomes
+    if record.get("raw_output"):
+        resolved = _against(root, record["raw_output"])
+        if not resolved.is_file():
+            raise FileNotFoundError(f"raw_output does not resolve: "
+                                    f"{record['raw_output']}")
+        record["raw_output"] = str(resolved)
     return record
 
 
 def read_run_manifest(evidence_dir: Path) -> dict:
     """Read the run manifest, and resolve every path it names."""
-    path = Path(evidence_dir) / "manifest.json"
+    root = Path(evidence_dir)
+    path = root / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     for cell in (manifest.get("cells") or {}).values():
         named = cell.get("candidate_record")
-        if named and not Path(named).is_file():
+        if not named:
+            continue
+        resolved = _against(root, named)
+        if not resolved.is_file():
             raise FileNotFoundError(
                 f"candidate record does not resolve: {named}")
+        cell["candidate_record"] = str(resolved)
     for entry in manifest.get("superseded") or []:
         named = entry.get("record")
-        if named and not Path(named).is_file():
+        if not named:
+            continue
+        resolved = _against(root, named)
+        if not resolved.is_file():
             raise FileNotFoundError(
                 f"superseded record does not resolve: {named}")
+        entry["record"] = str(resolved)
     return manifest

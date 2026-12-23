@@ -174,6 +174,12 @@ class XtbGapOracle:
         # policy here, so every xTB launch is judged like any other.
         self._gate = gate
         self._geometries: dict[str, Path] = {}
+        #: Per canonical SMILES, what the calculation policy answered about
+        #: that launch: {"admitted": bool, "reason": str}. Empty while no
+        #: policy was given, so a reader can tell "admitted" from "never
+        #: asked" -- measured before this existed, the evidence record
+        #: reported admitted: true for a run no policy had seen.
+        self.policy_decisions: dict[str, dict] = {}
 
     def score(self, candidate: Candidate) -> float:
         """The declared property for *candidate*, or ``OracleFailure``."""
@@ -189,6 +195,11 @@ class XtbGapOracle:
         geometry = self._geometry(key)
         if self._gate is not None:
             refused = self._gate(geometry, geometry.parent)
+            self.policy_decisions[key] = {
+                "admitted": not refused,
+                "reason": (str(refused) if refused
+                           else "admitted by the calculation policy"),
+            }
             if refused:
                 raise OracleUnavailable(
                     f"the calculation policy refused the xTB run: {refused}")

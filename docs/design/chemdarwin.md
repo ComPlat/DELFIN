@@ -91,6 +91,33 @@ this module's. Suites:
 `tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`,
 `tests/test_the_manifest_binds_the_run_it_declares.py`.
 
+## The evidence record — what it may claim
+
+`delfin/chemdarwin/evidence.py` writes `DIR/evidence/` beside every run:
+one directory per occupied cell with `candidate.json`, the coordinates, the
+conformer outcomes and the raw output, plus a `manifest.json` over the run.
+Four rules keep it a record rather than a claim (all four were broken and
+measured on 2026-12-23):
+
+* **The lineage names molecules.** `provenance` names the RULES a candidate
+  came through, so it is not a parent list: the run records, per scored
+  candidate, the molecules it was bred FROM, and the record publishes those.
+  `identity.seed_smiles` is walked back through those parents to a seed the
+  run declared — a descendant inherits the `"seed"` prefix in its
+  provenance, so reading that prefix named a child as the run's own seed.
+* **The raw output is the measurement.** The adapter's own file
+  (`xtb_sp.out`) counts, not only files named after the molecule; the
+  oracle-call record is the fallback for oracles that run no binary, and it
+  is named as such — an already-parsed score cannot substantiate itself.
+* **The policy decision has three answers**, not two: admitted, refused, or
+  *not consulted*. The oracle records what the policy answered per molecule;
+  the absence of a refusal is never read as an admission, and one
+  molecule's failure is never another molecule's refusal.
+* **The paths travel.** Every path is stored relative to the evidence root
+  and resolved by the readers against the directory they are handed, so the
+  tree can be copied and read anywhere. Suite:
+  `tests/test_the_evidence_names_what_it_measured.py`.
+
 ## Interfaces
 
 Everything a contributor extends is one of five seams, all in

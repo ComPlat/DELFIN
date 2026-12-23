@@ -295,7 +295,8 @@ class Run:
             return self.record()
         index = 0
         while not self.oracle.exhausted:
-            children, proposed, attempts, parents = self._breed_with_retries()
+            (children, proposed, attempts, parents,
+             bred_from) = self._breed_with_retries()
             if not children:
                 # Every retry was empty. Recording why is the point: a run
                 # that stops early must say so, and say how hard it tried.
@@ -316,7 +317,7 @@ class Run:
                 break
             try:
                 record = self._score_generation(index, children, proposed,
-                                                parents)
+                                                parents, bred_from)
             except OracleUnavailable as exc:
                 # This machine (or the policy) cannot measure anything: not a
                 # verdict on the operators, so it is not "no valid offspring".
@@ -333,27 +334,33 @@ class Run:
         return self.record()
 
     def _breed_with_retries(self) -> tuple[list[Candidate], int, int,
-                                           list[str]]:
+                                           list[str],
+                                           dict[str, list[str]]]:
         """Breed, re-drawing parents while the proposal comes back empty.
 
         Returns the valid children, the raw product count, how many
-        attempts it took (1 when the first draw bred something), and the
-        parents the selector drew across those attempts -- the lineage the
-        evidence records per generation. Nothing is appended to the
-        population here, so a failed attempt costs no budget.
+        attempts it took (1 when the first draw bred something), the
+        parents the selector drew across those attempts, and the molecules
+        each child was bred FROM by child -- the lineage the evidence
+        records per candidate, which provenance (operator labels) cannot
+        supply. Nothing is appended to the population here, so a failed
+        attempt costs no budget.
         """
         proposed = 0
         attempts = 0
         limit = max(1, self.config.breed_retries)
         parents_total: list[str] = []
+        bred_from: dict[str, list[str]] = {}
         while attempts < limit:
             attempts += 1
-            children, proposed_round, parents = self._breed()
+            children, proposed_round, parents, bred = self._breed()
             proposed += proposed_round
             parents_total.extend(parents)
+            bred_from.update(bred)
             if children:
-                return children, proposed, attempts, parents_total
-        return [], proposed, attempts, parents_total
+                return (children, proposed, attempts, parents_total,
+                        bred_from)
+        return [], proposed, attempts, parents_total, bred_from
 
     def _seed_population(self) -> None:
         for smiles in self.config.seeds:
@@ -365,7 +372,8 @@ class Run:
                 continue
             self._evaluate(Candidate(canon, ("seed",)))
 
-    def _breed(self) -> tuple[list[Candidate], int, list[str]]:
+    def _breed(self) -> tuple[list[Candidate], int, list[str],
+                              dict[str, list[str]]]:
         """Propose offspring from the current population.
 
         Returns the valid children, how many raw products the operators
@@ -401,6 +409,12 @@ class Run:
         known = {candidate.smiles for candidate, _ in self.population}
         children: list[Candidate] = []
         proposed = 0
+        # The molecules each child was actually bred FROM, by child. The
+        # record carried only the generation's parent pool and the child's
+        # provenance (operator labels), so the evidence record read
+        # ("seed", "seed", "crossover:biaryl")[:-1] as the parents and
+        # published ["seed", "seed"] as a lineage.
+        bred_from: dict[str, list[str]] = {}
         for _ in range(self.config.selectors_population):
             if self.archive is not None:
                 self._draw_count += 1
@@ -452,11 +466,14 @@ class Run:
                             self.archive.cell_of(s_coords) >= 0:
                         self.archive.note_binned(s_coords,
                                                  "describable_unselected")
+            bred_from.setdefault(pick.smiles,
+                                 [parent.smiles for parent in choice])
             children.append(pick)
-        return children, proposed, [p.smiles for p in parents]
+        return (children, proposed, [p.smiles for p in parents], bred_from)
 
     def _score_generation(self, index: int, children: list[Candidate],
-                          proposed: int, parents: list[str]) -> dict:
+                          proposed: int, parents: list[str],
+                          bred_from: dict[str, list[str]]) -> dict:
         scored: list[dict] = []
         calls_before = self.oracle.used
         for child in children:
@@ -466,6 +483,9 @@ class Run:
                 scored.append({
                     "smiles": child.smiles,
                     "provenance": list(child.provenance),
+                    # The molecules this child was bred from, by identity.
+                    # provenance names the RULES; a lineage needs both.
+                    "parents": list(bred_from.get(child.smiles) or []),
                     "score": self._score_of(child.smiles),
                 })
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
@@ -542,6 +562,12 @@ class Run:
     # -- the record ----------------------------------------------------
     def record(self) -> dict:
         best = self.population[0] if self.population else None
+        # What the calculation policy answered per molecule, read off the
+        # wrapped oracle like property_name. An oracle with no policy keeps
+        # this empty and the key stays out of the record: silence must not
+        # read as admission.
+        decisions = dict(getattr(self.oracle.oracle, "policy_decisions", {})
+                         or {})
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -558,6 +584,16 @@ class Run:
                                     None),
             "selector": self.selector.name,
             "operators": self.operator_names,
+            # What the calculation policy answered per molecule, when a
+            # policy was given at all. Absent means nobody was asked, which
+            # the evidence record must not read as admission.
+            **({"policy_decisions": decisions} if decisions else {}),
+            # The molecules the run started from, by identity: the evidence
+            # record walks a candidate back to one of these instead of
+            # reading the first "seed"-prefixed provenance it meets (a
+            # descendant inherits that prefix, so the record named a child
+            # as the run's seed).
+            "seeds": list(self.config.seeds),
             "population_size": len(self.population),
             "rejected_children": self.rejected_children,
             "generations": self.generations,
