@@ -2093,6 +2093,9 @@ def _eln_download_args(action: str = "", element: str = "", id: int = 0,
                        box: int = 0, file_ids="", kind: str = "", ids="",
                        everything: bool = False, collection: str = "",
                        page: int = 0) -> dict:
+    # The two actions share no argument that says which: ids of files, or a kind.
+    if not action and bool(file_ids) != bool(kind):
+        action = "download" if file_ids else "export"
     args = _given(action=action, element=element, id=id, box=box, kind=kind,
                   everything=everything, collection=collection, page=page)
     for key, value in (("files", file_ids), ("ids", ids)):
@@ -2108,7 +2111,7 @@ def tool_eln_download(action: str = "", element: str = "", id: int = 0,
                       page: int = 0) -> str:
     """Copy files from the Chemotion ELN into the workspace (eln_files/).
 
-    ``download``: ``file_ids`` as ``eln_files`` lists them, with their
+    ``action`` ``download``: ``file_ids`` as ``eln_files`` lists them, with their
     ``element`` and ``id`` (or element ``inbox``, with ``box``). ``export``:
     ``kind`` table, structures, reaction_smiles (``ids`` or ``everything``
     of a ``collection``) or reaction_document (one id in ``ids``).
@@ -2282,7 +2285,8 @@ def tool_eln_change(action: str = "", element: str = "", id: str = "",
                     approval: str = "") -> str:
     """Everyday work in the Chemotion ELN, after a person's approval.
 
-    ``action`` with what it needs (``fields`` is a JSON OBJECT as a string):
+    ``action`` with what it needs (``fields`` is a JSON OBJECT as a string;
+    what stands in brackets is an argument of its own, never inside fields):
 
     * ``create_sample`` (collection): name, smiles, amount "250 mg",
       real_amount, purity "98 %", density, molarity, solvent, description,
@@ -2302,16 +2306,22 @@ def tool_eln_change(action: str = "", element: str = "", id: str = "",
       text, table and links are added at its end.
     * ``add_analysis`` (element, id, files): name, kind ("1H NMR", "IR",
       "MS", "HPLC", ...), text, status, instrument.
-    * ``create_collection``: name; ``collection`` is the one it goes into,
-      left out for one at the top.
+    * ``create_collection``: fields {"name"}, the new one's name;
+      ``collection`` is an existing one it goes into, left out at the top.
     * ``add_to_collection`` / ``move_to_collection`` (element, id,
       collection; from_collection for a move).
     * ``create_entries`` (collection): entries [{"ref", "action", "fields"}],
       several linked creates under ONE approval; a later one names an earlier
-      as "@ref". For a whole experiment or a route.
+      as "@ref". For a whole experiment or a route. Example: [{"ref":
+      "acid", "action": "create_sample", "fields": {"name": "acid", "smiles":
+      "CC(=O)O", "amount": "1 g"}}, {"ref": "rxn", "action":
+      "create_reaction", "fields": {"name": "ester", "materials":
+      {"starting_materials": [{"sample_id": "@acid"}],
+      "products": [{"smiles": "CCOC(C)=O"}]}}}]
     * ``edit_research_plan`` (id): edits [{"block", "find", "replace"}, ...];
       ``add_variations`` (id): variations [{temperature, duration, notes,
-      materials}]; ``add_literature`` (element, id): doi, url or title, kind.
+      materials}]; ``add_literature`` (element, id): doi, url or title, kind
+      (citedOwn, citedRef or referTo).
     * ``create_`` / ``update_`` + ``wellplate``, ``screen``, ``cell_line``,
       ``device_description``, ``vessel``, ``macromolecule_sample``,
       ``generic_element``, and ``resize_wellplate``. A plate: name, size

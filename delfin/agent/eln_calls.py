@@ -156,12 +156,52 @@ def approved_call_without_its_id(name: str, args: dict
                  f"{rid!r}.", "code": "approved_send_it", "request_id": rid})
 
 
+#: Characters of a call the classifier's model is shown.
+_JUDGED_CHARS = 4000
+
+
+def judged_as(name: str, args: dict) -> dict:
+    """What the action classifier is shown of an ELN call.
+
+    ``content`` is the call as the agent wrote it (data), ``label`` its action
+    and the name in it. ``effect`` is DELFIN's own statement, made only for
+    its own ops server and only without an ``approval``: such a call files a
+    request and sends nothing. Without these the model judged a bare tool
+    name, and refused entries the person had asked for word by word.
+    """
+    given = {k: v for k, v in (args or {}).items()
+             if v not in (None, "", 0, False, [], {})}
+    fields = given.get("fields")
+    if isinstance(fields, str):
+        try:
+            fields = given["fields"] = json.loads(fields)
+        except ValueError:
+            pass
+    text = json.dumps(given, ensure_ascii=False, default=str)
+    if len(text) > _JUDGED_CHARS:
+        text = (f"{text[:_JUDGED_CHARS]} [cut: {len(text) - _JUDGED_CHARS} "
+                "more characters are not shown]")
+    named = fields.get("name") if isinstance(fields, dict) else None
+    label = " ".join(" ".join(str(v) for v in (
+        given.get("action") or name.rsplit("__", 1)[-1],
+        named or given.get("name") or given.get("path")) if v).split())
+    out = {"content": text, "label": label[:120],
+           "path": str(given.get("path") or "")}
+    if name in {f"mcp__delfin-ops__{t}" for t in ELN_WRITES} \
+            and not str(given.get("approval") or "").strip():
+        out["effect"] = (
+            "this call only files a request in a list on this machine and "
+            "sends nothing to the notebook. A person reads the full request "
+            "and approves or leaves it with their own command, which no agent "
+            "can run; only then can a separate call send it, once.")
+    return out
+
+
 def person_approved_eln_call(name: str, args: dict) -> bool:
     """A person signed a grant for exactly this ELN call (see
     :func:`delfin.lab.eln_write.person_approved_call`).
 
-    The classifier's model is then not asked: it sees only the tool's name,
-    the person saw the call. The user's rules and the claim guard still are.
+    The classifier's model is then not asked: the person saw the call. The user's rules and the claim guard still are.
     Only DELFIN's own ops server: a tool of the same name on another server
     is not the one that checks the grant again and uses it up.
     """

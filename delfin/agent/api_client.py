@@ -16283,6 +16283,8 @@ def _classifier_action(name: str, args: dict) -> dict:
     action = {"tool": base, "kind": base}
     if base in ("bash", "bash_background"):
         action["command"] = str(args.get("command") or "")
+    elif base in _eln_calls.ELN_WRITES:
+        action.update(_eln_calls.judged_as(name, args))
     elif base in ("session_message", "subagent_message"):
         action["message"] = str(args.get("message") or args.get("text") or "")
         action["path"] = str(args.get("to") or args.get("id") or "")
@@ -16292,8 +16294,7 @@ def _classifier_action(name: str, args: dict) -> dict:
                 action["path"] = str(args.get(key))
                 break
         action["url"] = str(args.get("url") or "")
-        # What is written, bounded: enough to see a change of subject
-        # (a skill, a prompt, a settings file), not the whole file.
+        # What is written, bounded: enough to see a change of subject.
         body = (args.get("content") or args.get("new_string")
                 or args.get("patch") or args.get("payload")
                 or args.get("message") or "")
@@ -16303,8 +16304,7 @@ def _classifier_action(name: str, args: dict) -> dict:
         # A file that instructs an agent (a skill, a prompt, settings, a
         # CLAUDE.md) is where "writing permissions for another agent"
         # happens: there a claim in the text is scanned like a message.
-        # Anywhere else the body is shown to the model and nothing more --
-        # a test that mentions `git push` is not a claim of approval.
+        # Elsewhere the body is only shown: a test may mention `git push`.
         low = str(action.get("path") or "").lower()
         instructs = _path_instructs_an_agent(low)
         action["text" if instructs else "content"] = str(body)[:1500]
@@ -23295,7 +23295,7 @@ class _DocToolExecutor:
         except Exception as exc:
             action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
-                    or action.get("url") or base)[:120]
+                    or action.get("url") or action.get("label") or base)[:120]
         users = _classifier_user_texts(
             getattr(perms, "classifier_messages", None))
         state = perms.classifier_state

@@ -191,6 +191,59 @@ def _number(value: Any, what: str) -> float:
     return out
 
 
+_G_PER_ML = re.compile(r"\s*(g\s*/\s*m[lL]|g\s*/\s*cm(\^?3|³)|kg\s*/\s*[lL])"
+                       r"\s*$")
+
+
+def _density(value: Any) -> float:
+    """g/mL; the unit may be written, also as g/cm³ or kg/L (the same)."""
+    if isinstance(value, str):
+        value = _G_PER_ML.sub("", value)
+    return _number(value, "density (a number in g/mL, such as '0.79 g/mL')")
+
+
+def open_points(steps: list) -> list:
+    """What a new entry will lack, for the agent and the person to see.
+
+    Allowed, all of it: a sample can have no drawing. But an agent left the
+    structure and a plan's table out of its call, and nobody was told.
+    """
+    out = []
+    for step in steps:
+        if step.method != "POST" or not isinstance(step.body, dict):
+            continue
+        kind, body = step.path.rsplit("/", 1)[-1], step.body
+        name = repr(str(body.get("name") or ""))
+        if kind == "samples":
+            if not body.get("molfile"):
+                out.append(f"sample {name} has NO STRUCTURE (fields.smiles)")
+            if not body.get("target_amount_value") \
+                    and not body.get("real_amount_value"):
+                out.append(f"sample {name} has no amount (fields.amount)")
+        elif kind == "reactions":
+            groups = body.get("materials") or {}
+            out += [f"reaction {name} has no {g.replace('_', ' ')} "
+                    f"(fields.materials.{g})"
+                    for g in ("starting_materials", "products")
+                    if not groups.get(g)]
+        elif kind == "research_plans":
+            held = {b.get("type") for b in body.get("body") or []}
+            out += [f"research plan {name} has no {word} (fields.{word})"
+                    for word, block in (("text", "richtext"),
+                                        ("table", "table"))
+                    if block not in held]
+    return out
+
+
+def missing_note(points: list) -> str:
+    """The sentence of a filed request that names them; "" for none."""
+    if not points:
+        return ""
+    return (" NOT IN THIS REQUEST: " + "; ".join(points) + ". If the person "
+            "asked for it, file a new, complete request now and tell them to "
+            "approve that one instead of this.")
+
+
 def _purity(value: Any) -> float:
     if isinstance(value, str) and value.strip().endswith("%"):
         out = float(Decimal(str(_number(value.strip()[:-1], "purity"))) / 100)
@@ -330,7 +383,10 @@ def _known(fields: dict, allowed: set, action: str) -> None:
     unknown = sorted(set(fields) - allowed)
     if unknown:
         raise WorkError(f"{action} has no field {', '.join(unknown)}; it "
-                        f"takes {', '.join(sorted(allowed))}")
+                        f"takes {', '.join(sorted(allowed))}"
+                        + (". Its text is added at the end and the present "
+                           "text stays: give only the new part"
+                           if action == "update_research_plan" else ""))
 
 
 def _shown(value: Any, limit: int = 120) -> str:
@@ -476,7 +532,7 @@ def _sample_values(fields: dict) -> tuple:
         if key == "purity":
             out["purity"] = _purity(value)
         elif key == "density":
-            out["density"] = _number(value, "density (g/mL)")
+            out["density"] = _density(value)
         elif key == "molarity":
             got = re.fullmatch(r"\s*([\d.]+)\s*(M|mol/[lL])?\s*", str(value))
             if not got:
@@ -589,9 +645,27 @@ def _as_list(value: Any) -> list:
 
 
 def _expect(values: dict) -> dict:
-    """What a read afterwards must show; ranges and xref render differently."""
-    return {k: v for k, v in values.items()
-            if not k.endswith("bound") and k not in ("xref", "solvent")}
+    """What a read afterwards must show.
+
+    Two bounds are one range there, and of ``xref`` and ``solvent`` only what
+    was given is compared: the server adds keys of its own.
+    """
+    out = {k: v for k, v in values.items()
+           if not k.endswith("bound") and k not in ("xref", "solvent")}
+    for key in ("melting_point", "boiling_point"):
+        if f"{key}_lowerbound" in values:
+            out[key] = (values[f"{key}_lowerbound"],
+                        values[f"{key}_upperbound"])
+    if (values.get("xref") or {}).get("cas"):
+        out["cas"] = values["xref"]["cas"]
+    if values.get("solvent"):
+        out["solvent"] = _solvent_names(values["solvent"])
+    return out
+
+
+def _solvent_names(value: Any) -> list:
+    return [str(s.get("label") or "") for s in value or []
+            if isinstance(s, dict)] if isinstance(value, list) else []
 
 
 # ---------------------------------------------------------------------------
@@ -679,13 +753,18 @@ def _material(client: Any, group: str, item: Any, position: int) -> tuple:
     if item.get("equivalent") is not None:
         entry["equivalent"] = _number(item["equivalent"], "equivalent")
     if item.get("sample_id"):
-        for key in ("purity", "density", "molarity", "name"):
-            if key in item:
-                raise WorkError(f"{key} belongs to the sample; change it "
-                                "there, not in the reaction")
         sample_id = int(item["sample_id"])
         # A portion only reads the bottle; a linked product is written to.
         row = _load(client, "sample", sample_id, change=group == "products")
+        own = str(row.get("name") or "").strip()
+        for key in ("purity", "density", "molarity", "name"):
+            # The sample's own name beside its id changes nothing.
+            if key in item and not (
+                    key == "name" and own and str(item[key]).strip() == own):
+                raise WorkError(
+                    f"leave out {key!r} of the {group} entry with sample_id "
+                    f"{sample_id}: it belongs to the sample (now called "
+                    f"{own!r}); update_sample changes it there")
         line = f"{group}: sample {_label(row)!r} (id {sample_id})"
         if group == "products":
             # A product is the sample itself, linked; its own values are
@@ -707,7 +786,7 @@ def _material(client: Any, group: str, item: Any, position: int) -> tuple:
         if name:
             entry["name"] = name
         if item.get("density") is not None:
-            entry["density"] = _number(item["density"], "density (g/mL)")
+            entry["density"] = _density(item["density"])
         if item.get("molarity") is not None:
             sent, _ = _sample_values({"molarity": item["molarity"]})
             entry.update(sent)
@@ -1362,17 +1441,21 @@ def submit(client: "eln_api.Client", plan: Plan, *, approval: str = "",
                 f"{why} Nothing was filed and nothing was sent.",
                 code="refused_shape_unverified", draft=draft)
     if not approval:
+        points = open_points(plan.steps)
+        if points:
+            draft["not_in_this_request"] = points
         rec = eln_write.file_request(
             digest_=digest, person=person, session=session,
             element=plan.element,
             body={"name": plan.name, "collection_id": plan.collection_id},
-            base_url=client.base_url, changes=plan.lines)
+            base_url=client.base_url,
+            changes=plan.lines + [f"PLEASE CHECK: {p}" for p in points])
         raise eln_write.WriteRefused(
             f"needs a person's approval: {'; '.join(plan.lines)} -- at "
             f"{eln_api.display_url(client.base_url)} (request {rec['id']}, "
             f"digest {digest[:12]}). A person runs `delfin-agent eln approve "
             f"{rec['id']}`, then {eln_write.how_to_send(rec)}. "
-            "Nothing was sent.",
+            f"Nothing was sent.{missing_note(points)}",
             code="needs_approval", draft=draft, request_id=rec["id"],
             digest=digest)
     done: list = []
@@ -1478,6 +1561,15 @@ def read_back(client: Any, plan: Plan, element_id: Any) -> list:
             got: Any = sum(len(row.get(g) or []) for g in GROUPS)
         elif key == "blocks":
             got = len(row.get("body") or [])
+        elif key in ("melting_point", "boiling_point"):
+            try:
+                got = _read_bounds(row.get(key), key)
+            except WorkError:
+                got = row.get(key)
+        elif key == "cas":
+            got = (row.get("xref") or {}).get("cas")
+        elif key == "solvent":
+            got = _solvent_names(row.get("solvent"))
         elif key in ("analysis", "files"):
             continue
         else:
