@@ -228,14 +228,15 @@ def test_a_reference_that_is_none_is_refused(lab, suzuki, fields, why):
 
 # -- the gates --------------------------------------------------------------
 
-def test_the_new_shapes_need_a_capture_even_while_unregistered(
-        lab, suzuki, tmp_path, monkeypatch):
-    """``eln_write._unverified`` lets an unregistered shape pass; the gate of
-    these modules must not depend on the registration."""
+@pytest.mark.parametrize("named", [True, False])
+def test_the_new_shapes_need_a_name_and_a_capture(
+        lab, suzuki, tmp_path, monkeypatch, named):
     from delfin.lab import eln_api, eln_details
-    for shape in eln_details.SHAPES:
-        monkeypatch.delitem(eln_api.UNVERIFIED, shape, raising=False)
-    monkeypatch.setenv("DELFIN_ELN_CAPTURE", str(tmp_path / "none"))
+    if named:
+        monkeypatch.setenv("DELFIN_ELN_CAPTURE", str(tmp_path / "none"))
+    else:
+        for shape in eln_details.SHAPES:
+            monkeypatch.delitem(eln_api.UNVERIFIED, shape)
     for args in (refer(suzuki, doi="10.9999/abc"),
                  {"action": "add_variations", "id": suzuki["id"],
                   "fields": {"variations": [{"temperature": "90 °C"}]}}):
@@ -279,10 +280,15 @@ def test_a_variation_keeps_the_labels_of_the_reaction(lab, suzuki):
         "duration": {"value": 5400.0, "unit": "Second(s)"}}
 
 
-def test_a_labelled_plan_waits_for_a_capture_that_sends_labels(lab, plan):
-    """The present capture never sent them; leaving them out loses them."""
+def test_an_edited_plan_keeps_its_labels(lab, plan):
     plan["user_labels"] = [7]
-    out = edit(lab, plan, {"block": plan["body"][0]["id"], "find": "112",
-                           "replace": "122"}, ok=False)
-    assert out["code"] == "refused_shape_unverified", out
-    assert "user_labels" in out["error"] and lab.writes() == []
+    edit(lab, plan, {"block": plan["body"][0]["id"], "find": "112",
+                     "replace": "122"})
+    assert plan["user_labels"] == [7]
+
+
+def test_a_reference_leaves_the_labels_alone(lab, suzuki):
+    suzuki["user_labels"] = [7]
+    lab.do(**refer(suzuki, doi="10.9999/abc"))
+    assert suzuki["user_labels"] == [7]
+    assert not [w for w in lab.writes() if w[0] == "PUT"]

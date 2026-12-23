@@ -892,11 +892,6 @@ def _on_new(client: Any, entry: dict, target: int) -> Plan:
     """The plan of a part that is written to an element of this request."""
     fields = dict(entry["fields"])
     if entry["action"] == "update_sample":
-        row = client.element("samples", target)
-        if row.get("user_labels"):
-            raise WorkError(f"{eln_work._label(row)!r} has labels by now, "
-                            "which this update would take off; change it with "
-                            "update_sample")
         return eln_work.update_sample(client, target, _reworded(fields)[0])
     plan = eln_work.add_analysis(client, "sample", target, fields, [])
     _format(plan, fields)

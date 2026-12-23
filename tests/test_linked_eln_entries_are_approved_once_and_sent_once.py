@@ -1,5 +1,6 @@
 """Several related entries: one approval, every part sent once, in order."""
 import copy
+import json
 
 import pytest
 
@@ -112,6 +113,24 @@ def test_a_product_may_be_a_sample_without_a_structure(lab):
                 "starting_materials": [{"smiles": "CCO", "amount": "1 g"}],
                 "products": [{"sample_id": "@cu"}]}}}]})
     assert out["ok"] and out["not_confirmed"] == [], out
+
+
+def test_the_person_sees_every_entry_before_and_when_approving(
+        lab, capsys):
+    """Not a count: each entry with its values, in the person's commands."""
+    from delfin.lab import eln_cli
+    filed = lab.file(**entries())
+    changes = filed["draft"]["changes"]
+    assert eln_cli.main(["pending"]) == 0
+    before = json.loads(capsys.readouterr().out)
+    before = json.dumps(before, ensure_ascii=False)
+    assert eln_cli.main(["approve", filed["request_id"]]) == 0
+    after = capsys.readouterr().out
+    for number in range(1, 6):
+        assert any(line.startswith(f"{number}. ") for line in changes)
+    for line in changes:
+        assert json.dumps(line, ensure_ascii=False)[1:-1] in before
+        assert line in after
 
 
 def test_eln_send_sends_the_filed_request_by_its_id(lab):
@@ -461,8 +480,9 @@ def test_labels_put_on_the_product_meanwhile_are_not_taken_off(lab):
     lab.fake.faults = [("refuse", "PUT", "/api/v1/samples")]
     send(lab, route())
     product_of(lab, "step a")["user_labels"] = [3]
-    out = lab.call(**route())
-    assert out["code"] == "refused_input" and "has labels" in out["error"]
+    out = send(lab, route())
+    assert out["ok"] and out["not_confirmed"] == [], out
+    assert product_of(lab, "step a")["user_labels"] == [3]
 
 
 def test_the_person_sees_every_word_and_every_cell(lab):

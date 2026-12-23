@@ -8,7 +8,6 @@ Added to :class:`_eln_fake.FakeELN`, each from ComPlat/chemotion_ELN@20e13f16:
   ``transform_variations``, ``reaction_variation_material_keys.rb``): the
   column is replaced, a row without uuid gets one, keys of materials the
   reaction does not have are dropped without a word.
-* labels an update does not carry are taken off (``user_label_helpers.rb``).
 * the molecule of a posted molfile, so that amounts read back make sense.
 
 ``faults`` makes a write fail: ``("refuse", method, path part)`` answers 422,
@@ -110,10 +109,6 @@ class EntriesELN(FakeELN):
                 {"id": r["id"], "literal_id": r["id"], "refs": {}, **r["ref"]}
                 for r in self.literals if r["on"] == on]})
         out = super()._everyday(method, path, sent, query, upload)
-        if method == "PUT" and "user_labels" not in sent:
-            for row in self.reactions + self.research_plans:
-                if path.endswith(f"s/{row['id']}"):
-                    row["user_labels"] = []
         if method in ("PUT", "GET") and path.startswith("/api/v1/reactions/"):
             row = next((r for r in self.reactions
                         if str(r["id"]) == path.rsplit("/", 1)[-1]), None)
@@ -138,7 +133,10 @@ class EntriesELN(FakeELN):
 
 def wire(monkeypatch) -> None:
     """The registration the shared files still need, for a test's duration."""
-    from delfin.lab import eln_details, eln_entries, eln_routes, eln_tools
+    from delfin.lab import (
+        eln_api, eln_details, eln_entries, eln_routes, eln_tools)
+    for shape, why in eln_details.SHAPES.items():
+        monkeypatch.setitem(eln_api.UNVERIFIED, shape, why)
     monkeypatch.setattr(eln_routes, "ELN_ROUTES",
                         eln_routes.ELN_ROUTES + eln_details.ROUTES)
     single = eln_tools._change

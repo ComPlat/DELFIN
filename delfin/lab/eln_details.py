@@ -34,9 +34,8 @@ A row's numbers follow the notebook's own table
 (``variationsTab/ReactionVariationsMaterials.js`` and ``...Utils.js``): grams,
 litres, moles, °C and seconds, equivalents against the reference material.
 
-THE SHAPE GATE. :func:`eln_write._unverified` lets a shape pass that
-``eln_api.UNVERIFIED`` does not name. :func:`gate` does not: a shape without a
-capture is refused whether or not it is registered.
+THE SHAPE GATE is :func:`eln_write._unverified`: a shape is refused until
+``eln_api.UNVERIFIED`` names it and a probe captured it.
 """
 
 from __future__ import annotations
@@ -45,7 +44,7 @@ import copy
 import re
 from typing import Any
 
-from . import eln_api, eln_probe, eln_write
+from . import eln_api, eln_work, eln_write
 from .eln_routes import Route
 from .eln_work import (
     Plan, Step, WorkError, _amount_text, _blocks, _DURATION, _facts,
@@ -74,19 +73,7 @@ ROUTES = (
 
 def gate(step: Step) -> str:
     """Why ``step`` may not be sent yet, or "" when a capture covers it."""
-    if step.shape in eln_api.UNVERIFIED:
-        return eln_write._unverified(step.shape, body=step.body)
-    got = eln_probe.verified(step.shape)
-    if got is None:
-        return (f"{step.shape}: no capture of this request was ever taken "
-                f"({SHAPES.get(step.shape, 'unknown shape')}). A person runs "
-                "`delfin-agent eln probe --capture DIR --test-instance` "
-                "against a test instance first.")
-    unseen = sorted(set(step.body) - set(got["request_keys"]))
-    if unseen:
-        return (f"{step.shape}: the request would carry {', '.join(unseen)}, "
-                "which the capture never sent.")
-    return ""
+    return eln_write._unverified(step.shape, body=step.body)
 
 
 def _point(value: Any) -> Any:
@@ -99,15 +86,6 @@ def _point(value: Any) -> Any:
         return value
     return re.sub(r"(?<![\d.,])(0,\d+|\d+,(?:\d{1,2}|\d{4,}))(?![\d.,])",
                   lambda m: m.group(1).replace(",", "."), value)
-
-
-def _labels(row: dict) -> list:
-    """The labels on an element, to send back with every update.
-
-    ``update_element_labels`` (``user_label_helpers.rb``) sets them to what
-    the request carries, so an update that leaves them out takes them off.
-    """
-    return list(row.get("user_labels") or [])
 
 
 # ---------------------------------------------------------------------------
@@ -151,9 +129,7 @@ def edit_research_plan(client: Any, element_id: int, fields: dict) -> Plan:
         raise WorkError("the plan says this already; nothing to change")
     request = {"body": body, "container": _same_root(
         row, f"research plan {element_id}")}
-    if _labels(row):
-        # Refused by the gate until the capture of this shape sends them.
-        request["user_labels"] = _labels(row)
+    request.update(eln_work._kept_labels(row))
     return Plan("edit_research_plan", "research_plan", _label(row),
                 [Step("PUT", f"/api/v1/research_plans/{element_id}",
                       request, "research_plan.update")],
@@ -374,7 +350,7 @@ def add_variations(client: Any, element_id: int, fields: dict) -> Plan:
     return Plan("add_variations", "reaction", _label(row),
                 [Step("PUT", f"/api/v1/reactions/{element_id}",
                       {**body, "variations": rows,
-                       "user_labels": _labels(row)}, "reaction.variations")],
+                       **eln_work._kept_labels(row)}, "reaction.variations")],
                 [f"variations of reaction {_label(row)!r} (id {element_id}); "
                  + (f"its {len(present)} rows stay, and so do its materials"
                     if present else "it has none yet; its materials stay")]
@@ -733,7 +709,7 @@ def unconfirmed(client: Any, plan: Plan, element_id: Any) -> list:
         return ["the reference is not on the element"]
     row = client.element(_PLURAL[plan.element], element_id)
     lost = [label for label in body.get("user_labels") or []
-            if label not in _labels(row)]
+            if label not in (row.get("user_labels") or [])]
     if lost:
         return [f"labels {lost} are no longer on the element"]
     if plan.action == "edit_research_plan":
