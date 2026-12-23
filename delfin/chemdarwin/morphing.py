@@ -260,12 +260,24 @@ def _compile_filters(text, n_rules: int) -> list[list]:
 
     The line-to-rule alignment the tab's filter boxes depend on: one
     filter line per rule line, and short input padded with empty lists
-    so a filter typed ahead of the rule it is for stays put.
+    so a filter typed ahead of the rule it is for stays put. A box that
+    holds exactly ONE line is the exception: that line is used for every
+    rule, because one line of forbidden patterns against many rules is
+    meant for all of them.
     """
     compiled: list[list] = []
     if text:
         for line in text.splitlines():
             compiled.append(_compile_smarts_list(_parse_forbidden_line(line)))
+    if len(compiled) == 1 and n_rules > 1:
+        # ONE filter line against many rules means that line is meant for
+        # all of them. Mapping it to the first rule alone left the rest
+        # unfiltered, and the dashboard shipped exactly that: both default
+        # forbidden patterns on one line against 18 shipped reactions, so
+        # 17 of them ran with no filter at all (measured: phenol produced
+        # the two motifs the defaults forbid). Two or more lines keep the
+        # positional mapping, which is what a per-rule filter needs.
+        compiled = compiled * n_rules
     while len(compiled) < n_rules:
         compiled.append([])
     return compiled
@@ -333,6 +345,7 @@ def apply_rules(
         keep_rings: drop products whose ring or aromatic-ring count
             differs from the seed's.
         forbidden_patterns: one line of ``;``-separated SMARTS per rule
+            line, or a single line that stands for every rule
             line; a product with MORE matches than its seed is filtered.
         protected_patterns: same layout; a product with FEWER matches
             than its seed is filtered.
