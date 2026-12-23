@@ -47,6 +47,24 @@ from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 DEFAULT_RUN_SEEDS: tuple[str, ...] = ("CCO", "c1ccccc1", "CC(=O)O", "CCCO")
 
 
+def _seed_value(text: str) -> int:
+    """A seed for the RNG or for RDKit embedding: a non-negative integer.
+
+    RDKit reads a NEGATIVE embedding seed as "embed at random", so --seed -1
+    was accepted and then answered differently every time: measured on one
+    push-pull biaryl, the same command returned 53.414383 and 53.415906
+    degrees with different evidence, against the same-input-same-seed
+    guarantee these verbs make.
+    """
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(
+            f"a seed must not be negative (got {value}): a negative seed "
+            f"makes RDKit embed at random and the answer stops being "
+            f"reproducible")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chemdarwin",
@@ -59,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="registered oracle name, e.g. qed")
     run.add_argument("--budget", type=int, required=True,
                      help="hard cap on real oracle evaluations")
-    run.add_argument("--seed", type=int, required=True,
+    run.add_argument("--seed", type=_seed_value, required=True,
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
@@ -96,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     describe.add_argument("--smiles", action="append", required=True,
                           help="a molecule to describe; repeatable")
-    describe.add_argument("--seed", type=int, default=DEFAULT_SEED,
+    describe.add_argument("--seed", type=_seed_value, default=DEFAULT_SEED,
                           help="RDKit embedding seed for the twist")
     score = sub.add_parser(
         "score",
@@ -161,25 +179,25 @@ def run_cli(argv: list[str]) -> int:
     # the route's own four seeds.
     declared = (declared_run(campaign) if campaign is not None
                 else {"seeds": [], "operators": []})
-    config = RunConfig(seed=args.seed, budget=args.budget,
-                       oracle=args.oracle,
-                       seeds=declared["seeds"] or list(DEFAULT_RUN_SEEDS),
-                       mode=args.mode,
-                       archive_axes=args.archive_axis,
-                       archive_bins=args.archive_bins,
-                       operators=(args.operators
-                                  or declared["operators"] or None),
-                       # Where an oracle that runs a binary writes. The run
-                       # directory is the one the user asked for, so a
-                       # measurement never lands in the checkout the command
-                       # was typed in.
-                       work_root=out_dir,
-                       # Only an oracle built with a destination (one that
-                       # runs a binary) receives these: every launch is judged
-                       # by the calculation policy and killed at the bound.
-                       oracle_options={"gate": _policy_gate,
-                                       "timeout_s": _wall_limit()})
     try:
+        config = RunConfig(seed=args.seed, budget=args.budget,
+                           oracle=args.oracle,
+                           seeds=declared["seeds"] or list(DEFAULT_RUN_SEEDS),
+                           mode=args.mode,
+                           archive_axes=args.archive_axis,
+                           archive_bins=args.archive_bins,
+                           operators=(args.operators
+                                      or declared["operators"] or None),
+                           # Where an oracle that runs a binary writes. The run
+                           # directory is the one the user asked for, so a
+                           # measurement never lands in the checkout the command
+                           # was typed in.
+                           work_root=out_dir,
+                           # Only an oracle built with a destination (one that
+                           # runs a binary) receives these: every launch is judged
+                           # by the calculation policy and killed at the bound.
+                           oracle_options={"gate": _policy_gate,
+                                           "timeout_s": _wall_limit()})
         # Registered inside the try so a rule file's refusals — a path that
         # does not exist, a malformed line, a duplicate operator name — reach
         # the command line's answer like every other argument mistake.

@@ -72,6 +72,13 @@ __all__ = ["BINNED_REJECTION_CLASSES", "NicheMap", "descriptor_axes"]
 BINNED_REJECTION_CLASSES = ("describable_unselected", "duplicate")
 
 
+#: The axis names the grid can be built on. Named here, once, so a run can
+#: REFUSE an unknown axis instead of binning every molecule as
+#: undescribable and reporting an empty map as a measured result.
+SUPPORTED_AXES = ("heavy_atoms", "mol_wt", "logp", "tpsa",
+                  "molar_refractivity", "num_rings", "frac_csp3")
+
+
 def descriptor_axes(smiles: str, axes: tuple[str, ...]) -> tuple[float, ...]:
     """The archive's binning coordinates for *smiles*, RDKit descriptors only.
 
@@ -300,7 +307,11 @@ class NicheMap:
         entry["runners"].sort(key=lambda r: (-r["score"],
                                              r["candidate"].smiles))
         del entry["runners"][self.max_runners:]
-        self._history.append(self._event(cell, "lost", runner, winner))
+        # The molecule that KEPT the cell is the winner of this event and
+        # the runner is its loser. Passing them the other way round made
+        # the exported history say the rejected candidate had won, with a
+        # negative margin: the elite was right, the account of it was not.
+        self._history.append(self._event(cell, "lost", winner, runner))
 
     @staticmethod
     def _event(cell: int, kind: str, winner: dict, loser: dict | None

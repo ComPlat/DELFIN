@@ -42,8 +42,7 @@ import pytest
 from delfin.chemdarwin.oracles import BudgetedOracle
 from delfin.chemdarwin.registry import get_operator, get_oracle
 from delfin.chemdarwin.run import Run, RunConfig
-from delfin.chemdarwin.types import (BudgetExhausted, Candidate,
-                                     OracleFailure)
+from delfin.chemdarwin.types import BudgetExhausted, Candidate, OracleFailure
 
 SEEDS = ["CCO", "c1ccccc1", "CC(=O)O", "CCCO"]
 BINS = 32
@@ -96,15 +95,26 @@ def _archive_arm(seed: int, budget: int) -> tuple[dict, int]:
     record = Run(RunConfig(seed=seed, budget=budget, oracle="qed",
                            seeds=SEEDS, mode="archive",
                            archive_bins=BINS)).execute()
-    # The archive's own map is its answer; re-projecting it through
-    # _project is the same rules over the same measured set (BINS spans
-    # every reachable molecule, so nothing falls off the grid here).
+    # The archive's own map is its answer; re-projecting it through _project
+    # applies the same rules to the same measured set. BINS does NOT span
+    # every reachable molecule: measured at budget 48, the crossover builds
+    # molecules of up to 42, 36 and 48 heavy atoms and 8, 2 and 9
+    # measurements fall outside the 32-atom grid at seeds 1, 2 and 3. Both
+    # arms are projected by the same rule, so the comparison is fair; what
+    # it compares is coverage OF THIS GRID, not of all reachable chemistry.
     return _measured(record), record["budget_used"]
 
 
-def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
-              ) -> tuple[dict, int]:
-    """Random-mutation walk over the SAME operator set and oracle."""
+def _climb_arm(seed: int, budget: int, redraw_cap: int = 8
+               ) -> tuple[dict, int]:
+    """Best-so-far hill climb over the SAME operator set and oracle.
+
+    Every iteration mutates the highest-scoring molecule measured so far,
+    which is a greedy climb, not a walk: a measured child that scores lower
+    than the incumbent never becomes a parent. It was called a walk, so the
+    comparison named a baseline it did not run; the walk is _walk_arm below
+    and both are compared against.
+    """
     rng = random.Random(seed)
     oracle = BudgetedOracle(get_oracle("qed"), budget)
     scored: dict[str, float] = {}
@@ -147,24 +157,93 @@ def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
     return scored, oracle.used
 
 
+def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
+              ) -> tuple[dict, int]:
+    """Random-mutation walk: it adopts EVERY measured child as the parent.
+
+    The baseline the package's text names -- a walk that takes whatever it
+    measures, uphill or not -- told apart from the greedy climb above.
+    Measured at budget 48: it covers 3 cells at each of the three seeds and
+    stops itself after 4 calls, the climb after 5.
+    """
+    rng = random.Random(seed)
+    oracle = BudgetedOracle(get_oracle("qed"), budget)
+    scored: dict[str, float] = {}
+    known: set[str] = set()
+    for smiles in SEEDS:
+        try:
+            scored[smiles] = oracle.score(Candidate(smiles))
+            known.add(smiles)
+        except OracleFailure:
+            continue
+    names = sorted(["crossover:biaryl", "mutation:oh_to_nh2"])
+    current = sorted(scored)[0] if scored else None
+    while not oracle.exhausted and current is not None:
+        adopted = False
+        for _ in range(redraw_cap):
+            name = names[rng.randrange(len(names))]
+            operator = get_operator(name)
+            if operator.arity == 1:
+                parents = [Candidate(current)]
+            else:
+                other = sorted(known)[rng.randrange(len(known))]
+                parents = [Candidate(current), Candidate(other)]
+            outcome = operator.apply(parents, rng)
+            if not outcome.candidates:
+                continue
+            pick = outcome.candidates[rng.randrange(len(outcome.candidates))]
+            if pick.smiles in known:
+                continue
+            known.add(pick.smiles)
+            try:
+                scored[pick.smiles] = oracle.score(pick)
+            except OracleFailure:
+                continue
+            except BudgetExhausted:
+                break
+            # The walk's rule: the child it just measured is the next
+            # parent, whatever it scored.
+            current = pick.smiles
+            adopted = True
+            break
+        if not adopted:
+            break
+    return scored, oracle.used
+
+
 @pytest.mark.parametrize("seed", SEED_TRIO)
 def test_the_archive_illuminates_more_cells_at_the_same_ceiling(seed):
     budget = 48
     ga_scored, ga_used = _ga_arm(seed, budget)
     ar_scored, ar_used = _archive_arm(seed, budget)
     wk_scored, wk_used = _walk_arm(seed, budget)
+    cl_scored, cl_used = _climb_arm(seed, budget)
     ga_occ, ga_top = _project(ga_scored)
     ar_occ, ar_top = _project(ar_scored)
     wk_occ, wk_top = _project(wk_scored)
-    assert ar_used <= budget and ga_used <= budget and wk_used <= budget
-    # Coverage: the operational meaning of the package. Measured: the
-    # archive reaches 7 cells where the GA reaches 5 (seed 1) or 3 and the
-    # walk never leaves 3.
+    cl_occ, _cl_top = _project(cl_scored)
+    assert (ar_used <= budget and ga_used <= budget
+            and wk_used <= budget and cl_used <= budget)
+    # Coverage: the operational meaning of the package. Measured at budget
+    # 48: the archive reaches 7 cells on 22-36 calls, the GA 5 (seed 1) or
+    # 3, and both baselines 3 cells -- the walk stopping itself after 4
+    # calls and the climb after 5. The baselines' spend is part of the
+    # result and is asserted below, not hidden.
     assert ar_occ > ga_occ, (
         f"seed {seed}: archive {ar_occ} cells, GA {ga_occ} -- not a win; "
         f"spends {ar_used} vs {ga_used} calls")
     assert ar_occ >= wk_occ, (
-        f"seed {seed}: archive {ar_occ} < walk {wk_occ}")
+        f"seed {seed}: archive {ar_occ} < walk {wk_occ} "
+        f"({ar_used} vs {wk_used} calls)")
+    assert ar_occ >= cl_occ, (
+        f"seed {seed}: archive {ar_occ} < best-so-far climb {cl_occ} "
+        f"({ar_used} vs {cl_used} calls)")
+    # Both baselines stop long before the ceiling: stating it here keeps
+    # "at the same ceiling" from reading as "at the same spend".
+    assert wk_used < budget and cl_used < budget, (
+        f"seed {seed}: a baseline spent its whole ceiling "
+        f"(walk {wk_used}, climb {cl_used} of {budget}) -- the comparison "
+        f"then needs its equal-call sibling, not this one")
     # Quality parity: the archive must not buy coverage by filling cells
     # with junk. Measured top-10 means agree to <= 0.025 everywhere.
     assert ar_top >= ga_top - 0.025, (
@@ -196,7 +275,13 @@ def test_the_coverage_win_survives_an_exactly_equal_call_count():
             f"{ar_occ} < GA's {ga_occ}")
         leads += ar_occ > ga_occ
         ties += ar_occ == ga_occ
-    assert ties == len(SEED_TRIO) or leads >= 1
+    # What the loop above asserted per seed is the claim: at exactly the
+    # GA's own spend the archive never covers less. The tally is reported,
+    # not asserted into a tautology -- "ties == 3 or leads >= 1" followed
+    # from the per-seed assertions and could never fail.
+    assert leads + ties == len(SEED_TRIO), (
+        f"every seed must land in exactly one of the two outcomes: "
+        f"{leads} leads, {ties} ties over {len(SEED_TRIO)} seeds")
 
 
 def test_per_cell_best_values_are_reported_for_the_archive_run():
