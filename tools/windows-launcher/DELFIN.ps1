@@ -70,6 +70,8 @@ function Get-LoginKey([bool]$make = $true) {
         $made = [Diagnostics.Process]::Start($info)
         $made.WaitForExit()
         if ($made.ExitCode -ne 0) { return $null }
+        # Said where it happens: this key is a file, not held by a key store.
+        Write-Host ('The login key of this PC is kept as a file without a passphrase (' + $key + '): no key store of this PC could hold it.') -ForegroundColor Yellow
     }
     $public = $key + '.pub'
     if (-not (Test-Path -LiteralPath $public)) { return $null }
@@ -1166,10 +1168,14 @@ if ($Mode -ne 'App') {
                 try { Set-LoginState ([string]$p.Target) $publicKey '' } catch {}
             }
             $loginKey = $null
-            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $publicKey) { try { $loginKey = Get-LoginKey } catch {} }
+            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $publicKey) {
+                # The key this PC logs in with. A PC with a key store never
+                # gets a key file for this: a delfin-people that takes only
+                # ed25519 needs the server's DELFIN updated first.
+                if ($login.FromChip) { $loginKey = [pscustomobject]@{ Public=$publicKey } }
+                else { try { $loginKey = Get-LoginKey $false } catch {} }
+            }
             if ($loginKey) {
-                # The key file, not the chip's key: delfin-people --add-key
-                # on servers of before takes only that kind.
                 try {
                     $note = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DELFIN-key-for-the-server-owner.txt'
                     $text = @(

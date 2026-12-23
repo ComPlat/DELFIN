@@ -111,3 +111,25 @@ def test_a_desktop_that_cannot_be_written_still_shows_the_key():
     assert "} catch {" in block
     tail = block[block.index("} catch {"):]
     assert "$loginKey.Public" in tail, "print it when it cannot be saved"
+
+
+def test_a_refused_login_makes_no_key_file_on_a_pc_with_a_key_store():
+    """The note names the key the PC logs in with. On a PC whose key is in
+    its security chip or key store, a refused login used to make the
+    passphrase-less key file only to write its public half on the desktop,
+    and from then on that file was offered again."""
+    branch = _dashboard_branch()
+    guard = branch.index("$sshProcess.ExitCode -ne 0 -and -not $opened -and $publicKey")
+    block = branch[guard:branch.index("DELFIN-key-for-the-server-owner.txt", guard)]
+    assert "if ($login.FromChip) { $loginKey = [pscustomobject]@{ Public=$publicKey } }" in block
+    assert "Get-LoginKey $false" in block
+    assert "Get-LoginKey }" not in block and "Get-LoginKey;" not in block
+
+
+def test_a_key_file_is_never_made_without_saying_so():
+    """The file is the last fallback, without a passphrase: where it is
+    made, the person is told."""
+    start = APP.index("function Get-LoginKey(")
+    body = APP[start:APP.index("\nfunction ", start + 1)]
+    made = body.index("$made.WaitForExit()")
+    assert "Write-Host ('The login key of this PC is kept as a file without a passphrase" in body[made:]
