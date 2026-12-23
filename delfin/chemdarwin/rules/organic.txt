@@ -1,6 +1,9 @@
 # The curated ChemDarwin reaction SMARTS, one rule per line:
 #   SMARTS  # what the rule does (the comment gives the operator its name)
 # Blank lines and lines that are only a comment carry no rule.
+# The count below is checked when this file loads, so a truncated
+# or half-edited copy fails at import instead of running short.
+# rules: 18
 [c&H1:1]1[c:2]:[c:3]:[c&H1:4]:[c:5]:[c:6]1>>[O:1]=[c:2]1[c:3][c:4]o[c:5][c:6]1 # Aromatischer 6-Ring -> O-heterozyklischer Ring mit Carbonyl
 [cH:1]:[cH:2]>>[c:1]1:[c:2]cccc1 # Ringfusion / Anellierung aus zwei benachbarten aromatischen CH
 [c&H1:1]:[c&H1:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[o:2]1[c:3][c:4][c:5][c:6]1 # Austausch aromatisches C -> O (Furan-aehnlich)

@@ -14,7 +14,10 @@ implementation of the loop is the defect this module exists to remove.
 Like the rest of the package this module imports no dashboard code, takes
 no widgets, and prints nothing: the counters the tab used to print
 (``filtered``, ``protected``, ``fragmented``, ``radical``, ``oversized``)
-come back in the result's ``counters`` mapping, and ``debug`` only marks
+come back in the result's ``counters`` mapping — together with the
+three reasons nothing used to count (``rings``, ``unsanitisable``,
+``duplicate``), so survivors plus counters are every raw product the rules
+made — and ``debug`` only marks
 the result (``MorphingResult.debug``) — what is printed and when is the
 caller's decision, not the engine's.
 
@@ -33,7 +36,14 @@ Guarantees, and why each one is there:
 * **One answer when nothing survives.** A caller with no products gets a
   ``ValueError`` naming every non-zero counter — "5 radicals" is a
   diagnosis, "no products" is not. The counters ride on the exception
-  (``exc.counters``) so a debugging caller can still print them.
+  (``exc.counters``) so a debugging caller can still print them. Three
+  reasons were uncounted before, so a call whose products were all
+  dropped by the ring lock answered "Reaction SMARTS produced no
+  products.", which told the person their rules had done nothing.
+* **A product can name what made it.** ``origins`` maps each product to
+  the rule line and the partner molecules that took part: a caller that
+  writes a lineage from the parent LIST attributes transformations to
+  molecules that never entered the reaction.
 * **Structured order.** Products come out in a fixed traversal order —
   round, then molecule, then rule, then product set — and a product
   reached twice (by two rules, or two rounds) is kept once, at its first
@@ -56,6 +66,7 @@ never off a dot count in the SMARTS text.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -76,6 +87,11 @@ __all__ = [
 #: it is not imported here.)
 _EMPTY_TOKENS = ("-", "none", "n/a", ".", "*")
 
+#: A label in front of a reaction on the same line ("coupling: [cH:1]>>..."):
+#: letters, digits, spaces, dashes and underscores, then a colon. Brackets
+#: are excluded, so an atom map is never mistaken for a label.
+_INLINE_LABEL = re.compile(r"^[A-Za-z0-9 _\\-]+:")
+
 
 @dataclass(frozen=True)
 class MorphingResult:
@@ -92,6 +108,12 @@ class MorphingResult:
     products: tuple[tuple[str, Any], ...] = ()
     counters: dict[str, int] = field(default_factory=dict)
     debug: bool = False
+    #: Per product SMILES, what produced it: the rule line and the partner
+    #: molecules that took part (empty for a one-reactant application). A
+    #: caller writing a lineage needs this: attributing every partner to
+    #: every product records transformations that never happened.
+    origins: dict[str, tuple[str, tuple[str, ...]]] = field(
+        default_factory=dict)
 
 
 def _parse_forbidden_line(line: str) -> list[str]:
@@ -214,6 +236,18 @@ def parse_rules(rxn_smarts: str) -> list[str]:
     for line in raw_lines:
         if '>>' not in line and ':' in line:
             line = line.split(':', 1)[1].strip()
+        else:
+            # An inline label, as the docstring promises: "name:A>>B" keeps
+            # its reaction. The label is cut only when the part before the
+            # first ">>" has a colon OUTSIDE brackets -- an atom map
+            # ("[CH3:1]>>...") must never be cut. Before this, the branch
+            # above could not reach a line that already had ">>", so the
+            # documented labelled line went to RDKit whole and failed to
+            # compile.
+            head = line.split(">>", 1)[0]
+            match = _INLINE_LABEL.match(head)
+            if match:
+                line = line[match.end():].strip()
         if '>>' in line:
             smarts_list.append(line)
     if not smarts_list:
@@ -226,15 +260,47 @@ def _compile_filters(text, n_rules: int) -> list[list]:
 
     The line-to-rule alignment the tab's filter boxes depend on: one
     filter line per rule line, and short input padded with empty lists
-    so a filter typed ahead of the rule it is for stays put.
+    so a filter typed ahead of the rule it is for stays put. A box that
+    holds exactly ONE line is the exception: that line is used for every
+    rule, because one line of forbidden patterns against many rules is
+    meant for all of them.
     """
     compiled: list[list] = []
     if text:
         for line in text.splitlines():
             compiled.append(_compile_smarts_list(_parse_forbidden_line(line)))
+    if len(compiled) == 1 and n_rules > 1:
+        # ONE filter line against many rules means that line is meant for
+        # all of them. Mapping it to the first rule alone left the rest
+        # unfiltered, and the dashboard shipped exactly that: both default
+        # forbidden patterns on one line against 18 shipped reactions, so
+        # 17 of them ran with no filter at all (measured: phenol produced
+        # the two motifs the defaults forbid). Two or more lines keep the
+        # positional mapping, which is what a per-rule filter needs.
+        compiled = compiled * n_rules
     while len(compiled) < n_rules:
         compiled.append([])
     return compiled
+
+
+def _product_molecule(product_set, join_products: bool):
+    """The molecule a product set stands for.
+
+    RDKit returns one molecule per product TEMPLATE. Taking ``p[0]`` and
+    dropping the rest scores an arbitrary piece of the reaction: for
+    ``CCO`` with ``[C:1][OH:2]>>[C:1].[OH2:2]`` the answer was ``CC``, the
+    water silently gone and no rejection counted. With *join_products* the
+    whole product set becomes one molecule, so a rule that splits its
+    reactant is seen by the fragmentation guard instead of being quietly
+    reduced to its first half. The dashboard keeps ``p[0]`` -- its rules
+    are single-product and its behaviour is unchanged.
+    """
+    if not join_products or len(product_set) == 1:
+        return product_set[0]
+    combined = product_set[0]
+    for extra in product_set[1:]:
+        combined = Chem.CombineMols(combined, extra)
+    return Chem.RWMol(combined).GetMol()
 
 
 class _CeilingReached(Exception):
@@ -253,7 +319,8 @@ def apply_rules(
     protected_patterns: str | None = None, debug: bool = False,
     drop_fragmented: bool = True, drop_radicals: bool = True,
     max_growth_factor: float = 3.0, partners=None,
-    max_products: int | None = None,
+    max_products: int | None = None, isomeric: bool = False,
+    join_products: bool = False, filters_from_seed: bool = False,
 ) -> MorphingResult:
     """Apply the rule set to a seed, ``iterations`` rounds deep.
 
@@ -265,8 +332,11 @@ def apply_rules(
     it for a GA run, so a person and a run can never drift apart.
 
     Args:
-        seed_smiles: starting molecule; also the baseline for every
-            guard and pattern filter (all counts are seed-relative).
+        seed_smiles: starting molecule, and the baseline for the three
+            validity guards (fragments, radicals, growth). The pattern
+            filters read their counts against the molecule the rule was
+            applied to, which is the seed in the first round and a product
+            in later rounds, unless *filters_from_seed* is set.
         rxn_smarts: the rule box — one ``A>>B`` SMARTS per line; a
             ``"label:A>>B"`` line keeps its reaction, a label-only line
             is dropped.
@@ -275,6 +345,7 @@ def apply_rules(
         keep_rings: drop products whose ring or aromatic-ring count
             differs from the seed's.
         forbidden_patterns: one line of ``;``-separated SMARTS per rule
+            line, or a single line that stands for every rule
             line; a product with MORE matches than its seed is filtered.
         protected_patterns: same layout; a product with FEWER matches
             than its seed is filtered.
@@ -296,6 +367,18 @@ def apply_rules(
             products come back is a function of the rule order alone, so
             the run record stays reproducible. ``None`` (the dashboard's
             behaviour) keeps every product, however long it takes.
+        isomeric: keep stereochemistry and isotopes in the product SMILES
+            (and in the duplicate key). Off for the dashboard, which has
+            always deduplicated flat; a caller that builds molecules from
+            the returned strings -- the GA operator does -- must set it,
+            or a product of C[C@H](O)CC comes back as CCC(C)N and the
+            oracle scores a different molecule.
+        join_products: treat a multi-template product set as ONE molecule
+            instead of keeping its first member only (see
+            :func:`_product_molecule`).
+        filters_from_seed: read the forbidden/protected counts against the
+            seed rather than against the molecule the rule was applied to,
+            so the filter holds across rounds.
         partners: optional mapping ``{rule line: (SMILES, ...)}``. For a
             rule that needs more reactants than one molecule supplies,
             each listed partner is run as second reactant against the
@@ -377,7 +460,16 @@ def apply_rules(
         "fragmented": 0,
         "radical": 0,
         "oversized": 0,
+        # Three more reasons a product does not come back. They were not
+        # counted at all, so "no products" was the answer even when the
+        # rules HAD produced products and the ring lock removed them, and
+        # a caller adding survivors to counters could not reconstruct how
+        # many raw products a proposal really made.
+        "rings": 0,           # ring or aromatic-ring count changed
+        "unsanitisable": 0,   # RDKit could not sanitise the product
+        "duplicate": 0,       # the same product, already kept
     }
+    origins: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     cap = int(max_products) if max_products else None
 
@@ -389,19 +481,27 @@ def apply_rules(
                 for rxn_idx, rxn in enumerate(rxns):
                     forb_comp = forbidden_compiled[rxn_idx] if rxn_idx < len(forbidden_compiled) else []
                     prot_comp = protected_compiled[rxn_idx] if rxn_idx < len(protected_compiled) else []
-                    reactant_sets = [(Chem.Mol(mol),)]
-                    reactant_sets += [(Chem.Mol(mol), Chem.Mol(pm))
-                                      for pm in partner_mols.get(rxn_idx, ())]
-                    for reactants in reactant_sets:
+                    # Each application, with the partner molecules it used:
+                    # a product must be able to name what it came from, and
+                    # a caller that attributes every partner to every
+                    # product writes a false lineage.
+                    reactant_sets: list[tuple[tuple, tuple[str, ...]]] = [
+                        ((Chem.Mol(mol),), ())]
+                    reactant_sets += [
+                        ((Chem.Mol(mol), Chem.Mol(pm)),
+                         (Chem.MolToSmiles(pm),))
+                        for pm in partner_mols.get(rxn_idx, ())]
+                    for reactants, partner_smis in reactant_sets:
                         try:
                             ps = rxn.RunReactants(reactants)
                         except Exception:
                             continue
                         for p in ps:
-                            m = p[0]
+                            m = _product_molecule(p, join_products)
                             try:
                                 Chem.SanitizeMol(m)
                             except Exception:
+                                counters["unsanitisable"] += 1
                                 continue
                             # Validity guards (relative to seed) – reject before
                             # the product can enter next_round and seed the
@@ -427,26 +527,47 @@ def apply_rules(
                                         continue
                                 except Exception:
                                     pass
-                            # Dedup early via canonical SMILES (much faster than InchiKey)
-                            s = Chem.MolToSmiles(m, canonical=True, isomericSmiles=False)
+                            # Dedup early via canonical SMILES (much faster
+                            # than InchiKey). With isomeric=True the key --
+                            # and the product string the caller gets back --
+                            # keeps stereochemistry and isotopes, which a GA
+                            # candidate is built from; the dashboard keeps
+                            # the flat key it always had.
+                            s = Chem.MolToSmiles(m, canonical=True,
+                                                 isomericSmiles=isomeric)
                             if s in seen:
+                                counters["duplicate"] += 1
                                 continue
+                            # Which molecule the pattern counts are read
+                            # against. The dashboard compares a product
+                            # with the molecule the rule was applied to,
+                            # which in round two is itself a product: a
+                            # forbidden group can then creep in one round
+                            # at a time (measured: with rules OH->NH2 and
+                            # CH3->CH2Cl over two rounds and "N"
+                            # forbidden, CCO still reached NCCCl). With
+                            # filters_from_seed the counts are read against
+                            # the seed, which is the guarantee the
+                            # docstring states and what a GA run needs.
+                            reference = base if filters_from_seed else mol
                             if forb_comp:
-                                if not check_forbidden_patterns(mol, m, None, debug=debug, _compiled=forb_comp):
+                                if not check_forbidden_patterns(reference, m, None, debug=debug, _compiled=forb_comp):
                                     counters["filtered"] += 1
                                     continue
                             if prot_comp:
-                                if not check_protected_patterns(mol, m, None, debug=debug, _compiled=prot_comp):
+                                if not check_protected_patterns(reference, m, None, debug=debug, _compiled=prot_comp):
                                     counters["protected"] += 1
                                     continue
                             if keep_rings:
                                 try:
                                     if (m.GetRingInfo().NumRings() != input_rings
                                             or _count_aromatic_rings(m) != input_aromatic):
+                                        counters["rings"] += 1
                                         continue
                                 except Exception:
                                     pass
                             seen.add(s)
+                            origins[s] = (rule_lines[rxn_idx], partner_smis)
                             out.append((s, m))
                             next_round.append(m)
                             # The ceiling, in the one place a product is
@@ -477,6 +598,10 @@ def apply_rules(
             reasons.append(f"{counters['radical']} radicals")
         if counters["oversized"]:
             reasons.append(f"{counters['oversized']} oversized")
+        if counters["rings"]:
+            reasons.append(f"{counters['rings']} by ring count")
+        if counters["unsanitisable"]:
+            reasons.append(f"{counters['unsanitisable']} unsanitisable")
         if reasons:
             exc = ValueError('All products were filtered: '
                              + ', '.join(reasons) + '.')
@@ -485,4 +610,5 @@ def apply_rules(
         exc = ValueError('Reaction SMARTS produced no products.')
         exc.counters = dict(counters)
         raise exc
-    return MorphingResult(products=tuple(out), counters=counters, debug=debug)
+    return MorphingResult(products=tuple(out), counters=counters,
+                          debug=debug, origins=origins)

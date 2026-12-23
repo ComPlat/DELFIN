@@ -29,6 +29,7 @@ does not sort, and the registry does not re-order the file.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,10 @@ class Rule:
     smarts: str
     comment: str
     line_number: int
+    #: How many reactant templates the reaction declares, read from the
+    #: compiled reaction at load time. An operator built with the wrong
+    #: number is handed the wrong reactant count and never fires.
+    arity: int = 1
 
 
 class RuleFileError(ValueError):
@@ -74,6 +79,42 @@ def _strip_comment(line: str) -> tuple[str, str]:
     return line.strip(), ""
 
 
+def _compiled_reaction(smarts: str):
+    """The compiled reaction, or None when RDKit refuses the SMARTS."""
+    from rdkit import RDLogger
+    from rdkit.Chem import AllChem
+
+    RDLogger.DisableLog("rdApp.error")
+    try:
+        reaction = AllChem.ReactionFromSmarts(smarts)
+    except Exception:
+        return None
+    finally:
+        RDLogger.EnableLog("rdApp.error")
+    if reaction is None or reaction.GetNumReactantTemplates() < 1:
+        return None
+    return reaction
+
+
+def _declared_count(comment_line: str, kind: str) -> int | None:
+    """The count a header comment declares ("# rules: 18"), if any."""
+    match = re.match(rf"#\s*{kind}:\s*(\d+)\s*$", comment_line)
+    return int(match.group(1)) if match else None
+
+
+def _valid_pattern(smarts: str) -> bool:
+    """Whether RDKit can read *smarts* as a substructure pattern."""
+    from rdkit import Chem, RDLogger
+
+    RDLogger.DisableLog("rdApp.error")
+    try:
+        return Chem.MolFromSmarts(smarts) is not None
+    except Exception:
+        return False
+    finally:
+        RDLogger.EnableLog("rdApp.error")
+
+
 def load_rule_file(path: Path | str) -> list[Rule]:
     """Read a rule file: one ``SMARTS  # comment`` per line, in file order.
 
@@ -86,20 +127,45 @@ def load_rule_file(path: Path | str) -> list[Rule]:
     if not file.is_file():
         raise RuleFileError(f"rule file not found: {file}")
     rules: list[Rule] = []
+    declared: int | None = None
     for number, raw in enumerate(
             file.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            count = _declared_count(stripped, "rules")
+            if count is not None:
+                declared = count
             continue
         smarts, comment = _strip_comment(stripped)
         if ">>" not in smarts:
             raise RuleFileError(
                 f"{file}:{number}: not a reaction SMARTS "
                 f"(no '>>'): {stripped!r}")
+        # Compiled here, not when a run first draws it: a line like
+        # "[NOT_AN_ATOM:1]>>[C:1]" has a ">>" and loaded fine, registered
+        # as an operator, and then raised from inside the GA -- outside the
+        # command line's argument handling and without the file and line
+        # this loader exists to give. The reactant-template count comes
+        # from the same compile (see register_rule_file).
+        reaction = _compiled_reaction(smarts)
+        if reaction is None:
+            raise RuleFileError(
+                f"{file}:{number}: RDKit cannot compile this reaction "
+                f"SMARTS: {smarts!r}")
         rules.append(Rule(smarts=smarts, comment=comment,
-                          line_number=number))
+                          line_number=number,
+                          arity=int(reaction.GetNumReactantTemplates())))
     if not rules:
         raise RuleFileError(f"{file}: no rules in it")
+    if declared is not None and declared != len(rules):
+        # The count the file declares in its header. Without it a
+        # truncated file is still a syntactically valid file: deleting
+        # the last complete reaction left 17 rules that loaded happily,
+        # so "a wheel that shipped a truncated rule file fails loudly at
+        # import" was not true of any file but an empty one.
+        raise RuleFileError(
+            f"{file}: the header declares {declared} rules but the file "
+            f"holds {len(rules)}; it looks truncated or edited")
     return rules
 
 
@@ -115,10 +181,14 @@ def load_pattern_file(path: Path | str) -> list[str]:
     if not file.is_file():
         raise RuleFileError(f"pattern file not found: {file}")
     patterns: list[str] = []
+    declared: int | None = None
     for number, raw in enumerate(
             file.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            count = _declared_count(stripped, "patterns")
+            if count is not None:
+                declared = count
             continue
         # ``splitlines`` already consumed \r and \n, so the controls that
         # can still reach a terminal are the rest of C0/C1 -- ESC opening
@@ -127,7 +197,19 @@ def load_pattern_file(path: Path | str) -> list[str]:
         # terminal command inside a SMARTS string.
         if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in stripped):
             raise RuleFileError(f"{file}:{number}: control character")
+        # A pattern RDKit cannot read is not a constraint: it used to load,
+        # and the engine then dropped it silently when MolFromSmarts
+        # returned None -- so a typo in a shipped pattern file removed a
+        # chemical constraint and nothing said so.
+        if not _valid_pattern(stripped):
+            raise RuleFileError(
+                f"{file}:{number}: RDKit cannot read this pattern: "
+                f"{stripped!r}")
         patterns.append(stripped)
+    if declared is not None and declared != len(patterns):
+        raise RuleFileError(
+            f"{file}: the header declares {declared} patterns but the "
+            f"file holds {len(patterns)}; it looks truncated or edited")
     return patterns
 
 
@@ -159,8 +241,10 @@ def register_rule_file(path: Path | str) -> list[str]:
     from .operators import ReactionSmartsOperator
     from .registry import register_operator
 
+    from .registry import unregister_operator
+
     rules = load_rule_file(path)
-    names = []
+    names: list[str] = []
     for rule in rules:
         name = rule.comment or rule.smarts
         # A stable class name: the digest of the path and the line number,
@@ -172,9 +256,23 @@ def register_rule_file(path: Path | str) -> list[str]:
         cls = type(
             f"RuleOperator_{digest}",
             (ReactionSmartsOperator,),
-            {"name": name, "smarts": rule.smarts, "arity": 1},
+            # The arity the reaction itself declares. Hard-coding 1 let a
+            # valid crossover ("[cH:1].[cH:2]>>[c:1][c:2]") register and
+            # then never fire: RDKit refuses a one-molecule call on a
+            # two-template rule, so every application came back empty.
+            {"name": name, "smarts": rule.smarts,
+             "arity": getattr(rule, "arity", 1) or 1},
         )
-        register_operator(cls)
+        try:
+            register_operator(cls)
+        except ValueError:
+            # All or nothing: a file whose fifth line duplicates a name
+            # used to leave its first four operators registered, so the
+            # refused command still changed the process and a corrected
+            # retry hit "already registered" on the lines that were fine.
+            for done in names:
+                unregister_operator(done)
+            raise
         names.append(name)
     return names
 
