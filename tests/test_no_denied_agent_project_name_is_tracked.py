@@ -42,7 +42,7 @@ from pathlib import Path
 import pytest
 
 try:
-    from delfin.agent.name_guard import (
+    from _name_guard import (
         CONFIG_RELPATH,
         ENV_VAR,
         NameScanError,
@@ -64,7 +64,7 @@ def _require_guard() -> None:
     proof — instead of exiting before any verdict."""
     if not _GUARD_PRESENT:
         pytest.fail(
-            "delfin.agent.name_guard does not exist on this tree: the "
+            "tests/_name_guard.py does not exist on this tree: the "
             "guard is this branch's work, so this test is red on "
             "origin/main by design and green on the bundle")
 
