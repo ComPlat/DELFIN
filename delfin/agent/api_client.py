@@ -25764,7 +25764,7 @@ class _DocToolExecutor:
         count = old_text.count(old_string)
         fuzzy_note = ""
         if count == 0:
-            # Exact match failed. Try Aider-style fuzzy match as fallback —
+            # Exact match failed. Try a whitespace-tolerant fuzzy match as fallback —
             # but only when not in replace_all mode (fuzzy + replace_all is
             # too dangerous).
             if not replace_all:
