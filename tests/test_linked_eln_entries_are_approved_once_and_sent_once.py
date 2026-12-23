@@ -103,6 +103,17 @@ def test_an_approval_covers_only_what_was_shown(lab):
     assert out["code"] == "refused_approval" and lab.writes() == []
 
 
+def test_a_product_may_be_a_sample_without_a_structure(lab):
+    out, _ = lab.do(action="create_entries", collection=HOME, fields={"entries": [
+        {"ref": "cu", "action": "create_sample",
+         "fields": {"name": "complex", "description": "structure not sure"}},
+        {"ref": "rxn", "action": "create_reaction", "fields": {
+            "name": "synthesis", "materials": {
+                "starting_materials": [{"smiles": "CCO", "amount": "1 g"}],
+                "products": [{"sample_id": "@cu"}]}}}]})
+    assert out["ok"] and out["not_confirmed"] == [], out
+
+
 def test_eln_send_sends_the_filed_request_by_its_id(lab):
     """The stored call is built a second time and has to give one digest."""
     from delfin.lab import eln_write

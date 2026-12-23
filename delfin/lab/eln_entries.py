@@ -315,15 +315,18 @@ def _left_empty(plan: Plan, more: list, client: Any) -> list:
     """The amounts nobody gave, by name."""
     if plan.action != "create_reaction":
         return []
-    body, empty = plan.steps[0].body["materials"], []
+    body, empty, only = plan.steps[0].body["materials"], [], []
     place: dict = {}
     for group, item, _extra in more:
         index = place[group] = place.get(group, -1) + 1
         if group != "products" and body[group][index].get(
                 "target_amount_value") is None:
-            empty.append(_called(item, client))
-    return ["no amount for " + ", ".join(empty) + "; it stays empty"] \
-        if empty else []
+            known = isinstance(item, dict) and item.get("equivalent")
+            (only if known else empty).append(_called(item, client))
+    return ([f"no amount for {', '.join(empty)}; it stays empty"]
+            if empty else []) + (
+        [f"only the equivalent for {', '.join(only)}, no mass or volume"]
+        if only else [])
 
 
 # ---------------------------------------------------------------------------
@@ -792,13 +795,14 @@ def build(client: Any, args: dict) -> Batch:
         batch.lines += [f"   - {line}" for line in
                         _in_full(shown[1:], entry["fields"])]
     batch.lines = [_readable(line, batch) for line in batch.lines]
-    todo = [p["entry"]["action"] for p in batch.missing()]
-    hung = sum(action in _ON_NEW for action in todo)
+    # ``_expanded`` names what hangs on an entry "<ref>: <what>".
+    main = sum(": " not in p["entry"]["ref"] for p in batch.missing())
     batch.lines.insert(0, (
-        f"{len(todo) - hung} linked entries"
-        + (f" with {hung} product details and analyses" if hung else "")
-        + f" in collection {collection['label']!r}, sent in this order. If one fails, the rest is not sent and what is there "
-        "stays"))
+        f"{main} linked entries"
+        + (f" and {len(batch.missing()) - main} parts that belong to them (product "
+           "details, analyses, references)" if len(batch.missing()) > main else "")
+        + f" in collection {collection['label']!r}, sent in this order. If "
+        "one fails, the rest is not sent and what is there stays"))
     if start_over and record is None:
         try:
             old = _earlier(client, collection["id"], entries, prints)
@@ -944,9 +948,10 @@ def _made(item: dict, stand_in: int, entry: dict, number: int) -> dict:
     from rdkit.Chem import Descriptors
     row = {k: v for k, v in item.items() if k not in ("molfile", "position")}
     row.update(id=stand_in, metrics="mmm", container=_box(stand_in),
-               name=item.get("name") or f"product {number} of {_name(entry)}",
-               molecule={"molecular_weight": Descriptors.MolWt(
-                   Chem.MolFromMolBlock(item["molfile"]))})
+               name=item.get("name") or f"product {number} of {_name(entry)}")
+    if item.get("molfile"):
+        row["molecule"] = {"molecular_weight": Descriptors.MolWt(
+            Chem.MolFromMolBlock(item["molfile"]))}
     return row
 
 

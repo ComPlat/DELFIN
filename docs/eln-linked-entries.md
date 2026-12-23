@@ -33,6 +33,10 @@ person's approval, call `eln_send` once with `approval=<request_id>`, report
 - It is also the way to enter ONE reaction or sample whose amounts the person
   stated twice.
 
+In a material, `amount` may be a list of what the person gave for it
+(`["122 mg", "1.0 mmol"]`): the parts are compared, and a contradiction is
+refused. This holds inside `create_entries` only.
+
 ## Entries as complete as in a repository
 
 A whole route or a published table is one `create_entries` request (at most 40

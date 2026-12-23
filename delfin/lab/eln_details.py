@@ -376,7 +376,8 @@ def add_variations(client: Any, element_id: int, fields: dict) -> Plan:
                       {**body, "variations": rows,
                        "user_labels": _labels(row)}, "reaction.variations")],
                 [f"variations of reaction {_label(row)!r} (id {element_id}); "
-                 f"its {len(present)} present rows and its materials stay"]
+                 + (f"its {len(present)} rows stay, and so do its materials"
+                    if present else "it has none yet; its materials stay")]
                 + lines,
                 element_id=element_id,
                 expect={"materials": base.expect["materials"]})

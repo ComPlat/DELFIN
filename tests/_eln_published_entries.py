@@ -314,7 +314,9 @@ def _route(lab) -> list:
         said = f"step {step[3]}: "
         first = f.material(r, start, GROUPS[:2])
         f.amount(first, mass, unit)
-        f.that(first.get("reference"), said + "the start is not the reference")
+        # Both starting materials of step 1 are given with 1.00 eq.
+        f.that(first.get("reference") or before is None,
+               said + "the start is not the reference")
         if before is not None:
             f.that(first.get("parent_id") == before,
                    said + "does not start from the product before")
@@ -323,9 +325,14 @@ def _route(lab) -> list:
         f.that(str(r.get("rf_value")).replace(",", ".") == rf,
                said + f"rf {r.get('rf_value')!r}")
         f.that("EtOAc" in str(r.get("tlc_solvents")), said + "TLC solvent")
-        f.that(r.get("purification") == ["Flash-Chromatography"],
+        # The text also names an extraction, and a filtration in step 2.
+        ways = set(r.get("purification") or [])
+        f.that(ways & {"Flash-Chromatography",
+                       "Filtration" if step is STEPS[1] else ""}
+               and ways <= {"Flash-Chromatography", "Extraction",
+                            "Filtration" if step is STEPS[1] else ""},
                said + f"purification {r.get('purification')}")
-        f.words(r, "extrah|aufgearb|gewasch")
+        f.words(r, "extrah|extrakt|aufgearb|aufarb|gewasch")
         linked = f.material(r, step[1], ("products",))
         f.amount(linked, float(step[4][:-2].replace(",", ".")), "g",
                  side="real")
