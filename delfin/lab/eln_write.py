@@ -392,6 +392,13 @@ def file_request(*, digest_: str, person: str, session: str,
         return dict(rec)
 
 
+def visible(text: Any) -> str:
+    """One line with every character that shows nothing or moves the cursor
+    (a terminal escape, a change of text direction) written as its code."""
+    return "".join(c if c.isprintable() else f"<U+{ord(c):04X}>"
+                   for c in " ".join(str(text).split()))
+
+
 def grant(request_id: str, *, approver: Optional[str] = None) -> dict:
     """The person's grant. Refused inside an agent session, and for a
     request filed by someone else.
