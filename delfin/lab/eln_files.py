@@ -694,7 +694,7 @@ def plan_report(client: "eln_api.Client", fields: dict) -> Any:
     ``fields``: ``name``, ``kind`` (:data:`REPORTS`), ``samples`` and
     ``reactions`` (ids). Output: an :class:`delfin.lab.eln_work.Plan` for
     ``eln_work.submit``; nothing is filed or sent here. Each element is read
-    first, so the person approving sees names and not only numbers.
+    first, so the person approving sees every name, uncut, and not only numbers.
     """
     from . import eln_work
 
@@ -720,8 +720,10 @@ def plan_report(client: "eln_api.Client", fields: dict) -> Any:
                 if len(tags) > 50:
                     raise AskError("at most 50 elements per report")
                 row = client.element(element, number)
-                names.append(f"{element[:-1]} {number} "
-                             f"({cut(row.get('short_label') or row.get('name'), 60)})")
+                called = " ".join(str(row[key]) for key in
+                                  ("short_label", "name") if row.get(key))
+                names.append(f"about {element[:-1]} {number}: "
+                             + (eln_work._full(called) or "no name"))
         if not tags:
             raise AskError("name samples or reactions by id")
         if kind.startswith("reaction_list") \
@@ -745,7 +747,7 @@ def plan_report(client: "eln_api.Client", fields: dict) -> Any:
         steps=[eln_work.Step("POST", "/api/v1/reports", body,
                              "report.create")],
         lines=[f"make the report {name!r} ({kind.replace('_', ' ')}) and keep "
-               "it in the notebook", "about: " + ", ".join(names),
+               "it in the notebook", *names,
                "the server sends this account a message when it is ready"])
 
 

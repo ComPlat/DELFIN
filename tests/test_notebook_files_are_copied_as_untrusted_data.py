@@ -395,18 +395,76 @@ def test_a_stored_report_is_a_request_for_a_person(desk):
             eln_files.plan_report(desk.client, bad)
 
 
+def test_the_person_approving_a_report_reads_every_name_in_full(desk):
+    name = "x" * 300 + " \u202eend\x1b[2K\nsecond line"
+    desk.fake.samples[0]["name"] = name
+    number = desk.fake.samples[0]["id"]
+    plan = eln_files.plan_report(desk.client, {"name": "December",
+                                               "samples": [number]})
+    line = plan.lines[1]
+    assert "x" * 300 in line and line.endswith("second line")
+    assert "<U+202E>" in line and "<U+001B>" in line and line.isprintable()
+
+
+def test_a_redirect_saves_nothing_and_keeps_the_token(desk):
+    """The real transport against two servers on this machine."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    asked = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    other = HTTPServer(("127.0.0.1", 0), Other)
+
+    class Moved(Other):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location",
+                             f"http://localhost:{other.server_port}/x")
+            self.end_headers()
+
+    moved = HTTPServer(("127.0.0.1", 0), Moved)
+    for server in (other, moved):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = eln_api.Client(f"http://127.0.0.1:{moved.server_port}",
+                                lambda _name: "placeholder")
+        with pytest.raises(eln_api.ClientError, match="redirects"):
+            eln_files._fetch(client, "GET", "/api/v1/attachments/1")
+    finally:
+        for server in (other, moved):
+            server.shutdown()
+            server.server_close()
+    assert asked == []
+
+
 def test_an_approved_report_is_sent_once_from_the_stored_call(
         desk, tmp_path, monkeypatch):
     """What ``eln_send`` does: the call is taken from the request, the plan is
     built again and has to fit the approval."""
-    from delfin.lab import eln_work, eln_write
     from delfin.agent import trust_store
+    from delfin.lab import eln_probe, eln_work, eln_write
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DELFIN_LAB_DIR", str(tmp_path / "lab"))
     monkeypatch.setenv("DELFIN_PERSON", "alice")
     trust_store.forget_cached_keys()
     call = {"action": "create_report",
             "fields": {"name": "December", "samples": [11]}}
+    plan = eln_files.plan_report(desk.client, call["fields"])
+    with pytest.raises(eln_write.WriteRefused) as early:
+        eln_work.submit(desk.client, plan)
+    assert early.value.code == "refused_shape_unverified"
+    # From here on as if the shape were listed and a probe had captured it.
+    monkeypatch.setitem(eln_api.UNVERIFIED, "report.create", "a report")
+    monkeypatch.setattr(eln_probe, "verified", lambda shape, dirs=None: {
+        "date": "", "request_keys": sorted(plan.steps[0].body)})
     token = eln_write.CURRENT_CALL.set(("eln_change", call))
     try:
         with pytest.raises(eln_write.WriteRefused) as filed:
