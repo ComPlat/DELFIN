@@ -58,9 +58,9 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from . import eln_api, eln_write, store
+from . import eln_api, eln_release, eln_write, store
 from . import audit as _audit
 
 #: The document this module writes, and the format it declares. A separate
@@ -391,11 +391,14 @@ def sequence_digest(requests: list, server: str = "") -> str:
     upload document still named A -- so the person's approval was silently
     for a different machine than the one that received the elements.
     """
-    blob = json.dumps([eln_api.display_url(server),
+    return eln_release.digest_of(_sequence_text(requests, server))
+
+
+def _sequence_text(requests: list, server: str) -> str:
+    return json.dumps([eln_api.display_url(server),
                        [[r.get("method"), r.get("path"), r.get("body")]
                         for r in requests or []]],
                       sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _with_check(doc: dict, run_id: str, client) -> dict:
@@ -713,7 +716,7 @@ def _send_all(client, doc: dict, run_id: str, *, approval: str,
     """
     done = {"sent": 0}
 
-    def call() -> dict:
+    def call(release: Any) -> dict:
         for req in doc["requests"]:
             if req["key"] in (doc.get("created") or {}):
                 continue                    # a stopped upload continues here
@@ -731,6 +734,7 @@ def _send_all(client, doc: dict, run_id: str, *, approval: str,
             try:
                 answer = client.send_approved(req["method"], req["path"],
                                               digest=doc["digest"],
+                                              release=release,
                                               body=req["body"])
             except Exception as exc:        # noqa: BLE001 - reported, not hidden
                 # The request may or may not have reached the server. The
@@ -760,7 +764,9 @@ def _send_all(client, doc: dict, run_id: str, *, approval: str,
         return done
 
     eln_write.send_with_approval(client, call, approval=approval,
-                                 digest_=doc["digest"], person=person)
+                                 text=_sequence_text(doc["requests"],
+                                                     client.base_url),
+                                 person=person)
     return done
 
 

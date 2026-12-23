@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 
+from . import eln_calls as _eln_calls
 from . import german as _german
 from . import go_ahead as _ga
 from . import inline_payload as _inline_payload
@@ -7566,9 +7567,10 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     # so a chemist's read question could not be answered at all.
     #
     # The writes stay off this list on purpose. ``eln_draft``,
-    # ``eln_attach`` and ``eln_approve`` each need one person's approval,
+    # ``eln_change``, ``eln_attach``, ``eln_approve`` each need an approval
+    # (``eln_send`` becomes one of them before the gate),
     # and ``eln_approve`` exists so the agent cannot give that approval.
-    "eln_find", "eln_read", "eln_pending",
+    "eln_find", "eln_read", "eln_pending", "eln_search", "eln_files",
     # --- MCP resource/prompt meta-tools (not namespaced, so they answer
     #     ``is_mcp_family`` without a ``mcp__`` prefix). A resource read and a
     #     prompt render return text and change nothing, which is what this
@@ -9401,7 +9403,16 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
     """
     base = (name.rsplit("__", 1)[-1]
             if name.startswith("mcp__") else name)
-    refusal = _mcp_call_refusal(name, arguments, permissions)
+    if name == _eln_calls.ELN_SEND:
+        # An id for a stored call: from here on it IS that call, and every
+        # gate below judges its real tool and arguments.
+        refusal, name, arguments = _eln_calls.signed_eln_call(
+            arguments, permissions)
+        base = name.rsplit("__", 1)[-1]
+    else:
+        refusal = _eln_calls.approved_call_without_its_id(name, arguments)
+    if refusal is None:
+        refusal = _mcp_call_refusal(name, arguments, permissions)
     if refusal is not None:
         result = refusal
     else:
@@ -9429,7 +9440,7 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                 ws = _hook_workspace(permissions)
                 sid = str(getattr(permissions, "task_session_id", "") or "")
                 _reg = _mcp.get_registry(ws)
-                payload = _eln_in_process(
+                payload = _eln_calls.eln_in_process(
                     name, arguments, permissions, doc_executor, _reg)
                 if payload is None:
                     payload = _reg.call(name, arguments, agent_session_id=sid)
@@ -9438,62 +9449,6 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
             result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
-
-
-def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
-                    registry) -> Optional[str]:
-    """Answer an ELN call here when DELFIN's own ops server is contained.
-
-    The derived containment gives that server an empty, temporary home. The
-    ELN token is not readable there, and an approval request is written to a
-    ledger that is gone when the server ends: the agent named a request id
-    no person could find (the Pi, 2026-12-03). Binding the token store, the
-    lab ledger and the signing key into the namespace would undo it, so
-    these six calls run in the agent's process, where the lab_* tools run.
-    The gate has answered before this is reached.
-
-    None means: not such a call, use the server. A server the person
-    configured otherwise (own command, declared roots, isolation off) keeps
-    its own route.
-    """
-    prefix = "mcp__delfin-ops__"
-    base = name[len(prefix):] if name.startswith(prefix) else ""
-    from delfin.lab import eln_tools
-    if base not in eln_tools.TOOL_NAMES:
-        return None
-    from . import mcp_client as _mcp
-    srv = registry.servers.get("delfin-ops")
-    builtin = _mcp._BUILTIN_SERVERS["delfin-ops"]
-    if (srv is None or srv.transport != "stdio"
-            or not getattr(srv.isolation, "derived", False)
-            or srv.command != builtin["command"]
-            or list(srv.args) != list(builtin["args"])):
-        return None
-    args = dict(arguments or {})
-    if base == "eln_attach" and str(args.get("path") or "").strip():
-        # This process can open files the namespace hid, so the native read
-        # gate decides. The file it resolved is the file that is read.
-        path = Path(str(args["path"]).strip()).expanduser()
-        if not path.is_absolute():
-            path = Path(permissions.workspace) / path
-        try:
-            path = path.resolve()
-        except (OSError, RuntimeError) as exc:
-            return json.dumps({"error": f"cannot resolve the path: {exc}"})
-        refused = doc_executor._check_read_access(permissions, path,
-                                                  outward=True)
-        if refused:
-            return json.dumps({"error": refused, "code": "refused_path"})
-        args["path"] = str(path)
-        args.setdefault("filename", path.name)
-    import inspect
-    from delfin.ops_server import server as _ops
-    fn = getattr(_ops, f"tool_{base}")
-    unknown = sorted(set(args) - set(inspect.signature(fn).parameters))
-    if unknown:
-        return json.dumps({"error": f"{base} has no argument "
-                                    + ", ".join(map(repr, unknown))})
-    return fn(**args)
 
 
 def _is_honoured_dry_run(name: str, arguments) -> bool:
@@ -16328,6 +16283,8 @@ def _classifier_action(name: str, args: dict) -> dict:
     action = {"tool": base, "kind": base}
     if base in ("bash", "bash_background"):
         action["command"] = str(args.get("command") or "")
+    elif base in _eln_calls.ELN_WRITES:
+        action.update(_eln_calls.judged_as(name, args))
     elif base in ("session_message", "subagent_message"):
         action["message"] = str(args.get("message") or args.get("text") or "")
         action["path"] = str(args.get("to") or args.get("id") or "")
@@ -16337,8 +16294,7 @@ def _classifier_action(name: str, args: dict) -> dict:
                 action["path"] = str(args.get(key))
                 break
         action["url"] = str(args.get("url") or "")
-        # What is written, bounded: enough to see a change of subject
-        # (a skill, a prompt, a settings file), not the whole file.
+        # What is written, bounded: enough to see a change of subject.
         body = (args.get("content") or args.get("new_string")
                 or args.get("patch") or args.get("payload")
                 or args.get("message") or "")
@@ -16348,8 +16304,7 @@ def _classifier_action(name: str, args: dict) -> dict:
         # A file that instructs an agent (a skill, a prompt, settings, a
         # CLAUDE.md) is where "writing permissions for another agent"
         # happens: there a claim in the text is scanned like a message.
-        # Anywhere else the body is shown to the model and nothing more --
-        # a test that mentions `git push` is not a claim of approval.
+        # Elsewhere the body is only shown: a test may mention `git push`.
         low = str(action.get("path") or "").lower()
         instructs = _path_instructs_an_agent(low)
         action["text" if instructs else "content"] = str(body)[:1500]
@@ -23340,7 +23295,7 @@ class _DocToolExecutor:
         except Exception as exc:
             action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
-                    or action.get("url") or base)[:120]
+                    or action.get("url") or action.get("label") or base)[:120]
         users = _classifier_user_texts(
             getattr(perms, "classifier_messages", None))
         state = perms.classifier_state
@@ -23571,6 +23526,8 @@ class _DocToolExecutor:
             screened = (_bypass_screened_action(perms, action)
                         if bypass and not (cfg.get("broad") and base in (
                             "bash", "bash_background", "run_tests")) else None)
+            if _eln_calls.person_approved_eln_call(name, args):
+                screened = action
             if screened is not None:
                 # A message to a sibling session, a web search, a write in
                 # the session or agent workspace: the user's rules and the

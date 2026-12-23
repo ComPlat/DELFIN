@@ -55,11 +55,16 @@ ELN_SKILLS = (
     "eln-take-over-scheme",
     "eln-move-elements",
     "eln-find-elements",
+    "eln-everyday-work",
+    "eln-linked-entries",
+    "eln-other-elements",
 )
 
 #: Every name the specialist may call (delfin.lab.eln_tools.TOOL_NAMES).
 ELN_TOOLS = frozenset({"eln_find", "eln_read", "eln_pending", "eln_draft",
-                       "eln_approve", "eln_attach"})
+                       "eln_approve", "eln_attach", "eln_change",
+                       "eln_send", "eln_search", "eln_files",
+                       "eln_download"})
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +97,8 @@ def test_each_eln_skill_names_its_tools_and_its_approval():
         named = {t for t in ELN_TOOLS if t in body}
         assert named, f"{name}.md names no eln_* tool call"
         if name in ("eln-create-sample", "eln-attach-analysis",
-                    "eln-take-over-scheme"):
+                    "eln-take-over-scheme", "eln-move-elements",
+                    "eln-everyday-work", "eln-other-elements"):
             # A writing procedure must carry the person's command
             # verbatim -- it is the refusal's own text, not prose.
             assert "delfin-agent eln approve" in body, (
@@ -101,11 +107,12 @@ def test_each_eln_skill_names_its_tools_and_its_approval():
     find = (SKILLS / "eln-find-elements.md").read_text(encoding="utf-8")
     for fact in ("eln_find", "collection", "population", "has_analysis"):
         assert fact in find, f"eln-find-elements.md never mentions {fact}"
-    # The move procedure's honesty: the route gate allowlists no move or
-    # share write, and the skill must say so instead of improvising one.
+    # Moving has a tool; sharing has no route, and the skill must say so
+    # instead of improvising one.
     move = (SKILLS / "eln-move-elements.md").read_text(encoding="utf-8")
-    assert "no route" in move.lower() or "cannot move" in move.lower(), (
-        "eln-move-elements.md must state that no route for a move exists")
+    assert "move_to_collection" in move
+    assert "no route" in move.lower(), (
+        "eln-move-elements.md must state that sharing has no route")
 
 
 def test_the_skill_tool_loads_an_eln_skill_by_name():
@@ -240,7 +247,7 @@ def test_following_find_elements_answers_through_the_product(eln):
     out = json.loads(eln_tools.execute(
         "eln_find",
         {"element": "samples", "collection": "Synthesis 2026",
-         "_transport": fake.send}))
+         "in_full": True, "_transport": fake.send}))
     assert "error" not in out, out
     assert out["collection"]["label"] == "Synthesis 2026"
     # FakeELN: five samples, one of them in the other collection.

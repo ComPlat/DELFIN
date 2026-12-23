@@ -650,6 +650,9 @@ def _build_prompt(action: dict, context: dict, rules) -> str:
         val = action.get(key)
         if val:
             lines.append(f"- {key}: {val}")
+    if action.get("effect"):
+        # Written by DELFIN from the tool it runs, never by the agent.
+        lines.append(f"- effect, stated by DELFIN: {action['effect']}")
     # B5: for a session_message the model needs the STRUCTURED context the
     # wave-18 stops lacked: what kind of message this is (keyed on the
     # first line only) and whether the recipient is a partner the user's
