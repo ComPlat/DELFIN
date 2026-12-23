@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections.abc import Sequence
 from pathlib import Path
 
 __all__ = [
@@ -55,9 +57,11 @@ __all__ = [
     "REQUIRED_SECTIONS",
     "changed_fields",
     "check_existing_record",
+    "declared_run",
     "freeze_manifest",
     "manifest_from_file",
     "manifest_hash",
+    "run_mismatches",
     "validate_manifest",
 ]
 
@@ -394,6 +398,91 @@ def check_existing_record(out_dir: Path, manifest: dict,
         raise ManifestError(_mismatch_message(digest, recorded, data,
                                               manifest))
 
+
+def declared_run(manifest: dict) -> dict:
+    """What the manifest declares the run must use: seeds and operators.
+
+    The declaration drives the run instead of standing beside it.
+    ``comparison.initial_candidates`` are the molecules the search starts
+    from and ``comparison.operators`` are the edits it may make. Measured
+    before this existed: a manifest declaring xTB measurements and two
+    operators accompanied a run that scored QED from four hard-coded seeds,
+    and the record attested to that manifest anyway.
+    """
+    comparison = manifest.get("comparison") or {}
+    return {
+        "seeds": [str(s) for s in (comparison.get("initial_candidates") or [])],
+        "operators": [str(o) for o in (comparison.get("operators") or [])],
+    }
+
+
+def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
+                   operators: Sequence[str] | None) -> list[str]:
+    """Every way a command line contradicts its manifest, named by field.
+
+    Checked here, because a reader can check each one mechanically:
+
+    * ``comparison.random_seeds`` -- the run's ``--seed`` must be one of
+      the declared seeds: a campaign that declares three and is run on a
+      fourth is a different experiment.
+    * ``comparison.operators`` -- every operator the command line asks for
+      must be declared.
+    * ``chemical_domain.seed_structure`` -- must be among
+      ``comparison.initial_candidates``, the molecules the run starts from.
+    * ``measurement.method_version`` and ``objective.formula`` -- together
+      they must name the measurement the oracle performs: every word of the
+      oracle's name has to appear in one of them. ``--oracle qed`` under a
+      manifest declaring ``xtb-6.7.1/gfn2`` and ``-homo_lumo_gap_ev`` is
+      the case this refuses, and the case that was measured as admitted.
+
+    NOT checked, and deliberately not pretended: the prose declarations
+    (pruning rule, aggregation rule, audit protocol) have no
+    machine-readable counterpart in a run record, and the budget section
+    declares its accounting in words rather than a number, so ``--budget``
+    cannot be bound to it. Those fields still need a reader.
+    """
+    problems: list[str] = []
+    comparison = manifest.get("comparison") or {}
+    domain = manifest.get("chemical_domain") or {}
+    measurement = manifest.get("measurement") or {}
+    objective = manifest.get("objective") or {}
+
+    seeds_declared = [s for s in (comparison.get("random_seeds") or [])
+                      if isinstance(s, int) and not isinstance(s, bool)]
+    if rng_seed not in seeds_declared:
+        problems.append(
+            f"comparison.random_seeds declares {seeds_declared} and the run "
+            f"was started with --seed {rng_seed}")
+
+    declared_operators = [str(o) for o in (comparison.get("operators") or [])]
+    for name in operators or []:
+        if str(name) not in declared_operators:
+            problems.append(
+                f"comparison.operators does not declare {str(name)!r} "
+                f"(declared: {declared_operators})")
+
+    structure = domain.get("seed_structure")
+    structures = ([structure] if isinstance(structure, str)
+                  else list(structure or []))
+    starting = declared_run(manifest)["seeds"]
+    for smiles in structures:
+        if str(smiles) not in starting:
+            problems.append(
+                f"chemical_domain.seed_structure {str(smiles)!r} is not among "
+                f"comparison.initial_candidates {starting}")
+
+    words = [w for w in re.split(r"[^a-z0-9]+", str(oracle).lower()) if w]
+    named = (f"{measurement.get('method_version', '')} "
+             f"{objective.get('formula', '')}").lower()
+    missing = [w for w in words if w not in named]
+    if missing:
+        problems.append(
+            f"measurement.method_version "
+            f"{measurement.get('method_version')!r} and objective.formula "
+            f"{objective.get('formula')!r} do not name the measurement the "
+            f"run performed (--oracle {oracle}): "
+            f"{', '.join(missing)} appears in neither")
+    return problems
 
 def _mismatch_message(digest: str, recorded, stored, live: dict) -> str:
     """The refusal text: hash mismatch plus the fields that moved.

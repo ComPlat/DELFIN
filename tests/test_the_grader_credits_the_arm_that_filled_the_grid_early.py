@@ -49,11 +49,16 @@ EARLY = [_entry((0, 0), 1.0, 25), _entry((0, 1), 1.0, 25),
 LATE = [_entry((0, 0), 1.0, 40), _entry((0, 1), 1.0, 60),
         _entry((1, 0), 1.0, 80), _entry((1, 1), 1.0, 100)]
 
-# Hand-computed trapezoids over [0, 100], curve from (0, 0.0):
-#   early: (0,0)->(25,1) = 12.5, then 75*1.0 = 75.0        total 78.125
+# Hand-computed trapezoids over [0, 100], curve from (0, 0.0). The four
+# early entries share budget 25, so the curve has ONE point there, at the
+# QD-score the archive had reached by that budget (1.0) -- an entry is the
+# state at its budget, not a step of its own. Until 2026-12-23 the grader
+# integrated them as four points and earned 78.125, the number this file
+# pinned while the hand computation beside it already said 87.5.
+#   early: (0,0)->(25,1) = 12.5, then 75*1.0 = 75.0         total 87.5
 #   late:  8 + 18 + 32 + 48 (segments [0,40],[40,60],[60,80],[80,100])
 #                                                  total 42.5
-EARLY_AUC = 78.125
+EARLY_AUC = 87.5
 LATE_AUC = 42.5
 
 
@@ -64,7 +69,7 @@ def test_an_archive_filled_early_beats_one_filled_late_with_equal_terminal(tmp_p
     the grader does not exist there. On the branch it asserts the hand-
     written trapezoids above: 78.125 vs 42.5, both with qd_score 1.0. A
     terminal-value-only report cannot tell these two archives apart; the
-    area can, and gives the early arm 78.125/100 of the maximum possible
+    area can, and gives the early arm 87.5/100 of the maximum possible
     area against the late arm's 42.5/100.
     """
     from delfin.chemdarwin.qdscore import grade

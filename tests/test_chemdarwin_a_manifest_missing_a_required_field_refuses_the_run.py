@@ -44,7 +44,7 @@ BASE = {
         "rejection_rules": ["drop charges outside charge_limits"],
     },
     "measurement": {
-        "method_version": "xtb-6.7.1/gfn2",
+        "method_version": "rdkit-2025.03/qed",
         "settings": {"gfn": 2, "accuracy": 1.0},
         "solvent": "none",
         "convergence_checks": ["scf_residual_below_1e-6"],
@@ -65,7 +65,7 @@ BASE = {
         "tie_rule": "lower free energy wins; equal: SMILES order",
     },
     "objective": {
-        "formula": "-homo_lumo_gap_ev",
+        "formula": "qed",
         "nature": "measured",
         "proxies": [],
         "units": "dimensionless",
@@ -76,7 +76,7 @@ BASE = {
     "comparison": {
         "arms": ["ga", "random"],
         "initial_candidates": ["CCO", "c1ccccc1"],
-        "random_seeds": [1, 2, 3],
+        "random_seeds": [1, 2, 3, 5],
         "operators": ["mutation:oh_to_nh2", "crossover:biaryl"],
         "hyperparameters": {"population": 8},
         "primary_endpoint": "best_score_after_budget",
