@@ -63,15 +63,19 @@ import json
 import os
 import re
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import builder_proof, friction, holdscan, stages, stall_reader, startable, wave
+from . import (builder_proof, friction, holdscan, landing_state, stages,
+               stall_reader, startable, wave)
 from ..state_file import StateFileUnreadable, read_json
 
-PROMPT_MARKER = "[swarm-guard]"
+# The marker the tick's installed entries carry (see ``guard_install``). It
+# lives there, with the installers that write it; re-exported here because
+# ``scheduler_daemon.SWARM_GUARD_ENTRY_PREFIX`` and the parity tests read it
+# as ``guard.PROMPT_MARKER``.
+from .guard_install import PROMPT_MARKER  # noqa: F401
 
 #: The envelope the tick holds the host inside, and why these numbers.
 #:
@@ -1275,6 +1279,16 @@ def _tick(start_tasks: bool) -> dict:
     # never reported the second time -- its key stayed in the state and
     # deduplicated it forever.
     did["stalls"] = raise_stalls(found, st.setdefault("stalls", {}))
+    # A refused landing is a wave that will not move again on its own: the
+    # stage has exhausted its resumes of the lander (or is holding it for a
+    # person), the member is dead, and the harness's result file sits unread.
+    # Same call-every-tick contract as raise_stalls: the pass that clears the
+    # last refusal is the only pass that can forget its key, so a refusal
+    # that recurs -- after new commits, or with different findings on the
+    # same head -- raises again instead of being deduplicated for ever.
+    did["landing_refusals"] = landing_state.raise_refusals(
+        landing_state.refused_landings(now=_now()),
+        st.setdefault("landings", {}), _attention)
     did["friction"] = _ledger(lim)
     did["rework"] = _rework_wave_starts()
     _save(st)
@@ -1751,40 +1765,30 @@ def store_unreadable() -> bool:
     return False
 
 
-# -- the scheduler entry -------------------------------------------------------------
+# -- the tick as an installed service / scheduler entry ------------------------------
+# Extracted to ``guard_install`` (2026-12-14) under the module-size ratchet.
+# Re-exported here so ``mcp_server.h_guard_install`` and the tests that patch
+# ``guard._systemctl`` / ``guard.UNIT`` keep working unchanged.
 
-def install_entry(every_minutes: int = 1) -> dict:
-    """Add (or replace) the guard's interval entry in the schedule the
-    daemon runs. Idempotent; other entries stay as they are."""
-    from delfin.agent.scheduler import Scheduler
-    every = int(every_minutes) * 60
-    if every < 60:
-        raise ValueError("every_minutes must be >= 1")
-    sched = Scheduler(path=Path.home() / ".delfin" / "cron.json")
-    remove_entry(sched)
-    root = wave.root()
-    root.mkdir(parents=True, exist_ok=True)
-    entry = sched.schedule_interval(every_seconds=every,
-                                    prompt=f"{PROMPT_MARKER} tick of every wave, deterministic",
-                                    reason="swarm guard, installed by the user",
-                                    workspace=str(root))
-    return {"id": entry.id, "every_seconds": every}
+from . import guard_install  # noqa: E402
+from .guard_install import (  # noqa: E402,F401
+    UNIT, _q, _systemctl, _unit_dir, install_entry, remove_entry, unit_text)
 
 
-def remove_entry(sched=None) -> bool:
-    from delfin.agent.scheduler import Scheduler
-    sched = sched or Scheduler(path=Path.home() / ".delfin" / "cron.json")
-    removed = False
-    for ent in list(sched.list_entries()):
-        if PROMPT_MARKER in ent.prompt:
-            sched.delete(ent.id)
-            removed = True
-    return removed
+def install_unit(every_s: int = 60) -> dict:
+    """See :func:`guard_install.install_unit`. A wrapper, not a re-export, so
+    that ``guard._systemctl`` -- the seam the existing tests patch -- keeps
+    deciding which systemctl runs."""
+    return guard_install.install_unit(every_s, systemctl=_systemctl)
 
 
-# -- the tick as a loop and as a service ----------------------------------------------
+def remove_unit() -> bool:
+    """See :func:`guard_install.remove_unit` (same seam rule as
+    :func:`install_unit`)."""
+    return guard_install.remove_unit(systemctl=_systemctl)
 
-UNIT = "delfin-wave-tick.service"
+
+# -- the tick as a loop ---------------------------------------------------------------
 
 
 def _say(line: str) -> None:
@@ -1824,97 +1828,3 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
         if ticks and n >= ticks:
             return n
         sleep(every_s)
-
-
-def _unit_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "systemd" / "user"
-
-
-def _q(text: str) -> str:
-    """One systemd word: quoted, with % written as %%."""
-    return '"' + str(text).replace("%", "%%").replace('"', '\\"') + '"'
-
-
-def unit_text(every_s: int = 60, python: str = "") -> str:
-    """The user service that runs ``wave tick --every`` from the harness (or
-    the installed DELFIN when none is configured)."""
-    cfg = wave.settings()
-    harness = str(cfg.get("harness") or "")
-    env = ["PYTHONUNBUFFERED=1"]
-    if harness:
-        env.append("PYTHONPATH=" + str(Path(harness).expanduser()))
-    argv = [python or sys.executable, "-P", "-W", "ignore", "-m", "delfin.agent.cli",
-            "swarm", "wave", "tick", "--every", str(int(every_s))]
-    return "\n".join([
-        "[Unit]",
-        "Description=DELFIN waves: the tick (start, advance, record, guard)",
-        "",
-        "[Service]",
-        "Type=simple",
-        "WorkingDirectory=" + str(wave.root()).replace("%", "%%"),
-        *("Environment=" + _q(e) for e in env),
-        "ExecStart=" + " ".join(_q(a) for a in argv),
-        "Restart=on-failure",
-        "RestartSec=30",
-        "Nice=10",
-        "IOSchedulingClass=idle",
-        "NoNewPrivileges=yes",
-        "",
-        "[Install]",
-        "WantedBy=default.target",
-        "",
-    ])
-
-
-def _systemctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
-
-
-def install_unit(every_s: int = 60) -> dict:
-    """Write the user service, enable and start it (idempotent: a running
-    one is restarted on the new text). Raises WaveError where the host has
-    no systemd user manager; ``wave tick --every`` runs anywhere."""
-    if int(every_s) < 10:
-        raise ValueError("every_s must be >= 10")
-    try:
-        probe = _systemctl("show-environment")
-    except (OSError, subprocess.SubprocessError) as exc:
-        probe = None
-        why = f"{type(exc).__name__}"
-    else:
-        why = (probe.stderr or "").strip()[:200]
-    if probe is None or probe.returncode != 0:
-        raise wave.WaveError(f"no systemd user manager here ({why}); run "
-                             "`delfin-agent swarm wave tick --every 60` under any supervisor, "
-                             "or `wave guard install` for the scheduler daemon")
-    path = _unit_dir() / UNIT
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = unit_text(every_s)
-    changed = not path.exists() or path.read_text() != text
-    path.write_text(text)
-    wave.root().mkdir(parents=True, exist_ok=True)
-    _systemctl("daemon-reload")
-    on = _systemctl("enable", "--now", UNIT)
-    if changed:
-        _systemctl("restart", UNIT)
-    active = _systemctl("is-active", UNIT).stdout.strip()
-    return {"unit": str(path), "every_s": int(every_s), "active": active,
-            "error": (on.stderr or "").strip()[:200] if on.returncode else ""}
-
-
-def remove_unit() -> bool:
-    """Stop, disable and delete the user service. True when one was there."""
-    path = _unit_dir() / UNIT
-    if not path.exists():
-        return False
-    try:
-        _systemctl("disable", "--now", UNIT)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    path.unlink()
-    try:
-        _systemctl("daemon-reload")
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return True
