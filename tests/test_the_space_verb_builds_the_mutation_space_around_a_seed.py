@@ -568,7 +568,7 @@ def test_the_same_source_twice_is_refused_rather_than_counted_twice(tmp_path):
     assert "more than once" in str(refusal.value)
 
 
-def test_the_sources_are_there_when_the_library_is_reached_first():
+def test_the_sources_are_there_when_the_library_is_reached_first(tmp_path):
     """Importing this module alone must offer the shipped sources.
 
     The registry is filled by import side effect. Measured before the fix:
@@ -587,8 +587,11 @@ def test_the_sources_are_there_when_the_library_is_reached_first():
         "source = get_source(names[0])\n"
         "print(len(names), source.name)\n"
     )
+    from conftest import child_env
+
     done = subprocess.run([sys.executable, "-c", probe],
-                          capture_output=True, text=True, timeout=300)
+                          capture_output=True, text=True, timeout=300,
+                          env=child_env(tmp_path))
     assert done.returncode == 0, done.stderr
     count, first = done.stdout.split()
     assert int(count) >= 2
