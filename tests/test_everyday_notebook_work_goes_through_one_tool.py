@@ -426,3 +426,28 @@ def test_what_is_odd_or_missing_is_said_before_the_approval(lab):
         lab, reactants=[{"smiles": "CCO"}],
         products=[{"smiles": "CCOC(=O)c1ccccc1", "real_amount": "300 mg"}])))
     assert "no amount given" in said and "ABOVE 100 %" in said
+
+
+@pytest.mark.parametrize("answer, granted", [
+    ("yes", True), ("ja", True), ("", False), ("no", False), (None, False)])
+def test_the_person_reads_the_changes_before_the_grant(
+        lab, monkeypatch, capsys, answer, granted):
+    """``None``: nobody is there to answer."""
+    from delfin.lab import eln_cli, store
+    rid = lab.call(action="update_sample", id=11,
+                   fields={"location": "shelf B4"})["request_id"]
+
+    def status():
+        return store.snapshot()["eln_writes"][rid]["status"]
+
+    def typed(*_):
+        seen = capsys.readouterr().out
+        assert "shelf B4" in seen and FAKE_URL in seen
+        assert status() == "pending"
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("builtins.input", typed)
+    assert eln_cli.main(["approve", rid]) == (0 if granted else 1)
+    assert status() == ("granted" if granted else "pending")

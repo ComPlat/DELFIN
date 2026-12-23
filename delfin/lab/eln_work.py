@@ -336,8 +336,7 @@ def _full(value: Any) -> str:
     A character that shows nothing or moves the cursor (a terminal escape, a
     change of text direction) is written out as its code.
     """
-    return "".join(c if c.isprintable() else f"<U+{ord(c):04X}>"
-                   for c in " ".join(str(value).split()))
+    return eln_write.visible(value)
 
 
 def _point(text: Any) -> str:
