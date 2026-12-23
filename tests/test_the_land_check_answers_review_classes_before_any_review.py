@@ -9,8 +9,9 @@ from the product entry the land stage runs (``landcheck.run``) -- its blocking
                     bundle moved that string to another module (PR #1375).
 2. ``git-identity`` a test commits in a scratch repository and names no git
                     identity: green on a host with one, red on CI (PR #1353).
-3. ``base-import``  a new test file imports, unguarded, a module the base lacks,
-                    so on the base it cannot even be collected.
+3. ``base-import``  a NOTE: a new test file imports, unguarded, a module the
+                    base lacks, so on the base it cannot even be collected (the
+                    land check records that file red on the base itself).
 4. ``path-compare`` a NOTE (never blocking): a path compared with a guard set as
                     text, in a function that normalises neither side.
 
@@ -238,23 +239,29 @@ def test_a_commit_beside_a_shared_test_helper_is_not_judged(repo):
 
 # -- 3. a new test file the base cannot import --------------------------------
 
-def test_a_new_test_importing_a_module_the_base_lacks_is_refused(repo):
+def test_a_new_test_importing_a_module_the_base_lacks_is_a_note(repo):
     repo.change("delfin/newmod.py", "def f():\n    return 1\n")
     repo.change("tests/test_newmod.py", (
         "from delfin.newmod import f\n\n\ndef test_f():\n    assert f() == 1\n"))
     repo.commit()
-    hit = _hits(_result(repo), "tests/test_newmod.py:1 imports delfin.newmod")
-    assert hit and "except ImportError" in hit[0], hit
+    result = _result(repo)
+    notes = [f for f in result["prechecks"] if f["cls"] == "base-import"]
+    assert notes and notes[0]["file"] == "tests/test_newmod.py" \
+        and notes[0]["blocking"] is False \
+        and "except ImportError" in notes[0]["text"], result["prechecks"]
+    assert not _hits(result, "imports delfin.newmod"), result.get("findings")
 
 
-def test_a_new_name_in_an_old_module_is_refused_too(repo):
+def test_a_new_name_in_an_old_module_is_a_note_too(repo):
     repo.change("delfin/mod.py", "VALUE = 1\n\n\ndef decide(value):\n    return value\n\n\n"
                                  "def fresh():\n    return 2\n")
     repo.change("tests/test_fresh.py", (
         "import pytest\nfrom delfin.mod import decide, fresh\n\n\n"
         "def test_fresh():\n    assert fresh() == 2\n"))
     repo.commit()
-    assert _hits(_result(repo), "tests/test_fresh.py:2 imports delfin.mod.fresh")
+    notes = [f for f in _result(repo)["prechecks"] if f["cls"] == "base-import"]
+    assert [(n["file"], n["line"]) for n in notes] == [("tests/test_fresh.py", 2)], notes
+    assert "delfin.mod.fresh" in notes[0]["text"], notes
 
 
 def test_a_guarded_import_of_a_new_module_is_clean(repo):

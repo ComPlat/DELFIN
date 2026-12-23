@@ -20,7 +20,7 @@ gets them back in seconds instead of from a final reviewer:
     a ``[user]`` config). It passes where the host has one and fails on a CI
     runner, which has none. Helpers imported from another file are not read:
     the identity is that file's to set.
-``base-import``
+``base-import`` (a note, see :data:`BLOCKING`)
     A test file the bundle CREATES imports, at module level and unguarded, a
     ``delfin`` module (or a name of one) that the base does not have. On the
     base the file cannot be collected, so its tests never run there and
@@ -44,8 +44,12 @@ import ast
 import re
 
 #: Which classes block a landing. A class downgraded to a note is still
-#: reported in ``result["precheck_notes"]``, never dropped.
-BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": True,
+#: reported in ``result["prechecks"]`` with ``blocking`` False, never dropped.
+#: ``base-import`` is a note: the land check itself decides such a file --
+#: a collection error for a module or name the bundle adds is recorded red on
+#: the base (``land_base.absent_on_base``), and before that it was reported
+#: NOT MEASURED -- so the early hint must not refuse the landing a second time.
+BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": False,
             "path-compare": False}
 
 #: Spellings that give a scratch repository an identity.
