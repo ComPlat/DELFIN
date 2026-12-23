@@ -292,3 +292,22 @@ def test_a_reference_leaves_the_labels_alone(lab, suzuki):
     lab.do(**refer(suzuki, doi="10.9999/abc"))
     assert suzuki["user_labels"] == [7]
     assert not [w for w in lab.writes() if w[0] == "PUT"]
+
+
+def test_a_changed_text_is_shown_in_full_and_with_hidden_characters(
+        lab, plan, suzuki):
+    long = "melts at 121 °C, " * 20 + "THE END\x1b[1A"
+    out = lab.file(action="edit_research_plan", id=plan["id"], fields={
+        "edits": [{"block": plan["body"][0]["id"], "find": "112",
+                   "replace": long}]})
+    said = "\n".join(out["draft"]["changes"])
+    assert "THE END<U+001B>[1A" in said and "\x1b" not in said
+    out = lab.file(action="add_variations", id=suzuki["id"], fields={
+        "variations": [{"temperature": "90 °C", "notes": long}]})
+    assert "THE END<U+001B>[1A" in "\n".join(out["draft"]["changes"])
+
+
+def test_a_number_with_two_readings_is_refused(lab, suzuki):
+    out = lab.call(action="add_variations", id=suzuki["id"], fields={
+        "variations": [{"duration": "1,500 h"}]})
+    assert out["code"] == "refused_input" and "1,500" in out["error"]

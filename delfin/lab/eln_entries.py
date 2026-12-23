@@ -46,7 +46,6 @@ import re
 from typing import Any, Callable, Optional
 
 from . import eln_api, eln_details, eln_work, eln_write
-from .eln_details import _point
 from .eln_work import Plan, WorkError
 
 ACTIONS = ("create_entries",)
@@ -92,8 +91,6 @@ _LEDGER = "eln_batches"
 # What a person writes
 # ---------------------------------------------------------------------------
 
-_NUMBERS = ("amount", "real_amount", "purity", "density", "molarity",
-            "equivalent", "coefficient")
 _HOURS = {"stunde": "h", "stunden": "h", "std": "h", "std.": "h",
           "tag": "d", "tage": "d", "minute": "min", "minuten": "min",
           "woche": "w", "wochen": "w", "sekunden": "s"}
@@ -107,7 +104,7 @@ def _duration(value: Any) -> Any:
             f"duration {text!r} names no number of hours. Ask for it, or "
             "leave duration out and keep the wording in description")
     unit = _HOURS.get(got.group(2).lower(), got.group(2))
-    return f"{got.group(1).replace(',', '.')} {unit}"
+    return f"{eln_work._point(got.group(1))} {unit}"
 
 
 def _reworded(item: dict) -> tuple:
@@ -116,11 +113,10 @@ def _reworded(item: dict) -> tuple:
     if isinstance(out.get("density"), str):
         out["density"] = re.sub(r"\s*(g/m[lL]|g/cm(3|³)|kg/[lL])\s*$", "",
                                 out["density"])
-    for key in _NUMBERS:
+    for key in ("amount", "real_amount"):
         if out.get(key) is None:
             continue
-        out[key] = _point(out[key])
-        if key in ("amount", "real_amount") and isinstance(out[key], list):
+        if isinstance(out[key], list):
             if not out[key]:
                 raise WorkError(f"{key} is an empty list")
             out[key], more[key] = out[key][0], out[key][1:]
@@ -175,29 +171,6 @@ def _format(plan: Plan, fields: dict) -> None:
     elif plan.action == "add_analysis" and fields.get("text"):
         analysis = body["container"]["children"][0]["children"][0]
         analysis["extended_metadata"]["content"] = _rich(fields["text"])
-
-
-def _in_full(lines: list, fields: Any) -> list:
-    """``lines`` with every text the plan shortened written out."""
-    long: list = []
-
-    def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            node = list(node.values())
-        if isinstance(node, list):
-            for value in node:
-                walk(value)
-        elif isinstance(node, str):
-            text = " ".join(node.split())
-            if eln_work._shown(text) != text:
-                long.append((eln_work._shown(text), text))
-
-    walk(fields)
-    # The longest first: one text may be the beginning of another.
-    for short, text in sorted(set(long), key=lambda p: -len(p[1])):
-        lines = [line[:-len(short)] + text if line.endswith(short) else line
-                 for line in lines]
-    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -295,9 +268,6 @@ def _check_reaction(client: Any, more: list) -> list:
             _agree(what, (str(item[key]), have),
                    (f"{entry['equivalent']:g} "
                     + ("yield" if group == "products" else "equiv"), wanted))
-        if (group == "products" and base and have is not None
-                and have > base * (entry["coefficient"] or 1) * 1.0001):
-            lines.append(f"{what}: the isolated amount is above 100 % yield")
     return lines
 
 
@@ -309,24 +279,6 @@ def _called(item: Any, client: Any) -> str:
     if str(item).isdigit():
         return repr(eln_work._label(client.element("samples", int(item))))
     return repr(str(item))
-
-
-def _left_empty(plan: Plan, more: list, client: Any) -> list:
-    """The amounts nobody gave, by name."""
-    if plan.action != "create_reaction":
-        return []
-    body, empty, only = plan.steps[0].body["materials"], [], []
-    place: dict = {}
-    for group, item, _extra in more:
-        index = place[group] = place.get(group, -1) + 1
-        if group != "products" and body[group][index].get(
-                "target_amount_value") is None:
-            known = isinstance(item, dict) and item.get("equivalent")
-            (only if known else empty).append(_called(item, client))
-    return ([f"no amount for {', '.join(empty)}; it stays empty"]
-            if empty else []) + (
-        [f"only the equivalent for {', '.join(only)}, no mass or volume"]
-        if only else [])
 
 
 # ---------------------------------------------------------------------------
@@ -792,9 +744,7 @@ def build(client: Any, args: dict) -> Batch:
                     planned.rows[own] = _made(item, own, entry, number)
         shown = plan.lines + extra + ([f"{name[1]!r} {note}"] if note else [])
         batch.lines.append(head + shown[0])
-        batch.lines += [f"   - {line}" for line in
-                        _in_full(shown[1:], entry["fields"])]
-    batch.lines = [_readable(line, batch) for line in batch.lines]
+        batch.lines += [f"   - {line.strip()}" for line in shown[1:]]
     # ``_expanded`` names what hangs on an entry "<ref>: <what>".
     main = sum(": " not in p["entry"]["ref"] for p in batch.missing())
     batch.lines.insert(0, (
@@ -815,6 +765,10 @@ def build(client: Any, args: dict) -> Batch:
             batch.lines.insert(1, "SENT BEFORE, this writes them a second "
                                   f"time: {warning}")
     batch.lines += _loose_ends(client, collection["id"], names)
+    # Names and texts come from outside: nothing in them may hide a line.
+    batch.lines = [("   " if line.startswith("   ") else "")
+                   + eln_work._full(_readable(line, batch))
+                   for line in batch.lines]
     return batch
 
 
@@ -881,11 +835,7 @@ def _member(client: Any, entry: dict, ids: dict, collection: dict) -> tuple:
         lines += _check_reaction(client, items)
     plan = getattr(eln_work, action)(client, fields, collection)
     _format(plan, fields)
-    if action == "create_research_plan" and fields.get("table"):
-        # The plan names only the columns; a person approves the cells too.
-        lines += ["row: " + " | ".join("" if v is None else str(v) for v in r)
-                  for r in fields["table"]["rows"]]
-    return plan, lines + _left_empty(plan, items, client)
+    return plan, lines
 
 
 def _on_new(client: Any, entry: dict, target: int) -> Plan:

@@ -359,7 +359,8 @@ def test_what_nobody_gave_is_listed_as_empty(lab):
     said = "\n".join(lab.file(**reaction(
         {"smiles": ACID, "amount": "122 mg"},
         {"smiles": ALCOHOL, "name": "ethanol"}))["draft"]["changes"])
-    assert "no amount for 'ethanol'; it stays empty" in said
+    assert [line for line in said.split("\n")
+            if "ethanol" in line and "no amount given" in line]
 
 
 def test_a_yield_above_100_percent_is_pointed_out(lab):
@@ -367,17 +368,8 @@ def test_a_yield_above_100_percent_is_pointed_out(lab):
     args["fields"]["entries"][0]["fields"]["materials"]["products"] = [
         {"smiles": "CCOC(=O)c1ccccc1", "name": "ester",
          "real_amount": "300 mg"}]
-    assert "above 100 % yield" in "\n".join(
+    assert "ABOVE 100 %" in "\n".join(
         lab.file(**args)["draft"]["changes"])
-
-
-@pytest.mark.parametrize("given, read", [
-    ("8,1 ml", "8.1 ml"), ("0,125 g", "0.125 g"), ("1,234 g", "1,234 g"),
-    ("1.234,5 g", "1.234,5 g"), ("12,5", "12.5"), (3, 3)])
-def test_a_decimal_comma_is_read_only_where_it_can_be_nothing_else(given,
-                                                                   read):
-    from delfin.lab import eln_entries
-    assert eln_entries._point(given) == read
 
 
 # -- products, their analyses, and the next step ----------------------------
@@ -495,9 +487,20 @@ def test_the_person_sees_every_word_and_every_cell(lab):
                 "columns": ["run", "yield"], "rows": [["1", "12 %"],
                                                       ["2", None]]}}})
     said = "\n".join(lab.file(**args)["draft"]["changes"])
-    for text in (long, long + " (2)", long + " (3)", "1 | 12 %", "2 | "):
+    for text in (long, long + " (2)", long + " (3)", "1 | 12 %", "row 2: 2 |"):
         assert text in said, text
     assert "…" not in said
+    assert said.count("1 | 12 %") == 1
+
+
+def test_nothing_in_a_text_or_name_can_hide_a_line(lab):
+    """A terminal escape would let one entry overwrite what stands above."""
+    out = lab.file(action="create_entries", collection=HOME, fields={
+        "entries": [{"ref": "a", "action": "create_sample", "fields": {
+            "name": "acid\x1b[2K", "description": "dry\u202e\x1b[1A"}}]})
+    said = "\n".join(out["draft"]["changes"])
+    assert "\x1b" not in said and "\u202e" not in said
+    assert "<U+001B>[2K" in said and "<U+202E><U+001B>[1A" in said
 
 
 @pytest.mark.parametrize("change, why", [

@@ -47,7 +47,7 @@ from typing import Any
 from . import eln_api, eln_work, eln_write
 from .eln_routes import Route
 from .eln_work import (
-    Plan, Step, WorkError, _amount_text, _blocks, _DURATION, _facts,
+    Plan, Step, WorkError, _amount_text, _blocks, _DURATION, _facts, _full,
     _ids, _known, _label, _load, _moles, _number, _plain, _PLURAL, _same_root,
     _shown, amount, submit as _submit_plan, update_reaction)
 
@@ -74,18 +74,6 @@ ROUTES = (
 def gate(step: Step) -> str:
     """Why ``step`` may not be sent yet, or "" when a capture covers it."""
     return eln_write._unverified(step.shape, body=step.body)
-
-
-def _point(value: Any) -> Any:
-    """A decimal comma as a point, where it can only be one."""
-    if isinstance(value, list):
-        return [_point(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _point(v) for k, v in value.items()}
-    if not isinstance(value, str):
-        return value
-    return re.sub(r"(?<![\d.,])(0,\d+|\d+,(?:\d{1,2}|\d{4,}))(?![\d.,])",
-                  lambda m: m.group(1).replace(",", "."), value)
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +178,7 @@ def _edit_block(body: list, edit: dict) -> str:
         {key: "" if cell is None else str(cell)
          for (_, key), cell in zip(columns, row)} for row in rows]
     return f"{len(rows)} new rows in the table: " + "; ".join(
-        _shown(", ".join("" if c is None else str(c) for c in row))
+        _full(" | ".join("" if c is None else str(c) for c in row))
         for row in rows)
 
 
@@ -230,7 +218,7 @@ def _replace(value: dict, old: str, new: Any) -> str:
         if kept:
             out.append({**op, "insert": kept})
     value["ops"] = out
-    return f"text: {_shown(old)!r} becomes {_shown(new)!r}"
+    return f"text: {_full(old)!r} becomes {_full(new)!r}"
 
 
 def _columns(value: dict) -> list:
@@ -259,7 +247,7 @@ def _set_cell(value: dict, cell: Any, new: Any) -> str:
     before = str(target.get(key) or "")
     target[key] = str(new)
     return (f"table row {int(row)}, {heading}: "
-            f"{_shown(before) or 'empty'} becomes {_shown(new)}")
+            f"{_full(before) or 'empty'} becomes {_full(new)}")
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +313,6 @@ def add_variations(client: Any, element_id: int, fields: dict) -> Plan:
         if not isinstance(item, dict):
             raise WorkError("a variation is an object")
         _known(item, _VARIATION_FIELDS, "a variation")
-        item = {k: v if k == "notes" else _point(v) for k, v in item.items()}
         if item.get("variation") is not None:
             target = next((r for r in rows
                            if str(r.get("id")) == str(item["variation"])),
@@ -472,7 +459,7 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
         if item.get(key) is not None:
             row.setdefault("properties", {})[key] = {
                 "value": read(item[key]), "unit": unit}
-            said.append(f"{key} {_shown(item[key])}")
+            said.append(f"{key} {_full(item[key])}")
     equivalents: list = []
     isolated: list = []
     given = item.get("materials") or []
@@ -533,7 +520,7 @@ def _fill(row: dict, item: dict, materials: dict) -> list:
         old = str(meta.get("notes") or "").rstrip()
         meta["notes"] = f"{old}\n{item['notes']}" if old \
             else str(item["notes"])
-        said.append(f"notes: {_shown(item['notes'])}")
+        said.append(f"notes: {_full(item['notes'])}")
     return said
 
 
@@ -553,12 +540,12 @@ def _not_displayed(rows: list, item: dict, title: str) -> list:
 
 
 def _celsius(value: Any) -> float:
-    got = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)\s*(°\s?C|°\s?F|K)\s*",
+    got = re.fullmatch(r"\s*(-?\d[\d.,]*)\s*(°\s?C|°\s?F|K)\s*",
                        str(value))
     if not got:
         raise WorkError(f"temperature {value!r}: a variation holds a number "
                         "with °C, °F or K. Words such as 'RT' go into notes")
-    number, unit = float(got.group(1)), got.group(2)[-1]
+    number, unit = _number(got.group(1), "temperature"), got.group(2)[-1]
     out = {"C": number, "K": number - 273.15,
            "F": (number - 32) / 1.8}[unit]
     if out < -273.15:
@@ -567,14 +554,15 @@ def _celsius(value: Any) -> float:
 
 
 def _seconds(value: Any) -> float:
-    got = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)\s*", str(value))
+    got = re.fullmatch(r"\s*(\d[\d.,]*)\s*([A-Za-z]+)\s*", str(value))
     unit = got and (_DURATION.get(got.group(2).lower())
                     or _DURATION.get(got.group(2).lower().rstrip("s")))
     if not unit:
         raise WorkError(f"duration {value!r}: a variation holds a number with "
                         "s, min, h, d or w. Words such as 'overnight' go "
                         "into notes")
-    return float(f"{float(got.group(1)) * _SECONDS[unit]:.10g}")
+    number = _number(got.group(1), "duration")
+    return float(f"{number * _SECONDS[unit]:.10g}")
 
 
 # ---------------------------------------------------------------------------
@@ -669,15 +657,20 @@ def build(client: Any, args: dict) -> Plan:
     if len(ids) != 1:
         raise WorkError(f"{action} changes one element; give its id")
     if action == "edit_research_plan":
-        return edit_research_plan(client, ids[0], fields)
-    if action == "add_variations":
-        return add_variations(client, ids[0], fields)
-    if action == "add_literature":
+        plan = edit_research_plan(client, ids[0], fields)
+    elif action == "add_variations":
+        plan = add_variations(client, ids[0], fields)
+    elif action == "add_literature":
         element = str(args.get("element") or "").strip().lower().rstrip("s")
         if element not in _PLURAL:
             raise WorkError("element is one of " + ", ".join(_PLURAL))
-        return add_literature(client, element, ids[0], fields)
-    raise WorkError(f"action {action!r} is not one of " + ", ".join(ACTIONS))
+        plan = add_literature(client, element, ids[0], fields)
+    else:
+        raise WorkError(f"action {action!r} is not one of "
+                        + ", ".join(ACTIONS))
+    # A name from the notebook may hold an invisible character too.
+    plan.lines = [_full(line) for line in plan.lines]
+    return plan
 
 
 def submit(client: Any, plan: Plan, *, approval: str = "",
