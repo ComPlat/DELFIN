@@ -40,38 +40,54 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
-# Cancel superseded runs on the same branch/PR to save CI minutes -- but not
-# on main. There, a superseded run is not wasted work: every commit on the
-# default branch is a state somebody may check out, and the only report on
-# whether it holds is its own run. Cancelling it leaves that commit
-# unverified and says nothing about it, and with several people pushing, a
-# run that takes longer than the gap between pushes is cancelled every time,
-# so main can go a whole morning without a single completed check while the
-# run list shows nothing but "cancelled". A pull request is the other case:
-# only its latest revision is going to be merged, so superseding is exactly
-# right there and stays on.
+# Cancel superseded runs on the same branch/PR to save CI minutes -- but
+# never a RUNNING run on main. There, a run that has started is not wasted
+# work: it is the report on a state of the default branch, and with several
+# people pushing, a run that takes longer than the gap between pushes would
+# be cancelled every time if cancel-in-progress were on, so main could go a
+# whole morning without a single completed check while the run list showed
+# nothing but "cancelled". A pull request is the other case: only its
+# latest revision is going to be merged, so superseding is exactly right
+# there and stays on.
 #
-# `cancel-in-progress` is only half of it: a run that is still QUEUED is
-# cancelled by the next one to enter its group no matter what that flag
-# says, and with one runner most pushes to main sit queued behind the run
-# before them. So on main the commit itself is the group -- a run there is
-# alone in its group, waits its turn, and is never superseded. Elsewhere
-# the branch is the group, which is what makes a new revision replace the old.
-# The branch, not github.ref: a pull request's ref is refs/pull/N/merge and a
-# dispatch on the same branch has refs/heads/<branch>, so with github.ref the
-# two ran side by side on the same commit -- twice the jobs, from a runner
-# pool the whole organisation shares (20 concurrent jobs on the free plan;
-# on 2026-12-04 those duplicates kept another repository's jobs queued).
-# The head repository is part of the key, so a fork's branch never shares a
-# group with a branch of this repository that happens to have its name.
+# `cancel-in-progress` is only half of it: a run that is still PENDING in
+# its group is cancelled by the next one to enter the group no matter what
+# that flag says. Pushes to main share one group (`push-main`) with the
+# flag off, so one run is in progress and at most one waits behind it; a
+# third push replaces the waiting one. Each main commit contains the ones
+# before it, so the run that does start verifies them too, and every
+# commit had its own full run on its pull request (or batch pull request)
+# before it merged. Until 2026-12-23 each main commit was its own group
+# and every one ran: on 2026-12-22 that put 100+ runs in the queue of the
+# 20 runners the organisation shares, and a batch pull request's CI was
+# not created for 50 minutes. The merge trains read the latest COMPLETED
+# main run and skip a cancelled one, so a replaced pending run tells them
+# nothing false.
+#
+# Elsewhere the branch is the group, which is what makes a new revision
+# replace the old. The branch, not github.ref: a pull request's ref is
+# refs/pull/N/merge and a dispatch on the same branch has
+# refs/heads/<branch>, so with github.ref the two ran side by side on the
+# same commit -- twice the jobs, from a runner pool the whole organisation
+# shares (20 concurrent jobs on the free plan; on 2026-12-04 those
+# duplicates kept another repository's jobs queued). The head repository is
+# part of the key, so a fork's branch never shares a group with a branch of
+# this repository that happens to have its name (and no branch group, which
+# always has a colon, is ever `push-main`). The nightly and a dispatch on
+# main fall in that branch group, not in `push-main`: a push never replaces
+# the nightly coverage run.
 #
 # A merge-queue run is the main case, not the pull-request one: its commit
 # is what main becomes if it passes, and the queue removes or rebuilds an
 # entry itself. So it is grouped by its own commit (prefixed, so the push
 # of the same commit after the merge never shares its group) and never
 # cancelled from here.
+#
+# packaging.yml, codeql.yml, dependency-review.yml and windows-launcher.yml
+# use this group expression and this flag unchanged (with their own prefix);
+# tests/test_a_superseded_or_draft_run_takes_no_runner.py holds them to it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:

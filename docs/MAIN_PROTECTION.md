@@ -41,7 +41,7 @@ each green against an older `main`, together broke a test on `main`).
 | `container isolation (docker, podman)` | ci.yml | the agent's container backends hold their boundary |
 | `generalist toolchains (node, cargo, go)` | ci.yml | the agent's test runners for other languages run inside the cage |
 | `reference environment (py3.12, numpy 2.2)` | ci.yml | the code runs on the newer stack users install |
-| `analyze (python)`, `analyze (actions)` | codeql.yml | static analysis of the code and of the workflows |
+| `analyze (python)`, `analyze (actions)`, `analyze (javascript-typescript)` | codeql.yml | static analysis of the code, the workflows and the terminal window |
 | `dependency review` | dependency-review.yml | no dependency with a high-severity advisory is added |
 | `window and service` | tui.yml | the terminal window and the agent service it talks to |
 
@@ -63,6 +63,13 @@ request. Every push to `main`, every batch pull request (head branch
 merge-queue group, the nightly and a manual dispatch run the full suite, and the check refuses a selection on
 those events, so such a miss turns `main` red right after the merge rather
 than passing unseen.
+
+A pull request's side workflows (codeql, dependency review, packaging,
+tui, audit, Windows launcher) do no work while it is a draft and start when
+it is marked ready, as ci.yml does; a check skipped that way counts as
+passed, and a draft cannot be merged. Every one of them cancels its run on
+a pull request when a newer push arrives; on main one run is in progress
+and at most one waits (ci.yml's concurrency comment).
 
 The `code_scanning` rule additionally refuses a merge while CodeQL reports a
 new alert of severity *error* or a security alert of *high* or *critical*.
