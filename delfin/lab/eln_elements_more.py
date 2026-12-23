@@ -6,7 +6,8 @@ read from the source named in :mod:`delfin.lab.eln_element_io`:
 
 * **Cell line**: every field left out is EMPTIED, and the cell line record
   (name, source, organism, ...) is one row shared by every user of the
-  server. The route checks only that the account may READ the element, so the
+  server. An update sends that record back as it was read and never changes
+  it. The route checks only that the account may READ the element, so the
   ownership check happens here.
 * **Device**: a field left out stays, a list is replaced as a whole. The
   ``ontologies`` field is never sent.
@@ -91,7 +92,7 @@ def _cell_values(row: dict, fields: dict) -> tuple:
     return out, lines
 
 
-def _record_values(record: dict, fields: dict) -> tuple:
+def _record_values(fields: dict) -> tuple:
     """The fields of the shared record; ``(by column, lines)``."""
     out, lines = {}, []
     for key, (_, column) in _RECORD.items():
@@ -106,8 +107,7 @@ def _record_values(record: dict, fields: dict) -> tuple:
         if value == "":
             raise WorkError(f"{key} cannot be emptied from here")
         out[column] = value
-        lines.append(io.replaced(key.replace("_", " "), record.get(column),
-                                 value))
+        lines.append(f"{key.replace('_', ' ')}: {eln_work._shown(value)}")
     return out, lines
 
 
@@ -133,7 +133,7 @@ def create_cell_line(client: Any, fields: dict, collection: dict
                             f"{key} is missing")
     io.demand_own_collection(client, collection, "a cell line")
     sample, lines = _cell_values({}, fields)
-    record, more = _record_values({}, fields)
+    record, more = _record_values(fields)
     listed = io.get(client, "/api/v1/cell_lines/names/all")
     there = [r for r in listed if isinstance(r, dict)
              and r.get("name") == who["line_name"]
@@ -173,8 +173,14 @@ def create_cell_line(client: Any, fields: dict, collection: dict
 
 def update_cell_line(client: Any, element_id: int, fields: dict
                      ) -> ElementPlan:
+    shared = sorted(set(fields) & {"line_name", "source", *_RECORD})
+    if shared:
+        raise WorkError(
+            f"{', '.join(shared)} belong to the cell line record, which every "
+            "user of this server shares; a change would overwrite other "
+            "people's data, so it is not made from here")
     eln_work._known(fields, {"amount", "passage", "append_description",
-                             *_CELL_TEXT, *_RECORD}, "update_cell_line")
+                             *_CELL_TEXT}, "update_cell_line")
     row = io.load(client, "cell_line", element_id, change=True)
     io.demand_own(client, "cell_line", element_id)
     old = row.get("cellline_material")
@@ -186,12 +192,8 @@ def update_cell_line(client: Any, element_id: int, fields: dict
         raise WorkError("the cell line record holds a value this tool cannot "
                         "send back, so it is not changed from here")
     changed, lines = _cell_values(row, fields)
-    record, more = _record_values(old, fields)
-    if not lines + more:
+    if not lines:
         raise WorkError("nothing to change was given")
-    if more:
-        more.insert(0, "changes the cell line RECORD, which every user of "
-                       "this server shares:")
     sample = {**{k: row.get(k) for k in
                  (*_CELL_TEXT, "amount", "unit", "passage")}, **changed}
     if sample["passage"] is None or sample["amount"] is None \
@@ -199,19 +201,21 @@ def update_cell_line(client: Any, element_id: int, fields: dict
         raise WorkError("the server takes no update without amount and "
                         "passage, and this element has none; give both")
     sample["amount"] = io.whole(sample["amount"], "amount")
-    whole = {**{c: old.get(c) for _, c in _RECORD.values()}, **record}
+    # A record field left out would be emptied for everyone.
+    record = {column: old.get(column) for _, column in _RECORD.values()}
     body = {"cell_line_sample_id": str(element_id), **sample,
             "material_names": old["name"], "source": old["source"],
-            **{wire: whole[column] for wire, column in _RECORD.values()},
+            **{wire: record[column] for wire, column in _RECORD.values()},
             "container": eln_work._same_root(row, f"cell line {element_id}")}
     name = " ".join(filter(None, (io.label(row), old["name"])))
     return ElementPlan(
         "update_cell_line", "cell_line", name,
         [Step("PUT", "/api/v1/cell_lines", body, "cell_line.update")],
-        [f"change cell line {name!r} (id {element_id})"] + lines + more,
+        [f"change cell line {name!r} (id {element_id}); the "
+         "record all users share stays as it is"] + lines,
         element_id=element_id,
         verify=_check_cell_line(sample, {
-            "name": old["name"], "source": old["source"], **whole}))
+            "name": old["name"], "source": old["source"], **record}))
 
 
 # ---------------------------------------------------------------------------

@@ -130,8 +130,8 @@ ROUTES = _reads() + (
 )
 
 #: shape -> (verb, path, what the shape is): what ``eln_api.UNVERIFIED`` and
-#: ``eln_probe.SHAPE_ROUTES`` have to list. Without the first, the gate that
-#: asks for a capture would let the shape pass.
+#: ``eln_probe.SHAPE_ROUTES`` have to list. A shape the first does not name
+#: is refused.
 SHAPES = {
     "wellplate.create": (
         "POST", "/api/v1/wellplates",

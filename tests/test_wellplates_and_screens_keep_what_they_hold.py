@@ -101,8 +101,7 @@ def _well(plate, name):
 # -- the gate ---------------------------------------------------------------
 
 def test_a_shape_nobody_registered_is_refused_not_sent(bare, monkeypatch):
-    # `eln_write._unverified` passes a shape it has never heard of, so before
-    # the shared tables list these, submit itself has to refuse.
+    # Before the shared tables list these, submit names what is missing.
     from delfin.lab import eln_api, eln_elements, eln_write
     monkeypatch.delitem(eln_api.UNVERIFIED, "screen.create", raising=False)
     plan = eln_elements.create_screen(
@@ -339,17 +338,19 @@ def test_a_new_passage_empties_no_field(cells):
     assert {**row, "passage": 4} == before
 
 
-def test_the_shared_record_is_named_as_shared(cells):
+@pytest.mark.parametrize("field", [
+    "organism", "tissue", "disease", "cell_type", "mutation", "variant",
+    "biosafety_level", "growth_medium", "optimal_growth_temp",
+    "cryo_pres_medium", "gender", "line_description", "line_name", "source"])
+def test_the_record_all_users_share_is_not_changed(cells, field):
     lab, row = cells
-    _, said = lab.do(action="update_cell_line", id=row["id"],
-                     fields={"growth_medium": "DMEM"})
-    assert "every user of this server shares" in said
-    assert row["cellline_material"]["organism"] == "human"
-    # Someone else's record: the server keeps it and says nothing.
-    row["cellline_material"]["created_by"] = 99
-    out, _ = lab.do(confirmed=False, action="update_cell_line", id=row["id"],
-                    fields={"growth_medium": "RPMI"})
-    assert "growth_medium" in out["not_confirmed"][0]
+    before = copy.deepcopy(row["cellline_material"])
+    # Beside a change that is allowed, too: nothing of the call is filed.
+    why = lab.refused(action="update_cell_line", id=row["id"],
+                      fields={"passage": 5, field: "S2"})
+    assert field in why and "every user of this server shares" in why
+    lab.do(action="update_cell_line", id=row["id"], fields={"passage": 5})
+    assert row["cellline_material"] == before
 
 
 def test_an_existing_record_is_used_and_not_overruled(cells):

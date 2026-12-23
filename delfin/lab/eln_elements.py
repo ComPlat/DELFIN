@@ -556,8 +556,8 @@ class _Recorder:
 def _unregistered(plan: ElementPlan) -> str:
     """Why the shared tables do not cover ``plan`` yet, or ""."""
     for step in plan.steps:
-        # `eln_write._unverified` lets a shape pass that nobody declared
-        # unverified, so a missing entry has to refuse here.
+        # `eln_write._unverified` refuses this too; asked here first so the
+        # answer names the table that lacks the entry.
         if step.shape not in eln_api.UNVERIFIED:
             return f"the shape {step.shape} is not in eln_api.UNVERIFIED"
         route = eln_routes.match_route(step.method, step.path)
