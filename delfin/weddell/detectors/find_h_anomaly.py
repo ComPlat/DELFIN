@@ -165,6 +165,16 @@ TRIANGLE_BOND_MAX = 1.20
 TRIANGLE_ANG_MIN = 100.0
 TRIANGLE_K1K2_MIN = 1.70
 
+# WEDDELL_COD_RECAL (family "h"): the three clean-tail values above measured with the same rules on the
+# COD (calibration/_embedded_bands.json); the YAML override, when present, still wins.
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+    AROMATIC_OOP_TOL = _CR.recal_scalar("h_arom_oop_tol", "h", AROMATIC_OOP_TOL)
+    SP3_COLLAPSE_MIN_ANGLE = _CR.recal_scalar("h_sp3_collapse_min", "h", SP3_COLLAPSE_MIN_ANGLE)
+    METHYL_HCH_SUM_MIN = _CR.recal_scalar("h_methyl_hch_sum_min", "h", METHYL_HCH_SUM_MIN)
+except Exception:                                            # pragma: no cover
+    pass
+
 
 # ---- Geometry helpers -------------------------------------------------------
 

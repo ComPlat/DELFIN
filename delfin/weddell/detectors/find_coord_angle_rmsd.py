@@ -115,6 +115,13 @@ PER_SHAPE_FLAG: Dict[str, float] = {
     "pyramidal": 16.5,
 }
 PER_SHAPE_FLAG_DEFAULT = 20.0   # unknown shape -> ~global CCDC p80
+# WEDDELL_COD_RECAL (family "ml"): the same per-shape p95 (rounded up to 0.5) measured on the COD; a shape
+# the COD table lacks gets PER_SHAPE_FLAG_DEFAULT.
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+    PER_SHAPE_FLAG = _CR.recal_values("coord_angle_flag", "ml") or PER_SHAPE_FLAG
+except Exception:                                            # pragma: no cover
+    pass
 # Global aggregate-distribution reference band (the PRIMARY honest signal).
 WATCH_DEG = 7.0     # global upper-natural band (~CCDC median..p55); rank-only
 CCDC_MEDIAN_REF = 8.36   # CCDC ALL median (reference for aggregate gating)

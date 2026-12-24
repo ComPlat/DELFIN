@@ -102,6 +102,11 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL tables)
+
+# terminal / bridging M-CO C-O floor = clean p0.1 (adapt_ligand_specific).  WEDDELL_COD_RECAL (family
+# "angle"): the same p0.1 measured on the COD.
+_MCO_LO = _CR.recal_scalar("mco_lo", "angle", 0.98)
 
 
 def adapt_hapto_integrity(syms, P, smiles=None):
@@ -356,7 +361,7 @@ def adapt_ligand_specific(syms, P, smiles=None):
                         "where": f"NHC carbene atom {r.get('carbene_idx')} ({r['flag']})",
                         "detail": f"{r['flag']} (N-C-N {r.get('n_c_n_angle')}deg, ring_oop {r.get('ring_oop_max')}A)",
                         "severity": 2.0, "atoms": ([r.get("carbene_idx")] if r.get("carbene_idx") is not None else []) + list(r.get("n_indices", []))})
-        lo, hi = 0.98, 1.30   # terminal M-CO floor -> clean p0.1 (was 1.05; libration-shortened C-O reach ~1.05)
+        lo, hi = _MCO_LO, 1.30   # terminal M-CO floor -> clean p0.1 (was 1.05; libration-shortened C-O reach ~1.05)
         for r in rec.get("carbonyl", []):
             co = r.get("c_o_bond")
             # A real carbonyl C=O is ~1.15-1.30 (metal C#O ~1.13).  A C-O >= 1.36 is
@@ -535,6 +540,12 @@ _PYR_CTX_THR = {"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "
                 "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0}
 _PYR_AROM_THR = 31.0
 _PYR_DEFAULT = 24.0
+# WEDDELL_COD_RECAL (family "angle"): the same clean-maximum + margin per context measured on the COD;
+# aromatic C and N merged into one ceiling as above; a context the COD table lacks gets _PYR_DEFAULT.
+_PYR_COD = _CR.recal_values("pyr_ctx_thr", "angle")
+if _PYR_COD:
+    _PYR_AROM_THR = max([v for k, v in _PYR_COD.items() if k.startswith("aromatic")] or [_PYR_DEFAULT])
+    _PYR_CTX_THR = {k: v for k, v in _PYR_COD.items() if not k.startswith("aromatic")}
 # ENVIRONMENT-aware p99.9 ceilings from the FULL 307k clean CCDC (user 2026-07-15 "build the p99.9
 # environment table").  Keyed by the atom's topological environment signature -> the eye fires when an sp2
 # centre exceeds its ENVIRONMENT's ceiling, on a BUILD defect OR a defective/disordered crystal

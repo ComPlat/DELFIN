@@ -213,6 +213,18 @@ _FLOORS_MIN: Dict[Tuple[str, str], float] = {   # 17.09.2026, 5733 gepaarte Kris
     ("Si", "Si"): 2.1354,  # n=249 (min 2.062, min_clean 2.157, p0.1 2.086, p50 2.358)
 }
 
+# WEDDELL_COD_RECAL (family "bond"): the three floor tables measured with the same rules on the COD
+# (calibration/_embedded_bands.json); a pair the COD table lacks falls through to the next table and
+# finally to the covalent-radii fallback, exactly like a pair the built-in tables lack.
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+except Exception:                                            # pragma: no cover
+    _CR = None
+if _CR is not None:
+    _FLOORS_MIN = _CR.recal_pairs("too_short_floors_min", "bond") or _FLOORS_MIN
+    _FLOORS_OLDMIN = _CR.recal_pairs("too_short_floors_oldmin", "bond") or _FLOORS_OLDMIN
+    _FLOORS = _CR.recal_pairs("too_short_floors", "bond") or _FLOORS
+
 
 def _dist(a, b) -> float:
     return math.sqrt((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2)

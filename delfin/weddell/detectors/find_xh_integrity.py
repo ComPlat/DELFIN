@@ -201,6 +201,12 @@ M_H_MIN = 1.00                 # A (was 1.30) -- XRD locates electron density so
                                # SHORT (clean crystal corpus hydride p0.01=1.00, p0.5=1.19); 1.30 condemned
                                # foreshortened Os/Ir/Pt/Ni-H (FP audit 2026-07-15).
 M_H_MAX = 2.30                 # A (was 2.20) -- d-block bridging-hydride tail.
+# WEDDELL_COD_RECAL (family "h"): M_H_MIN = the same p0.01 measured on the COD.
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+    M_H_MIN = _CR.recal_scalar("xh_m_h_min", "h", M_H_MIN)
+except Exception:                                            # pragma: no cover
+    pass
 
 
 # -----------------------------------------------------------------------------

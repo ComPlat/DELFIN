@@ -114,6 +114,14 @@ _TYPE_THR: Dict[str, float] = {
     "biaryl": 90.0,         # n=17937  (p50 20.9, p99 89.0, max 90.0)  freely twists -> silent (defers)
 }
 _DEFAULT_THR = 89.0
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+except Exception:                                            # pragma: no cover
+    _CR = None
+# WEDDELL_COD_RECAL (family "torsion"): the same per-type p99.9 measured on the COD; a type the COD
+# table lacks gets _DEFAULT_THR.
+if _CR is not None:
+    _TYPE_THR = _CR.recal_values("conj_type_thr", "torsion") or _TYPE_THR
 
 # ---- GROUP-FREE REPLACEMENT for _TYPE_THR (env DELFIN_EYE_TORSION_LAW, default OFF) --------------
 # _TYPE_THR above is a table of CHEMICAL GROUP NAMES.  Measured against 9,854,931 crystal torsions in
@@ -192,6 +200,9 @@ _JAG_TOL = {
     "aryl_carboxyl": 87.4, "amidinate": 86.1, "aryl_nitro": 47.8, "conj": 88.3,
 }
 _JAG_DEFAULT = 88.0
+# WEDDELL_COD_RECAL (family "torsion"): jag p99.9 per type measured on the COD; missing type -> default.
+if _CR is not None:
+    _JAG_TOL = _CR.recal_values("conj_jag_tol", "torsion") or _JAG_TOL
 
 
 def _key(a: str, b: str) -> Tuple[str, str]:

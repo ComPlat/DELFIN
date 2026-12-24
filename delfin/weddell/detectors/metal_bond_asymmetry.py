@@ -107,6 +107,16 @@ _MIN_DONORS_C = 3           # need >=2 "other" donors for a robust median
 # NOT a defect -- analogous to excluding hapto M-C): Cu dominates the clean C tail (63%).  A/B still
 # cover Cu (same-element JT elongates a trans PAIR equally -> tight trans ratio -> A/B stay silent).
 _JT_IONS = frozenset(("Cu",))
+# WEDDELL_COD_RECAL (family "ml"): k_E medians and the two same-element ceilings measured with the same
+# rules on the COD (calibration/_embedded_bands.json); an element the COD table lacks is dropped from
+# check C, as an element missing from _K_ELEM is.
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+    _K_ELEM = _CR.recal_values("mba_k_elem", "ml") or _K_ELEM
+    _SIB_RATIO = _CR.recal_scalar("mba_sib_ratio", "ml", _SIB_RATIO)
+    _TRANS_RATIO = _CR.recal_scalar("mba_trans_ratio", "ml", _TRANS_RATIO)
+except Exception:                                            # pragma: no cover
+    pass
 # ==========================================================================================
 
 

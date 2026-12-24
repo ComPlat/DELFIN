@@ -99,6 +99,14 @@ _BOND_TOL = 0.08          # |d-ideal|/ideal below this = no penalty (thermal/cry
 _BOND_FLAG = 0.15         # above this = a named bond anomaly
 _CLASH_FRAC = 0.72        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
 _ANGLE_HARD = 75.0        # heavy-heavy-heavy angle below this = implausible for any hybridisation
+# sp3-carbon donor M-C-Si ceiling (neosilyl; clean p99.9).  WEDDELL_COD_RECAL (family "bond"): the
+# same p99.9 measured on the COD (calibration/_embedded_bands.json).
+_NEOSILYL_MAX = 167.0
+try:
+    from delfin.weddell.detectors import _cod_recal as _CR
+    _NEOSILYL_MAX = (_CR.recal_values("neosilyl_mcsi_max", "bond") or {}).get("Si", _NEOSILYL_MAX)
+except Exception:                                            # pragma: no cover
+    pass
 
 # ---- p99.9 CORE recalibration (env DELFIN_CORE_P999; default OFF -> byte-identical) -------------
 # The hand-tuned constants above (_BOND_TOL / _BOND_FLAG / 0.72 collapse; _ANGLE_HARD / dev>15 /
@@ -612,7 +620,7 @@ def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
                 v1 = P[m] - P[c]; v2 = P[x] - P[c]
                 ang = float(np.degrees(np.arccos(np.clip(
                     np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-9), -1.0, 1.0))))
-                if ang > (167.0 if syms[x] == "Si" else 135.0):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
+                if ang > (_NEOSILYL_MAX if syms[x] == "Si" else 135.0):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
                     #                                                = normal neosilyl donors); non-Si kept 135 pending re-measure
                     # steepened (user-reported case: M-CH2-X at 146deg is a real linear
                     # defect but the old ((ang-130)/25)^2 gave only 0.41 -> under-
