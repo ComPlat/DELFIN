@@ -82,33 +82,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
         _print_behavior_rates(_bm, records)
         return 0
 
+    if action == "arms":
+        # The full-vs-baseline pair report; the whole verb answers in
+        # bench_arms so the parser and the report cannot drift.
+        from . import bench_arms as _barm
+        return _barm.cli_arms(args)
+
     if action == "latest":
-        import time as _time
-        rd = _bm.runs_dir()
-        if not rd.exists():
-            print("No runs yet — use `bench run --model X` first.")
-            return 0
-        files = sorted(
-            rd.glob("*.jsonl"),
-            key=lambda p: p.stat().st_mtime, reverse=True,
-        )
-        limit = int(getattr(args, "limit", 10) or 10)
-        if not files:
-            print("No runs yet — use `bench run --model X` first.")
-            return 0
-        for f in files[:limit]:
-            ts = _time.strftime(
-                "%Y-%m-%d %H:%M", _time.localtime(f.stat().st_mtime),
-            )
-            try:
-                n_records = sum(
-                    1 for line in f.open(encoding="utf-8")
-                    if line.strip() and not line.startswith('{"run_header"')
-                )
-            except OSError:
-                n_records = 0
-            print(f"  {ts}  {f.name}  ({n_records} tasks)")
-        return 0
+        return _cmd_bench_latest(args, _bm)
 
     if action == "nightly":
         return _cmd_bench_nightly(args)
@@ -313,6 +294,15 @@ def cmd_bench(args: argparse.Namespace) -> int:
             return 2
         print(f"  learning home: {_learning_home} (kept across runs)")
 
+    # Which agent answers: full is the shipped factory unchanged; baseline
+    # refuses the specialists and procedures at the executor (bench_arms).
+    from . import bench_arms
+    try:
+        _arm, _factory = bench_arms.resolve_run_arm(args, _br._default_engine_factory)
+    except bench_arms.ArmRefused as exc:
+        print(f"\nbenchmark not started: {exc}", file=sys.stderr)
+        return 2
+
     try:
         results = _br.run_suite(
             tasks,
@@ -325,6 +315,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             progress=_progress,
             on_replicate=_on_rep if repeats > 1 else None,
             learning_home=_learning_home,
+            engine_factory=_factory,
         )
     except _br.BenchmarkRunInProgress as exc:
         # The lock's message already names the holder and the two ways
@@ -336,7 +327,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 3
     path = _bm.write_run(results, model=model, run_args={
         "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
-        "provider": provider})
+        "provider": provider, "arm": _arm})
     s = _bm.summarise_run(results)
     _pm = s.get("process_means") or {}
     if _pm:
@@ -747,6 +738,36 @@ def _cmd_bench_compare_history(args: argparse.Namespace) -> int:
         print("  no suspects — within the noise band of the baseline")
     print("\nCompare-only: nothing was re-run and no API cost was "
           "incurred. Use `bench nightly --model ...` for the full cycle.")
+    return 0
+
+
+def _cmd_bench_latest(args: argparse.Namespace, _bm) -> int:
+    """Answer ``bench latest``: the most recent run files, newest first."""
+    import time as _time
+    rd = _bm.runs_dir()
+    if not rd.exists():
+        print("No runs yet — use `bench run --model X` first.")
+        return 0
+    files = sorted(
+        rd.glob("*.jsonl"),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+    limit = int(getattr(args, "limit", 10) or 10)
+    if not files:
+        print("No runs yet — use `bench run --model X` first.")
+        return 0
+    for f in files[:limit]:
+        ts = _time.strftime(
+            "%Y-%m-%d %H:%M", _time.localtime(f.stat().st_mtime),
+        )
+        try:
+            n_records = sum(
+                1 for line in f.open(encoding="utf-8")
+                if line.strip() and not line.startswith('{"run_header"')
+            )
+        except OSError:
+            n_records = 0
+        print(f"  {ts}  {f.name}  ({n_records} tasks)")
     return 0
 
 
