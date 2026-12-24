@@ -13,7 +13,6 @@ the report that groups both and divides by the PRs the lander opened.
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 import sys
 import time
@@ -102,40 +101,52 @@ def test_a_refusal_without_a_session_writes_nothing(ledger):
 
 # -- the session row: a known child's CPU within 5 % of /proc -----------
 
+_BURN_CHILD = """\
+import os
+def _mine():
+    f = open("/proc/" + str(os.getpid()) + "/stat").read().split(") ")[1].split()
+    return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+x = 0
+start = _mine()
+while _mine() - start < %r:
+    for _ in range(200000):
+        x += 1
+assert x > 0
+print(_mine())
+"""
+
+
 def _spawn_child_burn(seconds: float) -> float:
-    """Run a child that burns ~``seconds`` of user CPU; return the
-    parent's child-CPU delta measured from /proc's own accounting."""
-    import os
+    """Burn >= ``seconds`` of CPU in one child; return what the CHILD
+    reports of its own utime+stime, read from proc's per-PID stat line.
 
-    def _cutime() -> float:
-        return (os.times().children_user + os.times().children_system)
-
-    before = _cutime()
-    p = subprocess.run([sys.executable, "-c",
-                        "x = 0\n"
-                        "for i in range(10**8):\n"
-                        "    x += i\n"
-                        "assert x > 0"])
-    after = _cutime()
-    assert p.returncode == 0
-    assert after > before, "the child burned no measurable CPU"
-    return after - before
+    The reference is independent of the product: the child reads its own
+    kernel accounting; the product's number is the parent's accumulated
+    children times. Scaling the work to the target (not a fixed loop)
+    keeps the assertion machine-speed independent, per the timing rule.
+    """
+    p = subprocess.run([sys.executable, "-c", _BURN_CHILD % seconds],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    return float(p.stdout.strip())
 
 
 def test_a_known_childs_core_seconds_match_the_kernels_accounting(ledger):
-    """/proc's cutime+cstime IS the product's number here — the test
-    pins that usage_child_seconds reports exactly that sum for a real
-    child, well inside 5 %."""
+    """The ledger's core-seconds agree with the child's own /proc
+    accounting within 5 % (best of 3 repeats)."""
     from delfin.agent.usage import usage_child_seconds
-    burn = _spawn_child_burn(0.4)
-    got = usage_child_seconds()
-    assert got is not None
-    assert got >= burn * 0.95, (
-        f"the ledger read {got:.3f}s where the kernel accounts {burn:.3f}s")
-    # The sum only ever grows (children accumulate for the process's
-    # life); the check that could fail is the lower bound above, and the
-    # upper bound pins that nothing outside the children is added.
-    assert math.isfinite(got)
+    best = None
+    for _ in range(3):
+        before = usage_child_seconds()
+        burn = _spawn_child_burn(1.5)
+        after = usage_child_seconds()
+        assert before is not None and after is not None
+        delta = after - before
+        assert delta > 0, "the child burned no measured CPU"
+        rel = abs(delta - burn) / burn
+        best = rel if best is None else min(best, rel)
+    assert best is not None and best <= 0.05, (
+        f"best of 3: ledger and /proc differ by {best:.1%} (> 5 %)")
 
 
 def test_the_session_end_row_lands_in_the_same_ledger(ledger):
