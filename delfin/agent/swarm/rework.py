@@ -417,12 +417,15 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
     else:
         out["arms"] = default_arms(value)
     _check_independence(out)
-    _check_yield_floor(out)
+    shadow = _check_yield_floor(out)
+    if shadow:
+        out["yield_floor_shadow"] = shadow
     return out
 
 
-def _check_yield_floor(roster: dict) -> None:
-    """Refuse a role model the measured table puts below the yield floor.
+def _check_yield_floor(roster: dict) -> list[str]:
+    """The role models the measured table puts below the yield floor: named
+    (shadow, the default) or refused (``agent.swarm.role_yield_floor_enforce``).
 
     The one compose-time read of ``swarm/measurement.py``: a wave the tick
     stages, and a weakness wave alike, pass this on every path (both callers
@@ -442,7 +445,7 @@ def _check_yield_floor(roster: dict) -> None:
     """
     from . import measurement
     try:
-        measurement.check_roster(roster)
+        return measurement.check_roster(roster)
     except wave.WaveError as exc:
         raise RecordError(str(exc)) from exc
 
@@ -542,6 +545,7 @@ def compose_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         lander=role["lander"], reviewer=role["reviewer"], fixer=role["fixer"],
         base=base, stages=("arms", "integrate", "land", "review", "fix"))
     return {"run": run, "pr": rec["pr"], "base": base, "tasks": tasks,
+            "yield_floor_shadow": role.get("yield_floor_shadow", []),
             "priority": priority_for(rec), "attempts": attempts(rec),
             "models": {k: role[k] for k in
                        ("arms", "integrator", "lander", "reviewer", "fixer")}}

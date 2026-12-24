@@ -119,11 +119,22 @@ def _roster(integrator=_BAD, lander=_GOOD):
             "fixer": {"provider": _PRV, "model": _GOOD}}
 
 
-def test_a_model_below_the_yield_floor_is_refused_its_role(root):
-    """roster_or_refuse — the compose path every wave takes — refuses the
-    deepseek integrator: three branches, zero first passes. The refusal names
-    the model, the role, the numbers and the setting: it is what wave status
-    shows, so the text is the whole finding."""
+_ENFORCE = {"agent": {"swarm": {"role_yield_floor_enforce": True}}}
+
+
+def test_the_floor_reports_by_default_and_refuses_only_when_enforced(
+        root, monkeypatch):
+    """Shadow by default: roster_or_refuse — the compose path rework and
+    weakness waves take — composes and NAMES the below-floor integrator
+    (0/3) in ``yield_floor_shadow``. With role_yield_floor_enforce set, the
+    same roster is refused, and the refusal names model, role, numbers and
+    the setting."""
+    out = rework.roster_or_refuse(_roster())
+    assert len(out["yield_floor_shadow"]) == 1
+    assert _BAD in out["yield_floor_shadow"][0] and "0/3" in out["yield_floor_shadow"][0]
+    assert "yield_floor_shadow" not in rework.roster_or_refuse(_roster(integrator=_GOOD))
+    import delfin.user_settings as us
+    monkeypatch.setattr(us, "load_settings", lambda: _ENFORCE)
     with pytest.raises(rework.RecordError) as got:
         rework.roster_or_refuse(_roster())
     text = str(got.value)
@@ -152,9 +163,9 @@ def test_the_floor_fires_on_evidence_and_stays_quiet_without_it(root):
     model is a guess wearing a measurement."""
     rework.roster_or_refuse(_roster(integrator=_GOOD))     # no raise
     import delfin.agent.swarm.measurement as m
-    m.check_roster(_roster(), min_n=4)                     # unmeasured: composes
+    assert m.check_roster(_roster(), min_n=4, enforce=True) == []   # unmeasured
     with pytest.raises(wave.WaveError):
-        m.check_roster(_roster(), min_n=3)                 # measured: refused
+        m.check_roster(_roster(), min_n=3, enforce=True)   # measured: refused
 
 
 def test_the_yield_floor_setting_is_read_from_the_users_settings(root, monkeypatch):
@@ -164,16 +175,18 @@ def test_the_yield_floor_setting_is_read_from_the_users_settings(root, monkeypat
     strict: floor 1.0 does not refuse a 3/3 model (equal is not below)."""
     import delfin.user_settings as us
     monkeypatch.setattr(us, "load_settings", lambda: {
-        "agent": {"swarm": {"role_yield_floor": 0.0}}})
+        "agent": {"swarm": {"role_yield_floor": 0.0,
+                            "role_yield_floor_enforce": True}}})
     rework.roster_or_refuse(_roster())                     # no raise: floor 0
     # The SAME data at the shipped floor DOES raise — without this the test
     # would pass on a base that never checks anything (green on the base
     # measures nothing).
-    monkeypatch.setattr(us, "load_settings", lambda: {})
+    monkeypatch.setattr(us, "load_settings", lambda: _ENFORCE)
     with pytest.raises(rework.RecordError):
         rework.roster_or_refuse(_roster())
     monkeypatch.setattr(us, "load_settings", lambda: {
-        "agent": {"swarm": {"role_yield_floor": 1.0}}})
+        "agent": {"swarm": {"role_yield_floor": 1.0,
+                            "role_yield_floor_enforce": True}}})
     rework.roster_or_refuse(_roster(integrator=_GOOD))     # 3/3 == 1.0: not below
 
 
@@ -997,3 +1010,23 @@ def test_a_failed_rebuild_reaches_the_ticks_line(root, monkeypatch):
     monkeypatch.setattr(measurement, "weekly_hook", boom)
     out = guard._ledger({"friction_report_min": 0})
     assert "malformed event line" in out.get("measurements_error", "")
+
+
+def test_the_table_splits_shortfalls_into_commit_mechanics_and_delivery(
+        tmp_path, monkeypatch, capsys):
+    """Most measured shortfalls are dirty_resume rounds (commit mechanics);
+    the table counts them apart from proof, undelivered and claims rounds,
+    so a person can judge the delivery's quality before enforcing."""
+    from delfin.agent.swarm import measurement
+    _events_root(tmp_path, monkeypatch, "w-sf", {
+        "p1-int": ("m", ["dirty_resume", "final"]),
+        "p2-int": ("m", ["ended", "member_dirty", "final"]),
+        "p3-int": ("m", ["ended", "builder_proof_resume", "final"]),
+        "p4-int": ("m", ["ended", "member_undelivered"]),
+        "p5-int": ("m", ["ended", "claims_held"]),
+        "p6-int": ("m", ["ended", "final"])})
+    rep = measurement.build(tokens=False)
+    row = rep["table"]["integrator|m"]
+    assert row["shortfalls"] == {"dirty": 2, "proof": 1, "undelivered": 1, "claims": 1}
+    assert (row["yield"]["clean"], row["yield"]["of"]) == (1, 6)
+    assert "2/1/1/1" in measurement.format_table(rep)

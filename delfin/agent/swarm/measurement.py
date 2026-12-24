@@ -182,6 +182,21 @@ def members(runs: list[str] | None = None, *, since: float | None = None,
     return out
 
 
+#: The deciding event of a first delivery that fell short, by what it says:
+#: a dirty tree is commit mechanics, the rest is the delivery itself.
+SHORTFALL_CLASSES = (
+    ("dirty", ("dirty_resume", "member_dirty")),
+    ("proof", ("builder_proof_resume", "builder_proof_held", "builder_proof_blocked")),
+    ("undelivered", ("member_undelivered", "member_no_deliverable",
+                     "deliverable_resume", "integrator_empty",
+                     "integrator_empty_resume")),
+    ("claims", ("claims_held", "claims_resume", "land_selfcheck_resume")))
+
+
+def shortfall_class(kind: str) -> str:
+    return next((c for c, kinds in SHORTFALL_CLASSES if kind in kinds), "other")
+
+
 def _first_pass(rows: list[dict]) -> list[dict]:
     """``first_pass_yield`` rows: one per member whose first delivery was decided."""
     return [{"run": f"{m['run']}/{m['id']}", "models": [m["model"] or "unknown"],
@@ -324,7 +339,7 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
             "role": role, "model": model, "providers": set(), "members": 0,
             "ended": 0, "final": 0, "undelivered": 0, "proof_holds": 0,
             "proof_rounds": 0, "log_missing": 0, "tokens_in": 0,
-            "tokens_out": 0, "costed": 0})
+            "tokens_out": 0, "costed": 0, "shortfalls": {}})
 
     for m in rows:
         t = cell(_key(m["role"], m["model"]))
@@ -336,6 +351,9 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
         t["proof_holds"] += m["proof_holds"]
         t["proof_rounds"] += m["proof_rounds"]
         t["log_missing"] += int(not m["log_ok"])
+        if m["first_delivery"] == "fell_short":
+            cls = shortfall_class(m["first_kind"])
+            t["shortfalls"][cls] = t["shortfalls"].get(cls, 0) + 1
         if tokens and m["ended"]:
             try:
                 from . import inspect
@@ -393,8 +411,15 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
 
 
 def check_roster(roster: dict, *, floor: float | None = None,
-                 min_n: int | None = None) -> None:
-    """Refuse a roster whose role model measures below the yield floor.
+                 min_n: int | None = None, enforce: bool | None = None) -> list[str]:
+    """The role models the measured table puts below the yield floor.
+
+    SHADOW BY DEFAULT: the pairs are returned (the compose result carries
+    them as ``yield_floor_shadow``) and nothing is refused. Only with
+    ``agent.swarm.role_yield_floor_enforce`` set true does a below-floor pair
+    raise. The shadow phase exists because most measured shortfalls are
+    ``dirty_resume`` (a commit-mechanics round, not the delivery's quality);
+    the table splits them (``shortfalls``) so a person can judge first.
 
     Called by ``rework.roster_or_refuse`` after its own checks, so every wave
     the tick composes (rework and weakness alike) passes the measured table.
@@ -421,13 +446,16 @@ def check_roster(roster: dict, *, floor: float | None = None,
                        f"{got['clean']}/{got['of']} "
                        f"(lower {100 * (got.get('lower') or 0.0):.1f} %), "
                        f"below the {100 * floor:.0f} % floor")
-    if bad:
+    if enforce is None:
+        enforce = bool(_setting("role_yield_floor_enforce", False))
+    if bad and enforce:
         raise wave.WaveError(
             "the measured table removes these models from these roles "
             f"(agent.swarm.role_yield_floor {floor}; n >= {min_n}): "
             + "; ".join(bad)
             + " — remove them from agent.swarm.rework_roster; the wave "
               "composes without new rules for a model below its floor")
+    return bad
 
 
 # -- the on-disk table -------------------------------------------------------------
@@ -460,7 +488,8 @@ def format_table(rep: dict) -> str:
     out.append(f"floor: yield {fl.get('yield')} over at least "
                f"n={fl.get('min_n')} first-pass rows")
     out.append(f"{'role|model':<46}{'1st-pass':>9}{'lower':>7}"
-               f"{'gaming':>7}{'esc':>8}{'undel':>6}{'tok/member':>11}")
+               f"{'gaming':>7}{'esc':>8}{'undel':>6}{'tok/member':>11}"
+               f"  short: dirty/proof/undel/claims")
     for key, t in (rep.get("table") or {}).items():
         y = t.get("yield") or {}
         low = y.get("lower")
@@ -473,7 +502,9 @@ def format_table(rep: dict) -> str:
                    f"{(f'{100 * low:.0f}%' if low is not None else '-'):>7}"
                    f"{gam:>7}{esc:>8}"
                    f"{t.get('undelivered', 0):>6}"
-                   f"{(cost if cost is not None else '-'):>11}")
+                   f"{(cost if cost is not None else '-'):>11}"
+                   "  " + "/".join(str((t.get("shortfalls") or {}).get(c, 0))
+                                   for c, _k in SHORTFALL_CLASSES))
     if rep.get("escapes_unmatched"):
         out.append(f"review records no recorded run owns: "
                    f"{len(rep['escapes_unmatched'])}")
