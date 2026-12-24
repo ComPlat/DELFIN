@@ -93,9 +93,11 @@ def waves(tmp_path, monkeypatch):
     return {"root": root, "repo": repo}
 
 
-def _task(tid, brief):
-    return {"id": tid, "brief": brief, "provider": "", "model": "", "base": "main",
-            "no_realrun": True}
+def _task(tid, brief, **kw):
+    t = {"id": tid, "brief": brief, "provider": "", "model": "", "base": "main",
+         "no_realrun": True}
+    t.update(kw)
+    return t
 
 
 def _wait_ended(run, tid, n_results, timeout=30):
@@ -116,8 +118,8 @@ def _events(run):
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
 
 
-def _start(waves, run, brief):
-    wave.start(run, [_task("m1", brief)], str(waves["repo"]), wait=False)
+def _start(waves, run, brief, **kw):
+    wave.start(run, [_task("m1", brief, **kw)], str(waves["repo"]), wait=False)
     _wait_ended(run, "m1", 1)
 
 
@@ -170,6 +172,25 @@ def test_a_plain_budget_ending_is_still_held(waves):
     d = wave.run_dir("c4")
     assert next(r for r in did if r["id"] == "m1")["did"] == "held as undelivered", did
     assert not (d / "m1.ceiling_resumed").exists()
+
+
+@pytest.mark.parametrize("run,kw", [("x-c6", {}), ("c7", {"report_only": True})])
+def test_a_report_only_member_is_held_not_resumed(waves, run, kw):
+    """An explorer's deliverable is a report, not a commit: the ceiling
+    resume would ask it for something its task forbids. Held as before --
+    by the ``x-`` run prefix, or by the task's own ``report_only``."""
+    _start(waves, run, "budget ceiling", **kw)
+    did = stages.advance(run)
+    d = wave.run_dir(run)
+    assert next(r for r in did if r["id"] == "m1")["did"] == "held as undelivered", did
+    assert not (d / "m1.ceiling_resumed").exists()
+
+
+def test_the_report_only_answer_reads_the_task_before_the_run_name():
+    assert final_guard.is_report_only("x-explore-2", {})
+    assert final_guard.is_report_only("w1", {"report_only": "True"})
+    assert not final_guard.is_report_only("x-explore-2", {"report_only": False})
+    assert not final_guard.is_report_only("w1", None)
 
 
 def _line(**kw):

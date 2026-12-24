@@ -63,6 +63,30 @@ _CEILING_NOTE = (
     "code, write that report now.")
 
 
+#: The run-name prefix of the read-only explorer runs: the fallback when a
+#: task does not say ``report_only`` itself (the ops scripts know these runs
+#: by the same prefix).
+REPORT_ONLY_PREFIX = "x-"
+
+
+def is_report_only(run: str, task: dict | None) -> bool:
+    """Whether a member's deliverable is a report, not a commit.
+
+    The task's own ``report_only`` field decides when it is there (a bool,
+    or the strings 'true'/'false' a hand-written tasks.json carries); a task
+    without it falls back to the run name (``x-`` runs are the read-only
+    explorers). One answer for the whole swarm package: a caller that needs
+    to tell a report-only member apart asks here, not its own copy of the
+    prefix. Measured: 151 of the 313 undelivered holds of the 7 days to
+    2026-12-24 were explorers, which end with zero commits by design."""
+    flag = (task or {}).get("report_only")
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, str) and flag.strip().lower() in ("true", "false"):
+        return flag.strip().lower() == "true"
+    return str(run).startswith(REPORT_ONLY_PREFIX)
+
+
 def ended_on_output_ceiling(log: Path) -> bool:
     """Whether the LAST session in member log ``log`` was stopped by the
     engine's per-turn output backstop. Only the notices between the last
@@ -88,7 +112,8 @@ def ended_on_output_ceiling(log: Path) -> bool:
     return False
 
 
-def ceiling_resume(run: str, tid: str, res: dict, log: Path) -> dict | None:
+def ceiling_resume(run: str, tid: str, res: dict, log: Path,
+                   task: dict | None = None) -> dict | None:
     """Resume ONCE a member whose 'budget' ending was the output ceiling,
     not its run's allowance, and that left no commit; None otherwise.
 
@@ -101,7 +126,14 @@ def ceiling_resume(run: str, tid: str, res: dict, log: Path) -> dict | None:
     Why a resume and not the hold: over the same 7 days, an arm resumed
     after a zero-commit output-ceiling ending committed in its next session
     in 14 of 21 measured cases; of the 71 arms held instead, 1 was resumed
-    by a person and 3 carry a commit today."""
+    by a person and 3 carry a commit today.
+
+    A report-only member (:func:`is_report_only`) is never resumed here: its
+    deliverable is not a commit, so a resume asking for one is spent for
+    nothing (43 of the 153 ceiling endings of those 7 days were explorers).
+    """
+    if is_report_only(run, task):
+        return None
     d = wave.run_dir(run)
     if (d / f"{tid}.{CEILING_RESUMED}").exists() or not ended_on_output_ceiling(log):
         return None
@@ -206,7 +238,8 @@ def final_guard(run: str, tid: str) -> dict | None:
         if not (stop != "error" and (branch_commits(run, a.get("task") or {}, a) or 0) > 0):
             if not wave.never_started(Path(a["log"])):
                 if stop == "budget":
-                    resumed = ceiling_resume(run, tid, res, Path(a["log"]))
+                    resumed = ceiling_resume(run, tid, res, Path(a["log"]),
+                                             a.get("task") or {})
                     if resumed:
                         return resumed
                 err = str(res.get("error") or "")[:160]
