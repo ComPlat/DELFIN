@@ -144,6 +144,11 @@ def validate_record(rec: dict) -> dict:
     count is its length. ``findings`` carries the recipe's items: id,
     severity, file, line, failure, fix. ``probes`` (the reviewer's probe code)
     and ``priority`` are optional and carried through untouched.
+
+    One alias is accepted, not repaired: a reviewer that wrote a finding as
+    ``{title, how}`` means the recipe's ``{failure, fix}``, and the mapping
+    is one-to-one -- the canonical key wins when both are present, and a
+    finding still missing either half is refused below.
     """
     if not isinstance(rec, dict):
         raise RecordError("a review record is a JSON object")
@@ -165,6 +170,19 @@ def validate_record(rec: dict) -> dict:
     for f in findings:
         if not isinstance(f, dict):
             raise RecordError(f"a finding in the record for PR {pr} is not an object")
+        # Reviewers write two spellings of the same two halves: the
+        # recipe's {failure, fix}, and {title, how}. Map the alias onto
+        # the canonical key BEFORE checking, so a finding said in either
+        # shape composes (the package brief reads f['failure'] and
+        # f['fix']); the canonical key wins when both are present, and
+        # the alias is dropped so no second spelling lingers in the
+        # record. A mapped non-text value fails the type check below,
+        # so an unparseable half is refused, never carried.
+        for alias, canonical_key in (("title", "failure"), ("how", "fix")):
+            if alias in f:
+                if not str(f.get(canonical_key) or "").strip():
+                    f[canonical_key] = f[alias]
+                f.pop(alias)
         wrong = [k for k in _FINDING_KEYS
                  if f.get(k) is not None and not isinstance(f.get(k), (str, int))]
         if wrong:
