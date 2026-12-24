@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "eV",
+   "value": -2737.8124
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "Eh",
+   "value": -100.632751
+  },
+  {
+   "quantity": "charge",
+   "value": 0
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 2
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "transition_state"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Result report: ORCA calculation (wB97X-D4 def2-SVP OptTS Freq TightSCF). Final single-point energy: -2737.8124 eV. Gibbs free energy (298.15 K): -100.632751 Eh. Charge 0, spin multiplicity 2. The SCF and the geometry optimisation converged. The structure is a transition state with one imaginary mode. The run terminated normally."
+}

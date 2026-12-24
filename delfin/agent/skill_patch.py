@@ -1,7 +1,7 @@
 """Propose a new version of a skill as a patch (alt -> neu).
 
-Hermes-style skill patching, with DELFIN's one non-negotiable
-difference: the ACTIVE skill is never modified. A patch only ever
+Skill patching with DELFIN's one non-negotiable rule: the ACTIVE
+skill is never modified. A patch only ever
 produces a *proposal* of the next version, via
 ``skill_proposals.propose(..., base_version=<old version>)``
 (Paket 1); nothing activates automatically.

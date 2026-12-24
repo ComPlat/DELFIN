@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 name: build-a-workflow
 description: Build the user a new DELFIN workflow — draft from DELFIN's catalog or templates, run the five checks, save as a versioned user workflow, export as a contribution. Never submit un-checked.
 ---
