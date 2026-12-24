@@ -547,6 +547,33 @@ def discover_tool_installations(name: str) -> list[ResolvedTool]:
     return results
 
 
+def where_tool_is_looked_for(name: str) -> list[str]:
+    """The places ``resolve_tool`` tries for *name*, in its order.
+
+    Read from the same ToolSpec ``_iter_tool_candidates`` walks, so a
+    "not found" can name what was searched instead of only saying it was
+    not there.  Places, not results: nothing is probed.
+    """
+    canonical = canonical_tool_name(name)
+    spec = _SPEC_BY_CANONICAL.get(canonical, _generic_tool_spec(canonical))
+    targets = spec.which_targets or (spec.name,)
+    qm_bins = [str(d) for d in iter_qm_tools_bin_dirs()]
+    places: list[str] = []
+    if spec.prefer_qm_tools:
+        places += qm_bins
+    places += ["$" + binary_env_var_name(spec.name)] + ["$" + k for k in spec.env_vars]
+    places.append(str(Path(sys.executable).resolve().parent))
+    places.append("PATH (" + ", ".join(targets) + ")")
+    if spec.locator_command:
+        places.append(spec.locator_command)
+    places += list(spec.system_dirs)
+    if spec.module_patterns:
+        places.append("modules " + ", ".join(spec.module_patterns))
+    if not spec.prefer_qm_tools:
+        places += qm_bins
+    return places
+
+
 def is_orca_dir(path: str | Path) -> bool:
     """An ORCA directory: ``orca`` and one of its companion programs.
 

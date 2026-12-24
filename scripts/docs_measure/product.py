@@ -25,6 +25,13 @@ from pathlib import Path
 
 
 def control_keys(root: Path) -> list[str]:
+    """Every CONTROL key the product accepts with a meaning.
+
+    With NEW_TEMPLATE_READY the new head is what a new file shows, and the old
+    head stays the source of the defaults for every key a file does not write
+    (delfin.config.CONTROL_TEMPLATE = define.OLD_TEMPLATE): a key only the old
+    head names is still read with its old default, so it is still a product key.
+    """
     src = (root / "delfin" / "define.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
@@ -33,8 +40,8 @@ def control_keys(root: Path) -> list[str]:
     ready = next((n.value.value for n in tree.body if isinstance(n, ast.Assign)
                   and any(getattr(t, "id", "") == "NEW_TEMPLATE_READY" for t in n.targets)
                   and isinstance(n.value, ast.Constant)), False)
-    template = consts["NEW_TEMPLATE" if ready else "TEMPLATE"]
-    return sorted(set(re.findall(r"^([A-Za-z_][\w\-]*)\s*=", template, re.M)))
+    heads = [consts["NEW_TEMPLATE"], consts["TEMPLATE"]] if ready else [consts["TEMPLATE"]]
+    return sorted({k for head in heads for k in re.findall(r"^([A-Za-z_][\w\-]*)\s*=", head, re.M)})
 
 
 def _str_consts(tree: ast.Module) -> dict[str, str]:
