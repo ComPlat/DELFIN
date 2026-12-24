@@ -35,6 +35,7 @@ and ``release`` are the two entries ``mcp_client.MCPServer`` calls.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -92,6 +93,10 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
                              "character")
         host, port = _endpoint_address(url)
         tls = urlsplit(url).scheme.lower() == "https"
+        if not tls and not _reaches_no_network(host):
+            raise ValueError(f"inject {name}: the destination {host} is named "
+                             "over http, so the credential would leave this "
+                             "host in the clear; name it over https")
         if "header" in use and not str(use.get("header") or "").strip():
             raise ValueError(f"inject {name}: header is written but names no "
                              "header; remove the key for Authorization")
@@ -128,6 +133,24 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
             raise ValueError(f"inject {name}: {type(exc).__name__} in its "
                              "routes or destination") from None
     return out
+
+
+def _reaches_no_network(host: str) -> bool:
+    """Whether a cleartext leg to *host* stays on this machine.
+
+    A credential header on an http destination is sent unencrypted, so it
+    is refused -- except where the leg cannot reach a network at all: a
+    loopback address, and the names RFC 6761 reserves for exactly this
+    (``.localhost`` resolves to loopback, ``.test`` is guaranteed never to
+    be delegated, and a test harness uses it as its destination).
+    """
+    name = str(host).strip().lower().rstrip(".")
+    if name in ("localhost",) or name.endswith((".localhost", ".test")):
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 
 def declares(spec: Any) -> bool:
