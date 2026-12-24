@@ -1135,7 +1135,7 @@ def create_tab(ctx):
         taken = [job for job in names if (ctx.calc_dir / job).exists()]
         note = ''
         isomers = state.get('isomers') or []
-        if compute_choice.chosen == _submit_frames.SMILES:
+        if _jobs_get_a_smiles():
             note = _submit_plan.converter_note(build_method.value)
         elif compute_choice.chosen == _submit_frames.SHOWN and len(isomers) > 1:
             note = (f'(frame {int(state.get("isomer_index", 0)) % len(isomers) + 1} '
@@ -1183,11 +1183,11 @@ def create_tab(ctx):
         return text
 
     def _control_for_the_jobs(calculation=None, choice=None):
-        """The CONTROL every job of the Compute choice gets: Start SMILES adds
-        the converter of the build method chosen (the field stays as typed)."""
+        """The CONTROL every job gets: a SMILES it builds (Start SMILES, or the
+        Shown frame) gets step ②'s converter outside a batch; the field stays."""
         choice = choice or compute_choice.chosen
         text = _control_as_submitted(calculation)
-        if not _batch_is_the_input() and choice == _submit_frames.SMILES:
+        if not _batch_is_the_input() and _jobs_get_a_smiles(choice):
             converter = _submit_form.converter_for(build_method.value)
             if converter:
                 text = _set_control_value(text, 'smiles_converter', converter)
@@ -1315,7 +1315,7 @@ def create_tab(ctx):
             jobs = _jobs_that_can_go(choice)
             if not jobs:
                 return
-            if (choice == _submit_frames.SMILES
+            if (_jobs_get_a_smiles(choice)
                     and not _submit_form.converter_for(build_method.value)):
                 print(f'Note: {build_method.value} has no converter a job can run; the '
                       f'CONTROL keeps its own smiles_converter.')

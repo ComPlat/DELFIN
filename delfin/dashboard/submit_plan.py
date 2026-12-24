@@ -49,10 +49,11 @@ _CONVERTER_TO_BUILD: Dict[str, str] = {
 #: How the job gets its structure, which decides the builder it uses
 #: (tab_submit._control_for_the_jobs and normalize_input_file):
 #: NOT_YET     -- nothing in the box yet: step ②'s builder is the plan;
-#: JOB_STEP2   -- Start SMILES: the job's CONTROL gets step ②'s converter;
-#: JOB_CONTROL -- the job gets a SMILES some other way (the Shown frame
-#:                while the box holds a SMILES, a batch, or a step-② method
-#:                without a job converter): the CONTROL's own converter;
+#: JOB_STEP2   -- a single structure's SMILES (Start SMILES, or one typed and
+#:                sent as the Shown frame): the job's CONTROL gets step ②'s
+#:                converter;
+#: JOB_CONTROL -- a batch line, or a step-② method without a job converter
+#:                (UFF): the CONTROL's own converter;
 #: GIVEN       -- the job gets coordinates: it builds nothing, and the
 #:                WEDDELL funnel (only inside the SMILES build) does not run.
 NOT_YET, JOB_STEP2, JOB_CONTROL, GIVEN = "not_yet", "job_step2", "job_control", "given"
@@ -203,10 +204,11 @@ def control_builder(control_text: str) -> str:
 def run_builder(route: str, step2_method: str, control_text: str) -> str:
     """The builder the run uses on *route* (see NOT_YET ... GIVEN).
 
-    Start SMILES writes step ②'s converter into the job's CONTROL
+    A single structure's SMILES (Start SMILES, or the Shown frame while the
+    box holds one) gets step ②'s converter in the job's CONTROL
     (tab_submit._control_for_the_jobs); a step-② method without one (UFF)
-    leaves the CONTROL's. Every other SMILES the job gets is built with the
-    CONTROL's own converter.
+    leaves the CONTROL's. A batch line is built with the CONTROL's own
+    converter.
     """
     if route in (NOT_YET, GIVEN):
         return str(step2_method or "")
@@ -227,20 +229,19 @@ def converter_note(step2_method: str) -> str:
 def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,
               step2_method: str, box_text: str) -> str:
     """How the job gets its structure — the rule of
-    tab_submit._control_for_the_jobs: only Start SMILES (*compute* SMILES)
-    carries step ②'s converter; any other SMILES (the Shown frame while the
-    box holds one, a batch line) is built by the job with the CONTROL's own;
-    coordinates are computed as they are.
+    tab_submit._control_for_the_jobs: while step ② is on screen (no batch),
+    every SMILES the job builds — Start SMILES, or one typed and sent as the
+    Shown frame — carries step ②'s converter, unless the method has none
+    (UFF); a batch line is built with the CONTROL's own (step ② is hidden
+    there); coordinates are computed as they are.
     """
     if batch:
         return JOB_CONTROL if batch_has_smiles() else GIVEN
-    if compute == SMILES:
-        return JOB_STEP2 if converter_for(step2_method) else JOB_CONTROL
     raw = str(box_text or "").strip()
-    if not raw:
+    if compute != SMILES and not raw:
         return NOT_YET
-    if compute == SHOWN and _input_is_a_smiles(raw):
-        return JOB_CONTROL
+    if compute == SMILES or (compute == SHOWN and _input_is_a_smiles(raw)):
+        return JOB_STEP2 if converter_for(step2_method) else JOB_CONTROL
     return GIVEN
 
 

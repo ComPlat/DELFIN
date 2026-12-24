@@ -459,7 +459,8 @@ def test_job_route_is_the_submit_rule():
     assert route(False, no, "smiles", "AUTO", "CCO") == submit_plan.JOB_STEP2
     assert route(False, no, "smiles", "UFF", "CCO") == submit_plan.JOB_CONTROL
     assert route(False, no, "shown", "AUTO", "") == submit_plan.NOT_YET
-    assert route(False, no, "shown", "AUTO", "CCO") == submit_plan.JOB_CONTROL
+    assert route(False, no, "shown", "AUTO", "CCO") == submit_plan.JOB_STEP2  # typed, not built
+    assert route(False, no, "shown", "UFF", "CCO") == submit_plan.JOB_CONTROL
     xyz = "3\nwater\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n"
     assert route(False, no, "shown", "AUTO", xyz) == submit_plan.GIVEN
     assert route(False, no, "frames", "AUTO", xyz) == submit_plan.GIVEN

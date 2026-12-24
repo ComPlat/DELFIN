@@ -246,6 +246,50 @@ def test_submit_checks_the_control_and_writes_the_forms_resources(tab, capsys):
     assert "PAL=16" in written and "maxcore=2000" in written
 
 
+def _converter_lines(text):
+    return [line for line in text.splitlines() if line.startswith("smiles_converter=")]
+
+
+def _submit_one(refs, ctx, capsys, name, box, method, field=None):
+    """SUBMIT one job with *box* in the input and *method* in step ②; the
+    job's CONTROL as written."""
+    refs["control_widget"].value = _ready_control(field or refs["control_widget"].value)
+    refs["coords_widget"].value = box
+    refs["build_method"].value = method
+    refs["job_name_widget"].value = name
+    refs["handle_submit"](object())
+    assert ctx.backend.calls, _out(refs, capsys)
+    return (ctx.calc_dir / name / "CONTROL.txt").read_text()
+
+
+def test_a_typed_smiles_on_the_shown_frame_is_built_with_step2(tab, capsys):
+    # The trap (user, 24.12.2026): a SMILES typed but not built, sent as the
+    # Shown frame, was built with the CONTROL's converter, not step ②'s.
+    # While step ② is on screen, every SMILES the job builds takes its
+    # converter, as Start SMILES always did.
+    refs, ctx = tab
+    assert refs["compute"].chosen == "shown"
+    field = refs["control_widget"].value
+    written = _submit_one(refs, ctx, capsys, "s", "CCO", "MANTA")
+    assert _converter_lines(written) == ["smiles_converter=MANTA"]
+    assert _converter_lines(refs["control_widget"].value) == _converter_lines(field)
+
+
+def test_a_method_without_a_job_converter_leaves_the_controls(tab, capsys):
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    written = _submit_one(refs, ctx, capsys, "u", "CCO", "UFF", field)
+    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
+
+
+def test_coordinates_keep_the_controls_converter(tab, capsys):
+    # The job builds nothing from an XYZ: its CONTROL stays as the field has it.
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    written = _submit_one(refs, ctx, capsys, "x", WATER_XYZ, "MANTA", field)
+    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
+
+
 def test_global_optimisation_only_is_the_control_without_redox(tab, capsys):
     refs, ctx = tab
     refs["control_widget"].value = _ready_control(refs["control_widget"].value)
@@ -414,22 +458,28 @@ def test_the_check_line_names_what_goat_takes(tab, monkeypatch):
 
 
 def test_the_run_plan_names_the_builder_the_job_really_uses(tab):
-    # The rule of _control_for_the_jobs: only Start SMILES puts step ②'s
-    # converter into the job's CONTROL; a SMILES submitted as the Shown frame
-    # is built by the job with the CONTROL's own smiles_converter; a
-    # structure given as coordinates is computed as it is.
+    # The rule of _control_for_the_jobs: while step ② is on screen, every
+    # SMILES the job builds (Start SMILES, or one typed and sent as the
+    # Shown frame) takes step ②'s converter; a method without one (UFF) and
+    # a batch keep the CONTROL's; coordinates are computed as they are.
     refs, _ctx = tab
     plan, compute = refs["plan_row"], refs["compute"]
     refs["control_widget"].value = set_control_value(
         refs["control_widget"].value, "smiles_converter", "RXEMBED")
     refs["coords_widget"].value = "CCO"                    # Shown frame, a SMILES
-    assert "RXEMBED" in plan.sentence.value and "not step ②" in plan.sentence.value
+    assert "AUTO (step ②)" in plan.sentence.value
     compute.choose_option("smiles")
     assert "AUTO (step ②)" in plan.sentence.value
     refs["build_method"].value = "MANTA"
     assert "MANTA (step ②)" in plan.sentence.value
     refs["build_method"].value = "UFF"                     # no job converter
-    assert "RXEMBED" in plan.sentence.value
+    assert "RXEMBED" in plan.sentence.value and "not step ②" in plan.sentence.value
+    refs["submit_input_mode"].value = "batch"              # step ② is hidden
+    refs["smiles_batch_widget"].value = "b1;CCO\n"
+    refs["build_method"].value = "MANTA"
+    assert "RXEMBED" in plan.sentence.value and "MANTA" not in plan.sentence.value
+    refs["submit_input_mode"].value = "text"
+    refs["smiles_batch_widget"].value = ""
     refs["coords_widget"].value = WATER_XYZ
     compute.choose_option("shown")
     assert "as it is" in plan.sentence.value
