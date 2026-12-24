@@ -6264,7 +6264,13 @@ def coord_to_xyz(coord_text):
     """
     lines = coord_text.strip().split('\n')
     xyz_lines = []
-    bohr_to_ang = 0.529177249
+    # CODATA 2018 (a_0 = 0.529177210903 A) from delfin.common.units, the one
+    # source; imported at call time because this module is also loaded by
+    # path with no package registered (see js_string_literal above). ORCA
+    # 6.1.1's printed table (manual sec. 10.3, 0.5291772083 A) is a
+    # display-precision list, not a rival definition; the 0.529177249 this
+    # line held matched neither and was wrong in the 8th significant digit.
+    from delfin.common.units import BOHR_TO_ANGSTROM as bohr_to_ang
     in_coord = False
     for line in lines:
         stripped = line.strip()
