@@ -462,3 +462,96 @@ def test_second_review_step_heteroatom_seven_rings_folding_sp2_rings_and_twin_ri
     ring3 = [a.GetIdx() for a in methyl.GetAtoms() if a.IsInRingSize(3) and a.GetSymbol() == "C"
              and not any(nb.GetSymbol() == "Cr" for nb in a.GetNeighbors())]
     assert FA2.fa2_group_has_metal_bound_carbon(methyl, ring3[-2:]) is False   # cyclopropyl CH2: no twin of a bound carbon
+
+
+# ---------------------------------------------------------------------------
+# hydroxyl rework (24.12.2026): the X-O-H band comes from COD crystal structures, and which
+# oxygen carries the hydrogen does not depend on the atom order of the frame
+# ---------------------------------------------------------------------------
+def fa2t_hydroxyl(smiles, xoh_deg, seed=7):
+    """The molecule with the X-O-H angle of its (first) hydroxyl set in the X-O-H plane."""
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    assert AllChem.EmbedMolecule(mol, randomSeed=seed) == 0
+    AllChem.MMFFOptimizeMolecule(mol, maxIters=2000)
+    syms = [a.GetSymbol() for a in mol.GetAtoms()]
+    P = np.array(mol.GetConformer().GetPositions(), float)
+    o = next(a for a in mol.GetAtoms() if a.GetSymbol() == "O" and a.GetTotalNumHs(includeNeighbors=True) == 1)
+    x = next(nb.GetIdx() for nb in o.GetNeighbors() if nb.GetSymbol() != "H")
+    h = next(nb.GetIdx() for nb in o.GetNeighbors() if nb.GetSymbol() == "H")
+    oi = o.GetIdx()
+    u = (P[x] - P[oi]) / np.linalg.norm(P[x] - P[oi])
+    v = P[h] - P[oi]
+    v -= u * np.dot(v, u)
+    v /= np.linalg.norm(v)
+    t = math.radians(xoh_deg)
+    P[h] = P[oi] + 0.84 * (math.cos(t) * u + math.sin(t) * v)       # an X-ray O-H length
+    return syms, P
+
+
+def fa2t_crystal_orders(syms, smiles, n=12, seed=11):
+    """Atom orders that are NOT the SMILES order (heavy-atom element sequence changed), as a
+    crystal file has them: the judge must reach every one through its graph mapping."""
+    ref = [a.GetSymbol() for a in Chem.MolFromSmiles(smiles).GetAtoms()]
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < n:
+        perm = rng.permutation(len(syms))
+        if [syms[i] for i in perm if syms[i] != "H"] != ref:
+            out.append(perm)
+    return out
+
+
+@pytest.mark.parametrize("smiles", ["CC(=O)O", "OC(=O)c1ccccc1"])
+def test_a_folded_acid_hydroxyl_is_found_on_every_atom_order(monkeypatch, smiles):
+    # the two oxygens of a carboxylic acid are twins in the heavy-atom graph: the graph match alone
+    # puts the SMILES hydroxyl on either of them, depending on the atom order
+    syms, P = fa2t_hydroxyl(smiles, 60.0)
+    for perm in fa2t_crystal_orders(syms, smiles):
+        on = fa2t_hard_findings([syms[i] for i in perm], P[perm], smiles, monkeypatch, "1")
+        assert "smiles_xh-angle" in fa2t_kinds(on), perm.tolist()
+
+
+@pytest.mark.parametrize("smiles", ["CC(=O)O", "OC(=O)c1ccccc1", "Oc1ccccc1"])
+def test_a_sound_hydroxyl_gives_the_same_verdict_on_every_atom_order(monkeypatch, smiles):
+    syms, P = fa2t_hydroxyl(smiles, 112.0)
+    verdicts = {tuple(fa2t_hard_findings([syms[i] for i in perm], P[perm], smiles, monkeypatch, "1"))
+                for perm in fa2t_crystal_orders(syms, smiles)}
+    assert verdicts == {()}
+
+
+def test_the_mapping_puts_the_hydrogen_on_the_hydroxyl_oxygen_on_every_atom_order(monkeypatch):
+    monkeypatch.setenv(SWITCH, "1")
+    smiles = "OC(=O)c1ccccc1"
+    m = Chem.MolFromSmiles(smiles)
+    oh = next(a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() == "O" and a.GetTotalNumHs() == 1)
+    syms, P = fa2t_hydroxyl(smiles, 112.0)
+    for perm in fa2t_crystal_orders(syms, smiles):
+        s, Q = [syms[i] for i in perm], P[perm]
+        mp = FA2.fa2_ring_map(s, Q, smiles, m)
+        assert mp is not None
+        assert FA2.fa2_frame_h_count(s, Q)[mp[oh]] == 1, perm.tolist()
+
+
+def test_the_hydroxyl_band_is_the_cod_band_of_its_class(monkeypatch):
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("CCO").GetAtomWithIdx(2)) == "alcohol"
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("Oc1ccccc1").GetAtomWithIdx(0)) == "phenol"
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("CC(=O)O").GetAtomWithIdx(3)) == "acid"
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("CC(C)=NO").GetAtomWithIdx(4)) == "other"
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("COC").GetAtomWithIdx(1)) is None        # ether
+    assert FA2.fa2_hydroxyl_class(Chem.MolFromSmiles("O").GetAtomWithIdx(0)) is None          # water
+    for lo, hi in FA2.FA2_HYDROXYL_BAND.values():
+        assert 80.0 < lo < 109.5 < hi < 170.0
+
+
+def test_a_phenol_hydrogen_at_136_degrees_is_inside_the_crystal_band(monkeypatch):
+    # an X-ray hydroxyl hydrogen at 136 degrees: inside the COD phenol band (94.4 ... 147.1), and the
+    # paper's judge (120 +- 25) did not flag it either -- the switch adds no crystal alarm here
+    syms, P = fa2t_hydroxyl("Oc1ccccc1", 136.0)
+    perm = fa2t_crystal_orders(syms, "Oc1ccccc1", n=1)[0]
+    s, Q = [syms[i] for i in perm], P[perm]
+    assert "smiles_xh-angle" not in fa2t_kinds(fa2t_hard_findings(s, Q, "Oc1ccccc1", monkeypatch, "0"))
+    assert "smiles_xh-angle" not in fa2t_kinds(fa2t_hard_findings(s, Q, "Oc1ccccc1", monkeypatch, "1"))
+    for deg in (80.0, 155.0):                                  # outside the band: still found
+        syms, P = fa2t_hydroxyl("Oc1ccccc1", deg)
+        s, Q = [syms[i] for i in perm], P[perm]
+        assert "smiles_xh-angle" in fa2t_kinds(fa2t_hard_findings(s, Q, "Oc1ccccc1", monkeypatch, "1")), deg
