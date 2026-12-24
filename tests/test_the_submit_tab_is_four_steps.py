@@ -250,44 +250,97 @@ def _converter_lines(text):
     return [line for line in text.splitlines() if line.startswith("smiles_converter=")]
 
 
-def _submit_one(refs, ctx, capsys, name, box, method, field=None):
-    """SUBMIT one job with *box* in the input and *method* in step ②; the
-    job's CONTROL as written."""
+# ---------------------------------------------------------------------------
+# One truth for the builder: the CONTROL's smiles_converter line (user,
+# 24.12.2026: "what if step ② is skipped and one goes straight to the
+# CONTROL -- then it has to be defined there"). Step ② and the line follow
+# each other; the job builds with the line.
+# ---------------------------------------------------------------------------
+
+def _sent_control_of(refs, ctx, capsys, name, box=None, field=None):
+    """SUBMIT with *box* in the input (and *field* in the CONTROL); the
+    first job's CONTROL as written."""
     refs["control_widget"].value = _ready_control(field or refs["control_widget"].value)
-    refs["coords_widget"].value = box
-    refs["build_method"].value = method
+    if box is not None:
+        refs["coords_widget"].value = box
     refs["job_name_widget"].value = name
     refs["handle_submit"](object())
     assert ctx.backend.calls, _out(refs, capsys)
-    return (ctx.calc_dir / name / "CONTROL.txt").read_text()
+    folder = next(p for p in sorted(ctx.calc_dir.iterdir()) if p.name.startswith(name))
+    return (folder / "CONTROL.txt").read_text()
 
 
-def test_a_typed_smiles_on_the_shown_frame_is_built_with_step2(tab, capsys):
-    # The trap (user, 24.12.2026): a SMILES typed but not built, sent as the
-    # Shown frame, was built with the CONTROL's converter, not step ②'s.
-    # While step ② is on screen, every SMILES the job builds takes its
-    # converter, as Start SMILES always did.
+def test_the_untouched_field_is_not_rewritten_on_show(tab):
     refs, ctx = tab
-    assert refs["compute"].chosen == "shown"
-    field = refs["control_widget"].value
-    written = _submit_one(refs, ctx, capsys, "s", "CCO", "MANTA")
+    assert refs["control_widget"].value == sf.control_for_the_field(ctx.default_control)
+    assert refs["build_method"].value == "AUTO"
+
+
+def test_step2_writes_the_builder_line_of_the_field(tab):
+    refs, _ctx = tab
+    control = refs["control_widget"]
+    refs["build_method"].value = "MANTA"
+    assert _converter_lines(control.value) == ["smiles_converter=MANTA"]
+    refs["build_method"].value = "CONVERT"
+    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
+    refs["build_method"].value = "UFF"                     # no job converter: no write
+    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
+
+
+def test_the_builder_line_of_the_field_moves_step2(tab):
+    refs, _ctx = tab
+    control, method = refs["control_widget"], refs["build_method"]
+    control.value = set_control_value(control.value, "smiles_converter", "RXEMBED")
+    assert method.value == "RXEMBED"
+    control.value = set_control_value(control.value, "smiles_converter", "NORMAL")
+    assert method.value == "CONVERT"
+    control.value = set_control_value(control.value, "smiles_converter", "GUPPY")
+    assert method.value == "MANTA"
+    assert _converter_lines(control.value) == ["smiles_converter=GUPPY"]  # not rewritten
+    method.value = "UFF"
+    control.value = set_control_value(control.value, "charge", "1")  # another line
+    assert method.value == "UFF"                           # the builder line did not move
+
+
+def test_step2_skipped_the_job_builds_with_the_fields_line(tab, capsys):
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "MANTA")
+    written = _sent_control_of(refs, ctx, capsys, "m", "CCO", field)
     assert _converter_lines(written) == ["smiles_converter=MANTA"]
+
+
+def test_a_placeholder_builder_takes_step2s_in_sight(tab, capsys):
+    # Submitting a typed SMILES over the template's choice list used to fail
+    # validation; the tab writes step ②'s builder into the field first, where
+    # the person sees it.
+    refs, ctx = tab
+    control = refs["control_widget"]
+    assert _converter_lines(control.value)[0].startswith("smiles_converter=[")
+    control.value = _ready_control(control.value)
+    refs["coords_widget"].value = "CCO"
+    refs["handle_validate_control"](object())             # VALIDATE: seen in the field
+    assert _converter_lines(control.value) == ["smiles_converter=AUTO"]
+    control.value = set_control_value(control.value, "smiles_converter", "[AUTO|MANTA]")
+    written = _sent_control_of(refs, ctx, capsys, "p", "CCO")
+    assert _converter_lines(written) == ["smiles_converter=AUTO"]
+
+
+def test_a_batch_builds_with_the_fields_line_too(tab, capsys):
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    refs["submit_input_mode"].value = "batch"
+    refs["smiles_batch_widget"].value = "b1;CCO\n"
+    written = _sent_control_of(refs, ctx, capsys, "b1", field=field)
+    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
+
+
+def test_coordinates_keep_the_control_byte_for_byte(tab, capsys):
+    # The job builds nothing from an XYZ: the choice list stays as it was.
+    refs, ctx = tab
+    field = refs["control_widget"].value
+    written = _sent_control_of(refs, ctx, capsys, "x", WATER_XYZ)
+    assert _converter_lines(written) == _converter_lines(field)
     assert _converter_lines(refs["control_widget"].value) == _converter_lines(field)
-
-
-def test_a_method_without_a_job_converter_leaves_the_controls(tab, capsys):
-    refs, ctx = tab
-    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
-    written = _submit_one(refs, ctx, capsys, "u", "CCO", "UFF", field)
-    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
-
-
-def test_coordinates_keep_the_controls_converter(tab, capsys):
-    # The job builds nothing from an XYZ: its CONTROL stays as the field has it.
-    refs, ctx = tab
-    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
-    written = _submit_one(refs, ctx, capsys, "x", WATER_XYZ, "MANTA", field)
-    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
 
 
 def test_global_optimisation_only_is_the_control_without_redox(tab, capsys):
@@ -494,35 +547,31 @@ def test_the_check_line_names_what_goat_takes(tab, monkeypatch):
     assert "functional PBE0" in refs["control_check"].value
 
 
-def test_the_run_plan_names_the_builder_the_job_really_uses(tab):
-    # The rule of _control_for_the_jobs: while step ② is on screen, every
-    # SMILES the job builds (Start SMILES, or one typed and sent as the
-    # Shown frame) takes step ②'s converter; a method without one (UFF) and
-    # a batch keep the CONTROL's; coordinates are computed as they are.
+def test_the_run_plan_names_the_builder_of_the_control(tab):
+    # One truth: the sentence names the CONTROL's builder line, for a single
+    # structure and a batch alike; with the line still a choice list, the
+    # builder step ② shows (it goes into the line at SUBMIT); coordinates
+    # are computed as they are.
     refs, _ctx = tab
     plan, compute = refs["plan_row"], refs["compute"]
+    refs["coords_widget"].value = "CCO"                    # Shown frame, a SMILES
+    assert "Builds with AUTO" in plan.sentence.value       # the choice list: step ②'s
     refs["control_widget"].value = set_control_value(
         refs["control_widget"].value, "smiles_converter", "RXEMBED")
-    refs["coords_widget"].value = "CCO"                    # Shown frame, a SMILES
-    assert "AUTO (step ②)" in plan.sentence.value
+    assert "Builds with RXEMBED" in plan.sentence.value
     compute.choose_option("smiles")
-    assert "AUTO (step ②)" in plan.sentence.value
-    refs["build_method"].value = "MANTA"
-    assert "MANTA (step ②)" in plan.sentence.value
-    refs["build_method"].value = "UFF"                     # no job converter
-    assert "RXEMBED" in plan.sentence.value and "not step ②" in plan.sentence.value
-    refs["submit_input_mode"].value = "batch"              # step ② is hidden
+    refs["build_method"].value = "MANTA"                   # writes the line
+    assert "Builds with MANTA" in plan.sentence.value
+    refs["build_method"].value = "UFF"                     # no job converter: line stays
+    assert "Builds with MANTA" in plan.sentence.value
+    refs["submit_input_mode"].value = "batch"
     refs["smiles_batch_widget"].value = "b1;CCO\n"
-    refs["build_method"].value = "MANTA"
-    assert "RXEMBED" in plan.sentence.value and "MANTA" not in plan.sentence.value
+    assert "Builds with MANTA" in plan.sentence.value
     refs["submit_input_mode"].value = "text"
     refs["smiles_batch_widget"].value = ""
     refs["coords_widget"].value = WATER_XYZ
     compute.choose_option("shown")
     assert "as it is" in plan.sentence.value
-    # Naming the builder wrote nothing: the converter line is the one set above.
-    assert [line for line in refs["control_widget"].value.splitlines()
-            if line.startswith("smiles_converter=")] == ["smiles_converter=RXEMBED"]
 
 
 def test_the_viewer_tools_appear_with_a_structure(tab):

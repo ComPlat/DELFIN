@@ -119,13 +119,10 @@ def test_sentence_mentions_goat_with_the_funnel_off_or_custom():
 def test_the_sentence_per_route():
     toggles = {"build": "custom", "selection": "STANDARD", "goat": "custom",
                "top_k": ""}
-    control = submit_plan.plan_sentence(toggles, route=submit_plan.JOB_CONTROL,
-                                        builder='CONVERT')
-    assert 'CONVERT' in control and "CONTROL's smiles_converter" in control
-    assert 'not step ②' in control
-    step2 = submit_plan.plan_sentence(toggles, route=submit_plan.JOB_STEP2,
-                                      builder='AUTO')
-    assert 'AUTO (step ②)' in step2 and 'in the job' in step2
+    builds = submit_plan.plan_sentence(toggles, route=submit_plan.BUILDS,
+                                       builder='CONVERT')
+    assert builds.startswith('Builds with CONVERT, ')
+    assert 'step ②' not in builds and "smiles_converter" not in builds
     # A structure given as coordinates is computed as it is: the job builds
     # nothing, and the funnel (only inside the SMILES build) does not run.
     given = submit_plan.plan_sentence(dict(toggles, goat='on'),
@@ -134,7 +131,7 @@ def test_the_sentence_per_route():
     assert 'as it is' in given and 'GOAT' in given
 
 
-# --- which builder the run really uses -------------------------------------
+# --- which builder the run really uses: the CONTROL's line -----------------
 
 
 def test_control_builder_is_what_the_job_builds_with():
@@ -153,29 +150,39 @@ def test_control_builder_is_what_the_job_builds_with():
         set_control_value(bare, 'smiles_converter', 'GUPPY')) == 'MANTA'
 
 
-def test_run_builder_follows_the_submit_rule():
-    # tab_submit._control_for_the_jobs: a single structure's SMILES gets step
-    # ②'s converter; a method without one (UFF) leaves the CONTROL's.
+def test_run_builder_is_the_controls_line():
+    # One truth (user, 24.12.2026): the CONTROL's line; while it is still a
+    # choice list, the builder step ② shows -- SUBMIT writes it in.
     text = set_control_value(TEMPLATE, 'smiles_converter', 'RXEMBED')
-    assert submit_plan.run_builder(submit_plan.JOB_STEP2, 'MANTA', text) == 'MANTA'
-    assert submit_plan.run_builder(submit_plan.JOB_STEP2, 'UFF', text) == 'RXEMBED'
-    assert submit_plan.run_builder(submit_plan.JOB_CONTROL, 'MANTA', text) == 'RXEMBED'
-    assert submit_plan.run_builder(submit_plan.NOT_YET, 'MANTA', text) == 'MANTA'
+    for route in (submit_plan.BUILDS, submit_plan.NOT_YET, submit_plan.GIVEN):
+        assert submit_plan.run_builder(route, 'MANTA', text) == 'RXEMBED'
+    open_line = _without(_without(TEMPLATE, 'PRESET'), 'SELECTION')
+    assert submit_plan.value_of(open_line, 'smiles_converter') == ''
+    assert submit_plan.run_builder(submit_plan.BUILDS, 'MANTA', open_line) == 'MANTA'
+    # UFF writes no line: the CONTROL's own rule (PRESET fill, else NORMAL).
+    assert submit_plan.run_builder(submit_plan.BUILDS, 'UFF', open_line) == 'CONVERT'
+
+
+def test_builder_into_fills_only_an_open_line():
+    open_line = set_control_value(TEMPLATE, 'smiles_converter', '[AUTO|BEST|MANTA]')
+    filled = submit_plan.builder_into(open_line, 'MANTA')
+    assert submit_plan.value_of(filled, 'smiles_converter') == 'MANTA'
+    assert submit_plan.builder_into(open_line, 'UFF') == open_line
+    set_line = set_control_value(TEMPLATE, 'smiles_converter', 'RXEMBED')
+    assert submit_plan.builder_into(set_line, 'MANTA') == set_line
 
 
 def test_job_route_is_the_submit_rule():
     route = submit_plan.job_route
     yes, no = (lambda: True), (lambda: False)
-    assert route(True, yes, "shown", "AUTO", "") == submit_plan.JOB_CONTROL   # batch SMILES
-    assert route(True, no, "shown", "AUTO", "") == submit_plan.GIVEN          # batch XYZ
-    assert route(False, no, "smiles", "AUTO", "CCO") == submit_plan.JOB_STEP2
-    assert route(False, no, "smiles", "UFF", "CCO") == submit_plan.JOB_CONTROL
-    assert route(False, no, "shown", "AUTO", "") == submit_plan.NOT_YET
-    assert route(False, no, "shown", "AUTO", "CCO") == submit_plan.JOB_STEP2  # typed, not built
-    assert route(False, no, "shown", "UFF", "CCO") == submit_plan.JOB_CONTROL
+    assert route(True, yes, "shown", "") == submit_plan.BUILDS        # batch SMILES
+    assert route(True, no, "shown", "") == submit_plan.GIVEN          # batch XYZ
+    assert route(False, no, "smiles", "CCO") == submit_plan.BUILDS
+    assert route(False, no, "shown", "") == submit_plan.NOT_YET
+    assert route(False, no, "shown", "CCO") == submit_plan.BUILDS      # typed, not built
     xyz = "3\nwater\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n"
-    assert route(False, no, "shown", "AUTO", xyz) == submit_plan.GIVEN
-    assert route(False, no, "frames", "AUTO", xyz) == submit_plan.GIVEN
+    assert route(False, no, "shown", xyz) == submit_plan.GIVEN
+    assert route(False, no, "frames", xyz) == submit_plan.GIVEN
 
 
 # --- the widget row (build_row) -------------------------------------------

@@ -1,12 +1,13 @@
 """The Run plan row: one plain sentence of what the job does, and a link.
 
-The row has no switch (user, 24.12.2026: "as few switches as possible"):
-the builder is chosen in step ②, the selection and GOAT are what the CONTROL
-holds, and the row writes NOTHING into the CONTROL. It reads the CONTROL
-text for its sentence: the builders come from ``submit_form.BUILD_METHODS`` /
-``converter_for``, "unset" is ``control_validator._unset_control_value``
-(absent, empty or a ``[placeholder]``). The sentence names the builder the
-job really uses, by the rule the submit follows (``run_builder``).
+The row has no switch (user, 24.12.2026: "as few switches as possible") and
+writes NOTHING into the CONTROL: it reads the text for its sentence. The
+builder is ONE truth, the CONTROL's ``smiles_converter`` line; step ② and
+that line follow each other (``couple_builder``, the one writer here, wired
+by the tab), and SUBMIT fills an open line with step ②'s builder
+(``builder_into``). The builders come from ``submit_form.BUILD_METHODS`` /
+``converter_for``; "unset" is ``control_validator._unset_control_value``
+(absent, empty or a ``[placeholder]``).
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import ipywidgets as widgets
 
 from delfin.common.control_validator import (
     _unset_control_value, normalize_smiles_converter_mode, preset_fills)
-from delfin.config import parse_control_text
+from delfin.config import parse_control_text, set_control_value
 from delfin.dashboard.submit_form import BUILD_METHODS, _input_is_a_smiles, converter_for
 from delfin.dashboard.submit_frames import SHOWN, SMILES
 
@@ -37,17 +38,12 @@ _CONVERTER_TO_BUILD: Dict[str, str] = {
     if converter_for(value)
 }
 
-#: How the job gets its structure, which decides the builder it uses
-#: (tab_submit._control_for_the_jobs and normalize_input_file):
-#: NOT_YET     -- nothing in the box yet: step ②'s builder is the plan;
-#: JOB_STEP2   -- a single structure's SMILES (Start SMILES, or one typed and
-#:                sent as the Shown frame): the job's CONTROL gets step ②'s
-#:                converter;
-#: JOB_CONTROL -- a batch line, or a step-② method without a job converter
-#:                (UFF): the CONTROL's own converter;
-#: GIVEN       -- the job gets coordinates: it builds nothing, and the
-#:                WEDDELL funnel (only inside the SMILES build) does not run.
-NOT_YET, JOB_STEP2, JOB_CONTROL, GIVEN = "not_yet", "job_step2", "job_control", "given"
+#: How the job gets its structure (normalize_input_file): it BUILDS a SMILES
+#: (Start SMILES, one typed and sent as the Shown frame, or a batch line) with
+#: the CONTROL's builder line, it is GIVEN coordinates and builds nothing (the
+#: WEDDELL funnel, only inside the SMILES build, does not run), or NOT_YET:
+#: nothing in the box yet.
+NOT_YET, BUILDS, GIVEN = "not_yet", "builds", "given"
 
 #: The CSS class the jump link scrolls to: the Calculation dropdown of step ③
 #: (or the ``step3_row`` the tab passes), so the link jumps where step 3 lives.
@@ -130,48 +126,87 @@ def control_builder(control_text: str) -> str:
     return _CONVERTER_TO_BUILD.get(mode, mode)
 
 
-def run_builder(route: str, step2_method: str, control_text: str) -> str:
-    """The builder the run uses on *route* (see NOT_YET ... GIVEN).
+def builder_into(control_text: str, step2_method: str) -> str:
+    """*control_text* with step ②'s converter on an OPEN builder line.
 
-    A single structure's SMILES (Start SMILES, or the Shown frame while the
-    box holds one) gets step ②'s converter in the job's CONTROL
-    (tab_submit._control_for_the_jobs); a step-② method without one (UFF)
-    leaves the CONTROL's. A batch line is built with the CONTROL's own
-    converter.
+    One truth (user, 24.12.2026): the CONTROL's ``smiles_converter`` line is
+    the builder. Only where that line is still open (absent, empty or a
+    ``[choice list]``) does the step-② builder go in, so a SMILES never
+    meets a choice list at validation; a set line, and a method without a
+    job converter (UFF), leave the text byte for byte.
     """
-    if route in (NOT_YET, GIVEN):
-        return str(step2_method or "")
-    if route == JOB_STEP2 and converter_for(step2_method):
-        return str(step2_method or "")
-    return control_builder(control_text)
-
-
-def converter_note(step2_method: str) -> str:
-    """Start SMILES: which converter the job builds with, or that none is set."""
+    text = str(control_text or "")
     converter = converter_for(step2_method)
-    if converter:
-        return f'(SMILES, built in the job with smiles_converter={converter})'
-    return (f'(SMILES; {step2_method} has no job converter, so the CONTROL '
-            f'keeps its own smiles_converter)')
+    if not converter or value_of(text, "smiles_converter"):
+        return text
+    return set_control_value(text, "smiles_converter", converter)
+
+
+def run_builder(route: str, step2_method: str, control_text: str) -> str:
+    """The builder the run uses: the CONTROL's line, the same rule for a
+    single structure, the Shown frame and a batch. While the line is still
+    open, the builder step ② shows (``builder_into`` writes it in at SUBMIT);
+    *route* does not change the answer, it only decides whether the job
+    builds at all (GIVEN: it does not).
+    """
+    text = str(control_text or "")
+    if value_of(text, "smiles_converter") or not converter_for(step2_method):
+        return control_builder(text)
+    return str(step2_method or "")
+
+
+def converter_note(control_text: str, step2_method: str) -> str:
+    """Start SMILES: which converter the job builds with."""
+    converter = converter_for(run_builder(BUILDS, step2_method, control_text)) \
+        or value_of(control_text, "smiles_converter") or "NORMAL"
+    return f'(SMILES, built in the job with smiles_converter={converter})'
 
 
 def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,
-              step2_method: str, box_text: str) -> str:
-    """How the job gets its structure — the rule of
-    tab_submit._control_for_the_jobs: while step ② is on screen (no batch),
-    every SMILES the job builds — Start SMILES, or one typed and sent as the
-    Shown frame — carries step ②'s converter, unless the method has none
-    (UFF); a batch line is built with the CONTROL's own (step ② is hidden
-    there); coordinates are computed as they are.
+              box_text: str) -> str:
+    """How the job gets its structure: BUILDS for a SMILES (Start SMILES,
+    one typed and sent as the Shown frame, or a batch line), GIVEN for
+    coordinates, NOT_YET while the box is empty.
     """
     if batch:
-        return JOB_CONTROL if batch_has_smiles() else GIVEN
+        return BUILDS if batch_has_smiles() else GIVEN
     raw = str(box_text or "").strip()
     if compute != SMILES and not raw:
         return NOT_YET
     if compute == SMILES or (compute == SHOWN and _input_is_a_smiles(raw)):
-        return JOB_STEP2 if converter_for(step2_method) else JOB_CONTROL
+        return BUILDS
     return GIVEN
+
+
+def couple_builder(build_method, control_widget) -> None:
+    """Step ② and the CONTROL's builder line, two ways.
+
+    A builder chosen in step ② writes its converter into the line (a method
+    without one, UFF, writes nothing); a changed line moves step ② to the
+    builder it names. The untouched field is not rewritten: a set line moves
+    step ② once, at the start, and an open line leaves step ② on its own
+    choice (it goes in at SUBMIT, ``builder_into``).
+    """
+    def _line_builder(text):
+        return control_builder(text) if value_of(text, "smiles_converter") else ""
+
+    def _from_step2(change=None):
+        converter = converter_for(build_method.value)
+        if converter and _line_builder(control_widget.value) != build_method.value:
+            control_widget.value = set_control_value(
+                control_widget.value, "smiles_converter", converter)
+
+    def _from_the_line(change=None):
+        if change is not None and (value_of(change["old"], "smiles_converter")
+                                   == value_of(change["new"], "smiles_converter")):
+            return                  # another line moved, not the builder's
+        builder = _line_builder(control_widget.value)
+        if builder in BUILD_VALUES and builder != build_method.value:
+            build_method.value = builder
+
+    _from_the_line()
+    build_method.observe(_from_step2, names="value")
+    control_widget.observe(_from_the_line, names="value")
 
 
 def plan_sentence(toggles: Dict[str, str], *, route: str = NOT_YET,
@@ -180,18 +215,16 @@ def plan_sentence(toggles: Dict[str, str], *, route: str = NOT_YET,
     """ONE plain line, plain words, no key names: builder, selection, GOAT,
     step ③'s calculation and its method.
 
-    e.g. "Builds with AUTO (step ②), keeps the best frames by WEDDELL
-    (STANDARD), refines the one frame it chose with GOAT, then runs step ③
-    (delfin, method OCCUPIER)."
-    A toggle on 'custom' never claims a choice the text does not hold: it
-    says "as in CONTROL" instead of naming a preset. *route* says how the
-    job gets its structure: on GIVEN it builds nothing and the funnel (only
-    inside the SMILES build) does not run, so the line names neither.
+    e.g. "Builds with AUTO, keeps the best frames by WEDDELL (STANDARD),
+    refines the one frame it chose with GOAT, then runs step ③ (delfin,
+    method OCCUPIER)."
+    A value the CONTROL leaves open is said "as in CONTROL", never named.
+    *route* says how the job gets its structure: on GIVEN it builds nothing
+    and the funnel (only inside the SMILES build) does not run, so the line
+    names neither.
     """
     selection = toggles.get("selection", "custom")
     goat = toggles.get("goat", "custom")
-    if goat.startswith("on:"):        # the spelled value still means GOAT on
-        goat = "on"
     if builder is None:
         build = toggles.get("build", "custom")
         builder = build if build != "custom" else "the builder of step ②"
@@ -201,13 +234,7 @@ def plan_sentence(toggles: Dict[str, str], *, route: str = NOT_YET,
         selection_part = ""
         chose = "it"
     else:
-        if route == JOB_STEP2:
-            start = "Builds the SMILES in the job with " + builder + " (step ②)"
-        elif route == JOB_CONTROL:
-            start = ("Builds the SMILES in the job with " + builder
-                     + " (the CONTROL's smiles_converter, not step ②)")
-        else:
-            start = "Builds with " + builder + " (step ②)"
+        start = "Builds with " + builder
         if selection == "off":
             selection_part = ", no WEDDELL funnel"
         elif selection == "custom":

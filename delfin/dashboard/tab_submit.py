@@ -1136,7 +1136,7 @@ def create_tab(ctx):
         note = ''
         isomers = state.get('isomers') or []
         if _jobs_get_a_smiles():
-            note = _submit_plan.converter_note(build_method.value)
+            note = _submit_plan.converter_note(control_widget.value, build_method.value)
         elif compute_choice.chosen == _submit_frames.SHOWN and len(isomers) > 1:
             note = (f'(frame {int(state.get("isomer_index", 0)) % len(isomers) + 1} '
                     f'of {len(isomers)})')
@@ -1182,15 +1182,15 @@ def create_tab(ctx):
             text = _submit_form.only_global_optimisation(text, _site_only_goat_template())
         return text
 
-    def _control_for_the_jobs(calculation=None, choice=None):
-        """The CONTROL every job gets: a SMILES it builds (Start SMILES, or the
-        Shown frame) gets step ②'s converter outside a batch; the field stays."""
-        choice = choice or compute_choice.chosen
+    def _control_for_the_jobs(calculation=None, choice=None, show=False):
+        """The CONTROL every job gets: a SMILES it builds fills an OPEN builder
+        line with step ②'s (*show*: in the field too, where it is seen)."""
         text = _control_as_submitted(calculation)
-        if not _batch_is_the_input() and _jobs_get_a_smiles(choice):
-            converter = _submit_form.converter_for(build_method.value)
-            if converter:
-                text = _set_control_value(text, 'smiles_converter', converter)
+        if _jobs_get_a_smiles(choice or compute_choice.chosen):
+            text = _submit_plan.builder_into(text, build_method.value)
+            if show:
+                control_widget.value = _submit_plan.builder_into(
+                    control_widget.value, build_method.value)
         return text
 
     def _jobs_get_a_smiles(choice=None):
@@ -1288,7 +1288,7 @@ def create_tab(ctx):
                 return
             handle_fukui_submit(pal, maxcore, time_limit)
             return
-        control_content = _control_for_the_jobs(calculation, choice)
+        control_content = _control_for_the_jobs(calculation, choice, show=True)
         with output_area:
             if not _print_validation(control_content,
                                      input_is_smiles=_jobs_get_a_smiles(choice),
@@ -1315,10 +1315,6 @@ def create_tab(ctx):
             jobs = _jobs_that_can_go(choice)
             if not jobs:
                 return
-            if (_jobs_get_a_smiles(choice)
-                    and not _submit_form.converter_for(build_method.value)):
-                print(f'Note: {build_method.value} has no converter a job can run; the '
-                      f'CONTROL keeps its own smiles_converter.')
             several = len(jobs) > 1
             sent, failed = [], []
             for job_name, raw_input, smiles in jobs:
@@ -1433,7 +1429,8 @@ def create_tab(ctx):
     def handle_validate_control(button):
         with validate_output:
             clear_output()
-            _print_validation(_control_for_the_jobs(), input_is_smiles=_jobs_get_a_smiles())
+            _print_validation(_control_for_the_jobs(show=True),
+                              input_is_smiles=_jobs_get_a_smiles())
             if _batch_is_the_input():
                 return
             # Every job SUBMIT would create, and a folder one of them would
@@ -1539,7 +1536,7 @@ def create_tab(ctx):
         calculation_widget, control_widget, build_method,
         route=lambda: _submit_plan.job_route(
             _batch_is_the_input(), batch_has_smiles_entries, compute_choice.chosen,
-            build_method.value, coords_widget.value),
+            coords_widget.value),
         watch=(coords_widget, smiles_batch_widget, _editor.submit_input_mode,
                *compute_choice.buttons.values()))
 
@@ -1674,6 +1671,7 @@ def create_tab(ctx):
     build_button.on_click(handle_build)
     build_method.observe(on_build_method, names='value')
     build_in_job_button.on_click(handle_build_in_job)
+    _submit_plan.couple_builder(build_method, control_widget)  # step ② <-> the CONTROL line
     calculation_widget.observe(on_calculation, names='value')
     calculation_widget.observe(_check_control_soon, names='value')
     coords_widget.observe(_preview_from_method, names='value')
