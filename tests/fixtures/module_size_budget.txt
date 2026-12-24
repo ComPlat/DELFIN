@@ -100,7 +100,7 @@ function	4894	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
 function	3161	delfin/dashboard/tab_agent.py::create_tab._on_send
 function	2581	delfin/dashboard/tab_agent.py::create_tab._on_send._worker
-function	16006	delfin/dashboard/tab_calculations_browser.py::create_tab
+function	15421	delfin/dashboard/tab_calculations_browser.py::create_tab
 function	880	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_open_item
 function	458	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_options_change
 function	627	delfin/dashboard/tab_chemdarwin.py::create_tab
@@ -128,7 +128,7 @@ module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
 module	25124	delfin/dashboard/tab_agent.py
-module	16206	delfin/dashboard/tab_calculations_browser.py
+module	15624	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
 module	3442	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
