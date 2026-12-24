@@ -5,9 +5,9 @@ exactly five switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
 (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do not
-depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the metal-ligand and
-rest statistics of the detectors read from the shipped COD table
-(``WEDDELL_COD_RECAL=ml,rest``).
+depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the metal-ligand,
+rest, torsion, angle and hydrogen statistics of the detectors read from the shipped COD table
+(``WEDDELL_COD_RECAL=ml,rest,torsion,angle,h``).
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
 tool run it.  The two checks measured NOT better stay out of it.  The package
 defaults stay off: an unconfigured run is the paper's judge.
@@ -21,7 +21,7 @@ from delfin.common import weddell_judge as wj
 
 _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
-          "WEDDELL_COD_RECAL": "ml,rest"}
+          "WEDDELL_COD_RECAL": "ml,rest,torsion,angle,h"}
 
 
 def test_best_config_names_best_2026_12():
