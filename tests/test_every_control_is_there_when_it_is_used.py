@@ -50,17 +50,28 @@ def _a_saddle_hessian(xyz, method, **kw):
 
 # -- (a) the temperature is on screen while something reads it ---------------
 
-def test_the_temperature_is_shown_while_what_is_it_reads_it(tmp_path):
+def test_the_temperature_is_shown_once_what_is_it_has_read_it(
+        tmp_path, monkeypatch):
+    """Offering "What is it?" is not reading T: the box stays away until the
+    press has run, its line names the temperature, and from then on the box
+    is there to change it -- until the structure moves on."""
     pytest.importorskip('ipywidgets')
-    part, _state, _box = _an_editor(tmp_path)
+    part, state, box = _an_editor(tmp_path)
     part.submit_ff_dd.value = 'gfn2'
     part.submit_hand_dd.value = 'move'          # a placing hand: no budget
     assert not _shown(part.submit_thermal_btn)
     assert _shown(part.submit_shape_btn)
-    assert _shown(part.submit_temperature), 'What is it? reads T unseen'
+    assert not _shown(part.submit_temperature), 'a box nothing reads'
+    box.value = _COMPLEX
+    monkeypatch.setattr(gfn, 'optimize_with_gfn', _a_saddle_hessian)
+    part.submit_shape_btn.click()
+    _wait(state, 'shape_run')
+    assert ' K.' in ' '.join(state.get('mol_status_lines') or ())
+    assert _shown(part.submit_temperature)
     assert 'What is it?' in (part.submit_temperature.tooltip or '')
-    # Nothing reads it under the browser's field, so it goes.
-    part.submit_ff_dd.value = 'uff'
+    # Another structure carries no free energy at that T: the box goes.
+    box.value = _SADDLE
+    part._show_the_temperature()
     assert not _shown(part.submit_temperature)
 
 
@@ -72,16 +83,16 @@ class _W:
 
 def test_a_scan_priced_with_g_and_a_priced_saddle_read_the_temperature():
     hidden = _W(False, 'none')
-    names = temperature.readers(budget=hidden, shape=hidden, price=_W('G'),
+    names = temperature.readers(budget=hidden, price=_W('G'),
                                 scan_offered=True, priced=False)
     assert names == ['the scan priced with G']
-    assert temperature.readers(budget=hidden, shape=hidden, price=_W('E'),
+    assert temperature.readers(budget=hidden, price=_W('E'),
                                scan_offered=True, priced=False) == []
-    assert temperature.readers(budget=hidden, shape=hidden, price=_W('G'),
+    assert temperature.readers(budget=hidden, price=_W('G'),
                                scan_offered=False, priced=False) == []
-    assert temperature.readers(budget=hidden, shape=hidden, price=_W('E'),
+    assert temperature.readers(budget=hidden, price=_W('E'),
                                scan_offered=False, priced=True) != []
-    assert temperature.readers(budget=_W(True), shape=hidden, price=_W('E'),
+    assert temperature.readers(budget=_W(True), price=_W('E'),
                                scan_offered=False, priced=False) == [
         'the thermal budget']
 
@@ -103,10 +114,10 @@ def test_a_running_walk_chain_or_band_reads_the_temperature():
     for key in temperature.RUNNING:
         assert temperature.running({key: True})
     assert not temperature.running({'saddle_run': True})
-    assert temperature.readers(budget=hidden, shape=hidden, price=_W('E'),
+    assert temperature.readers(budget=hidden, price=_W('E'),
                                scan_offered=False, priced=False,
                                running=True) == [
-        'the path or band that is running']
+        'the calculation that is running']
 
 
 def test_the_temperature_stays_on_screen_while_the_chain_uses_it(

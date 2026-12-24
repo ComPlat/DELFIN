@@ -15177,6 +15177,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'Builder.')
             return
         state['shape_run'] = True
+        _show_the_temperature()
         label = _server_label(method)
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
@@ -15205,6 +15206,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if not found.get('ok'):
                     _set_mol_status(str(found.get('status')
                                         or 'The Hessian did not run.'))
+                    _show_the_temperature()
                     return
                 _remember_charges(found)
                 _repaint_labels()
@@ -15231,6 +15233,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     lines.extend(_a_saddle_is_here(
                         xyz, found.get('imaginary'), 'What is it?'))
                 lines.extend(_said_thermochemistry(found.get('thermo')))
+                _temperature.note_priced(state, xyz, found.get('thermo'),
+                                         'the free energy of What is it?')
                 # And whether the method is still able to answer at all.
                 # Before the bonds, because it is what decides whether their
                 # orders may be read as evidence at all.
@@ -15241,6 +15245,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     found.get('bonds'), xyz, found.get('gap')))
                 lines.append(cost)
                 _set_mol_status(*lines)
+                _show_the_temperature()
 
             schedule_ui_update(_done)
 
@@ -19650,10 +19655,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         """T/K on screen whenever something on screen reads it, and only
         then -- one box for all of them; see :mod:`editor_temperature`."""
         _temperature.show(submit_temperature, _temperature.readers(
-            budget=submit_thermal_btn, shape=submit_shape_btn,
-            price=submit_scan_energy,
+            budget=submit_thermal_btn, price=submit_scan_energy,
             scan_offered=submit_scan_run_btn.layout.display != 'none',
-            priced=_temperature.priced_here(state, _current_xyz()),
+            priced=_temperature.priced_by(state, _current_xyz()),
             running=_temperature.running(state)))
 
     def _tell_the_page_the_hand():
