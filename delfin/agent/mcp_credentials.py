@@ -102,6 +102,20 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
     return out
 
 
+def declares(spec: Any) -> bool:
+    """Whether the entry declares credentials that must be held.
+
+    Absent, ``null`` or an empty object declares none and the server starts
+    as any other. Anything else -- a list, a string, ``false``, a number --
+    is a declaration this module cannot read, and refusing it is the job of
+    :func:`hold`: the caller must not read a malformed declaration as "no
+    credentials" and start the server with the real value in its
+    environment (found 2026-12-24, when ``if self.inject:`` did exactly
+    that for ``"inject": []``).
+    """
+    return spec is not None and spec != {}
+
+
 def hold(server, env: dict) -> str:
     """Put ``server``'s declared credentials behind the injecting forwarder:
     ``env`` (the server's environment, built already) gets the placeholder,
