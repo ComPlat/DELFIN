@@ -1,8 +1,8 @@
 """The Submit tab's widget pieces that need no state of the tab.
 
-A step's heading; the calculation step's CONTROL, in full for the DELFIN
-workflow and folded to one line for GOAT and Fukui; the viewer's tools,
-which appear with a structure to use them on.
+A step's heading; the one check under the CONTROL (it stands in full for
+every calculation), with what the calculation takes from it; the viewer's
+tools, which appear with a structure to use them on.
 """
 
 from __future__ import annotations
@@ -190,48 +190,46 @@ def split_viewer_css() -> str:
 """
 
 
-def settings_line(calculation: str, control_text: str) -> str:
-    """One line: what *calculation* takes from the CONTROL, open ones in red."""
-    parts = []
-    for label, value, state in _submit_form.settings_from_control(calculation, control_text):
-        if state == "set":
-            parts.append(f"{html.escape(label)} <b>{html.escape(value)}</b>")
-        elif state == "open":
-            parts.append(f"<span style='color:#c62828'>{html.escape(label)} not set</span>")
-        else:
-            parts.append(f"<span style='color:#6b7280'>{html.escape(label)} default</span>")
-    return ("<span style='color:#6b7280'>From CONTROL.txt:</span> "
-            + " · ".join(parts))
+#: The autovalidator's own look: green check, red cross, 12px.
+_VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
+_SHOWN_ERRORS = 2
 
 
-class ControlFold:
-    """The CONTROL in full for the DELFIN workflow, which it describes.
+def control_check_html(calculation: str, control_text: str, errors) -> str:
+    """The one check under the CONTROL, the same for every calculation.
 
-    GOAT and Fukui read a handful of its keys; for them one line says which
-    and with what values, and the whole text stands behind Edit CONTROL.txt.
+    The validator's verdict first (✓, or ✗ with the first errors), then the
+    keys *calculation* takes from the CONTROL (``settings_from_control``):
+    set ones as "word value", open ones in red -- unless a shown error
+    already names the key or its placeholder, so nothing is said twice.
     """
-
-    def __init__(self, calculation: widgets.Dropdown, control: widgets.Textarea):
-        self.calculation, self.control = calculation, control
-        self.line = widgets.HTML(value="")
-        self.edit = widgets.ToggleButton(
-            value=False, description="Edit CONTROL.txt", icon="pencil",
-            tooltip="Show the whole CONTROL.txt these settings come from",
-            layout=widgets.Layout(width="170px"))
-        self.row = widgets.HBox(
-            [self.line, self.edit],
-            layout=widgets.Layout(gap="10px", align_items="center",
-                                  flex_flow="row wrap", display="none"))
-        for widget in (calculation, control, self.edit):
-            widget.observe(self.refresh, names="value")
-        self.refresh()
-
-    def refresh(self, change=None) -> None:
-        workflow = self.calculation.value == "delfin"
-        self.control.layout.display = "" if workflow or self.edit.value else "none"
-        self.row.layout.display = "none" if workflow else ""
-        if not workflow:
-            self.line.value = settings_line(self.calculation.value, self.control.value)
+    errors = [str(error) for error in errors or ()]
+    shown = errors[:_SHOWN_ERRORS]
+    if shown:
+        more = (f" (+{len(errors) - len(shown)} more, see VALIDATE)"
+                if len(errors) > len(shown) else "")
+        head = ("<span style='color:#c62828;font-size:12px'>✗ "
+                + html.escape("; ".join(shown) + more) + "</span>")
+    else:
+        head = _VALID
+    said = " ".join(shown).lower()
+    keys = [key for key, _word, _needed in
+            _submit_form.SETTINGS_FROM_CONTROL.get(calculation, ())]
+    rows = _submit_form.settings_from_control(calculation, control_text)
+    parts = []
+    for key, (word, value, state) in zip(keys, rows):
+        if state == "set":
+            parts.append(f"{html.escape(word)} {html.escape(value)}")
+        elif state == "open":
+            if key.lower() in said or (value and value.lower() in said):
+                continue
+            parts.append(f"<span style='color:#c62828'>{html.escape(word)} not set</span>")
+        else:
+            parts.append(f"<span style='color:#6b7280'>{html.escape(word)} default</span>")
+    if not parts:
+        return head
+    return (head + "<br><span style='font-size:12px'>" + " · ".join(parts)
+            + "</span>")
 
 
 def tools_with_a_structure(coords: widgets.Textarea, *tools: widgets.Widget):

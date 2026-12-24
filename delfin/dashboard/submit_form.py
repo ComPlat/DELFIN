@@ -95,8 +95,8 @@ CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("CO2 coordination", "co2"),
 )
 
-_PAL_LINE = re.compile(r"^\s*PAL\s*=\s*(\d+)\s*$", re.MULTILINE)
-_MAXCORE_LINE = re.compile(r"^\s*maxcore\s*=\s*(\d+)\s*$", re.MULTILINE)
+_PAL_LINE = re.compile(r"^[ \t]*PAL[ \t]*=[ \t]*(\d+)[ \t\r]*$", re.MULTILINE)
+_MAXCORE_LINE = re.compile(r"^[ \t]*maxcore[ \t]*=[ \t]*(\d+)[ \t\r]*$", re.MULTILINE)
 
 
 def resources_in_control(control_text: str) -> Tuple[Optional[int], Optional[int]]:
@@ -165,7 +165,10 @@ _CARRIED_INTO_A_SITE_TEMPLATE: Tuple[str, ...] = (
     "multiplicity_global_opt", "xTB_method",
 )
 
-_VALUE_LINE = r"^\s*{key}\s*=\s*(.*?)\s*$"
+#: One ``key=value`` line. Blanks, not ``\s``: ``\s`` matches the line end,
+#: so an empty ``multiplicity_global_opt=`` read the template's next line
+#: (its row of dashes) as its value.
+_VALUE_LINE = r"^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t\r]*$"
 
 
 def _value_of(control_text: str, key: str) -> Optional[str]:

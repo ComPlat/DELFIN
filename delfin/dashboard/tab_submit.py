@@ -1636,16 +1636,9 @@ def create_tab(ctx):
             charge_note.value = ''
 
     def _show_control_check(check_id, errors):
-        if check_id != state.get('control_check_id'):
-            return
-        if not errors:
-            control_check.value = ("<span style='color:#2e7d32;font-size:12px'>"
-                                   "✓ CONTROL looks valid</span>")
-            return
-        shown = '; '.join(html.escape(str(e)) for e in errors[:2])
-        more = f' (+{len(errors) - 2} more, see VALIDATE)' if len(errors) > 2 else ''
-        control_check.value = (f"<span style='color:#c62828;font-size:12px'>✗ {shown}"
-                               f"{html.escape(more)}</span>")
+        if check_id == state.get('control_check_id'):  # what each calculation takes, once
+            control_check.value = _submit_steps.control_check_html(
+                calculation_widget.value, control_widget.value, errors)
 
     # -- wiring ---------------------------------------------------------
     coords_widget.observe(update_molecule_view, names='value')
@@ -1725,7 +1718,6 @@ def create_tab(ctx):
     spacer = widgets.Label(value='', layout=widgets.Layout(height='10px'))
 
     _step = _submit_steps.step
-    _control_fold = _submit_steps.ControlFold(calculation_widget, control_widget)
 
     batch_panel = widgets.VBox([
         smiles_batch_widget,
@@ -1783,7 +1775,6 @@ def create_tab(ctx):
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         goat_method_status,
-        _control_fold.row,
         control_widget,
         charge_note,
         control_check,
@@ -1947,7 +1938,7 @@ def create_tab(ctx):
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,
-        'control_fold': _control_fold, 'plan_row': _plan_row,
+        'plan_row': _plan_row,
         'submit_view_panel': _editor.submit_view_panel,
         'xyz_copy_row': xyz_copy_row,
         # Everything the editor is made of, under the names it uses.

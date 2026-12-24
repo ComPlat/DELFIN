@@ -7,8 +7,9 @@
   only MANTA's settings show, and only for MANTA; on a login node the
   metal-complex constructors offer to build in the job instead.
 * ③ the calculation (DELFIN workflow -- the default --, global optimisation
-  only, Fukui) comes first; the CONTROL stands whole under the workflow, and
-  for GOAT and Fukui folds to one line of what they take from it. The field
+  only, Fukui, ...) comes first; the CONTROL stands whole for every one of
+  them, with one check under it: the validator's verdict and what the
+  calculation takes from the CONTROL, each thing said once. The field
   starts without input_file, NAME, SMILES, PAL and maxcore -- the tab fills
   those -- and an older CONTROL that names PAL or maxcore still works.
 * ④ the resources stand above VALIDATE and SUBMIT; SUBMIT checks the CONTROL
@@ -331,23 +332,68 @@ def test_goat_and_fukui_say_what_they_take_from_the_control():
     assert sf.settings_from_control("delfin", text) == []  # the workflow reads all of it
 
 
-def test_the_control_is_whole_for_the_workflow_and_one_line_for_the_others(tab):
+def test_a_value_never_reaches_over_a_line_end():
+    # The shipped template has an empty multiplicity_global_opt= right above
+    # a line of dashes; the value of the empty key is empty, not the dashes
+    # (user, 24.12.2026: "multiplicity ------").
+    assert "multiplicity_global_opt=\n---" in TEMPLATE
+    assert sf._value_of(TEMPLATE, "multiplicity_global_opt") == ""
+    goat = {word: (value, state)
+            for word, value, state in sf.settings_from_control("goat", TEMPLATE)}
+    assert goat["multiplicity"] == ("", "default")
+    # ...and a site's own only_GOAT.txt never gets the dashes carried in.
+    site = "charge=0\nmultiplicity_global_opt=\nglobal_optimizer=GOAT\n"
+    assert "multiplicity_global_opt=---" not in sf.only_global_optimisation(TEMPLATE, site)
+
+
+def test_the_control_is_whole_for_every_calculation(tab):
+    # User, 24.12.2026: "einfach immer wie das erste" -- the CONTROL text
+    # stands open for every calculation, with no Edit CONTROL.txt button.
+    from pathlib import Path
+
+    from delfin.dashboard import submit_steps, tab_submit
     refs, _ctx = tab
-    calc, control, fold = refs["calculation_widget"], refs["control_widget"], refs["control_fold"]
-    assert calc.value == "delfin"
-    assert control.layout.display == "" and fold.row.layout.display == "none"
-    calc.value = "goat"
-    assert control.layout.display == "none" and fold.row.layout.display == ""
-    assert "From CONTROL.txt:" in fold.line.value and "charge" in fold.line.value
-    fold.edit.value = True                                 # the whole text, on request
-    assert control.layout.display == ""
-    fold.edit.value = False
-    calc.value = "fukui"
-    assert control.layout.display == "none" and "functional" in fold.line.value
-    control.value = set_control_value(control.value, "charge", "2")
-    assert "charge <b>2</b>" in fold.line.value            # follows the text
-    calc.value = "delfin"
-    assert control.layout.display == "" and fold.row.layout.display == "none"
+    calc, control = refs["calculation_widget"], refs["control_widget"]
+    assert "control_fold" not in refs
+    for _label, value in sf.CALCULATIONS:
+        calc.value = value
+        assert control.layout.display != "none", value
+    for module in (submit_steps, tab_submit):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert "Edit CONTROL.txt" not in source and "class ControlFold" not in source
+
+
+def test_one_check_under_the_control_says_each_thing_once():
+    from delfin.dashboard.submit_steps import control_check_html
+    text = ("charge=[CHARGE]\nsolvent=[SOLVENT]\nimplicit_solvation_model=CPCM\n"
+            "multiplicity_global_opt=\n-----\nglobal_opt_method=XTB2\n")
+    errors = ["Placeholder [CHARGE] must be replaced with the total charge"]
+    shown = control_check_html("goat", text, errors)
+    assert shown.count("[CHARGE]") == 1                    # the validator's, once
+    assert "charge not set" not in shown                   # not again below it
+    assert "solvation CPCM" in shown and "method XTB2" in shown
+    assert "solvent not set" in shown                       # open, and only here
+    assert "---" not in shown
+    assert "font-size:12px" in shown and "✗" in shown
+    assert "From CONTROL.txt" not in shown
+    fine = control_check_html("goat", set_control_value(text, "charge", "0"), [])
+    assert "✓ CONTROL looks valid" in fine and "charge 0" in fine
+    # The workflow reads all of the CONTROL: the check line alone.
+    assert control_check_html("delfin", text, []) == \
+        "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
+
+
+def test_the_check_line_names_what_goat_takes(tab, monkeypatch):
+    from delfin.dashboard import tab_submit
+    monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
+    refs, _ctx = tab
+    refs["coords_widget"].value = WATER_XYZ
+    refs["calculation_widget"].value = "fukui"
+    check = refs["control_check"].value
+    assert "functional" in check and "From CONTROL.txt" not in check
+    refs["control_widget"].value = set_control_value(
+        refs["control_widget"].value, "functional", "PBE0")
+    assert "functional PBE0" in refs["control_check"].value
 
 
 def test_the_run_plan_names_the_builder_the_job_really_uses(tab):
