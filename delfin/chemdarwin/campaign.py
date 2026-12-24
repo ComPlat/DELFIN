@@ -416,6 +416,31 @@ def declared_run(manifest: dict) -> dict:
     }
 
 
+def _declared_formula_words(oracle: str):
+    """The words the named oracle says its formula must contain.
+
+    Returns ``(quantity_words, method_words)`` as the oracle class
+    declares them, or None when the name is not registered here -- a
+    plug-in oracle, or an environment without the chemistry stack. The
+    oracle declares them because reading them off its NAME is a guess:
+    taking the last word as the quantity is right for "qed" and
+    "xtb_gap" and wrong for a name spelled the other way round, where it
+    required "rdkit" in the formula and accepted "rdkit_total_energy"
+    for a QED run.
+    """
+    try:
+        from . import oracles as _shipped  # noqa: F401  (registers them)
+        from .registry import ORACLES
+    except Exception:
+        return None
+    cls = ORACLES.get(str(oracle))
+    quantity = tuple(str(w).lower() for w in getattr(cls, "quantity_words", ()))
+    if cls is None or not quantity:
+        return None
+    method = tuple(str(w).lower() for w in getattr(cls, "method_words", ()))
+    return (quantity, method)
+
+
 def _signed_quantity(formula: str) -> tuple[bool, bool]:
     """Whether *formula* is a signed quantity, and whether it is negated.
 
@@ -464,11 +489,11 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     * ``chemical_domain.seed_structure`` -- must be among
       ``comparison.initial_candidates``, the molecules the run starts from.
     * ``objective.formula`` -- it must name the measurement the oracle
-      performs. The LAST word of the oracle name is its quantity and has
-      to appear in the formula itself, not merely somewhere in the
-      manifest; the words before it name the method or the tool and may
-      appear in ``measurement.method_version`` instead, but in one of the
-      two they must appear. ``--oracle qed`` under a formula of
+      performs. The ORACLE declares which words that is: its
+      ``quantity_words`` have to appear in the formula itself, not merely
+      somewhere in the manifest, and its ``method_words`` may appear in
+      ``measurement.method_version`` instead, but in one of the two they
+      must appear. ``--oracle qed`` under a formula of
       ``-homo_lumo_gap_ev`` is refused even when
       ``measurement.method_version`` says ``rdkit-2025.03/qed``, because
       the declared objective is then a different measurement from the one
@@ -477,7 +502,8 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
       because there ``xtb`` names the method and ``gap`` the quantity --
       while the same oracle under method ``gap-v1`` and formula
       ``xtb_total_energy`` is refused, because nothing then declares the
-      gap.
+      gap. Words are matched whole: ``gapless_total_energy`` does not
+      name the gap.
     * The SIGN and the DIRECTION of that formula together -- the engine
       keeps the highest score the oracle returns, so the pair must read as
       "maximise the quantity as written": ``maximize`` on ``qed`` or
@@ -532,19 +558,24 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     formula = str(objective.get("formula", ""))
     named = formula.lower()
     method = str(measurement.get("method_version", "")).lower()
-    # Which word has to appear WHERE: the LAST word of the oracle name is
-    # the quantity (xtb_gap -> gap, qed -> qed) and must appear in the
-    # formula, the field that declares what was optimised; the words
-    # before it name the method or the tool (xtb_gap -> xtb) and may
-    # appear in measurement.method_version instead, but in one of the two
-    # they must appear. Excusing every word the method version happens to
-    # contain was weaker than that: --oracle xtb_gap under method
-    # "gap-v1" excused "gap" and accepted a formula of
-    # "xtb_total_energy", a different measurement entirely.
-    quantity = words[-1] if words else ""
-    missing = [quantity] if quantity and quantity not in named else []
-    unaccounted = [w for w in words[:-1]
-                   if w not in named and w not in method]
+    # Which word has to appear WHERE: the oracle declares its quantity
+    # words, which must appear in the formula -- the field that says what
+    # was optimised -- and its method words, which may appear in
+    # measurement.method_version instead, but in one of the two they must
+    # appear. For an oracle this package does not know the words are read
+    # off the name (last word the quantity, the rest the method), which
+    # is a guess and is recorded as one in _declared_formula_words.
+    # Matching is by WORD, not by substring: "gapless_total_energy"
+    # contains the letters of "gap" and names a different measurement.
+    declared = _declared_formula_words(oracle)
+    quantity_words, method_words = (declared if declared is not None
+                                    else (tuple(words[-1:]),
+                                          tuple(words[:-1])))
+    tokens = {w for w in re.split(r"[^a-z0-9]+", named) if w}
+    method_tokens = {w for w in re.split(r"[^a-z0-9]+", method) if w}
+    missing = [w for w in quantity_words if w not in tokens]
+    unaccounted = [w for w in method_words
+                   if w not in tokens and w not in method_tokens]
     if missing:
         problems.append(
             f"objective.formula {objective.get('formula')!r} does not name "

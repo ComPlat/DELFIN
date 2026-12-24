@@ -157,6 +157,15 @@ def test_each_elite_reports_its_own_generation():
         assert not earlier, (
             f"{smiles} was first scored in generation {earlier[0]}, not "
             f"{index}")
+    # And the index itself for EVERY elite, seeds included: a generation
+    # that is reported as "no generation" hides a descendant among the
+    # seeds, which the checks above never look at.
+    for smiles, reported in seen.items():
+        expected = next((i for i in range(len(record["generations"]))
+                         if smiles in _scored(i)), None)
+        assert reported == expected, (
+            f"{smiles} reports generation {reported}, but generation "
+            f"{expected} scored it first")
     # And a seed is None because no generation scored it.
     for seed in ("CCO", "c1ccccc1"):
         assert not [i for i in range(len(record["generations"]))

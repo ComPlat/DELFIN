@@ -177,7 +177,7 @@ def _mol(smiles: str):
     return mol_from_smiles(smiles)
 
 
-def _qed_and_atoms(smiles: str) -> tuple[float, int]:
+def _qed_and_atoms(smiles: str, ledger=None) -> tuple[float, int]:
     """The molecule's QED and heavy-atom count, computed once per SMILES.
 
     fitness() and behaviour() both need the same two numbers, and both
@@ -187,7 +187,13 @@ def _qed_and_atoms(smiles: str) -> tuple[float, int]:
     it. The memo is sound because both are pure functions of the SMILES.
     """
     from rdkit.Chem import QED
-    ledger = _LEDGER
+    # The caller may name the ledger to charge -- a domain charges its
+    # own, so two domains measuring in turn cannot take each other's
+    # work. Without one the module-level ledger is used: that is the
+    # path the operators and the archive take when they call fitness()
+    # or behaviour() directly, and it belongs to the domain that
+    # measured last.
+    ledger = _LEDGER if ledger is None else ledger
     known = ledger.memo.get(smiles)
     if known is not None:
         return known
@@ -200,7 +206,7 @@ def _qed_and_atoms(smiles: str) -> tuple[float, int]:
         ledger.memo[smiles] = answer
     return answer
 
-def fitness(smiles: str) -> float:
+def fitness(smiles: str, *, ledger=None) -> float:
     """QED x a triangular peak at 10 heavy atoms; higher is better.
 
     A PRODUCT of the two descriptors, so a molecule scores well only when
@@ -209,19 +215,19 @@ def fitness(smiles: str) -> float:
     by optimising one coordinate alone, which is what makes the archive's
     niches cost something to fill.
     """
-    q, n = _qed_and_atoms(smiles)
+    q, n = _qed_and_atoms(smiles, ledger)
     size_score = max(0.0, 1.0 - abs(n - 10) / 10.0)
     return q * size_score
 
 
-def behaviour(smiles: str) -> tuple[int, int]:
+def behaviour(smiles: str, *, ledger=None) -> tuple[int, int]:
     """The behaviour cell: (heavy-atom bin, QED bin) of *smiles*.
 
     The archive's niche is this cell -- stated, because "coverage" without
     a named behaviour space is a number about nothing.  Raises
     EvaluationFailed for a non-molecule, like :func:`fitness`.
     """
-    q, n = _qed_and_atoms(smiles)
+    q, n = _qed_and_atoms(smiles, ledger)
     ai = next((i for i, e in enumerate(ATOM_EDGES) if n < e), N_ATOM_BINS - 1)
     qi = next((i for i, e in enumerate(QED_EDGES) if q < e), len(QED_EDGES))
     return (ai, qi)
@@ -290,7 +296,7 @@ class MoleculeDomain:
             return None
         if mol.GetNumHeavyAtoms() > self.max_atoms:
             return None
-        return fitness(smiles)
+        return fitness(smiles, ledger=self._ledger)
 
     def _activate(self) -> None:
         """Make THIS domain the one the descriptor functions write to.
@@ -318,9 +324,12 @@ class MoleculeDomain:
         so the number meant to compare the arms' real work left out the
         work that differs most between them.
         """
+        # Before the cache, not after: a cache HIT measures nothing, but
+        # the archive's own behaviour() call follows it and would be
+        # charged to whichever domain measured last.
+        self._activate()
         if smiles in self._cache:
             return self._cache[smiles]
-        self._activate()
         self.physical_evaluations += 1
         value = self._measure(smiles)
         self._cache[smiles] = value
