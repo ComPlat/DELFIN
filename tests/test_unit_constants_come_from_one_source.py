@@ -1,0 +1,314 @@
+"""The audit's unit forks (finding 14) come from ``delfin.common.units``.
+
+``delfin/common/units.py`` states the CODATA 2018 factors once. Duplication
+audit 2026-12-20 finding 14 counted the forks left in the dashboard:
+``energy_labels.py`` held ``627.509474``, ``helpers.py`` held its own
+``0.529177210903`` literal, and ``molecule_viewer.py`` held ``0.529177249`` --
+a value matching NEITHER CODATA 2018 (a_0 = 0.529177210903 A, units.py:47) NOR
+ORCA 6.1.1's printed table (manual sec. 10.3, ``1 a0 = 0.5291772083 A``),
+wrong in the 8th significant digit.
+
+This file pins three things:
+
+* every routed site holds THE units.py OBJECT, not merely an equal number --
+  ``==`` would pass on the base, where each fork carried its own literal with
+  a coincidentally close value; ``is`` cannot (the identity pattern of
+  ``tests/test_one_source_for_energy_factors.py::test_the_migrated_constants_
+  are_the_shared_objects_and_not_copies``);
+* the conversion the PRODUCT performs (``format_xyz_comment_label``,
+  ``parse_neb_final_interp``, ``coord_to_xyz``) is the CODATA conversion,
+  digit for digit -- driven through the public function, not the constant;
+* no float literal that IS the Bohr radius (to 1e-12) is open-coded anywhere
+  under ``delfin/dashboard/``, and ``units.py`` itself states which source its
+  a_0 is from, so a reader can check it against CODATA or ORCA without asking
+  the code.
+
+``structure_editor.py`` and ``gfn_optimize.py`` hold two further forks; both
+files belong to the delfin-viewer session (ops/claims) and are handed to its
+viewer PR. Their pins below are ``xfail(strict=True)`` naming that handoff:
+they FAIL now (the fork is still there), and the viewer PR turning them XPASS
+is what retires the xfail.
+
+Which value is right is a documented question, not a taste: CODATA 2018 is
+the source of record (a_0 = 0.529 177 210 903 A; 1 E_h = 627.509 474 063
+kcal/mol with the 4.184 J thermochemical calorie), and ORCA 6.1.1's own units
+table (manual sec. 10.3) prints coarser, older display values -- it is a
+cross-check, not a rival definition. The literal below is written out, not
+imported: importing would only compare the module with itself.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from delfin.common import units
+
+ROOT = Path(__file__).resolve().parents[1]
+
+#: CODATA 2018 Bohr radius in Angstrom, written out, not imported from the
+#: module under test. Source: CODATA 2018 (exact under the 2019 SI, like the
+#: Hartree); cross-checked against ORCA 6.1.1 manual sec. 10.3, which prints
+#: 0.5291772083 for display.
+CODATA_BOHR_ANGSTROM = 0.529177210903
+
+#: The Bohr forks still open in the CLAIMED viewer files, and who owns them.
+VIEWER_HANDOFF = ("handoff to delfin-viewer session (ops/claims): its viewer "
+                  "PR routes this constant through delfin.common.units")
+
+
+# ---------------------------------------------------------------------------
+# the source itself states where its value comes from (RED on the base:
+# units.py:43 named CODATA only, without the a_0 digits or the ORCA sec. 10.3
+# cross-check this package was asked to make checkable)
+# ---------------------------------------------------------------------------
+
+def test_units_module_states_its_bohr_radius_source_with_digits():
+    """Named input that makes it fail on origin/main: units.py:43-47 there
+    reads ``#: Bohr -> Angstrom.  CODATA 2018 (a_0 = 0.529 177 210 903 A).``
+    with no ORCA cross-check -- the ORCA-sec sentence is absent, so the
+    second assert fails on the base and passes once the comment names both
+    sources. The value itself must not have moved.
+    """
+    text = (ROOT / "delfin" / "common" / "units.py").read_text(encoding="utf-8")
+    assert "0.529 177 210 903" in text, "units.py must state the a_0 digits"
+    assert "10.3" in text, (
+        "units.py must name the ORCA units table (manual sec. 10.3) it was "
+        "cross-checked against, so a reader can settle 'CODATA or ORCA' "
+        "without asking the code")
+    assert units.BOHR_TO_ANGSTROM == CODATA_BOHR_ANGSTROM, (
+        "the cross-check is not permission to move the value")
+
+
+# ---------------------------------------------------------------------------
+# identity: the routed sites hold THE units.py object, not an equal copy
+# (RED on the base for energy_labels and the molecule_viewer local: there
+#  each was its own float object)
+# ---------------------------------------------------------------------------
+
+def _units_objects() -> tuple:
+    return (units.HARTREE_TO_KJ_MOL, units.HARTREE_TO_KCAL_MOL, units.KCAL_TO_KJ,
+            units.HARTREE_TO_EV, units.BOHR_TO_ANGSTROM,
+            units.GAS_CONSTANT_KCAL_MOL_K)
+
+
+def test_the_routed_dashboard_constants_are_the_units_objects():
+    """``==`` would pass on the base -- a second copy that happens to carry a
+    close value today is exactly the defect. Identity cannot be satisfied by
+    a re-typed literal.
+    """
+    shared = _units_objects()
+    named = [
+        ("delfin.dashboard.energy_labels", "HARTREE_TO_KCAL_PER_MOL"),
+        ("delfin.dashboard.helpers", "_HARTREE_TO_KCAL_MOL"),
+        ("delfin.dashboard.helpers", "_BOHR_TO_ANGSTROM"),
+    ]
+    failures = []
+    for module_name, constant in named:
+        got = getattr(importlib.import_module(module_name), constant)
+        if not any(got is value for value in shared):
+            failures.append(f"{module_name}.{constant} = {got!r} is its own "
+                            "number, not an object from delfin.common.units")
+    assert not failures, "\n".join(failures)
+
+
+def test_coord_to_xyz_converts_with_the_codata_bohr_radius():
+    """The wrong-value fork, pinned where the AUDIT cannot re-form: the
+    function no longer holds a literal to inspect, so the conversion is
+    checked digit for digit at an amplitude that separates 0.529177249 from
+    CODATA in the 6th decimal the printed coordinate carries.
+
+    ``coord_to_xyz`` is the product path the dashboard tabs call when a user
+    opens a TURBOMOLE ``coord`` file (tab_calculations_browser.py:13120,
+    tab_remote_archive.py:1979, tab_turbomole_builder.py:359).
+    """
+    from delfin.dashboard.molecule_viewer import coord_to_xyz
+
+    coord = ("$coord\n"
+             "   0.00000000000000    0.00000000000000    0.00000000000000    O\n"
+             " 100.00000000000000    0.00000000000000    0.00000000000000    H\n")
+    xyz = coord_to_xyz(coord)
+    expected = 100.0 * CODATA_BOHR_ANGSTROM
+    assert f"{expected:12.6f}" in xyz, (
+        f"coord_to_xyz printed {xyz!r}: a 100-bohr axis does not come out at "
+        f"the CODATA {expected:.6f} A")
+    # The base value fails the line above by 3.8e-6 A (52.917725 printed).
+    # And the conversion is EXACTLY the module's, not 'close to' it:
+    parsed = [ln.split() for ln in xyz.splitlines()[2:] if ln.strip()]
+    h = [r for r in parsed if r[0] == "H"][0]
+    assert float(h[1]) == round(100.0 * units.BOHR_TO_ANGSTROM, 6)
+
+
+def test_coord_to_xyz_still_loads_and_runs_by_path_with_no_package():
+    """The routed import must not break the by-path loader invariant
+    (tests/test_molecule_viewer_loads_without_a_package.py): the call-time
+    import runs in a fresh interpreter with no package registered.
+    """
+    script = (
+        "import importlib.util\n"
+        "spec = importlib.util.spec_from_file_location('mv', "
+        f"{str(ROOT / 'delfin' / 'dashboard' / 'molecule_viewer.py')!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "out = module.coord_to_xyz('$coord\\n 1.0 0.0 0.0 H\\n')\n"
+        "print(out.splitlines()[2].split()[1])\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
+                            capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert float(result.stdout) == round(CODATA_BOHR_ANGSTROM, 6), result.stdout
+
+
+# ---------------------------------------------------------------------------
+# the product conversions, driven (the numbers the user sees)
+# ---------------------------------------------------------------------------
+
+def test_the_comment_label_kcal_is_the_codata_conversion_of_the_energy():
+    """``format_xyz_comment_label`` is the frame label the calculations
+    browser renders (tab_calculations_browser.py:58). Its kcal number must be
+    the shared factor's product, to the last printed digit -- a re-introduced
+    coarse copy (627.5095) moves the 2-decimal number here.
+    """
+    from delfin.dashboard import energy_labels
+
+    energy = -76.409101220  # the archived water PBE0 Gibbs energy, below
+    rendered = energy_labels.format_xyz_comment_label(
+        f"opt {energy} water", frames=[(f"a {energy}", "O 0 0 0", 1)])
+    assert f"{energy * units.HARTREE_TO_KCAL_MOL:.2f} kcal/mol" in rendered
+    # And the constant is the object: see the identity test; here the name
+    # must stay the units object so the line above is not an accident.
+    assert energy_labels.HARTREE_TO_KCAL_PER_MOL is units.HARTREE_TO_KCAL_MOL
+
+
+def test_the_neb_trajectory_table_converts_with_the_units_objects():
+    """``parse_neb_final_interp`` (helpers.py) turns a NEB ``*.final.interp``
+    into the table the dashboard plots. Both conversions in one row must
+    equal the units.py products exactly -- the bohr one is the object this
+    package routed; a re-typed literal is a different float object and the
+    multiplication would then not be a ``is``-backed product... but ``*``
+    loses object identity, so the pin is: the module's constant IS the units
+    object, and the row equals that object's product.
+    """
+    from delfin.dashboard import helpers
+
+    assert helpers._BOHR_TO_ANGSTROM is units.BOHR_TO_ANGSTROM
+    text = ("Images:\n"
+            "  0.0   1.5000000000D+02   -76.4091012200D+00\n")
+    rows = helpers.parse_neb_final_interp(text)["Images"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["distance_angstrom"] == 150.0 * units.BOHR_TO_ANGSTROM
+    assert row["energy_kcal_mol"] == -76.409101220 * units.HARTREE_TO_KCAL_MOL
+
+
+# ---------------------------------------------------------------------------
+# archived calculation: the migration moved no displayed number
+# ---------------------------------------------------------------------------
+
+#: Read from tests/fixtures/method_reviewer/water_pbe0/water.out:
+#:   Final Gibbs free energy  ...  -76.409101220 Eh
+WATER_PBE0_GIBBS_EH = -76.409101220
+
+#: What the OLD coarse fork printed for it (measured on origin/main's
+#: 627.509474: -47947.43491537495 -> "-47947.43").
+WATER_PBE0_KCAL_BEFORE = "-47947.43"
+
+
+def test_the_archived_water_label_did_not_move_display_digits():
+    """Workflows must give identical results: on the archived water PBE0 run
+    the fork's shift is 4.8e-6 kcal/mol -- 45 million times below the last
+    displayed digit. This test drives the REAL label with the archived energy
+    and requires the same printed number the base printed, so a migration
+    that silently moved a displayed value cannot pass.
+    """
+    from delfin.dashboard import energy_labels
+
+    rendered = energy_labels.format_xyz_comment_label(
+        f"water {WATER_PBE0_GIBBS_EH}", frames=[("x", "O 0 0 0", 1)])
+    assert f"{WATER_PBE0_KCAL_BEFORE} kcal/mol" in rendered, rendered
+    raw = WATER_PBE0_GIBBS_EH * units.HARTREE_TO_KCAL_MOL
+    assert raw == pytest.approx(WATER_PBE0_GIBBS_EH * 627.509474, abs=1e-4), (
+        "the full-precision shift must stay under 1e-4 kcal/mol on this run "
+        f"(measured here: {raw - WATER_PBE0_GIBBS_EH * 627.509474:.3e})")
+
+
+# ---------------------------------------------------------------------------
+# the ratchet: no dashboard module re-forks the Bohr radius
+# (RED on the base: helpers.py and molecule_viewer.py hold literals there)
+# ---------------------------------------------------------------------------
+
+BOHR_TOLERANCE = 1e-12  # a float that IS the factor; coarse copies are the
+                        # ratchet test's business, this one catches re-typed
+                        # exact values which 'is' pins miss in functions
+
+
+def _bohr_literals_in(path: Path) -> list[tuple[int, str]]:
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and type(node.value) is float:
+            if abs(node.value - CODATA_BOHR_ANGSTROM) <= BOHR_TOLERANCE:
+                hits.append((node.lineno, repr(node.value)))
+    return hits
+
+
+def test_no_dashboard_module_open_codes_the_bohr_radius():
+    """Named input that makes it fail on origin/main: helpers.py:21
+    ``_BOHR_TO_ANGSTROM = 0.529177210903`` -- an exact, numerically inert
+    copy that no energy-factor ratchet can see, because none of them scans
+    the Bohr radius. The scan covers every file under delfin/dashboard/, so
+    a fork re-introduced in ANY dashboard module fails here. The one
+    allowlisted file is the CLAIMED gfn_optimize.py, whose two exact copies
+    the delfin-viewer session's PR removes; that entry dies with its
+    handoff, exactly as a ledger line does.
+
+    Coarse Bohr copies (gfn_optimize's 627.5095-derived factor; the third
+    value in gxtb_engrad.py, outside this package's named sites) move the
+    number and are the energy ratchet's / the integrator's business; this
+    scan catches the ones that look identical and therefore migrate silently.
+    """
+    allowlisted = {"delfin/dashboard/gfn_optimize.py": VIEWER_HANDOFF}
+    offenders = []
+    for path in sorted((ROOT / "delfin" / "dashboard").rglob("*.py")):
+        rel = str(path.relative_to(ROOT))
+        if rel in allowlisted:
+            continue
+        for lineno, literal in _bohr_literals_in(path):
+            offenders.append(f"{rel}:{lineno}: {literal} "
+                             "is the CODATA Bohr radius written out again -- "
+                             "import delfin.common.units.BOHR_TO_ANGSTROM")
+    assert not offenders, "\n".join(offenders)
+
+
+# ---------------------------------------------------------------------------
+# the claimed-file forks, listed as known with the handoff named
+# (xfail(strict=True): FAIL today -- that IS the state the audit found; the
+#  delfin-viewer PR that routes them turns these XPASS, which is the signal
+#  to delete the xfail)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=True)
+def test_structure_editor_kcal_constant_is_the_units_object():
+    """delfin/dashboard/structure_editor.py:116 (CLAIMED, ops/claims)."""
+    se = importlib.import_module("delfin.dashboard.structure_editor")
+    assert se._HARTREE_TO_KCAL is units.HARTREE_TO_KCAL_MOL
+
+
+@pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=True)
+def test_gfn_optimize_stiffness_factor_is_derived_from_the_units_objects():
+    """delfin/dashboard/gfn_optimize.py:1080 (CLAIMED, ops/claims):
+    ``EH_PER_BOHR2_IN_KCAL`` is derived from a coarse 627.5095 literal, not
+    from the units objects."""
+    go = importlib.import_module("delfin.dashboard.gfn_optimize")
+    # Its value must be built from the units.py objects; on the base it is
+    # 627.5095 / (0.529177210903 ** 2) -- a fresh float, a copy's product.
+    value = go.EH_PER_BOHR2_IN_KCAL
+    assert value == units.HARTREE_TO_KCAL_MOL / units.BOHR_TO_ANGSTROM ** 2, (
+        f"gfn_optimize.EH_PER_BOHR2_IN_KCAL = {value!r}; the CODATA product "
+        f"is {units.HARTREE_TO_KCAL_MOL / units.BOHR_TO_ANGSTROM ** 2!r} -- "
+        "the coarse 627.5095 is still in it")
