@@ -295,17 +295,17 @@ def freeze_flags(constraints: Any = (), atoms: Optional[int] = None) -> Dict[str
     return {'frozen': frozen, 'held': held, 'pulls': pulls, 'dropped': dropped}
 
 
-def freeze_note(held: Dict[str, Any]) -> str:
-    """What was held, said out loud, in MOPAC's own terms."""
+def freeze_note(held: Dict[str, Any], engine: str = 'MOPAC') -> str:
+    """What was held, said out loud, in the engine's own terms."""
     said = []
     if held['held']:
         said.append(
             f"{held['held']} held value(s) kept by fixing the "
             f"{len(held['frozen'])} atom(s) they name, where they stand -- "
-            'MOPAC fixes atoms, not the value between them, so those atoms '
+            f'{engine} fixes atoms, not the value between them, so those atoms '
             'also stop turning and moving')
     if held['pulls']:
-        said.append(f"{held['pulls']} pull(s) not honoured -- MOPAC's flag is "
+        said.append(f"{held['pulls']} pull(s) not honoured -- {engine}'s flag is "
                     'on or off, so it has no value to negotiate with; hold '
                     'them as fix, or optimise under a GFN method')
     if held['dropped']:

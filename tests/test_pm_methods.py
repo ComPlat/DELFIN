@@ -18,6 +18,7 @@ and each carries what it cannot do.
 
 from __future__ import annotations
 
+import inspect
 import shutil
 
 import pytest
@@ -132,11 +133,13 @@ def test_the_viewer_offers_them_and_runs_the_right_engine():
     # topology files it does not: those are GFN-FF's perceived bonding and
     # MOPAC has no such thing to be handed.
     run = source.split('if pm:')[1].split('elif gfn and autospin:')[0]
-    assert 'optimize_with_mopac' in run
+    assert 'optimize_placing' in run
     assert 'solvent=wet' in run, 'the chosen solvent has to reach MOPAC'
     assert 'constraints=held' in run, 'a value held on screen has to reach it'
-    assert 'topology=' not in run, 'MOPAC has no topology to be handed'
-
+    # The kept-topology folder goes in as a callable that only SURFF asks
+    # (surff.optimize_placing); MOPAC is never handed one.
+    assert 'topology=_gfn_topology_dir,' in run
+    assert 'topology' not in inspect.getsource(mopac.optimize_with_mopac)
 
 def test_a_missing_mopac_can_be_installed_like_the_rest():
     from delfin import qm_health
@@ -254,17 +257,18 @@ def test_the_continuous_relaxation_reaches_both_engines():
 
     source = SUBMIT_SOURCE
     follow = source.split('def _gfn_follow_step')[1].split('\n    def ')[0]
-    assert 'if _mopac.is_mopac_method(method):' in follow
-    assert 'optimize_with_mopac(' in follow
+    assert 'if _surff.placing(method):' in follow
+    assert 'optimize_placing(' in follow
     assert '_gfn.relax_steps(' in follow
     # And MOPAC is given what it takes, as everywhere else: the solvent, so a
     # drag in water stays in water, and the held values, so a value held while
     # the hand is moving is held by the run that follows it.  Not the topology
-    # files, which are GFN-FF's perceived bonding and mean nothing here.
-    mine = follow.split('if _mopac.is_mopac_method(method):')[1].split('else:')[0]
+    # files, which are GFN-FF's perceived bonding and mean nothing here: the
+    # folder is handed as a callable that only SURFF asks for its own topology.
+    mine = follow.split('if _surff.placing(method):')[1].split('else:')[0]
     assert 'solvent=wet' in mine
     assert 'constraints=constraints' in mine
-    assert 'topology=' not in mine
+    assert 'topology=_gfn_topology_dir,' in mine
 
     # The switch, the live check and the settle all ask "is this on the
     # server", not "is this xtb".

@@ -3196,14 +3196,14 @@ def contacts_holding(
             if standing[(one['kind'], tuple(one['atoms']))] >= _MOVED_SHARE * top]
     return kept[:max(1, int(most))]
 
-def read_trajectory(folder: Path) -> list:
+def read_trajectory(folder: Path, name: str = 'xtbopt.log') -> list:
     """Every cycle of the optimisation, as flat coordinate lists.
 
     xtb writes the whole path to xtbopt.log while it optimises, so the
     trajectory costs nothing extra -- no second run, no loop of processes.
     These are the geometries the optimiser really passed through.
     """
-    log = folder / 'xtbopt.log'
+    log = folder / name
     if not log.exists():
         return []
     frames: list = []

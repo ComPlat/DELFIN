@@ -35,7 +35,7 @@ HEADLINE_TARGET = 100
 
 #: Methods as the editor names them in its sentences, longest first.
 _METHODS = ('GFN2-xTB', 'GFN1-xTB', 'GFN-FF', 'g-xTB', 'PM6-D3H4', 'PM6',
-            'PM7', 'MMFF94', 'UFF')
+            'PM7', 'MMFF94', 'UFF', 'SURFF')
 _METHOD = re.compile('|'.join(re.escape(m) for m in _METHODS))
 _NUM = r'[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?'
 

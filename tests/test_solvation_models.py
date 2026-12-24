@@ -358,5 +358,5 @@ def test_the_settle_after_a_release_reaches_both_engines():
     source = SUBMIT_SOURCE
     settle = source.split('def _gfn_settle_now')[1].split('\n    def _gfn_follow')[0]
     assert 'if not xyz or not _server_method(method):' in settle
-    assert '_mopac.is_mopac_method(method)' in settle
-    assert 'optimize_with_mopac(' in settle
+    assert '_surff.placing(method)' in settle
+    assert 'optimize_placing(' in settle
