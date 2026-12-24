@@ -739,3 +739,18 @@ def test_an_error_carrying_the_secret_is_scrubbed(sent, caplog,
     assert result.sent is False
     assert "refused" in result.error
     assert not _leaks(result, caplog, "s3cr3t-token")
+
+
+def test_a_silent_first_address_leaves_time_for_the_next(sent, monkeypatch):
+    """An IPv6 address that never answers must not use up the whole
+    deadline: the reachable IPv4 address still gets its turn in time."""
+    home, calls = sent
+    monkeypatch.setattr(N, "_REMOTE_TIMEOUT_S", 0.4)
+    sent.silent.add(_PUBLIC_V6)
+    t0 = time.monotonic()
+    result = _REAL_SEND({"x": 1}, override_url="https://dual.example/hook")
+    elapsed = time.monotonic() - t0
+    assert result.sent is True, result.error
+    assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
+    assert [c.ip for c in calls] == [_PUBLIC_V4]
+    assert elapsed < 0.4, elapsed

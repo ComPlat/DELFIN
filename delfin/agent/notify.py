@@ -381,7 +381,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     the Host header.
 
     ``deadline`` (a ``time.monotonic`` value) bounds the whole exchange:
-    every connect attempt gets only the time left, and a watchdog shuts
+    each connect attempt gets an equal share of the time left among the
+    addresses still to try, and a watchdog shuts
     the socket down when it passes, which ends a TLS handshake or a wait
     for response headers that per-operation timeouts would let a slow
     server stretch indefinitely.
@@ -418,13 +419,17 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         last: OSError | None = None
-        for ip in self._pinned_ips:
+        for index, ip in enumerate(self._pinned_ips):
             remaining = self._remaining()
             if remaining <= 0:
                 last = TimeoutError("remoteTrigger deadline exceeded")
                 break
-            per_try = remaining if self.timeout is None else min(
-                self.timeout, remaining)
+            # An equal share of what is left for each address still to
+            # try: one that never answers must not use up the time of the
+            # ones after it.
+            share = remaining / (len(self._pinned_ips) - index)
+            per_try = share if self.timeout is None else min(
+                self.timeout, share)
             try:
                 sock = socket.create_connection(
                     (ip, self.port), per_try, self.source_address)
