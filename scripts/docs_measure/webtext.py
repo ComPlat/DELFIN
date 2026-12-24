@@ -9,6 +9,8 @@ import html.parser
 import re
 from pathlib import Path
 
+from . import mdtext
+
 _ATTRS = ("alt", "aria-label", "title", "content")
 _SKIP = {"script", "style"}
 _BLOCK = {"p", "h1", "h2", "h3", "h4", "li", "div", "section", "figure",
@@ -88,14 +90,17 @@ def js_strings(text: str, min_words: int = 3) -> list[tuple[int, str]]:
 
 
 def site_texts(root: Path) -> list[tuple[str, int, str]]:
-    """``(file, line, text)`` over the published pages and their content script."""
+    """``(file, line, text)`` over the published pages and their content script.
+
+    Text inside a claim region of a page (the ledger's generated text) is left
+    out, as it is in Markdown."""
     web = root / "website"
     out: list[tuple[str, int, str]] = []
     for name in ("index.html", "framework.html"):
         p = web / name
         if p.exists():
-            out += [(f"website/{name}", no, t)
-                    for no, t in html_text(p.read_text(encoding="utf-8"))]
+            page = mdtext.unclaimed(p.read_text(encoding="utf-8"))
+            out += [(f"website/{name}", no, t) for no, t in html_text(page)]
     p = web / "content.js"
     if p.exists():
         out += [("website/content.js", no, t)

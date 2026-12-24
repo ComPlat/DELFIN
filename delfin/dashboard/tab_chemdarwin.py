@@ -1,17 +1,18 @@
 """ChemDarwin tab – Custom Reaction SMARTS morphing for the DELFIN Dashboard.
 
-This module is version-controlled and wired into the dashboard tab bar via
-``delfin.dashboard.__init__``.  All chemistry logic is self-contained
-(RDKit only; no imports from ChemDarwin2/).
+Version-controlled, wired into the dashboard tab bar via
+``delfin.dashboard.__init__``. All chemistry logic is self-contained (RDKit
+only), and the default rule text comes from ``delfin.chemdarwin.rules``.
 """
 
-import io
+import io, re
 from . import output_guard
 import html as _html
 import json
-import re
 import base64
 from pathlib import Path
+
+from delfin.chemdarwin import rules as _rule_data
 
 import ipywidgets as widgets
 import numpy as np
@@ -1002,12 +1003,22 @@ def apply_custom_reaction_iter(
     ``(canonical_smiles, molecule)`` pairs, same ValueErrors on an empty
     or unreadable run.
     """
-    if debug:
+    def _debug_print(counters=None, results=0):
+        # Printed when the engine got that far, as before the lift: a
+        # header over zero counters says the rules ran and filtered none.
         print(f"[DEBUG] Seed SMILES: {seed_smiles}")
-        try:
-            print(f"[DEBUG] Reaction SMARTS: {_morph.parse_rules(rxn_smarts)}")
-        except ValueError:
-            pass
+        print(f"[DEBUG] Reaction SMARTS: {_morph.parse_rules(rxn_smarts)}")
+        if counters is None:
+            return
+        print("")
+        for key, label in (("filtered", "Filtered by forbidden patterns"),
+                           ("protected", "Filtered by protected patterns"),
+                           ("fragmented", "Filtered fragmented"),
+                           ("radical", "Filtered radicals"),
+                           ("oversized", "Filtered oversized")):
+            print(f"[DEBUG] {label}: {counters.get(key, 0)}")
+        print(f"[DEBUG] Results: {results}")
+
     try:
         result = _morph.apply_rules(
             seed_smiles, rxn_smarts, iterations=iterations,
@@ -1017,23 +1028,13 @@ def apply_custom_reaction_iter(
             max_growth_factor=max_growth_factor,
         )
     except ValueError as exc:
-        if debug:
-            for key, label in (("filtered", "Filtered by forbidden patterns"),
-                               ("protected", "Filtered by protected patterns"),
-                               ("fragmented", "Filtered fragmented"),
-                               ("radical", "Filtered radicals"),
-                               ("oversized", "Filtered oversized")):
-                print(f"[DEBUG] {label}: {getattr(exc, 'counters', {}).get(key, 0)}")
-            print(f"[DEBUG] Results: 0")
+        # How far the engine got, in its own words (morphing sets it).
+        stage = getattr(exc, "stage", "input")
+        if debug and stage != "input":
+            _debug_print(exc.counters if stage == "products" else None)
         raise
     if debug:
-        c = result.counters
-        print(f"\n[DEBUG] Filtered by forbidden patterns: {c['filtered']}")
-        print(f"[DEBUG] Filtered by protected patterns: {c['protected']}")
-        print(f"[DEBUG] Filtered fragmented: {c['fragmented']}")
-        print(f"[DEBUG] Filtered radicals: {c['radical']}")
-        print(f"[DEBUG] Filtered oversized: {c['oversized']}")
-        print(f"[DEBUG] Results: {len(result.products)}")
+        _debug_print(result.counters, len(result.products))
     return list(result.products)
 
 
@@ -1076,27 +1077,26 @@ def create_tab(ctx):
 
     custom_smarts = widgets.Textarea(
         placeholder='Reaction SMARTS (one per line)',
+        value=_rule_data.rules_default_text(),
         layout=widgets.Layout(width='95%', height='240px'),
     )
 
     custom_forbidden = widgets.Textarea(
-        placeholder=(
-            'Forbidden patterns per line (separate multiple with ;)\n'
-            'Example: [#8]~c~[#8];[N+]\n'
-            'Only newly formed patterns are blocked.'
-        ),
+        placeholder='Forbidden patterns per line (separate multiple with ;)'
+                    '\nExample: [#8]~c~[#8];[N+]\n'
+                    'Only newly formed patterns are blocked.',
+        value=';'.join(_rule_data.SHIPPED_FORBIDDEN_PATTERNS),
         layout=widgets.Layout(width='95%', height='240px'),
     )
     custom_forbidden_label = widgets.HTML(
-        '<small style="color:#666;">One reaction SMARTS per line. '
-        'Separate multiple patterns with ;. Only newly formed patterns are blocked.</small>'
+        '<small style="color:#666;">One line per rule line, patterns separated with ;. '
+        'A single line is used for every rule. Only newly formed patterns are blocked.</small>'
     )
 
     custom_protected = widgets.Textarea(
-        placeholder=(
-            'Protected patterns per line (separate multiple with ;)\n'
-            'These patterns must remain unchanged.'
-        ),
+        placeholder='Protected patterns per line (separate multiple with ;)'
+                    '\nThese patterns must remain unchanged.',
+        value=';'.join(_rule_data.SHIPPED_PROTECTED_PATTERNS),
         layout=widgets.Layout(width='95%', height='240px'),
     )
     custom_protected_label = widgets.HTML(

@@ -42,6 +42,7 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `github_repo`, `land_base` | where PRs are opened | the repository's own, `main` |
 | `rework_roster` | the models a rework wave runs on: `arms` (a list, default two from the roles), `integrator`, `lander`, `reviewer`, `fixer`, each `{provider, model}` | none; a rework wave is refused until this is set. The reviewer's model family must be known and differ from every author's (arms, integrator, lander, fixer) |
 | `rework_repo` | the repository the tick starts a rework wave in (the tick's own working directory is never used) | none; the tick starts no rework wave until this is set |
+| `land_hold_deadline_h` | how many hours a **held lander** stays silent before a person is told, once per hold. The hold itself is recorded once, in `<tid>.held`, however many ticks pass; at the deadline one attention item says which run and member is held, on how many findings, and offers release after a waiver, rework or close. A clean result, a new HEAD or a different findings set ends the hold and records `land_selfcheck_released` once. `0` turns the telling off | `6` |
 
 ## The shape of a wave
 

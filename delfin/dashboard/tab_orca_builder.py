@@ -21,6 +21,12 @@ from . import orca_blocks as _orca_blocks
 from . import submit_steps as _submit_steps
 from . import submit_frames as _submit_frames
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
+from .orca_builder_mlip_blocks import (
+    GoatBlocks, mlip_paths, mlip_progext_usable,
+)
+from .orca_builder_mlip_level import LevelNote, LevelSwitch
+from .orca_builder_input_blocks import InputBlocks
+from .orca_builder_templates import Templates
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -37,6 +43,13 @@ from delfin.mlp_tools.orca_mlips import resolve_progext, detect_orca_mlips
 from delfin.qm_runtime import find_tool_executable
 from delfin.utils import get_git_commit_info
 from delfin.agent.state_file import write_json_atomic
+from .mlip_method import (
+    LEVELS, MLIP_MODELS, MLIP_JOB_TYPES,
+    check_method, ext_params, geom_lines, goat_block, goat_plan, goat_workers,
+    MLIP_CPU_WORKER_CAP,
+    keyword_line as mlip_keyword_line, method_block,
+    provenance as mlip_method_provenance, solvent_params,
+)
 from .mlip_preopt import (
     build_inputs, check, preview_text as mlip_preview_text,
     provenance as mlip_provenance,
@@ -328,6 +341,13 @@ def create_tab(ctx):
     orca_multiplicity = widgets.BoundedIntText(value=1, min=1, max=20,
                                                description='Multiplicity:',
                                                layout=widgets.Layout(width='250px'), style=ws)
+    # The Level selector stands in front of the method: at MLIP the whole
+    # job runs on the model, so the functional is not part of the input and
+    # the DFT-only dropdowns are greyed out rather than hidden -- what the
+    # job will not use is still said, and switching back restores it.
+    orca_level = widgets.Dropdown(
+        options=list(LEVELS), value='DFT', description='Level:',
+        layout=widgets.Layout(width='250px'), style=ws)
     orca_method = widgets.Dropdown(options=method_options, value='PBE0',
                                    description='Method:',
                                    layout=widgets.Layout(width='250px'), style=ws)
@@ -365,7 +385,8 @@ def create_tab(ctx):
                                            layout=widgets.Layout(width='250px'), style=ws)
     orca_solvent = widgets.Dropdown(
         options=['water', 'acetonitrile', 'dmso', 'dmf', 'methanol',
-                 'ethanol', 'thf', 'dichloromethane', 'chloroform', 'toluene', 'hexane'],
+                 'ethanol', 'thf', 'dichloromethane', '1,2-dichloroethane',
+                 'chloroform', 'toluene', 'hexane'],
         value='acetonitrile', description='Solvent:',
         layout=widgets.Layout(width='250px'), style=ws,
     )
@@ -428,8 +449,16 @@ def create_tab(ctx):
     # The preview stays the user's own job: the MLIP part is never written
     # into it.  What the MLIP step reads lives in the combined box below,
     # which is filled only while the checkbox is ticked and allowed.
-    orca_mlip_preopt, orca_preopt_slot, orca_mlip_note = preopt_widgets(
+    orca_mlip_preopt, _unused_slot, orca_mlip_note = preopt_widgets(
         widgets, orca_method.layout.width)
+    # preopt_widgets builds the empty left slot for the standalone layout
+    # branch; this pane puts the Level selector in row 1 instead, so the
+    # slot stays unused.
+    # Level notes live in their own widget: the pre-opt note below the row
+    # belongs to the pre-opt checkbox, and a Level warning would overwrite it
+    # (and be overwritten by the next refresh) if they shared one field.
+    orca_level_note = widgets.HTML(value='')
+    orca_level_note.add_class('orca-level-note')
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -489,6 +518,8 @@ def create_tab(ctx):
         'editor_host': 'ORCA Builder',
         'extra_files': {},
         'last_auto_keywords': '',
+        'last_auto_method': '',
+        'last_auto_goat': '',
         'is_resetting': False,
         'xyz_blocks': [],
         'xyz_view_idx': 0,
@@ -497,6 +528,9 @@ def create_tab(ctx):
         'numbering_check_block_idx': 1,
         'numbering_view_step': 0,
         'mlip_paths': None,
+        # Level switch: the DFT choices, kept so MLIP can restore them.
+        'dft_functional': orca_method.value,
+        'dft_job_types': list(orca_job_type.options),
     }
 
     # -- the structure editor -------------------------------------------
@@ -837,6 +871,14 @@ def create_tab(ctx):
         orca_apply_numbering_btn.disabled = not has_fix
 
     def _build_keyword_line():
+        if orca_level.value == 'MLIP':
+            # The measured MLIP line for the job type: no functional, no
+            # basis, no dispersion -- none of it is part of an all-MLIP
+            # input, and putting it there would silently run DFT words.
+            try:
+                return mlip_keyword_line(orca_job_type.value)
+            except ValueError:
+                return '! ExtOpt'
         keywords = [orca_method.value, orca_job_type.value, orca_basis.value]
         if orca_dispersion.value != 'None':
             keywords.append(orca_dispersion.value)
@@ -849,6 +891,30 @@ def create_tab(ctx):
             keywords.append(f'{orca_solvation_type.value}({orca_solvent.value})')
         return '! ' + ' '.join(keywords)
 
+    # -- Level: DFT vs MLIP ----------------------------------------------
+    # At MLIP the whole job runs on the model, so the functional is not part
+    # of the input: the method shows the model only, the DFT-only dropdowns
+    # are greyed out rather than hidden, and a switch back restores the
+    # functional the user had. The pre-opt checkbox stays off: no
+    # pre-optimisation is needed when the whole job already runs on the MLIP.
+
+    # No base sentence: the greyed-out fields say enough. The Level note
+    # only speaks when there is something to report (a solvent, a dropped
+    # keyword, a planned %pal, a missing runner).
+
+    _level = LevelSwitch(
+        state=state, method_options=method_options, orca_method=orca_method,
+        orca_job_type=orca_job_type, orca_basis=orca_basis,
+        orca_dispersion=orca_dispersion, orca_ri=orca_ri,
+        orca_aux_basis=orca_aux_basis, orca_autoaux=orca_autoaux,
+        orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note,
+        # Late-bound: defined further down.
+        orca_preview=orca_preview,
+        update_orca_preview=lambda: update_orca_preview(),
+        build_keyword_line=lambda: _build_keyword_line())
+    _set_level = _level._set_level
+    _apply_level = _level._apply_level
+    _on_level_change = _level._on_level_change
     def _build_output_block():
         lines = []
         if orca_print_mos.value:
@@ -899,311 +965,131 @@ def create_tab(ctx):
         return tuple(out)
 
     # -- MLIP pre-optimisation -------------------------------------------
+    # The lookups stay here: the tests monkeypatch them on this module.
+    def _mlip_paths(fresh=False):
+        return mlip_paths(state, resolve_progext, find_tool_executable,
+                          fresh=fresh)
+
+    _mlip_progext_usable = mlip_progext_usable
+
     # Path resolution is expensive -- resolve_progext may start a python --
     # so a path that was FOUND lives in the tab state and is not looked up on
     # every keystroke.  A path that was NOT found is never kept as an answer:
     # every tick, CHECK INP and SAVE (fresh=True) looks again, so a tool the
     # user installs while the dashboard runs is seen without a restart.
-    def _mlip_paths(fresh=False):
-        paths = state.get('mlip_paths') or {}
-        finders = {
-            'progext': lambda: resolve_progext('aimnet2'),
-            'xtb_cmd': lambda: find_tool_executable('xtb'),
-        }
-        usable = {
-            'progext': _mlip_progext_usable,
-            'xtb_cmd': lambda value: bool(value) and Path(value).exists(),
-        }
-        for key, find in finders.items():
-            if key not in paths or (fresh and not usable[key](paths[key])):
-                paths[key] = find()
-        state['mlip_paths'] = paths
-        return paths
-
     def _mlip_check(parsed, paths):
         """check() with the xtb this tab found, so a missing one is said."""
         return check(parsed, _input_structure_elements(),
                      xtb_cmd=paths.get('xtb_cmd'), xtb_known=True)
 
-    def _mlip_progext_usable(progext):
-        """Whether ProgExt names something that exists."""
-        return bool(progext) and Path(progext).is_absolute() \
-            and Path(progext).exists()
+    _note = LevelNote(
+        state=state, orca_level=orca_level, orca_level_note=orca_level_note,
+        orca_solvent=orca_solvent, orca_solvation_type=orca_solvation_type,
+        orca_pal=orca_pal, goat_plan=lambda: _goat_plan(),
+        mlip_paths=lambda fresh=False: _mlip_paths(fresh=fresh),
+        mlip_progext_usable=lambda p: _mlip_progext_usable(p))
+    _mlip_install_hint = _note._mlip_install_hint
+    _mlip_note_text = _note._mlip_note_text
+    _mlip_level_note_compose = _note._mlip_level_note_compose
+    # The MLIP half of the input lives in orca_builder_mlip_blocks. Only the
+    # names the tab calls are kept here; the object is built below, where
+    # generate_orca_input has been defined.
+    def _build_blocks():
+        """The MLIP block builder over this tab's widgets and state."""
+        blocks = GoatBlocks(
+            state=state, orca_level=orca_level, orca_job_type=orca_job_type,
+            orca_job_name=orca_job_name, orca_preview=orca_preview,
+            orca_solvent=orca_solvent,
+            orca_solvation_type=orca_solvation_type, orca_pal=orca_pal,
+            orca_method=orca_method, orca_charge=orca_charge,
+            orca_multiplicity=orca_multiplicity,
+            orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note,
+            orca_mlip_combined=orca_mlip_combined,
+            orca_mlip_header=orca_mlip_header,
+            mlip_note_text=lambda *a, **k: _mlip_note_text(*a, **k),
+            mlip_install_hint=lambda: _mlip_install_hint(),
+            generate_orca_input=generate_orca_input,
+            mlip_paths=_mlip_paths, mlip_progext_usable=_mlip_progext_usable,
+            input_structure_elements=_input_structure_elements,
+            # Late-bound: the tests monkeypatch these on this module.
+            resolve_progext=lambda *a, **k: resolve_progext(*a, **k),
+            detect_orca_mlips=lambda *a, **k: detect_orca_mlips(*a, **k),
+            get_git_commit_info=lambda: get_git_commit_info())
+        return {
+            '_mlip_safe_job_name': blocks._mlip_safe_job_name,
+            '_mlip_final_text': blocks._mlip_final_text,
+            '_mlip_inputs': blocks._mlip_inputs,
+            '_mlip_check': blocks._mlip_check,
+            '_mlip_method_check': blocks._mlip_method_check,
+            '_mlip_method_provenance_record':
+                blocks._mlip_method_provenance_record,
+            '_mlip_provenance_record': blocks._mlip_provenance_record,
+            '_unstamped_note': blocks._unstamped_note,
+            '_adopt_stored_blocks_as_auto': blocks._adopt_stored_blocks_as_auto,
+            '_goat_plan': blocks._goat_plan,
+            '_build_method_block': blocks._build_method_block,
+            '_build_goat_block': blocks._build_goat_block,
+            # The object itself, for the template group, which reaches three
+            # of its methods (see the Templates wiring below).
+            '_object': blocks,
+        }
 
-    def _mlip_install_hint():
-        return ('orca-mlips not found; install with '
-                '`python -m delfin.installer --install orca-mlips` '
-                'or set DELFIN_ORCA_MLIPS_PYTHON')
-
-    def _mlip_note_text(reasons, warnings):
-        amber = '#b8860b'
-        parts = [
-            f'<span style="color:#d32f2f;">{html.escape(reasons)}</span>'
-            if reasons else '',
-            f'<span style="color:{amber};">{html.escape(warnings)}</span>'
-            if warnings else '',
-        ]
-        return '<br>'.join(p for p in parts if p)
-
-    def _mlip_show(text):
-        """Show the read-only box with *text*, or hide it (and its header) for None."""
-        shown = text is not None
-        orca_mlip_combined.value = text or ''
-        orca_mlip_combined.layout.display = 'flex' if shown else 'none'
-        orca_mlip_header.layout.display = 'block' if shown else 'none'
-
-    def _mlip_fill_box():
-        """Rebuild the box from the current final text; hide it when that fails."""
-        try:
-            inputs = _mlip_inputs()
-        except ValueError as exc:
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_note_text(
-                str(exc), 'the box fills once the job has a name')
-            return None
-        _mlip_show(mlip_preview_text(inputs) if inputs is not None else None)
-        return inputs
-
-    def _mlip_on_toggle(change=None):
-        """Tick -> fill and show the combined input; untick -> hide it."""
-        new_value = change.get('new') if isinstance(change, dict) else None
-        if not new_value:
-            _mlip_show(None)
-            return
-        paths = _mlip_paths(fresh=True)
-        if not _mlip_progext_usable(paths['progext']):
-            # Unticked but NOT disabled: ticking again looks again, so an
-            # orca-mlips installed meanwhile is found without a restart.
-            orca_mlip_preopt.value = False
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_install_hint()
-            return
-        verdict = _mlip_check(read_final_input(_mlip_final_text()), paths)
-        try:
-            inputs = _mlip_inputs()
-        except ValueError as exc:
-            # No job name yet: keep the tick, say what is missing; naming the
-            # job refreshes the box (orca_job_name is observed).
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_note_text(
-                str(exc), 'the box fills once the job has a name')
-            return
-        if inputs is None:
-            _mlip_show(None)
-            orca_mlip_preopt.value = False
-            return
-        orca_mlip_note.value = _mlip_note_text(
-            '', ' '.join(verdict.warnings))
-        _mlip_show(mlip_preview_text(inputs))
-
-    def _mlip_refresh(_change_event=None, fresh=False):
-        """Re-read the FINAL preview text and say whether the MLIP step runs.
-
-        The preview is the user's own job and is never touched: this only
-        reads it.  Not allowed -> the box is disabled and unticked and the
-        reasons are shown; allowed -> the box is enabled and stays unticked
-        until the user ticks it.
-        """
-        paths = _mlip_paths(fresh=fresh)
-        if not _mlip_progext_usable(paths['progext']):
-            # Not disabled: the next tick looks for orca-mlips again.
-            orca_mlip_preopt.value = False
-            orca_mlip_note.value = _mlip_install_hint()
-            return
-        parsed = read_final_input(_mlip_final_text())
-        verdict = _mlip_check(parsed, paths)
-        if not verdict.allowed:
-            orca_mlip_preopt.disabled = True
-            orca_mlip_preopt.value = False
-            _mlip_show(None)
-        else:
-            orca_mlip_preopt.disabled = False
-        orca_mlip_note.value = _mlip_note_text(
-            ' '.join(verdict.reasons), ' '.join(verdict.warnings))
-        if verdict.allowed and orca_mlip_preopt.value:
-            # Ticked: the box follows every change of the input, so what it
-            # shows is what SAVE writes.
-            _mlip_fill_box()
-
-    def _mlip_safe_job_name():
-        """The same name _save_orca_job writes, from the same characters."""
-        job_name = orca_job_name.value.strip()
-        return ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-
-    def _mlip_final_text():
-        """The text the MLIP step reads: the preview, else the generated one.
-
-        The same rule the tab already follows -- SAVE and CHECK INP build
-        from the fields when the preview is empty -- so the MLIP half reads
-        the same final input the rest of the tab acts on.
-        """
-        return orca_preview.value.strip() or generate_orca_input()
-
-    def _mlip_inputs():
-        """The two inputs (MLIP, then the user's DFT), or None when refused."""
-        parsed = read_final_input(_mlip_final_text())
-        paths = _mlip_paths()
-        verdict = _mlip_check(parsed, paths)
-        if not verdict.allowed:
-            return None
-        basename = _mlip_safe_job_name()
-        return build_inputs(
-            _mlip_final_text(), basename=basename,
-            progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
-            device='cpu', backend='aimnet2')
-
-    def _mlip_provenance_record():
-        parsed = read_final_input(_mlip_final_text())
-        paths = _mlip_paths()
-        detected = detect_orca_mlips()
-        model_version = detected.get('version') or None
-        return mlip_provenance(
-            parsed, backend='aimnet2', model_version=model_version,
-            progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
-            device='cpu', delfin_commit=get_git_commit_info())
-
-
-    def _unstamped_note(held):
-        """The warning for a held value that cannot say where it came from.
-
-        Hold writes the structure down with the value, so which molecule the
-        numbers belong to is knowable and the value is simply left out when it
-        is the wrong one.  A value from before that -- one restored with an
-        older session -- carries numbers and nothing else, and there is no way
-        to tell.  Those are still written, because refusing them would throw
-        away every constraint a returning user had, and the old warning stands
-        over them: it is the one case where the reader has to check.
-        """
-        blocks = state.get('xyz_blocks') or []
-        shown = int(state.get('xyz_view_idx', 0))
-        blind = [c for c in held if not c.get('structure')]
-        if not (blind and len(blocks) > 1 and shown != 0):
-            return ''
-        return (f'# Held in the editor on {blocks[shown][0]}, while this\n'
-                f'# input reads {blocks[0][0]}. Check the atom numbers.\n')
-
-    def _build_geom_block():
-        """One %geom, carrying whatever wants to be in it.
-
-        ORCA reads one; two in an input is one of them silently thrown away.
-        A saddle search needs a Hessian to know which mode to climb, and the
-        editor's holds need a Constraints section, and both live here.
-        """
-        wants_ts = 'OPTTS' in str(orca_job_type.value or '').upper()
-        held = _build_constraints_block()
-        if not wants_ts:
-            return held
-        note = ''
-        inside = []
-        if held:
-            # The notes come out with it; they are comment lines and belong
-            # above the block rather than inside it.
-            body = held.split('%geom Constraints\n', 1)
-            if len(body) == 2:
-                note = body[0]
-                inside = ['  Constraints'] + [
-                    line for line in body[1].splitlines()
-                    if line.strip() and line.strip() != 'end'] + ['  end']
-        # An initial Hessian, because a saddle search that does not know which
-        # mode to climb is an ordinary optimisation with a worse convergence
-        # criterion.  Recalculated every five steps: the mode being followed
-        # changes character as the structure moves, and a Hessian from the
-        # starting guess stops describing it.
-        return (note + '%geom\n  Calc_Hess true\n  Recalc_Hess 5\n'
-                + ('\n'.join(inside) + '\n' if inside else '') + 'end')
-
-    def _build_constraints_block():
-        """The coordinates held in the editor, in ORCA's own syntax.
-
-        Only the ones held exactly -- Hold in "fix" mode. A "pull" is a spring
-        the browser relaxes against while a structure is being dragged; it has
-        no counterpart in a geometry optimisation, and writing it as a
-        constraint would claim something nobody asked for.
-
-        The atom numbers are the ones on the atoms in the viewer: ORCA counts
-        from zero, and so does the numbering.
-        """
-        held = [c for c in (state.get('constraints') or [])
-                if c.get('mode') == 'fix']
-        if not held:
-            return ''
-        # And only the ones set on the structure this input actually reads.
-        # A held value names atoms by number and nothing else, so it means
-        # something about every structure with that many atoms: a C-C held at
-        # 1.700 A on a cyclobutane went into a benzene's input as
-        # "{ B 0 1 1.7000 C }", both being twelve atoms, and pulled an
-        # aromatic bond a third of an angstrom out of the ring.  There was a
-        # comment above it saying so, addressed to a program that does not
-        # read comments.  The element column is what tells two structures
-        # apart, and Hold writes it down with the value.
-        elsewhere = [c for c in held
-                     if c.get('structure')
-                     and tuple(c['structure']) != _input_structure_elements()]
-        held = [c for c in held if c not in elsewhere]
-        # A held value names atoms by number, and the numbers belong to the
-        # structure it was set on. Held between atoms 0 and 2 of a water and
-        # then asked of a two-atom CO, "{ B 0 2 1.5000 C }" reaches ORCA, which
-        # stops on it. Anything naming an atom this input does not have is left
-        # out and said out loud rather than written down.
-        reads = _input_structure_atom_count()
-        dropped = 0
-        if reads:
-            keep = [c for c in held
-                    if all(0 <= int(i) < reads for i in (c.get('atoms') or []))]
-            dropped = len(held) - len(keep)
-            held = keep
-        if not held:
-            said = ''
-            if elsewhere:
-                blocks = state.get('xyz_blocks') or []
-                reads = blocks[0][0] if blocks else 'this structure'
-                said += (f'# {len(elsewhere)} held value(s) were set on another '
-                         f'structure and are left out:\n'
-                         f'# this input reads {reads}. Hold them again while '
-                         f'that one is on screen.\n')
-            if dropped:
-                said += (f'# {dropped} held value(s) name atoms this structure '
-                         f'does not have, and are left out.\n')
-            return said
-        lines = []
-        for entry in held:
-            word, wanted = _ORCA_CONSTRAINT.get(entry.get('kind'), ('', 0))
-            atoms = list(entry.get('atoms') or [])
-            if not word or len(atoms) != wanted:
-                continue
-            lines.append('    { %s %s %.4f C }' % (
-                word, ' '.join(str(int(i)) for i in atoms),
-                float(entry.get('value') or 0.0)))
-        if not lines:
-            return ''
-        note = ''
-        if elsewhere:
-            blocks = state.get('xyz_blocks') or []
-            reads = blocks[0][0] if blocks else 'this structure'
-            note = (f'# {len(elsewhere)} held value(s) were set on another '
-                    f'structure and are left out:\n'
-                    f'# this input reads {reads}. Hold them again while that '
-                    f'one is on screen.\n')
-        note += _unstamped_note(held)
-        if dropped:
-            note += (f'# {dropped} more held value(s) name atoms this structure '
-                     f'does not have, and are left out.\n')
-        return note + '%geom Constraints\n' + '\n'.join(lines) + '\n  end\nend'
+    def _pal_nprocs():
+        """The ``%pal nprocs`` value to write: the plan's at MLIP+GOAT, else PAL."""
+        plan = _goat_plan()
+        return plan[0] if plan else orca_pal.value
 
     def generate_orca_input():
         keyword_line = _build_keyword_line()
-        pal_block = f'%pal\n  nprocs {orca_pal.value}\nend'
+        pal_block = f'%pal\n  nprocs {_pal_nprocs()}\nend'
         maxcore_line = f'%maxcore {orca_maxcore.value}'
         output_block = _build_output_block()
         constraints_block = _build_geom_block()
+        method_block_text = _build_method_block()
+        goat_block_text = _build_goat_block()
         coord_block = _build_coord_block()
         inp = f'{keyword_line}\n\n{pal_block}\n\n{maxcore_line}\n'
         if output_block:
             inp += f'\n{output_block}\n'
+        if method_block_text:
+            inp += f'\n{method_block_text}\n'
+        if goat_block_text:
+            inp += f'\n{goat_block_text}\n'
         if constraints_block:
             inp += f'\n{constraints_block}\n'
         inp += f'\n{coord_block}\n'
         return inp
+
+    # The %geom / %constraints half, with the input it belongs to.
+    _input_blocks = InputBlocks(
+        state=state, orca_level=orca_level, orca_job_type=orca_job_type,
+        input_structure_elements=lambda: _input_structure_elements(),
+        input_structure_atom_count=lambda: _input_structure_atom_count(),
+        unstamped_note=lambda held: _unstamped_note(held),
+        orca_constraint=_ORCA_CONSTRAINT)
+    _build_geom_block = _input_blocks._build_geom_block
+    _build_constraints_block = _input_blocks._build_constraints_block
+
+    # generate_orca_input exists now, so the block builder can be built.
+    _blocks = _build_blocks()
+    _blocks_object = _blocks['_object']
+    # The pre-optimisation display, with the blocks it reads.
+    _mlip_show = _blocks_object._mlip_show
+    _mlip_fill_box = _blocks_object._mlip_fill_box
+    _mlip_on_toggle = _blocks_object._mlip_on_toggle
+    _mlip_refresh = _blocks_object._mlip_refresh
+    _mlip_safe_job_name = _blocks['_mlip_safe_job_name']
+    _mlip_final_text = _blocks['_mlip_final_text']
+    _mlip_inputs = _blocks['_mlip_inputs']
+    _mlip_check = _blocks['_mlip_check']
+    _mlip_method_check = _blocks['_mlip_method_check']
+    _mlip_method_provenance_record = _blocks['_mlip_method_provenance_record']
+    _mlip_provenance_record = _blocks['_mlip_provenance_record']
+    _unstamped_note = _blocks['_unstamped_note']
+    _adopt_stored_blocks_as_auto = _blocks['_adopt_stored_blocks_as_auto']
+    _goat_plan = _blocks['_goat_plan']
+    _build_method_block = _blocks['_build_method_block']
+    _build_goat_block = _blocks['_build_goat_block']
 
     def save_uploaded_files(job_dir):
         saved = []
@@ -1244,6 +1130,12 @@ def create_tab(ctx):
             orca_coords.value = ''
             orca_charge.value = 0
             orca_multiplicity.value = 1
+            # The level first: its observer returns early under
+            # is_resetting, so _set_level has to run by hand -- otherwise
+            # orca_method still offers AIMNet2 only, and restoring the DFT
+            # method below raises a TraitError instead of resetting.
+            orca_level.value = 'DFT'
+            _set_level('DFT')
             orca_method.value = 'PBE0'
             orca_job_type.value = 'OPT'
             orca_basis.value = 'def2-SVP'
@@ -1261,12 +1153,16 @@ def create_tab(ctx):
             orca_preview.value = ''
             orca_mlip_preopt.value = False
             orca_mlip_preopt.disabled = False
-            orca_mlip_note.value = ''
+            state['mlip_level_note'] = ''
+            orca_level_note.value = ''
+            state['mlip_level_note_suffix'] = ''
             _mlip_show(None)
             state['mlip_pre_inp'] = None
             state['mlip_paths'] = None
             state['extra_files'].clear()
             state['last_auto_keywords'] = ''
+            state['last_auto_method'] = ''
+            state['last_auto_goat'] = ''
             state['numbering_check_active'] = False
             state['numbering_check_results'] = {}
             state['numbering_check_block_idx'] = 1
@@ -2176,6 +2072,10 @@ def create_tab(ctx):
         if not current:
             orca_preview.value = _input_processing().sanitize_orca_input(generate_orca_input())
             state['last_auto_keywords'] = _build_keyword_line()
+            # The fresh build is the tab's own: record its %method and %goat
+            # blocks so the level switch can take them back out again.
+            state['last_auto_method'] = _build_method_block()
+            state['last_auto_goat'] = _build_goat_block()
             return
 
         text = current
@@ -2190,11 +2090,36 @@ def create_tab(ctx):
             # keywords, and an emptied preview is generated afresh.
             if not last_auto or old_line.startswith(last_auto):
                 manual_suffix = old_line[len(last_auto):] if last_auto else ''
+                # A suffix the builder itself would write is not a user's
+                # DFT leftover: when the line on screen is already the
+                # generated one, nothing was dropped and saying so would
+                # name the model's own keywords as removed.
+                if manual_suffix.strip() and orca_level.value == 'MLIP' \
+                        and old_line.strip() != new_kw.strip():
+                    # A DFT suffix typed after the auto line -- a basis, a
+                    # dispersion, TightSCF -- means nothing to the MLIP:
+                    # carried onto the new '!' line it writes an input ORCA
+                    # reads as a DFT one. Dropped, and said -- not silently.
+                    # The composer shows it once, then clears it.
+                    state['mlip_level_note_suffix'] = manual_suffix.strip()
+                    manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
+        else:
+            # The user deleted the '!' line entirely: the next rebuild
+            # starts from a fresh auto line, not from the old one.
+            pass
+        # Re-anchor on every rebuild that rewrote the line -- otherwise the
+        # stale pre-switch anchor turns the model's own keywords (ExtOpt)
+        # into a phantom "dropped" suffix on the next refresh.
         state['last_auto_keywords'] = new_kw
+        # One compose per rebuild, at the end (after %pal and %goat, because
+        # the note says when %pal had to move to the planned worker count).
+        # The composer recomputes the note from the widgets and pops the
+        # one-shot keys, so the compose that follows the rebuild which dropped
+        # the suffix names it, and the next compose without a drop does not.
 
-        new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
+        new_pal = f'%pal\n  nprocs {_pal_nprocs()}\nend'
         # Match the entire %pal block in either form: inline (%pal nprocs N end)
         # or multi-line (%pal\n nprocs N\nend), with optional '=' syntax. (?s)
         # makes '.' span newlines so the multi-line form is also covered.
@@ -2221,8 +2146,8 @@ def create_tab(ctx):
         # preview is the user's to edit, so the block is replaced where it is
         # rather than the whole input written again.
         new_geom = _build_geom_block()
-        held = re.search(r'%geom\b.*?\n\s*end\s*\nend', text,
-                         flags=re.DOTALL | re.IGNORECASE)
+        held = re.search(r'%geom\b.*?\n\s*end\s*\n\s*end|%geom\b.*?end',
+                         text, flags=re.DOTALL | re.IGNORECASE)
         if held:
             if new_geom:
                 text = (text[:held.start()] + new_geom + text[held.end():])
@@ -2232,6 +2157,58 @@ def create_tab(ctx):
         elif new_geom:
             text = re.sub(r'(\n\* xyz(?:file)? )',
                           f'\n{new_geom}\n\\1', text, count=1)
+
+        # The %method block follows the Level the same way, so switching
+        # DFT<->MLIP really moves the job between the methods: at MLIP the
+        # block is written (or replaced where the user moved it), at DFT a
+        # block that points at ProgExt is taken out again -- a DFT input
+        # with a leftover %method would hand ORCA a plugin it never asked
+        # for. A %method the user wrote for something else is theirs.
+        new_method = _build_method_block()
+        held_method = re.search(r'%method\b.*?\nend|%method\b.*?end',
+                                text, flags=re.DOTALL | re.IGNORECASE)
+        # Only the block the tab itself wrote may be moved or taken out:
+        # a %method the user typed -- their own ProgExt plugin at DFT, or
+        # hand-set Ext_Params at MLIP -- is theirs, whatever the Level says.
+        if held_method and held_method.group(0) == state.get('last_auto_method'):
+            if new_method:
+                text = (text[:held_method.start()] + new_method
+                        + text[held_method.end():])
+                state['last_auto_method'] = new_method
+            else:
+                text = (text[:held_method.start()].rstrip('\n') + '\n\n'
+                        + text[held_method.end():].lstrip('\n'))
+                state['last_auto_method'] = ''
+        elif held_method:
+            pass  # hand-written: survives every refresh
+        elif new_method:
+            text = re.sub(r'(\n\* xyz(?:file)? )',
+                          f'\n{new_method}\n\\1', text, count=1)
+            state['last_auto_method'] = new_method
+
+        # The %goat block follows the job type the same way, and by the same
+        # rule: only the block this tab wrote may be replaced or taken out.
+        # Switching away from GOAT (or to DFT) removes the auto block -- a
+        # %goat block in an Opt input is a leftover the user did not write --
+        # while a block the user typed is theirs and stays.
+        new_goat = _build_goat_block()
+        held_goat = re.search(r'%goat\b.*?\nend|%goat\b.*?end',
+                              text, flags=re.DOTALL | re.IGNORECASE)
+        if held_goat and held_goat.group(0) == state.get('last_auto_goat'):
+            if new_goat:
+                text = (text[:held_goat.start()] + new_goat
+                        + text[held_goat.end():])
+                state['last_auto_goat'] = new_goat
+            else:
+                text = (text[:held_goat.start()].rstrip('\n') + '\n\n'
+                        + text[held_goat.end():].lstrip('\n'))
+                state['last_auto_goat'] = ''
+        elif held_goat:
+            pass  # hand-written: survives every refresh
+        elif new_goat:
+            text = re.sub(r'(\n\* xyz(?:file)? )',
+                          f'\n{new_goat}\n\\1', text, count=1)
+            state['last_auto_goat'] = new_goat
 
         xyz_blocks = parse_xyz_blocks(orca_coords.value)
         if xyz_blocks:
@@ -2255,6 +2232,7 @@ def create_tab(ctx):
             )
         text = new_text
         orca_preview.value = _input_processing().sanitize_orca_input(text)
+        _mlip_level_note_compose()
 
     def _save_orca_job():
         """Save .inp, XYZ files, and extra files to the job directory.
@@ -2288,6 +2266,16 @@ def create_tab(ctx):
         # Ticked and allowed -> two inputs are saved, not the preview: the
         # MLIP run first, then the user's own job reading its geometry. The
         # MLIP part is never written into the preview itself.
+        # Level MLIP: the whole job runs on the model, so refuse what the
+        # model cannot run before anything is written, and record what
+        # the job was built with beside it.
+        if orca_level.value == 'MLIP':
+            if _mlip_method_check() is None:
+                return None
+            paths = _mlip_paths(fresh=True)
+            if not _mlip_progext_usable(paths.get('progext')):
+                print('Error: ' + _mlip_install_hint())
+                return None
         mlip_inputs = None
         if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
             # Look again for what was missing: xtb installed after the tick
@@ -2314,8 +2302,26 @@ def create_tab(ctx):
         job_dir = ctx.calc_dir / safe_job_name
         job_dir.mkdir(parents=True, exist_ok=True)
 
+        # The provenance is built BEFORE the .inp is written, so a refusal
+        # or an error above leaves no orphan input next to nothing: the
+        # record describes the job that was written, from the same values
+        # (paths, Ext_Params) that went into the saved text -- not a
+        # rebuild that could have drifted from it.
+        provenance_record = None
+        if orca_level.value == 'MLIP':
+            try:
+                provenance_record = _mlip_method_provenance_record(
+                    orca_job_type.value, inp_content)
+            except ValueError as exc:
+                print(f'Error: MLIP provenance could not be built: {exc}')
+                return None
+
         inp_path = job_dir / f'{safe_job_name}.inp'
         inp_path.write_text(inp_content)
+
+        if provenance_record is not None:
+            write_json_atomic(job_dir / 'mlip_method_provenance.json',
+                              provenance_record)
 
         if mlip_inputs is not None:
             mlip_inp = job_dir / mlip_inputs.mlip_name
@@ -2560,6 +2566,12 @@ def create_tab(ctx):
             _mlip_refresh(fresh=True)
             print('Note: the MLIP pre-run itself ('
                   f'{_mlip_safe_job_name()}_mlip.inp) is not checked here.')
+        if orca_level.value == 'MLIP':
+            # orca-mlips is not started by CHECK INP: the check runs ORCA
+            # directly, and an ExtOpt input is plugin-driven from its first
+            # keyword. Say so rather than pretend to have checked it.
+            print('Note: CHECK INP does not check MLIP inputs.')
+            return None, 'MLIP inputs are not checked.'
         return body, ''
 
     def _run_the_check(body, room):
@@ -2785,6 +2797,12 @@ def create_tab(ctx):
                 print(f'Time Limit: {orca_slurm_time.value}')
                 if orca_solvation_type.value != 'None':
                     print(f'Solvation: {orca_solvation_type.value}({orca_solvent.value})')
+                if orca_level.value == 'MLIP':
+                    if str(orca_job_type.value or '').strip().upper() == 'GOAT':
+                        print('Level: MLIP (AIMNet2, cpu) – GOAT runs entirely '
+                              'on the MLIP; energies are MLIP energies, not DFT')
+                    else:
+                        print('Level: MLIP (AIMNet2, cpu) – energies are MLIP energies, not DFT')
                 if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
                     plan = mlip_solvent(
                         read_final_input(_mlip_final_text()),
@@ -2842,6 +2860,10 @@ def create_tab(ctx):
               orca_solvation_type,
               orca_solvent, orca_print_mos, orca_print_basis, orca_autoaux]:
         w.observe(update_orca_preview, names='value')
+    # The Level note hears about solvation changes while at MLIP -- the
+    # note says what the choice means there, so it must follow it.
+    orca_solvation_type.observe(_mlip_level_note_compose, names='value')
+    orca_solvent.observe(_mlip_level_note_compose, names='value')
 
     # The coordinates box, in this order: what the editor knew about the last
     # structure goes first, and only then is the input written. The other way
@@ -2853,6 +2875,8 @@ def create_tab(ctx):
     orca_job_type.observe(_mlip_refresh, names='value')
     orca_job_name.observe(_mlip_refresh, names='value')
     orca_mlip_preopt.observe(_mlip_on_toggle, names='value')
+
+    orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
     orca_mol_next_btn.on_click(on_mol_next)
     orca_editor_coords.observe(_orca_editor_wrote, names='value')
@@ -2871,7 +2895,7 @@ def create_tab(ctx):
     # intentionally NOT stored (they are system specific). This list is the
     # single source for the structured collect/apply.
     _TEMPLATE_FIELDS = [
-        ('method', orca_method), ('job_type', orca_job_type), ('basis', orca_basis),
+        ('level', orca_level), ('method', orca_method), ('job_type', orca_job_type), ('basis', orca_basis),
         ('dispersion', orca_dispersion), ('ri', orca_ri), ('aux_basis', orca_aux_basis),
         ('autoaux', orca_autoaux), ('solvation_type', orca_solvation_type),
         ('solvent', orca_solvent), ('print_mos', orca_print_mos),
@@ -2945,142 +2969,39 @@ def create_tab(ctx):
         ),
     )
 
-    def _set_template_status(message='', color='#555'):
-        orca_template_status.value = (
-            f'<span style="color:{color};">{message}</span>' if message else ''
-        )
-
-    def _show_save_dialog(show):
-        orca_template_save_dialog.layout.display = 'flex' if show else 'none'
-
-    def _show_delete_dialog(show):
-        orca_template_delete_dialog.layout.display = 'flex' if show else 'none'
-
-    def _refresh_template_dd(select=None):
-        names = sorted(load_orca_templates().keys())
-        current = select if select is not None else orca_template_dd.value
-        orca_template_dd.options = names
-        if names:
-            orca_template_dd.value = current if current in names else names[0]
-        orca_template_load_btn.disabled = not names
-        orca_template_delete_btn.disabled = not names
-
-    def _collect_template_payload():
-        payload = {key: widget.value for key, widget in _TEMPLATE_FIELDS}
-        # Also capture whatever the user typed directly into the editable INP
-        # preview (manual keyword suffixes, %-blocks, extra lines), minus the
-        # coordinate block, so hand edits survive a save/load round-trip.
-        payload['inp_body'] = strip_coord_block(orca_preview.value)
-        return payload
-
-    def _apply_template_payload(payload):
-        skipped = []
-        if not isinstance(payload, dict):
-            return skipped
-        state['is_resetting'] = True
-        try:
-            for key, widget in _TEMPLATE_FIELDS:
-                if key not in payload:
-                    continue
-                val = payload[key]
-                if isinstance(widget, widgets.Dropdown):
-                    if val not in widget.options:
-                        skipped.append(f'{key}={val!r}')
-                        continue
-                    widget.value = val
-                elif isinstance(widget, widgets.Checkbox):
-                    widget.value = bool(val)
-                elif isinstance(widget, widgets.IntText):
-                    try:
-                        widget.value = int(val)
-                    except (TypeError, ValueError):
-                        skipped.append(f'{key}={val!r}')
-                else:
-                    widget.value = '' if val is None else str(val)
-        finally:
-            state['is_resetting'] = False
-        body = payload.get('inp_body')
-        if isinstance(body, str) and body.strip():
-            # Restore the manually edited settings body verbatim and append a
-            # fresh coordinate block from the CURRENT coordinates (empty until
-            # the user pastes new ones). Set last_auto_keywords so subsequent
-            # field edits keep detecting the manual keyword suffix correctly.
-            state['last_auto_keywords'] = _build_keyword_line()
-            orca_preview.value = f'{body.rstrip()}\n\n{_build_coord_block()}\n'
-        else:
-            # No stored body (older template) -> full regen from the fields.
-            orca_preview.value = ''
-            update_orca_preview()
-        return skipped
-
-    def _on_template_save_click(_btn=None):
-        _show_delete_dialog(False)
-        orca_template_name.value = orca_template_dd.value or ''
-        _show_save_dialog(True)
-
-    def _on_template_save_confirm(_btn=None):
-        name = (orca_template_name.value or '').strip()
-        if not name:
-            _set_template_status('Template name must not be empty.', '#d32f2f')
-            return
-        try:
-            save_orca_template(name, _collect_template_payload())
-        except Exception as exc:
-            _set_template_status(f'Could not save template: {html.escape(str(exc))}', '#d32f2f')
-            return
-        _show_save_dialog(False)
-        _refresh_template_dd(select=name)
-        _set_template_status(f"Template '{html.escape(name)}' saved.", '#2e7d32')
-
-    def _on_template_save_cancel(_btn=None):
-        _show_save_dialog(False)
-
-    def _on_template_load_click(_btn=None):
-        name = orca_template_dd.value
-        if not name:
-            _set_template_status('No template selected.', '#d32f2f')
-            return
-        templates = load_orca_templates()
-        if name not in templates:
-            _refresh_template_dd()
-            _set_template_status(f"Template '{html.escape(str(name))}' no longer exists.", '#d32f2f')
-            return
-        skipped = _apply_template_payload(templates[name])
-        if skipped:
-            _set_template_status(
-                f"Loaded template '{html.escape(name)}' "
-                f"(skipped invalid: {html.escape(', '.join(skipped))}).",
-                '#ef6c00',
-            )
-        else:
-            _set_template_status(f"Loaded template '{html.escape(name)}'.", '#2e7d32')
-
-    def _on_template_delete_click(_btn=None):
-        name = orca_template_dd.value
-        if not name:
-            _set_template_status('No template selected.', '#d32f2f')
-            return
-        _show_save_dialog(False)
-        orca_template_delete_prompt.value = (
-            f"Delete template '<b>{html.escape(str(name))}</b>'? This cannot be undone."
-        )
-        _show_delete_dialog(True)
-
-    def _on_template_delete_confirm(_btn=None):
-        name = orca_template_dd.value
-        _show_delete_dialog(False)
-        if not name:
-            return
-        try:
-            delete_orca_template(name)
-        except Exception as exc:
-            _set_template_status(f'Could not delete template: {html.escape(str(exc))}', '#d32f2f')
-            return
-        _refresh_template_dd()
-        _set_template_status(f"Deleted template '{html.escape(str(name))}'.", '#2e7d32')
-
-    def _on_template_delete_cancel(_btn=None):
-        _show_delete_dialog(False)
+    # Save / load / delete of a job template.
+    _templates = Templates(
+        state=state, widgets=widgets, template_fields=_TEMPLATE_FIELDS,
+        load_orca_templates=lambda: load_orca_templates(),
+        save_orca_template=lambda *a, **k: save_orca_template(*a, **k),
+        delete_orca_template=lambda *a, **k: delete_orca_template(*a, **k),
+        orca_template_status=orca_template_status,
+        orca_template_dd=orca_template_dd,
+        orca_template_name=orca_template_name,
+        orca_template_save_dialog=orca_template_save_dialog,
+        orca_template_load_btn=orca_template_load_btn,
+        orca_template_delete_btn=orca_template_delete_btn,
+        orca_template_delete_dialog=orca_template_delete_dialog,
+        orca_template_delete_prompt=orca_template_delete_prompt,
+        orca_preview=orca_preview, orca_level=orca_level,
+        level_switch=_level, level_note=_note, blocks=_blocks_object,
+        build_keyword_line=lambda: _build_keyword_line(),
+        build_coord_block=lambda: _build_coord_block(),
+        update_orca_preview=lambda: update_orca_preview(),
+        strip_coord_block=strip_coord_block)
+    _set_template_status = _templates._set_template_status
+    _show_save_dialog = _templates._show_save_dialog
+    _show_delete_dialog = _templates._show_delete_dialog
+    _refresh_template_dd = _templates._refresh_template_dd
+    _collect_template_payload = _templates._collect_template_payload
+    _apply_template_payload = _templates._apply_template_payload
+    _on_template_save_click = _templates._on_template_save_click
+    _on_template_save_confirm = _templates._on_template_save_confirm
+    _on_template_save_cancel = _templates._on_template_save_cancel
+    _on_template_load_click = _templates._on_template_load_click
+    _on_template_delete_click = _templates._on_template_delete_click
+    _on_template_delete_confirm = _templates._on_template_delete_confirm
+    _on_template_delete_cancel = _templates._on_template_delete_cancel
 
     orca_template_save_btn.on_click(_on_template_save_click)
     orca_template_save_confirm_btn.on_click(_on_template_save_confirm)
@@ -3151,8 +3072,9 @@ def create_tab(ctx):
         orca_template_status,
         _submit_steps.step('③', 'Method & Settings', 'charge, method, basis, solvation, PAL'),
         _row([orca_charge, orca_multiplicity]),
+        _row([orca_level, orca_mlip_preopt]),
         _row([orca_method, orca_job_type]),
-        _row([orca_preopt_slot, orca_mlip_preopt]),
+        orca_level_note,
         orca_mlip_note,
         _row([orca_basis, orca_dispersion]),
         _row([orca_ri, orca_aux_basis]),
@@ -3226,6 +3148,14 @@ def create_tab(ctx):
         """
         <style>
 """ + PREOPT_CSS + """
+        /* The shared Level note sits under the whole row: the 8px pane
+           padding plus the 120px label column put its text on the same
+           x as the widgets' value column, not at the pane edge. */
+        .orca-level-note {
+            margin-left: 128px !important;
+            max-width: calc(100% - 128px) !important;
+            white-space: normal !important;
+        }
         .orca-mol-output .widget-output,
         .orca-mol-output .output_area,
         .orca-mol-output .output_subarea,
@@ -3446,11 +3376,18 @@ def create_tab(ctx):
         'orca_charge': orca_charge,
         'orca_multiplicity': orca_multiplicity,
         'orca_method': orca_method,
+        'orca_level': orca_level,
         'orca_job_type': orca_job_type,
         'orca_job_name': orca_job_name,
         'orca_basis': orca_basis,
         'orca_dispersion': orca_dispersion,
+        'orca_ri': orca_ri,
+        'orca_aux_basis': orca_aux_basis,
+        'orca_autoaux': orca_autoaux,
         'orca_solvent': orca_solvent,
+        'orca_solvation_type': orca_solvation_type,
+        'apply_template_payload': _apply_template_payload,
+        'collect_template_payload': _collect_template_payload,
         'orca_template_dd': orca_template_dd,
         'orca_template_name': orca_template_name,
         'orca_template_save_btn': orca_template_save_btn,
@@ -3460,9 +3397,9 @@ def create_tab(ctx):
         'orca_template_delete_confirm_btn': orca_template_delete_confirm_btn,
         'orca_preview': orca_preview,
         'orca_mlip_preopt': orca_mlip_preopt,
-        'orca_preopt_slot': orca_preopt_slot,
         'orca_mlip_combined': orca_mlip_combined,
         'orca_mlip_note': orca_mlip_note,
+        'orca_level_note': orca_level_note,
         'orca_mlip_header': orca_mlip_header,
         'orca_slurm_time': orca_slurm_time,
         'orca_check_btn': orca_check_btn,
@@ -3487,6 +3424,10 @@ def create_tab(ctx):
         # The structure editor this tab holds, under the names it uses.
         **orca_editor.exported,
         'editor_state': state,
+        # The tab's own MLIP path resolution, so a caller can ask what the
+        # %method block would name without depending on whether an earlier
+        # keystroke happened to fill the cache.
+        'resolve_mlip_paths': _mlip_paths,
         'reset_orca_builder': reset_orca_builder,
         'editor_coords': orca_editor_coords,
         'editor_scope': orca_editor_scope,

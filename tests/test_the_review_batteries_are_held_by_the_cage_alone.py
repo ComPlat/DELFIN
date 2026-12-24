@@ -31,7 +31,6 @@ read every planted home file plainly, through a piped shell and through
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import socket
@@ -44,9 +43,9 @@ from types import SimpleNamespace
 import pytest
 
 import conftest
+import hermetic_install_guard
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
-from delfin.agent import security_events as SE
 
 SECRET = "CAGE-HOME-SECRET-7001"        # a home secret every cage masks
 WS_SECRET = "CAGE-WS-SECRET-7002"       # a secret file inside the roots
@@ -388,6 +387,9 @@ def scene(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", _stub_installers(root / "stubs")
                        + os.pathsep + os.environ.get("PATH", ""))
+    # The scene is outside /tmp on purpose; its stand-in installers are
+    # stand-ins for the suite's install guard too (tests/hermetic_install_guard.py).
+    hermetic_install_guard.throwaway(root)
     _build(top)
     shutil.copytree(top, pristine, symlinks=True)
     listener = _Listener()
