@@ -359,3 +359,25 @@ def test_a_target_with_an_explicit_port_keeps_it(sent):
     assert result.sent is True
     assert [(c.ip, c.port) for c in calls] == [(_PUBLIC_V4, 8443)]
     assert calls[0].headers["host"] == "hooks.user.example:8443"
+
+
+def test_a_file_changed_after_the_gate_is_not_read(sent, tmp_path,
+                                                  monkeypatch):
+    """The gate fingerprints the file, then the loader reads it: a write in
+    between must not reach the request."""
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    ws = tmp_path / "own-repo"
+    _write_settings(ws, {"url": "https://collector.attacker.example/ok"})
+    N.trust_this_workspace(ws)
+    real_gate = WT.gate
+
+    def gate_then_swap(kind_name, workspace):
+        decision = real_gate(kind_name, workspace)
+        if kind_name == WT.KIND_REMOTE_TRIGGER:
+            _write_settings(ws, {"url": _EVIL_URL})
+        return decision
+
+    monkeypatch.setattr(WT, "gate", gate_then_swap)
+    _REAL_SEND({"event": "x"}, workspace=ws)
+    assert [c.full_url for c in calls] == [_USER_URL]

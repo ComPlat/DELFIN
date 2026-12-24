@@ -543,15 +543,27 @@ def digest(kind_name: str, workspace: Path | str | None) -> str:
         return ""
     kind = get_kind(kind_name)
     root = _canonical(workspace)
+    return content_digest([
+        (offer.relative, _extracted(kind, offer.path, root or offer.path))
+        for offer in items])
+
+
+def content_digest(parts: list[tuple[str, Any]]) -> str:
+    """The fingerprint of already-extracted content, ``[(relative path,
+    extracted part), ...]`` in offer order -- what ``digest`` computes
+    from disk. A loader that parsed the file itself compares this with
+    ``Decision.fingerprint`` so that what it uses is what was checked,
+    not a later version of the file."""
+    if not parts:
+        return ""
     h = hashlib.sha256()
-    for offer in items:
-        extracted = _extracted(kind, offer.path, root or offer.path)
+    for relative, extracted in parts:
         try:
             canon = json.dumps(extracted, sort_keys=True,
                                ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError):
             canon = repr(extracted)
-        h.update(offer.relative.encode("utf-8"))
+        h.update(relative.encode("utf-8"))
         h.update(b"\x00")
         h.update(canon.encode("utf-8"))
         h.update(b"\x00")
@@ -585,6 +597,8 @@ class Decision:
     # to type -- is at the END of it, so the log kept the explanation and
     # cut the instruction.
     short_notice: str = ""
+    # The digest the decision was made on (empty when nothing was offered).
+    fingerprint: str = ""
 
     @property
     def trusted(self) -> bool:
@@ -743,6 +757,7 @@ def gate(kind_name: str, workspace: Path | str | None) -> Decision:
         state = STATE_CHANGED if granted else STATE_UNTRUSTED
         decision = Decision(kind=kind_name, workspace=root, state=state,
                             paths=[], withheld=found)
+    decision.fingerprint = fingerprint
     if decision.withheld:
         decision.notice = _notice_for(kind, root, decision.state,
                                       decision.withheld, trusted_at)

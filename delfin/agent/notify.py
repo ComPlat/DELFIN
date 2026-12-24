@@ -258,22 +258,39 @@ def _vetted_addresses(host: str) -> list[str]:
     return addrs
 
 
+def _read_trigger_block(path: Path) -> Any:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("remoteTrigger"), dict):
+        return data["remoteTrigger"]
+    return None
+
+
 def _load_trigger_config(workspace: Path | None) -> dict:
-    paths = [Path.home() / ".delfin" / "settings.json"]
-    if workspace is not None:
-        # The workspace layer only through the trust gate: it may replace
-        # the URL while the user's secret stays attached.
-        from . import workspace_trust as _trust
-        paths.extend(_trust.workspace_paths(
-            _trust.KIND_REMOTE_TRIGGER, workspace))
     cfg: dict[str, Any] = {}
-    for p in paths:
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("remoteTrigger"), dict):
-            cfg.update(data["remoteTrigger"])
+    user = _read_trigger_block(Path.home() / ".delfin" / "settings.json")
+    if user is not None:
+        cfg.update(user)
+    if workspace is None:
+        return cfg
+    # The workspace layer only through the trust gate: it may replace the
+    # URL while the user's secret stays attached. Read once, and used only
+    # if what was read is what the gate fingerprinted -- the file can
+    # change between the gate's read and this one.
+    from . import workspace_trust as _trust
+    decision = _trust.gate(_trust.KIND_REMOTE_TRIGGER, workspace)
+    if not decision.paths:
+        return cfg
+    root = decision.workspace
+    read = [(str(p.relative_to(root)) if root else str(p),
+             _read_trigger_block(p)) for p in decision.paths]
+    if _trust.content_digest(read) != decision.fingerprint:
+        return cfg
+    for _rel, block in read:
+        if block is not None:
+            cfg.update(block)
     return cfg
 
 
