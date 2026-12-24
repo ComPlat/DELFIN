@@ -329,3 +329,94 @@ def test_the_check_line_says_when_the_check_fails(tab, monkeypatch):
     refs["control_widget"].value = refs["control_widget"].value + "\nmaxiter=200\n"
     line = refs["control_check"].value
     assert "✓" not in line and "✗" in line and "the validator broke" in line, line
+
+
+# ---------------------------------------------------------------------------
+# Second review: what a CONTROL of its own still gets, and what it never gets
+# ---------------------------------------------------------------------------
+
+#: The keys NEW_TEMPLATE's head added (the funnel behind a SMILES build), which
+#: an older CONTROL does not carry and read_control_file does not fill in
+#: (its missing-key defaults are OLD_TEMPLATE's).
+NEW_HEAD_ONLY = (sf._keys_named_in(define.NEW_TEMPLATE)
+                 - sf._keys_named_in(define.OLD_TEMPLATE))
+
+#: An older person's own CONTROL, short: 20 keys, no PRESET, SELECTION or GUPPY.
+COMPACT_OLD_CONTROL = (
+    "charge=0\nmultiplicity_global_opt=1\nsolvent=water\nimplicit_solvation_model=CPCM\n"
+    "smiles_converter=MANTA\nmethod=OCCUPIER\nfunctional=B3LYP\nmain_basisset=def2-TZVP\n"
+    "disp_corr=D3BJ\nri_jkx=RIJCOSX\nrelativity=ZORA\ngeom_opt=OPT\nfreq_type=FREQ\n"
+    "initial_guess=PModel\nmaxiter=200\ncalc_initial=yes\noxidation_steps=1\nreduction_steps=\n"
+    "ESD_modul=no\nthermodynamics=no\n")
+
+
+def test_a_heavily_written_fukui_field_still_gets_what_cli_fukui_reads():
+    """cli_fukui reads the CONTROL without template defaults: a Fukui field
+    with a dozen lines of its own -- a CONTROL of its own by the rule --
+    still gets every key its run reads, and no line of the person's moves."""
+    field = _answered(sf.control_for_the_field(define.FUKUI_FIELD))
+    typed = field + "\n".join((
+        "method=none", "aux_jk=def2/J", "main_basisset_rel=ZORA-def2-TZVP", "metal_basisset=def2-TZVP",
+        "metal_basisset_rel=SARC-ZORA-TZVP", "geom_opt=OPT", "freq_type=FREQ", "initial_guess=PModel",
+        "temperature=298.15", "maxiter=200", "multiplicity_0=1", "print_MOs=no",
+        "qmmm_option=QM/PBEH-3c")) + "\n"
+    assert sf.is_a_control_of_its_own("fukui", typed)
+    sent = sf.control_as_submitted("fukui", typed)
+    assert sent.startswith(typed.rstrip("\n")), "a line of the person's moved"
+    for line in ("ri_jkx=RIJCOSX", "relativity=ZORA", "aux_jk_rel=SARC/J"):
+        assert re.search(rf"(?m)^{re.escape(line)}$", sent), line
+
+
+def test_every_control_of_its_own_in_fukui_gets_the_keys_cli_fukui_reads():
+    template = _control_keys_of(sf.control_for_the_field(define.FUKUI_TEMPLATE)) - NEW_HEAD_ONLY
+    for text in filter(None, (define.NEW_TEMPLATE, define.OLD_TEMPLATE, define.HYPERPOL_XTB_TEMPLATE)):
+        shown = sf.control_for_the_field(text)
+        sent = sf.completed_for_the_run("fukui", shown)
+        assert sent.startswith(shown.rstrip("\n"))
+        assert template <= _control_keys_of(sent), template - _control_keys_of(sent)
+
+
+@pytest.mark.parametrize("calc", SHORT)
+def test_an_older_control_does_not_get_the_new_heads_funnel(calc):
+    sent = sf.control_as_submitted(calc, COMPACT_OLD_CONTROL)
+    assert not (_control_keys_of(sent) & NEW_HEAD_ONLY), sorted(_control_keys_of(sent) & NEW_HEAD_ONLY)
+    assert "smiles_converter=MANTA" in sent
+    assert calc == "goat" or "method=OCCUPIER" in sent       # GOAT rewrites the method
+
+
+@pytest.mark.parametrize("calc", ("hyperpol_xtb", "tadf_xtb"))
+def test_the_xtb_entries_always_run_their_screen(calc, tmp_path):
+    """As the thermodynamics entry: a CONTROL of its own that says no still
+    runs the entry's screen, not a plain workflow."""
+    switch = {"hyperpol_xtb": "hyperpol_xTB", "tadf_xtb": "tadf_xTB"}[calc]
+    full = set_control_value(_answered(sf.control_for_the_field(define.TEMPLATE)), "method", "classic")
+    full = set_control_value(full, switch, "no")
+    assert sf.is_a_control_of_its_own(calc, full)
+    sent = sf.control_as_submitted(calc, full)
+    assert str(_merged(tmp_path, sent)[switch]).lower() == "yes"
+
+
+def test_thermodynamics_refuses_method_none_where_it_needs_initial_out(tab):
+    refs, ctx = tab
+    refs["calculation_widget"].value = "thermodynamics"
+    field = _answered(refs["control_widget"].value) + "method=none\n"
+    assert sf.entry_problems("thermodynamics", sf.control_as_submitted("thermodynamics", field))
+    refs["coords_widget"].value = WATER_XYZ
+    refs["control_widget"].value = field
+    assert "✗" in refs["control_check"].value and "method=none" in refs["control_check"].value
+    refs["job_name_widget"].value = "t"
+    refs["handle_submit"](object())
+    assert ctx.sent_jobs == []
+    # A reaction that does not name {input} needs no initial.out.
+    reaction = set_control_value(set_control_value(field, "thermodynamics_mode", "reaction"),
+                                 "thermodynamics_reaction", "1*{N}>>>1*{N}")
+    assert sf.entry_problems("thermodynamics", sf.control_as_submitted("thermodynamics", reaction)) == []
+
+
+def test_the_check_line_says_why_step2_and_the_builder_line_differ(tab):
+    refs, ctx = tab
+    refs["build_method"].value = "UFF"
+    refs["calculation_widget"].value = "goat"
+    refs["coords_widget"].value = WATER_XYZ
+    line = refs["control_check"].value
+    assert "UFF" in line and "smiles_converter=AUTO" in line, line
