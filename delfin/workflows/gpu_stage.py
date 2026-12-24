@@ -143,10 +143,42 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _stereo_gate_inputs(values: dict) -> dict:
+    """The stereo-gate keys that reach GOAT's result, only where switched on.
+
+    ``goat_freeze_cistrans=yes`` changes the GOAT input;
+    ``global_opt_stereo_gate=report|pick`` changes which structure the stage
+    hands on, and then the SMILES decides it too. With both off or absent
+    this adds nothing, so a marker written before the keys existed, or with
+    them off, stays valid.
+    """
+    from delfin.common.control_validator import (
+        _as_freeze_cistrans,
+        _as_stereo_gate_mode,
+    )
+
+    out: dict = {}
+    try:
+        gate = _as_stereo_gate_mode(values.get("global_opt_stereo_gate"))
+    except ValueError:
+        gate = str(values.get("global_opt_stereo_gate"))
+    try:
+        freeze = _as_freeze_cistrans(values.get("goat_freeze_cistrans") or "no")
+    except ValueError:
+        freeze = str(values.get("goat_freeze_cistrans"))
+    if gate != "off":
+        out["global_opt_stereo_gate"] = gate
+        out["SMILES"] = values.get("SMILES", "")
+    if freeze != "no":
+        out["goat_freeze_cistrans"] = freeze
+    return out
+
+
 def inputs_fingerprint(control_text: str, workdir: Path) -> str:
     """What GOAT was computed from: the input file's bytes and the keys that reach GOAT."""
     values = control_values(control_text)
     keys = {key: values.get(key, "") for key in _GOAT_INPUT_KEYS}
+    keys.update(_stereo_gate_inputs(values))
     digest = hashlib.sha256(json.dumps(keys, sort_keys=True).encode("utf-8"))
     input_path = Path(workdir) / _input_name(values)
     try:

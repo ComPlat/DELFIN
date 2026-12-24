@@ -1067,6 +1067,23 @@ def _as_on_off(value: Any) -> str:
     raise ValueError("must be on or off")
 
 
+def _as_stereo_gate_mode(value: Any) -> str:
+    """off | report | pick for global_opt_stereo_gate (default off = today)."""
+    text = str(value or "off").strip().lower()
+    if text.startswith("[") and text.endswith("]") and "|" in text:
+        return "off"          # the template's choice list, nothing chosen
+    if text in {"none", "no", "false", "0"}:
+        return "off"
+    if text in {"off", "report", "pick"}:
+        return text
+    raise ValueError("must be off, report, or pick")
+
+
+def _as_freeze_cistrans(value: Any) -> str:
+    """yes | no for goat_freeze_cistrans (default no)."""
+    return _as_yes_no(value)
+
+
 def _as_preopt_mode(value: Any) -> str:
     text = str(value or "none").strip().lower()
     if text == "[none|xtb|crest|goat]" or text == "[xtb|none|crest|goat]":
@@ -3021,6 +3038,32 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
                    "stays xTB-only. Weights: UMA gated (own HF login), MACE "
                    "non-commercial (Academic Software License).",
               allowed="empty, or xtb/none/off for GOAT with the xTB method, an xTB keyword (XTB2, XTB1, XTB0, XTBFF, GXTB), or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
+    # Stereo gate after the global optimisation (opt-in; off = today's
+    # behaviour, byte-identical). Report warns and records stereo_gate.json;
+    # pick uses the lowest-energy stereo-matching frame instead of the
+    # swapped minimum (delfin/common/stereo_gate.py).
+    FieldSpec("global_opt_stereo_gate", _as_stereo_gate_mode, default="off",
+              help="Stereo gate on the result of the global-optimisation stage "
+                   "(GOAT, MLIP GOAT, CREST): off (default) = the global "
+                   "minimum is used as-is; report = warn loudly when its E/Z "
+                   "or R/S is not the one the SMILES orders, and write "
+                   "stereo_gate.json; pick = use the lowest ensemble frame "
+                   "that is the ordered molecule instead; when no frame is, "
+                   "the start structure if its stereo is confirmed, else the "
+                   "minimum with a warning. A result the gate cannot judge "
+                   "(no graph mapping onto the SMILES, e.g. many metal "
+                   "complexes, or the SMILES of another species) is left "
+                   "as it is. GUPPY's own GOAT refinement is not gated.",
+              allowed="one of: off, report, pick"),
+    FieldSpec("goat_freeze_cistrans", _as_freeze_cistrans, default="no",
+              help="Write ORCA's %goat block option freezecistrans so the "
+                   "GOAT optimiser keeps the input cis/trans "
+                   "configuration instead of exploring E/Z flips. "
+                   "no (default) = the GOAT input is unchanged. Applies to "
+                   "the global-optimisation stage (classic and MLIP GOAT); "
+                   "GUPPY's GOAT refinement and the OPI GOAT tool take the "
+                   "option through their own settings.",
+              allowed="yes or no"),
     FieldSpec("global_opt_mlip_provider", _as_global_opt_mlip_provider, default="auto",
               help="auto (default): orca-external-tools when installed with the "
                    "backend (one model server for the job), else orca-mlips; "

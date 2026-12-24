@@ -242,3 +242,24 @@ def test_report_names_the_mlip():
     assert _global_opt_method_label({"xTB_method": "XTB2"}) == "GFN2-xTB"
     label = _global_opt_method_label({"xTB_method": "XTB2", "global_opt_method": "mlip:uma"})
     assert "UMA" in label and "orca-mlips" in label
+
+
+def test_mlip_goat_freeze_cistrans_reaches_the_goat_block(run_dir, monkeypatch):
+    """goat_freeze_cistrans=yes on the MLIP path: the %goat block carries the
+    option with a value; without the key the input is the one without it."""
+    calls = []
+    monkeypatch.setattr(xtb_crest, "run_orca", _fake_orca(calls))
+    monkeypatch.setattr(xtb_crest, "_gpu_visible", lambda: True)
+    inp = run_dir / "XTB2_GOAT" / "XTB_GOAT.inp"
+    xtb_crest.XTB_GOAT(1, 0, _config(global_opt_method="mlip:uma",
+                                     global_opt_mlip_model="uma-s-1p1"))
+    plain = inp.read_text()
+    assert "freezecistrans" not in plain.lower()
+    (run_dir / "input.txt").write_text(BODY, encoding="utf-8")
+    xtb_crest.XTB_GOAT(1, 0, _config(global_opt_method="mlip:uma",
+                                     global_opt_mlip_model="uma-s-1p1",
+                                     goat_freeze_cistrans="yes"))
+    frozen = inp.read_text()
+    block = frozen.lower().split("%goat", 1)[1].split("end", 1)[0]
+    assert "freezecistrans true" in block
+    assert frozen.lower().replace(block, "").count("freezecistrans") == 0
