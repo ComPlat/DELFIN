@@ -4329,7 +4329,7 @@ def optimize_with_gfn(
         wrong_way = None
         thermo = None
         if free_energy:
-            free, thermo, wrong_way = _thermo.read_thermo(output, thermo_kelvin)
+            free, thermo, wrong_way = _thermo.read_thermo(output, thermo_kelvin, folder)
         seconds = time.perf_counter() - started
 
         if relaxed is None:

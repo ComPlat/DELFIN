@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import re
 
+from . import normal_modes as _normal_modes
+
 #: What xtb prints when it has been given a Hessian to work from.  The msRRHO
 #: free energy at whatever temperature the $thermo block asked for.
 _FREE_ENERGY_RE = re.compile(r'TOTAL FREE ENERGY\s+(-?\d+\.\d+)')
@@ -121,7 +123,7 @@ def xtb_symmetry(output: Any) -> Dict[str, Any]:
             'xtb_linear': None if linear is None else linear == 'true'}
 
 
-def read_thermo(output: str, thermo_kelvin: float) -> Tuple[
+def read_thermo(output: str, thermo_kelvin: float, folder: Any = None) -> Tuple[
         Optional[float], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """Read free energy, thermochemistry and imaginary modes from *output*.
 
@@ -129,6 +131,11 @@ def read_thermo(output: str, thermo_kelvin: float) -> Tuple[
     print what it needs.  ``thermo_kelvin`` is the temperature the caller
     wants the entropy at, carried through as ``kelvin`` in the ``thermo``
     dict it produces.
+
+    *folder*, where given, is the run's scratch folder: every normal mode and
+    its IR intensity are read from the files the Hessian left there
+    (:func:`normal_modes.read_folder`) into ``thermo['vibrations']``, before
+    the folder is thrown away -- they are what the Hessian was paid for too.
     """
     free = None
     wrong_way = None
@@ -175,6 +182,9 @@ def read_thermo(output: str, thermo_kelvin: float) -> Tuple[
             # geometry (point_group.point_group).
             **xtb_symmetry(output),
         }
+        vibrations = _normal_modes.read_folder(folder) if folder else None
+        if vibrations is not None:
+            thermo['vibrations'] = vibrations
     counted = _IMAGINARY_RE.search(output)
     if counted:
         # And the modes themselves, most negative first: "one

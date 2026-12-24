@@ -48,6 +48,7 @@ from . import saddle_joins as _saddle_joins
 from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
 from . import editor_download as _editor_download, editor_text as _text
+from . import editor_modes as _modes
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -3118,6 +3119,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
     submit_map = _map_panel.MapPanel()
+    submit_modes = _modes.ModesPanel()  # every mode + IR, after a Hessian
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
          submit_internal_btn, submit_hold_btn, submit_hold_mode,
@@ -3434,7 +3436,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall, submit_map.panel,
+            submit_gfn_wall, submit_map.panel, submit_modes.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -15216,6 +15218,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     lines.append(depth)
                 lines.extend(_lowest_bond_orders_said(
                     found.get('bonds'), xyz, found.get('gap')))
+                lines.extend(submit_modes.offer(xyz, found))
                 lines.append(cost)
                 _set_mol_status(*lines)
                 _show_the_temperature()
@@ -15863,6 +15866,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         holds the frame to return to.
         """
         run = state.pop('mode_showing', None)
+        submit_modes.stopped()
         submit_mode_btn.description = 'Show the mode'
         submit_mode_btn.button_style = ''
         if run is None:
@@ -16265,6 +16269,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # And whether there is a walk to step through, which comes and
             # goes with the structure exactly as the two ends do.
             _refresh_the_walk_points()
+            submit_modes.refresh()  # the modes leave with their structure
             # And the two structures a Follow it down reached, which belong
             # to the saddle on screen rather than to the molecule.
             _refresh_the_down_ends()
@@ -20840,6 +20845,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         background=_start_background, model=_solv_model,
         keep=lambda rows, what, said: (
             _remember(what), _write_coords(xyz_document(rows, said))))
+    submit_modes.wire(
+        state=state, xyz=_current_xyz, say=_set_mol_status, schedule=schedule_ui_update,
+        settings=lambda: (submit_map.hooks['settings'](), _solv_model()),
+        claim=_claim_the_frame_run, payload=_frame_payload, current=_frame_run_is_current,
+        channel=submit_gfn_frame, stop=_stop_the_mode, start=lambda: (
+            _ensure_manip_bootstrap(), schedule_ui_update(_install_gfn_frame_watcher)))
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)
