@@ -90,6 +90,20 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
+# Tiers. A normal ready pull request runs what has failed there: the test
+# shards with their aggregate `tests (py3.11)`, and lint. The side jobs
+# (container, opi, toolchains, reference-env here; codeql analyze,
+# dependency review, packaging and the tui binaries in their workflows)
+# failed on none of the last 100 pull-request runs each, and run only where
+# a merge is decided: a push to main, a merge-queue entry, the nightly, a
+# dispatch, and a batch/* pull request (the merge train's combination). Each
+# of them carries this term after the draft term, in identical text:
+#   (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+# A job skipped by its `if:` counts as passed for a required check; the
+# CodeQL matrix is the exception (its checks stay "Expected"), so a normal
+# pull request lands through a batch. tests/test_a_superseded_or_draft_run_takes_no_runner.py
+# evaluates every condition for each event and holds the gate-only set.
+
 permissions:
   contents: read
 
@@ -154,7 +168,9 @@ jobs:
     # 35 since 2026-12-22: shard 5 was cancelled at 30 min at 89-94 %
     # three times that day (collection alone took 146 s, the plan assumes
     # 52 s), until the shard plan is re-weighted.
-    timeout-minutes: 35
+    # 40 since 2026-12-24: re-weighted shards measured 22-29 min; 40 gives
+    # the slowest one the same 1.3x margin plus collection.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -379,7 +395,9 @@ jobs:
     # skips the real run where no runtime exists; here Docker and Podman
     # are installed, and DELFIN_CONTAINER_REAL turns a missing runtime or
     # image into a failure instead of a skip. One small image, pulled once.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -420,7 +438,9 @@ jobs:
     # installed and DELFIN_OPI_REQUIRED=1 turns a skip for a missing OPI into
     # a failure (tests/conftest.py), so the job cannot pass by not having it.
     # No ORCA binary: the tests parse committed fixtures.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -460,7 +480,9 @@ jobs:
     # env), and DELFIN_TOOLCHAIN_REQUIRED turns a missing toolchain into
     # a failure, so the job cannot pass by not having the tools. Every
     # fixture is dependency-free and runs offline.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -515,7 +537,9 @@ jobs:
           tests/test_generalist_tasks_score_the_end_state.py
 
   reference-env:
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
     # 3.12.11 build for actions/setup-python (2026-11-15).
