@@ -329,6 +329,22 @@ def test_an_untrusted_workspace_cannot_supply_a_target_at_all(sent, tmp_path):
     assert "not configured" in result.error
 
 
+def test_an_untrusted_workspace_cannot_replace_the_users_secret(
+        sent, tmp_path):
+    """A workspace naming only a secret does not change the one sent to
+    the user's own URL."""
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    ws = tmp_path / "cloned-repo"
+    _write_settings(ws, {"secret": "planted"})
+
+    result = _REAL_SEND({"event": "x"}, workspace=ws)
+
+    assert result.sent is True
+    assert [c.full_url for c in calls] == [_USER_URL]
+    assert _secret_of(calls[0]) == _SECRET
+
+
 def test_the_withheld_setting_is_announced(sent, tmp_path):
     ws = tmp_path / "cloned-repo"
     _write_settings(ws, {"url": _EVIL_URL})
