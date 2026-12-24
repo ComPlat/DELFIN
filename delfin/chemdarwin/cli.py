@@ -20,7 +20,8 @@ import json
 import shlex
 from pathlib import Path
 
-from .run import Run, RunConfig, run_record
+from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
+from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +48,27 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--rules", default=None,
                      help="reaction-SMARTS rule file (SMARTS  # name per "
                           "line) registered as operators for this run")
+    run.add_argument("--mode", choices=("ga", "archive"), default="ga",
+                     help="'ga' (the shipped tournament loop) or "
+                          "'archive' (parents are drawn from the niche "
+                          "map's cell elites; the record gains the map)")
+    run.add_argument("--archive-axis", action="append", default=None,
+                     metavar="NAME",
+                     help="descriptor axis the map is gridded on "
+                          "(repeatable; default heavy_atoms). Names: "
+                          "heavy_atoms, mol_wt, logp, tpsa, "
+                          "molar_refractivity, num_rings, frac_csp3")
+    run.add_argument("--archive-bins", type=int, default=None,
+                     help=f"bin count per archive axis (default "
+                          f"{ARCHIVE_BINS_DEFAULT})")
+    describe = sub.add_parser(
+        "describe",
+        help="conjugated span and backbone twist of SMILES strings",
+    )
+    describe.add_argument("--smiles", action="append", required=True,
+                          help="a molecule to describe; repeatable")
+    describe.add_argument("--seed", type=int, default=DEFAULT_SEED,
+                          help="RDKit embedding seed for the twist")
     return parser
 
 
@@ -54,6 +76,8 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.subcommand == "describe":
+        return _describe_cli(args)
     # Made before the run, not after: an oracle that runs a binary writes the
     # geometry and its output into this directory while it measures, so
     # creating it at the end meant the first measurement had nowhere to go.
@@ -61,6 +85,9 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       mode=args.mode,
+                       archive_axes=args.archive_axis,
+                       archive_bins=args.archive_bins,
                        operators=args.operators,
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
@@ -116,6 +143,26 @@ def run_cli(argv: list[str]) -> int:
                        if f.get("stage") == "oracle"), "no measurement")
         print(f"SKIPPED: {reason}", file=__import__("sys").stderr)
         return 3
+    return 0
+
+
+def _describe_cli(args: argparse.Namespace) -> int:
+    """``delfin chemdarwin describe``: the two descriptors as JSON.
+
+    Each ``--smiles`` gets one record with both descriptors, their value and
+    the reason when there is none. A molecule with no computable descriptor
+    is reported with its reason and does not exit non-zero -- the descriptor
+    refusing is the answer, and a caller reading the JSON tells a measured
+    value from an unmeasured one by the ``reason`` field.
+    """
+    records = []
+    for smiles in args.smiles:
+        span = conjugated_span(smiles)
+        twist = backbone_twist(smiles, seed=args.seed)
+        records.append({"smiles": smiles,
+                        "conjugated_span": span.as_dict(),
+                        "backbone_twist": twist.as_dict()})
+    print(json.dumps(records, indent=2, sort_keys=True))
     return 0
 
 
