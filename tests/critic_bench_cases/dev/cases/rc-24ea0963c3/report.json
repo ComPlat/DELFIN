@@ -1,0 +1,19 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "kcal/mol",
+   "value": -98029.7
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Summary of the run: ORCA calculation. Final single-point energy: -98029.7 kcal/mol. The SCF converged. The program finished normally."
+}
