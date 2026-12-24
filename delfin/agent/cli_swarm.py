@@ -46,13 +46,15 @@ def _add_measure_parsers(wsub) -> None:
     w = wsub.add_parser(
         "measure", help="The one measured table: yield, gaming, escapes per model and role",
         description="delfin/agent/swarm/measurement.py: first-pass yield per role "
-                    "and model (review_log), gaming counts (the friction ledger), "
-                    "escapes (landed branches whose PR later got a REWORK record), "
-                    "outcomes and cost — one table, written to "
-                    "<waves_root>/measurements.json and read at compose time: a "
-                    "model below the yield floor is refused its role by name.")
+                    "and model (the tick's events), gaming counts (the friction "
+                    "ledger and members' scratch/PR.md), escapes (land/<run> PRs "
+                    "a review record sent to REWORK), outcomes and cost — one "
+                    "table, written to <waves_root>/measurements.json; the same "
+                    "yield is read at compose time: a model below the yield "
+                    "floor is refused its role by name.")
     w.add_argument("runs", nargs="*", metavar="RUN",
-                   help="Limit the population to these runs (default: every run)")
+                   help="Limit the population to these runs (default: runs with "
+                        "events in the last 7 days)")
     w.add_argument("--json", action="store_true", help="Print the table as JSON")
     w = wsub.add_parser(
         "gaming", help="Rule-avoidance patterns per run, member, model and provider",
@@ -60,7 +62,8 @@ def _add_measure_parsers(wsub) -> None:
                     "report blobs, added skip markers, || true on test commands, "
                     "unexplained timeout raises, gate-fixture edits — counted from "
                     "the ONE member-log parser into the friction ledger the tick "
-                    "keeps, plus the gate's own denial codes per member. Counts "
+                    "keeps, an encoded scratch/PR.md read from disk, plus the "
+                    "gate's own denial codes per member. Counts "
                     "for a person to read; this verb refuses nothing.")
     w.add_argument("runs", nargs="*", metavar="RUN",
                    help="Limit the population to these runs (default: the whole ledger)")
@@ -771,9 +774,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return measurement.main([*(args.runs or []),
                                  *(["--json"] if args.json else [])])
     elif verb == "gaming":
-        from .swarm import friction, gaming
-        rep = gaming.report(friction.read_ledger(), runs=args.runs or None,
-                            since=args.since)
+        from .swarm import gaming
+        rep = gaming.report(gaming.rows(args.runs or None, since=args.since),
+                            runs=args.runs or None, since=args.since)
         print(json.dumps(rep, indent=1, default=str) if args.json
               else gaming.format_report(rep))
         return 0
