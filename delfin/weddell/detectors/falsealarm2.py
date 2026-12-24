@@ -21,6 +21,11 @@ rule and none tied to a compound:
   metal (a cyclopropyl or phenyl ring near the metal has never been bound);
 * a mapping is preferred when it realises the SMILES bonds; a frame that offers none (broken
   bonds) is still judged through the mapping the judge uses with the switch off;
+* an X-O-H angle is judged against the band of real crystals for its class (alcohol, phenol,
+  acid, other), measured on license-free COD structures (FA2_HYDROXYL_BAND);
+* atoms that are twins of the bare graph -- the two oxygens of an acid, a bound ring and its
+  free twin -- are told apart by their hydrogens and metal contacts, so the verdict does not
+  depend on the atom order of the frame;
 * the free lone pair of a coordinated O/S donor is not "occupied" by the donor's own 1,3
   neighbours: that distance is set by a bond angle.  (Other donors of the same metal are NOT
   excluded: on built frames that reading was the only one that saw a compressed cis contact.)
