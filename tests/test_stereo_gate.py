@@ -819,3 +819,16 @@ def test_the_record_is_written_when_a_later_frame_cannot_be_judged(tmp_path, mon
     chosen, record = stereo_gate.apply_gate("Cl/C=C/CCO", ensemble, "pick", tmp_path)
     assert (tmp_path / "stereo_gate.json").exists()
     assert record["chosen_frame_index"] == 2 and chosen is not None
+
+
+@pytest.mark.parametrize("marked, plain", [
+    ("C/C=C(/C)C", "CC=C(C)C"),
+    ("C[C@H](C)O", "CC(C)O"),
+])
+def test_marks_without_meaning_do_not_make_a_frame_undecidable(marked, plain):
+    """A mark on a double bond with two equal ends, or on an atom that is no
+    centre, orders nothing. The verdict is the one for the SMILES without
+    the mark -- it does not depend on how the SMILES is spelled."""
+    frame = _mmff_frame(plain)
+    assert _verdict(marked, frame) == _verdict(plain, frame)
+    assert _verdict(marked, frame)["matches_smiles"] is True
