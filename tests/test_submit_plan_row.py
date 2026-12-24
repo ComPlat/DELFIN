@@ -17,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 submit_plan = importlib.import_module("delfin.dashboard.submit_plan")
 
+from delfin import define  # noqa: E402
 from delfin.config import set_control_value  # noqa: E402
-from delfin.define import TEMPLATE  # noqa: E402
+from delfin.define import OLD_TEMPLATE, TEMPLATE  # noqa: E402
 
 
 def _without(text: str, key: str) -> str:
@@ -68,6 +69,33 @@ def test_read_toggles_reads_what_the_control_holds():
         set_control_value(OLD_HEAD_LIKE, "global_optimizer", "CREST"))["goat"] == "custom"
     assert submit_plan.read_toggles(
         set_control_value(OLD_HEAD_LIKE, "SELECTION_TOP_K", "10"))["top_k"] == "10"
+
+
+def test_read_toggles_on_the_old_template():
+    toggles = submit_plan.read_toggles(OLD_TEMPLATE)
+    # The head shipped before 23.12.2026 carries NO PRESET/SELECTION keys and
+    # a placeholder for global_optimizer and smiles_converter: nothing is
+    # chosen, the sentence says "as in CONTROL".
+    assert "PRESET=" not in OLD_TEMPLATE
+    assert toggles["build"] == "custom"
+    assert toggles["selection"] == "custom"
+    assert toggles["goat"] == "custom"
+    assert toggles["top_k"] == ""
+
+
+def test_read_toggles_on_the_shipped_template():
+    # The shipped head is the new one: it writes PRESET=STANDARD and leaves
+    # SELECTION as its choice list, so the sentence names the preset the run
+    # will take; smiles_converter and global_optimizer are still choice lists
+    # the user has not answered.
+    assert define.NEW_TEMPLATE_READY is True
+    assert TEMPLATE == define.NEW_TEMPLATE
+    assert submit_plan.value_of(TEMPLATE, "PRESET") == "STANDARD"
+    toggles = submit_plan.read_toggles(TEMPLATE)
+    assert toggles["build"] == "custom"
+    assert toggles["selection"] == "STANDARD"
+    assert toggles["goat"] == "custom"
+    assert toggles["top_k"] == ""
 
 
 def test_unknown_converter_is_custom():
@@ -297,6 +325,27 @@ def test_row_visible_only_for_delfin_entry():
     assert submit_plan.row_visible_for("delfin") is True
     for value in ("goat", "fukui", "hyperpol_xtb", "tadf_xtb", "co2"):
         assert submit_plan.row_visible_for(value) is False
+
+
+def test_showing_either_head_writes_nothing():
+    # Reading the CONTROL never rewrites the text, whichever head the tab
+    # starts from.
+    for head in (OLD_TEMPLATE, TEMPLATE):
+        _row, _calc, control = _make_row(head)
+        assert control.value == head
+
+
+def test_the_sentence_claims_no_preset_the_old_head_does_not_hold():
+    # An untouched old-head text runs no funnel; the sentence must not
+    # promise WEDDELL (STANDARD).
+    row, _calc, _control = _make_row(OLD_TEMPLATE)
+    assert 'WEDDELL' not in row.sentence.value
+
+
+def test_the_sentence_names_the_preset_the_shipped_head_runs():
+    # The untouched shipped head DOES run the funnel (PRESET=STANDARD).
+    row, _calc, _control = _make_row()
+    assert 'WEDDELL (STANDARD)' in row.sentence.value
 
 
 def test_row_visible_state_set_at_build():

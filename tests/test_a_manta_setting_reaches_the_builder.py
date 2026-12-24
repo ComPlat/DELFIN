@@ -282,10 +282,19 @@ def test_every_manta_key_in_the_template_is_one_the_validator_knows():
     from delfin.common.control_validator import CONTROL_FIELD_SPECS
 
     known = {spec.name for spec in CONTROL_FIELD_SPECS}
-    in_template = {
-        line.split("=", 1)[0].strip()
-        for line in define.TEMPLATE.splitlines()
-        if line.strip().startswith("MANTA_") and "=" in line
-    }
-    assert in_template, "the template lost its MANTA block"
-    assert in_template <= known, sorted(in_template - known)
+
+    def keys(head, prefixes):
+        return {
+            line.split("=", 1)[0].strip()
+            for line in head.splitlines()
+            if line.strip().startswith(prefixes) and "=" in line
+        }
+
+    # The old head carries the MANTA block ...
+    in_old = keys(define.OLD_TEMPLATE, ("MANTA_",))
+    assert in_old, "the old template lost its MANTA block"
+    assert in_old <= known, sorted(in_old - known)
+    # ... the shipped head (23.12.2026) the funnel's own keys instead.
+    in_shipped = keys(define.TEMPLATE, ("MANTA_", "GUPPY_", "SELECTION", "PRESET"))
+    assert {"PRESET", "SELECTION", "GUPPY_METHOD", "GUPPY_OPT"} <= in_shipped
+    assert in_shipped <= known, sorted(in_shipped - known)

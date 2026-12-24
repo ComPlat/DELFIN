@@ -26,7 +26,7 @@ import pytest
 
 from delfin.config import set_control_value, validate_control_text
 from delfin.dashboard import submit_form as sf
-from delfin.define import TEMPLATE
+from delfin.define import OLD_TEMPLATE, TEMPLATE
 
 WATER_XYZ = "3\nwater\nO 0.000 0.000 0.000\nH 0.000 0.757 0.587\nH 0.000 -0.757 0.587\n"
 
@@ -506,17 +506,17 @@ def test_goat_and_fukui_say_what_they_take_from_the_control():
 
 
 def test_a_value_never_reaches_over_a_line_end():
-    # The shipped template has an empty multiplicity_global_opt= right above
+    # The old head (OLD_TEMPLATE) has an empty multiplicity_global_opt= right above
     # a line of dashes; the value of the empty key is empty, not the dashes
     # (user, 24.12.2026: "multiplicity ------").
-    assert "multiplicity_global_opt=\n---" in TEMPLATE
-    assert sf._value_of(TEMPLATE, "multiplicity_global_opt") == ""
+    assert "multiplicity_global_opt=\n---" in OLD_TEMPLATE
+    assert sf._value_of(OLD_TEMPLATE, "multiplicity_global_opt") == ""
     goat = {word: (value, state)
-            for word, value, state in sf.settings_from_control("goat", TEMPLATE)}
+            for word, value, state in sf.settings_from_control("goat", OLD_TEMPLATE)}
     assert goat["multiplicity"] == ("", "default")
     # ...and a site's own only_GOAT.txt never gets the dashes carried in.
     site = "charge=0\nmultiplicity_global_opt=\nglobal_optimizer=GOAT\n"
-    assert "multiplicity_global_opt=---" not in sf.only_global_optimisation(TEMPLATE, site)
+    assert "multiplicity_global_opt=---" not in sf.only_global_optimisation(OLD_TEMPLATE, site)
 
 
 def test_any_empty_key_is_empty_whatever_line_follows():
