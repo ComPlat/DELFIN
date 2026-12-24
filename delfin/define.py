@@ -504,21 +504,29 @@ OLD_TEMPLATE = TEMPLATE
 TEMPLATE = NEW_TEMPLATE if NEW_TEMPLATE_READY else OLD_TEMPLATE
 
 # ---------------------------------------------------------------------------
-# Small CONTROL templates for the independent calculation types.
+# Small CONTROL templates: one for each Submit-tab calculation that is not
+# the DELFIN workflow.
 #
-# hyperpol_xTB and tadf_xTB run from their own block plus start.txt alone
-# (docs/CALC_TYPES_MAP.md): no method chain, so their dropdown entries get
-# a template of the structure steps 1-4, the block's own keys and the
-# resource keys, with method=none -- the value cli.py's method gate reads
-# to skip OCCUPIER/classic/manually (cli.py method_lower in
-# {'', 'none', 'esd'}).
+# Each holds the keys its run reads and nothing else, grouped the way the
+# run uses them (docs/CALC_TYPES_MAP.md, section 0, names the readers).  A
+# key a template leaves out is one its run never reads; the value a
+# template writes is the big template's, so a job sent from a small template
+# writes the same ORCA and xTB inputs and asks for the same resources as
+# one sent from the big template
+# (tests/test_each_calculation_template_holds_what_its_run_reads.py).
+#
+# hyperpol_xTB and tadf_xTB run from their own block plus start.txt alone:
+# method=none, the value cli.py's method gate reads to skip
+# OCCUPIER/classic/manually (method_lower in {'', 'none', 'esd'}).  No
+# method phase runs, so no global optimisation either (XTB_GOAT is called
+# from the method phases only): their templates carry no step 4.
 #
 # The blocks stay valid keys in the big templates above: an old CONTROL
 # that names hyperpol_xTB=yes next to method=OCCUPIER keeps running the
 # same way it always did.
-#: The structure head the small templates share: Solvation + steps 1-4,
-#: verbatim from NEW_TEMPLATE so the frames are built the same way.
-_SMALL_TEMPLATE_HEAD = """input_file=input.txt
+#: The input and the structure steps 1-3 the small templates share,
+#: verbatim from NEW_TEMPLATE so a SMILES is built the same way.
+_SMALL_TEMPLATE_STRUCTURE = """input_file=input.txt
 NAME=
 SMILES=
 charge=[CHARGE]
@@ -546,38 +554,34 @@ GUPPY_METHOD=[XTB2|GXTB|XTB1|XTB0|XTBFF|none]
 GUPPY_OPT=[held_shell|free|none]
 GUPPY_KEEP=
 ------------------------------------------------------
-4) Global optimisation of the winner -> start.txt
-----------
-global_optimizer=[none|GOAT|CREST]
-global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
-------------------------------------------------------
-5) Calculation
-------------------
-method=none
-------------------------------------------------------
 """
 
-#: The resource keys both small templates carry (the block runners read PAL
-#: and maxcore through _resolve_pipeline_job_limits). PAL/maxcore name what
-#: the submit path actually runs (RESOURCE_DEFAULTS in
-#: delfin/dashboard/submit_form.py: 4 cores / 2000 MB -- the deliberate xTB
-#: default), so the shown CONTROL matches the submitted one instead of
-#: promising 48/4500 that _submit_single overwrites.
-_SMALL_TEMPLATE_RESOURCES = """------------------------------------------------------
-Resource Settings:
+#: The resources of the two xTB runs. PAL and maxcore name what the submit
+#: path runs (RESOURCE_DEFAULTS in delfin/dashboard/submit_form.py: 4 cores
+#: / 2000 MB), so the shown CONTROL matches the submitted one; pal_jobs and
+#: parallel_workflows size the global job manager that hands the xTB run its
+#: cores (pipeline._resolve_pipeline_job_limits).
+_XTB_TEMPLATE_RESOURCES = """Resource Settings:
 ----------
 PAL=4
 maxcore=2000
 parallel_workflows=yes
 pal_jobs=4
-orca_parallel_strategy=auto
-enable_job_timeouts=no
-job_timeout_hours=36
+------------------------------------------------------
+"""
+
+#: Step 4 of the two xTB runs: no DFT chain. multiplicity_global_opt is the
+#: spin cli.py hands the xTB run (and the structure build reads); empty means
+#: the electron count decides.
+_XTB_TEMPLATE_CALCULATION = """4) Calculation: xTB only, no DFT chain
+------------------
+multiplicity_global_opt=
+method=none
 ------------------------------------------------------
 """
 
 #: xTB Hyperpolarizability: the sTD-DFT-xTB run on start.txt.
-HYPERPOL_XTB_TEMPLATE = _SMALL_TEMPLATE_HEAD + """xTB Hyperpolarizability (sTD-DFT-xTB):
+HYPERPOL_XTB_TEMPLATE = _SMALL_TEMPLATE_STRUCTURE + _XTB_TEMPLATE_CALCULATION + """xTB Hyperpolarizability (sTD-DFT-xTB):
 ----------
 hyperpol_xTB=yes
 hyperpol_xTB_xyz=start.txt
@@ -587,20 +591,199 @@ hyperpol_xTB_bfw=no
 hyperpol_xTB_wavelengths=1064,532
 hyperpol_xTB_energy_window=15.0
 ------------------------------------------------------
-""" + _SMALL_TEMPLATE_RESOURCES
+""" + _XTB_TEMPLATE_RESOURCES
 
 #: xTB TADF screening: the sTDA/sTD-DFT run on start.txt.
-TADF_XTB_TEMPLATE = _SMALL_TEMPLATE_HEAD + """xTB TADF Screening:
+TADF_XTB_TEMPLATE = _SMALL_TEMPLATE_STRUCTURE + _XTB_TEMPLATE_CALCULATION + """xTB TADF Screening:
 ----------
 tadf_xTB=yes
 tadf_xTB_xyz=start.txt
 tadf_xTB_preopt=none
 tadf_xTB_excited_method=stda
+xTB_method=XTB2
 tadf_xTB_bfw=no
 tadf_xTB_energy_window=10.0
 tadf_xTB_run_t1_opt=yes
 ------------------------------------------------------
-""" + _SMALL_TEMPLATE_RESOURCES
+""" + _XTB_TEMPLATE_RESOURCES
+
+#: Global optimisation only: the structure, GOAT (or CREST) on it, and no
+#: calculation after it.  Step 5 holds what
+#: delfin.dashboard.submit_form.only_global_optimisation writes into every
+#: GOAT-only job, so the CONTROL shown is the CONTROL sent; global_optimizer
+#: becomes GOAT unless it names CREST.  XTB_preOPT runs before the optimiser
+#: and XTB_SOLVATOR after it (pipeline.run_classic_phase).  PAL and maxcore
+#: are the entry's resource form (RESOURCE_DEFAULTS: 12 cores / 600 MB).
+GOAT_ONLY_TEMPLATE = _SMALL_TEMPLATE_STRUCTURE + """4) Global optimisation of the winner -> start.txt
+----------
+global_optimizer=[GOAT|CREST]
+global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+global_opt_mlip_model=
+global_opt_time_limit=
+multiplicity_global_opt=
+xTB_method=XTB2
+XTB_preOPT=no
+XTB_SOLVATOR=no
+number_explicit_solv_molecules=2
+------------------------------------------------------
+5) Calculation: none, the run ends after step 4
+------------------
+method=classic
+calc_initial=no
+oxidation_steps=
+reduction_steps=
+ESD_modul=no
+calc_prop_of_interest=no
+hyperpol_xTB=no
+tadf_xTB=no
+thermodynamics=no
+co2_coordination=off
+------------------------------------------------------
+Resource Settings:
+----------
+PAL=12
+maxcore=600
+parallel_workflows=yes
+pal_jobs=4
+------------------------------------------------------
+"""
+
+#: Fukui indices: three ORCA single points (N, N+1, N-1) on the input
+#: geometry -- built and optimised first when the input is a SMILES
+#: (delfin/cli_fukui.py).  No DFT chain runs, so method=none.  The
+#: reference spin is multiplicity_0, else multiplicity_global_opt (which the
+#: pre-optimisation and the structure build read), else the electron count.
+#: The level of theory is the big template's, key for key; geom_opt,
+#: freq_type and temperature shape the pre-optimisation only.  PAL and
+#: maxcore are the entry's resource form (RESOURCE_DEFAULTS: 4 cores /
+#: 3000 MB).
+FUKUI_TEMPLATE = _SMALL_TEMPLATE_STRUCTURE + """4) Calculation: Fukui indices from three single points (N, N+1, N-1)
+------------------
+multiplicity_0=
+multiplicity_global_opt=
+method=none
+------------------------------------------------------
+Level of Theory:
+----------
+functional=PBE0
+disp_corr=D4
+ri_jkx=RIJCOSX
+relativity=ZORA
+aux_jk=def2/J
+aux_jk_rel=SARC/J
+main_basisset=def2-SVP
+main_basisset_rel=ZORA-def2-SVP
+metal_basisset=def2-TZVP
+metal_basisset_rel=SARC-ZORA-TZVP
+first_coordination_sphere_metal_basisset=no
+first_coordination_sphere_scale=1.3
+geom_opt=OPT
+freq_type=FREQ
+initial_guess=PModel
+temperature=298.15
+maxiter=125
+qmmm_option=QM/PBEH-3c
+------------------------------------------------------
+Prints:
+----------
+print_MOs=no
+print_Loewdin_population_analysis=no
+------------------------------------------------------
+Resource Settings:
+----------
+PAL=4
+maxcore=3000
+------------------------------------------------------
+"""
+
+# ---------------------------------------------------------------------------
+# What the Submit tab's CONTROL field shows for these four entries: only what
+# a person decides there.  At submit the tab completes the field from the
+# entry's template above (delfin.dashboard.submit_form.completed_for_the_run):
+# every other key the run reads, at the template's value, a field line wins.
+# The job's CONTROL.txt is therefore whole and reproducible, and a job sent
+# from the untouched field is the job the template sends.
+#
+# smiles_converter and PRESET stand in every field, for whoever skips step 2:
+# the builder of a SMILES input, and the funnel behind it (PRESET fills the
+# SELECTION and GUPPY keys the template leaves unset).  The spin key is
+# multiplicity_global_opt in all four: the structure build and the xTB and
+# GOAT runs read it, and Fukui takes it when multiplicity_0 is empty.
+#: The lines every field opens with.
+_FIELD_HEAD = """charge=[CHARGE]
+multiplicity_global_opt=
+smiles_converter=AUTO
+PRESET=STANDARD
+------------------------------------------------------
+Solvation:
+----------
+implicit_solvation_model=CPCM
+solvent=[SOLVENT]
+------------------------------------------------------
+"""
+
+GOAT_ONLY_FIELD = _FIELD_HEAD + """Global optimisation:
+----------
+global_optimizer=[GOAT|CREST]
+global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+------------------------------------------------------
+"""
+
+FUKUI_FIELD = _FIELD_HEAD + """Level of Theory:
+----------
+functional=PBE0
+main_basisset=def2-SVP
+disp_corr=D4
+------------------------------------------------------
+"""
+
+HYPERPOL_XTB_FIELD = _FIELD_HEAD + """xTB Hyperpolarizability (sTD-DFT-xTB):
+----------
+hyperpol_xTB_engine=std2
+hyperpol_xTB_wavelengths=1064,532
+------------------------------------------------------
+"""
+
+TADF_XTB_FIELD = _FIELD_HEAD + """xTB TADF Screening:
+----------
+tadf_xTB_excited_method=stda
+------------------------------------------------------
+"""
+
+#: Thermodynamics (stability constant), as an entry of its own.  The phase
+#: (stability_constant.run_stability_constant_phase, called by cli.py after
+#: the method phases; it gates on stability_constant, the key thermodynamics=
+#: is read as through config._CONTROL_KEY_ALIASES) takes the complex's free
+#: energy from initial.out -- in auto mode always, in reaction mode for a
+#: reaction naming {input}.  Only a method phase writes initial.out
+#: (stability_constant._find_initial_output), so a run with method=none stops
+#: at "Cannot find initial.out" in auto mode.  The entry is therefore the
+#: DELFIN workflow's own thermodynamics run: the classic chain with no redox
+#: step (calc_initial=yes: the initial OPT + FREQ), then the phase.  That
+#: chain reads the whole template, so the job template is the big one, as
+#: CO2's, with method=classic and thermodynamics=yes.
+THERMODYNAMICS_TEMPLATE = re.sub(
+    r"(?m)^thermodynamics=.*$", "thermodynamics=yes",
+    re.sub(r"(?m)^method=.*$", "method=classic", TEMPLATE))
+
+
+def _template_lines(template, keys):
+    """*keys*' lines as *template* writes them: the field shows its values."""
+    return "".join(re.search(rf"(?m)^{key}=.*$", template).group(0) + "\n" for key in keys)
+
+
+#: The phase's own choices (each read by stability_constant.py: the mode, the
+#: reaction, the explicit solvent shell of auto mode, the measured log K, how
+#: the species are built and pre-optimised) and the level of theory of every
+#: ORCA job it starts.
+THERMODYNAMICS_FIELD = (
+    _FIELD_HEAD + "Thermodynamics:\n----------\n"
+    + _template_lines(THERMODYNAMICS_TEMPLATE, (
+        "thermodynamics_mode", "thermodynamics_reaction", "n_explicit_solvent",
+        "logK_exp", "thdy_smiles_converter", "thdy_preopt"))
+    + "------------------------------------------------------\nLevel of Theory:\n----------\n"
+    + _template_lines(THERMODYNAMICS_TEMPLATE, ("functional", "main_basisset", "disp_corr"))
+    + "------------------------------------------------------\n")
 
 #: CO2 coordination: the FULL normal template with the CO2 keys as a block
 #: at the bottom (the CO2 workspace is recovered from the OCCUPIER chain's
@@ -611,7 +794,9 @@ tadf_xTB_run_t1_opt=yes
 #: OCCUPIER phase writes (.delfin_occ_auto_state.json,
 #: <species>_OCCUPIER/OCCUPIER.txt, job_dir/<species>.xyz); a classic run
 #: spends the whole DFT chain and still aborts the CO2 setup with "Could
-#: not determine multiplicity".
+#: not determine multiplicity".  No key is cut: the chain reads the whole
+#: template, and co2/chain_setup.py reads the CONTROL text itself, without
+#: the template defaults (its MANUALLY fallback for spin and BrokenSym).
 CO2_COORDINATION_TEMPLATE = (NEW_TEMPLATE if NEW_TEMPLATE_READY else TEMPLATE)
 CO2_COORDINATION_TEMPLATE = re.sub(
     r"(?m)^method=.*$", "method=OCCUPIER",

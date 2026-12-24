@@ -1,8 +1,13 @@
-"""The Run plan row: toggles <-> the CONTROL text, the plain sentence.
+"""The Run plan row: one plain sentence and a jump link, no switch.
 
 The row exists ONLY for the DELFIN workflow entry of the Calculation
-dropdown; the untouched CONTROL text stays byte for byte what the tab
-started with; each toggle writes exactly its own keys and nothing else.
+dropdown. It writes NOTHING into the CONTROL, ever: the builder is step ②'s,
+the selection and GOAT are what the CONTROL holds (user, 24.12.2026: "as
+few switches as possible"). The one sentence names the builder the job
+really uses (step ② for a single structure's SMILES, the CONTROL's
+smiles_converter for a batch line or a method without a job converter), the
+selection and GOAT as the CONTROL holds them, step ③'s calculation and its
+method.
 """
 import importlib
 import sys
@@ -12,28 +17,65 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 submit_plan = importlib.import_module("delfin.dashboard.submit_plan")
 
-from delfin import define
-# The shipped head (NEW_TEMPLATE_READY=True since 23.12.2026: the new head with
-# PRESET=STANDARD) and the head shipped before it; the row must read both.
-from delfin.define import TEMPLATE, OLD_TEMPLATE
+from delfin import define  # noqa: E402
+from delfin.config import set_control_value  # noqa: E402
+from delfin.define import OLD_TEMPLATE, TEMPLATE  # noqa: E402
 
 
-def _template_without(key: str) -> str:
-    """The shipped CONTROL text with *key*'s line removed, for write tests."""
-    return submit_plan.remove_key(TEMPLATE, key)
+def _without(text: str, key: str) -> str:
+    """*text* without *key*'s line."""
+    return "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith(f"{key}="))
+
+
+#: A CONTROL that chooses nothing: no PRESET/SELECTION, GOAT a choice list --
+#: the old head's state, whatever NEW_TEMPLATE_READY says.
+OLD_HEAD_LIKE = set_control_value(
+    _without(_without(TEMPLATE, "PRESET"), "SELECTION"),
+    "global_optimizer", "[none|GOAT|CREST]")
 
 
 def test_module_exists():
     assert hasattr(submit_plan, "read_toggles")
-    assert hasattr(submit_plan, "apply_toggle")
     assert hasattr(submit_plan, "plan_sentence")
+
+
+def test_the_row_has_no_writer_at_all():
+    # User, 24.12.2026: Selection and GOAT switches were unnecessary. The
+    # row reads the CONTROL for its sentence and writes nothing: no toggle
+    # writer, no key list, no key setter.
+    for name in ("apply_toggle", "PLAN_KEYS", "set_key", "row_control_text"):
+        assert not hasattr(submit_plan, name), name
+
+
+def test_read_toggles_on_a_control_that_chooses_nothing():
+    toggles = submit_plan.read_toggles(OLD_HEAD_LIKE)
+    assert toggles["selection"] == "custom"
+    assert toggles["goat"] == "custom"
+    assert toggles["top_k"] == ""
+
+
+def test_read_toggles_reads_what_the_control_holds():
+    text = set_control_value(set_control_value(OLD_HEAD_LIKE, "PRESET", "THOROUGH"),
+                             "SELECTION", "WEDDELL")
+    assert submit_plan.read_toggles(text)["selection"] == "THOROUGH"
+    assert submit_plan.read_toggles(
+        set_control_value(OLD_HEAD_LIKE, "SELECTION", "NONE"))["selection"] == "off"
+    assert submit_plan.read_toggles(
+        set_control_value(OLD_HEAD_LIKE, "global_optimizer", "GOAT"))["goat"] == "on"
+    assert submit_plan.read_toggles(
+        set_control_value(OLD_HEAD_LIKE, "global_optimizer", "none"))["goat"] == "off"
+    assert submit_plan.read_toggles(
+        set_control_value(OLD_HEAD_LIKE, "global_optimizer", "CREST"))["goat"] == "custom"
+    assert submit_plan.read_toggles(
+        set_control_value(OLD_HEAD_LIKE, "SELECTION_TOP_K", "10"))["top_k"] == "10"
 
 
 def test_read_toggles_on_the_old_template():
     toggles = submit_plan.read_toggles(OLD_TEMPLATE)
     # The head shipped before 23.12.2026 carries NO PRESET/SELECTION keys and
-    # a placeholder for global_optimizer and smiles_converter: every toggle
-    # starts custom — nothing is chosen, nothing is written on show.
+    # a placeholder for global_optimizer and smiles_converter: nothing is
+    # chosen, the sentence says "as in CONTROL".
     assert "PRESET=" not in OLD_TEMPLATE
     assert toggles["build"] == "custom"
     assert toggles["selection"] == "custom"
@@ -43,9 +85,9 @@ def test_read_toggles_on_the_old_template():
 
 def test_read_toggles_on_the_shipped_template():
     # The shipped head is the new one: it writes PRESET=STANDARD and leaves
-    # SELECTION as its choice list, so the selection toggle shows the preset
-    # the run will take; smiles_converter and global_optimizer are still
-    # choice lists the user has not answered, so those toggles stay custom.
+    # SELECTION as its choice list, so the sentence names the preset the run
+    # will take; smiles_converter and global_optimizer are still choice lists
+    # the user has not answered.
     assert define.NEW_TEMPLATE_READY is True
     assert TEMPLATE == define.NEW_TEMPLATE
     assert submit_plan.value_of(TEMPLATE, "PRESET") == "STANDARD"
@@ -56,117 +98,34 @@ def test_read_toggles_on_the_shipped_template():
     assert toggles["top_k"] == ""
 
 
-def test_showing_either_head_writes_nothing():
-    # Reading the toggles never rewrites the text, whichever head the tab
-    # starts from.
-    for head in (OLD_TEMPLATE, TEMPLATE):
-        row, _calc, control = _make_row(head)
-        assert control.value == head
-
-
 def test_unknown_converter_is_custom():
-    text = submit_plan.set_key(TEMPLATE, "smiles_converter", "FOO")
+    text = set_control_value(TEMPLATE, "smiles_converter", "FOO")
     assert submit_plan.read_toggles(text)["build"] == "custom"
 
 
-def test_build_toggle_writes_only_smiles_converter():
-    text = submit_plan.apply_toggle(TEMPLATE, "build", "BEST")
-    assert "smiles_converter=BEST" in text
-    # exactly one line changed: everything else byte-identical
-    assert submit_plan.set_key(TEMPLATE, "smiles_converter", "BEST") == text
-    assert "global_optimizer=[none|GOAT|CREST]" in text   # untouched line
-    assert submit_plan.value_of(text, "method") == ""
-    # every other line stands byte for byte
-    old_lines = [l for l in TEMPLATE.splitlines() if not l.startswith("smiles_converter=")]
-    new_lines = [l for l in text.splitlines() if not l.startswith("smiles_converter=")]
-    assert old_lines == new_lines
+def test_legal_converter_value_reads_as_its_builder():
+    # F2: smiles_converter=NORMAL is a legal CONTROL value (CONVERT's
+    # converter); read as the builder it stands for.
+    text = set_control_value(TEMPLATE, 'smiles_converter', 'NORMAL')
+    assert submit_plan.read_toggles(text)["build"] == 'CONVERT'
 
 
-def test_selection_toggle_writes_preset_and_selection():
-    text = submit_plan.apply_toggle(TEMPLATE, "selection", "FAST")
-    assert "PRESET=FAST" in text
-    assert "SELECTION=WEDDELL" in text
-
-
-def test_selection_off_writes_none_and_empty_preset():
-    text = submit_plan.apply_toggle(TEMPLATE, "selection", "off")
-    assert "SELECTION=NONE" in text
-    assert submit_plan.value_of(text, "PRESET") == ""
-
-
-def test_goat_on_writes_only_the_optimizer():
-    # Owner note: SELECTION_TOP_K is the funnel's keep count
-    # (control_validator.py:2698 -- how many isomers go on under
-    # ISOMERS_CONFORMERS), and no CONTROL key means "GOAT on the top k
-    # selected frames". So GOAT writes ONLY global_optimizer: on:1/on:3
-    # carry no top-k write, and the funnel's own SELECTION_TOP_K stands.
-    text = submit_plan.apply_toggle(TEMPLATE, "goat", "on:1")
-    assert "global_optimizer=GOAT" in text
-    assert "SELECTION_TOP_K" not in _lines_added(text, TEMPLATE)
-    text3 = submit_plan.apply_toggle(TEMPLATE, "goat", "on:3")
-    assert "SELECTION_TOP_K" not in _lines_added(text3, TEMPLATE)
-    assert submit_plan.value_of(text3, "SELECTION_TOP_K") == \
-        submit_plan.value_of(TEMPLATE, "SELECTION_TOP_K")
-
-
-def test_goat_never_writes_guppy_goat():
-    # GUPPY_GOAT is MANTA's refinement top-k (control_validator.py:2571),
-    # a different stage -- the GOAT toggle never touches it.
-    for value in ("on", "on:1", "on:3", "off"):
-        text = submit_plan.apply_toggle(TEMPLATE, "goat", value)
-        assert "GUPPY_GOAT" not in _lines_added(text, TEMPLATE)
-
-
-def _lines_added(text: str, original: str) -> list:
-    return [line for line in text.splitlines()
-            if line not in set(original.splitlines())]
-
-
-def test_goat_off_writes_none():
-    text = submit_plan.apply_toggle(TEMPLATE, "goat", "off")
-    assert "global_optimizer=none" in text
-    assert "GOAT" not in submit_plan.value_of(text, "global_optimizer")
-
-
-def test_goat_leaves_global_opt_method_alone():
-    text = submit_plan.apply_toggle(TEMPLATE, "goat", "on:1")
-    assert submit_plan.value_of(text, "global_opt_method") == \
-        submit_plan.value_of(TEMPLATE, "global_opt_method")
-
-
-def test_unknown_values_show_custom_and_change_nothing():
-    crest = submit_plan.set_key(TEMPLATE, "global_optimizer", "CREST")
-    assert submit_plan.read_toggles(crest)["goat"] == "custom"
-    assert submit_plan.apply_toggle(crest, "build", "AUTO") == \
-        submit_plan.set_key(crest, "smiles_converter", "AUTO")
-
-
-def test_untouched_default_is_byte_identical():
-    row_text = submit_plan.row_control_text(TEMPLATE)
-    assert row_text == TEMPLATE
+# --- the sentence ------------------------------------------------------------
 
 
 def test_sentence_each_combination():
     base = {"build": "AUTO", "selection": "STANDARD", "goat": "custom",
             "top_k": ""}
     sentence = submit_plan.plan_sentence(base)
-    assert "AUTO" in sentence and "WEDDELL" in sentence and "step 3" in sentence
+    assert "AUTO" in sentence and "WEDDELL" in sentence and "step ③" in sentence
     off = dict(base, selection="off")
     assert "no WEDDELL funnel" in submit_plan.plan_sentence(off)
-    goat3 = dict(base, goat="on:3")
-    # on:3 carries no top-k write (no key means "GOAT on the top k selected
-    # frames"), so the sentence says the one frame GOAT actually gets.
-    sentence3 = submit_plan.plan_sentence(goat3)
-    assert "one frame" in sentence3 and "GOAT" in sentence3
-    assert "top 3" not in sentence3
 
 
 def test_sentence_names_the_one_frame_goat_gets():
-    # Owner note: with global_optimizer=GOAT the pipeline refines the ONE
-    # structure the selection wrote to start.txt (the MANTA_REFINE_TOPK help,
-    # control_validator.py:2656 -- "global_optimizer=[GOAT|CREST] then
-    # refines that one structure downstream"). The sentence says the truth:
-    # one frame, not "top 3".
+    # With global_optimizer=GOAT the pipeline refines the ONE structure the
+    # selection wrote to start.txt (the MANTA_REFINE_TOPK help): one frame,
+    # not "top 3".
     on = {"build": "AUTO", "selection": "STANDARD", "goat": "on",
           "top_k": ""}
     sentence = submit_plan.plan_sentence(on)
@@ -174,13 +133,192 @@ def test_sentence_names_the_one_frame_goat_gets():
     assert "top 3" not in sentence and "top 1" not in sentence
 
 
-def test_row_has_no_top_dropdown():
-    # No existing CONTROL key means "GOAT on the top k selected frames"
-    # (SELECTION_TOP_K is the funnel's keep count, GUPPY_GOAT is MANTA's
-    # refinement stage) -- so the row carries no top 1/3 sub-choice and
-    # build_row's namespace has no top_choice at all.
+def test_sentence_mentions_goat_with_the_funnel_off_or_custom():
+    # The GOAT clause must not vanish when the funnel is off or custom --
+    # the CONTROL still runs GOAT.
+    for selection in ("off", "custom"):
+        on = {"build": "AUTO", "selection": selection, "goat": "on",
+              "top_k": ""}
+        assert "GOAT" in submit_plan.plan_sentence(on)
+        off = dict(on, goat="off")
+        assert "no GOAT refinement" in submit_plan.plan_sentence(off)
+
+
+def test_the_sentence_per_route():
+    toggles = {"build": "custom", "selection": "STANDARD", "goat": "custom",
+               "top_k": ""}
+    builds = submit_plan.plan_sentence(toggles, route=submit_plan.BUILDS,
+                                       builder='CONVERT')
+    assert builds.startswith('Builds with CONVERT, ')
+    assert 'step ②' not in builds and "smiles_converter" not in builds
+    # A structure given as coordinates is computed as it is: the job builds
+    # nothing, and the funnel (only inside the SMILES build) does not run.
+    given = submit_plan.plan_sentence(dict(toggles, goat='on'),
+                                      route=submit_plan.GIVEN, builder='AUTO')
+    assert 'AUTO' not in given and 'WEDDELL (STANDARD)' not in given
+    assert 'as it is' in given and 'GOAT' in given
+
+
+# --- which builder the run really uses: the CONTROL's line -----------------
+
+
+def test_control_builder_is_what_the_job_builds_with():
+    # smiles_converter set -> that one; unset with a PRESET -> the preset's
+    # fill (control_validator.preset_fills, AUTO); unset without -> NORMAL,
+    # the pipeline's default (pipeline._resolve_smiles_converter) = CONVERT.
+    bare = _without(_without(TEMPLATE, 'PRESET'), 'SELECTION')
+    assert submit_plan.control_builder(bare) == 'CONVERT'
+    assert submit_plan.control_builder(
+        set_control_value(bare, 'PRESET', 'STANDARD')) == 'AUTO'
+    assert submit_plan.control_builder(
+        set_control_value(bare, 'smiles_converter', 'MANTA')) == 'MANTA'
+    assert submit_plan.control_builder(
+        set_control_value(bare, 'smiles_converter', 'NORMAL')) == 'CONVERT'
+    assert submit_plan.control_builder(
+        set_control_value(bare, 'smiles_converter', 'GUPPY')) == 'MANTA'
+
+
+def test_run_builder_is_the_controls_line():
+    # One truth (user, 24.12.2026): the CONTROL's line; while it is still a
+    # choice list, the builder step ② shows -- SUBMIT writes it in.
+    text = set_control_value(TEMPLATE, 'smiles_converter', 'RXEMBED')
+    for route in (submit_plan.BUILDS, submit_plan.NOT_YET, submit_plan.GIVEN):
+        assert submit_plan.run_builder(route, 'MANTA', text) == 'RXEMBED'
+    open_line = _without(_without(TEMPLATE, 'PRESET'), 'SELECTION')
+    assert submit_plan.value_of(open_line, 'smiles_converter') == ''
+    assert submit_plan.run_builder(submit_plan.BUILDS, 'MANTA', open_line) == 'MANTA'
+    # UFF writes no line: the CONTROL's own rule (PRESET fill, else NORMAL).
+    assert submit_plan.run_builder(submit_plan.BUILDS, 'UFF', open_line) == 'CONVERT'
+
+
+def test_builder_into_fills_only_an_open_line():
+    open_line = set_control_value(TEMPLATE, 'smiles_converter', '[AUTO|BEST|MANTA]')
+    filled = submit_plan.builder_into(open_line, 'MANTA')
+    assert submit_plan.value_of(filled, 'smiles_converter') == 'MANTA'
+    assert submit_plan.builder_into(open_line, 'UFF') == open_line
+    set_line = set_control_value(TEMPLATE, 'smiles_converter', 'RXEMBED')
+    assert submit_plan.builder_into(set_line, 'MANTA') == set_line
+
+
+def test_job_route_is_the_submit_rule():
+    route = submit_plan.job_route
+    yes, no = (lambda: True), (lambda: False)
+    assert route(True, yes, "shown", "") == submit_plan.BUILDS        # batch SMILES
+    assert route(True, no, "shown", "") == submit_plan.GIVEN          # batch XYZ
+    assert route(False, no, "smiles", "CCO") == submit_plan.BUILDS
+    assert route(False, no, "shown", "") == submit_plan.NOT_YET
+    assert route(False, no, "shown", "CCO") == submit_plan.BUILDS      # typed, not built
+    xyz = "3\nwater\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n"
+    assert route(False, no, "shown", xyz) == submit_plan.GIVEN
+    assert route(False, no, "frames", xyz) == submit_plan.GIVEN
+
+
+# --- the widget row (build_row) -------------------------------------------
+
+
+def _make_row(starting_text=None, method_value='AUTO'):
+    """A row wired like the tab does: build_method carries the step-② choice."""
+    import ipywidgets as widgets
+
+    from delfin.dashboard.submit_form import BUILD_METHODS
+    from delfin.dashboard.submit_plan import build_row
+    control = widgets.Textarea(value=starting_text if starting_text is not None
+                               else TEMPLATE)
+    calculation = widgets.Dropdown(options=['delfin', 'goat', 'fukui'],
+                                   value='delfin')
+    method = widgets.Dropdown(
+        options=[(label, value) for label, value, _b, _c in BUILD_METHODS],
+        value=method_value)
+    row = build_row(calculation, control, method)
+    row.method = method
+    return row, calculation, control
+
+
+def _widgets_in(widget):
+    import ipywidgets as widgets
+    found = [widget]
+    if isinstance(widget, widgets.Box):
+        for child in widget.children:
+            found += _widgets_in(child)
+    return found
+
+
+def test_the_row_is_one_sentence_and_the_jump_link():
+    # User, 24.12.2026: "as intuitive as possible, as few switches as
+    # possible" -- no Build, no Selection, no GOAT dropdown: the sentence
+    # and the link to step ③, nothing else.
+    import ipywidgets as widgets
     row, _calc, _control = _make_row()
-    assert not hasattr(row, "top_choice")
+    for name in ("build_choice", "selection_choice", "goat_choice",
+                 "top_choice", "summary"):
+        assert not hasattr(row, name), name
+    inner = _widgets_in(row.row)[1:]
+    assert inner == [row.sentence, row.step3_link]
+    assert not any(isinstance(w, (widgets.Dropdown, widgets.ToggleButton,
+                                  widgets.ToggleButtons, widgets.Checkbox))
+                   for w in inner)
+
+
+def test_the_row_never_writes_the_control():
+    # Shown, a CONTROL edit, a step-② change, a calculation switch: the
+    # CONTROL is byte for byte what the person put there.
+    row, calc, control = _make_row()
+    assert control.value == TEMPLATE
+    edited = set_control_value(set_control_value(TEMPLATE, 'PRESET', 'FAST'),
+                               'global_optimizer', 'GOAT')
+    control.value = edited
+    row.method.value = 'MANTA'
+    calc.value = 'goat'
+    calc.value = 'delfin'
+    row.refresh()
+    assert control.value == edited
+
+
+def test_row_default_byte_identical_on_the_real_field_text():
+    # The real field starts from control_for_the_field(DEFAULT_CONTROL).
+    from delfin.dashboard.submit_form import control_for_the_field
+    field_text = control_for_the_field(TEMPLATE)
+    _row, _calc, control = _make_row(field_text)
+    assert control.value == field_text
+
+
+def test_the_sentence_reads_selection_and_goat_from_the_control():
+    row, _calc, control = _make_row(OLD_HEAD_LIKE)
+    assert 'as in CONTROL' in row.sentence.value
+    assert 'custom' not in row.sentence.value and 'WEDDELL' not in row.sentence.value
+    control.value = set_control_value(
+        set_control_value(OLD_HEAD_LIKE, 'PRESET', 'STANDARD'), 'global_optimizer', 'GOAT')
+    assert 'WEDDELL (STANDARD)' in row.sentence.value
+    assert 'with GOAT' in row.sentence.value
+    control.value = set_control_value(OLD_HEAD_LIKE, 'SELECTION', 'NONE')
+    assert 'no WEDDELL funnel' in row.sentence.value
+
+
+def test_the_sentence_names_the_step2_builder_and_follows_it():
+    row, _calc, control = _make_row()
+    assert 'AUTO' in row.sentence.value
+    row.method.value = 'MANTA'
+    assert 'MANTA' in row.sentence.value and 'AUTO' not in row.sentence.value
+    assert control.value == TEMPLATE
+
+
+def test_one_line_says_it_all():
+    # One sentence names builder, selection, GOAT, step ③'s calculation and
+    # its method.
+    row, _calc, control = _make_row()
+    sentence = row.sentence.value
+    assert sentence.count('AUTO') == 1
+    assert 'step ③' in sentence and 'delfin' in sentence
+    assert 'method as in CONTROL' in sentence
+    control.value = set_control_value(TEMPLATE, 'method', 'OCCUPIER')
+    assert 'method OCCUPIER' in row.sentence.value
+
+
+def test_the_sentence_follows_the_calculation():
+    row, calc, _control = _make_row()
+    calc.value = 'goat'
+    calc.value = 'delfin'
+    assert 'step ③ (delfin' in row.sentence.value
 
 
 def test_row_visible_only_for_delfin_entry():
@@ -189,196 +327,29 @@ def test_row_visible_only_for_delfin_entry():
         assert submit_plan.row_visible_for(value) is False
 
 
-def test_no_key_outside_the_four_toggles_is_written():
-    # Diff by TEXT LINES, not parsed dicts: parse_control_text injects compat
-    # defaults (config.py:359 adds XTB_GOAT=no), which would be a hidden state.
-    for toggle, value in (("build", "AUTO"), ("selection", "FAST"),
-                          ("goat", "on:1")):
-        text = submit_plan.apply_toggle(TEMPLATE, toggle, value)
-        changed = []
-        for key in ("smiles_converter", "PRESET", "SELECTION",
-                    "SELECTION_TOP_K", "global_optimizer"):
-            if submit_plan.value_of(TEMPLATE, key) != submit_plan.value_of(text, key):
-                changed.append(key)
-        assert changed, value  # the toggle wrote SOMETHING
-        # every other line stands byte for byte
-        untouched = [l for l in TEMPLATE.splitlines()
-                     if not any(l.startswith(k + "=") for k in changed)]
-        kept = [l for l in text.splitlines()
-                if not any(l.startswith(k + "=") for k in changed)]
-        assert untouched == kept, changed
+def test_showing_either_head_writes_nothing():
+    # Reading the CONTROL never rewrites the text, whichever head the tab
+    # starts from.
+    for head in (OLD_TEMPLATE, TEMPLATE):
+        _row, _calc, control = _make_row(head)
+        assert control.value == head
 
 
-# --- the widget row (build_row) -------------------------------------------
-
-import delfin.dashboard.submit_plan as _sp
-
-
-def _make_row(starting_text=None):
-    import ipywidgets as widgets
-
-    from delfin.dashboard.submit_plan import build_row
-    control = widgets.Textarea(value=starting_text if starting_text is not None
-                               else TEMPLATE)
-    calculation = widgets.Dropdown(options=['delfin', 'goat', 'fukui'],
-    value='delfin')
-    return build_row(calculation, control, widgets.Dropdown()), calculation, control
-
-
-def test_row_build_toggle_writes_key():
-    row, _calc, control = _make_row()
-    row.build_choice.value = 'BEST'
-    assert control.value.count('smiles_converter=BEST') == 1
-
-
-def test_row_two_way_text_updates_toggles():
-    row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'MANTA')
-    assert row.build_choice.value == 'MANTA'
-
-
-def test_row_custom_shown_for_unknown():
-    row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'FOO')
-    assert row.build_choice.value == 'custom'
-
-
-def test_row_default_is_byte_identical():
-    row, _calc, control = _make_row()
-    assert control.value == TEMPLATE
-
-
-def test_row_default_byte_identical_on_the_real_field_text():
-    # F7: the real field starts from control_for_the_field(DEFAULT_CONTROL)
-    # (tab_submit.py:164), not the raw TEMPLATE — the identity claim is
-    # pinned against the shipped field text itself.
-    from delfin.dashboard.submit_form import control_for_the_field
-    field_text = control_for_the_field(TEMPLATE)  # DEFAULT_CONTROL == TEMPLATE
-    row, _calc, control = _make_row(field_text)
-    assert control.value == field_text
-
-
-def test_row_sentence_each_combination():
-    row, _calc, control = _make_row()
-    row.selection_choice.value = 'STANDARD'
-    row.goat_choice.value = 'on'
-    assert 'WEDDELL (STANDARD)' in row.sentence.value
-    row.selection_choice.value = 'off'
-    assert 'no WEDDELL funnel' in row.sentence.value
-
-
-# --- review findings (independent review, wave ablauf-2112) ---------------------
-
-
-
-def _make_row_with_method():
-    """A row wired like the tab does: build_method carries the step-② choice."""
-    import ipywidgets as widgets
-
-    from delfin.dashboard.submit_plan import build_row
-    control = widgets.Textarea(value=TEMPLATE)
-    calculation = widgets.Dropdown(options=['delfin', 'goat', 'fukui'],
-                                   value='delfin')
-    method = widgets.Dropdown(
-        options=[(label, value) for label, value, _b, _c in
-                 _sp._build_methods_pairs()], value='AUTO')
-    return build_row(calculation, control, method, step3_row=None), calculation, control
-
-
-def test_build_toggle_without_converter_writes_nothing():
-    # F1: UFF has no CONTROL converter (submit_form.py:356, None by design);
-    # the tab's own writer returns early (tab_submit.py:1497). The row must
-    # write NOTHING for it -- a listed option must not produce a CONTROL the
-    # validator rejects (normalize_smiles_converter_mode raises on 'UFF').
-    row, _calc, control = _make_row()
-    row.build_choice.value = 'UFF'
-    assert control.value == TEMPLATE  # nothing written: no converter, no line
-
-
-def test_build_toggle_row_offers_converters_only():
-    # F1 fix direction: skip writes where converter_for is None, as the
-    # existing writer does -- the row's own apply_toggle mirrors the guard.
-    assert submit_plan.apply_toggle(TEMPLATE, 'build', 'UFF') == TEMPLATE
-    assert submit_plan.apply_toggle(TEMPLATE, 'build', 'AUTO') != TEMPLATE
-
-
-def test_legal_converter_value_reaches_the_right_option():
-    # F2: smiles_converter=NORMAL is a legal CONTROL value (CONVERT's
-    # converter); the toggle must show CONVERT, not raise TraitError on a
-    # value from the converter vocabulary.
-    row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'NORMAL')
-    assert row.build_choice.value == 'CONVERT'
-
-
-def test_top_k_in_text_is_read_but_never_written():
-    # SELECTION_TOP_K=10 is validator-legal (1-200) and stays raw in the
-    # read — but no toggle writes it: the GOAT toggle writes only
-    # global_optimizer, and the row has no top dropdown at all.
-    text10 = submit_plan.set_key(TEMPLATE, 'SELECTION_TOP_K', '10')
-    assert submit_plan.read_toggles(text10)["top_k"] == "10"
-    row, _calc, control = _make_row()
-    control.value = text10
-    assert not hasattr(row, "top_choice")
-    assert control.value == text10
-    row.goat_choice.value = 'on'
-    assert submit_plan.value_of(control.value, 'SELECTION_TOP_K') == '10'
-    assert submit_plan.value_of(control.value, 'global_optimizer') == 'GOAT'
-
-
-def test_one_toggle_move_writes_only_that_toggle():
-    # F3: moving GOAT must not rewrite the funnel's keys (a set CONTROL key
-    # wins over the preset -- the rewrite would silently drop top-k 20 to 1).
-    row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'PRESET', 'THOROUGH')
-    text_before = control.value
-    row.goat_choice.value = 'on'
-    text_after = control.value
-    # the funnel keys the row did not touch stand byte for byte
-    assert submit_plan.value_of(text_after, 'PRESET') == \
-        submit_plan.value_of(text_before, 'PRESET')
-    assert submit_plan.value_of(text_after, 'SELECTION_TOP_K') == \
-        submit_plan.value_of(text_before, 'SELECTION_TOP_K')
-
-
-def test_sentence_custom_selection_does_not_claim_a_preset():
-    # F4: an untouched old-head text runs no funnel; the sentence must not
-    # promise WEDDELL (STANDARD) while the toggle reads custom.
-    row, _calc, control = _make_row(OLD_TEMPLATE)
-    assert row.selection_choice.value == 'custom'
+def test_the_sentence_claims_no_preset_the_old_head_does_not_hold():
+    # An untouched old-head text runs no funnel; the sentence must not
+    # promise WEDDELL (STANDARD).
+    row, _calc, _control = _make_row(OLD_TEMPLATE)
     assert 'WEDDELL' not in row.sentence.value
 
 
-def test_sentence_names_the_preset_the_shipped_head_runs():
-    # The other half of F4: the untouched shipped head DOES run the funnel
-    # (PRESET=STANDARD), so the sentence names it -- toggle and sentence agree.
-    row, _calc, control = _make_row()
-    assert row.selection_choice.value == 'STANDARD'
+def test_the_sentence_names_the_preset_the_shipped_head_runs():
+    # The untouched shipped head DOES run the funnel (PRESET=STANDARD).
+    row, _calc, _control = _make_row()
     assert 'WEDDELL (STANDARD)' in row.sentence.value
 
 
-def test_calculation_summary_and_jump_link_present():
-    # F5: part (d) -- a read-only calculation summary and a link that jumps
-    # to step ③.
-    row, _calc, control = _make_row()
-    assert row.step3_link is not None
-    assert 'method' in row.summary.value.lower()
-
-
-def test_jump_link_target_is_the_calculation_widget():
-    # F5: the link scrolls to the Calculation dropdown -- the class the link
-    # queries must sit on the widget step ③ shows, so the jump lands there.
-    import ipywidgets as widgets
-
-    from delfin.dashboard.submit_plan import _JUMP_CLASS, build_row
-    calculation = widgets.Dropdown(options=['delfin'], value='delfin')
-    build_row(calculation, widgets.Textarea(value=TEMPLATE),
-              widgets.Dropdown())
-    assert _JUMP_CLASS in calculation._dom_classes
-
-
 def test_row_visible_state_set_at_build():
-    # F6: the row starts on a non-delfin entry -> hidden at build, not only
+    # The row starts on a non-delfin entry -> hidden at build, not only
     # after the first switch.
     import ipywidgets as widgets
 
@@ -389,12 +360,14 @@ def test_row_visible_state_set_at_build():
     assert built.row.layout.display == 'none'
 
 
-def test_sentence_mentions_goat_with_the_funnel_off_or_custom():
-    # Review round 2, N1: the GOAT clause must not vanish when the funnel
-    # is off or custom -- the CONTROL still runs GOAT.
-    for selection in ("off", "custom"):
-        on = {"build": "AUTO", "selection": selection, "goat": "on",
-              "top_k": ""}
-        assert "GOAT" in submit_plan.plan_sentence(on)
-        off = dict(on, goat="off")
-        assert "no GOAT refinement" in submit_plan.plan_sentence(off)
+def test_jump_link_target_is_the_calculation_widget():
+    # The link scrolls to the Calculation dropdown -- the class the link
+    # queries must sit on the widget step ③ shows, so the jump lands there.
+    import ipywidgets as widgets
+
+    from delfin.dashboard.submit_plan import _JUMP_CLASS, build_row
+    calculation = widgets.Dropdown(options=['delfin'], value='delfin')
+    built = build_row(calculation, widgets.Textarea(value=TEMPLATE),
+                      widgets.Dropdown())
+    assert _JUMP_CLASS in calculation._dom_classes
+    assert _JUMP_CLASS in built.step3_link.value

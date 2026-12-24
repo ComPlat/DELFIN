@@ -5286,16 +5286,40 @@ def _orca_builder_verdict(refs):
         return None
 
 
+def _submit_tab_control(refs, choice=None):
+    """The CONTROL the Submit tab's SUBMIT validates and sends for *choice*,
+    and whether its jobs build a SMILES (None: not known).
+
+    The tab's own function (refs ``control_as_sent``: the field completed
+    from the entry's template, the global-optimisation rewrite, the builder
+    an open line gets), so the agent never judges the short field alone; a
+    tab without it gives the field as it stands.
+    """
+    sent = refs.get("control_as_sent")
+    if sent is not None:
+        return sent(choice)
+    return str(refs["control_widget"].value or ""), None
+
+
+def _submit_tab_control_report(refs) -> str:
+    """`/control validate`: SUBMIT's report (validation_report) on what it would send."""
+    from delfin.dashboard.submit_steps import validation_report
+    text, smiles = _submit_tab_control(refs)
+    return "\n".join(validation_report(text, input_is_smiles=smiles, calculation=getattr(
+        refs.get("calculation_widget"), "value", ""))[0])
+
+
 def _submit_tab_verdict(refs):
     """calc_policy's verdict for the Submit tab's single job, or None.
 
-    Reads what `/submit` sends: the CONTROL text, the coordinates or
-    SMILES, and the time. A batch (several entries submitted at once) is
-    not judged here and keeps the dialog; so does a tab without its
-    widgets.
+    Reads what `/submit` sends: the CONTROL SUBMIT sends for the frame on
+    screen (_submit_tab_control), the coordinates or SMILES, and the time.
+    A batch (several entries submitted at once) is not judged here and
+    keeps the dialog; so does a tab without its widgets.
     """
     try:
-        control = str(refs["control_widget"].value or "")
+        from delfin.dashboard.submit_frames import SHOWN
+        control = str(_submit_tab_control(refs, SHOWN)[0] or "")
         coords = str(refs["coords_widget"].value or "")
     except Exception:
         return None
@@ -17377,33 +17401,7 @@ def create_tab(ctx):
                 _append_system_message("Submit tab not available.")
                 return True
             try:
-                from delfin.dashboard.tab_submit import (
-                    validate_control_text, get_esd_hints, get_occupier_hints, get_orca_override_hints,
-                )
-                errors = validate_control_text(cw.value)
-                lines = []
-                if errors:
-                    lines.append("CONTROL validation failed:")
-                    for err in errors:
-                        lines.append(f"  - {err}")
-                else:
-                    lines.append("CONTROL looks valid.")
-                hints = get_esd_hints(cw.value)
-                if hints:
-                    lines.append("ESD hints:")
-                    for h in hints:
-                        lines.append(f"  i {h}")
-                override_hints = get_orca_override_hints(cw.value)
-                if override_hints:
-                    lines.append("ORCA override hints:")
-                    for h in override_hints:
-                        lines.append(f"  i {h}")
-                occupier_hints = get_occupier_hints(cw.value)
-                if occupier_hints:
-                    lines.append("OCCUPIER sequence hints:")
-                    for h in occupier_hints:
-                        lines.append(f"  i {h}")
-                _append_system_message("\n".join(lines))
+                _append_system_message(_submit_tab_control_report(ctx.submit_refs))
             except Exception as exc:
                 _append_system_message(f"Validation error: {exc}")
             return True

@@ -125,13 +125,19 @@ def test_the_template_shows_the_goat_method_choices_and_validates():
         assert tool_install.needed_for_control(head, input_is_smiles=False) == []
 
 
-def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):
+def test_the_line_under_the_control_names_a_missing_tool(tmp_path, monkeypatch):
+    # No VALIDATE button any more (user, 24.12.2026): the live line under
+    # the CONTROL names the tool SUBMIT installs first.
     pytest.importorskip("ipywidgets")
+    import types
+
     from delfin.dashboard import tab_submit
     from delfin.dashboard.context import DashboardContext
 
     monkeypatch.setattr(tool_install, "is_present", lambda name: False)
     monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
+    monkeypatch.setattr(tab_submit.threading, "Timer", lambda _d, function: types.SimpleNamespace(
+        start=function, cancel=lambda: None, daemon=False))
     for name in ("calc", "archive", "office"):
         (tmp_path / name).mkdir()
     ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
@@ -140,9 +146,5 @@ def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):
     _tab, refs = tab_submit.create_tab(ctx)
     refs["coords_widget"].value = "CCO"
     refs["control_widget"].value = CONTROL
-    shown = []
-    monkeypatch.setattr("builtins.print", lambda *a, **k: shown.append(" ".join(map(str, a))))
-    refs["handle_validate_control"](None)
-    text = "\n".join(shown)
-    assert "Tools (non-blocking):" in text
+    text = refs["control_check"].value
     assert "rxembed: not installed, SUBMIT installs it first" in text

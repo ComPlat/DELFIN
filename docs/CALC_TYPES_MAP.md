@@ -9,6 +9,47 @@ Every claim of independence below is proven by
 `tests/test_calc_types_dropdown.py`: each phase runs from a CONTROL holding
 only that block plus `start.txt`, binaries stubbed (see the test file).
 
+## 0. The Submit tab's entries and the keys their runs read
+
+The global optimisation, Fukui and the two xTB runs have a small template in
+`delfin/define.py` that holds the keys their run reads and nothing else; the
+values are the big template's. Thermodynamics runs the classic chain, which
+reads the whole template, so its template is the big one (section 8). None
+of the five shows its template in the CONTROL field: the field is a short
+one (`*_FIELD`) with what a person decides there, and at submit the tab
+completes it from the template
+(`submit_form.completed_for_the_run`): every other key at the template's
+value, a line of the field wins, a key the template lacks is added. The
+job's CONTROL.txt is whole. A CONTROL in the field that names `method` (any
+full CONTROL) is sent as it stands.
+
+| entry | the field shows |
+|---|---|
+| every one of the five | `charge`, `multiplicity_global_opt`, `smiles_converter=AUTO`, `PRESET=STANDARD` (the builder and the funnel for whoever skips step 2), `implicit_solvation_model`, `solvent` |
+| Global optimisation only | `global_optimizer`, `global_opt_method` |
+| Fukui indices | `functional`, `main_basisset`, `disp_corr` |
+| xTB hyperpolarizability | `hyperpol_xTB_engine`, `hyperpol_xTB_wavelengths` |
+| xTB TADF screening | `tadf_xTB_excited_method` |
+| Thermodynamics | `thermodynamics_mode`, `thermodynamics_reaction`, `n_explicit_solvent`, `logK_exp`, `thdy_smiles_converter`, `thdy_preopt`, `functional`, `main_basisset`, `disp_corr` (section 8) |
+
+`tests/test_each_calculation_template_holds_what_its_run_reads.py` runs each
+entry from its field and from the CONTROL it started from before (binaries
+stubbed) and finds the same ORCA/xTB inputs and the same sbatch call; the
+field completed is the template byte for byte, and with `PRESET=STANDARD`
+no silently completed key sets the funnel another way than the preset.
+
+| entry | template | run | keys |
+|---|---|---|---|
+| Global optimisation only | `GOAT_ONLY_TEMPLATE` | `delfin` main chain, classic with nothing after GOAT (`submit_form.only_global_optimisation`) | input, charge, solvation; structure steps 1-3; `global_optimizer`, `global_opt_method`, `global_opt_mlip_model`, `global_opt_time_limit`, `multiplicity_global_opt`, `xTB_method`, `XTB_preOPT`, `XTB_SOLVATOR`, `number_explicit_solv_molecules` (`pipeline.run_classic_phase`, `xtb_crest.XTB_GOAT`); `method`, `calc_initial`, `oxidation_steps`, `reduction_steps` and the module switches `only_global_optimisation` writes; `PAL`, `maxcore`, `parallel_workflows`, `pal_jobs` (global job manager) |
+| Fukui indices | `FUKUI_TEMPLATE` | `delfin/cli_fukui.py` | input, charge, solvation; structure steps 1-3 (SMILES input); `multiplicity_0`, `multiplicity_global_opt`; the level of theory the bang line, basis, relativity and per-atom basis read (`xyz_io._build_bang_line`, `utils.resolve_level_of_theory`, `xyz_io.read_and_modify_file_1`); `print_MOs`, `print_Loewdin_population_analysis`; `PAL`, `maxcore`. `method=none`: the validator needs it, `cli_fukui` never reads it |
+| xTB hyperpolarizability | `HYPERPOL_XTB_TEMPLATE` | `pipeline.run_hyperpol_xtb_phase` | input, charge, solvation; structure steps 1-3; `multiplicity_global_opt`, `method=none`; the `hyperpol_xTB*` block; `PAL`, `maxcore`, `parallel_workflows`, `pal_jobs` |
+| xTB TADF screening | `TADF_XTB_TEMPLATE` | `pipeline.run_tadf_xtb_phase` | as hyperpolarizability, with the `tadf_xTB*` block and `xTB_method` |
+| Thermodynamics | `THERMODYNAMICS_TEMPLATE` | `delfin` main chain, classic with no redox step, then `stability_constant.run_stability_constant_phase` | the whole big template with `method=classic` and `thermodynamics=yes` (section 8) |
+| CO2 coordination | `CO2_COORDINATION_TEMPLATE` | full OCCUPIER chain, then `delfin co2` | the whole big template plus the CO2 block (section 7) |
+
+Not in the xTB templates: a step 4 global optimisation. `XTB_GOAT` is called
+from the method phases only, and `method=none` runs none of them.
+
 ## 1. hyperpol_xTB — INDEPENDENT (only start.txt)
 
 - Phase reads: `delfin/cli.py:2298` (gate `hyperpol_xTB=yes`) →
@@ -92,17 +133,42 @@ only that block plus `start.txt`, binaries stubbed (see the test file).
   CO2 workspaces when OCCUPIER overrides upstream of the CO2 species
   change. It is the normal template plus its block at the bottom.
 
-## 8. Thermodynamics — option of the normal chain
+## 8. Thermodynamics — option of the normal chain, and an entry of its own
 
-- Phase reads: `delfin/cli.py:2318` (gate
-  `stability_constant=yes`, forced `calc_initial=yes` at cli.py:2205) →
+- Key: the run reads `stability_constant`; `thermodynamics=` is the name the
+  templates write and is read as it (`delfin/config.py:108`,
+  `_CONTROL_KEY_ALIASES`; likewise `thermodynamics_mode` ->
+  `stability_constant_mode`, `thermodynamics_reaction` -> `stability_reaction`).
+- Phase reads: `delfin/cli.py:2264` (with `stability_constant=yes` a
+  `calc_initial=no` becomes `yes`, and `method=none` is let through,
+  cli.py:2270) and `delfin/cli.py:2369` (the phase after the method phases) →
   `delfin/stability_constant.py:1166 run_stability_constant_phase`.
-  (Gate line refreshed from 2317 after the sanitizer commit shifted the
-  block; verified against the shipped cli.py source this wave.)
-- Needs the DFT chain? **Yes.** It runs initial-calculation + FREQ jobs;
-  with `calc_initial=no` it forces the initial calculation (cli.py:2205),
-  and it embeds into the OCCUPIER scheduler
-  (`stability_constant_embedded_complete`, cli.py:2319).
+- Needs the DFT chain? **Yes, for the complex.** The phase takes the
+  complex's free energy from `initial.out` (stability_constant.py:1196, and
+  for a reaction naming `{input}` stability_constant.py:1459), and only a
+  method phase writes it (`_find_initial_output`, stability_constant.py:1585).
+  `calc_initial=yes` alone does nothing with `method=none`: auto mode stops at
+  "[SC] Cannot find initial.out" (stability_constant.py:1198). A reaction
+  without `{input}` runs with `method=none` (its species are built and
+  computed by the phase itself). With OCCUPIER the phase embeds into the
+  OCCUPIER scheduler (`stability_constant_embedded_complete`, pipeline.py:267).
+- Reaction mode: each species' charge comes from its SMILES
+  (`_species_charge_from_smiles`, stability_constant.py:406); a species with a
+  metal gets OCCUPIER for its spin (`_run_metal_reaction_species`,
+  stability_constant.py:1888), every other species is a closed-shell singlet
+  (stability_constant.py:1870). No per-species charge or spin key.
+- The Submit tab's entry `Thermodynamics (stability constant)`: the field
+  (`THERMODYNAMICS_FIELD`, section 0) holds the phase's own choices and the
+  level of theory; the job template (`THERMODYNAMICS_TEMPLATE`) is the big
+  template with `method=classic` and `thermodynamics=yes`: the classic chain
+  with no redox step (initial OPT + FREQ), then the phase. The validator
+  demands `thermodynamics_mode`, `thdy_smiles_converter` and `thdy_preopt`
+  chosen when thermodynamics is on (control_validator.py:3509); they stand
+  in the field. `tests/test_thermodynamics_is_an_entry_of_its_own.py` runs
+  the entry and the DELFIN workflow with `thermodynamics=yes`,
+  `method=classic` (ORCA stubbed) and finds the same ORCA inputs. In the
+  DELFIN workflow thermodynamics stays an option, `thermodynamics=no` by
+  default.
 
 ## Summary table
 
@@ -115,7 +181,7 @@ only that block plus `start.txt`, binaries stubbed (see the test file).
 | TDDFT Settings | esd_input_generator.py + config.py:103 | yes (ESD inputs) | — |
 | deltaSCF Settings | esd_input_generator.py:862,1297 | yes (ESD inputs) | — |
 | CO2 coordination | cli.py:1061, 859, 1591 | yes — FULL OCCUPIER chain | CO2 block |
-| Thermodynamics | cli.py:2318 → stability_constant.py:1166 | yes (initial+FREQ) | calc_initial |
+| Thermodynamics | cli.py:2369 → stability_constant.py:1166 | yes for the complex (initial+FREQ, classic in the Submit entry) | calc_initial, method |
 
 Conclusion for STEP 2: hyperpol_xTB and tadf_xTB are the independent
 blocks (own dropdown entries + own small templates); CO2 gets its own

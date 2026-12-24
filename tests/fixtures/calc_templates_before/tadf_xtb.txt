@@ -1,0 +1,58 @@
+input_file=input.txt
+NAME=
+SMILES=
+charge=[CHARGE]
+------------------------------------------------------
+Solvation:
+----------
+implicit_solvation_model=CPCM
+solvent=[SOLVENT]
+------------------------------------------------------
+1) Structure: SMILES -> 3D frames
+----------
+PRESET=STANDARD
+smiles_converter=[AUTO|BEST|MANTA|RXEMBED|MOLASSEMBLER|ARCHITECTOR|MOLSIMPLIFY|MACE|METALLOGEN|MECOBI|QUICK|NORMAL]
+------------------------------------------------------
+2) WEDDELL: the judge picks the frames
+----------
+SELECTION=[WEDDELL|NONE]
+SELECTION_SCOPE=[ISOMERS_CONFORMERS|ONE|BEST_ISOMER|ALL_ISOMERS]
+SELECTION_TOP_K=
+SELECTION_CONFORMERS_PER_ISOMER=
+------------------------------------------------------
+3) GUPPY: xTB on the picked frames
+----------
+GUPPY_METHOD=[XTB2|GXTB|XTB1|XTB0|XTBFF|none]
+GUPPY_OPT=[held_shell|free|none]
+GUPPY_KEEP=
+------------------------------------------------------
+4) Global optimisation of the winner -> start.txt
+----------
+global_optimizer=[none|GOAT|CREST]
+global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+------------------------------------------------------
+5) Calculation
+------------------
+method=none
+------------------------------------------------------
+xTB TADF Screening:
+----------
+tadf_xTB=yes
+tadf_xTB_xyz=start.txt
+tadf_xTB_preopt=none
+tadf_xTB_excited_method=stda
+tadf_xTB_bfw=no
+tadf_xTB_energy_window=10.0
+tadf_xTB_run_t1_opt=yes
+------------------------------------------------------
+------------------------------------------------------
+Resource Settings:
+----------
+PAL=4
+maxcore=2000
+parallel_workflows=yes
+pal_jobs=4
+orca_parallel_strategy=auto
+enable_job_timeouts=no
+job_timeout_hours=36
+------------------------------------------------------

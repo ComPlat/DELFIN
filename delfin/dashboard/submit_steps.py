@@ -1,8 +1,8 @@
 """The Submit tab's widget pieces that need no state of the tab.
 
-A step's heading; the calculation step's CONTROL, in full for the DELFIN
-workflow and folded to one line for GOAT and Fukui; the viewer's tools,
-which appear with a structure to use them on.
+A step's heading; the one check under the CONTROL (it stands in full for
+every calculation), with what the calculation takes from it; the viewer's
+tools, which appear with a structure to use them on.
 """
 
 from __future__ import annotations
@@ -190,48 +190,112 @@ def split_viewer_css() -> str:
 """
 
 
-def settings_line(calculation: str, control_text: str) -> str:
-    """One line: what *calculation* takes from the CONTROL, open ones in red."""
-    parts = []
-    for label, value, state in _submit_form.settings_from_control(calculation, control_text):
-        if state == "set":
-            parts.append(f"{html.escape(label)} <b>{html.escape(value)}</b>")
-        elif state == "open":
-            parts.append(f"<span style='color:#c62828'>{html.escape(label)} not set</span>")
-        else:
-            parts.append(f"<span style='color:#6b7280'>{html.escape(label)} default</span>")
-    return ("<span style='color:#6b7280'>From CONTROL.txt:</span> "
-            + " · ".join(parts))
+#: The autovalidator's own look: green check, red cross, 12px.
+_VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
 
 
-class ControlFold:
-    """The CONTROL in full for the DELFIN workflow, which it describes.
+def _hints_by_title(control_text: str):
+    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence."""
+    from delfin.config import get_esd_hints, get_occupier_hints, get_orca_override_hints
+    return (("ESD", get_esd_hints(control_text)),
+            ("ORCA override", get_orca_override_hints(control_text)),
+            ("OCCUPIER sequence", get_occupier_hints(control_text)))
 
-    GOAT and Fukui read a handful of its keys; for them one line says which
-    and with what values, and the whole text stands behind Edit CONTROL.txt.
+
+def hints_for_the_check_line(control_text: str) -> list:
+    """The hints VALIDATE printed, for the line under the CONTROL, each named."""
+    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text)
+            for hint in hints]
+
+
+def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
+                     field_text: str, step2_method: str):
+    """What the line under the CONTROL says about *control_text*, the text
+    SUBMIT sends: (errors, notes). Errors are the validator's and the
+    entry's (submit_form.entry_problems); notes the tool SUBMIT installs
+    first, VALIDATE's hints, why step ② and the builder line differ, and the
+    builder SUBMIT writes into an open line of *field_text*."""
+    from delfin.config import validate_control_text
+
+    from . import submit_plan as _submit_plan
+    from . import tool_install as _tool_install
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+              + _submit_form.entry_problems(calculation, control_text))
+    notes = [_tool_install.missing_note(control_text, input_is_smiles=input_is_smiles),
+             *hints_for_the_check_line(control_text),
+             _submit_plan.why_step2_and_the_line_differ(step2_method, control_text)]
+    if input_is_smiles and not _submit_plan.value_of(field_text, "smiles_converter"):
+        notes.append(_submit_plan.converter_note(control_text, step2_method).strip("()")
+                     + ", written in at SUBMIT")
+    return errors, notes
+
+
+def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True,
+                      calculation: str = ""):
+    """VALIDATE's report on *control_text*: its lines, and whether nothing blocks.
+
+    Errors -- the validator's and what keeps the text from running as
+    *calculation* (submit_form.entry_problems) -- block a submit; the hints
+    (_hints_by_title) and the tools SUBMIT installs first -- the same rule
+    it installs by -- do not. The one
+    report: SUBMIT prints it, the agent's /control validate shows it.
     """
+    from delfin.config import validate_control_text
 
-    def __init__(self, calculation: widgets.Dropdown, control: widgets.Textarea):
-        self.calculation, self.control = calculation, control
-        self.line = widgets.HTML(value="")
-        self.edit = widgets.ToggleButton(
-            value=False, description="Edit CONTROL.txt", icon="pencil",
-            tooltip="Show the whole CONTROL.txt these settings come from",
-            layout=widgets.Layout(width="170px"))
-        self.row = widgets.HBox(
-            [self.line, self.edit],
-            layout=widgets.Layout(gap="10px", align_items="center",
-                                  flex_flow="row wrap", display="none"))
-        for widget in (calculation, control, self.edit):
-            widget.observe(self.refresh, names="value")
-        self.refresh()
+    from . import tool_install as _tool_install
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+              + _submit_form.entry_problems(calculation, control_text))
+    lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
+             else ["CONTROL.txt looks valid."] if ok_line else [])
+    for title, hints in _hints_by_title(control_text):
+        if hints:
+            lines += [f"{title} hints (non-blocking):"] + [f"  ℹ {hint}" for hint in hints]
+    try:
+        tool_note = _tool_install.missing_note(control_text, input_is_smiles=input_is_smiles)
+    except Exception:  # noqa: BLE001 - a hint never breaks validation
+        tool_note = ""
+    if tool_note:
+        lines += ["Tools (non-blocking):"] + [f"  ℹ {part}" for part in tool_note.split("; ")]
+    return lines, not errors
 
-    def refresh(self, change=None) -> None:
-        workflow = self.calculation.value == "delfin"
-        self.control.layout.display = "" if workflow or self.edit.value else "none"
-        self.row.layout.display = "none" if workflow else ""
-        if not workflow:
-            self.line.value = settings_line(self.calculation.value, self.control.value)
+
+def control_check_html(calculation: str, control_text: str, errors, notes=()) -> str:
+    """The one check under the CONTROL, the same for every calculation.
+
+    The validator's verdict first (✓, or ✗ with every error, one per line:
+    there is no VALIDATE button to see more), then the keys *calculation*
+    takes from the CONTROL (``settings_from_control``): set ones as "word
+    value", open ones in red -- unless an error already names the key or
+    its placeholder, so nothing is said twice. *notes* (a tool SUBMIT
+    installs first, the builder SUBMIT writes in, the ESD, ORCA override
+    and OCCUPIER hints) close the line in grey.
+    """
+    errors = [str(error) for error in errors or ()]
+    if errors:
+        head = "<br>".join("<span style='color:#c62828;font-size:12px'>✗ "
+                           + html.escape(error) + "</span>" for error in errors)
+    else:
+        head = _VALID
+    head += "".join("<br><span style='color:#6b7280;font-size:12px'>ℹ "
+                    + html.escape(note) + "</span>" for note in notes or () if note)
+    said = " ".join(errors).lower()
+    keys = [key for key, _word, _needed in
+            _submit_form.SETTINGS_FROM_CONTROL.get(calculation, ())]
+    rows = _submit_form.settings_from_control(calculation, control_text)
+    parts = []
+    for key, (word, value, state) in zip(keys, rows):
+        if state == "set":
+            parts.append(f"{html.escape(word)} {html.escape(value)}")
+        elif state == "open":
+            if key.lower() in said or (value and value.lower() in said):
+                continue
+            parts.append(f"<span style='color:#c62828'>{html.escape(word)} not set</span>")
+        else:
+            parts.append(f"<span style='color:#6b7280'>{html.escape(word)} default</span>")
+    if not parts:
+        return head
+    return (head + "<br><span style='font-size:12px'>" + " · ".join(parts)
+            + "</span>")
 
 
 def tools_with_a_structure(coords: widgets.Textarea, *tools: widgets.Widget):

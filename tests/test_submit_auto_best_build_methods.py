@@ -2,7 +2,8 @@
 
 * AUTO is the funnel's measured builder pair on main: first in the list and
   the default the dropdown opens with, and its CONTROL smiles_converter is
-  AUTO -- "Build it in the job" builds the same way in the submitted run.
+  AUTO -- choosing it in step 2 writes that line, and the job builds the
+  same way.
 * BEST stands next to MANTA and builds the best MANTA via
   ``delfin.common.best_version`` (its CONTROL value is BEST).
 * The long resolver line that stood next to the method is GONE: the user
@@ -95,7 +96,7 @@ def test_best_and_auto_keep_their_builds(tab, monkeypatch):
     refs, _ctx = tab
     # AUTO is the dropdown's own default; switching to BEST and back
     # changes only the selection -- no resolver row fires, the CONTROL
-    # carries no resolver text, and "Build it in the job" builds the same
+    # carries no resolver text, and the job built from step 2 builds the same
     # way in the submitted run for both methods.
     assert refs["build_method"].value == "AUTO"
     refs["build_method"].value = "BEST"
@@ -103,19 +104,16 @@ def test_best_and_auto_keep_their_builds(tab, monkeypatch):
     assert "build_versions_label" not in refs
 
 
-def test_build_in_job_writes_auto_and_best(tab, monkeypatch):
+def test_step2_writes_auto_and_best(tab, monkeypatch):
+    # Choosing AUTO or BEST in step 2 writes its converter into the CONTROL
+    # (no "Build it in the job" button any more, user 24.12.2026).
     monkeypatch.setattr(
         "delfin.common.best_version.resolved_versions",
         lambda *a, **kw: dict(RESOLVER_STUB))
     refs, _ctx = tab
     for method, converter in (("AUTO", "AUTO"), ("BEST", "BEST")):
+        refs["build_method"].value = "MANTA"
         refs["build_method"].value = method
-        # N1: the click is only reachable when the cluster row is shown --
-        # on a login node the routes must offer the cluster like the other
-        # heavy methods, else the chemist never sees this button (F2).
-        if refs["cluster_row"].layout.display == "none":
-            refs["cluster_row"].layout.display = ""
-        refs["build_in_job_button"].click()
         text = refs["control_widget"].value
         assert f"smiles_converter={converter}" in text
 
@@ -123,7 +121,7 @@ def test_build_in_job_writes_auto_and_best(tab, monkeypatch):
 def test_cluster_row_shows_for_the_routes_on_login_node(tab, monkeypatch):
     # The review's N1 assertion, as its own test: choosing AUTO or BEST on a
     # login node must show the cluster row -- the container holding
-    # build_in_job_button.  Red on the base of cd2df2c2e: the routes were
+    # hint that the job can build it.  Red on the base of cd2df2c2e: the routes were
     # not in _HEAVY_METHODS, so the row stayed hidden for them.
     from delfin import hpc_guard
     monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: True)

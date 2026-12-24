@@ -189,16 +189,20 @@ def test_every_new_template_follows_the_approved_style():
     choice carries a real default (first entry = the value the run takes).
     Uses the NUMBERED_HEADING/_headings helper defined above."""
     from delfin import define
-    # the two small templates carry the approved new head: numbered headings
-    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE"):
+    # the small templates carry the approved new head: numbered headings --
+    # structure steps 1-3, the global optimisation as step 4 where the run
+    # has one (GOAT only), then the calculation
+    for name, steps in (("HYPERPOL_XTB_TEMPLATE", 4), ("TADF_XTB_TEMPLATE", 4),
+                        ("FUKUI_TEMPLATE", 4), ("GOAT_ONLY_TEMPLATE", 5)):
         text = getattr(define, name)
         headings = _headings(text)
-        assert len(headings) == 5, f"{name}: expected the numbered structure head, got {headings}"
+        assert len(headings) == steps, f"{name}: expected the numbered structure head, got {headings}"
+        assert [h.split(")")[0] for h in headings] == [str(i) for i in range(1, steps + 1)]
         for ln in headings:
             assert "=" not in ln, f"{name}: heading parses as a key: {ln!r}"
     # bracket choices: [a|b] always names a default first
-    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE",
-                 "CO2_COORDINATION_TEMPLATE"):
+    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE", "FUKUI_TEMPLATE",
+                 "GOAT_ONLY_TEMPLATE", "CO2_COORDINATION_TEMPLATE"):
         text = getattr(define, name)
         for ln in text.splitlines():
             if "=" not in ln:
@@ -359,9 +363,10 @@ def test_validate_control_accepts_every_entry():
     """VALIDATE CONTROL passes for every dropdown entry's template, filled
     the way the tab fills it."""
     from delfin.config import validate_control_text
-    from delfin.dashboard.submit_form import calculation_templates
+    from delfin.dashboard.submit_form import calculation_templates, control_as_submitted
     for kind, text in calculation_templates().items():
-        errors = validate_control_text(_filled_for(text), converts_smiles=False)
+        errors = validate_control_text(control_as_submitted(kind, _filled_for(text)),
+                                       converts_smiles=False)
         assert errors == [], f"{kind} template does not validate: {errors}"
 
 
@@ -370,17 +375,25 @@ def test_submit_path_runs_the_right_phases_per_entry():
     method=none for the independent xTB blocks (no OCCUPIER/classic), the
     OCCUPIER chain for CO2. read_control_file is what cli.py reads."""
     from delfin.config import read_control_file
-    from delfin.dashboard.submit_form import calculation_templates
+    from delfin.dashboard.submit_form import calculation_templates, control_as_submitted
     templates = calculation_templates()
     with tempfile.TemporaryDirectory() as tmp:
         for kind, text in templates.items():
             control = Path(tmp) / f"CONTROL_{kind}.txt"
-            control.write_text(_filled_for(text), encoding="utf-8")
+            control.write_text(control_as_submitted(kind, _filled_for(text)), encoding="utf-8")
             config = read_control_file(str(control))
             if kind in ("hyperpol_xtb", "tadf_xtb"):
                 assert config["method"] == "none", (
                     f"{kind}: DFT chain must stay off, method={config['method']!r}")
                 assert config["hyperpol_xTB"] == "yes" or config["tadf_xTB"] == "yes"
+            elif kind == "goat":  # classic with nothing after the optimiser
+                assert config["method"] == "classic" and config["calc_initial"] == "no"
+                assert config["XTB_GOAT"] == "yes"
+            elif kind == "fukui":  # cli_fukui runs no method chain
+                assert config["method"] == "none"
+            elif kind == "thermodynamics":  # the classic chain's initial, then the phase
+                assert config["method"] == "classic" and config["calc_initial"] == "yes"
+                assert config["stability_constant"] == "yes"
             else:  # co2: the FULL OCCUPIER chain -- the CO2 setup reads
                   # OCCUPIER-only artifacts, so the submitted method must select
                   # the OCCUPIER chain
@@ -390,13 +403,30 @@ def test_submit_path_runs_the_right_phases_per_entry():
 
 
 def test_submit_handler_passes_new_kinds_through():
-    """_control_as_submitted only rewrites 'goat' text: the small templates
-    and the CO2 template reach SUBMIT as the field holds them."""
+    """_control_as_submitted (submit_form.control_as_submitted) rewrites only
+    'goat' text; the four short fields are completed from their templates,
+    the workflow and CO2 fields reach SUBMIT as the field holds them."""
     import delfin.dashboard.tab_submit as tab
+    from delfin.dashboard import submit_form as sf
     source = Path(tab.__file__).read_text(encoding="utf-8")
-    assert "if (calculation or calculation_widget.value) == 'goat':" in source
-    # no other kind is rewritten -- the template text is what the job runs
-    assert "only_global_optimisation(text" in source
+    assert "_submit_form.control_as_submitted(" in source
+    field = "charge=0\nsolvent=water\nmethod=classic\n"
+    for kind in ("delfin", "co2"):
+        assert sf.control_as_submitted(kind, field) == field, kind
+    # A method= line does not make a short field a CONTROL of its own
+    # (is_a_control_of_its_own): the field is completed from the entry's
+    # template and its lines win.
+    for kind in ("fukui", "hyperpol_xtb", "tadf_xtb"):
+        sent = sf.control_as_submitted(kind, field)
+        assert sent != field, kind
+        lines = sent.splitlines()
+        for line in field.splitlines():
+            assert line in lines, (kind, line)
+        assert len(sent.splitlines()) > len(field.splitlines()), kind
+    goat = sf.control_as_submitted("goat", field)
+    assert "global_optimizer=GOAT" in goat and "calc_initial=no" in goat
+    assert sf.control_as_submitted("goat", field, lambda: "charge=1\n") == \
+        "charge=0\nsolvent=water\n"                    # the site file is the base
 
 
 def test_time_limits_resolve_for_every_entry():

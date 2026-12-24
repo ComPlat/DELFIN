@@ -77,4 +77,4 @@ def status_html(raw: str) -> str:
     return ('<span style="font-size:12px;color:#b71c1c;">global_opt_method='
             + html.escape(raw)
             + f' is not a GOAT method DELFIN knows (empty = xTB, or {known}); '
-              'VALIDATE CONTROL says what is wrong. The text is left as it is.</span>')
+              'the check under the CONTROL says what is wrong. The text is left as it is.</span>')

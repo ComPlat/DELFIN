@@ -20,10 +20,6 @@ from IPython.display import clear_output
 from delfin.config import (
     parse_control_text,
     set_control_value,
-    validate_control_text,
-    get_esd_hints,
-    get_occupier_hints,
-    get_orca_override_hints,
 )
 # Import .input_processing on first use: see submit_form._input_processing.
 from .submit_form import _input_processing  # noqa: E402
@@ -178,14 +174,8 @@ def create_tab(ctx):
         description='SUBMIT JOB', button_style='primary',
         layout=widgets.Layout(width='150px'),
     )
-    validate_button = widgets.Button(
-        description='VALIDATE CONTROL', button_style='warning',
-        layout=widgets.Layout(width='150px'),
-    )
 
     output_area = output_guard.guarded_output()
-    # VALIDATE and SUBMIT report in one place, under the two buttons.
-    validate_output = output_area
     # What SUBMIT computes -- the frame on screen, frames ticked, or the
     # SMILES they were built from -- and whether the form stays filled after
     # it (user, 21.12.2026: off by default, a submit starts fresh). The plan
@@ -219,17 +209,11 @@ def create_tab(ctx):
         tooltip='Build the 3D structure from the SMILES (or the drawing) with the '
                 'chosen method. The result appears in the preview.',
     )
-    #: Offered on a login node for the metal-complex constructors: the job
-    #: builds the SMILES itself with the same tool (CONTROL smiles_converter).
+    #: On a login node, for the metal-complex constructors: the job can build
+    #: the SMILES itself with the builder step ② wrote (Compute = Start SMILES).
     cluster_hint = widgets.HTML(value='')
-    build_in_job_button = widgets.Button(
-        description='Build it in the job', button_style='',
-        layout=widgets.Layout(width='170px'),
-        tooltip='Set smiles_converter in the CONTROL to this method: the submitted '
-                'job builds the SMILES itself on the cluster.',
-    )
     cluster_row = widgets.HBox(
-        [cluster_hint, build_in_job_button],
+        [cluster_hint],
         layout=widgets.Layout(gap='8px', align_items='center', display='none'),
     )
 
@@ -551,7 +535,7 @@ def create_tab(ctx):
             if _submit_fukui.submit_fukui_job(
                     ctx, job_name=job_name_widget.value.strip(),
                     raw_input_value=raw_input_value,
-                    control_text=str(control_widget.value or '').strip(),
+                    control_text=str(_control_for_the_jobs('fukui') or '').strip(),
                     time_limit_value=time_limit_value, pal_value=pal_value,
                     maxcore_value=maxcore_value,
                     skip_cubes_value=bool(fukui_skip_cubes.value),
@@ -985,7 +969,8 @@ def create_tab(ctx):
         state['suggested_name'] = ''
         coords_widget.value = ''
         smiles_batch_widget.value = ''
-        control_widget.value = _submit_form.control_for_the_field(ctx.default_control)
+        control_widget.value = _submit_form.template_for_the_switch(
+            calculation_widget.value, '', ctx.default_control)
         _set_resources_for(calculation_widget.value)
         state['converted_xyz_cache'] = {'smiles': None, 'xyz': None}
         state['isomers'] = []
@@ -1120,14 +1105,6 @@ def create_tab(ctx):
             smiles = str((state.get('converted_xyz_cache') or {}).get('smiles') or '').strip()
         return [(safe, raw, smiles or None)], ''
 
-    def _converter_note():
-        """Start SMILES: which converter the job builds with, or that none is set."""
-        converter = _submit_form.converter_for(build_method.value)
-        if converter:
-            return f'(SMILES, built in the job with smiles_converter={converter})'
-        return (f'(SMILES; {build_method.value} has no job converter, so the CONTROL '
-                f'keeps its own smiles_converter)')
-
     def _refresh_the_plan(change=None):
         """The line under the row: which jobs SUBMIT will create."""
         if _batch_is_the_input() or not coords_widget.value.strip():
@@ -1143,8 +1120,8 @@ def create_tab(ctx):
         taken = [job for job in names if (ctx.calc_dir / job).exists()]
         note = ''
         isomers = state.get('isomers') or []
-        if compute_choice.chosen == _submit_frames.SMILES:
-            note = _converter_note()
+        if _jobs_get_a_smiles():
+            note = _submit_plan.converter_note(control_widget.value, build_method.value)
         elif compute_choice.chosen == _submit_frames.SHOWN and len(isomers) > 1:
             note = (f'(frame {int(state.get("isomer_index", 0)) % len(isomers) + 1} '
                     f'of {len(isomers)})')
@@ -1185,20 +1162,18 @@ def create_tab(ctx):
 
     def _control_as_submitted(calculation=None):
         """The CONTROL the run gets, before the input and the resources go in."""
-        text = control_widget.value
-        if (calculation or calculation_widget.value) == 'goat':
-            text = _submit_form.only_global_optimisation(text, _site_only_goat_template())
-        return text
+        return _submit_form.control_as_submitted(calculation or calculation_widget.value,
+                                                 control_widget.value, _site_only_goat_template)
 
-    def _control_for_the_jobs(calculation=None, choice=None):
-        """The CONTROL every job of the Compute choice gets: Start SMILES adds
-        the converter of the build method chosen (the field stays as typed)."""
-        choice = choice or compute_choice.chosen
+    def _control_for_the_jobs(calculation=None, choice=None, show=False):
+        """The CONTROL every job gets: a SMILES it builds fills an OPEN builder
+        line with step ②'s (*show*: in the field too, where it is seen)."""
         text = _control_as_submitted(calculation)
-        if not _batch_is_the_input() and choice == _submit_frames.SMILES:
-            converter = _submit_form.converter_for(build_method.value)
-            if converter:
-                text = _set_control_value(text, 'smiles_converter', converter)
+        if _jobs_get_a_smiles(choice or compute_choice.chosen):
+            text = _submit_plan.builder_into(text, build_method.value)
+            if show:
+                control_widget.value = _submit_plan.builder_into(
+                    control_widget.value, build_method.value)
         return text
 
     def _jobs_get_a_smiles(choice=None):
@@ -1222,35 +1197,14 @@ def create_tab(ctx):
         return _input_is_a_smiles(coords_widget.value.strip())
 
     def _print_validation(control_text, *, input_is_smiles, ok_line=True):
-        """VALIDATE's report on *control_text*; True when nothing blocks.
-
-        Errors block a submit; ESD, override, OCCUPIER and tool notes do not.
-        """
-        errors = validate_control_text(control_text, converts_smiles=input_is_smiles)
-        if errors:
-            print('CONTROL.txt validation failed:')
-            for err in errors:
-                print(f'- {err}')
-        elif ok_line:
-            print('CONTROL.txt looks valid.')
-        for title, hints in (('ESD hints', get_esd_hints(control_text)),
-                             ('ORCA override hints', get_orca_override_hints(control_text)),
-                             ('OCCUPIER sequence hints', get_occupier_hints(control_text))):
-            if hints:
-                print(f'{title} (non-blocking):')
-                for h in hints:
-                    print(f'  ℹ {h}')
-        # The converter and the GOAT MLIP this CONTROL names: the same rule
-        # SUBMIT JOB installs by, so the report says it first.
-        try:
-            tool_note = _tool_install.missing_note(control_text, input_is_smiles=input_is_smiles)
-        except Exception:  # noqa: BLE001 - a hint never breaks validation
-            tool_note = ''
-        if tool_note:
-            print('Tools (non-blocking):')
-            for part in tool_note.split('; '):
-                print(f'  ℹ {part}')
-        return not errors
+        """VALIDATE's report on *control_text* (submit_steps.validation_report);
+        True when nothing blocks."""
+        lines, nothing_blocks = _submit_steps.validation_report(
+            control_text, input_is_smiles=input_is_smiles, ok_line=ok_line,
+            calculation=calculation_widget.value)
+        for line in lines:
+            print(line)
+        return nothing_blocks
 
     def handle_submit(button, choice=None):
         """SUBMIT JOB: the calculation chosen, on the input chosen, with the
@@ -1296,7 +1250,7 @@ def create_tab(ctx):
                 return
             handle_fukui_submit(pal, maxcore, time_limit)
             return
-        control_content = _control_for_the_jobs(calculation, choice)
+        control_content = _control_for_the_jobs(calculation, choice, show=True)
         with output_area:
             if not _print_validation(control_content,
                                      input_is_smiles=_jobs_get_a_smiles(choice),
@@ -1323,10 +1277,6 @@ def create_tab(ctx):
             jobs = _jobs_that_can_go(choice)
             if not jobs:
                 return
-            if (choice == _submit_frames.SMILES
-                    and not _submit_form.converter_for(build_method.value)):
-                print(f'Note: {build_method.value} has no converter a job can run; the '
-                      f'CONTROL keeps its own smiles_converter.')
             several = len(jobs) > 1
             sent, failed = [], []
             for job_name, raw_input, smiles in jobs:
@@ -1438,25 +1388,6 @@ def create_tab(ctx):
             shutil.rmtree(job_dir, ignore_errors=True)
         return False
 
-    def handle_validate_control(button):
-        with validate_output:
-            clear_output()
-            _print_validation(_control_for_the_jobs(), input_is_smiles=_jobs_get_a_smiles())
-            if _batch_is_the_input():
-                return
-            # Every job SUBMIT would create, and a folder one of them would
-            # land in that is already there.
-            jobs, reason = _jobs_to_create()
-            if reason:
-                print(f'Jobs: {reason}')
-                return
-            names = [job[0] for job in jobs]
-            print(f"Will submit {len(names)} job{'s' if len(names) != 1 else ''}: "
-                  + ', '.join(names))
-            for job in names:
-                if (ctx.calc_dir / job).exists():
-                    print(f'- the job folder {job} already exists: choose another job name.')
-
     # -- ② building: one method, one button ---------------------------
     def _chosen_build_button():
         return getattr(_editor, _submit_form.build_button_name(build_method.value))
@@ -1487,20 +1418,11 @@ def create_tab(ctx):
         if _submit_form.offers_the_cluster(method, _on_login_node()):
             cluster_hint.value = (
                 "<span style='color:#555;font-size:12px'>A login node builds on one core. "
-                "A large complex builds faster in the job:</span>")
+                "A large complex builds faster in the job: Compute = Start SMILES.</span>")
             cluster_row.layout.display = ''
         else:
             cluster_row.layout.display = 'none'
         _preview_from_method()
-
-    def handle_build_in_job(button):
-        converter = _submit_form.converter_for(build_method.value)
-        if not converter:
-            return
-        control_widget.value = _set_control_value(
-            control_widget.value, 'smiles_converter', converter)
-        _set_mol_status(f'smiles_converter={converter} is in the CONTROL: submit the SMILES '
-                        f'as it is, and the job builds it with {converter} on the cluster.')
 
     # -- ④ the run ------------------------------------------------------
     def on_calculation(change=None):
@@ -1509,25 +1431,20 @@ def create_tab(ctx):
         _set_resources_for(calculation_widget.value)
         _show_template_for(calculation_widget.value)
 
-    #: The matching template when the entry changes. Text the user has typed
-    #: is never overwritten without asking: a filled CONTROL field keeps its
-    #: content, and the note under the field says the template is a reset
+    #: The matching template when the entry changes (submit_form.
+    #: template_for_the_switch). Text the user has typed is never
+    #: overwritten: the note under the field says the template is a reset
     #: away (the form's reset button, or clearing the field).
     def _show_template_for(calculation):
-        templates = _submit_form.calculation_templates()
-        if calculation not in templates:
-            return
-        typed = control_widget.value.strip()
-        untouched = typed == _submit_form.control_for_the_field(
-            ctx.default_control).strip()
-        if typed and not untouched:
+        shown = _submit_form.template_for_the_switch(
+            calculation, control_widget.value, ctx.default_control)
+        if shown is None:
             resource_note.value = (
                 "<span style='color:#888;font-size:12px'>Kept the CONTROL you typed. "
                 "Reset the form (or clear the field) to load the "
                 + calculation + " template.</span>")
             return
-        control_widget.value = _submit_form.control_for_the_field(
-            templates[calculation])
+        _builder_coupling.shown_by_the_tab(shown)  # step ② stays where the person put it
 
     def on_control_resources(change=None):
         """A PAL or maxcore line in the CONTROL (one pasted from an older
@@ -1548,8 +1465,13 @@ def create_tab(ctx):
                 + html.escape(', '.join(notes)) + '</span>')
 
     # -- ① the job name: a suggestion, never over a name of the user's --
-    _plan_row = _submit_plan.build_row(calculation_widget, control_widget,
-                                       build_method)
+    _plan_row = _submit_plan.build_row(
+        calculation_widget, control_widget, build_method,
+        route=lambda: _submit_plan.job_route(
+            _batch_is_the_input(), batch_has_smiles_entries, compute_choice.chosen,
+            coords_widget.value),
+        watch=(coords_widget, smiles_batch_widget, _editor.submit_input_mode,
+               *compute_choice.buttons.values()))
 
     def _suggest_name(change=None):
         if _batch_is_the_input():
@@ -1597,12 +1519,14 @@ def create_tab(ctx):
         check_id = state['control_check_id']
 
         def _check():
-            try:  # the text VALIDATE and SUBMIT check, so the line never says otherwise
-                errors = validate_control_text(_control_for_the_jobs(),
-                                               converts_smiles=_jobs_get_a_smiles())
-            except Exception:  # noqa: BLE001 - the line is a hint, never a crash
-                return
-            _schedule_ui_update(_show_control_check, check_id, errors)
+            try:  # the text SUBMIT checks, so the line never says otherwise
+                smiles, text = _jobs_get_a_smiles(), _control_for_the_jobs()
+                errors, notes = _submit_steps.check_line_parts(
+                    calculation_widget.value, text, input_is_smiles=smiles,
+                    field_text=control_widget.value, step2_method=build_method.value)
+            except Exception as exc:  # noqa: BLE001 - the line says so, never a crash
+                errors, notes = [f'The check could not run: {exc}'], []
+            _schedule_ui_update(_show_control_check, check_id, errors, notes)
             _refresh_charge_note()
 
         timer = threading.Timer(0.8, _check)
@@ -1638,17 +1562,10 @@ def create_tab(ctx):
         except Exception:  # noqa: BLE001 - the note is a hint, never a crash
             charge_note.value = ''
 
-    def _show_control_check(check_id, errors):
-        if check_id != state.get('control_check_id'):
-            return
-        if not errors:
-            control_check.value = ("<span style='color:#2e7d32;font-size:12px'>"
-                                   "✓ CONTROL looks valid</span>")
-            return
-        shown = '; '.join(html.escape(str(e)) for e in errors[:2])
-        more = f' (+{len(errors) - 2} more, see VALIDATE)' if len(errors) > 2 else ''
-        control_check.value = (f"<span style='color:#c62828;font-size:12px'>✗ {shown}"
-                               f"{html.escape(more)}</span>")
+    def _show_control_check(check_id, errors, notes=()):
+        if check_id == state.get('control_check_id'):  # what each calculation takes, once
+            control_check.value = _submit_steps.control_check_html(
+                calculation_widget.value, control_widget.value, errors, notes)
 
     # -- wiring ---------------------------------------------------------
     coords_widget.observe(update_molecule_view, names='value')
@@ -1685,10 +1602,9 @@ def create_tab(ctx):
     control_widget.observe(on_control_resources, names='value')
     control_widget.observe(_check_control_soon, names='value')
     _goat_refresh_from_text()
-    validate_button.on_click(handle_validate_control)
     build_button.on_click(handle_build)
     build_method.observe(on_build_method, names='value')
-    build_in_job_button.on_click(handle_build_in_job)
+    _builder_coupling = _submit_plan.couple_builder(build_method, control_widget)  # step ② <-> the line
     calculation_widget.observe(on_calculation, names='value')
     calculation_widget.observe(_check_control_soon, names='value')
     coords_widget.observe(_preview_from_method, names='value')
@@ -1728,7 +1644,6 @@ def create_tab(ctx):
     spacer = widgets.Label(value='', layout=widgets.Layout(height='10px'))
 
     _step = _submit_steps.step
-    _control_fold = _submit_steps.ControlFold(calculation_widget, control_widget)
 
     batch_panel = widgets.VBox([
         smiles_batch_widget,
@@ -1765,7 +1680,7 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         _step('①', 'Molecule'),
         job_name_widget,
-        _plan_row.row,  # the Run plan row: build / selection / GOAT toggles
+        _plan_row.row,  # the Run plan row: one sentence of what the job does
         # Ketcher's Update (or Fetch it) stands behind the switch it belongs to.
         widgets.HBox([widgets.HTML('<b>Input:</b>'),
                       _editor.submit_input_mode, submit_draw_update_btn],
@@ -1786,7 +1701,6 @@ def create_tab(ctx):
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         goat_method_status,
-        _control_fold.row,
         control_widget,
         charge_note,
         control_check,
@@ -1798,7 +1712,7 @@ def create_tab(ctx):
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         job_type_widget, custom_time_widget, spacer,
-        widgets.HBox([validate_button, submit_button, new_button, keep_input_checkbox],
+        widgets.HBox([submit_button, new_button, keep_input_checkbox],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         output_area,
@@ -1935,11 +1849,9 @@ def create_tab(ctx):
         'job_type_widget': job_type_widget,
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
-        'handle_validate_control': handle_validate_control,
         # The four steps' own controls.
         'build_method': build_method,
         'build_button': build_button,
-        'build_in_job_button': build_in_job_button,
         'cluster_row': cluster_row,
         'builder_buttons': builder_buttons,
         'calculation_widget': calculation_widget,
@@ -1947,10 +1859,15 @@ def create_tab(ctx):
         'pal_widget': pal_widget,
         'maxcore_widget': maxcore_widget,
         'control_check': control_check,
+        'resource_note': resource_note,
+        # The CONTROL SUBMIT validates and sends, and whether its jobs build a SMILES:
+        # what the agent's /submit and /control validate judge.
+        'control_as_sent': lambda choice=None: (_control_for_the_jobs(choice=choice),
+                                                 _jobs_get_a_smiles(choice)),
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,
-        'control_fold': _control_fold,
+        'plan_row': _plan_row,
         'submit_view_panel': _editor.submit_view_panel,
         'xyz_copy_row': xyz_copy_row,
         # Everything the editor is made of, under the names it uses.

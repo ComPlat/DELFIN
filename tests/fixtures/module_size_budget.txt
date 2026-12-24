@@ -94,9 +94,9 @@ function	585	delfin/dashboard/structure_editor.py::build.on_submit_optimize
 function	416	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
 function	1291	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
 function	1067	delfin/dashboard/structure_editor.py::build.on_submit_scan_run._work
-function	17827	delfin/dashboard/tab_agent.py::create_tab
+function	17800	delfin/dashboard/tab_agent.py::create_tab
 function	333	delfin/dashboard/tab_agent.py::create_tab._ensure_engine
-function	4894	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
+function	4867	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
 function	3161	delfin/dashboard/tab_agent.py::create_tab._on_send
 function	2581	delfin/dashboard/tab_agent.py::create_tab._on_send._worker
@@ -109,7 +109,7 @@ function	1298	delfin/dashboard/tab_literature.py::create_tab
 function	3176	delfin/dashboard/tab_orca_builder.py::create_tab
 function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5188	delfin/dashboard/tab_settings.py::create_tab
-function	1887	delfin/dashboard/tab_submit.py::create_tab
+function	1805	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
@@ -127,11 +127,11 @@ module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	25124	delfin/dashboard/tab_agent.py
+module	25118	delfin/dashboard/tab_agent.py
 module	15296	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
 module	3442	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
 module	5293	delfin/dashboard/tab_settings.py
-module	1975	delfin/dashboard/tab_submit.py
+module	1889	delfin/dashboard/tab_submit.py

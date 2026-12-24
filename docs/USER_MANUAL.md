@@ -1184,9 +1184,9 @@ on the command line (`delfin-manta --help`).
 | MACE | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
 | rxembed, Molassembler, MetalloGen, MeCoBi | Every frame the tool returns, with isomer navigation | Metal complexes |
 
-On a login node the metal-complex constructors offer **Build it in the job**: it sets
-`smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
-SMILES itself on the cluster.
+On a login node the metal-complex constructors say that a large complex builds faster in
+the job: the method chosen in step ② is already the `smiles_converter` of the CONTROL, so
+Compute = Start SMILES sends the SMILES and the job builds it on the cluster.
 
 **WEDDELL** appears under the build as soon as a structure is on screen -- built by any
 method, pasted or uploaded as XYZ (one frame or many), edited, or handed over from a
@@ -1262,7 +1262,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
