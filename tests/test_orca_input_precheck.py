@@ -14,6 +14,9 @@ import pytest
 from delfin import orca, smart_recalc
 from delfin.common import orca_input_precheck as pre
 from delfin.common.orca_input_checks import check_all
+import delfin.user_settings as _user_settings
+
+_REAL_DECLARED_SETTINGS = _user_settings.load_declared_settings
 
 FIXTURES = Path(__file__).parent / "fixtures" / "orca_inputs"
 
@@ -34,7 +37,7 @@ def _no_developer_settings(monkeypatch):
     """No developer settings file: the default ("warn") unless a test says otherwise."""
     import delfin.user_settings as us
 
-    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {})
+    monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {})
 
 
 def _precheck_codes(findings):
@@ -69,6 +72,46 @@ def test_unknown_options_of_gap_blocks_still_warn():
     text = WATER + "%esd\n  NOSUCHOPTION 1\nend\n%tddft\n  nosuchoption 1\nend\n"
     msgs = [i.message for i in check_all(text) if i.code == "unknown_block_option"]
     assert len(msgs) == 2, msgs
+
+
+# Classes measured as false alarms on archived inputs ORCA ran to a normal end.
+@pytest.mark.parametrize("extra", [
+    "%output\n  print[p_mos] 1\n  print[p_basis] 2\nend\n",
+    "%elprop\n  Dipole true\n  Polar true\n  Hyperpol true\nend\n",
+    "%scf\n  MaxIter 500\n  ConvForced true\nend\n",
+    "%geom\n  MaxIter 400\n  Scan\n    B  15  66 = 4.00, 1.6, 25\n  end\nend\n",
+    "%geom\n  Constraints\n    { B 0 1 C }\n  end\n  MaxIter 100\nend\n",
+])
+def test_options_orca_runs_are_known(extra):
+    assert check_all(WATER + extra) == []
+
+
+@pytest.mark.parametrize("word", ["LibXC(M062X)", "CPCM(1,2-dichloroethane)", "SMD(n,n-dimethylformamide)"])
+def test_keyword_forms_of_the_manual_are_known(word):
+    assert check_all(WATER.replace("OPT", f"OPT {word}")) == []
+
+
+def test_compound_script_is_left_to_orca():
+    text = ('%Compound\n  Variable method = "PBE0";\n  New_Step\n    ! &{method} def2-SVP\n'
+            "  Step_End\nend\n" + WATER)
+    assert check_all(text) == []
+
+
+def test_a_scan_sub_block_still_checks_the_options_after_it():
+    text = WATER + "%geom\n  Scan\n    B 0 1 = 1.0, 2.0, 5\n  end\n  NoSuchOption 3\nend\n"
+    assert [i.message for i in check_all(text)] == ["`NoSuchOption` is not a known option of `%geom`."]
+
+
+def test_xtb_jobs_are_not_judged_on_parity(tmp_path):
+    """ORCA's xTB runs an odd electron count at multiplicity 1 (archived runs ended normally)."""
+    text = WATER.replace("! PBE0 def2-SVP D4 RIJCOSX def2/J OPT", "!XTB2 OPT").replace("* xyz 0 1", "* xyz 1 1")
+    assert pre.check_text(text, base_dir=tmp_path) == []
+
+
+def test_coords_block_counts_as_coordinates(tmp_path):
+    text = ("! PBE0 def2-SVP SP\n%coords\n  CTyp xyz\n  Charge 0\n  Mult 1\n  Units Angs\n"
+            "  coords\n    H 0 0 0\n    H 0 0 0.74\n  end\nend\n")
+    assert "no_coordinates" not in _precheck_codes(pre.check_text(text, base_dir=tmp_path))
 
 
 # ------------------------------------------------------------------ checks
@@ -173,7 +216,7 @@ def test_stale_report_goes_when_the_input_is_clean_again(tmp_path):
 def test_off_does_nothing(tmp_path, monkeypatch, caplog):
     import delfin.user_settings as us
 
-    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {"orca": {"input_check": "off"}})
+    monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {"orca": {"input_check": "off"}})
     assert pre.check_mode() == "off"
     inp = _write_job_inp(tmp_path, WATER.replace("OPT", "OptTigth"))
     with caplog.at_level(logging.INFO):
@@ -186,8 +229,37 @@ def test_off_does_nothing(tmp_path, monkeypatch, caplog):
 def test_mode_values(monkeypatch, value, mode):
     import delfin.user_settings as us
 
-    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {"orca": {"input_check": value}})
+    monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {"orca": {"input_check": value}})
     assert pre.check_mode() == mode
+
+
+def test_the_switch_is_read_without_writing_the_settings_file(tmp_path, monkeypatch):
+    """The check leaves nothing behind but its report -- the settings file included."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(_user_settings.SETTINGS_DEFAULTS_ENV, raising=False)
+    monkeypatch.setattr(_user_settings, "load_declared_settings", _REAL_DECLARED_SETTINGS)
+    settings = home / ".delfin_settings.json"
+    settings.write_text('{"orca": {"input_check": "warn"}}', encoding="utf-8")
+    # load_settings would fill in the defaults and rewrite this very file
+    probe = tmp_path / "probe.json"
+    probe.write_bytes(settings.read_bytes())
+    _user_settings.load_settings(probe)
+    assert probe.read_bytes() != settings.read_bytes()
+
+    work = tmp_path / "work"
+    work.mkdir()
+    inp = _write_job_inp(work, WATER.replace("* xyz 0 1", "* xyz 0 2"))
+    before = settings.read_bytes(), settings.stat().st_mtime_ns
+    assert pre.check_mode() == "warn"
+    assert pre.check_before_start(inp, base_dir=work)
+    assert (settings.read_bytes(), settings.stat().st_mtime_ns) == before
+    assert sorted(p.name for p in home.iterdir()) == [".delfin_settings.json"]
+    assert sorted(p.name for p in work.iterdir()) == sorted(["job.input_check.txt", "job.inp"])
+
+    settings.write_text('{"orca": {"input_check": "off"}}', encoding="utf-8")
+    assert pre.check_mode() == "off"
 
 
 def test_a_crashing_check_is_one_line_and_returns(tmp_path, monkeypatch, caplog):

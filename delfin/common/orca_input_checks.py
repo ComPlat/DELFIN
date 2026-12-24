@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 
 from delfin.common.orca_input import ONE_LINE_SETTINGS as ORCA_ONE_LINE_SETTINGS
+from delfin.common.orca_input import _opens_sub_block as _orca_opens_sub_block
+from delfin.common.orca_input import _tokens as _orca_tokens
 from delfin.orca_knowledge.probe import probe_input
 
 
@@ -92,11 +94,51 @@ _GAP_BLOCK_OPTIONS = {
 #: FollowIRoot (5.6.16 Excited State Geometry Optimization); IRootList and
 #: TRootList (5.6.7); SRoot, TRoot, TRootSSL (5.5.4 Intersystem Crossing
 #: Rates); NACME and ETF (5.5.5 Internal Conversion Rates, 5.6.18).
+#: Also measured on a stratified sample of 5,000 archived inputs (OPI writer
+#: audit follow-up, 24-12-2026): every class below was raised on inputs that
+#: ORCA 6.x ran to "ORCA TERMINATED NORMALLY".
+#: %output Print[ P_... ] (2.4.2, the Print[ p_MOs ] / Print[ p_basis ]
+#: rows of the simple-keyword table; DELFIN's classic writer adds
+#: print[p_mos]); %elprop Hyperpol (5.20); %scf ConvForced (2.6.1).
 _CATALOG_GAP_OPTIONS = {
     "tddft": {"dosoc", "ntothresh", "followiroot", "irootlist", "trootlist",
               "sroot", "troot", "trootssl", "nacme", "etf"},
+    "output": {"print"},
+    "elprop": {"hyperpol"},
+    "scf": {"convforced"},
 }
 _CATALOG_GAP_OPTIONS["cis"] = _CATALOG_GAP_OPTIONS["tddft"]  # Table 2.1 synonym
+
+#: Blocks whose body is not "Name Value" options: %compound holds ORCA's
+#: compound-script language (manual chapter 8.2), checked by ORCA itself.
+_SCRIPT_BLOCKS = frozenset({"compound"})
+
+#: Solvent names of the ORCA 6.1.1 manual's Table 2.56 (C-PCM, SMD,
+#: openCOSMO-RS, ALPB) that the OPI enum leaves out -- mostly names with a
+#: comma, which an enum member cannot carry ("1,2-dichloroethane").
+_MANUAL_SOLVENTS = frozenset({
+    "1,1,1-trichloroethane", "1,1,2-trichloroethane", "1,2,4-trimethylbenzene",
+    "1,2-dibromoethane", "1,2-dichloroethane", "1,2-ethanediol", "1,4-dioxane",
+    "2,2,2-trifluoroethanol", "2,2,4-trimethylpentane", "2,4-dimethylpentane",
+    "2,4-dimethylpyridine", "2,6-dimethylpyridine", "cis-1,2-dimethylcyclohexane",
+    "e-1,2-dichloroethene", "ethanoate", "n,n-dimethylacetamide",
+    "n,n-dimethylformamide", "tetrahydrothiophene-s,s-dioxide",
+    "z-1,2-dichloroethene",
+})
+
+#: !LibXC(<functional>): "Some LibXC functionals are accessible via the
+#: simple input keyword !LibXC(Keyword)" (manual 3.x, Table 3.12).
+_LIBXC_FORM = re.compile(r"^libxc\([^()]+\)$", re.IGNORECASE)
+
+
+def _manual_keyword_form(word: str) -> bool:
+    """A keyword-line word the manual allows that no catalog can list.
+
+    !LibXC(<name>), and a compound-script variable such as ``&{method}``
+    (manual 8.2; also used in the double-hybrid examples of 3.3.5), which
+    ORCA substitutes before it reads the line.
+    """
+    return bool(_LIBXC_FORM.match(word)) or "&{" in word
 
 _SOLVENT_FORMS = ("CPCM", "SMD", "CPCMC")
 
@@ -163,7 +205,7 @@ def _known_solvent(name: str) -> bool:
             source = solvents_from_opi()
         except ImportError:
             source = _catalog().get("solvents", [])
-        known = {s.lower().replace(" ", "") for s in source}
+        known = {s.lower().replace(" ", "") for s in source} | _MANUAL_SOLVENTS
     except Exception:  # catalog unreadable: decide nothing, not wrongly
         return True
     return str(name or "").strip().lower().replace(" ", "") in known
@@ -234,6 +276,8 @@ def check_keyword_line(text: str) -> list[Issue]:
                                          "appendix for solvent names."),
                     ))
                 continue
+            if _manual_keyword_form(w):
+                continue
             if known_keyword(w):
                 continue
             from delfin.orca_knowledge import _keywords
@@ -298,6 +342,36 @@ def check_ri_aux_basis(text: str) -> list[Issue]:
     )]
 
 
+def _block_options_text(tail: str) -> str:
+    """The lines of a block body up to the block's own ``end``, sub-blocks left out.
+
+    A nested sub-block (``Scan`` / ``Constraints`` in %geom, multi-line
+    ``NewGTO`` in %basis) holds its own grammar, not options of the block
+    (``B 15 66 = 4.0, 1.6, 25``), and its ``end`` is not the block's.  The
+    opener line itself is kept: it IS an option of the block.  Sub-blocks
+    are recognised exactly as delfin.common.orca_input.parse_job does.
+    """
+    kept: list[str] = []
+    depth = 0
+    for line in tail.splitlines(keepends=True):
+        tokens = _orca_tokens(line)
+        if tokens and tokens[0][:1] in ("%", "*", "!", "$"):
+            break  # the next block, the coordinates: this block is over
+        closes = len(tokens) == 1 and tokens[0].lower() == "end"
+        if depth:
+            if closes:
+                depth -= 1
+            elif _orca_opens_sub_block(tokens):
+                depth += 1
+            continue
+        if closes:
+            break
+        if _orca_opens_sub_block(tokens):
+            depth = 1
+        kept.append(line)
+    return "".join(kept)
+
+
 def check_blocks(text: str) -> list[Issue]:
     """Check ``%block ... end`` names and options against the catalog."""
     from delfin.orca_knowledge import known_block_option
@@ -314,15 +388,14 @@ def check_blocks(text: str) -> list[Issue]:
         # or string), not options: nothing further to check on them.
         if block_low in _ONE_LINE_SETTINGS and block_low != "maxcore":
             continue
+        if block_low in _SCRIPT_BLOCKS:
+            continue
         if block_low in ("maxcore",):
             body = rest
         elif re.search(r"\bend\b", rest, re.IGNORECASE):
             body = rest[:re.search(r"\bend\b", rest, re.IGNORECASE).start()]
         else:
-            tail = text[m.end():]
-            stop = re.search(r"^\s*end\s*$", tail, re.MULTILINE
-                             | re.IGNORECASE)
-            body = tail[:stop.start()] if stop else tail
+            body = _block_options_text(text[m.end():])
         if block_low not in _CATALOG_GAP_BLOCKS and \
                 not known_block_option(block):
             issues.append(Issue(

@@ -14,7 +14,8 @@ What is checked, per ``$new_job`` section:
   against the multiplicity (sum of atomic numbers minus the charge; an ECP
   removes an even number of electrons, so it cannot change the parity).
   Inputs whose composition this cannot know for sure (QM/MM, ghost atoms,
-  point charges, dummy atoms) are not judged;
+  point charges, dummy atoms) are not judged, nor tight-binding jobs (xTB,
+  GFN): ORCA runs those with fractional occupations at any multiplicity;
 * ``* xyzfile`` and ``%moinp`` of the FIRST job name files that exist (a later
   job may read a file the earlier one writes, so it is not judged);
 
@@ -63,6 +64,11 @@ _NUMBER = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)([eEdD][-+]?\d+)?$")
 #: Keywords that make the charge/multiplicity of the coordinate line refer to
 #: a region rather than the whole system (QM/MM, ONIOM) -- not judged.
 _REGION_KEYWORDS = re.compile(r"^(qm/|qmmm|oniom|mm$|l-opt$|l-md$|ioniccrystalqmmm)", re.IGNORECASE)
+#: Tight-binding methods (XTB, XTB2, GFN2-xTB, native-GFN-xTB ...): ORCA runs
+#: them with fractional occupations whatever the multiplicity -- measured on
+#: archived XTB2 OPT runs with an odd electron count and multiplicity 1 that
+#: ended normally -- so the parity says nothing ORCA would refuse.
+_TIGHT_BINDING = re.compile(r"xtb|gfn", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -77,11 +83,16 @@ class Finding:
 # --------------------------------------------------------------------- switch
 
 def check_mode() -> str:
-    """``orca.input_check`` from the user settings: "warn" (default) or "off"."""
-    try:
-        from delfin.user_settings import load_settings
+    """``orca.input_check`` from the user settings: "warn" (default) or "off".
 
-        settings = load_settings()
+    Read with ``load_declared_settings``, which never writes: the check runs
+    at every ORCA start and must leave nothing behind but its own report
+    (``load_settings`` rewrites the settings file when it fills in defaults).
+    """
+    try:
+        from delfin.user_settings import load_declared_settings
+
+        settings = load_declared_settings()
         mode = str((settings.get("orca") or {}).get("input_check") or "warn").strip().lower()
     except Exception:  # noqa: BLE001 - settings unreadable: the default
         return "warn"
@@ -142,7 +153,8 @@ def _in_run_dir(name: str, base_dir: Optional[Path]) -> Optional[Path]:
 def _region_job(items) -> bool:
     if orca_input.has_block(items, "qmmm"):
         return True
-    return any(_REGION_KEYWORDS.match(word) for word in orca_input.job_keywords(items))
+    return any(_REGION_KEYWORDS.match(word) or _TIGHT_BINDING.search(word)
+               for word in orca_input.job_keywords(items))
 
 
 def _coordinate_findings(items, job: int, base_dir: Optional[Path]) -> List[Finding]:
@@ -236,7 +248,7 @@ def check_text(text: str, *, base_dir: Optional[Path] = None) -> List[Finding]:
             findings.append(Finding("error", "structure", str(exc), number,
                                     "Every %block ends with `end`, coordinates with `*`."))
             continue
-        if any(it.kind == "geometry" for it in items):
+        if any(it.kind == "geometry" for it in items) or orca_input.has_block(items, "coords"):
             any_coordinates = True
         findings += _coordinate_findings(items, number, base_dir)
         findings += _moinp_findings(body, number, base_dir)
