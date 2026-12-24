@@ -106,22 +106,45 @@ def job_templates() -> Dict[str, str]:
 _KEY_VALUE_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*?)[ \t\r]*$", re.MULTILINE)
 
 
+def _keys_named_in(control_text: str) -> set:
+    return {key for key, _value in _KEY_VALUE_LINE.findall(str(control_text or ""))}
+
+
+def is_a_control_of_its_own(calculation: str, field_text: str) -> bool:
+    """Whether the field holds a CONTROL of its own, not the entry's short field.
+
+    A short field names what a person decides there and the few lines they
+    add, ``method=`` among them; a CONTROL of its own -- the big template,
+    an older job's CONTROL.txt, the entry's whole template -- names most of
+    what the template would fill in. So: the text names at least half as
+    many keys the field does not show as the template holds beyond the
+    field (a key the template lacks counts too). No single key decides: a
+    ``method`` line said "full CONTROL" before, and switched the completion
+    off for a short field that only named the method.
+    """
+    template = job_templates().get(calculation)
+    if template is None:
+        return True
+    field_keys = _keys_named_in(calculation_templates()[calculation]) | set(KEYS_THE_TAB_FILLS)
+    left_to_the_template = _keys_named_in(template) - field_keys
+    named_beyond_the_field = _keys_named_in(field_text) - field_keys
+    return 2 * len(named_beyond_the_field) >= len(left_to_the_template)
+
+
 def completed_for_the_run(calculation: str, field_text: str) -> str:
     """The CONTROL a job of *calculation* is sent with, from the field.
 
-    A short field (the entry's own: no ``method`` line) becomes the entry's
-    whole template (job_templates) with every line of the field written over
-    it -- the field wins, and a key the template lacks is added at the end.
-    A CONTROL that names ``method`` -- the key that says what runs, which
-    every full CONTROL has -- is a CONTROL of its own and is sent as it
-    stands, as before the short fields. The DELFIN workflow and CO2 entries
-    show their whole template: their field is sent as it stands too.
+    A short field becomes the entry's whole template (job_templates) with
+    every line of the field written over it -- the field wins, and a key the
+    template lacks is added at the end. A CONTROL of its own
+    (is_a_control_of_its_own) is sent as it stands, as before the short
+    fields. The DELFIN workflow and CO2 entries show their whole template:
+    their field is sent as it stands too.
     """
     text = str(field_text or "")
-    template = job_templates().get(calculation)
-    if template is None or _value_of(text, "method") is not None:
+    if is_a_control_of_its_own(calculation, text):
         return text
-    completed = control_for_the_field(template)
+    completed = control_for_the_field(job_templates()[calculation])
     for key, value in _KEY_VALUE_LINE.findall(text):
         completed = set_control_value(completed, key, value)
     return completed
@@ -170,7 +193,6 @@ def template_for_the_switch(calculation: str, field_text: str,
         if value and not _is_a_choice_list(value) and value != (_value_of(source, key) or "").strip():
             shown = set_control_value(shown, key, value)
     return shown
-
 
 #: The kinds of run, as the Calculation dropdown offers them. Every entry
 #: but the DELFIN workflow has its own template (calculation_templates;
@@ -366,16 +388,33 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
     return text
 
 
+def _with_the_stability_constant_on(control_text: str) -> str:
+    """*control_text* computing the stability constant: every line of
+    stability_constant or one of its aliases (thermodynamics=, read through
+    config._CONTROL_KEY_ALIASES) says yes, ``thermodynamics=yes`` where none
+    is there."""
+    from delfin.config import _canonicalize_control_key
+    text = str(control_text or "")
+    keys = {key for key in _keys_named_in(text)
+            if _canonicalize_control_key(key) == "stability_constant"} or {"thermodynamics"}
+    for key in sorted(keys):
+        text = set_control_value(text, key, "yes")
+    return text
+
+
 def control_as_submitted(calculation: str, field_text: str,
                          site_goat_template: Callable[[], Optional[str]] = lambda: None) -> str:
     """The CONTROL a job of *calculation* gets from the field, before the
     input and the resources go in: the field completed (completed_for_the_run),
-    and a global optimisation only rewritten (only_global_optimisation, a
-    site's only_GOAT.txt -- *site_goat_template()* -- as its base). Every
-    other entry is sent as the field holds it."""
+    a global optimisation only rewritten (only_global_optimisation, a site's
+    only_GOAT.txt -- *site_goat_template()* -- as its base), and a
+    thermodynamics run with the stability constant on, whatever the CONTROL
+    says. Every other entry is sent as completed."""
     text = completed_for_the_run(calculation, field_text)
     if calculation == "goat":
         text = only_global_optimisation(text, site_goat_template())
+    elif calculation == "thermodynamics":
+        text = _with_the_stability_constant_on(text)
     return text
 
 

@@ -216,7 +216,8 @@ def _full_controls(calc):
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_a_full_control_in_the_field_is_sent_as_it_stands(calc):
-    """A CONTROL that names method -- every full one does -- is sent as before."""
+    """A CONTROL of its own (the big templates, the entry's whole template,
+    the shipped small texts) is sent as before (is_a_control_of_its_own)."""
     for label, text in _full_controls(calc):
         shown = submit_form.control_for_the_field(text)
         assert submit_form.completed_for_the_run(calc, shown) == shown, label
