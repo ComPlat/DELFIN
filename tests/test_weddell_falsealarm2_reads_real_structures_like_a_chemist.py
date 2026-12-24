@@ -555,3 +555,19 @@ def test_a_phenol_hydrogen_at_136_degrees_is_inside_the_crystal_band(monkeypatch
         syms, P = fa2t_hydroxyl("Oc1ccccc1", deg)
         s, Q = [syms[i] for i in perm], P[perm]
         assert "smiles_xh-angle" in fa2t_kinds(fa2t_hard_findings(s, Q, "Oc1ccccc1", monkeypatch, "1")), deg
+
+
+def test_a_twin_mapping_is_moved_onto_the_atoms_the_smiles_binds_to_the_metal(monkeypatch):
+    # acetate on Pd: without the metal the two oxygens are twins; a mapping that puts the bound
+    # SMILES oxygen on the free frame oxygen (what the ligand map does on some atom orders) is moved
+    # back onto the oxygen that touches the metal
+    smiles = "CC(=O)O[Pd](Cl)(Cl)Cl"
+    m = Chem.MolFromSmiles(smiles)
+    syms = ["C", "C", "O", "O", "Pd", "Cl", "Cl", "Cl"]
+    P = np.array([(0.0, 0.0, 0.0), (1.50, 0.0, 0.0), (2.20, 1.10, 0.0), (2.20, -1.10, 0.0),
+                  (4.10, -1.60, 0.0), (4.10, -3.90, 0.0), (6.40, -1.60, 0.0), (4.10, 0.70, 1.20)])
+    right = {i: i for i in range(8)}
+    wrong = dict(right)
+    wrong[2], wrong[3] = 3, 2
+    assert FA2.fa2_twin_resolved(syms, P, m, right) == right
+    assert FA2.fa2_twin_resolved(syms, P, m, wrong)[3] == 3

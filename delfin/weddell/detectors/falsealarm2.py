@@ -137,7 +137,7 @@ def fa2_fallback_map(syms, P, smiles, m):
     mapping = {int(k): int(v) for k, v in sm.items()}
     if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
         return None
-    return fa2_h_consistent(syms, P, m, mapping)
+    return fa2_twin_resolved(syms, P, m, mapping)
 
 
 def fa2_group_has_metal_bound_carbon(m, smiles_idxs) -> bool:
@@ -213,7 +213,7 @@ def fa2_ring_map(syms, P, smiles, m):
         if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
             continue
         if _SG._identity_map_fidelity(m, P, mapping) >= _SG._ID_MAP_MIN_FIDELITY:
-            return fa2_h_consistent(syms, P, m, mapping)
+            return fa2_twin_resolved(syms, P, m, mapping)
     return None
 
 
@@ -242,26 +242,37 @@ def fa2_frame_h_count(syms, P):
     return cnt
 
 
-def fa2_h_consistent(syms, P, m, mapping):
-    """The mapping, moved by an automorphism of the SMILES heavy-atom graph so that the frame's
-    hydrogens sit where the SMILES puts them.
+def fa2_twin_resolved(syms, P, m, mapping):
+    """The mapping, moved by an automorphism of the SMILES ligand graph (heavy atoms, metals left
+    out) so that the frame's hydrogens sit where the SMILES puts them and the SMILES bonds -- the
+    metal-ligand bonds included -- are realised as contacts.
 
-    The shared structure mapping (find_ml_bond_length._full_graph_mapping) matches the heavy-atom
-    graph by element only, so between heavy atoms that are equivalent in that graph -- the two
-    oxygens of a carboxylic acid, the OH and the C=O of a hydroxy ketone ring -- the first match
-    found wins, and which one that is depends on the atom order of the frame.  A hydroxyl hydrogen
-    then has no SMILES host and its X-O-H angle is judged on one atom order and not on another.
-    Among the automorphisms (at most FA2_AUTOMORPHISM_CAP, enumerated on the SMILES alone) the
-    first with the fewest H-count disagreements is taken; the mapping is kept unless one is
-    strictly better.  An automorphism keeps every heavy-atom bond, so the bonds the mapping
-    realises do not change."""
+    The shared structure mapping (find_ml_bond_length._structure_mapping) matches the heavy atoms
+    by element and bonds only, and its last route drops the metal: between atoms that are twins in
+    that graph -- the two oxygens of a carboxylic acid, the eta-bound ring of a ligand and its free
+    twin -- the first match found wins, and which one that is depends on the atom order of the
+    frame.  A hydroxyl hydrogen then has no SMILES host, or a free ring is read as the partially
+    bound one, on one atom order and not on another.  Among the automorphisms (at most
+    FA2_AUTOMORPHISM_CAP, enumerated on the SMILES alone; metals stay where they are) the first
+    with the fewest H-count disagreements plus unrealised SMILES bonds is taken; the mapping is
+    kept unless one is strictly better."""
     try:
+        from rdkit import Chem
+        pt = Chem.GetPeriodicTable()
+        import numpy as np
+        P = np.asarray(P, float)
         want = {a.GetIdx(): a.GetTotalNumHs() for a in m.GetAtoms()
                 if a.GetSymbol() != "H" and not _fa2_is_metal(a.GetSymbol()) and a.GetIdx() in mapping}
         have = fa2_frame_h_count(syms, P)
+        bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx(),
+                  1.30 * (pt.GetRcovalent(b.GetBeginAtom().GetAtomicNum())
+                          + pt.GetRcovalent(b.GetEndAtom().GetAtomicNum())) + 0.10)
+                 for b in m.GetBonds() if b.GetBeginAtomIdx() in mapping and b.GetEndAtomIdx() in mapping
+                 and b.GetBeginAtom().GetSymbol() != "H" and b.GetEndAtom().GetSymbol() != "H"]
 
         def cost(mp):
-            return sum(abs(want[k] - have.get(mp[k], 0)) for k in want)
+            return (sum(abs(want[k] - have.get(mp[k], 0)) for k in want)
+                    + sum(1 for i, j, thr in bonds if float(np.linalg.norm(P[mp[i]] - P[mp[j]])) > thr))
         best, bc = mapping, cost(mapping)
         if bc == 0:
             return mapping
@@ -269,10 +280,10 @@ def fa2_h_consistent(syms, P, m, mapping):
         from networkx.algorithms import isomorphism
         G = nx.Graph()
         for a in m.GetAtoms():
-            if a.GetSymbol() != "H":
+            if a.GetSymbol() != "H" and not _fa2_is_metal(a.GetSymbol()):
                 G.add_node(a.GetIdx(), el=a.GetSymbol())
         for b in m.GetBonds():
-            if b.GetBeginAtom().GetSymbol() != "H" and b.GetEndAtom().GetSymbol() != "H":
+            if b.GetBeginAtomIdx() in G and b.GetEndAtomIdx() in G:
                 G.add_edge(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
         gm = isomorphism.GraphMatcher(G, G, node_match=lambda x, y: x["el"] == y["el"])
         for n, sig in enumerate(gm.isomorphisms_iter()):
