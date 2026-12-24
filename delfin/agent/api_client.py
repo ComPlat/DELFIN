@@ -38483,7 +38483,7 @@ def _persisted_start_mode(persisted) -> str:
 
     Input: the loaded ``kit_settings`` record (or None). Output: the
     persisted ``default_mode`` when it is ``plan``/``default``/
-    ``acceptEdits``, else ``default``.
+    ``diff_approval``/``acceptEdits``, else ``default``.
 
     A persisted ``bypassPermissions`` is NOT inherited here, the same rule
     the CLI doors apply (``launch_guard.resolve_posture``,
@@ -38496,7 +38496,8 @@ def _persisted_start_mode(persisted) -> str:
     argument (which the doors pass only after their ``--unattended``
     check), so no legitimate path loses it. Never raises."""
     mode = getattr(persisted, "default_mode", "") if persisted is not None else ""
-    return mode if mode in {"plan", "default", "acceptEdits"} else "default"
+    from .managed_policy import MODES
+    return mode if mode in MODES and mode != "bypassPermissions" else "default"
 
 
 def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
