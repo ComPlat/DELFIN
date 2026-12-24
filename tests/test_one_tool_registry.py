@@ -74,6 +74,16 @@ def test_a_stand_in_is_what_every_routed_caller_finds(tool_shadow):
     assert delfin_docx_report._orca_plot_binary() == orca_plot
 
 
+def test_the_funnel_orca_check_sees_the_shadow_and_names_the_places(tool_shadow):
+    from delfin import guppy_sampling
+
+    tool_shadow.hide("orca")
+    said = guppy_sampling.orca_missing_for_optimise("xtb", "XTB2")
+    assert said and "$DELFIN_ORCA_BINARY" in said
+    tool_shadow.stand_in("orca")
+    assert guppy_sampling.orca_missing_for_optimise("xtb", "XTB2") is None
+
+
 def test_the_doctor_names_a_hidden_binary_as_missing(tool_shadow):
     from delfin import doctor
 
@@ -179,6 +189,7 @@ ROUTED = (
     "delfin/agent/service/tui_setup.py", "delfin/agent/test_runner.py",
     "delfin/agent/model_setup.py", "delfin/agent/where.py",
     "delfin/agent/remote_gate.py", "delfin/api.py", "delfin/dev_precheck.py",
+    "delfin/guppy_sampling.py",
 )
 
 #: Lookups left in a routed module on purpose: OS utilities that are not
