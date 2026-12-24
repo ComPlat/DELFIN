@@ -1,6 +1,6 @@
 """A mid-session nudge to keep memory — driven by work, never by count.
 
-Package 7, phase 3. Hermes nudges the agent at intervals to persist
+Package 7, phase 3. A mid-session nudge prompts the agent to persist
 what it learned, instead of only at session end. The one hard rule
 carried over from DELFIN's own history: the trigger is WORK (tool
 calls, tokens produced since the last nudge), NEVER the number of

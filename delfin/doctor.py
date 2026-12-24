@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from delfin.agent.model_capabilities import _BLABLADOR_BASE_URL, _KIT_BASE_URL
+from delfin.agent import provider_table as _provider_table
 
 __all__ = [
     "CheckResult",
@@ -61,17 +61,14 @@ BROKEN = "broken"
 _PROBE_TIMEOUT_S = 15
 
 # The KIT Toolbox model list endpoint, from the one constant that owns the URL.
-_KIT_MODELS_URL = _KIT_BASE_URL + "/models"
+_KIT_MODELS_URL = _provider_table.base_url("kit") + "/models"
 
 #: The providers whose endpoint and key these live checks know, by the name
 #: a session uses (``--provider``): (base URL, credential name). One table
 #: for the key checks and the answer check, from the constants that own
 #: the URLs, so a provider cannot be checked at one address and used at
 #: another.
-_LIVE_PROVIDERS: dict[str, tuple[str, str]] = {
-    "kit": (_KIT_BASE_URL, "KIT_TOOLBOX_API_KEY"),
-    "blablador": (_BLABLADOR_BASE_URL, "BLABLADOR_API_KEY"),
-}
+_LIVE_PROVIDERS: dict[str, tuple[str, str]] = _provider_table.live_checks()
 
 
 @dataclass
@@ -292,11 +289,9 @@ def check_slurm() -> CheckResult:
 
 
 def _stored_key(name: str) -> str:
-    try:
-        from delfin.agent.credentials import load_credential
-        return str(load_credential(name) or "")
-    except Exception:
-        return os.environ.get(name, "")
+    """One key, through the shared reader. Never raises, never logs it."""
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, env_fallback=True)
 
 
 def _reread_after_refusal(name: str, sent: str) -> str:
@@ -539,8 +534,9 @@ def check_kit_toolbox_key() -> CheckResult:
     environment reported the key missing for every user who had stored it.
     """
     try:
-        from delfin.agent.credentials import load_credential
-        present = bool(load_credential("KIT_TOOLBOX_API_KEY"))
+        from delfin.agent.credential_read import read_credential
+        present = bool(read_credential("KIT_TOOLBOX_API_KEY",
+                                       env_fallback=True))
     except Exception:
         present = bool(os.environ.get("KIT_TOOLBOX_API_KEY"))
     if present:
@@ -568,6 +564,13 @@ def check_command_isolation() -> CheckResult:
     ``agent.bash_isolation = "off"`` is named: it switches the isolation off
     by choice.
     """
+    from delfin import native_windows
+    if native_windows.is_native():
+        return CheckResult("command_isolation", MISSING,
+                           "none on Windows; the DELFIN agent and dashboard "
+                           "do not start here",
+                           "use the DELFIN app for Windows "
+                           "(tools/windows-launcher/README.md) or WSL")
     try:
         from delfin.agent import shell_sandbox as SS
         from delfin.agent import socket_guard as SG

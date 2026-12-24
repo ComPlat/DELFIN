@@ -113,18 +113,27 @@ class RunConfig:
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
                  "parents_per_generation", "breed_retries", "seeds",
-                 "work_root", "oracle_options")
+                 "work_root", "oracle_options", "operators")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
                  parents_per_generation: int | None = None,
                  breed_retries: int = 3,
                  work_root: str | Path | None = None,
-                 oracle_options: dict | None = None) -> None:
+                 oracle_options: dict | None = None,
+                 operators: list[str] | None = None) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
+        # Which operators a run may draw from. ``None`` — the default every
+        # existing caller passes — keeps the old meaning: every registered
+        # operator that fits the parent budget. A list names them, which is
+        # how the engine operator (``morphing:ruleset``, arity 3 so it stays
+        # out of the default set) is reached without silently widening
+        # every run: ``delfin chemdarwin run --operators morphing:ruleset``.
+        # An unknown name fails at once, in ``Run.__init__``.
+        self.operators = list(operators) if operators is not None else None
         # Where an oracle that runs a binary writes its geometry and output.
         # The registry constructs a class with no arguments, so a registered
         # oracle that REQUIRES a destination cannot be built that way; the run
@@ -171,10 +180,19 @@ class Run:
                                      config.budget)
         self.selector = get_selector("tournament")
         # Sorted, so the operator that runs is a function of the seed and
-        # the names, never of import order.
-        self.operator_names = sorted(
-            name for name in _operator_names() if _fits(name)
-        )
+        # the names, never of import order. An explicit config list names
+        # the set (and is validated against the registry at once); it is
+        # not filtered by _fits — naming an arity-3 operator is exactly how
+        # it is reached. Without a list: every registered operator that
+        # fits the parent budget, unchanged for every existing caller.
+        if config.operators is not None:
+            for name in config.operators:
+                get_operator(name)          # unknown name raises here
+            self.operator_names = sorted(set(config.operators))
+        else:
+            self.operator_names = sorted(
+                name for name in _operator_names() if _fits(name)
+            )
         self.population: list[Scored] = []
         self.generations: list[dict] = []
         self.failures: list[dict] = []

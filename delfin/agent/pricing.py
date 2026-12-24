@@ -45,6 +45,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import provider_table as _provider_table
+
 __all__ = [
     "PRICED",
     "NON_BILLING",
@@ -127,13 +129,10 @@ OPENAI_RATES: dict[str, tuple[float, float]] = {
 # LM-Studio / llama.cpp run on the user's own hardware. For all of these
 # the per-token USD rate is genuinely zero -- which is a fact, not a
 # fallback -- and the honest display is tokens spent, not dollars.
-NON_BILLING_PROVIDERS: frozenset[str] = frozenset({
-    "kit", "ollama", "local", "vllm", "lmstudio", "llamacpp", "llama.cpp",
-    # Helmholtz Blablador (Forschungszentrum Jülich): a shared research
-    # service, free to its users. Zero here is measured, not assumed --
-    # there is no per-token rate to publish.
-    "blablador",
-})
+# The set itself comes from the one provider table (its ``free`` field, plus
+# each free provider's known spellings), so a provider added there is free
+# here without this module being touched.
+NON_BILLING_PROVIDERS: frozenset[str] = _provider_table.non_billing_providers()
 
 # Server-side aliases the KIT gateway routes to a default model. They
 # carry no ``kit.`` prefix, so name them explicitly.
