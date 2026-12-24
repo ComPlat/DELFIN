@@ -1,6 +1,6 @@
 """Learn a reusable skill from one finished DELFIN session.
 
-Hermes-style trigger: a session that earned a skill proposal produces at
+Trigger rule: a session that earned a skill proposal produces at
 most ONE proposal — and only when it also carries evidence (a green test
 run, a verified calculation/job, or a verify_recipe). A session without
 evidence never becomes a rule; an unsafe success stays a suggestion at

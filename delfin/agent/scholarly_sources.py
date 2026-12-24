@@ -117,7 +117,18 @@ def contact_email() -> str:
 
 
 def _credential(name: str) -> str:
-    return web_tools._credential(name)
+    """The shared reader, as this module's own name for it.
+
+    Kept as a function rather than an alias so a test that replaces
+    ``scholarly_sources._credential`` still replaces every read below.
+
+    ``strip=True`` is not decoration: this module used to read through
+    ``web_tools._credential``, which trimmed the text before handing it on.
+    An untrimmed key reaches the ``Authorization`` header with a newline in
+    it, which the service answers 401 to -- a present key reported as broken.
+    """
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, strip=True)
 
 
 # --- small helpers ---------------------------------------------------------------

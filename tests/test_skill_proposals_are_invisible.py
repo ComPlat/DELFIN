@@ -1,6 +1,6 @@
 """A proposal is invisible until a human accepts it.
 
-The Hermes failure mode (arXiv 2608.12851) is activation without review:
+The failure mode of arXiv 2608.12851 is activation without review:
 this pins the opposite. A skill sitting in ``_proposals`` must not be
 discoverable through any public path -- ``discover_skills`` and the
 ``_session_skills`` wrapper the ``skill`` tool goes through -- neither

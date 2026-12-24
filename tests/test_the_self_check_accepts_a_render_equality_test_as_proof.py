@@ -544,3 +544,43 @@ def test_an_unreadable_shipped_helper_is_not_a_shipped_helper(repo, monkeypatch)
     lines, why = landcheck.ui_findings(repo.wt, repo.base)
     assert lines, ("an unreadable shipped helper counted as shipped "
                    f"(why={why!r})")
+
+
+#: A page MEANT to change: the branch's render shows the new default, the base
+#: tree's render does not, both asserted (2026-12-22, a tab gained defaults).
+RENDERS_BEFORE_AFTER = (
+    "from tests.support import render_equality as eq\n\n\n"
+    "def test_the_panel_shows_its_new_default():\n"
+    "    page = eq.render('.', module='delfin.dashboard.panel')\n"
+    "    assert 'new default' in page\n\n\n"
+    "def test_the_base_panel_lacks_it():\n"
+    "    assert 'new default' not in eq.render('base', module='delfin.dashboard.panel')\n")
+
+#: One render, asserted: no before/after, so no proof that the page changed.
+RENDERS_ONCE = (
+    "from tests.support import render_equality as eq\n\n\n"
+    "def test_the_panel_shows_its_new_default():\n"
+    "    assert 'new default' in eq.render('.', module='delfin.dashboard.panel')\n")
+
+#: Two renders nobody asserts: pages built and thrown away.
+RENDERS_UNASSERTED = (
+    "from tests.support import render_equality as eq\n\n\n"
+    "def test_the_panel_builds():\n"
+    "    page = eq.render('.', module='delfin.dashboard.panel')\n"
+    "    other = eq.render('base', module='delfin.dashboard.panel')\n"
+    "    assert True\n")
+
+
+def test_an_asserted_before_after_render_pair_proves_a_page_meant_to_change(repo):
+    _bundle(repo, RENDERS_BEFORE_AFTER, ship_helper=True)
+    assert _ui_claims_findings(repo) == [], _ui_claims_findings(repo)
+
+
+def test_a_single_render_is_not_a_proof(repo):
+    _bundle(repo, RENDERS_ONCE, ship_helper=True)
+    assert _ui_claims_findings(repo), "one render without a base side was accepted"
+
+
+def test_renders_whose_pages_are_never_asserted_are_not_a_proof(repo):
+    _bundle(repo, RENDERS_UNASSERTED, ship_helper=True)
+    assert _ui_claims_findings(repo), "unasserted renders were accepted"
