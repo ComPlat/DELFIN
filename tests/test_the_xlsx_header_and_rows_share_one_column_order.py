@@ -122,7 +122,7 @@ def test_each_value_is_under_its_own_header(tmp_path, monkeypatch,
     assert set(anchors) <= picture_cols, (header, anchors)
 
 
-def test_the_selector_offers_every_stage_delfin_writes(tmp_path, monkeypatch):
+def test_the_stage_columns_are_the_stages_the_selector_offers(tmp_path, monkeypatch):
     # The export columns and the "Show stages" selector must answer from
     # ONE discovery: a stage column the selector cannot gate, or a stage
     # offered with no column behind it, means the export lies about the

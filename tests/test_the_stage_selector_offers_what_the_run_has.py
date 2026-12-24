@@ -50,9 +50,9 @@ def _panel(tmp_path):
     return panel
 
 
-def _run(root, stages):
+def _run(root, stages, name="run_a"):
     """A discovered calculation: DELFIN_Data.json + initial + *stages*."""
-    calc = os.path.join(str(root), "run_a")
+    calc = os.path.join(str(root), name)
     os.makedirs(calc, exist_ok=True)
     with open(os.path.join(calc, "DELFIN_Data.json"), "w",
               encoding="utf-8") as fh:
@@ -229,3 +229,41 @@ def test_the_column_discovery_and_the_selector_share_one_rule(tmp_path):
     columns = tab._redox_stage_columns([{"path": calc}])
     assert columns == ["SMILES " + s for s in panel._stage_select.options
                        if s != "initial"]
+
+
+def test_two_runs_sharing_a_stage_offer_it_once(tmp_path):
+    """A stage held by several runs is one option, not one per run.
+
+    Both runs hold S0 and ox_step_1; only the second holds red_step_1.
+    Without the discovery's dedupe the selector would list "initial" and
+    "ox_step_1" twice, and the export would write each shared stage
+    column twice.
+    """
+    first = _run(tmp_path, ["ox_step_1"], name="run_a")
+    second = _run(tmp_path, ["ox_step_1", "red_step_1"], name="run_b")
+    assert ro.stage_ids_for_runs([first, second]) == [
+        "S0", "ox_step_1", "red_step_1"]
+    panel = _panel(tmp_path)
+    assert tuple(panel._stage_select.options) == (
+        "initial", "ox_step_1", "red_step_1")
+    assert tab._redox_stage_columns([{"path": first}, {"path": second}]) == [
+        "SMILES ox_step_1", "SMILES red_step_1"]
+
+
+def test_a_rescan_sees_a_stage_written_after_the_first_scan(tmp_path):
+    """The per-run cache never hides a stage file that changed.
+
+    The discovery remembers each run's stages while its geometry files
+    keep their names, mtimes and sizes. A stage added after the first
+    scan, and a stage whose geometry file was emptied, must both show on
+    the next rescan.
+    """
+    calc = _run(tmp_path, ["ox_step_1"])
+    assert ro.stage_ids_for_runs([calc]) == ["S0", "ox_step_1"]
+    fixture.add_stage(calc, "red_step_1", charge=-1, mult=2)
+    assert ro.stage_ids_for_runs([calc]) == ["S0", "ox_step_1", "red_step_1"]
+    for suffix in (".xyz", ".inp"):
+        with open(os.path.join(calc, "ox_step_1" + suffix), "w",
+                  encoding="utf-8") as fh:
+            fh.write("")
+    assert ro.stage_ids_for_runs([calc]) == ["S0", "red_step_1"]
