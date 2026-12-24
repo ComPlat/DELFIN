@@ -417,7 +417,34 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
     else:
         out["arms"] = default_arms(value)
     _check_independence(out)
+    _check_yield_floor(out)
     return out
+
+
+def _check_yield_floor(roster: dict) -> None:
+    """Refuse a role model the measured table puts below the yield floor.
+
+    The one compose-time read of ``swarm/measurement.py``: a wave the tick
+    stages, and a weakness wave alike, pass this on every path (both callers
+    come through here). A model measured below the floor for a role is
+    REMOVED from the role by the refusal -- the fix is the roster, not new
+    rules for the model -- and the refusal text is what ``wave status`` shows.
+
+    The check is best-effort only in the reading: a waves root that cannot be
+    read yields no rows and composes on (an unmeasured model is not a proven
+    bad one -- that is the floor's own semantics, not an escape hatch). A row
+    that IS read and IS below the floor raises.
+
+    The refusal arrives as a RecordError, the type every caller of this
+    function already answers (the CLI verb, the tick's staging, weakness):
+    measurement's own contract is WaveError, and re-raising keeps this
+    function's one documented exception type instead of leaking a broader one.
+    """
+    from . import measurement
+    try:
+        measurement.check_roster(roster)
+    except wave.WaveError as exc:
+        raise RecordError(str(exc)) from exc
 
 
 def _check_independence(roster: dict) -> None:

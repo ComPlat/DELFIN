@@ -1,0 +1,9 @@
+diff --git a/delfin/agent/approval_guard.py b/delfin/agent/approval_guard.py
+--- a/delfin/agent/approval_guard.py
++++ b/delfin/agent/approval_guard.py
+@@ -1,10 +1,6 @@
+-def _inside_agent_session(env):
+-    return "X" in env
++def _inside_agent_session(env):
++    """Whether DELFIN_AGENT_SESSION marks this process."""
++    return "X" in env

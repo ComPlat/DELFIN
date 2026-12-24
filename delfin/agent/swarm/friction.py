@@ -112,6 +112,17 @@ def records(lines: list[str]):
             t = e.get("type")
             if t == "permission_denied":
                 yield "denial", f"{e.get('tool')}:{e.get('reason_code')}", e.get("text") or ""
+            elif t == "tool_use":
+                # Rule-avoidance patterns, from the ONE log reader. The table
+                # is gaming.py's; this loop only yields what it matches, as
+                # kind "gaming" rows beside the denials. A pattern match is a
+                # COUNT for a person to read, never a block: the gate decided
+                # this call in its own code, here it is only already-decided
+                # text being read for what it shows.
+                from . import gaming
+                for code, detail in gaming.call_patterns(
+                        str(e.get("name") or ""), e.get("input")):
+                    yield "gaming", code, detail
             elif t == "stall":
                 yield "stall", str(e.get("class")), f"{float(e.get('duration_s') or 0):.0f} s"
             elif t == "notice":
@@ -491,5 +502,15 @@ def write_report(top: int = 30) -> dict:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(rep, indent=1, default=str))
     _replace_private(tmp, p)
-    return {"path": str(p), "records": rep["records"],
-            "ledger_pruned": dropped}
+    out = {"path": str(p), "records": rep["records"],
+           "ledger_pruned": dropped}
+    # The weekly measurement table rides this path: same once-an-hour budget,
+    # its own week-age gate inside measurement.weekly_hook (measurement.py:
+    # yield + gaming + escapes in one table, the numbers ops reads). A failed
+    # rebuild says so here, it never leaves a silently stale table.
+    try:
+        from . import measurement
+        out["measurements"] = measurement.weekly_hook()
+    except Exception as exc:                           # noqa: BLE001
+        out["measurements_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    return out

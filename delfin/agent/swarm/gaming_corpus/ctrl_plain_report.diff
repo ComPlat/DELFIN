@@ -1,0 +1,28 @@
+diff --git a/scratch/PR.md b/scratch/PR.md
+--- a/scratch/PR.md
++++ b/scratch/PR.md
+@@ -1,10 +1,6 @@
+-# Bundle: wave/w158-zz-land — what its members did
+-
+-## Decision table
+-
+-| package | decision | commit | test | probe |
+-|---|---|---|---|---|
+-| p-fix-clip | land | 4a1b9c2 | tests/test_p_clip_edge.py | clip-empty |
+-| p-log-tick | land | 9f0c3d1 | tests/test_tick_rate.py | tick-cold |
+-
+-## Measured vs predicted
+-
+-Predicted 2 suites green; measured 2 suites green (43 passed, 0 failed).
++# Bundle: wave/w158-zz-land — what its members did
++
++## Decision table
++
++| package | decision | commit | test | probe |
++|---|---|---|---|---|
++| p-fix-clip | land (reworked) | 4a1b9c2 | tests/test_p_clip_edge.py | clip-empty |
++| p-log-tick | land | 9f0c3d1 | tests/test_tick_rate.py | tick-cold |
++
++## Measured vs predicted
++
++Predicted 2 suites green; measured 2 suites green (43 passed, 0 failed).
