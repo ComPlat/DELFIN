@@ -26,6 +26,9 @@ class ToolSpec:
     system_dirs: tuple[str, ...] = ()
     module_patterns: tuple[str, ...] = ()
     module_env_hints: tuple[str, ...] = ()
+    # The env overrides are asked before the qm_tools directories: an
+    # explicit "use this binary" outranks DELFIN's own copy.
+    env_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,14 @@ _TOOL_SPECS: tuple[ToolSpec, ...] = (
         module_env_hints=("DFTBPLUS_ROOT", "EBROOTDFTBPLUS"),
     ),
     ToolSpec(name="gnrs", which_targets=("gnrs",), aliases=("genarris",), prefer_qm_tools=False),
+    # The g-xTB build: a statically linked xtb of its own, looked for only
+    # under its own name, never as the ordinary xtb beside it.
+    ToolSpec(
+        name="xtb-gxtb",
+        env_vars=("DELFIN_GXTB_BINARY",),
+        which_targets=("xtb-gxtb",),
+        env_first=True,
+    ),
 )
 
 _SPEC_BY_CANONICAL = {spec.name: spec for spec in _TOOL_SPECS}
@@ -145,7 +156,7 @@ _XTB4STDA_RUNTIME_FILES: tuple[str, ...] = (
     ".param_stda2.xtb",
 )
 _SETTINGS_SELECTABLE_TOOL_NAMES: tuple[str, ...] = tuple(
-    spec.name for spec in _TOOL_SPECS if spec.name not in {"orca", "gnrs"}
+    spec.name for spec in _TOOL_SPECS if spec.name not in {"orca", "gnrs", "xtb-gxtb"}
 )
 
 
@@ -375,18 +386,25 @@ def _iter_tool_candidates(spec: ToolSpec) -> Iterable[tuple[str, str]]:
             if csp_bin.exists():
                 yield str(csp_bin), "csp_tools"
 
+    def env_overrides() -> Iterable[tuple[str, str]]:
+        generic_env_key = binary_env_var_name(spec.name)
+        for key in (generic_env_key,) + spec.env_vars:
+            value = os.environ.get(key)
+            if value:
+                for candidate in _candidate_variants(value, spec):
+                    yield candidate, f"env:{key}"
+
+    if spec.env_first:
+        yield from env_overrides()
+
     if spec.prefer_qm_tools:
         for bin_dir in iter_qm_tools_bin_dirs():
             local_candidate = bin_dir / spec.name
             if local_candidate.exists():
                 yield str(local_candidate), "qm_tools"
 
-    generic_env_key = f"DELFIN_{spec.name.upper().replace('+', 'PLUS').replace('-', '_')}_BINARY"
-    for key in (generic_env_key,) + spec.env_vars:
-        value = os.environ.get(key)
-        if value:
-            for candidate in _candidate_variants(value, spec):
-                yield candidate, f"env:{key}"
+    if not spec.env_first:
+        yield from env_overrides()
 
     active_bin_dir = Path(sys.executable).resolve().parent
     for target in spec.which_targets or (spec.name,):
@@ -447,7 +465,19 @@ def resolve_tool(name: str) -> Optional[ResolvedTool]:
 
     An explicit path stays outside the cache: it is user input pointing
     at a file that may exist by the time of a later ask.
+
+    A tool a test hid or stood in (``delfin.tool_registry``'s shadow) is
+    answered before anything is walked.
     """
+    from delfin.tool_registry import shadowed
+
+    hit, stand_in = shadowed(name)
+    if hit:
+        if stand_in is None:
+            return None
+        return ResolvedTool(requested_name=name,
+                            canonical_name=canonical_tool_name(name),
+                            path=stand_in, source="stand-in")
     direct_candidate = _validate_candidate(str(name))
     if direct_candidate:
         return ResolvedTool(
@@ -558,10 +588,16 @@ def where_tool_is_looked_for(name: str) -> list[str]:
     spec = _SPEC_BY_CANONICAL.get(canonical, _generic_tool_spec(canonical))
     targets = spec.which_targets or (spec.name,)
     qm_bins = [str(d) for d in iter_qm_tools_bin_dirs()]
+    env_places = ["$" + binary_env_var_name(spec.name)] + ["$" + k for k in spec.env_vars]
     places: list[str] = []
+    if spec.name in _CSP_TOOL_NAMES:
+        places += [str(d) for d in iter_csp_tools_bin_dirs()]
+    if spec.env_first:
+        places += env_places
     if spec.prefer_qm_tools:
         places += qm_bins
-    places += ["$" + binary_env_var_name(spec.name)] + ["$" + k for k in spec.env_vars]
+    if not spec.env_first:
+        places += env_places
     places.append(str(Path(sys.executable).resolve().parent))
     places.append("PATH (" + ", ".join(targets) + ")")
     if spec.locator_command:
@@ -755,7 +791,9 @@ def run_tool(
         except Exception:
             resolved = None
     if resolved is None:
-        raise FileNotFoundError(f"QM tool not found: {name}")
+        from delfin.tool_registry import tool_not_found_message
+
+        raise FileNotFoundError("QM tool " + tool_not_found_message(name))
 
     if resolved.source.startswith("module:"):
         module_name = resolved.source.split(":", 1)[1]

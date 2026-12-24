@@ -9,7 +9,6 @@ import socket
 import shutil
 import uuid
 from pathlib import Path
-from shutil import which
 import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -24,6 +23,7 @@ from delfin.common.progress_display import ProgressDisplay
 from delfin.global_manager import get_global_manager
 from delfin.inbound_guard import guarded
 from .qm_runtime import find_tool_executable
+from delfin.tool_registry import find_tool
 from delfin.orca_recovery import (
     OrcaErrorDetector,
     OrcaErrorType,
@@ -529,11 +529,11 @@ def _iter_orca_candidates() -> Iterable[str]:
         which_targets.append("orca.exe")
 
     for target in which_targets:
-        located = which(target)
+        located = find_tool(target, scope="path")
         if located:
             yield located
 
-    locator = which("orca_locate")
+    locator = find_tool("orca_locate", scope="path")
     if locator:
         try:
             result = subprocess.run([locator], check=False, capture_output=True, text=True)

@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional, Sequence
 
+from delfin.tool_registry import find_tool
 from delfin.tools._base import StepAdapter
 from delfin.tools._registry import register
 from delfin.tools._spec import DataKeySpec, ParamSpec
@@ -214,7 +215,7 @@ def _run_xtb(
 
     if geometry is None:
         return False, None, "", _fail("geometry is required")
-    if shutil.which("xtb") is None:
+    if find_tool("xtb", scope="path") is None:
         return False, None, "", _fail("xtb binary not found on PATH")
     inp = work_dir / "xtb_input.xyz"
     shutil.copy2(geometry, inp)

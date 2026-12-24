@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import os
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import sys
 import time
@@ -71,7 +71,7 @@ def _find_first_existing(workspace: Path, candidates: list[str]) -> Optional[Pat
 
 def _orca_plot_binary() -> Optional[str]:
     """Return a usable orca_plot executable if present."""
-    direct = shutil.which("orca_plot")
+    direct = find_tool("orca_plot", scope="path")
     if direct:
         return direct
     env_candidates = (

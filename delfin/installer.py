@@ -30,7 +30,7 @@ import contextlib
 import os
 import re
 import shlex
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import sys
 import threading
@@ -452,7 +452,7 @@ def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
     changed = [var for var in _FLAG_VARS if out.pop(var, "")]
     for var, gnu in _COMPILER_VARS:
         was = out.get(var, "")
-        if shutil.which(gnu, path=out.get("PATH")):
+        if find_tool(gnu, scope="path", path=out.get("PATH")):
             if was and was != gnu:
                 changed.append(var)
             out[var] = gnu

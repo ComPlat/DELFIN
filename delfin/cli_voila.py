@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 
 def _get_voila_static_root() -> str | None:
@@ -1782,7 +1783,7 @@ def main(argv=None):
             sys.exit(2)
         _wanted = os.path.expanduser(args.agent_terminal)
         _found = (_wanted if os.path.isfile(_wanted)
-                  and os.access(_wanted, os.X_OK) else shutil.which(_wanted))
+                  and os.access(_wanted, os.X_OK) else find_tool(_wanted, scope="path"))
         if not _found:
             print(f"Error: --agent-terminal: {args.agent_terminal!r} is not "
                   "an executable on PATH or a path to one.", file=sys.stderr)

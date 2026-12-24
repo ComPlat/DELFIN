@@ -730,11 +730,10 @@ def interpreter_version(exe: str) -> tuple[int, int] | None:
     call, and a second copy would drift from it. This process is answered
     without starting a child.
     """
-    import shutil
-
     from delfin.agent import project_introspect as _introspect
+    from delfin.tool_registry import find_tool
 
-    path = shutil.which(exe) or exe
+    path = find_tool(exe, scope="path") or exe
     try:
         if Path(path).resolve() == Path(sys.executable).resolve():
             return sys.version_info[:2]

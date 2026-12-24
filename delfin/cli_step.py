@@ -159,10 +159,10 @@ def _resolve_cores_arg(cores_str: str) -> int:
 
 def _submit_step_slurm(args, cores: int, extra: dict) -> int:
     """Submit a single step as a SLURM job."""
-    import shutil
+    from delfin.tool_registry import find_tool
     import subprocess
 
-    sbatch = shutil.which("sbatch")
+    sbatch = find_tool("sbatch", scope="path")
     if not sbatch:
         print("Error: sbatch not found. Is SLURM installed?", file=sys.stderr)
         return 1

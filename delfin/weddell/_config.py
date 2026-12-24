@@ -39,7 +39,7 @@ variables so that no path is ever written into the code:
 from __future__ import annotations
 
 import os
-import shutil
+from delfin.tool_registry import find_tool
 
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 _DETECTORS_DIR = os.path.join(_PKG_DIR, "detectors")
@@ -185,7 +185,7 @@ def xtb_binary() -> str | None:
     v = _env("WEDDELL_XTB")
     if v:
         return v
-    return shutil.which("xtb")
+    return find_tool("xtb", scope="path")
 
 
 def fragment_index() -> str | None:

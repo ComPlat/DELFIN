@@ -41,9 +41,9 @@ def run_genarris_cli(
     -------
     subprocess.CompletedProcess
     """
-    from shutil import which
+    from delfin.tool_registry import find_tool
 
-    gnrs_bin = which("gnrs")
+    gnrs_bin = find_tool("gnrs", scope="path")
     if gnrs_bin is None:
         from delfin.csp_tools import get_csp_tools_root
 
@@ -57,7 +57,7 @@ def run_genarris_cli(
                 provide("gnrs")
             except Exception:
                 pass
-        gnrs_bin = which("gnrs") or (str(candidate) if candidate.is_file() else None)
+        gnrs_bin = find_tool("gnrs", scope="path") or (str(candidate) if candidate.is_file() else None)
         if gnrs_bin is None:
             raise FileNotFoundError(
                 "gnrs not found, and Genarris could not be installed. "

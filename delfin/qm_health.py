@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
+from delfin.tool_registry import find_tool as _find_program
 import subprocess
 import threading
 import tempfile
@@ -315,9 +316,9 @@ def find_tool(name: str) -> Dict[str, Any]:
         # --gxtb and is resolved as xtb-gxtb. Finding the wrong one here would
         # report the wrong program healthy.
         try:
-            from delfin.dashboard.gfn_optimize import find_gxtb
+            from delfin.gxtb import discover
 
-            found = find_gxtb()
+            found = discover()
             if found:
                 return {'path': str(found), 'source': 'qm_tools', 'dangling': ''}
         except Exception:
@@ -332,7 +333,7 @@ def find_tool(name: str) -> Dict[str, Any]:
     except Exception:
         resolved = None
     if not path:
-        found = shutil.which(name)
+        found = _find_program(name, scope="path")
         if found:
             path, source = found, 'PATH'
     dangling = ''
@@ -600,7 +601,7 @@ def repair_command(name: str, action: str) -> Optional[List[str]]:
             return None
     if action == 'relink':
         where = find_tool(name)
-        target = where['path'] or shutil.which(name)
+        target = where['path'] or _find_program(name, scope="path")
         if not target:
             return None
         try:
@@ -702,7 +703,7 @@ def _blocker_has_gone(name: str) -> bool:
         candidate = os.environ.get(place, '')
         if candidate and os.access(candidate, os.X_OK):
             return True
-    if shutil.which('micromamba') or shutil.which('conda'):
+    if _find_program('micromamba', scope="path") or _find_program('conda', scope="path"):
         return True
     home = Path.home()
     for candidate in (Path(os.environ.get('MAMBA_ROOT_PREFIX',

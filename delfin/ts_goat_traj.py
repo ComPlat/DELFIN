@@ -25,6 +25,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 
 @dataclass
@@ -252,7 +253,7 @@ def generate_vibration_trajectory(
             return result
 
     # 2. generate with orca_pltvib in the cache directory
-    binary = pltvib or shutil.which("orca_pltvib")
+    binary = pltvib or find_tool("orca_pltvib", scope="path")
     if not binary:
         return TrajectoryResult(
             error="orca_pltvib not found in PATH -- cannot generate a "

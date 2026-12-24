@@ -1776,6 +1776,11 @@ def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch
             return _o(target_dir)
         return test_root
 
+    # The originals ride along, so ``tool_shadow.reveal_host_qm_tools()``
+    # can undo this redirect from inside a test (the marker's job, asked
+    # for in the test body instead of above it).
+    _user_root.delfin_original = original
+    _user_dir.delfin_original = original_dir
     monkeypatch.setattr(qm_runtime, "get_user_qm_tools_root", _user_root)
     monkeypatch.setattr(runtime_setup, "get_user_qm_tools_dir", _user_dir)
     qm_runtime.clear_resolver_cache()
@@ -1794,6 +1799,67 @@ def qm_tools_root(tmp_path, _the_host_qm_tools_root_stays_out_of_the_test):
     root = tmp_path / "qm_tools_root"
     (root / "bin").mkdir(parents=True, exist_ok=True)
     return root
+
+
+class _ToolShadow:
+    """Hide a program, stand one in, or reveal the host's tool root.
+
+    One mechanism for every lookup: ``delfin.tool_registry``'s shadow is
+    asked first by ``find_tool`` in both scopes and by
+    ``qm_runtime.resolve_tool`` (so ``find_tool_executable``, ``run_tool``
+    and every finder built on them see it too), whatever the host has on
+    PATH, in /opt or in a module.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        self._mp = monkeypatch
+        self._dir = tmp_path / "tool_stand_ins"
+
+    def _set(self, name, value):
+        from delfin import qm_runtime, tool_registry
+
+        self._mp.setitem(tool_registry._SHADOW, tool_registry._key(name), value)
+        qm_runtime.clear_resolver_cache()
+
+    def hide(self, *names):
+        """Every lookup of these names answers "not found"."""
+        for name in names:
+            self._set(name, None)
+
+    def stand_in(self, name, script="#!/bin/sh\nexit 0\n"):
+        """An executable stand-in that every lookup of *name* answers."""
+        import os
+
+        self._dir.mkdir(parents=True, exist_ok=True)
+        exe = self._dir / str(name).replace("/", "_")
+        exe.write_text(script)
+        exe.chmod(0o755)
+        self._set(name, os.fspath(exe))
+        return exe
+
+    def reveal_host_qm_tools(self):
+        """The host's ~/.delfin/qm_tools again, as ``real_qm_tools_root`` gives."""
+        from delfin import qm_runtime, runtime_setup
+
+        for module, attr in ((qm_runtime, "get_user_qm_tools_root"),
+                             (runtime_setup, "get_user_qm_tools_dir")):
+            current = getattr(module, attr)
+            self._mp.setattr(module, attr,
+                             getattr(current, "delfin_original", current))
+        qm_runtime.clear_resolver_cache()
+
+
+@pytest.fixture
+def tool_shadow(monkeypatch, tmp_path, _the_host_qm_tools_root_stays_out_of_the_test):
+    """Hide or stand in any external program for this test only.
+
+    ``tool_shadow.hide("orca")``, ``tool_shadow.stand_in("xtb", script)``,
+    ``tool_shadow.reveal_host_qm_tools()``. Undone at the end of the test.
+    """
+    yield _ToolShadow(monkeypatch, tmp_path)
+    from delfin import qm_runtime
+
+    qm_runtime.clear_resolver_cache()
 
 
 # ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 #: The pinned simplex-chat release and its digests (scripts/pi/pi_messenger.sh;
 #: test_the_messenger_runs_without_root keeps the two copies equal).
@@ -190,7 +191,7 @@ def setup(argv, *, out=print, run=subprocess.run, spawn=_spawn, ask=input) -> in
     if not args.accept_loopback_risk:
         out(RISK)
         return 2
-    binary = args.simplex_chat or shutil.which("simplex-chat") or ""
+    binary = args.simplex_chat or find_tool("simplex-chat", scope="path") or ""
     if not binary or not Path(binary).is_file():
         out(f"simplex-chat {SIMPLEX_VERSION} not found. Download the build for this machine from "
             f"github.com/simplex-chat/simplex-chat/releases/tag/{SIMPLEX_VERSION} and pass "

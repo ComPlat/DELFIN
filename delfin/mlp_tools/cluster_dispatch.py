@@ -20,7 +20,7 @@ Submission discipline:
 from __future__ import annotations
 
 import os
-import shutil
+from delfin.tool_registry import find_tool
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +45,7 @@ class JobCapExceeded(RuntimeError):
 
 def slurm_available() -> bool:
     """True when this host can talk to a Slurm controller."""
-    return bool(shutil.which("sbatch")) and bool(shutil.which("squeue"))
+    return bool(find_tool("sbatch", scope="path")) and bool(find_tool("squeue", scope="path"))
 
 
 @dataclass

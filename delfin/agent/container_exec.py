@@ -60,11 +60,11 @@ whose setting is not ``container``.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 RUNTIMES = ("apptainer", "singularity", "podman", "docker")
 _APPTAINER = ("apptainer", "singularity")
@@ -161,7 +161,7 @@ def choose() -> Choice:
                          f"one of auto, {', '.join(RUNTIMES)}")
         return _CHOICE
     names = RUNTIMES if pref == "auto" else (pref,)
-    found = [(n, shutil.which(n)) for n in names]
+    found = [(n, find_tool(n, scope="path")) for n in names]
     found = [(n, b) for n, b in found if b]
     if not found:
         what = ", ".join(names)

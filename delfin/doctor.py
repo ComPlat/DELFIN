@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from delfin.agent import provider_table as _provider_table
+from delfin.tool_registry import find_tool, tool_not_found_message
 
 __all__ = [
     "CheckResult",
@@ -94,9 +94,9 @@ def _probe(binary: str, args: list[str]) -> tuple[str | None, str | None]:
     Returns ``(None, reason)`` when the binary is not on PATH or the
     probe fails.  No network is involved — ``--version`` is local.
     """
-    path = shutil.which(binary)
+    path = find_tool(binary, scope="path")
     if path is None:
-        return None, f"{binary} not found on PATH"
+        return None, tool_not_found_message(binary, scope="path")
     try:
         proc = subprocess.run(
             [path, *args],

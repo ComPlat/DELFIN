@@ -20,6 +20,7 @@ import signal
 import subprocess
 
 from delfin.inbound_guard import guarded
+from delfin.tool_registry import find_tool
 import tempfile
 from contextlib import contextmanager
 
@@ -56,7 +57,7 @@ def find_orca() -> str | None:
     env = os.environ.get("ORCA_BINARY")
     if env:
         return env
-    found = shutil.which("orca")
+    found = find_tool("orca", scope="path")
     if found:
         return found
     candidates = sorted(glob.glob("/opt/orca*/orca"))

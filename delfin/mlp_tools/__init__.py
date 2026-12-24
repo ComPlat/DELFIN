@@ -311,8 +311,8 @@ def collect_mlp_summary() -> dict:
 
     gpu_partition = ""
     try:
-        import shutil
-        if shutil.which("sinfo"):
+        from delfin.tool_registry import find_tool
+        if find_tool("sinfo", scope="path"):
             # Routed through delfin.scheduler_client (throttled + cached);
             # the direct-call guard forbids a scheduler command run anywhere
             # else.  Kind is derived from argv, not spelled at the call site.

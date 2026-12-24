@@ -76,6 +76,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 BUN_VERSION = "1.4.3"
 
@@ -135,7 +136,7 @@ def _executable(path: Path) -> bool:
 def find_bun() -> Path | None:
     """A Bun to run the window with: one on PATH, Bun's own place
     (``~/.bun/bin``), or the one this setup installs -- in that order."""
-    on_path = shutil.which("bun")
+    on_path = find_tool("bun", scope="path")
     for candidate in (on_path, Path.home() / ".bun" / "bin" / "bun", pinned_bun_path()):
         if candidate and _executable(Path(candidate)):
             return Path(candidate)

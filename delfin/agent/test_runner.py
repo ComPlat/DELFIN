@@ -34,6 +34,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Optional
+from delfin.tool_registry import find_tool
 
 
 _DEFAULT_TIMEOUT_S = 300
@@ -313,7 +314,7 @@ def run_tests(
     if _refusal is not None:
         return _refusal
     py = python or sys.executable
-    if not Path(py).is_file() and shutil.which(py) is None:
+    if not Path(py).is_file() and find_tool(py, scope="path") is None:
         return {
             "status": "error", "framework": "pytest",
             "error": f"python interpreter not found: {py}",

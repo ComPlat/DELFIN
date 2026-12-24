@@ -22,7 +22,7 @@ The install **policy** is per tool:
 from __future__ import annotations
 
 import importlib.util
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,7 +143,7 @@ class CapabilityReadiness:
 
 
 def _binary_available(name: str) -> Tuple[bool, str]:
-    found = shutil.which(name)
+    found = find_tool(name, scope="path")
     if found:
         return True, found
     # Best-effort: a binary staged under the packaged qm_tools bin dir.

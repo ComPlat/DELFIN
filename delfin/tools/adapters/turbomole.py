@@ -22,7 +22,7 @@ Physical-realism contract (reviewer findings F1-F4, wave 21 TM1):
 
 from __future__ import annotations
 
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import time
 from pathlib import Path
@@ -84,7 +84,7 @@ def _run_tm_command(argv: List[str], work_dir: Path, cores: int,
     env["PARNODES"] = str(cores)
     env["OMP_NUM_THREADS"] = str(cores)
 
-    if shutil.which(argv[0]) is None:
+    if find_tool(argv[0], scope="path") is None:
         return subprocess.CompletedProcess(
             argv, 127, "",
             f"{argv[0]}: not found in PATH (Turbomole is license-restricted "
@@ -99,7 +99,7 @@ def _setup_coord(geometry: Path, work_dir: Path) -> Path:
     """Convert XYZ to Turbomole coord format."""
     coord_path = work_dir / "coord"
     # Use x2t if available, else manual conversion
-    x2t = shutil.which("x2t")
+    x2t = find_tool("x2t", scope="path")
     if x2t:
         result = subprocess.run(
             [x2t, str(geometry)], cwd=work_dir,
@@ -155,7 +155,7 @@ def _setup_control(work_dir: Path, **kwargs: Any) -> None:
     charge = kwargs.get("charge", 0)
     mult = kwargs.get("mult", 1)
     cores = kwargs.get("cores", 1)
-    define = shutil.which("define")
+    define = find_tool("define", scope="path")
     ri = bool(kwargs.get("ri", True))
     if define:
         # Use define with input script. The FIRST TWO answers must be

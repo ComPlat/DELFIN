@@ -1998,14 +1998,14 @@ def orca_missing_for_optimise(optimise: Optional[str], method: Optional[str]) ->
     own program.  Without ORCA each of those runs fails on its own and the
     funnel ends with "ranked nothing"; asked before anything is built, the
     answer names the program and where DELFIN looked for it.  The lookup is
-    the one ``run_orca`` uses (``qm_runtime.find_tool_executable``).
+    the one ``run_orca`` uses (the registry scope of ``tool_registry.find_tool``).
     """
     if str(optimise or "xtb").strip().lower() == "none":
         return None
     if str(method or "").strip().lower() == "gxtb":
         return None
-    from delfin.qm_runtime import find_tool_executable, where_tool_is_looked_for
-    if find_tool_executable("orca"):
+    from delfin.tool_registry import find_tool, where_tool_is_looked_for
+    if find_tool("orca"):
         return None
     return (f"MANTA_OPT={str(optimise or 'xtb').strip().lower()} optimises every frame with "
             f"{method} through ORCA, and no ORCA was found. Looked in: "

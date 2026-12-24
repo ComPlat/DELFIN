@@ -36,12 +36,13 @@ import json
 import os
 import platform
 import re
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+from delfin.tool_registry import find_tool
 
 #: A version in an engine's own words: "Program Version 6.1.1",
 #: "xtb version 6.7.1 (edcfbbe)", "Version 3.0.2, Sun, 25 August".
@@ -107,7 +108,7 @@ def _environment(unresolved: list[str]) -> dict[str, Any]:
         "engines": {},
     }
     for name in _ENGINES:
-        found = shutil.which(name)
+        found = find_tool(name, scope="path")
         if not found:
             out["engines"][name] = None
             continue

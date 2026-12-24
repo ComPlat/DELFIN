@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
 import socket
 import subprocess
 import sys
@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from delfin.agent import proc_identity
+from delfin.tool_registry import find_tool
 
 #: Where the running dashboard leaves its note, when nothing redirects it.
 #: One file: a machine runs one dashboard per user, and a second one would
@@ -433,7 +434,7 @@ def run_attach(record: dict) -> int:
     host = str(record.get("host") or "")
     here = socket.gethostname()
     if host and host != here:
-        if not shutil.which("ssh"):
+        if not find_tool("ssh", scope="path"):
             print("ssh is not installed here; cannot reach "
                   f"{host} from this machine.")
             return 1
@@ -443,7 +444,7 @@ def run_attach(record: dict) -> int:
             argv += ["-L", f"{port}:localhost:{port}"]
         argv += [host, "tmux", "attach", "-t", session]
     else:
-        if not shutil.which("tmux"):
+        if not find_tool("tmux", scope="path"):
             print("tmux is not installed here; cannot attach to "
                   f"{session!r}.")
             return 1

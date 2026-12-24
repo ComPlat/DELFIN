@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -160,7 +160,7 @@ def _run(cmd: list, cwd: Path,
     findings): its first stderr line becomes the note, so a refused rule
     or a broken configuration reads as "unavailable", never as a clean
     file."""
-    if shutil.which(cmd[0]) is None:
+    if find_tool(cmd[0], scope="path") is None:
         return None, f"diagnostics unavailable: {cmd[0]} not found"
     try:
         proc = subprocess.run(

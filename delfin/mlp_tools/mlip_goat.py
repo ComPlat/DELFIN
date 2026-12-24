@@ -26,7 +26,7 @@ multiple of 4, ORCA's rule).
 
 from __future__ import annotations
 
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 from dataclasses import dataclass
 from typing import Optional
@@ -55,7 +55,7 @@ DEFAULT_GPU_GIB = 40.0
 
 def gpu_status() -> dict:
     """``{name, total_gib, used_gib}`` of the first visible GPU (nvidia-smi), or {}."""
-    exe = shutil.which("nvidia-smi")
+    exe = find_tool("nvidia-smi", scope="path")
     if not exe:
         return {}
     try:

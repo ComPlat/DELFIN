@@ -373,8 +373,8 @@ def _submit(argv: list[str], folder: Path, jdir: Path, env: dict) -> str:
     script in the job's own folder, every word shell-quoted: the task text
     is data there as it is in argv."""
     from delfin.hpc_guard import job_settings
-    import shutil
-    if not shutil.which(SBATCH):
+    from delfin.tool_registry import find_tool
+    if not find_tool(SBATCH, scope="path"):
         raise Refused("this is a cluster login node, and sbatch is not on PATH: "
                       "tasks cannot be sent to a compute node from here")
     job = job_settings()

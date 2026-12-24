@@ -57,10 +57,10 @@ that cannot tell 0.0 eV from "did not run" will select on the sentinel.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
+from delfin.tool_registry import find_tool
 from delfin.tools._registry import get as get_adapter
 from delfin.tools._types import StepResult, StepStatus
 
@@ -253,7 +253,7 @@ class XtbOracle:
         if self._resolve_runner() is None:
             return ("no xTB measurement available: the xtb_sp building block "
                     "is not registered on this installation")
-        if self._runner is None and shutil.which("xtb") is None:
+        if self._runner is None and find_tool("xtb", scope="path") is None:
             return "xTB is not installed: xtb is not on PATH"
         return ""
 
@@ -307,7 +307,7 @@ class XtbOracle:
                 property_name=self.property_name,
             )
 
-        if self._runner is None and shutil.which("xtb") is None:
+        if self._runner is None and find_tool("xtb", scope="path") is None:
             # The real adapter would answer FAILED here (its own guard is this
             # same check).  Asking first keeps the seam's promise without
             # depending on how the runner words it -- and costs nothing, since

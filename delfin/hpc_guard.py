@@ -38,13 +38,14 @@ import json
 import os
 import re
 import shlex
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
 import signal
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
+from delfin.tool_registry import find_tool
 
 #: Cores DELFIN's own processes of this user may keep busy on a login node,
 #: together. The person's editor, shell and other programs are not DELFIN's
@@ -203,7 +204,7 @@ def run_on_compute_node(argv: Sequence[str], what: str, *,
     belongs in an sbatch job, not in a blocking interactive step."""
     if not on_login_node(env):
         return
-    if not isatty() or not shutil.which(_SRUN):
+    if not isatty() or not find_tool(_SRUN, scope="path"):
         exit_on_login_node(what, "submit it with sbatch", env=env)
         return
     cmd = compute_node_argv(list(argv))

@@ -39,6 +39,7 @@ import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional
+from delfin.tool_registry import find_tool
 
 CHECKABLE_SUFFIXES = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".html", ".htm", ".json", ".sh", ".bash",
@@ -71,7 +72,7 @@ def _node_message(out: str) -> str:
 
 
 def _node() -> str:
-    return shutil.which("node") or ""
+    return find_tool("node", scope="path") or ""
 
 
 def _check_py(path: Path) -> str:

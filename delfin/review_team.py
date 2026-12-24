@@ -75,6 +75,7 @@ from typing import Any
 
 from delfin import review as rv
 from delfin.agent import safe_git
+from delfin.tool_registry import find_tool
 
 ASSIGNMENT_NAME = 'assignment.json'
 SET_ARCHIVE_NAME = 'structures.xyz.gz'
@@ -1410,7 +1411,7 @@ def _repo_top(repo) -> Path:
 
 def _gh_login(run) -> str:
     """The GitHub account gh is logged in with ('' when unknown)."""
-    if shutil.which('gh') is None:
+    if find_tool('gh', scope="path") is None:
         return ''
     res = run(['gh', 'api', 'user', '-q', '.login'])
     return res.stdout.strip() if res.returncode == 0 else ''
@@ -1494,7 +1495,7 @@ def _send(repo: Path, rel: str, data: dict[str, Any], *, token: str, name: str,
         out['next'] = (f'not pushed; push with: git -C {repo} push {remote} {branch}, '
                        f'then open a pull request into {upstream} {base}.' + note)
         return out
-    has_gh = shutil.which('gh') is not None
+    has_gh = find_tool('gh', scope="path") is not None
     head_owner = ''
     push_remote = remote
     if has_gh:

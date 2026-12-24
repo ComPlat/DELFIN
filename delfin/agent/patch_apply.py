@@ -25,7 +25,7 @@ this apply cleanly?" dry runs.
 from __future__ import annotations
 
 import re
-import shutil
+from delfin.tool_registry import find_tool
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -40,7 +40,7 @@ _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def _git_available() -> bool:
-    return shutil.which("git") is not None
+    return find_tool("git", scope="path") is not None
 
 
 def _is_git_repo(path: Path) -> bool:

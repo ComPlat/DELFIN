@@ -26,28 +26,10 @@ except ImportError:  # pragma: no cover - optional dependency
 
 
 def _orca_plot_binary() -> Optional[str]:
-    """Return a usable orca_plot executable if present."""
-    direct = shutil.which("orca_plot")
-    if direct:
-        return direct
-    env_candidates = (
-        os.getenv("ORCA_PLOT"),
-        os.getenv("ORCA_DIR"),
-        os.getenv("ORCA_PATH"),
-        os.getenv("ORCA_ROOT"),
-        os.getenv("ORCA_HOME"),
-    )
-    for candidate in env_candidates:
-        if not candidate:
-            continue
-        base = Path(candidate).expanduser()
-        path = base if base.name == "orca_plot" else base / "orca_plot"
-        if path.exists():
-            return str(path)
-    fallback = Path("/opt/orca/orca_plot")
-    if fallback.exists():
-        return str(fallback)
-    return None
+    """The orca_plot executable, found the one way the ESP report finds it."""
+    from delfin.reporting.esp_report import _orca_plot_binary as _find
+
+    return _find()
 
 
 def _translate_state(orca_state: str) -> str:

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import enum
 import importlib.util
-import shutil
+from delfin.tool_registry import find_tool
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -130,7 +130,7 @@ def _unresolved_placeholders(kwargs: Dict[str, Any]) -> List[str]:
 def _check_binaries_and_python(contract) -> List[str]:
     msgs: List[str] = []
     for b in sorted(contract.requires_binaries):
-        if shutil.which(b) is None:
+        if find_tool(b, scope="path") is None:
             msgs.append(f"binary not found on PATH: {b!r} (may exist on run host)")
     for m in sorted(contract.requires_python):
         try:
