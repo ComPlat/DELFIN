@@ -32,10 +32,16 @@
   status: built
   used_in: [README.md]
   text: |-
-    34 computational backends behind one interface, each returning a standard ASE `Calculator`:
+    34 computational backends are registered behind one interface; 31 of them return a standard ASE `Calculator`, and `openmolcas`, `molpro` and `openmm` raise `NotImplementedError` with installation advice instead:
   evidence:
     - file: "delfin/calculators.py"
       match: "_FACTORIES = {"
+    - file: "delfin/calculators.py"
+      match: "OpenMolcas ASE calculator is not yet available."
+    - file: "delfin/calculators.py"
+      match: "Molpro ASE calculator requires the molpro-python interface."
+    - file: "delfin/calculators.py"
+      match: "OpenMM ASE calculator requires setup via openmmml."
     - file: "delfin/calculators.py"
       match: "def create_calculator(backend: str, **kwargs) -> Calculator:"
 
@@ -67,9 +73,13 @@
   status: built
   used_in: [README.md]
   text: |-
-    A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.
+    A model that cannot call tools is not offered any: the dashboard names the problem when the session starts and suggests tool-capable models, and the session runs as plain chat, because every non-trivial action is a tool call.
   evidence:
     - test: "tests/test_model_capabilities.py::test_preflight_no_tool_support_blocks"
+    - file: "delfin/dashboard/tab_agent.py"
+      match: "_pf_ok, _pf_msg = _preflight(provider, model, _pf_base)"
+    - file: "delfin/agent/api_client.py"
+      match: "_caps is not None and not _caps.supports_tools)"
 
 - id: agent.weak-model-slim
   status: built

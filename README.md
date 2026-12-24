@@ -266,7 +266,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
+| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -400,7 +400,7 @@ A structure with an imaginary frequency is not a minimum, and rate constants com
 
 ### ML potentials and the calculator factory
 
-<!-- claim:calculators.backends -->34 computational backends behind one interface, each returning a standard ASE `Calculator`:<!-- /claim -->
+<!-- claim:calculators.backends -->34 computational backends are registered behind one interface; 31 of them return a standard ASE `Calculator`, and `openmolcas`, `molpro` and `openmm` raise `NotImplementedError` with installation advice instead:<!-- /claim -->
 
 ```python
 from delfin.calculators import create_calculator
@@ -521,7 +521,7 @@ MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal
 
 ## ⚙️ Configuration (CONTROL.txt)
 
-DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define` writes a fully commented template with every key and its default; the groups below are the ones you touch most.
+DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define` writes a commented template of the keys most runs set, each with its default; further keys (for example `IMAG_option` or `GUPPY_RUNS`) are read when present and are described in the [User Manual](docs/USER_MANUAL.md). The groups below are the ones you touch most.
 
 ### Workflow control
 * `method = OCCUPIER | classic | manually` (leave empty for ESD-only runs)
@@ -598,7 +598,7 @@ A mode decides which role prompt and which surface the agent gets:
 
 ### Works with any tool-capable model
 
-The agent is provider-agnostic. <!-- claim:agent.model-without-tools-refused -->A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.<!-- /claim -->
+The agent is provider-agnostic. <!-- claim:agent.model-without-tools-refused -->A model that cannot call tools is not offered any: the dashboard names the problem when the session starts and suggests tool-capable models, and the session runs as plain chat, because every non-trivial action is a tool call.<!-- /claim -->
 
 | Provider | Primary backend | Notes |
 |----------|------------------|-------|
@@ -623,7 +623,7 @@ DELFIN's workflows (ORCA, xTB, CREST and the other engines) run on your machines
 | CLI terminal panel (`delfin-voila --agent-terminal COMMAND`) | the browser loads xterm.js from `cdn.jsdelivr.net` (pinned version, SRI hash); the CLI it runs talks to its own provider | not available; no local copy of xterm.js is supported yet |
 | Diagrams in the agent chat | mermaid from `cdn.jsdelivr.net` (pinned version, SRI hash), fetched only when a diagram appears | place `mermaid.min.js` in `delfin/dashboard/static/`; without it the diagram is shown as source text |
 | 3D structure viewers | none: the bundled `delfin/dashboard/static/3Dmol-min.js` is loaded at start, and no viewer fetches a copy from elsewhere (the page's Content-Security-Policy would refuse it) | works with the bundled copy |
-| Ketcher editor, xtb and g-xTB installers | GitHub, once, on first use and after confirmation (Ketcher and every binary or source archive an installer fetches itself: one pinned version, refused unless its SHA-256 matches; packages installed through conda or pip: see docs/RELEASING.md) | install on a machine with network access and copy the files |
+| Ketcher editor, xtb and g-xTB installers | GitHub, once: Ketcher on first use after confirmation; xtb or g-xTB without asking when a GFN method needs it and it is missing or broken (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches this off) (Ketcher and every binary or source archive an installer fetches itself: one pinned version, refused unless its SHA-256 matches; packages installed through conda or pip: see docs/RELEASING.md) | install on a machine with network access and copy the files |
 
 ### Subagents
 
@@ -675,7 +675,7 @@ when a member fails is described in
 
 - **Built-in tools**: read/edit/write files, grep, bash with long-running background jobs (isolation as below), code navigation, test runner, notebooks, documents and spreadsheets, web search and fetch, task tracking, scheduling, git worktrees, delegation, plus DELFIN-specific calculation and manual search.
 - **MCP (Model Context Protocol)**: connect external MCP servers over stdio or Streamable HTTP — their tools, resources and prompts join the agent's surface (configured in `~/.delfin/mcp_servers.json`). A tool reached through MCP runs in a process DELFIN did not launch a command line for, so the shell sandbox is not around it: give a stdio server `"roots": [...]` (read-write) or `"read_roots": [...]` (read-only) and it starts inside a namespace holding only those paths. Servers that declare neither run uncontained, and the startup banner, `/mcp` and `delfin-agent doctor` all say so. DELFIN's own servers can take their roots from your settings instead — `agent.mcp_isolation: "builtin"` binds the calculations, office, workspace and state folders read-write and the archive and runtime trees read-only; it is off by default because the roots are inferred.
-- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
+- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` starts in `default` instead, with a notice, attended or not, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
 - **Dashboard CLI-backend runner**: the dashboard's approval of a CLI-backend `Bash` call goes through a separate runner (`delfin/agent/sandbox.py`, `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`). `auto` uses bubblewrap or firejail where available, else `allowlist`. `allowlist` is a command allow-list, not a sandbox: it admits `python`, `awk`, `sed`, `find` and `tee`, which can run any program; `git` and `pip` pass only with a read-only sub-command, in every spelling (`pip3`, `python -m pip`), and `env`, `nohup` and `xargs` are judged by the command they run. In that mode the command runs under Landlock (writes only in the repository) where the kernel has it, with the network denied unless `DELFIN_AGENT_SANDBOX_NETWORK=1`: fully where seccomp user notification exists (`net=off`), TCP only on Landlock ABI 4 (`net=off-tcp`), and not at all on older kernels (`net=open`). Where the kernel has no Landlock the command runs unconfined. The line printed for each approved command names what was applied (`mode=…, fs=…, net=…`) and what is missing.
 - **Security model**: what the containment protects, against whom, what each layer guarantees on which host and the residual risks are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md); vulnerabilities are reported privately as described in [SECURITY.md](SECURITY.md).
 - **Permission modes**: `plan` (read-only) · `default` (destructive actions ask) · `diff_approval` (writes stage a diff for `/approve`) · `acceptEdits` (writes allowed, bash still asks) · `bypassPermissions` (no prompts; the deny lists and, where the host has one, the isolation layer still apply). Per-pattern allow-list rules can be remembered across sessions. Files that define the agent's own permissions always require confirmation, in every mode.
@@ -695,7 +695,7 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. Fourteen skills ship with DELFIN, among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. 72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
 
 ### Memory and sessions
 
@@ -837,7 +837,7 @@ delfin/
   gibbs_profile/           # Gibbs free-energy profile from finished outputs (dG, span, selectivity)
 
   # ── Structure generation ──
-  manta/                   # the coordination-structure engine (~120 modules)
+  manta/                   # the coordination-structure engine (~140 modules)
   weddell/                 # the structure judge (WEDDELL): realism, completeness, crystal-anchored checks
   crystaltables/           # the crystal-tables folder (MANTA, WEDDELL, ranking) and the COD ranking table
   cluster_bench/           # batch construction runs on a Slurm cluster
@@ -869,7 +869,7 @@ delfin/
   runtime_setup.py         # auto-detection of external programs
 
   # ── Tool integrations ──
-  tools/                   # step and pipeline system, 25 adapters, mcp_server.py
+  tools/                   # step and pipeline system, 72 step adapters, mcp_server.py
   mlp_tools/               # ML potentials (ANI-2x, MACE, CHGNet, M3GNet, …)
   ai_tools/                # AI/ML tool registry (25 tools across 9 categories)
   analysis_tools/          # cclib, Packmol, Multiwfn, CENSO, morfeus wrappers
