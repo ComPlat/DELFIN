@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # CASSCF setup
 > Set up a CASSCF/NEVPT2 calculation with a justified active space — every keyword grounded in the manual.

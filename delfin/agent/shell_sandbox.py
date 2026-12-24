@@ -415,7 +415,7 @@ def _refusal_argv(reason: str) -> list[str]:
 
 
 def _landlock_argv(plain: list[str], perms, extra_write=(), *,
-                   strict: bool = False) -> list[str]:
+                   strict: bool = False, git_reach=None) -> list[str]:
     """``plain`` under Landlock: writes only in the workspace roots, a
     private temp directory and /dev; the home credential locations
     unreadable. The helper refuses to run the command if the policy
@@ -426,9 +426,12 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     except Exception:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
+    # A swarm member writes only its own part of the shared git directory
+    # (``git_reach``, api_client._member_git_reach); its siblings' refs
+    # cannot be held here.
     argv = [sys.executable, "-I", str(Path(_ll.__file__).resolve())]
     write_roots = (list(roots) + [str(Path(p).resolve()) for p in extra_write]
-                   + git_roots)
+                   + (git_roots if git_reach is None else git_reach[0]))
     for r in write_roots:
         argv += ["--write", r]
     for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
@@ -448,7 +451,8 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     # carve a subpath out of a writable tree without also blocking the new
     # files git creates beside it (index.lock, config.lock), so on a
     # Landlock-only host the shell-command hook deny (_bash_denied_path) is
-    # what stops a planted hook.
+    # what stops a planted hook -- except for a swarm member, whose write
+    # roots never include the common directory (``git_reach`` above).
     # strict: where not even a filter can keep the command from the user's
     # sessions (tmux, the SSH agent, systemd), a locked or forced isolation
     # refuses the command; an unattended run proceeds on Landlock alone.

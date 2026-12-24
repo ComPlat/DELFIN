@@ -27,6 +27,8 @@ from typing import Any, Callable, Generator, Optional
 from . import german as _german
 from . import go_ahead as _ga
 from . import inline_payload as _inline_payload
+# The lab names, from the module that implements them.
+from . import lab_tools_registry as _lab_registry
 from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
@@ -958,7 +960,7 @@ class APIClient(_BaseClient):
         except ImportError:
             _auto_install("anthropic", "anthropic>=0.40")
             import anthropic  # noqa: F401
-        from .credentials import load_credential as _load_cred_anth
+        from .credential_read import read_credential as _load_cred_anth
         resolved_key = api_key or _load_cred_anth("ANTHROPIC_API_KEY")
         if not resolved_key:
             raise ValueError(
@@ -8744,9 +8746,8 @@ _PLAN_READONLY_TOOLS: frozenset[str] = frozenset({
     # Planning itself
     "task_create", "task_update", "task_adopt", "exit_plan_mode",
     "ask_user_question", "report_verdict", "skill",
-    # Lab: reading, the dry run, and the emergency stop. A stop is never
-    # refused for the mode; it only moves devices toward their safe state.
-    "lab_devices", "lab_read", "lab_plan_check", "lab_estop",
+    # Lab: the reports from delfin.lab.tools (reading, and the stop).
+    *_lab_registry.REPORTING_TOOLS,
 })
 
 # What plan mode may run THROUGH AN MCP SERVER. The native list above plus
@@ -8876,10 +8877,9 @@ _ROLES_WITHOUT_A_TOOL_LIMIT: dict[str, str] = {
 #: which is a separate and smaller question: if that classification is
 #: right they belong below, and if it is wrong the fix is there and not
 #: a second opinion here.
-_HARDWARE_REPORTING_TOOLS: frozenset[str] = frozenset({
-    "lab_read", "lab_devices", "lab_plan_check",
-    "cluster_read", "cluster_status", "cluster_fetch",
-})
+_HARDWARE_REPORTING_TOOLS: frozenset[str] = (
+    _lab_registry.ROLE_REPORTING_TOOLS
+    | frozenset({"cluster_read", "cluster_status", "cluster_fetch"}))
 
 #: Tools that act OUTSIDE the working tree: they start calculations,
 #: submit to a cluster, move a lab device or send a message. Named
@@ -13154,10 +13154,7 @@ _SUBAGENT_SPAWN_TOOL_NAMES: frozenset[str] = frozenset({
 
 # Lab device control (delfin/lab). Executable only where the installation
 # has a lab manifest; the executor answers the same in its own refusal.
-_LAB_TOOL_NAMES: frozenset[str] = frozenset({
-    "lab_devices", "lab_read", "lab_set", "lab_plan_check", "lab_estop",
-    "lab_run",
-})
+_LAB_TOOL_NAMES: frozenset[str] = _lab_registry.TOOLS
 
 
 def _lab_configured() -> bool:
@@ -19122,6 +19119,9 @@ class _DocToolExecutor:
 
     _AUDITED_TOOLS = frozenset({
         "write_file", "edit_file", "multi_edit", "publish_report",
+        # Lab device writes move hardware outside the working tree; the one
+        # list in delfin.lab.tools decides which lab tool is a write.
+        *_lab_registry.DEVICE_WRITE_TOOLS,
         "bash", "bash_background", "bash_kill",
         "notebook_edit", "apply_patch",
         # Document writes change user files like any other write, so they
@@ -19217,6 +19217,8 @@ class _DocToolExecutor:
         if not cwd and name in ("bash", "bash_background"):
             cwd = str(getattr(self, "_last_run_cwd", "") or "")
         extra: dict[str, Any] = {"cwd": cwd} if cwd else {}
+        if name in _lab_registry.DEVICE_WRITE_TOOLS:   # no path: the device
+            extra["path"] = _lab_registry.target(arguments)
         # The workspace the call was made in, absolute. list_changes_made
         # filters on it exactly; without it a record of ours and one from
         # another workspace with the same relative path were the same
@@ -19776,14 +19778,13 @@ class _DocToolExecutor:
         if name in ("orca_explain", "orca_check_input", "workflow_candidates"):
             return self._execute_orca_knowledge(name, arguments)
 
-        # Lab device control: delfin.lab.tools hands every call to the
-        # safety kernel. The permission mode is deliberately not passed on.
-        # lab_run hands a whole workflow to the coordinator; every step of
-        # it still reaches a device through an edge's own kernel.
-        if name in ("lab_devices", "lab_read", "lab_set", "lab_plan_check",
-                    "lab_estop", "lab_run"):
-            from delfin.lab import tools as _lab_tools
-            return _lab_tools.execute(name, arguments, permissions)
+        # Lab device control. Every call goes through the registry: the
+        # side-effect gate answers first (no native counterpart exists to
+        # remap a lab write onto, so the person is the gate), then
+        # delfin.lab.tools hands it to the safety kernel, which answers every
+        # refusal of its own. Before this, lab_set reached a device unasked.
+        if name in _LAB_TOOL_NAMES:
+            return _lab_registry.execute(name, arguments, permissions, self)
 
         if name == "remember_permission":
             if permissions is None:
@@ -21411,17 +21412,17 @@ class _DocToolExecutor:
             return json.dumps({"error": "name (slug or filename) is required"})
         root = perms.workspace if perms is not None else self._repo_root()
         try:
-            from .memory_store import delete_typed_memory
-            deleted = delete_typed_memory(root, name, scope="all")
+            from .memory_guard import forget_typed_memory
+            result = forget_typed_memory(root, name, scope="all")
         except Exception as exc:
             return json.dumps({"error": f"could not delete memory: {exc}"})
-        if deleted is None:
+        if not result.removed:
             return json.dumps({"error": (
                 f"no memory named '{name}' — list current names via the "
                 "recalled External Memory block or ask the user to run "
                 "/memories."
             )})
-        return json.dumps({"status": "deleted", "name": name})
+        return json.dumps(result.tool_answer())
 
     def _execute_remember(
         self, arguments: dict, perms: Optional["KitToolPermissions"] = None
@@ -25764,7 +25765,7 @@ class _DocToolExecutor:
         count = old_text.count(old_string)
         fuzzy_note = ""
         if count == 0:
-            # Exact match failed. Try Aider-style fuzzy match as fallback —
+            # Exact match failed. Try a whitespace-tolerant fuzzy match as fallback —
             # but only when not in replace_all mode (fuzzy + replace_all is
             # too dangerous).
             if not replace_all:
@@ -31656,6 +31657,16 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     return args
 
 
+def _member_git_reach(perms):
+    """A swarm member's ``(writable, held)`` in the shared git directory, read
+    off :func:`_member_git_binds` (one computation) for the cages that grant
+    write roots instead of binding (Landlock, Seatbelt); None for anyone else."""
+    ws = getattr(perms, "workspace", ".")
+    b = _member_git_binds(ws, _shell_sandbox._git_metadata_roots(ws))
+    return None if not b else tuple([b[i + 1] for i in range(0, len(b), 3)
+                                     if b[i] == f] for f in ("--bind-try", "--ro-bind-try"))
+
+
 _CHILD_NETWORK_ANNOUNCED = False
 
 
@@ -31776,7 +31787,8 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     roots += [str(Path(p).resolve()) for p in extra_write]
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
-    roots += [r for r in git_roots if r not in roots]
+    reach = _member_git_reach(perms)
+    roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
     hook_dirs = [str(Path(g) / name) for g in git_roots
                  for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
     tmp = _shell_sandbox._private_tmp_dir()
@@ -31808,7 +31820,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_shell_sandbox._home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
-                       write_deny=hook_dirs + undo_dirs)
+                       write_deny=hook_dirs + undo_dirs + (reach[1] if reach else []))
     return env_prefix + _sb.argv(plain, prof)
 
 
@@ -32851,7 +32863,7 @@ def _bash_isolation_argv(
             mode = "bwrap"
         elif kind == "landlock":
             _shell_sandbox._announce_isolation_via_landlock("locked session")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True, git_reach=_member_git_reach(perms)), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         else:
@@ -32890,7 +32902,7 @@ def _bash_isolation_argv(
             _shell_sandbox._announce_isolation_via_landlock(
                 "unattended (bypass) run"
                 if perm_mode == "bypassPermissions" else "attended session")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, git_reach=_member_git_reach(perms)), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         elif perm_mode == "bypassPermissions":
@@ -32909,7 +32921,7 @@ def _bash_isolation_argv(
         # without it the command is refused rather than run without.
         if kind == "landlock":
             _shell_sandbox._announce_isolation_via_landlock("forced isolation")
-            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True, git_reach=_member_git_reach(perms)), run_cwd, perms)
         if kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         # Unless the user approved this one command unconfined ([NO
@@ -33228,14 +33240,6 @@ from .transport_retry import (
 
 #: Below this a Retry-After is treated as "immediately, but not instantly":
 #: honouring a literal 0 would retry inside the same millisecond.
-
-
-
-
-
-
-
-
 
 
 # The marker the endpoint's hourly token-quota 429 carries in its body.
@@ -33942,7 +33946,7 @@ class OpenAIClient(_BaseClient):
         except ImportError:
             _auto_install("openai", "openai>=1.0")
             import openai  # noqa: F401
-        from .credentials import load_credential as _load_cred_oai
+        from .credential_read import read_credential as _load_cred_oai
         resolved_key = api_key or _load_cred_oai(key_env_var)
         if not resolved_key:
             raise ValueError(
@@ -38697,22 +38701,25 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
-    if provider in ("kit", "blablador") and not model:
+    from . import provider_table as _provider_table
+    if provider in _provider_table.has_roster() and not model:
         # No model named: the measured best the endpoint serves, never the
-        # OpenAI client's own default, which neither endpoint runs.
+        # OpenAI client's own default, which neither endpoint runs.  Which
+        # providers have a measured roster is a fact of the provider table,
+        # so adding one there needs no edit here.
         from .model_capabilities import best_model as _best_model
         model = _best_model(provider)
     if provider == "kit":
-        from .credentials import load_credential as _load_cred
-        from .model_capabilities import _KIT_BASE_URL as _kit_base_url
-        kit_key = api_key or _load_cred("KIT_TOOLBOX_API_KEY")
+        from .credential_read import read_credential as _load_cred
+        _kit_record = _provider_table.PROVIDERS["kit"]
+        kit_key = api_key or _load_cred(_kit_record.key_env)
         kit_perms = _kit_sandbox(
             cwd, permission_mode, kit_confirm_callback, extra_dirs,
             read_only_dirs, confirm_write_dirs)
         return OpenAIClient(
             api_key=kit_key, model=model,
-            base_url=_kit_base_url,
-            key_env_var="KIT_TOOLBOX_API_KEY",
+            base_url=_provider_table.base_url("kit"),
+            key_env_var=_kit_record.key_env,
             permissions=kit_perms,
             provider="kit",
             effort=effort,
@@ -38722,13 +38729,13 @@ def create_client(
         # so it is the same client and the same sandbox as the other chat
         # APIs -- a second implementation would be a second place for the
         # tool gate to be forgotten. Only the endpoint and the key differ.
-        from .credentials import load_credential as _load_cred_bla
-        from .model_capabilities import _BLABLADOR_BASE_URL as _bla_base_url
-        bla_key = api_key or _load_cred_bla("BLABLADOR_API_KEY")
+        from .credential_read import read_credential as _load_cred_bla
+        _bla_record = _provider_table.PROVIDERS["blablador"]
+        bla_key = api_key or _load_cred_bla(_bla_record.key_env)
         return OpenAIClient(
             api_key=bla_key, model=model,
-            base_url=_bla_base_url,
-            key_env_var="BLABLADOR_API_KEY",
+            base_url=_provider_table.base_url("blablador"),
+            key_env_var=_bla_record.key_env,
             permissions=_kit_sandbox(
                 cwd, permission_mode, kit_confirm_callback, extra_dirs,
                 read_only_dirs, confirm_write_dirs),
@@ -38739,8 +38746,9 @@ def create_client(
         if backend == "cli":
             return CodexCLIClient(model=model, cwd=cwd,
                                   permission_mode=permission_mode)
-        from .credentials import load_credential as _load_cred_openai
-        openai_key = api_key or _load_cred_openai("OPENAI_API_KEY")
+        from .credential_read import read_credential as _load_cred_openai
+        _openai_record = _provider_table.PROVIDERS["openai"]
+        openai_key = api_key or _load_cred_openai(_openai_record.key_env)
         # The same sandbox as the other chat-API paths. Built without one,
         # this client offered read_file on any absolute path, with no
         # secret deny list, and remember() on durable memory.
