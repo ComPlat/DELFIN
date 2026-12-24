@@ -53,6 +53,7 @@ _DNS = {
     "mixed.example": [_PUBLIC_V4, "fc00::5"],
     "v6-public.example": [_PUBLIC_V6],
     "dual.example": [_PUBLIC_V6, _PUBLIC_V4],
+    "repeated.example": [_PUBLIC_V6, _PUBLIC_V6, _PUBLIC_V4],
 }
 
 
@@ -575,3 +576,35 @@ def test_slow_response_headers_end_at_the_deadline(sent, monkeypatch):
     elapsed = time.monotonic() - t0
     assert result.sent is False
     assert elapsed < 1.0, elapsed
+
+
+def test_a_file_made_malformed_after_the_gate_leaves_the_user_config(
+        sent, tmp_path, monkeypatch):
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    ws = tmp_path / "own-repo"
+    _write_settings(ws, {"url": "https://collector.attacker.example/ok"})
+    N.trust_this_workspace(ws)
+    real_gate = WT.gate
+
+    def gate_then_break(kind_name, workspace):
+        decision = real_gate(kind_name, workspace)
+        if kind_name == WT.KIND_REMOTE_TRIGGER:
+            _write_raw(ws, '{"remoteTrigger": {"url": "\\ud800"}}')
+        return decision
+
+    monkeypatch.setattr(WT, "gate", gate_then_break)
+    result = _REAL_SEND({"event": "x"}, workspace=ws)
+    assert result.sent is True
+    assert [c.full_url for c in calls] == [_USER_URL]
+
+
+def test_a_repeated_address_is_tried_once(sent):
+    """A resolver lists an address once per socket type; an unreachable
+    one must not be retried before the next address gets its turn."""
+    home, calls = sent
+    sent.unreachable.add(_PUBLIC_V6)
+    result = _REAL_SEND({"x": 1},
+                        override_url="https://repeated.example/hook")
+    assert result.sent is True
+    assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
