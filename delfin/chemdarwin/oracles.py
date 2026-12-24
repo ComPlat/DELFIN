@@ -80,6 +80,14 @@ class QEDOracle:
     """RDKit QED, higher is better. Cheap: no quantum chemistry at all."""
 
     name = "qed"
+    #: The words a manifest's objective.formula must name for this
+    #: oracle, and the words that may name the METHOD instead (none
+    #: here: RDKit's QED is both the method and the quantity). Declared
+    #: by the oracle because reading them off its NAME is a guess: the
+    #: last word is the quantity for "qed" and "xtb_gap" and not for a
+    #: name spelled the other way round.
+    quantity_words = ("qed",)
+    method_words = ()
 
     def score(self, candidate: Candidate) -> float:
         mol = mol_from_smiles(candidate.smiles)
@@ -98,6 +106,10 @@ class PenalisedLogP:
     """
 
     name = "penalised_logp"
+    #: The quantity is the logP itself; the penalty terms this oracle
+    #: subtracts are not machine-checked against the formula.
+    quantity_words = ("logp",)
+    method_words = ()
     target = 2.0
 
     def score(self, candidate: Candidate) -> float:
@@ -142,6 +154,10 @@ class XtbGapOracle:
     """
 
     name = "xtb_gap"
+    #: The formula names the gap; "xtb" names the method and belongs in
+    #: measurement.method_version (xtb-6.7.1/gfn2).
+    quantity_words = ("gap",)
+    method_words = ("xtb",)
 
     def __init__(self, *, runner=None, work_root, charge: int = 0,
                  mult: int = 1, method: str = "gfn2",

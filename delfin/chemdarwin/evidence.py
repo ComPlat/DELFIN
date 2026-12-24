@@ -657,7 +657,13 @@ def _against(evidence_dir: Path, value: str) -> Path:
     the tree) is taken as it stands.
     """
     candidate = Path(value)
-    return candidate if candidate.is_absolute() else Path(evidence_dir) / candidate
+    if not candidate.is_absolute():
+        candidate = Path(evidence_dir) / candidate
+    # Absolute, because the record promises a path its reader can open
+    # from anywhere: handed a relative evidence directory ("results/
+    # evidence"), the resolved path was relative too and broke as soon as
+    # the caller changed directory.
+    return candidate.resolve()
 
 
 def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
@@ -678,9 +684,21 @@ def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
         # directory by the truncated stem alone. The record is the same;
         # only the directory name changed, so the reader accepts both
         # rather than raising on evidence it can open.
+        from .molecule import canonical
         from .oracles import _legacy_safe_name
         legacy = root / _legacy_safe_name(smiles) / "candidate.json"
         if legacy.is_file():
+            # The truncated name is not unique -- that is exactly why the
+            # digest was added -- so the record there must say it is THIS
+            # molecule. Without that check, asking for "C"*82 returned
+            # the evidence of "C"*81.
+            written = json.loads(legacy.read_text(encoding="utf-8"))
+            identity = (written.get("identity") or {})
+            named = str(identity.get("canonical_smiles") or "")
+            if named and canonical(named) != (canonical(smiles) or smiles):
+                raise FileNotFoundError(
+                    f"no evidence for {smiles!r}: the directory written "
+                    f"under the previous stem rule holds {named!r}")
             path = legacy
     record = json.loads(path.read_text(encoding="utf-8"))
     for key in ("coordinates",):
