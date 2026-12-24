@@ -316,6 +316,11 @@ print(tcp("127.0.0.1", port), get(f"http://allowed.test:{port}/"),
 
 def _run(argv, ws, tmp_path, extra_env=None):
     env = child_env(tmp_path)
+    # pip's configuration is the test's own: a runner that exports
+    # PIP_NO_INDEX=1 (or another index) would make pip ignore the test's
+    # local index and fail before the proxy is ever asked.
+    for key in [k for k in env if k.startswith("PIP_")]:
+        del env[key]
     env.update(extra_env or {})
     return subprocess.run(argv, cwd=str(ws), env=env, capture_output=True,
                           text=True, timeout=240)
