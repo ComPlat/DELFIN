@@ -4,10 +4,11 @@ Off (default): every detector keeps its built-in numbers (the constants of main)
 On: the detectors read ``_embedded_bands.json`` (shipped COD table, or a CSD rebuild in
 ``WEDDELL_CALIBRATION_DIR``).  A key the table lacks, lists as thin or keeps keeps the built-in number; a
 table that feeds a hard check never moves a threshold tighter; the stiff conjugation types keep their
-built-in windows; a missing, malformed or unknown-format table keeps the built-in numbers (with a warning).
+built-in windows; a missing, malformed, hostile or unknown-format table keeps the built-in numbers (logged, and
+named per table in the verdict record).
 Families and single tables can be switched on alone; the detectors read the switch at import.  The
 verdict record names the switch and the table source.  The generator is deterministic, applies the same
-rules, and refuses to write any output of a non-COD corpus inside a git work tree.
+rules, and refuses to write any output of a non-COD corpus (by label and ids) inside a git work tree.
 """
 from __future__ import annotations
 
@@ -264,13 +265,9 @@ def _cr_tight_doc():
     new keys that a detector has only its default for."""
     doc = _cr_table()
     for name, d in T_HARD.items():
-        t = doc["tables"][name]
-        step = -50.0 if d == "max" else 0.5
-        if name.startswith("too_short"):
-            step = 0.5
-        if name in ("rgn_floor",):
-            step = 0.5
-        t["values"] = {k: float(x) + step for k, x in t["values"].items()} or {"*": 0.0 if d == "max" else 999.0}
+        t = doc["tables"][name]                                     # tighter, still finite and positive
+        tight = (lambda x: float(x) * 0.5) if d == "max" else (lambda x: float(x) + 0.5)
+        t["values"] = {k: tight(x) for k, x in t["values"].items()} or {"*": 0.001 if d == "max" else 999.0}
     doc["tables"]["pyr_ctx_thr"]["values"].update({"vinyl_C": 29.4, "new_ctx": 10.0})
     doc["tables"]["pyr_ctx_thr"]["values"].pop("generic_sp2_C", None)
     doc["tables"]["conj_jag_tol"]["values"].update({"ester": 75.6, "aryl_nitro": 87.9, "amidinate": 85.5})
@@ -367,16 +364,20 @@ def _bad_variants():
     var("format1_nokeep", lambda d: (d.__setitem__("format", 1), d["tables"]["conj_type_thr"].pop("keep", None)))
     var("format_missing", lambda d: d.pop("format"))
     var("format3", lambda d: d.__setitem__("format", 3))
+    var("format_float", lambda d: d.__setitem__("format", 2.0))
     var("bool_value", lambda d: d["tables"]["rgn_floor"]["values"].__setitem__("chain", True))
+    var("k_nonpositive", lambda d: d["tables"]["mba_k_elem"]["values"].__setitem__("C", 0.0))
+    var("two_coord_negative", lambda d: d["tables"]["two_coord_ideal"]["values"].__setitem__("O", -5.0))
     return out
 
 
-BAD_WHOLE = {"truncated", "toplist", "tables_list", "format1_nokeep", "format_missing", "format3"}
+BAD_WHOLE = {"truncated", "toplist", "tables_list", "format1_nokeep", "format_missing", "format3", "format_float"}
 BAD_TABLE = {"str_scalar": [("_MCO_LO", full_verdict)], "null_scalar": [("_MCO_LO", full_verdict)],
              "str_torsion": [("_TYPE_THR", conjugated_torsion)], "str_pyr": [("_PYR_CTX_THR", full_verdict)],
              "keep_list": [("_TYPE_THR", conjugated_torsion)], "keep_str": [("_TYPE_THR", conjugated_torsion)],
              "bad_pairkey": [("_FLOORS", too_short_bonds)], "table_null": [("_IDEAL", metric_two_coord_angle)],
-             "bool_value": [("_RGN_FLOOR", ring_piercing)]}
+             "bool_value": [("_RGN_FLOOR", ring_piercing)], "k_nonpositive": [("_K_ELEM", metal_bond_asymmetry)],
+             "two_coord_negative": [("_IDEAL", metric_two_coord_angle)]}
 
 
 @pytest.mark.parametrize("variant", sorted(BAD_WHOLE | set(BAD_TABLE)))
@@ -395,16 +396,21 @@ def test_cr_broken_table_keeps_the_builtin_numbers(variant, tmp_path, monkeypatc
     assert "n_hard" in full_verdict.run_full(syms, np.asarray(P, float), None)
 
 
-def test_cr_broken_table_warns(tmp_path, monkeypatch):
+def test_cr_broken_table_is_logged_under_the_judges_warning_filter(tmp_path, monkeypatch, caplog):
+    """full_verdict ignores every Python warning at import; the fallback must still be reported (logger)."""
     d = tmp_path / "cal"
     d.mkdir()
     (d / CR.TABLE).write_text(json.dumps({"format": 1, "tables": {}}), encoding="utf-8")
     monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(d))
     os.environ[CR.SWITCH] = "angle"
-    CR._LOADED.clear()
-    getattr(CR, "_WARNED", set()).clear()
-    with pytest.warns(RuntimeWarning, match="format"):
-        assert CR.recal_scalar("mco_lo", "angle", 0.98) == 0.98
+    with warnings.catch_warnings():
+        importlib.reload(full_verdict)                                # sets warnings.filterwarnings("ignore")
+        CR._LOADED.clear()
+        getattr(CR, "_WARNED", set()).clear()
+        with caplog.at_level("WARNING"):
+            importlib.reload(full_verdict)
+    assert full_verdict._MCO_LO == 0.98
+    assert any("format" in r.getMessage() and CR.SWITCH in r.getMessage() for r in caplog.records)
 
 
 def test_cr_partial_licensee_table_keeps_every_other_builtin_number(tmp_path, monkeypatch):
@@ -452,11 +458,14 @@ def test_cr_one_family_or_one_table_alone():
     assert _cr_dump(conjugated_torsion._TYPE_THR) == off[(conjugated_torsion.__name__, "_TYPE_THR")]
 
 
-def test_cr_unknown_token_warns_and_is_ignored():
+def test_cr_unknown_token_is_logged_and_ignored(caplog):
     os.environ[CR.SWITCH] = "torsions,ml"
     getattr(CR, "_WARNED", set()).clear()
-    with pytest.warns(RuntimeWarning, match="torsions"):
-        assert CR.recal_families() == frozenset({"ml"})
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore")
+        with caplog.at_level("WARNING"):
+            assert CR.recal_families() == frozenset({"ml"})
+    assert any("torsions" in r.getMessage() for r in caplog.records)
 
 
 def test_cr_detectors_read_the_switch_at_import():
@@ -481,6 +490,62 @@ def test_cr_verdict_record_names_the_switch_and_the_table_source(tmp_path):
     (tmp_path / CR.TABLE).write_text(json.dumps(doc), encoding="utf-8")
     rec = tables_provenance(dict(env, **{CR.SWITCH: "1", "WEDDELL_CALIBRATION_DIR": str(tmp_path)}))["cod_recal"]
     assert rec["table"].startswith("override:") and rec["source"] == "CSD 2026.1 licensee rebuild"
+
+
+def _cr_prov(tmp_path, content, switch="1"):
+    from delfin.crystaltables import tables_provenance
+    d = tmp_path / "prov"
+    d.mkdir(exist_ok=True)
+    p = d / CR.TABLE
+    if p.exists():
+        p.chmod(0o644)
+    p.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != CR.SWITCH}
+    out = tables_provenance(dict(env, **{CR.SWITCH: switch, "WEDDELL_CALIBRATION_DIR": str(d)}))
+    assert "error" not in out, out
+    return out["cod_recal"], p
+
+
+def test_cr_verdict_record_names_the_tables_that_fell_back(tmp_path):
+    bad = _bad_variants()
+    rec, _ = _cr_prov(tmp_path, bad["str_torsion"])
+    assert rec["source"].startswith("COD ") and set(rec["fallback"]) == {"conj_type_thr"}
+    rec, _ = _cr_prov(tmp_path, bad["format3"])
+    assert rec["source"] == "invalid" and "format" in rec["fallback"]["*"]
+    rec, _ = _cr_prov(tmp_path, _cr_table())
+    assert rec["fallback"] == {}
+
+
+def test_cr_verdict_record_survives_a_hostile_override(tmp_path, monkeypatch):
+    builtin = _cr_builtin()
+    doc = _cr_table()
+    doc["tables"]["conj_jag_tol"]["values"]["enone"] = 12345.5
+    huge = json.dumps(doc).replace("12345.5", "1" + "0" * 400)
+    for content in ("[" * 100000 + "]" * 100000, '{"format": 2, "tables": ' + "{\"a\": " * 50000 + "1"
+                    + "}" * 50001, huge):
+        rec, _ = _cr_prov(tmp_path, content)
+        assert rec["table"].startswith("override:")
+        _cr_use(tmp_path, monkeypatch, content)                       # the detectors load it without raising
+        assert conjugated_torsion._JAG_TOL == builtin["_JAG_TOL"]
+    if os.geteuid() != 0:
+        rec, p = _cr_prov(tmp_path, _cr_table())
+        p.chmod(0)
+        try:
+            from delfin.crystaltables import tables_provenance
+            env = {k: v for k, v in os.environ.items() if k != CR.SWITCH}
+            out = tables_provenance(dict(env, **{CR.SWITCH: "1", "WEDDELL_CALIBRATION_DIR": str(p.parent)}))
+            assert "error" not in out and out["cod_recal"]["source"] == "invalid"
+        finally:
+            p.chmod(0o644)
+
+
+def test_cr_floor_for_stays_none_without_a_builtin_chain(tmp_path, monkeypatch):
+    doc = _cr_table()
+    doc["tables"]["too_short_floors"]["values"]["C|Xx"] = 1.0
+    doc["tables"]["too_short_floors"].get("keep", {}).pop("C|Xx", None)
+    assert too_short_bonds.floor_for("C", "Xx") is None
+    _cr_use(tmp_path, monkeypatch, doc, "bond")
+    assert too_short_bonds.floor_for("C", "Xx") is None
 
 
 def test_cr_verdict_unchanged_after_an_on_off_cycle():
@@ -606,6 +671,35 @@ def test_cr_generator_refuses_a_non_cod_output_inside_a_git_work_tree(label, tmp
     with pytest.raises(SystemExit, match="inside a git work tree"):
         GEN.main(["build", "--corpus", str(FIX), "--source", label, "--out", str(link / "x.json")])
     assert not (cal / "x.json").exists() and not (REPO / "x_stats.json").exists()
+
+
+@pytest.mark.parametrize("label", ["COD 2026-05-21", "cod"])
+def test_cr_generator_treats_a_cod_label_on_non_cod_ids_as_protected(label, tmp_path):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    fx = sorted(FIX.glob("*.xyz"))
+    for f, name in zip(fx, ["ABCDEF", "GHIJKL01", fx[2].stem]):
+        (corpus / f"{name}.xyz").write_bytes(f.read_bytes())
+    cal = REPO / "delfin" / "weddell" / "calibration"
+    for argv in (["build", "--out", str(cal / "x.json"), "--sample-override", "20"], ["split", "--out-dir", str(cal)]):
+        with pytest.raises(SystemExit, match="inside a git work tree"):
+            GEN.main(argv[:1] + ["--corpus", str(corpus), "--source", label] + argv[1:])
+    assert not (cal / "x.json").exists() and not (cal / "calib.ids").exists()
+    repo = tmp_path / "repo"                                       # a COD corpus may write into a work tree
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert GEN.main(["split", "--corpus", str(FIX), "--source", label, "--out-dir", str(repo)]) == 0
+
+
+def test_cr_generator_asks_git_whether_an_output_is_in_a_work_tree(tmp_path, monkeypatch):
+    gd, wt = tmp_path / "gd", tmp_path / "wt"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(gd)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(gd))
+    monkeypatch.setenv("GIT_WORK_TREE", str(wt))
+    assert not any((p / ".git").exists() for p in [wt, *wt.parents])   # no .git on the path
+    with pytest.raises(SystemExit, match="inside a git work tree"):
+        GEN.main(["split", "--corpus", str(FIX), "--source", "CSD 2026.1", "--out-dir", str(wt)])
+    assert not (wt / "calib.ids").exists()
 
 
 def test_cr_generator_refuses_to_run_with_the_switch_on(tmp_path):

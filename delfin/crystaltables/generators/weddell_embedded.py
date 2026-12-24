@@ -47,8 +47,8 @@ always keep it.  The same rules apply to a CSD build; WEDDELL applies them again
 when it reads a table.
 
 Every output carries the ``--source`` label (table, ``--stats-out`` summary, the
-split id lists).  For any source that is not the COD every output path inside a
-git work tree is refused (resolved through symlinks): CSD-derived numbers and id
+split id lists).  Unless the corpus is the COD (a COD label and only seven-digit COD ids) every output path inside a
+git work tree is refused (resolved through symlinks, asked of git itself): CSD-derived numbers and id
 lists never land in a repository.
 """
 from __future__ import annotations
@@ -59,6 +59,8 @@ import json
 import math
 import os
 import random
+import re
+import subprocess
 import sys
 import zlib
 from multiprocessing import Pool
@@ -880,6 +882,7 @@ def build_table(args):
     else:
         calib, hold = corpus_parts(args.corpus, args.ids, args.exclude_suffix, args.holdout_mod, args.split_seed)
         ids = calib if args.part == "calib" else hold
+    _refuse_protected_outputs(args, ids)
     names = list(COLLECTORS) if not args.only else [s for s in args.only.split(",") if s]
     sizes = dict(SAMPLES)
     if args.sample_override:
@@ -905,6 +908,7 @@ def build_table(args):
 
 def write_split(args):
     calib, hold = corpus_parts(args.corpus, args.ids, args.exclude_suffix, args.holdout_mod, args.split_seed)
+    _refuse_protected_outputs(args, calib + hold)
     for name, part in (("calib", calib), ("holdout", hold)):
         with open(os.path.join(args.out_dir, f"{name}.ids"), "w", encoding="utf-8") as fh:
             fh.write(f"# source: {args.source}\n" + "".join(r + "\n" for r in part))
@@ -912,32 +916,58 @@ def write_split(args):
     return 0
 
 
-def _open_source(label):
-    """True only for a COD label ('COD ...'): every other corpus (CSD, CCDC, Cambridge, private) is protected."""
+_COD_ID = re.compile(r"[0-9]{7}")
+
+
+def _open_source(label, ids):
+    """True only for a COD corpus: a COD label ('COD ...') AND every structure id a COD id (seven digits).
+    Anything else (CSD, CCDC, Cambridge, a private corpus, or refcode-like ids under a COD label) is
+    protected."""
     u = (label or "").strip().upper()
-    return (u == "COD" or u.startswith("COD ")) and not any(w in u for w in ("CSD", "CCDC", "CAMBRIDGE"))
+    if not (u == "COD" or u.startswith("COD ")) or any(w in u for w in ("CSD", "CCDC", "CAMBRIDGE")):
+        return False
+    return all(_COD_ID.fullmatch(str(r)) for r in ids)
 
 
 def _in_git_work_tree(path):
-    """True when ``path`` (resolved through symlinks; it need not exist yet) lies inside a git work tree."""
+    """True when ``path`` (resolved through symlinks; it need not exist yet) lies inside a git work tree: a
+    .git on the way up, git itself (``rev-parse --is-inside-work-tree`` from the nearest existing directory,
+    honouring GIT_DIR / GIT_WORK_TREE), or under GIT_WORK_TREE."""
     p = os.path.realpath(os.path.abspath(path))
+    d = p
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    q = p
     while True:
-        if os.path.exists(os.path.join(p, ".git")):
+        if os.path.exists(os.path.join(q, ".git")):
             return True
-        up = os.path.dirname(p)
-        if up == p:
-            return False
-        p = up
+        up = os.path.dirname(q)
+        if up == q:
+            break
+        q = up
+    wt = os.environ.get("GIT_WORK_TREE")
+    if wt:
+        w = os.path.realpath(wt)
+        if p == w or p.startswith(w.rstrip(os.sep) + os.sep):
+            return True
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--is-inside-work-tree"], capture_output=True,
+                           text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "true"
 
 
-def _refuse_protected_outputs(args):
-    if _open_source(args.source):
+def _refuse_protected_outputs(args, ids):
+    """Called with the structure ids the command reads, before anything is written."""
+    if _open_source(args.source, ids):
         return
     outs = [args.out, args.stats_out] if args.cmd == "build" else [args.out_dir]
     for o in outs:
         if o and _in_git_work_tree(o):
-            sys.exit(f"refusing to write {o}: the source {args.source!r} is not the COD, and the path is inside "
-                     "a git work tree (write it outside, e.g. into WEDDELL_CALIBRATION_DIR)")
+            sys.exit(f"refusing to write {o}: the source {args.source!r} is not a COD corpus (a COD label and "
+                     "seven-digit COD ids), and the path is inside a git work tree (write it outside, e.g. into "
+                     "WEDDELL_CALIBRATION_DIR)")
 
 
 def main(argv=None):
@@ -965,7 +995,6 @@ def main(argv=None):
         else:
             p.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
-    _refuse_protected_outputs(args)
     if args.cmd == "build" and _CR.recal_families():
         sys.exit("unset WEDDELL_COD_RECAL: the keep rules compare with the detectors' built-in numbers")
     return build_table(args) if args.cmd == "build" else write_split(args)

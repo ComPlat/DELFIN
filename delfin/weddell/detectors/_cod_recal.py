@@ -28,15 +28,16 @@ What a detector gets with its family on (``recal_dict`` / ``recal_scalar``):
   built-in one (for a key the detector has no number for: than its default);
 * for the stiff conjugation types (``PINNED``), always the built-in number;
 * the built-in numbers unchanged when the table is missing, malformed, of an
-  unknown format, or a value is not a finite number (a warning says why).
+  unknown format, or a value is not a finite positive number (logged once, and named in the
+  verdict record, see ``recal_provenance``).
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
-import warnings
 
 SWITCH = "WEDDELL_COD_RECAL"
 TABLE = "_embedded_bands.json"
@@ -72,12 +73,14 @@ PINNED = {"conj_type_thr": frozenset({"amide", "ester"}),
 PAIR_TABLES = frozenset({"too_short_floors_min", "too_short_floors_oldmin", "too_short_floors"})
 _LOADED: dict = {}
 _WARNED: set = set()
+# Logged, not warnings.warn: the judge (full_verdict) ignores every Python warning at import.
+_LOG = logging.getLogger("delfin.weddell.cod_recal")
 
 
 def _warn(msg: str) -> None:
     if msg not in _WARNED:
         _WARNED.add(msg)
-        warnings.warn(f"{SWITCH}: {msg}", RuntimeWarning, stacklevel=3)
+        _LOG.warning("%s: %s", SWITCH, msg)
 
 
 def _cr_parse_switch(v) -> frozenset:
@@ -100,7 +103,13 @@ def recal_families() -> frozenset:
 
 
 def _cr_finite(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+    """A finite, strictly positive number (every embedded statistic is a length, an angle or a ratio)."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(float(x)) and float(x) > 0.0
+    except OverflowError:                                    # an int too large for a float
+        return False
 
 
 def _valid_table(name: str, t):
@@ -112,7 +121,7 @@ def _valid_table(name: str, t):
         return "has no values object"
     for k, x in v.items():
         if not isinstance(k, str) or not _cr_finite(x):
-            return f"value {k!r} is not a finite number"
+            return f"value {k!r} is not a finite positive number"
         if name in PAIR_TABLES:
             p = k.split("|")
             if len(p) != 2 or not p[0] or not p[1]:
@@ -124,28 +133,40 @@ def _valid_table(name: str, t):
     return None
 
 
-def _cr_load_doc(path: str):
-    """The validated document at ``path`` ({"source", "tables": {name: table or None}}) or None."""
+def _cr_read_doc(path: str):
+    """(document, reasons): the validated document at ``path`` ({"source", "tables": {name: table or None}})
+    or None, and ``{table: why}`` for every table that keeps its built-in numbers (``"*"`` = all of them)."""
     try:
         with open(path, encoding="utf-8") as fh:
             doc = json.load(fh)
-    except (OSError, ValueError) as e:
-        _warn(f"{path}: unreadable ({type(e).__name__}); built-in numbers")
-        return None
+    except (OSError, ValueError, RecursionError, OverflowError, MemoryError) as e:
+        return None, {"*": f"unreadable ({type(e).__name__})"}
     if not isinstance(doc, dict) or not isinstance(doc.get("tables"), dict):
-        _warn(f"{path}: not a table document; built-in numbers")
-        return None
-    if doc.get("format") not in FORMATS:
-        _warn(f"{path}: format {doc.get('format')!r} not in {sorted(FORMATS)}; built-in numbers")
-        return None
-    tables = {}
+        return None, {"*": "not a table document"}
+    if type(doc.get("format")) is not int or doc.get("format") not in FORMATS:
+        return None, {"*": f"format {str(doc.get('format'))[:20]!r} not in {sorted(FORMATS)}"}
+    tables, why = {}, {}
     for name, t in doc["tables"].items():
-        why = _valid_table(name, t)
-        if why:
-            _warn(f"{path}: table {name} {why}; its built-in numbers are kept")
+        w = _valid_table(name, t)
+        if w:
+            why[str(name)] = w
             t = None
         tables[name] = t
-    return {"source": str(doc.get("source") or ""), "tables": tables}
+    return {"source": str(doc.get("source") or ""), "tables": tables}, why
+
+
+def _cr_load_doc(path: str):
+    """The validated document at ``path``, or None; every fallback is logged once."""
+    try:
+        doc, why = _cr_read_doc(path)
+    except Exception as e:                                   # never stops a detector import
+        doc, why = None, {"*": f"unreadable ({type(e).__name__})"}
+    for name, w in sorted(why.items()):
+        if name == "*":
+            _warn(f"{path}: {w}; built-in numbers")
+        else:
+            _warn(f"{path}: table {name} {w}; its built-in numbers are kept")
+    return doc
 
 
 def _table_doc():
@@ -211,24 +232,36 @@ def recal_scalar(name: str, family: str, default: float) -> float:
 
 def recal_provenance(environ=None):
     """Record of the statistics source for a verdict: ``None`` when the switch is off, else
-    ``{"switch", "families", "table", "source"}`` -- table ``shipped`` or ``override:<16 hex>`` (content
-    checksum of the copy in ``WEDDELL_CALIBRATION_DIR``); source = the table's own ``source`` field
-    (``invalid`` when the table is malformed or of an unknown format, ``none`` when there is none)."""
+    ``{"switch", "families", "table", "source", "fallback"}`` -- table ``shipped`` or ``override:<16 hex>``
+    (content checksum of the copy in ``WEDDELL_CALIBRATION_DIR``); source = the table's own ``source``
+    field (``invalid`` when the document is unusable, ``none`` when there is no table); fallback =
+    ``{table: why}`` for every table that keeps its built-in numbers (``"*"``: all of them).  Never raises."""
     env = os.environ if environ is None else environ
     raw = str(env.get(SWITCH, "0"))
     fams = _cr_parse_switch(raw)
     if not fams:
         return None
-    from delfin.weddell._config import shipped_calibration_dir
-    over = env.get("WEDDELL_CALIBRATION_DIR") or ""
-    path = os.path.join(over, TABLE) if over else ""
-    if path and os.path.isfile(path):
-        with open(path, "rb") as fh:
-            where = "override:" + hashlib.sha256(fh.read()).hexdigest()[:16]
-    else:
-        path, where = os.path.join(shipped_calibration_dir(), TABLE), "shipped"
-    if not os.path.isfile(path):
-        return {"switch": raw, "families": sorted(fams), "table": "none", "source": "none"}
-    doc = _cr_load_doc(path)
-    return {"switch": raw, "families": sorted(fams), "table": where,
-            "source": (doc or {}).get("source") or "invalid"}
+    rec = {"switch": raw, "families": sorted(fams), "table": "none", "source": "none", "fallback": {}}
+    try:
+        from delfin.weddell._config import shipped_calibration_dir
+        over = env.get("WEDDELL_CALIBRATION_DIR") or ""
+        path = os.path.join(over, TABLE) if over else ""
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "rb") as fh:
+                    rec["table"] = "override:" + hashlib.sha256(fh.read()).hexdigest()[:16]
+            except OSError as e:
+                rec["table"] = "override:unreadable"
+                rec.update(source="invalid", fallback={"*": f"unreadable ({type(e).__name__})"})
+                return rec
+        else:
+            path, rec["table"] = os.path.join(shipped_calibration_dir(), TABLE), "shipped"
+            if not os.path.isfile(path):
+                rec["table"] = "none"
+                return rec
+        doc, why = _cr_read_doc(path)
+        rec["source"] = (doc or {}).get("source") or "invalid"
+        rec["fallback"] = dict(sorted(why.items()))
+    except Exception as e:                                   # the record must never take the verdict down
+        rec.update(source="invalid", fallback={"*": f"provenance failed ({type(e).__name__})"})
+    return rec

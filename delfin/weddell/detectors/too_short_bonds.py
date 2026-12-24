@@ -261,7 +261,7 @@ def floor_for(e1: str, e2: str) -> Optional[float]:
     v = _floor_chain(key, e1, e2, _FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS)
     if _RECAL_FLOORS:
         b = _floor_chain(key, e1, e2, _FLOORS_MIN_BUILTIN, _FLOORS_OLDMIN_BUILTIN, _FLOORS_BUILTIN)
-        if v is None or (b is not None and b < v):
+        if b is None or v is None or b < v:     # no built-in chain (no covalent radius): no floor, as off
             v = b
     return v
 
