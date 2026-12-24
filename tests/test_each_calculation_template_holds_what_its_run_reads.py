@@ -1,10 +1,15 @@
-"""Each Submit-tab calculation starts from a CONTROL holding only what its run reads.
+"""Each Submit-tab calculation shows what a person decides and sends what its run reads.
 
 The global optimisation, Fukui and the two xTB runs each have a small
 template (delfin/define.py: GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE,
-HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE).  What is pinned here:
+HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE) holding every key their run reads,
+and a short field (GOAT_ONLY_FIELD, FUKUI_FIELD, HYPERPOL_XTB_FIELD,
+TADF_XTB_FIELD) the CONTROL field shows; at submit the field is completed
+from the template (submit_form.completed_for_the_run).  What is pinned here:
 
-* a job sent from the small template writes the same ORCA / xTB inputs and
+* the field completed is the template, byte for byte, with the person's
+  answers -- a line the person adds wins, a full CONTROL is sent as it is;
+* a job sent from the field writes the same ORCA / xTB inputs and
   asks SLURM for the same job as one sent from the CONTROL the entry
   started from before -- the big template for GOAT and Fukui, the shipped
   small text (tests/fixtures/calc_templates_before) for the xTB entries --
@@ -47,6 +52,21 @@ def _small(calc: str) -> str:
     return getattr(define, SMALL[calc])
 
 
+def _short_field(calc: str) -> str:
+    return getattr(define, SMALL[calc].replace("_TEMPLATE", "_FIELD"))
+
+
+#: What each field shows: what a person decides there, nothing else.
+FIELD_KEYS = {
+    "goat": {"global_optimizer", "global_opt_method"},
+    "fukui": {"functional", "main_basisset", "disp_corr"},
+    "hyperpol_xtb": {"hyperpol_xTB_engine", "hyperpol_xTB_wavelengths"},
+    "tadf_xtb": {"tadf_xTB_excited_method"},
+}
+_EVERY_FIELD = {"charge", "multiplicity_global_opt", "smiles_converter", "PRESET",
+                "implicit_solvation_model", "solvent"}
+
+
 def _old_head():
     """The big template shipped before NEW_TEMPLATE, while it is still there."""
     old = getattr(define, "OLD_TEMPLATE", None)
@@ -68,17 +88,21 @@ def _before(calc: str) -> dict:
 def _sent(calc: str, text: str, pal: int, maxcore: int) -> str:
     """The CONTROL.txt a job of *calc* gets from *text* in the field.
 
-    The field drops the lines the tab fills (control_for_the_field), a
-    GOAT-only job is rewritten by only_global_optimisation, the person
-    answers the placeholders (charge, solvent, and the big template's method
-    list, which a Fukui run has to have answered), and the resource form
-    goes in (with_resources) -- the order tab_submit and submit_fukui use.
+    The field drops the lines the tab fills (control_for_the_field), the
+    person answers the placeholders (charge, solvent, the builder -- step 2's
+    AUTO, the field's own line -- and the big template's method list, which a
+    Fukui run has to have answered), the tab completes a short field from
+    the entry's template (completed_for_the_run), a GOAT-only job is
+    rewritten by only_global_optimisation, and the resource form goes in
+    (with_resources) -- the order tab_submit and submit_fukui use.
     """
     text = submit_form.control_for_the_field(text)
-    if calc == "goat":
-        text = submit_form.only_global_optimisation(text, None)
     text = text.replace("charge=[CHARGE]", "charge=0").replace("solvent=[SOLVENT]", "solvent=water")
     text = re.sub(r"(?m)^method=\[.*\]$", "method=classic", text)
+    text = re.sub(r"(?m)^smiles_converter=\[.*\]$", "smiles_converter=AUTO", text)
+    text = submit_form.completed_for_the_run(calc, text)
+    if calc == "goat":
+        text = submit_form.only_global_optimisation(text, None)
     return submit_form.with_resources(text, pal, maxcore)
 
 
@@ -103,15 +127,146 @@ def test_every_calculation_but_the_workflow_has_its_own_template():
     kinds = [kind for _label, kind in submit_form.CALCULATIONS]
     assert sorted(templates) == sorted(k for k in kinds if k != "delfin")
     for calc, name in SMALL.items():
-        assert templates[calc] == getattr(define, name)
+        assert templates[calc] == _short_field(calc)
+        assert submit_form.job_templates()[calc] == getattr(define, name)
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_field_shows_only_what_a_person_decides(calc):
+    """charge and spin, the builder and PRESET for whoever skips step 2, the
+    solvation, and the entry's own choices -- no WEDDELL, GUPPY, module or
+    resource line (user, 24.12.2026: "das war doch davor 3 Schalter")."""
+    field = _short_field(calc)
+    assert _template_keys(field) == _EVERY_FIELD | FIELD_KEYS[calc]
+    assert [line.split("=")[0] for line in field.splitlines()[:4]] == \
+        ["charge", "multiplicity_global_opt", "smiles_converter", "PRESET"]
+    assert "smiles_converter=AUTO\nPRESET=STANDARD\n" in field
+    assert submit_form.control_for_the_field(field) == field
+    assert _template_keys(field) <= _template_keys(_small(calc))
 
 
 @pytest.mark.parametrize("calc", sorted(submit_form.SETTINGS_FROM_CONTROL))
 def test_the_template_holds_every_key_the_settings_line_reads(calc):
-    """What the tab shows as this entry's settings is a line of its template."""
+    """What the check line names for an entry is a line of its field."""
     wanted = {key for key, _word, _needed in submit_form.SETTINGS_FROM_CONTROL[calc]}
     missing = wanted - _template_keys(submit_form.calculation_templates()[calc])
-    assert not missing, f"{calc}: the template lacks {sorted(missing)}"
+    assert not missing, f"{calc}: the field lacks {sorted(missing)}"
+
+
+def test_every_short_field_has_its_check_line():
+    assert set(SMALL) <= set(submit_form.SETTINGS_FROM_CONTROL)
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_field_completed_is_the_template_byte_for_byte(calc):
+    """Untouched, the field completes to the entry's template; its builder
+    line is the field's AUTO -- the value step 2 wrote into the template's
+    choice list before."""
+    template = re.sub(r"(?m)^smiles_converter=.*$", "smiles_converter=AUTO",
+                      submit_form.control_for_the_field(_small(calc)))
+    assert submit_form.completed_for_the_run(calc, _short_field(calc)) == template
+    for pal, maxcore in ((4, 2000), tuple(submit_form.RESOURCE_DEFAULTS[calc][:2])):
+        assert _sent(calc, _short_field(calc), pal, maxcore) == \
+            _sent(calc, _small(calc), pal, maxcore)
+
+
+def test_a_line_the_person_writes_wins():
+    fukui = submit_form.completed_for_the_run(
+        "fukui", define.FUKUI_FIELD.replace("functional=PBE0", "functional=TPSSh")
+        + "maxiter=200\n")
+    assert "\nfunctional=TPSSh\n" in fukui and "PBE0" not in fukui
+    assert fukui.count("maxiter=") == 1 and "\nmaxiter=200\n" in fukui
+    assert "\nri_jkx=RIJCOSX\n" in fukui                     # the rest is completed
+    goat = submit_form.completed_for_the_run(
+        "goat", define.GOAT_ONLY_FIELD + "XTB_SOLVATOR=yes\nnumber_explicit_solv_molecules=4\n")
+    assert "\nXTB_SOLVATOR=yes\n" in goat and "\nnumber_explicit_solv_molecules=4\n" in goat
+    # A key the template does not hold is added, not dropped.
+    extra = submit_form.completed_for_the_run("goat", define.GOAT_ONLY_FIELD + "maxiter=200\n")
+    assert extra.rstrip().endswith("maxiter=200")
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_completion_never_chooses_the_builder(calc):
+    """The builder line is the field's (submit_plan.builder_into fills only an
+    open one with step 2's): without it the completed CONTROL holds the
+    template's choice list -- open, for step 2 -- never a builder of its own."""
+    from delfin.common.control_validator import _unset_control_value
+    field = re.sub(r"(?m)^smiles_converter=.*\n", "", _short_field(calc))
+    completed = submit_form.completed_for_the_run(calc, field)
+    assert _unset_control_value(submit_form._value_of(completed, "smiles_converter"))
+    typed = submit_form.completed_for_the_run(
+        calc, field.replace("PRESET=", "smiles_converter=QUICK\nPRESET="))
+    assert submit_form._value_of(typed, "smiles_converter") == "QUICK"
+
+
+def test_the_persons_line_reaches_the_run(tmp_path):
+    text = _sent("fukui", define.FUKUI_FIELD + "maxiter=200\n", 4, 3000)
+    assert str(_merged(tmp_path, "ws", text)["maxiter"]) == "200"
+
+
+def _full_controls(calc):
+    yield "small template", _small(calc)
+    yield "new head", define.NEW_TEMPLATE
+    yield "template", define.TEMPLATE
+    if _old_head() is not None:
+        yield "old head", _old_head()
+    for path in sorted(FIXTURES.glob("*.txt")):
+        yield path.name, path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_a_full_control_in_the_field_is_sent_as_it_stands(calc):
+    """A CONTROL that names method -- every full one does -- is sent as before."""
+    for label, text in _full_controls(calc):
+        shown = submit_form.control_for_the_field(text)
+        assert submit_form.completed_for_the_run(calc, shown) == shown, label
+
+
+def test_the_workflow_and_co2_fields_are_sent_as_they_stand():
+    for calc in ("delfin", "co2"):
+        for text in ("charge=0\n", define.GOAT_ONLY_FIELD):
+            assert submit_form.completed_for_the_run(calc, text) == text
+
+
+def _preset_key(key):
+    """GUPPY_* name the MANTA_* keys PRESET fills (control_validator.GUPPY_ALIAS_KEYS)."""
+    from delfin.common.control_validator import GUPPY_ALIAS_KEYS
+    return GUPPY_ALIAS_KEYS.get(key, key)
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_silent_keys_say_what_preset_standard_fills(calc):
+    """With PRESET=STANDARD, a key the field does not show is either left to
+    the preset (unset) or holds the preset's own value -- the completion never
+    sets the funnel another way than the preset does."""
+    from delfin.common.control_validator import FUNNEL_PRESETS, _unset_control_value
+    standard = FUNNEL_PRESETS["STANDARD"]
+    completed = dict(re.findall(r"(?m)^([A-Za-z_]\w*)=(.*)$",
+                                submit_form.completed_for_the_run(calc, _short_field(calc))))
+    silent = set(completed) - _template_keys(_short_field(calc))
+    funnel = sorted(k for k in silent if _preset_key(k) in standard)
+    assert funnel, calc
+    for key in funnel:
+        value = completed[key]
+        assert _unset_control_value(value) or value == standard[_preset_key(key)], \
+            f"{calc}: {key}={value!r}, PRESET=STANDARD {standard[_preset_key(key)]!r}"
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_run_reads_preset_standards_funnel(calc, tmp_path):
+    """The funnel the run builds with (the CONTROL read, PRESET's fills put
+    back as pipeline._apply_preset_fills does) is PRESET=STANDARD's."""
+    from delfin.common.control_validator import FUNNEL_PRESETS
+    merged = _merged(tmp_path, "ws", _sent(calc, _short_field(calc), 4, 1000))
+    merged.update(merged.get("_preset_fills") or {})
+    shown = _template_keys(_short_field(calc))
+    for key, value in FUNNEL_PRESETS["STANDARD"].items():
+        if key in shown or key == "global_optimizer":
+            continue
+        got = merged.get(key)
+        same = (str(got) == value if not isinstance(got, float)
+                else got == float(value))                  # MANTA_ENERGY_WINDOW reads 15.0
+        assert same, f"{calc}: {key}={got!r}, PRESET=STANDARD {value!r}"
 
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
@@ -151,20 +306,27 @@ def test_the_xtb_templates_carry_no_global_optimisation_they_never_run():
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_the_validator_takes_a_small_template_once_its_placeholders_are_answered(calc):
-    text = _sent(calc, _small(calc), 4, 2000)
-    assert validate_control_text(text, converts_smiles=False) == []
-    with_smiles = re.sub(r"(?m)^smiles_converter=.*$", "smiles_converter=QUICK", text)
-    assert validate_control_text(with_smiles, converts_smiles=True) == []
+    for shown in (_small(calc), _short_field(calc)):
+        text = _sent(calc, shown, 4, 2000)
+        assert validate_control_text(text, converts_smiles=False) == []
+        assert validate_control_text(text, converts_smiles=True) == []
+        with_smiles = re.sub(r"(?m)^smiles_converter=.*$", "smiles_converter=QUICK", text)
+        assert validate_control_text(with_smiles, converts_smiles=True) == []
 
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_the_validator_names_only_the_placeholders_of_a_small_template(calc):
-    """An untouched small template is not 'incomplete': the validator asks
-    for the charge and the solvent, which only the person can answer."""
-    errors = validate_control_text(_small(calc), converts_smiles=False)
-    assert errors, f"{calc}: an unanswered [CHARGE] must be reported"
-    for error in errors:
-        assert "charge" in error.lower() or "solvent" in error.lower(), f"{calc}: {error}"
+    """An untouched field is not 'incomplete': the validator -- on what the
+    tab checks and sends, the field completed -- asks for the charge and the
+    solvent, which only the person can answer, never for a silent key."""
+    completed = submit_form.completed_for_the_run(calc, _short_field(calc))
+    for text, smiles in ((_small(calc), (False,)), (completed, (False, True))):
+        for converts_smiles in smiles:
+            errors = validate_control_text(text, converts_smiles=converts_smiles)
+            assert len(errors) == 2, f"{calc}: {errors}"
+            for error in errors:
+                assert "charge" in error.lower() or "solvent" in error.lower(), \
+                    f"{calc}: {error}"
 
 
 # ---------------------------------------------------------------------------
@@ -196,7 +358,7 @@ _NEW_HEAD = {"PRESET", "SELECTION", "SELECTION_SCOPE", "SELECTION_TOP_K",
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_the_run_reads_the_same_configuration_from_the_small_template(calc, tmp_path):
-    small = _merged(tmp_path, "small", _sent(calc, _small(calc), 4, 1000))
+    small = _merged(tmp_path, "small", _sent(calc, _short_field(calc), 4, 1000))
     for label, base_text in _before(calc).items():
         base = _merged(tmp_path, label.replace(" ", "_"), _sent(calc, base_text, 4, 1000))
         allowed = _NOT_READ_BY[calc] | (_NEW_HEAD if label == "old head" else set())
@@ -260,7 +422,7 @@ def _goat_inputs(tmp_path, monkeypatch, name, control):
 
 def test_a_goat_only_job_writes_the_same_inputs_from_the_small_template(tmp_path, monkeypatch):
     rc, calls, start = _goat_inputs(tmp_path, monkeypatch, "small",
-                                    _sent("goat", define.GOAT_ONLY_TEMPLATE, 12, 600))
+                                    _sent("goat", define.GOAT_ONLY_FIELD, 12, 600))
     assert rc == 0 and calls, "the GOAT-only job did not run GOAT"
     assert calls[0][0] == "XTB_GOAT.inp"
     for label, base_text in _before("goat").items():
@@ -295,7 +457,7 @@ def _xtb_call(tmp_path, monkeypatch, calc, name, control):
 
 @pytest.mark.parametrize("calc", ["hyperpol_xtb", "tadf_xtb"])
 def test_an_xtb_job_hands_its_workflow_the_same_arguments(calc, tmp_path, monkeypatch):
-    small = _xtb_call(tmp_path, monkeypatch, calc, "small", _sent(calc, _small(calc), 4, 2000))
+    small = _xtb_call(tmp_path, monkeypatch, calc, "small", _sent(calc, _short_field(calc), 4, 2000))
     assert len(small) == 1, f"{calc}: the xTB workflow was not reached"
     base = _xtb_call(tmp_path, monkeypatch, calc, "shipped",
                      _sent(calc, _before(calc)["shipped"], 4, 2000))
@@ -306,7 +468,7 @@ def test_the_shipped_wavelengths_reach_the_hyperpolarizability_run(tmp_path, mon
     """hyperpol_xTB_wavelengths=1064,532 (the template's own value) used to
     die in float("['1064'"): the validator stringified the parsed list."""
     seen = _xtb_call(tmp_path, monkeypatch, "hyperpol_xtb", "ws",
-                     _sent("hyperpol_xtb", define.HYPERPOL_XTB_TEMPLATE, 4, 2000))
+                     _sent("hyperpol_xtb", define.HYPERPOL_XTB_FIELD, 4, 2000))
     assert seen and seen[0][2]["wavelengths_nm"] == [1064.0, 532.0]
 
 
@@ -335,7 +497,7 @@ def _fukui_inputs(tmp_path, name, control):
 
 
 def test_a_fukui_job_writes_the_same_orca_inputs_from_the_small_template(tmp_path):
-    rc, inputs = _fukui_inputs(tmp_path, "small", _sent("fukui", define.FUKUI_TEMPLATE, 4, 3000))
+    rc, inputs = _fukui_inputs(tmp_path, "small", _sent("fukui", define.FUKUI_FIELD, 4, 3000))
     assert rc == 0
     assert "PBE0" in inputs["neutral/neutral.inp"]
     for label, base_text in _before("fukui").items():
@@ -378,7 +540,7 @@ def test_slurm_gets_the_same_job_from_the_small_template(calc, tmp_path, monkeyp
     pal, maxcore, time_limit = submit_form.RESOURCE_DEFAULTS[calc]
     mode = "fukui" if calc == "fukui" else "delfin"
     extra = {"DELFIN_FUKUI_PRE_OPT": "0", "DELFIN_FUKUI_SKIP_CUBES": "0"} if calc == "fukui" else None
-    small = _sbatch_of(tmp_path, monkeypatch, "small", _sent(calc, _small(calc), pal, maxcore),
+    small = _sbatch_of(tmp_path, monkeypatch, "small", _sent(calc, _short_field(calc), pal, maxcore),
                        mode=mode, pal=pal, maxcore=maxcore, time_limit=time_limit, extra_env=extra)
     assert len(small) == 1
     for label, base_text in _before(calc).items():
@@ -414,6 +576,76 @@ def test_a_fukui_submit_writes_the_same_job_settings(tmp_path):
         settings = json.loads((Ctx.calc_dir / "water" / "fukui_settings.json").read_text())
         return calls, settings
 
-    small = submit("small", define.FUKUI_TEMPLATE)
+    small = submit("small", define.FUKUI_FIELD)
     for label, base_text in _before("fukui").items():
         assert submit(label.replace(" ", "_"), base_text) == small, label
+
+
+# ---------------------------------------------------------------------------
+# The tab: the field it shows, the job it sends
+# ---------------------------------------------------------------------------
+
+class _QueueThatTakesEverything:
+    def __init__(self):
+        self.calls = []
+
+    def submit_delfin(self, **kwargs):
+        self.calls.append({k: (Path(v).name if k == "job_dir" else v)
+                           for k, v in kwargs.items()})
+        return subprocess.CompletedProcess([], 0, "Submitted batch job 4242", "")
+
+
+@pytest.fixture()
+def tab(tmp_path):
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import tab_submit
+    from delfin.dashboard.constants import DEFAULT_CONTROL
+    from delfin.dashboard.context import DashboardContext
+
+    for name in ("calc", "archive", "office"):
+        (tmp_path / name).mkdir()
+    ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.default_control = DEFAULT_CONTROL
+    ctx.run_js = lambda _script: None
+    ctx.backend = _QueueThatTakesEverything()
+    _widget, refs = tab_submit.create_tab(ctx)
+    return refs, ctx
+
+
+def _submitted_from_the_tab(refs, ctx, calc, job, field):
+    """What the tab writes and sends for *field* on the water geometry."""
+    refs["calculation_widget"].value = calc
+    for key, value in (("charge", "0"), ("solvent", "water")):
+        field = re.sub(rf"(?m)^{key}=\[.*\]$", f"{key}={value}", field)
+    field = re.sub(r"(?m)^smiles_converter=\[.*\]$", "smiles_converter=AUTO", field)
+    refs["control_widget"].value = field
+    refs["coords_widget"].value = "3\nwater\n" + GEOMETRY
+    refs["job_name_widget"].value = job
+    before = len(ctx.backend.calls)
+    refs["handle_submit"](object())
+    assert len(ctx.backend.calls) == before + 1, f"{calc}: the job was not sent"
+    call = {k: v for k, v in ctx.backend.calls[-1].items() if k not in ("job_dir", "job_name")}
+    return (ctx.calc_dir / job / "CONTROL.txt").read_text(encoding="utf-8"), call
+
+
+@pytest.mark.parametrize("calc", sorted(SMALL))
+def test_the_tab_shows_the_short_field_and_sends_the_whole_template(tab, calc):
+    refs, ctx = tab
+    refs["calculation_widget"].value = calc
+    assert refs["control_widget"].value == _short_field(calc)
+    sent, call = _submitted_from_the_tab(refs, ctx, calc, "short", _short_field(calc))
+    before, before_call = _submitted_from_the_tab(
+        refs, ctx, calc, "whole", submit_form.control_for_the_field(_small(calc)))
+    assert sent == before.replace("NAME=whole", "NAME=short")
+    assert call == before_call
+    for key in _template_keys(_small(calc)) - {"input_file", "NAME", "SMILES"}:
+        assert re.search(rf"(?m)^{key}=", sent), f"{calc}: {key} is not in the job's CONTROL"
+
+
+def test_a_reset_shows_the_entrys_own_field_again(tab):
+    refs, _ctx = tab
+    refs["calculation_widget"].value = "fukui"
+    refs["control_widget"].value = "charge=1\n"
+    refs["new_button"].click()
+    assert refs["control_widget"].value == define.FUKUI_FIELD

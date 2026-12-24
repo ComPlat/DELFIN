@@ -362,16 +362,19 @@ def _timer_that_fires_now(_delay, function):
 
 
 def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, monkeypatch):
-    # The global optimisation shows its own template, whose method line is
-    # the one the run is sent with: VALIDATE passes once charge and solvent
-    # are answered -- and so must the line.
+    # The global optimisation shows its short field; the method and the
+    # module lines are completed at submit (submit_form.control_as_submitted),
+    # and VALIDATE checks what is sent: it passes once charge and solvent are
+    # answered -- and so must the line.
     from delfin.dashboard import tab_submit
     monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
     refs, _ctx = tab
     refs["coords_widget"].value = WATER_XYZ
     refs["calculation_widget"].value = "goat"
     field = refs["control_widget"].value
-    assert "method=classic" in field and "calc_initial=no" in field
+    assert "global_optimizer=" in field
+    assert "method=" not in field.replace("global_opt_method=", "")
+    assert "calc_initial=" not in field
     for key, value in (("charge", "0"), ("solvent", "water")):
         field = set_control_value(field, key, value)
     refs["control_widget"].value = field

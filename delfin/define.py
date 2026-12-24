@@ -685,6 +685,60 @@ maxcore=3000
 ------------------------------------------------------
 """
 
+# ---------------------------------------------------------------------------
+# What the Submit tab's CONTROL field shows for these four entries: only what
+# a person decides there.  At submit the tab completes the field from the
+# entry's template above (delfin.dashboard.submit_form.completed_for_the_run):
+# every other key the run reads, at the template's value, a field line wins.
+# The job's CONTROL.txt is therefore whole and reproducible, and a job sent
+# from the untouched field is the job the template sends.
+#
+# smiles_converter and PRESET stand in every field, for whoever skips step 2:
+# the builder of a SMILES input, and the funnel behind it (PRESET fills the
+# SELECTION and GUPPY keys the template leaves unset).  The spin key is
+# multiplicity_global_opt in all four: the structure build and the xTB and
+# GOAT runs read it, and Fukui takes it when multiplicity_0 is empty.
+#: The lines every field opens with.
+_FIELD_HEAD = """charge=[CHARGE]
+multiplicity_global_opt=
+smiles_converter=AUTO
+PRESET=STANDARD
+------------------------------------------------------
+Solvation:
+----------
+implicit_solvation_model=CPCM
+solvent=[SOLVENT]
+------------------------------------------------------
+"""
+
+GOAT_ONLY_FIELD = _FIELD_HEAD + """Global optimisation:
+----------
+global_optimizer=[GOAT|CREST]
+global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+------------------------------------------------------
+"""
+
+FUKUI_FIELD = _FIELD_HEAD + """Level of Theory:
+----------
+functional=PBE0
+main_basisset=def2-SVP
+disp_corr=D4
+------------------------------------------------------
+"""
+
+HYPERPOL_XTB_FIELD = _FIELD_HEAD + """xTB Hyperpolarizability (sTD-DFT-xTB):
+----------
+hyperpol_xTB_engine=std2
+hyperpol_xTB_wavelengths=1064,532
+------------------------------------------------------
+"""
+
+TADF_XTB_FIELD = _FIELD_HEAD + """xTB TADF Screening:
+----------
+tadf_xTB_excited_method=stda
+------------------------------------------------------
+"""
+
 #: CO2 coordination: the FULL normal template with the CO2 keys as a block
 #: at the bottom (the CO2 workspace is recovered from the OCCUPIER chain's
 #: outputs, so the whole chain has to run). The normal template no longer

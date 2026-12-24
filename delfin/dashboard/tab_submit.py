@@ -551,7 +551,7 @@ def create_tab(ctx):
             if _submit_fukui.submit_fukui_job(
                     ctx, job_name=job_name_widget.value.strip(),
                     raw_input_value=raw_input_value,
-                    control_text=str(control_widget.value or '').strip(),
+                    control_text=str(_control_for_the_jobs('fukui') or '').strip(),
                     time_limit_value=time_limit_value, pal_value=pal_value,
                     maxcore_value=maxcore_value,
                     skip_cubes_value=bool(fukui_skip_cubes.value),
@@ -985,7 +985,8 @@ def create_tab(ctx):
         state['suggested_name'] = ''
         coords_widget.value = ''
         smiles_batch_widget.value = ''
-        control_widget.value = _submit_form.control_for_the_field(ctx.default_control)
+        control_widget.value = _submit_form.template_for_the_switch(
+            calculation_widget.value, '', ctx.default_control)
         _set_resources_for(calculation_widget.value)
         state['converted_xyz_cache'] = {'smiles': None, 'xyz': None}
         state['isomers'] = []
@@ -1177,10 +1178,8 @@ def create_tab(ctx):
 
     def _control_as_submitted(calculation=None):
         """The CONTROL the run gets, before the input and the resources go in."""
-        text = control_widget.value
-        if (calculation or calculation_widget.value) == 'goat':
-            text = _submit_form.only_global_optimisation(text, _site_only_goat_template())
-        return text
+        return _submit_form.control_as_submitted(calculation or calculation_widget.value,
+                                                 control_widget.value, _site_only_goat_template)
 
     def _control_for_the_jobs(calculation=None, choice=None, show=False):
         """The CONTROL every job gets: a SMILES it builds fills an OPEN builder

@@ -363,9 +363,10 @@ def test_validate_control_accepts_every_entry():
     """VALIDATE CONTROL passes for every dropdown entry's template, filled
     the way the tab fills it."""
     from delfin.config import validate_control_text
-    from delfin.dashboard.submit_form import calculation_templates
+    from delfin.dashboard.submit_form import calculation_templates, control_as_submitted
     for kind, text in calculation_templates().items():
-        errors = validate_control_text(_filled_for(text), converts_smiles=False)
+        errors = validate_control_text(control_as_submitted(kind, _filled_for(text)),
+                                       converts_smiles=False)
         assert errors == [], f"{kind} template does not validate: {errors}"
 
 
@@ -374,12 +375,12 @@ def test_submit_path_runs_the_right_phases_per_entry():
     method=none for the independent xTB blocks (no OCCUPIER/classic), the
     OCCUPIER chain for CO2. read_control_file is what cli.py reads."""
     from delfin.config import read_control_file
-    from delfin.dashboard.submit_form import calculation_templates
+    from delfin.dashboard.submit_form import calculation_templates, control_as_submitted
     templates = calculation_templates()
     with tempfile.TemporaryDirectory() as tmp:
         for kind, text in templates.items():
             control = Path(tmp) / f"CONTROL_{kind}.txt"
-            control.write_text(_filled_for(text), encoding="utf-8")
+            control.write_text(control_as_submitted(kind, _filled_for(text)), encoding="utf-8")
             config = read_control_file(str(control))
             if kind in ("hyperpol_xtb", "tadf_xtb"):
                 assert config["method"] == "none", (
@@ -399,13 +400,20 @@ def test_submit_path_runs_the_right_phases_per_entry():
 
 
 def test_submit_handler_passes_new_kinds_through():
-    """_control_as_submitted only rewrites 'goat' text: the small templates
-    and the CO2 template reach SUBMIT as the field holds them."""
+    """_control_as_submitted (submit_form.control_as_submitted) rewrites only
+    'goat' text; the four short fields are completed from their templates,
+    the workflow and CO2 fields reach SUBMIT as the field holds them."""
     import delfin.dashboard.tab_submit as tab
+    from delfin.dashboard import submit_form as sf
     source = Path(tab.__file__).read_text(encoding="utf-8")
-    assert "if (calculation or calculation_widget.value) == 'goat':" in source
-    # no other kind is rewritten -- the template text is what the job runs
-    assert "only_global_optimisation(text" in source
+    assert "_submit_form.control_as_submitted(" in source
+    field = "charge=0\nsolvent=water\nmethod=classic\n"
+    for kind in ("delfin", "co2", "fukui", "hyperpol_xtb", "tadf_xtb"):
+        assert sf.control_as_submitted(kind, field) == field, kind
+    goat = sf.control_as_submitted("goat", field)
+    assert "global_optimizer=GOAT" in goat and "calc_initial=no" in goat
+    assert sf.control_as_submitted("goat", field, lambda: "charge=1\n") == \
+        "charge=0\nsolvent=water\n"                    # the site file is the base
 
 
 def test_time_limits_resolve_for_every_entry():

@@ -11,13 +11,29 @@ only that block plus `start.txt`, binaries stubbed (see the test file).
 
 ## 0. The Submit tab's entries and the keys their runs read
 
-Every entry but the DELFIN workflow starts from a small template in
+Every entry but the DELFIN workflow and CO2 has a small template in
 `delfin/define.py` that holds the keys its run reads and nothing else; the
-values are the big template's.
+values are the big template's. The CONTROL field does not show it: it shows
+a short field (`*_FIELD`) with what a person decides there, and at submit
+the tab completes the field from the template
+(`submit_form.completed_for_the_run`): every other key at the template's
+value, a line of the field wins, a key the template lacks is added. The
+job's CONTROL.txt is whole. A CONTROL in the field that names `method` (any
+full CONTROL) is sent as it stands.
+
+| entry | the field shows |
+|---|---|
+| every one of the four | `charge`, `multiplicity_global_opt`, `smiles_converter=AUTO`, `PRESET=STANDARD` (the builder and the funnel for whoever skips step 2), `implicit_solvation_model`, `solvent` |
+| Global optimisation only | `global_optimizer`, `global_opt_method` |
+| Fukui indices | `functional`, `main_basisset`, `disp_corr` |
+| xTB hyperpolarizability | `hyperpol_xTB_engine`, `hyperpol_xTB_wavelengths` |
+| xTB TADF screening | `tadf_xTB_excited_method` |
+
 `tests/test_each_calculation_template_holds_what_its_run_reads.py` runs each
-entry from its small template and from the CONTROL it started from before
-(binaries stubbed) and finds the same ORCA/xTB inputs and the same sbatch
-call.
+entry from its field and from the CONTROL it started from before (binaries
+stubbed) and finds the same ORCA/xTB inputs and the same sbatch call; the
+field completed is the template byte for byte, and with `PRESET=STANDARD`
+no silently completed key sets the funnel another way than the preset.
 
 | entry | template | run | keys |
 |---|---|---|---|

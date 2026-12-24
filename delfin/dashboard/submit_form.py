@@ -69,22 +69,56 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
     "co2": (48, 4500, "48:00:00"),
 }
 
-#: The CONTROL each calculation kind starts from: the big template for the
-#: DELFIN workflow, a small one holding only the keys its run reads for the
-#: global optimisation, Fukui and the two xTB runs, and the full template
-#: with the CO2 block for CO2 coordination. Live values, so the
+#: The CONTROL each calculation kind's field starts from: the big template
+#: for the DELFIN workflow (ctx.default_control), only what a person decides
+#: for the global optimisation, Fukui and the two xTB runs (their *_FIELD;
+#: the rest is completed at submit, completed_for_the_run), and the full
+#: template with the CO2 block for CO2 coordination. Live values, so the
 #: NEW_TEMPLATE_READY switch selects the head the CO2 entry shows.
 def calculation_templates() -> Dict[str, str]:
     from delfin.define import (
-        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE,
-        TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE)
+        GOAT_ONLY_FIELD, FUKUI_FIELD, HYPERPOL_XTB_FIELD, TADF_XTB_FIELD,
+        CO2_COORDINATION_TEMPLATE)
     return {
-        "goat": GOAT_ONLY_TEMPLATE,
-        "fukui": FUKUI_TEMPLATE,
-        "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE,
-        "tadf_xtb": TADF_XTB_TEMPLATE,
+        "goat": GOAT_ONLY_FIELD,
+        "fukui": FUKUI_FIELD,
+        "hyperpol_xtb": HYPERPOL_XTB_FIELD,
+        "tadf_xtb": TADF_XTB_FIELD,
         "co2": CO2_COORDINATION_TEMPLATE,
     }
+
+
+#: The whole CONTROL a job of each short-field entry is sent with: every key
+#: its run reads (delfin/define.py, docs/CALC_TYPES_MAP.md section 0).
+def job_templates() -> Dict[str, str]:
+    from delfin.define import (
+        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE)
+    return {"goat": GOAT_ONLY_TEMPLATE, "fukui": FUKUI_TEMPLATE,
+            "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE, "tadf_xtb": TADF_XTB_TEMPLATE}
+
+
+_KEY_VALUE_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*?)[ \t\r]*$", re.MULTILINE)
+
+
+def completed_for_the_run(calculation: str, field_text: str) -> str:
+    """The CONTROL a job of *calculation* is sent with, from the field.
+
+    A short field (the entry's own: no ``method`` line) becomes the entry's
+    whole template (job_templates) with every line of the field written over
+    it -- the field wins, and a key the template lacks is added at the end.
+    A CONTROL that names ``method`` -- the key that says what runs, which
+    every full CONTROL has -- is a CONTROL of its own and is sent as it
+    stands, as before the short fields. The DELFIN workflow and CO2 entries
+    show their whole template: their field is sent as it stands too.
+    """
+    text = str(field_text or "")
+    template = job_templates().get(calculation)
+    if template is None or _value_of(text, "method") is not None:
+        return text
+    completed = control_for_the_field(template)
+    for key, value in _KEY_VALUE_LINE.findall(text):
+        completed = set_control_value(completed, key, value)
+    return completed
 
 def template_for_the_switch(calculation: str, field_text: str,
                             default_control: str) -> Optional[str]:
@@ -202,9 +236,10 @@ def _is_a_choice_list(value: str) -> bool:
     return value.startswith("[") and value.endswith("]")
 
 
-#: What a calculation other than the DELFIN workflow reads from the CONTROL
-#: (the workflow reads all of it): key, the word the form shows, and whether
-#: the run needs it set (else an empty value means its default).
+#: What the check line under the CONTROL names for a short-field entry: keys
+#: of its field (define.py *_FIELD) -- the DELFIN workflow and CO2 read the
+#: whole CONTROL. Key, the word the line shows, and whether the run needs it
+#: set (else an empty value means its default).
 SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
     "goat": (("charge", "charge", True),
              ("multiplicity_global_opt", "multiplicity", False),
@@ -212,11 +247,23 @@ SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
              ("solvent", "solvent", False),
              ("global_opt_method", "method", False)),
     "fukui": (("charge", "charge", True),
+              ("multiplicity_global_opt", "multiplicity", False),
               ("functional", "functional", True),
               ("main_basisset", "basis", True),
               ("disp_corr", "dispersion", False),
               ("implicit_solvation_model", "solvation", False),
               ("solvent", "solvent", False)),
+    "hyperpol_xtb": (("charge", "charge", True),
+                     ("multiplicity_global_opt", "multiplicity", False),
+                     ("implicit_solvation_model", "solvation", False),
+                     ("solvent", "solvent", False),
+                     ("hyperpol_xTB_engine", "engine", False),
+                     ("hyperpol_xTB_wavelengths", "wavelengths", False)),
+    "tadf_xtb": (("charge", "charge", True),
+                 ("multiplicity_global_opt", "multiplicity", False),
+                 ("implicit_solvation_model", "solvation", False),
+                 ("solvent", "solvent", False),
+                 ("tadf_xTB_excited_method", "excited states", False)),
 }
 
 
@@ -274,6 +321,19 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
                        ("reduction_steps", ""),
                        *MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION):
         text = set_control_value(text, key, value)
+    return text
+
+
+def control_as_submitted(calculation: str, field_text: str,
+                         site_goat_template: Callable[[], Optional[str]] = lambda: None) -> str:
+    """The CONTROL a job of *calculation* gets from the field, before the
+    input and the resources go in: the field completed (completed_for_the_run),
+    and a global optimisation only rewritten (only_global_optimisation, a
+    site's only_GOAT.txt -- *site_goat_template()* -- as its base). Every
+    other entry is sent as the field holds it."""
+    text = completed_for_the_run(calculation, field_text)
+    if calculation == "goat":
+        text = only_global_optimisation(text, site_goat_template())
     return text
 
 
