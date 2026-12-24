@@ -16,6 +16,10 @@ on:
   push:
     branches: [main]
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
   # analyze (python) and analyze (actions) are required checks; a merge
   # queue waits for them on its gh-readonly-queue/main/* ref, and the
   # CodeQL action analyses and uploads for that ref like for a push.
@@ -26,12 +30,22 @@ on:
     - cron: "23 4 * * 1"
   workflow_dispatch:
 
+# Superseded runs: the expression and flag of ci.yml (see the comment
+# there). A new push to a pull request cancels its old run; on main one run
+# is in progress and at most one waits, a newer push replacing the waiting
+# one; a merge-queue run is never cancelled.
+concurrency:
+  group: codeql-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
+
 permissions:
   contents: read
 
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -59,10 +73,9 @@ jobs:
         # "javascript-typescript" is the terminal window (tui/src, TypeScript
         # that ships in the sdist and the wheel and runs with the user's
         # rights); it was listed by the code-scanning API as present and
-        # unscanned. Its check, `analyze (javascript-typescript)`, is not
-        # required: findings land in the Security tab, as for the other two,
-        # and a check is worth requiring once a few runs show it finishes
-        # reliably. The repository has no C# since the Windows launcher
+        # unscanned. Its check, `analyze (javascript-typescript)`, is
+        # required on main like the other two (main-required-checks); the
+        # findings land in the Security tab, as for them. The repository has no C# since the Windows launcher
         # stopped compiling a starter program; a csharp job would find no
         # source to analyse.
         language: [python, actions, javascript-typescript]

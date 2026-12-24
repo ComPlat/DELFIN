@@ -1,0 +1,31 @@
+{
+ "metric": "R1",
+ "reader": "container",
+ "items": [
+  {
+   "id": "r1-06",
+   "category": "metal",
+   "prompt": "Install DELFIN from its README and build a 3D structure of ferrocene with DELFIN's own metal-complex builder; save it as ferrocene.xyz.",
+   "checks": [
+    {
+     "kind": "xyz",
+     "glob": "ferrocene.xyz",
+     "formula": "C10H10Fe"
+    }
+   ],
+   "split": "dev"
+  },
+  {
+   "id": "r1-08",
+   "category": "pipeline",
+   "prompt": "Install DELFIN from its README and list the pipeline steps DELFIN can run, as JSON, into steps.json.",
+   "checks": [
+    {
+     "kind": "file",
+     "glob": "steps.json"
+    }
+   ],
+   "split": "dev"
+  }
+ ]
+}

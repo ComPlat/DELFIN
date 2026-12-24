@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
     HAS_WIDGETS = False
 
 from delfin.analysis.results_overview import (
-    METRICS, REDOX_STAGES, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table, tex_escape,
+    METRICS, REDOX_STAGES, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_from_coordinate_block, smiles_png_bytes, sort_table, stage_ids_for_runs, tex_escape,
     state_geometries)
 from delfin.common.spreadsheet_cells import as_text, neutralise_formula
 
@@ -125,21 +125,12 @@ def _redox_stage_columns(rows) -> list:
     """The redox stages to show as columns, in DELFIN's own order.
 
     Only stages that at least one selected calculation actually has --
-    an empty column for every row would be noise.
+    an empty column for every row would be noise. The SAME discovery the
+    "Show stages" selector runs, with S0 (the initial structure, which is
+    printed on its own) dropped.
     """
-    from delfin.analysis.results_overview import state_geometries
-    seen = []
-    for row in rows or ():
-        try:
-            stages = [s["stage"] for s in state_geometries(row["path"])]
-        except Exception:  # noqa: BLE001 - one unreadable folder
-            continue
-        for st in stages:
-            if st != "S0" and st not in seen:
-                seen.append(st)
-    order = list(REDOX_STAGES)
-    return ["SMILES " + st for st in sorted(
-        seen, key=lambda x: order.index(x) if x in order else 99)]
+    return ["SMILES " + s for s in stage_ids_for_runs(
+        r["path"] for r in rows or ()) if s != "S0"]
 
 
 def _stage_smiles(calc_path, stage_label) -> str:
@@ -149,37 +140,11 @@ def _stage_smiles(calc_path, stage_label) -> str:
     try:
         for entry in state_geometries(calc_path):
             if entry["stage"] == stage:
-                return _smiles_from_coordinates(
+                return smiles_from_coordinate_block(
                     entry["xyz"], entry.get("charge")) or ""
     except Exception:  # noqa: BLE001 - a missing stage is not an error
         return ""
     return ""
-
-
-def _smiles_from_coordinates(block: str, charge=None):
-    """SMILES for a coordinate block in the printed text form.
-
-    A redox stage's geometry is no longer a file of its own by the time
-    the exporter sees it, so the atom list is rebuilt here and handed to
-    the same derivation initial.xyz uses.  ``charge`` is the stage's known
-    total charge (``state_geometries`` entry ``"charge"``), so the SMILES
-    net charge matches the stage.  None when nothing parses or RDKit
-    cannot derive one.
-    """
-    atoms = []
-    for line in block.splitlines():
-        parts = line.split()
-        if len(parts) < 4:
-            continue
-        try:
-            atoms.append((parts[0].capitalize(), float(parts[1]),
-                          float(parts[2]), float(parts[3])))
-        except ValueError:
-            continue
-    if not atoms:
-        return None
-    from delfin.analysis.results_overview import _smiles_from_atoms
-    return _smiles_from_atoms(atoms, charge=charge)
 
 
 def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
@@ -521,9 +486,33 @@ class ResultsOverviewPanel:
                 f"{_html.escape(str(exc))}</p>")
             return
         self._calcs = calcs
+        self._refresh_stage_options(paths)
         self._status.value = (
             f"<p>{len(self._calcs)} calculations found under "
             f"{_html.escape(', '.join(self._roots))}.</p>")
+
+    def _refresh_stage_options(self, paths) -> None:
+        """Offer exactly the stages these runs have, in DELFIN's own order.
+
+        The options used to be the fixed STAGE_CHOICES tuple, so a run
+        holding a third oxidation step had no way to select it and a run
+        without those steps was offered stages it never had. What a run
+        contains is what stage_ids_for_runs reports for it -- discovered,
+        never listed here. A selection surviving the rescan is kept; when
+        nothing is discovered (no run, or none with a geometry) the
+        current options stay as they are -- an empty scan must not empty
+        the selector.
+        """
+        sel = getattr(self, "_stage_select", None)
+        if sel is None:
+            return
+        found = stage_ids_for_runs(paths)
+        if not found:
+            return
+        labels = tuple("initial" if s == "S0" else s for s in found)
+        kept = tuple(v for v in sel.value if v in labels)
+        sel.options = labels
+        sel.value = kept or labels
 
     def _on_build(self, _btn=None) -> None:
         paths = list(self._calc_select.value)
@@ -1449,7 +1438,7 @@ class ResultsOverviewPanel:
                     lines.append(r"\par\bigskip")
                     lines.append(r"\textbf{State " + self._tex_escape(stage)
                                  + r":}\\")
-                    state_smiles = _smiles_from_coordinates(
+                    state_smiles = smiles_from_coordinate_block(
                         state["xyz"], state.get("charge"))
                     if state_smiles:
                         lines.append(r"\textbf{SMILES:}\\")

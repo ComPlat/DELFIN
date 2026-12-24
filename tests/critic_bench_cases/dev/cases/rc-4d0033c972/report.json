@@ -1,0 +1,18 @@
+{
+ "claims": [
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Result report: ORCA calculation. The SCF and the geometry optimisation converged. The run terminated normally."
+}
