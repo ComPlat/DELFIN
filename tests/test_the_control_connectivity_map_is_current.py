@@ -49,7 +49,11 @@ def test_every_template_key_has_a_row_in_the_map():
     # 21.12.2026: 189 -> 173 on purpose: the hyperpol_xTB, tadf_xTB and CO2 blocks
     # (16 keys) left the big templates for their own small templates in the
     # calc-type dropdown (CONTROL calctypes).
-    assert len(keys) >= 165, f"the template shrank to {len(keys)} keys -- intended?"
+    # 23.12.2026: 173 -> 141 on purpose: NEW_TEMPLATE_READY=True ships the
+    # approved new head, which leaves the old head's expert blocks out (MANTA_*,
+    # IMAG_*, XTB_SOLVATOR, ...); a file without them reads their defaults
+    # from define.OLD_TEMPLATE (delfin/config.py, CONTROL_TEMPLATE).
+    assert len(keys) >= 135, f"the template shrank to {len(keys)} keys -- intended?"
     documented = set(re.findall(r"^\| `([^`]+)` \|", _document(), re.MULTILINE))
     missing = [k for k in keys if k not in documented]
     assert not missing, (
