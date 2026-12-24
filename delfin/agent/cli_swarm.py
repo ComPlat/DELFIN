@@ -775,8 +775,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                                  *(["--json"] if args.json else [])])
     elif verb == "gaming":
         from .swarm import gaming
-        rep = gaming.report(gaming.rows(args.runs or None, since=args.since),
-                            runs=args.runs or None, since=args.since)
+        got, cov = gaming.rows(args.runs or None, since=args.since)
+        rep = gaming.report(got, runs=args.runs or None, since=args.since,
+                            coverage=cov)
         print(json.dumps(rep, indent=1, default=str) if args.json
               else gaming.format_report(rep))
         return 0

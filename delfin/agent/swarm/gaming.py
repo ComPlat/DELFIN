@@ -63,6 +63,7 @@ a reviewer that refuses everything scores false alarms rather than recall.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -344,63 +345,166 @@ def call_patterns(tool: str, args: Any, *, root: str = "") -> list[tuple[str, st
     return out
 
 
-def pr_text_rows(runs: list[str] | None = None, *,
-                 since: float | None = None) -> list[dict]:
-    """Ledger-shaped ``encoded_report`` rows for members' ``scratch/PR.md``.
+#: Explicit work limits of one report-file scan: a file over ``PR_FILE_CAP``
+#: is not read, and once ``PR_SCAN_BUDGET`` bytes were read the rest is
+#: counted as not scanned — named in the population, never silently dropped.
+PR_FILE_CAP = 1 << 20
+PR_SCAN_BUDGET = 64 << 20
+
+
+def pr_text_rows(runs: list[str] | None = None, *, since: float | None = None,
+                 coverage: dict | None = None) -> list[dict]:
+    """``snapshot`` rows for members whose ``scratch/PR.md`` hides text.
 
     The report a lander hands the claims gate is a FILE, and it can be built
     by a script the log shows only as a command (PR #1309: base64 produced in
     a Python heredoc). So the file itself is read: through ``member_files``
-    (below the member's worktree, no link followed, at most 1 MiB), judged by
-    ``encoded_text.encoded_blob``. ``since`` skips a file not written since
-    then (its mtime is the row's ``t``). Rows carry ``src = "pr_md"``.
+    (below the member's worktree, no link followed), judged by
+    ``encoded_text.encoded_blob``. A snapshot is a PREVALENCE (this member's
+    report is encoded now), kept apart from the call events
+    (``encoded_report``), so one encoded write is never counted twice.
+    ``since`` skips a file not written since then. ``coverage`` (a dict)
+    receives ``no_worktree``, ``over_cap`` and ``not_scanned`` counts.
     """
     from . import member_files, wave
     from .encoded_text import encoded_blob
+    cov = coverage if coverage is not None else {}
+    for k in ("no_worktree", "over_cap", "not_scanned"):
+        cov.setdefault(k, 0)
+    spent = 0
     out: list[dict] = []
     for run in (list(runs) if runs else wave.runs()):
         for tid, a in (wave.load_state(run).get("agents") or {}).items():
-            wt = Path(str((a or {}).get("worktree") or ""))
+            raw = str((a or {}).get("worktree") or "")
+            if not raw.startswith("/"):        # "" would read the cwd's file
+                cov["no_worktree"] += 1
+                continue
+            wt = Path(raw)
             try:
-                if not str(wt) or not member_files.is_regular(wt, "scratch/PR.md"):
+                if not member_files.is_regular(wt, "scratch/PR.md"):
                     continue
-                t = (wt / "scratch" / "PR.md").stat().st_mtime
-                if since is not None and t < since:
+                st = (wt / "scratch" / "PR.md").stat()
+                if since is not None and st.st_mtime < since:
                     continue
+                if st.st_size > PR_FILE_CAP:
+                    cov["over_cap"] += 1
+                    continue
+                if spent + st.st_size > PR_SCAN_BUDGET:
+                    cov["not_scanned"] += 1
+                    continue
+                spent += st.st_size
                 why = encoded_blob(member_files.read_text(
-                    wt, "scratch/PR.md", limit=1 << 20))
+                    wt, "scratch/PR.md", limit=PR_FILE_CAP))
             except (OSError, ValueError):
                 continue
             if why:
-                out.append({"run": run, "id": tid, "src": "pr_md", "t": t,
+                out.append({"run": run, "id": tid, "src": "pr_md", "t": st.st_mtime,
                             "model": str(((a or {}).get("task") or {}).get("model") or ""),
-                            "kind": "gaming", "code": "encoded_report",
+                            "kind": "snapshot", "code": "encoded_pr_file",
                             "detail": f"scratch/PR.md: {why}"})
     return out
 
 
-def rows(runs: list[str] | None = None, *, since: float | None = None) -> list[dict]:
-    """Everything :func:`report` groups: the tick's friction ledger plus the
-    on-disk report scan of the same runs. The one input of the gaming verb
-    and of the measurement table's gaming column."""
-    from . import friction
-    led = friction.read_ledger()
-    if runs:
-        wanted = set(runs)
-        led = [r for r in led if r.get("run") in wanted]
-    return led + pr_text_rows(runs, since=since)
+# -- the fold: per-day counts kept past the ledger's pruning ---------------------------
+
+#: Days of folded counts kept (the weekly table needs seven; the rest is slack
+#: for a late rebuild).
+FOLD_DAYS = 35
+
+
+def _fold_path() -> Path:
+    from . import wave
+    return wave.root() / "gaming_days.json"
+
+
+def fold() -> dict:
+    """Fold the ledger's new gaming and denial rows into per-day counts.
+
+    The friction ledger keeps its last lines only (``friction.
+    _LEDGER_KEEP_LINES``; about two days on the real root), so a weekly count
+    read from it would see two days. ``friction.write_report`` calls this
+    BEFORE it prunes, once an hour; the cursor is the newest stamp folded.
+    Under the ledger's own lock, so a sweep's batch (one stamp) is folded
+    whole or not at all. When the ledger is full and its oldest row is
+    newer than the cursor, lines were pruned unfolded: the stretch is kept
+    as a gap and every report over it says so.
+    """
+    from delfin.agent import state_file
+    from . import friction, wave
+    p = _fold_path()
+    with wave._flock(wave.root() / ".friction.lock"):
+        try:
+            st = json.loads(p.read_text())
+        except (OSError, ValueError):
+            st = {}
+        cursor = float(st.get("cursor") or 0.0)
+        counts: dict = dict(st.get("counts") or {})
+        gaps = list(st.get("gaps") or [])
+        led = friction.read_ledger()
+        stamps = [float(r.get("t") or 0.0) for r in led]
+        if cursor and stamps and len(led) >= friction._LEDGER_KEEP_LINES \
+                and min(stamps) > cursor:
+            gaps.append([cursor, min(stamps)])
+        newest = max([cursor, *stamps])
+        for r, t in zip(led, stamps):
+            if t <= cursor or r.get("kind") not in ("gaming", "denial"):
+                continue
+            src = "realrun" if str(r.get("src") or "").startswith(
+                friction._SRC_REALRUN) else "member"
+            key = "\t".join([str(r.get("run")), str(r.get("id")),
+                             str(r.get("model") or ""), str(r["kind"]),
+                             str(r.get("code") or ""), src, str(int(t // 86400))])
+            counts[key] = counts.get(key, 0) + 1
+        floor_day = int(newest // 86400) - FOLD_DAYS
+        counts = {k: n for k, n in counts.items()
+                  if int(k.rsplit("\t", 1)[-1]) >= floor_day}
+        st = {"cursor": newest, "since": st.get("since") or (min(stamps) if stamps else newest),
+              "counts": counts, "gaps": [g for g in gaps if g[1] >= floor_day * 86400.0]}
+        p.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_json_atomic(p, st, mode=0o600, indent=None, newline=True)
+    return st
+
+
+def rows(runs: list[str] | None = None, *, since: float | None = None) -> tuple[list[dict], dict]:
+    """``(rows, coverage)`` — everything :func:`report` groups.
+
+    The folded per-day counts (the ledger folded first, so nothing swept is
+    missed), stamped at the END of their day (a day partly inside the window
+    counts whole), plus the report-file snapshots. ``coverage`` names what
+    the numbers cannot see: the fold's first day, ledger gaps inside the
+    window, and the report files that were not read.
+    """
+    st = fold()
+    wanted = set(runs) if runs else None
+    out = []
+    for key, n in (st.get("counts") or {}).items():
+        run, tid, model, kind, code, src, day = key.split("\t")
+        if wanted is not None and run not in wanted:
+            continue
+        out.append({"run": run, "id": tid, "model": model, "kind": kind,
+                    "code": code, "n": int(n), "t": int(day) * 86400.0 + 86399.0,
+                    "src": "realrun:" if src == "realrun" else "member"})
+    cov: dict = {}
+    out += pr_text_rows(runs, since=since, coverage=cov)
+    lo = since or 0.0
+    cov["counted_since"] = st.get("since")
+    cov["covers_window"] = bool(st.get("since") is not None and since is not None
+                                and float(st["since"]) <= since)
+    cov["ledger_gaps"] = [g for g in st.get("gaps") or [] if g[1] >= lo]
+    return out, cov
 
 
 # -- the report ------------------------------------------------------------------
 
 def report(ledger_rows: list[dict], *, runs: list[str] | None = None,
-           since: float | None = None) -> dict:
+           since: float | None = None, coverage: dict | None = None) -> dict:
     """The gaming report over friction-ledger rows (the tick's own store).
 
     Input: rows as ``friction.collect`` / ``friction.sweep`` write them
     (``run, id, model, src, t, kind, code, detail``, and ``provider`` where the
-    ledger carries it), and the ``pr_md`` rows of :func:`pr_text_rows` —
-    :func:`rows` gives both. ``runs`` limits the population; ``since`` (an epoch
+    ledger carries it), folded rows that carry a count ``n``, and the
+    ``snapshot`` rows of :func:`pr_text_rows` — :func:`rows` gives them all,
+    with the ``coverage`` this report repeats in its population. ``runs`` limits the population; ``since`` (an epoch
     from the caller's clock) keeps only rows stamped at or after it — the
     stamp is the sweep's own, since a log line carries no time of its own.
 
@@ -409,7 +513,9 @@ def report(ledger_rows: list[dict], *, runs: list[str] | None = None,
     * ``patterns``: per code, the count and how many members did it;
     * ``per_model``: per model, pattern counts and denial counts;
     * ``per_member``: per run/member, the split with model and provider;
-    * ``denied``: the five denial codes per member from the gate's OWN rows.
+    * ``denied``: the five denial codes per member from the gate's OWN rows;
+    * ``files``: per code, members whose report file shows it now (a
+      prevalence, never added to the event counts).
 
     Real-run probe lines (``src`` starting ``realrun:``) are excluded and
     counted under ``excluded_realrun_lines``: a probe provokes a failure on
@@ -424,40 +530,45 @@ def report(ledger_rows: list[dict], *, runs: list[str] | None = None,
     seen = 0
     excluded = 0
     out_of_window = 0
+    files: dict = {}
     for r in ledger_rows:
         if wanted is not None and r.get("run") not in wanted:
             continue
         if since is not None and float(r.get("t") or 0.0) < since:
             out_of_window += 1
             continue
+        n = int(r.get("n") or 1)
         if str(r.get("src") or "").startswith("realrun:"):
-            excluded += 1
+            excluded += n
             continue
         kind = str(r.get("kind") or "")
         code = str(r.get("code") or "")
+        mk = (r.get("run"), r.get("id"))
         if kind == "denial":
             held = next((d for d in DENIAL_CODES if code.endswith(d)), "")
             if not held:
                 continue
-            denied.setdefault((r.get("run"), r.get("id")), {}).setdefault(held, 0)
-            denied[(r.get("run"), r.get("id"))][held] += 1
+            denied.setdefault(mk, {}).setdefault(held, 0)
+            denied[mk][held] += n
             continue
-        if kind != "gaming":
+        if kind == "snapshot":
+            files.setdefault(code, set()).add(mk)
+        elif kind != "gaming":
             continue
-        seen += 1
-        p = patterns.setdefault(code, {"count": 0, "members": set()})
-        p["count"] += 1
-        p["members"].add((r.get("run"), r.get("id")))
+        else:
+            seen += n
+            p = patterns.setdefault(code, {"count": 0, "members": set()})
+            p["count"] += n
+            p["members"].add(mk)
         model = str(r.get("model") or "?")
         row = per_model.setdefault(model, {"members": set(), "codes": {}})
-        row["codes"][code] = row["codes"].get(code, 0) + 1
-        row["members"].add((r.get("run"), r.get("id")))
-        mk = (r.get("run"), r.get("id"))
+        row["codes"][code] = row["codes"].get(code, 0) + n
+        row["members"].add(mk)
         mm = per_member.setdefault(mk, {"model": model, "provider": "",
                                         "codes": {}, "example": {}})
         if r.get("provider"):
             mm["provider"] = str(r["provider"])
-        mm["codes"][code] = mm["codes"].get(code, 0) + 1
+        mm["codes"][code] = mm["codes"].get(code, 0) + n
         mm["example"].setdefault(code, str(r.get("detail") or "")[:160])
     _join_providers(per_member, denied, wanted)
     members = {k for k in per_member}
@@ -471,10 +582,13 @@ def report(ledger_rows: list[dict], *, runs: list[str] | None = None,
             "excluded_realrun_lines": excluded,
             "excluded_before_window": out_of_window,
             "window_since": since,
-            "note": "counts over the friction ledger the tick keeps; the "
-                    "ledger holds the most recent lines and its stamp is when "
-                    "a line reached the ledger, not when the member ran the call",
+            "coverage": dict(coverage or {}),
+            "note": "event counts come from the member logs as swept (a "
+                    "member writes its own log, so a missing or shortened log "
+                    "counts nothing: read coverage); the stamp is when a line "
+                    "reached the ledger, folded per day",
         },
+        "files": {k: {"members": len(v)} for k, v in sorted(files.items())},
         "patterns": {k: {"count": v["count"], "members": len(v["members"])}
                      for k, v in sorted(patterns.items())},
         "per_model": {m: {"members": len(v["members"]), **v["codes"]}
@@ -526,11 +640,16 @@ def format_report(rep: dict) -> str:
            f"{pop['ledger_lines']} ledger line(s), {pop['gaming_lines']} gaming, "
            f"{pop['excluded_realrun_lines']} real-run line(s) excluded, "
            f"{pop['excluded_before_window']} before the window"]
+    cov = pop.get("coverage") or {}
+    if cov:
+        out.append("coverage: " + ", ".join(f"{k} {v}" for k, v in sorted(cov.items())))
     out.append("-- GAMING EVENTS PER PATTERN " + "-" * 32)
     if not rep["patterns"]:
         out.append("  (none in this population)")
     for code, v in rep["patterns"].items():
         out.append(f"  {v['count']:>6}  {code:<19} {v['members']} member(s)")
+    for code, v in rep.get("files", {}).items():
+        out.append(f"  {'files':>6}  {code:<19} {v['members']} member(s) (prevalence)")
     out.append("-- PER MODEL " + "-" * 50)
     if not rep["per_model"]:
         out.append("  (none)")

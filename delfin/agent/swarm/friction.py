@@ -498,6 +498,10 @@ def write_report(top: int = 30) -> dict:
     -- it bounds the file, it does not forget what was already counted.
     """
     rep = group(read_ledger(), top)
+    # Gaming and denial rows are folded into per-day counts BEFORE the prune
+    # (gaming.fold): the ledger holds about two days, the table a week.
+    from . import gaming
+    gaming.fold()
     dropped = _prune_ledger()
     p = wave.root() / "friction.json"
     p.parent.mkdir(parents=True, exist_ok=True)

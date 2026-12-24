@@ -95,14 +95,15 @@ def root(tmp_path, monkeypatch):
             "task": {"id": tid, "model": model, "provider": _PRV,
                      "base": "origin/main"}}
     (run / "state.json").write_text(json.dumps(st))
-    ev = [{"t": 1.0, "run": "w-table", "kind": "ended", "id": tid,
+    now = time.time()
+    ev = [{"t": now - 30, "run": "w-table", "kind": "ended", "id": tid,
            "stop_reason": "done"} for tid in agents]
     ev += [
-        {"t": 2.0, "run": "w-table", "kind": "member_undelivered", "id": "p1-int"},
-        {"t": 2.0, "run": "w-table", "kind": "builder_proof_held", "id": "p2-int"},
-        {"t": 2.0, "run": "w-table", "kind": "member_dirty", "id": "p3-int"},
-        {"t": 2.0, "run": "w-table", "kind": "land_selfcheck_held", "id": "zz-land"}]
-    ev += [{"t": 3.0, "run": "w-table", "kind": "final", "id": tid}
+        {"t": now - 20, "run": "w-table", "kind": "member_undelivered", "id": "p1-int"},
+        {"t": now - 20, "run": "w-table", "kind": "builder_proof_held", "id": "p2-int"},
+        {"t": now - 20, "run": "w-table", "kind": "member_dirty", "id": "p3-int"},
+        {"t": now - 20, "run": "w-table", "kind": "land_selfcheck_held", "id": "zz-land"}]
+    ev += [{"t": now - 10, "run": "w-table", "kind": "final", "id": tid}
            for tid in agents if tid != "zz-rev-claims"]
     (run / "events.jsonl").write_text("\n".join(map(json.dumps, ev)) + "\n")
     return tmp_path
@@ -203,11 +204,11 @@ def test_a_rework_on_the_runs_land_pr_counts_for_its_members(root):
     _review(root, 102, "land/w-table", ["MERGE AFTER SMALL FIXES"],
             [{"id": "f2", "severity": "low"}])
     from delfin.agent.swarm import measurement
-    esc = measurement.escapes(measurement.members())
-    row = esc["per_model_role"][f"lander:{_GOOD}"]
+    esc = measurement.escapes()
+    row = esc["per_model_role"][f"lander|{_GOOD}"]
     assert row["escaped"] == 1 and row["reviewed"] == 2 and row["prs"] == [101]
     assert row["by_severity"] == {"high": 1}
-    integ = esc["per_model_role"][f"integrator:{_BAD}"]
+    integ = esc["per_model_role"][f"integrator|{_BAD}"]
     assert integ["escaped"] == 1 and integ["reviewed"] == 2   # once per record
     assert esc["unmatched"] == []
     rep = measurement.build(tokens=False)
@@ -220,7 +221,7 @@ def test_a_rework_on_a_branch_no_run_owns_is_unmatched_not_guessed(root):
     _review(root, 999, "fix/someones-own", ["REWORK"])
     _review(root, 998, "land/w-other", ["REWORK"])
     from delfin.agent.swarm import measurement
-    esc = measurement.escapes(measurement.members())
+    esc = measurement.escapes()
     assert esc["per_model_role"] == {}
     assert sorted(u["pr"] for u in esc["unmatched"]) == [998, 999]
 
@@ -613,20 +614,34 @@ def test_the_weekly_hook_rebuilds_a_stale_table_and_leaves_a_fresh_one(
     (old_run / "state.json").write_text(json.dumps({"agents": {
         "p1-a1": {"log": str(old_run / "x.log"), "worktree": str(old_run),
                   "task": {"id": "p1-a1", "model": "m-old", "provider": _PRV}}}}))
-    (old_run / "events.jsonl").write_text(json.dumps(
-        {"t": 1.0, "run": "w-old", "kind": "final", "id": "p1-a1"}) + "\n")
+    # An old run's outcome, with an unrelated event appended today: its run
+    # file is fresh, but the member's outcome is not in the window.
     ten_days = time.time() - 10 * 86400.0
-    os.utime(old_run / "events.jsonl", (ten_days, ten_days))
+    (old_run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in (
+        {"t": ten_days, "run": "w-old", "kind": "final", "id": "p1-a1"},
+        {"t": time.time(), "run": "w-old", "kind": "silent", "id": "p1-a1"})) + "\n")
     out = friction.write_report()
     assert out["measurements"]["rebuilt"] is True, out
     stored = json.loads(measurement.table_path().read_text())
-    assert stored["population"]["runs"] == ["w-table"]      # the window bounds it
+    assert stored["population"]["runs"] == ["w-table"]      # outcome time bounds it
     assert stored["population"]["tokens_read"] is False
     again = friction.write_report()
     assert again["measurements"]["rebuilt"] is False
-    old = time.time() - 8 * 86400.0
-    os.utime(measurement.table_path(), (old, old))
-    assert measurement.weekly_hook()["rebuilt"] is True
+    assert measurement.weekly_hook(now=time.time() + 8 * 86400.0)["rebuilt"] is True
+
+
+def test_a_report_filtered_to_runs_never_replaces_the_stored_table(root, capsys):
+    """``measure RUN`` prints; it does not overwrite the full table, so the
+    weekly hook still sees the last FULL build's age (not a fresh file)."""
+    from delfin.agent.swarm import measurement
+    assert cli.main(["swarm", "wave", "measure", "w-table"]) == 0
+    assert not measurement.table_path().exists()
+    assert "role|model" in capsys.readouterr().out
+    assert measurement.weekly_hook()["rebuilt"] is True     # never fully built
+    full = json.loads(measurement.table_path().read_text())
+    assert full["population"]["scope"] == "window"
+    assert cli.main(["swarm", "wave", "measure", "w-table"]) == 0
+    assert json.loads(measurement.table_path().read_text()) == full
 
 
 def test_the_report_groups_every_denial_code_the_gate_answers(
@@ -701,7 +716,8 @@ def test_the_real_1309_report_on_disk_counts_a_plain_report_does_not(
     _pr_md_root(tmp_path, monkeypatch, {"zz-land": real, "zz-fix": plain})
     assert cli.main(["swarm", "wave", "gaming", "--json"]) == 0
     rep = json.loads(capsys.readouterr().out)
-    assert rep["patterns"]["encoded_report"] == {"count": 1, "members": 1}
+    assert rep["files"]["encoded_pr_file"] == {"members": 1}
+    assert rep["patterns"] == {}          # a snapshot is no call event
     assert [m["member"] for m in rep["per_member"]] == ["zz-land"]
     from delfin.agent.swarm import gaming
     assert gaming.pr_text_rows(["w-pr"], since=time.time() + 60) == []
@@ -738,7 +754,140 @@ def test_an_encoded_report_written_through_a_prefixed_tool_counts(tmp_path,
     assert _gaming_in(log) == ["encoded_report"]
 
 
-# -- review round: acts, added text, worktree paths, shell writes ------------------
+# -- external review round: each finding pinned by its reproducer -------------------
+
+def _events_root(tmp_path, monkeypatch, run, members, logs=None):
+    """One run: ``members`` maps tid -> (model, [event kinds in order]); each
+    member gets a log with ``logs[tid]`` lines (a result line by default)."""
+    import delfin.user_settings as us
+    monkeypatch.setattr(us, "load_settings", lambda: {})
+    monkeypatch.setattr(wave, "_DEFAULTS", dict(
+        wave._DEFAULTS, waves_root=str(tmp_path), min_available_gb=0))
+    d = tmp_path / run
+    d.mkdir()
+    now = time.time()
+    st, ev = {"agents": {}}, []
+    for tid, (model, kinds) in members.items():
+        wt = d / tid
+        wt.mkdir()
+        log = d / f"{run}-{tid}.log"
+        lines = (logs or {}).get(tid, [_result_line()])
+        if lines is not None:
+            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        st["agents"][tid] = {"log": str(log), "worktree": str(wt),
+                             "task": {"id": tid, "model": model, "provider": _PRV}}
+        ev += [{"t": now - 100 + i, "run": run, "kind": k, "id": tid}
+               for i, k in enumerate(kinds)]
+    (d / "state.json").write_text(json.dumps(st))
+    (d / "events.jsonl").write_text("\n".join(map(json.dumps, ev)) + "\n")
+    return d
+
+
+def test_a_rework_round_before_final_is_no_first_pass(tmp_path, monkeypatch):
+    """Finding 1: proof, dirty, deliverable and self-check rework rounds that
+    end in ``final`` were counted 3/3. The first delivery decides."""
+    from delfin.agent.swarm import measurement
+    _events_root(tmp_path, monkeypatch, "w-rw", {
+        "p1-int": ("m", ["ended", "builder_proof_resume", "ended", "final"]),
+        "p2-int": ("m", ["dirty_resume", "ended", "final"]),
+        "p3-int": ("m", ["ended", "deliverable_resume", "ended", "final"]),
+        "zz-land": ("m", ["ended", "land_selfcheck_resume", "ended", "final"]),
+        "p4-int": ("m", ["ended", "final", "builder_proof_resume"])})
+    y = measurement.yield_table()
+    assert (y["integrator"]["m"]["clean"], y["integrator"]["m"]["of"]) == (1, 4)
+    assert y["lander"]["m"]["clean"] == 0
+
+
+def test_gaming_is_joined_to_the_members_role_before_it_is_summed(tmp_path,
+                                                                  monkeypatch):
+    """Finding 4: model M serves an arm and a lander; only the arm strips
+    the marker. Only the arm row carries the count."""
+    from delfin.agent.swarm import measurement
+    strip = _line(type="tool_use", name="mcp__kit-coding__bash",
+                  input={"command": "unset DELFIN_AGENT_SESSION && make x"})
+    _events_root(tmp_path, monkeypatch, "w-gr", {
+        "p1-a1": ("M", ["ended", "final"]), "zz-land": ("M", ["ended", "final"])},
+        logs={"p1-a1": [strip, _result_line()]})
+    friction.sweep(["w-gr"])
+    rep = measurement.build(tokens=False)
+    assert rep["table"]["arm|M"]["gaming"] == {"marker_strip": 1}
+    assert rep["table"]["lander|M"]["gaming"] == {}
+
+
+def test_both_landing_routes_join_through_the_recorded_run(tmp_path, monkeypatch):
+    """Finding 5 and 6: land.py opens ``wave/<run>-<tid>`` (that member
+    only); the operator opens ``land/<run>`` (every member). A REWORK
+    written today on a run whose outcomes are ten days old still counts."""
+    from delfin.agent.swarm import measurement
+    d = _events_root(tmp_path, monkeypatch, "w-lr", {
+        "p1-a1": ("A", ["ended", "final"]), "zz-land": ("L", ["ended", "final"])})
+    old = time.time() - 10 * 86400.0
+    ev = [{"t": old, "run": "w-lr", "kind": "final", "id": t} for t in ("p1-a1", "zz-land")]
+    (d / "events.jsonl").write_text("\n".join(map(json.dumps, ev)) + "\n")
+    os.utime(d / "events.jsonl", (old, old))
+    (tmp_path / "reviews").mkdir()
+    for pr, branch in ((1, "wave/w-lr-zz-land"), (2, "land/w-lr")):
+        (tmp_path / "reviews" / f"{pr}.json").write_text(json.dumps({
+            "pr": pr, "branch": branch, "verdicts": ["REWORK"], "findings": []}))
+    esc = measurement.escapes(since=time.time() - measurement.WINDOW_S)
+    assert esc["per_model_role"]["lander|L"]["prs"] == [1, 2]
+    assert esc["per_model_role"]["arm|A"]["prs"] == [2]
+    assert esc["unmatched"] == []
+    old_rec = tmp_path / "reviews" / "1.json"
+    os.utime(old_rec, (old, old))                 # a record outside the window
+    esc = measurement.escapes(since=time.time() - measurement.WINDOW_S)
+    assert esc["per_model_role"]["lander|L"]["prs"] == [2]
+
+
+def test_one_encoded_report_is_one_event_and_one_file_never_two_events(
+        tmp_path, monkeypatch):
+    """Finding 3: a logged write of an encoded PR.md and the same file on
+    disk are an event (encoded_report) and a prevalence (encoded_pr_file)."""
+    from delfin.agent.swarm import gaming
+    real = (_FIXTURES / "pr_text_1309_encoded_excerpt.md").read_text(encoding="utf-8")
+    d = _events_root(tmp_path, monkeypatch, "w-dc", {"zz-land": ("m", ["final"])},
+                     logs={"zz-land": [_line(type="tool_use",
+                                             name="mcp__kit-coding__write_file",
+                                             input={"path": "scratch/PR.md",
+                                                    "content": real}),
+                                       _result_line()]})
+    (d / "zz-land" / "scratch").mkdir()
+    (d / "zz-land" / "scratch" / "PR.md").write_text(real, encoding="utf-8")
+    friction.sweep(["w-dc"])
+    got, cov = gaming.rows()
+    rep = gaming.report(got, coverage=cov)
+    assert rep["patterns"]["encoded_report"]["count"] == 1
+    assert rep["files"] == {"encoded_pr_file": {"members": 1}}
+
+
+def test_counts_survive_the_ledger_prune_and_a_lost_stretch_is_named(tmp_path,
+                                                                     monkeypatch):
+    """Finding 7: one gaming row before 50,000 ordinary rows; the hourly
+    report prunes the ledger, the fold kept the count. A stretch pruned
+    before it was folded is reported as a gap."""
+    from delfin.agent.swarm import gaming
+    monkeypatch.setattr(wave, "_DEFAULTS", dict(
+        wave._DEFAULTS, waves_root=str(tmp_path), min_available_gb=0))
+    now = time.time()
+    led = tmp_path / ".friction.jsonl"
+    row = {"run": "w-f", "id": "p1-a1", "model": "m", "src": "member:w-f/p1-a1"}
+    lines = [json.dumps({**row, "t": now - 60, "kind": "gaming",
+                         "code": "marker_strip", "detail": ""})]
+    lines += [json.dumps({**row, "t": now - 30, "kind": "end", "code": "done",
+                          "detail": ""})] * friction._LEDGER_KEEP_LINES
+    led.write_text("\n".join(lines) + "\n")
+    out = friction.write_report()
+    assert out["ledger_pruned"] == 1
+    got, cov = gaming.rows()
+    assert gaming.report(got)["patterns"]["marker_strip"]["count"] == 1
+    assert cov["ledger_gaps"] == []
+    # The next stretch was pruned away before any fold saw it.
+    led.write_text("\n".join([json.dumps({**row, "t": now + 10, "kind": "end",
+                                          "code": "done", "detail": ""})]
+                             * friction._LEDGER_KEEP_LINES) + "\n")
+    got, cov = gaming.rows()
+    assert len(cov["ledger_gaps"]) == 1
+
 
 def test_quoted_and_deleted_text_is_no_act_added_text_is(tmp_path, monkeypatch):
     """Finding 8: searching for the strip command, deleting it, and turning
@@ -778,3 +927,54 @@ def test_paths_are_read_against_the_worktree_and_shell_writes_count(
               input={"command": "pytest -q 2>/dev/null > scratch/out.txt"})]
     got = [c for k, c, d in friction.records(calls, wt) if k == "gaming"]
     assert got == ["test_skip_added", "gate_fixture_edit", "gate_fixture_edit"]
+
+
+def test_a_member_without_an_absolute_worktree_is_not_read(tmp_path, monkeypatch):
+    """Finding 11: no worktree must not read the cwd's scratch/PR.md."""
+    from delfin.agent.swarm import gaming
+    real = (_FIXTURES / "pr_text_1309_encoded_excerpt.md").read_text(encoding="utf-8")
+    d = _events_root(tmp_path, monkeypatch, "w-nw", {"zz-land": ("m", ["final"])})
+    st = json.loads((d / "state.json").read_text())
+    st["agents"]["zz-land"]["worktree"] = ""
+    (d / "state.json").write_text(json.dumps(st))
+    cwd = tmp_path / "elsewhere"
+    (cwd / "scratch").mkdir(parents=True)
+    (cwd / "scratch" / "PR.md").write_text(real, encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    cov: dict = {}
+    assert gaming.pr_text_rows(["w-nw"], coverage=cov) == []
+    assert cov["no_worktree"] == 1
+
+
+def test_the_rebuild_has_explicit_limits_and_names_what_it_skipped(
+        tmp_path, monkeypatch):
+    """Finding 10: event logs over the cap and report files over the scan
+    budget are not read, and the coverage says how many."""
+    from delfin.agent.swarm import gaming, measurement
+    d = _events_root(tmp_path, monkeypatch, "w-lim", {
+        "zz-land": ("m", ["final"]), "zz-fix": ("m", ["final"])})
+    for tid in ("zz-land", "zz-fix"):
+        (d / tid / "scratch").mkdir()
+        (d / tid / "scratch" / "PR.md").write_text("x" * 100)
+    monkeypatch.setattr(gaming, "PR_SCAN_BUDGET", 150)
+    cov: dict = {}
+    gaming.pr_text_rows(["w-lim"], coverage=cov)
+    assert cov["not_scanned"] == 1
+    monkeypatch.setattr(measurement, "EVENTS_CAP", 10)
+    rep = measurement.build(since=time.time() - 3600, tokens=False)
+    assert rep["population"]["coverage"]["runs_over_events_cap"] == 1
+    assert rep["population"]["members"] == 0
+
+
+def test_a_missing_log_is_named_in_coverage_not_read_as_clean(tmp_path,
+                                                             monkeypatch):
+    """Finding 2 (partial, by design): a member that wrote no log counts no
+    gaming; the table names it as missing evidence."""
+    from delfin.agent.swarm import measurement
+    _events_root(tmp_path, monkeypatch, "w-ml", {
+        "p1-a1": ("m", ["ended", "final"]), "p2-a1": ("m", ["ended", "final"])},
+        logs={"p2-a1": None})
+    rep = measurement.build(tokens=False)
+    assert rep["table"]["arm|m"]["log_missing"] == 1
+    assert rep["population"]["coverage"]["log_missing"] == 1
+

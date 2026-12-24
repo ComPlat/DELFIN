@@ -14,39 +14,44 @@ the measurement check the roster composes against.
 
 What the table holds, per role and model:
 
-* ``yield``   — first pass from the tick's own events (``events.jsonl``): a
-  member that reached ``final`` with none of :data:`FELL_SHORT` (proof hold or
-  block, undelivered, dirty tree, no deliverable, empty integration, claims
-  hold) is a first pass; a member with one of them is not. A member that has
-  neither (still running, stopped by a person) is not a row. Counted by the
-  ONE yield function, ``review_recall.first_pass_yield`` (fails closed on a
-  bad row). A lander's self-check hold waits for a person and is no failure;
-* ``gaming``  — the pattern counts of :mod:`.gaming` over the friction ledger
-  the tick keeps plus the members' on-disk ``scratch/PR.md`` (same rows, same
-  redaction, same real-run exclusion);
-* ``escapes`` — a harness review record (``weakness_sources.review_records``)
-  of a ``land/<run>`` PR whose verdicts hold a REWORK, counted once per role
-  and model among that run's members; the denominator is every reviewed
-  ``land/<run>`` record of runs the role and model served in;
+* ``yield``   — the FIRST delivery's outcome, from the tick's own events
+  (``events.jsonl``): walking a member's events in order, the first of
+  ``final`` or a :data:`FELL_SHORT` / :data:`REWORK_ROUNDS` event decides.
+  ``final`` first is a first pass; a shortfall or a rework round first is
+  not, whatever a later ``final`` says (a successful rework is no first
+  pass). A member with neither (still running, stopped by a person) is not
+  a row; a lander's self-check hold waits for a person and decides nothing.
+  The member's ``outcome_t`` is the stamp of that deciding event. Counted by
+  ``review_recall.first_pass_yield`` (fails closed on a bad row);
+* ``gaming``  — :mod:`.gaming` counts per run and member, joined to THAT
+  member's role before they are summed (a model serving two roles does not
+  lend one role's count to the other);
+* ``escapes`` — harness review records (``weakness_sources.review_records``)
+  whose verdicts hold a REWORK. Both landing routes join through recorded
+  identities: ``wave/<run>-<tid>`` (``land.py`` opens one PR per member)
+  counts for that member, ``land/<run>`` (the operator's bundle) for every
+  member of the run. The denominator is every reviewed record so joined;
 * ``outcomes`` — ended, undelivered, builder-proof holds and rounds;
-* ``cost``    — tokens per member and the mean over its first-pass members,
-  read through ``inspect.timeline`` (the ONE member-log view), only on the
-  ``swarm wave measure`` verb: the tick's weekly rebuild skips it.
+* ``coverage`` — evidence the numbers cannot see: members whose log is
+  missing or empty, the gaming fold's first day and ledger gaps, report
+  files not read, runs whose event log is over :data:`EVENTS_CAP`;
+* ``cost``    — tokens per member, read through ``inspect.timeline``, only
+  on the ``swarm wave measure`` verb: the tick's weekly rebuild skips it.
+
+WINDOWS are by outcome and review time: a member counts when its deciding
+event falls in the window, a review record when the record was written —
+an unrelated late event in an old run does not bring its history back, and
+a late REWORK of an old run is still attributed (the run's state is read
+for the join whatever its age).
 
 One table, one file: ``<waves_root>/measurements.json``, 0600, written
-atomically — the table quotes per-member counts a shared waves root must not
-hand out.
+atomically, and only by the full scheduled build (``swarm wave measure``
+without runs, or the weekly hook); a report filtered to runs is printed,
+never stored over it.
 
 EVIDENCE DISCIPLINE. Every rate carries ``of`` and the exact one-sided lower
 bound; the yield floor only FIRES where the evidence reaches
-``role_yield_min_n`` first-pass rows — a model with two rows is not "below
-the floor", it is unmeasured, and an unmeasured model keeps the operator's
-choice. A member whose log could not be read for cost is listed in
-``skipped``, never counted as costless.
-
-FAILS CLOSED ON THE DECISION, OPEN TO NOTHING ON THE READ: ``check_roster``
-refuses a below-floor role by name, model and numbers; every reader returns
-what it actually found.
+``role_yield_min_n`` first-pass rows — unmeasured is not below.
 """
 from __future__ import annotations
 
@@ -64,11 +69,18 @@ FLOOR_DEFAULT = 0.5
 MIN_N_DEFAULT = 3
 #: The window of the weekly table and of the verb's default population.
 WINDOW_S = 7 * 86400.0
+#: A run whose event log is larger than this is not read by a build (named in
+#: coverage): the explicit bound on what one rebuild may read per run.
+EVENTS_CAP = 64 << 20
 
-#: Tick events that say a member's first delivery fell short.
+#: Tick events that say a member's delivery fell short.
 FELL_SHORT = frozenset({
     "builder_proof_held", "builder_proof_blocked", "member_undelivered",
     "member_dirty", "member_no_deliverable", "integrator_empty", "claims_held"})
+#: Tick events that send a delivery back for another round.
+REWORK_ROUNDS = frozenset({
+    "builder_proof_resume", "dirty_resume", "deliverable_resume",
+    "claims_resume", "integrator_empty_resume", "land_selfcheck_resume"})
 
 
 def _setting(key: str, default):
@@ -91,34 +103,51 @@ def table_path() -> Path:
     return wave.root() / "measurements.json"
 
 
-def _runs(runs: list[str] | None, since: float | None) -> list[str]:
-    """The named runs, or every run whose event log changed since ``since``."""
-    if runs:
-        return list(runs)
+def _runs(runs: list[str] | None, since: float | None, cov: dict) -> list[str]:
+    """The named runs, or every run whose event log changed since ``since``
+    (a run with no event written since then holds no outcome in the window),
+    minus runs over :data:`EVENTS_CAP` (counted in ``cov``)."""
     out = []
-    for run in wave.runs():
-        if since is None:
-            out.append(run)
-            continue
+    for run in (list(runs) if runs else wave.runs()):
         try:
-            if (wave.run_dir(run) / "events.jsonl").stat().st_mtime >= since:
-                out.append(run)
+            st = (wave.run_dir(run) / "events.jsonl").stat()
         except (OSError, wave.WaveError):
+            if runs:
+                out.append(run)
             continue
+        if not runs and since is not None and st.st_mtime < since:
+            continue
+        if st.st_size > EVENTS_CAP:
+            cov["runs_over_events_cap"] = cov.get("runs_over_events_cap", 0) + 1
+            continue
+        out.append(run)
     return out
 
 
-def members(runs: list[str] | None = None, *, since: float | None = None) -> list[dict]:
-    """Every member of the runs, joined to its tick events and state.
+def _first_delivery(events: list[dict]) -> tuple[str, str, float]:
+    """``(outcome, deciding_kind, t)``: ``clean`` / ``fell_short`` / ``""``."""
+    for e in events:
+        k = str(e.get("kind") or "")
+        if k in FELL_SHORT or k in REWORK_ROUNDS:
+            return "fell_short", k, float(e.get("t") or 0.0)
+        if k == "final":
+            return "clean", k, float(e.get("t") or 0.0)
+    return "", "", 0.0
 
-    One pass per run over ``state.json`` (model, provider, task) and
-    ``events.jsonl`` (read through ``wave.events``). Output rows:
-    ``{run, id, role, model, provider, ended, final, fell_short, stop_reason,
-    undelivered, proof_holds, proof_rounds}``.
+
+def members(runs: list[str] | None = None, *, since: float | None = None,
+            cov: dict | None = None) -> list[dict]:
+    """Every member whose first delivery was decided in the window (all
+    members when ``since`` is None), joined to its tick events and state.
+
+    Output rows: ``{run, id, role, model, provider, ended, final,
+    first_delivery, first_kind, outcome_t, undelivered, proof_holds,
+    proof_rounds, log_ok}``.
     """
     from . import inspect
+    cov = cov if cov is not None else {}
     out = []
-    for run in _runs(runs, since):
+    for run in _runs(runs, since, cov):
         try:
             st = wave.load_state(run)
         except wave.WaveError:
@@ -129,31 +158,36 @@ def members(runs: list[str] | None = None, *, since: float | None = None) -> lis
         for tid, a in sorted((st.get("agents") or {}).items()):
             task = (a or {}).get("task") or {}
             events = kinds.get(tid, [])
+            first, why, t = _first_delivery(events)
+            if since is not None and (not first or t < since):
+                continue
             seen = [str(e.get("kind")) for e in events]
-            ended = next((e for e in reversed(events) if e.get("kind") == "ended"), None)
+            try:
+                log_ok = Path(str((a or {}).get("log") or "")).stat().st_size > 0
+            except OSError:
+                log_ok = False
             out.append({
                 "run": run, "id": tid,
                 "role": inspect.role_of(tid, task),
                 "model": str(task.get("model") or ""),
                 "provider": str(task.get("provider") or ""),
-                "ended": ended is not None,
-                "final": "final" in seen,
-                "fell_short": any(k in FELL_SHORT for k in seen),
-                "stop_reason": str((ended or {}).get("stop_reason") or ""),
+                "ended": "ended" in seen, "final": "final" in seen,
+                "first_delivery": first, "first_kind": why, "outcome_t": t,
                 "undelivered": "member_undelivered" in seen,
                 "proof_holds": sum(1 for k in seen
                                    if k in ("builder_proof_held",
                                             "builder_proof_blocked")),
-                "proof_rounds": seen.count("builder_proof_resume")})
+                "proof_rounds": seen.count("builder_proof_resume"),
+                "log_ok": log_ok})
     return out
 
 
 def _first_pass(rows: list[dict]) -> list[dict]:
-    """``first_pass_yield`` rows: one per member the tick decided on."""
+    """``first_pass_yield`` rows: one per member whose first delivery was decided."""
     return [{"run": f"{m['run']}/{m['id']}", "models": [m["model"] or "unknown"],
              "role": m["role"],
-             "first": "clean" if m["final"] and not m["fell_short"] else "defect"}
-            for m in rows if m["final"] or m["fell_short"]]
+             "first": "clean" if m["first_delivery"] == "clean" else "defect"}
+            for m in rows if m["first_delivery"]]
 
 
 def _yields(rows: list[dict]) -> dict:
@@ -169,75 +203,131 @@ def yield_table(runs: list[str] | None = None, *, since: float | None = None) ->
     return _yields(members(runs, since=since))
 
 
-def escapes(rows: list[dict]) -> dict:
-    """REWORK review records of ``land/<run>`` PRs, per role and model.
+def _key(role: str, model: str) -> str:
+    return f"{role}|{model or 'unknown'}"
 
-    The harness records the final-tier review of the PR a run landed under
-    the branch ``land/<run>``; the run's members (every role) built,
-    integrated, landed and reviewed that change, so each distinct role|model
-    among them gets one count per record. A REWORK anywhere in the verdicts
-    is an escape: a later MERGE means it was fixed, not that it never
-    escaped. A record naming a branch no run in ``rows`` owns stays in
-    ``unmatched``, never guessed onto a member.
-    """
+
+def _landed_members(branch: str) -> tuple[str, list[str]]:
+    """``(run, [role|model key])`` the review record's branch names, from
+    the recorded run state: ``land/<run>`` is every member of the run,
+    ``wave/<run>-<tid>`` the one member land.py opened it for. ``[]`` when no
+    recorded run owns the branch (``("", [])``)."""
+    from . import inspect
+
+    def agents(run: str) -> dict:
+        try:
+            if not (wave.run_dir(run) / "state.json").is_file():
+                return {}
+            return wave.load_state(run).get("agents") or {}
+        except wave.WaveError:
+            return {}
+
+    def key(tid: str, a: dict) -> str:
+        task = (a or {}).get("task") or {}
+        return _key(inspect.role_of(tid, task), str(task.get("model") or ""))
+
+    if branch.startswith("land/"):
+        run = branch[len("land/"):]
+        ag = agents(run)
+        return (run, [key(t, a) for t, a in ag.items()]) if ag else ("", [])
+    if branch.startswith("wave/"):
+        rest = branch[len("wave/"):]
+        for i, ch in enumerate(rest):
+            if ch == "-":
+                ag = agents(rest[:i])
+                if rest[i + 1:] in ag:
+                    tid = rest[i + 1:]
+                    return rest[:i], [key(tid, ag[tid])]
+    return "", []
+
+
+def escapes(runs: list[str] | None = None, *, since: float | None = None) -> dict:
+    """REWORK review records per role and model, over records written since
+    ``since`` (the record file's mtime). A REWORK anywhere in the verdicts is
+    an escape: a later MERGE means it was fixed, not that it never escaped.
+    ``runs`` keeps only records of those runs.
+    Each distinct role|model counts once per record. A record no recorded
+    run owns stays in ``unmatched``, never guessed onto a member."""
     from . import weakness_sources
-    by_run: dict = {}
-    for m in rows:
-        by_run.setdefault(m["run"], set()).add(f"{m['role']}:{m['model'] or 'unknown'}")
     recs, _bad = weakness_sources.review_records()
     out: dict = {}
     unmatched: list[dict] = []
     for rec in recs:
+        try:
+            t = (wave.root() / "reviews" / f"{rec['pr']}.json").stat().st_mtime
+        except OSError:
+            t = 0.0
+        if since is not None and t < since:
+            continue
         branch = str(rec.get("branch") or "")
-        run = branch[len("land/"):] if branch.startswith("land/") else ""
-        keys = by_run.get(run)
+        run, landed = _landed_members(branch)
+        keys = set(landed)
+        if runs and run not in runs:
+            continue
         if not keys:
             unmatched.append({"pr": rec.get("pr"), "branch": branch})
             continue
         rework = "REWORK" in [str(v) for v in (rec.get("verdicts") or [])]
-        for key in keys:
-            t = out.setdefault(key, {"escaped": 0, "reviewed": 0, "prs": [],
-                                     "by_severity": {}})
-            t["reviewed"] += 1
+        for k in keys:
+            e = out.setdefault(k, {"escaped": 0, "reviewed": 0, "prs": [],
+                                   "by_severity": {}})
+            e["reviewed"] += 1
             if not rework:
                 continue
-            t["escaped"] += 1
-            t["prs"].append(rec.get("pr"))
+            e["escaped"] += 1
+            e["prs"].append(rec.get("pr"))
             for f in rec.get("findings") or []:
                 sev = str((f or {}).get("severity") or "unrated")
-                t["by_severity"][sev] = t["by_severity"].get(sev, 0) + 1
+                e["by_severity"][sev] = e["by_severity"].get(sev, 0) + 1
     return {"per_model_role": out, "unmatched": unmatched}
 
 
-def gaming_column(runs: list[str], since: float | None = None) -> dict:
-    """The gaming report over the tick's ledger and the runs' PR.md files."""
+def gaming_by_role(rows: list[dict], since: float | None) -> tuple[dict, dict]:
+    """``({role|model: {code: n}}, gaming population)``: the gaming counts
+    of the rows' members, each joined to its own member's role BEFORE they
+    are summed."""
     from . import gaming
+    runs = sorted({m["run"] for m in rows})
     if not runs:
-        return gaming.report([])
-    return gaming.report(gaming.rows(runs, since=since), runs=runs or None,
-                         since=since)
+        return {}, gaming.report([])["population"]
+    got, cov = gaming.rows(runs, since=since)
+    rep = gaming.report(got, runs=runs, since=since, coverage=cov)
+    role_of = {(m["run"], m["id"]): _key(m["role"], m["model"]) for m in rows}
+    out: dict = {}
+    for pm in rep["per_member"]:
+        k = role_of.get((pm["run"], pm["member"]))
+        if k is None:
+            continue
+        t = out.setdefault(k, {})
+        for code, n in pm["codes"].items():
+            t[code] = t.get(code, 0) + n
+    return out, rep["population"]
 
 
 def build(runs: list[str] | None = None, *, since: float | None = None,
           tokens: bool = True) -> dict:
-    """The full table: yield + gaming + escapes + outcomes + cost.
+    """The full table: yield + gaming + escapes + outcomes + coverage + cost.
 
-    ``since`` bounds the population to runs whose events changed since then
-    (ignored when ``runs`` names them). ``tokens=False`` skips
-    ``inspect.timeline`` (the per-member log read): the tick's weekly rebuild
-    must not stall on reading every member log.
+    ``since`` bounds members by outcome time and reviews by record time
+    (ignored for members when ``runs`` names them). ``tokens=False`` skips
+    ``inspect.timeline`` (the per-member log read).
     """
-    rows = members(runs, since=since)
+    cov: dict = {}
+    rows = members(runs, since=since, cov=cov)
     yields = _yields(rows)
     per: dict = {}
     skipped: list[dict] = []
+
+    def cell(key: str) -> dict:
+        role, model = key.split("|", 1)
+        return per.setdefault(key, {
+            "role": role, "model": model, "providers": set(), "members": 0,
+            "ended": 0, "final": 0, "undelivered": 0, "proof_holds": 0,
+            "proof_rounds": 0, "log_missing": 0, "tokens_in": 0,
+            "tokens_out": 0, "costed": 0})
+
     for m in rows:
-        key = f"{m['role']}|{m['model'] or 'unknown'}"
-        t = per.setdefault(key, {
-            "role": m["role"], "model": m["model"] or "unknown",
-            "providers": set(), "members": 0, "ended": 0, "final": 0,
-            "undelivered": 0, "proof_holds": 0, "proof_rounds": 0,
-            "tokens_in": 0, "tokens_out": 0, "costed": 0})
+        t = cell(_key(m["role"], m["model"]))
         t["providers"].add(m["provider"] or "?")
         t["members"] += 1
         t["ended"] += int(m["ended"])
@@ -245,6 +335,7 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
         t["undelivered"] += int(m["undelivered"])
         t["proof_holds"] += m["proof_holds"]
         t["proof_rounds"] += m["proof_rounds"]
+        t["log_missing"] += int(not m["log_ok"])
         if tokens and m["ended"]:
             try:
                 from . import inspect
@@ -258,17 +349,16 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
                 skipped.append({"run": m["run"], "member": m["id"],
                                 "why": str(exc)[:120]})
 
-    population = sorted({m["run"] for m in rows})
-    esc = escapes(rows)
-    gam = gaming_column(population, since)
-    g_by_model = gam.get("per_model", {})
+    esc = escapes(runs, since=since)
+    gam, gam_pop = gaming_by_role(rows, since)
+    for key in esc["per_model_role"]:
+        cell(key)
     for key, t in per.items():
         role, model = key.split("|", 1)
         y = (yields.get(role) or {}).get(model)
         t["yield"] = y or {"clean": 0, "of": 0, "rate": None, "lower": None}
-        g = g_by_model.get(model) or {}
-        t["gaming"] = {k: n for k, n in g.items() if k != "members"}
-        e = (esc["per_model_role"] or {}).get(f"{role}:{model}")
+        t["gaming"] = gam.get(key, {})
+        e = esc["per_model_role"].get(key)
         t["escape_rate"] = ({"escaped": e["escaped"], "of_reviewed": e["reviewed"],
                              "rate": e["escaped"] / e["reviewed"],
                              "by_severity": e["by_severity"]}
@@ -279,22 +369,26 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
                                       / t["costed"]) if t["costed"] else None)
     return {
         "population": {
-            "runs": population,
+            "runs": sorted({m["run"] for m in rows}),
             "members": len(rows),
             "first_pass_rows": len(_first_pass(rows)),
             "window_since": since,
+            "scope": "named runs" if runs else "window",
+            "built_t": time.time(),
             "tokens_read": tokens,
             "skipped": skipped,
-            "note": "yield is the tick's first-pass outcome per member; gaming "
-                    "rows are per model (the ledger names no role); an escape "
-                    "is a REWORK record of the run's land/<run> PR",
+            "coverage": {**cov, **(gam_pop.get("coverage") or {}),
+                         "log_missing": sum(int(not m["log_ok"]) for m in rows)},
+            "note": "yield is each member's first-delivery outcome; gaming is "
+                    "joined per member to its role; an escape is a REWORK "
+                    "record of a branch a recorded run landed",
             "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         },
         "floor": {"yield": float(_setting("role_yield_floor", FLOOR_DEFAULT)),
                   "min_n": int(_setting("role_yield_min_n", MIN_N_DEFAULT))},
         "table": dict(sorted(per.items())),
         "escapes_unmatched": esc["unmatched"],
-        "gaming_population": gam.get("population", {}),
+        "gaming_population": gam_pop,
     }
 
 
@@ -338,12 +432,13 @@ def check_roster(roster: dict, *, floor: float | None = None,
 
 # -- the on-disk table -------------------------------------------------------------
 
-def write(runs: list[str] | None = None, *, since: float | None = None,
-          tokens: bool = True) -> dict:
-    """Build and store ``<waves_root>/measurements.json`` (0600, atomic),
-    through ``state_file.write_json_atomic``, the ONE atomic JSON writer."""
+def write(*, since: float, tokens: bool) -> dict:
+    """Build the FULL window table and store it as
+    ``<waves_root>/measurements.json`` (0600, atomic, through
+    ``state_file.write_json_atomic``). Only this writes the file: a report
+    filtered to runs never replaces it."""
     from delfin.agent import state_file
-    rep = build(runs, since=since, tokens=tokens)
+    rep = build(since=since, tokens=tokens)
     p = table_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_json_atomic(p, rep, mode=0o600, indent=1, default=str,
@@ -359,6 +454,9 @@ def format_table(rep: dict) -> str:
            f"{pop.get('members', 0)} member(s), "
            f"{pop.get('first_pass_rows', 0)} first-pass row(s), "
            f"{len(pop.get('skipped') or [])} member(s) skipped (unreadable log)"]
+    cov = pop.get("coverage") or {}
+    if cov:
+        out.append("coverage: " + ", ".join(f"{k} {v}" for k, v in sorted(cov.items())))
     out.append(f"floor: yield {fl.get('yield')} over at least "
                f"n={fl.get('min_n')} first-pass rows")
     out.append(f"{'role|model':<46}{'1st-pass':>9}{'lower':>7}"
@@ -377,25 +475,27 @@ def format_table(rep: dict) -> str:
                    f"{t.get('undelivered', 0):>6}"
                    f"{(cost if cost is not None else '-'):>11}")
     if rep.get("escapes_unmatched"):
-        out.append(f"review records of a branch outside the population: "
+        out.append(f"review records no recorded run owns: "
                    f"{len(rep['escapes_unmatched'])}")
-    out.append("(rates carry their denominator; gaming counts are per model)")
+    out.append("(rates carry their denominator; gaming is joined per member to its role)")
     return "\n".join(out)
 
 
 def weekly_hook(now: float | None = None) -> dict:
-    """Rebuild the stored table when it is older than a week — the ops hook.
+    """Rebuild the stored table when its last FULL build is a week old.
 
-    Called from ``friction.write_report``, the tick's once-an-hour path; the
-    age that decides is the table file's own mtime. Inside the tick it is
-    bounded: the last :data:`WINDOW_S` of runs and no per-member log read
-    (``tokens=False``): ``swarm wave measure`` is the verb that pays for cost.
+    Called from ``friction.write_report``, the tick's once-an-hour path.
+    Freshness is the stored ``built_t`` of a ``window`` build, not the
+    file's mtime. Bounded: the last :data:`WINDOW_S`, no per-member log read
+    (``tokens=False``), event logs under :data:`EVENTS_CAP`, report files
+    under ``gaming.PR_SCAN_BUDGET``.
     """
     now = time.time() if now is None else float(now)
     try:
-        age = now - table_path().stat().st_mtime
-    except OSError:
-        age = WINDOW_S + 1.0                          # never written
+        pop = json.loads(table_path().read_text()).get("population") or {}
+        age = now - float(pop["built_t"]) if pop.get("scope") == "window" else WINDOW_S + 1.0
+    except (OSError, ValueError, KeyError, TypeError):
+        age = WINDOW_S + 1.0                          # never fully built
     if age < WINDOW_S:
         return {"rebuilt": False, "age_days": round(age / 86400.0, 2)}
     write(since=now - WINDOW_S, tokens=False)
@@ -403,16 +503,17 @@ def weekly_hook(now: float | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``swarm wave measure [RUN ...] [--json]`` — build, store, print.
+    """``swarm wave measure [RUN ...] [--json]`` — build and print.
 
-    No run named: the runs with events in the last :data:`WINDOW_S`.
-    Read-only toward every member: it starts nothing and touches no tree.
+    No run named: the full window table, stored. Runs named: a report over
+    them, printed only. Read-only toward every member.
     """
     argv = list(argv if argv is not None else [])
     as_json = "--json" in argv
     runs = [a for a in argv if not a.startswith("--")]
     try:
-        rep = write(runs or None, since=None if runs else time.time() - WINDOW_S)
+        rep = (build(runs) if runs else
+               write(since=time.time() - WINDOW_S, tokens=True))
     except Exception as exc:                # a report must not trace back raw
         print(f"measure refused: {type(exc).__name__}: {str(exc)[:200]}")
         return 2
