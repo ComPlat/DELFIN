@@ -152,6 +152,8 @@ from delfin.common.units import HARTREE_TO_KCAL_MOL
 
 from . import gfn_optimize as _gfn
 from . import saddle as _saddle
+from . import solvents as _solvents
+from . import stoppable_run as _stoppable
 from .model_hessian import model_hessian
 
 #: Angstrom in a Bohr, from the same place the rest of the editor takes it.
@@ -1850,7 +1852,9 @@ class Climb:
                 'reaction': (None if share is None
                              else bool(first and share >= IS_THE_REACTION))}
 
-    def _hessian_from_xtb(self) -> Optional[np.ndarray]:
+    def _hessian_from_xtb(self, should_stop: Optional[Callable[[], bool]] = None,
+                          solvation_model: Optional[str] = None,
+                          ) -> Optional[np.ndarray]:
         """xtb's own second derivatives for where the structure stands.
 
         Cartesian, unweighted, Hartree per Bohr squared, or ``None`` when
@@ -1864,7 +1868,8 @@ class Climb:
         sixteen, 1.0 at twenty, 3.7 at thirty-three and 11.8 at fifty, and
         reading the file rather than the printout changed neither the cost
         nor the answer -- the two disagree by at most 0.11 cm-1 on any mode
-        of any of the twenty-one.
+        of any of the twenty-one.  *should_stop* ends the run (None);
+        *solvation_model* (ALPB unless named) goes with the solvent.
         """
         binary = _gfn.find_xtb()
         if binary is None:
@@ -1882,17 +1887,18 @@ class Climb:
             room['OMP_NUM_THREADS'] = room['MKL_NUM_THREADS'] = str(self.cores)
             room['OPENBLAS_NUM_THREADS'] = _gfn._OPENBLAS_THREADS
             room['OMP_WAIT_POLICY'] = _gfn._OMP_WAIT_POLICY
-            subprocess.run(
+            if not _stoppable.run(
                 [binary, 'in.xyz', *flag, '--hess', '--chrg',
                  str(self.charge), '--uhf', str(self.uhf)]
-                + (['--alpb', str(self.solvent)] if self.solvent else []),
+                + _solvents.xtb_flags(solvation_model or 'alpb', self.solvent),
                 # No clock.  This is the check that says whether what was
                 # climbed to is a transition state at all, and cut off it says
                 # nothing -- which reads as "no verdict" rather than as "the
                 # verdict did not fit in five minutes".  A Hessian on fifty
                 # atoms is already 11.8 s; on the sizes this editor is
                 # reaching for now it is the answer worth waiting for.
-                cwd=str(folder), env=room, capture_output=True, text=True)
+                cwd=str(folder), env=room, should_stop=should_stop):
+                return None
             written = folder / 'hessian'
             if not written.is_file():
                 return None
@@ -1916,7 +1922,9 @@ class Climb:
         raw = np.array(words[:size * size]).reshape(size, size)
         return 0.5 * (raw + raw.T)
 
-    def modes_from_xtb(self) -> Optional[Dict[str, Any]]:
+    def modes_from_xtb(self, should_stop: Optional[Callable[[], bool]] = None,
+                       solvation_model: Optional[str] = None,
+                       ) -> Optional[Dict[str, Any]]:
         """The modes xtb's own Hessian has here: frequencies and shapes.
 
         ``{'cm': ..., 'shape': ...}``, the frequencies in cm-1 sorted from
@@ -1929,7 +1937,7 @@ class Climb:
         verdict is worth more than none, as long as nothing pretends the two
         are the same thing.
         """
-        raw = self._hessian_from_xtb()
+        raw = self._hessian_from_xtb(should_stop, solvation_model)
         if raw is None:
             return None
         basis = translations_and_rotations(self.masses, self.bohr)
@@ -2483,7 +2491,8 @@ DESCENT_STEP = 0.30
 
 def modes_of(xyz_text: str, method: str = 'gfn2', *,
              charge: int = 0, uhf: int = 0, solvent: Optional[str] = None,
-             cores: int = 4) -> Optional[Dict[str, Any]]:
+             cores: int = 4, should_stop: Optional[Callable[[], bool]] = None,
+             solvation_model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The modes at this geometry, with shapes something can be drawn from.
 
     ``{'cm', 'ways', 'symbols', 'angstrom'}``.  *cm* are the frequencies in
@@ -2496,12 +2505,13 @@ def modes_of(xyz_text: str, method: str = 'gfn2', *,
     the metric the eigenvalues live in and not the one a picture is drawn in.
     Left that way a hydrogen moves a third of what it really does, and a proton
     transfer looks like the heavy atoms doing the work.  Dividing by the root
-    mass puts it back.
+    mass puts it back.  *should_stop* and *solvation_model* go to xtb's
+    Hessian (:meth:`Climb._hessian_from_xtb`).
     """
     walk = Climb(xyz_text, method, charge=charge, uhf=uhf, solvent=solvent,
                  cores=cores)
     try:
-        got = walk.modes_from_xtb()
+        got = walk.modes_from_xtb(should_stop, solvation_model)
         if got is None:
             return None
         ways = np.asarray(got['shape'], dtype=float) / walk.weight[:, None]
