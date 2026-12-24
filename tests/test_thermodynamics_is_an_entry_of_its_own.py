@@ -213,6 +213,24 @@ def test_a_thermodynamics_job_writes_the_workflows_orca_inputs(tmp_path):
     assert entry == workflow
 
 
+def test_a_reaction_that_names_the_input_takes_its_energy_from_initial_out(tmp_path):
+    """{input} is the complex the classic chain computed: the phase reads its
+    free energy from initial.out (stability_constant._find_initial_output),
+    builds and computes only the other species, and reports log K."""
+    # {input} needs the SMILES line, which the tab writes from a SMILES input.
+    answers = dict(ANSWERS, thermodynamics_reaction="1*{input}+1*{N}>>>1*{input}+1*{N}",
+                   SMILES="O")
+    entry = _orca_inputs(tmp_path, "entry", submit_form.control_as_submitted(
+        "thermodynamics", _with_the_answers(define.THERMODYNAMICS_FIELD, answers.items())))
+    ws = tmp_path / "entry"
+    assert (ws / "initial.out").exists() and "initial.inp" in entry
+    species = sorted(path for path in entry if path.startswith("thermodynamics"))
+    assert species == ["thermodynamics/spec_02_N/calc.inp"], species
+    report = (ws / "thermodynamics" / "STABILITY.txt").read_text(encoding="utf-8")
+    assert "log K" in report or "logK" in report, report
+    assert "Cannot find initial.out" not in report
+
+
 # ---------------------------------------------------------------------------
 # The tab
 # ---------------------------------------------------------------------------
