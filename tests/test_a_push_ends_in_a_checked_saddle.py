@@ -183,7 +183,7 @@ def test_a_push_that_never_crossed_refuses_instead_of_climbing():
 
     def to_saddle(start, product, method, **kw):
         climbed.append(start)
-        return {'ok': True, 'xyz': here}
+        return {'ok': True, 'xyz': start}
 
     def joins(*a, **k):
         raise AssertionError('must not be reached')
