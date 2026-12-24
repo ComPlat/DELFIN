@@ -66,6 +66,9 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
     # few cores, modest memory, and CO2 rides the full OCCUPIER chain.
     "hyperpol_xtb": (4, 2000, "12:00:00"),
     "tadf_xtb": (4, 2000, "12:00:00"),
+    # Thermodynamics runs the classic chain (initial OPT + FREQ) and then its
+    # own ORCA jobs: the workflow's resources.
+    "thermodynamics": (48, 4500, "48:00:00"),
     "co2": (48, 4500, "48:00:00"),
 }
 
@@ -77,13 +80,14 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
 #: NEW_TEMPLATE_READY switch selects the head the CO2 entry shows.
 def calculation_templates() -> Dict[str, str]:
     from delfin.define import (
-        GOAT_ONLY_FIELD, FUKUI_FIELD, HYPERPOL_XTB_FIELD, TADF_XTB_FIELD,
+        GOAT_ONLY_FIELD, FUKUI_FIELD, HYPERPOL_XTB_FIELD, TADF_XTB_FIELD, THERMODYNAMICS_FIELD,
         CO2_COORDINATION_TEMPLATE)
     return {
         "goat": GOAT_ONLY_FIELD,
         "fukui": FUKUI_FIELD,
         "hyperpol_xtb": HYPERPOL_XTB_FIELD,
         "tadf_xtb": TADF_XTB_FIELD,
+        "thermodynamics": THERMODYNAMICS_FIELD,
         "co2": CO2_COORDINATION_TEMPLATE,
     }
 
@@ -92,9 +96,11 @@ def calculation_templates() -> Dict[str, str]:
 #: its run reads (delfin/define.py, docs/CALC_TYPES_MAP.md section 0).
 def job_templates() -> Dict[str, str]:
     from delfin.define import (
-        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE)
+        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE,
+        THERMODYNAMICS_TEMPLATE)
     return {"goat": GOAT_ONLY_TEMPLATE, "fukui": FUKUI_TEMPLATE,
-            "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE, "tadf_xtb": TADF_XTB_TEMPLATE}
+            "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE, "tadf_xtb": TADF_XTB_TEMPLATE,
+            "thermodynamics": THERMODYNAMICS_TEMPLATE}
 
 
 _KEY_VALUE_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*?)[ \t\r]*$", re.MULTILINE)
@@ -148,6 +154,7 @@ CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("Fukui indices", "fukui"),
     ("xTB hyperpolarizability (sTD-DFT-xTB)", "hyperpol_xtb"),
     ("xTB TADF screening (sTDA / sTD-DFT)", "tadf_xtb"),
+    ("Thermodynamics (stability constant)", "thermodynamics"),
     ("CO2 coordination", "co2"),
 )
 
@@ -264,6 +271,13 @@ SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
                  ("implicit_solvation_model", "solvation", False),
                  ("solvent", "solvent", False),
                  ("tadf_xTB_excited_method", "excited states", False)),
+    "thermodynamics": (("charge", "charge", True),
+                       ("multiplicity_global_opt", "multiplicity", False),
+                       ("implicit_solvation_model", "solvation", False),
+                       ("solvent", "solvent", False),
+                       ("thermodynamics_mode", "mode", True),
+                       ("functional", "functional", True),
+                       ("main_basisset", "basis", True)),
 }
 
 

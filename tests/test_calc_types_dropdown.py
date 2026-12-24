@@ -391,6 +391,9 @@ def test_submit_path_runs_the_right_phases_per_entry():
                 assert config["XTB_GOAT"] == "yes"
             elif kind == "fukui":  # cli_fukui runs no method chain
                 assert config["method"] == "none"
+            elif kind == "thermodynamics":  # the classic chain's initial, then the phase
+                assert config["method"] == "classic" and config["calc_initial"] == "yes"
+                assert config["stability_constant"] == "yes"
             else:  # co2: the FULL OCCUPIER chain -- the CO2 setup reads
                   # OCCUPIER-only artifacts, so the submitted method must select
                   # the OCCUPIER chain

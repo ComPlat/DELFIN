@@ -739,6 +739,41 @@ tadf_xTB_excited_method=stda
 ------------------------------------------------------
 """
 
+#: Thermodynamics (stability constant), as an entry of its own.  The phase
+#: (stability_constant.run_stability_constant_phase, called by cli.py after
+#: the method phases; it gates on stability_constant, the key thermodynamics=
+#: is read as through config._CONTROL_KEY_ALIASES) takes the complex's free
+#: energy from initial.out -- in auto mode always, in reaction mode for a
+#: reaction naming {input}.  Only a method phase writes initial.out
+#: (stability_constant._find_initial_output), so a run with method=none stops
+#: at "Cannot find initial.out" in auto mode.  The entry is therefore the
+#: DELFIN workflow's own thermodynamics run: the classic chain with no redox
+#: step (calc_initial=yes: the initial OPT + FREQ), then the phase.  That
+#: chain reads the whole template, so the job template is the big one, as
+#: CO2's, with method=classic and thermodynamics=yes.
+THERMODYNAMICS_TEMPLATE = re.sub(
+    r"(?m)^thermodynamics=.*$", "thermodynamics=yes",
+    re.sub(r"(?m)^method=.*$", "method=classic", TEMPLATE))
+
+
+def _template_lines(template, keys):
+    """*keys*' lines as *template* writes them: the field shows its values."""
+    return "".join(re.search(rf"(?m)^{key}=.*$", template).group(0) + "\n" for key in keys)
+
+
+#: The phase's own choices (each read by stability_constant.py: the mode, the
+#: reaction, the explicit solvent shell of auto mode, the measured log K, how
+#: the species are built and pre-optimised) and the level of theory of every
+#: ORCA job it starts.
+THERMODYNAMICS_FIELD = (
+    _FIELD_HEAD + "Thermodynamics:\n----------\n"
+    + _template_lines(THERMODYNAMICS_TEMPLATE, (
+        "thermodynamics_mode", "thermodynamics_reaction", "n_explicit_solvent",
+        "logK_exp", "thdy_smiles_converter", "thdy_preopt"))
+    + "------------------------------------------------------\nLevel of Theory:\n----------\n"
+    + _template_lines(THERMODYNAMICS_TEMPLATE, ("functional", "main_basisset", "disp_corr"))
+    + "------------------------------------------------------\n")
+
 #: CO2 coordination: the FULL normal template with the CO2 keys as a block
 #: at the bottom (the CO2 workspace is recovered from the OCCUPIER chain's
 #: outputs, so the whole chain has to run). The normal template no longer
