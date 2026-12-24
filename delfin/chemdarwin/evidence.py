@@ -93,6 +93,23 @@ def _statements(scored: bool, conformer_count: int, re_checked: bool,
             "experimentally_supported": experimental_s}
 
 
+def _generation_of(generations: list, smiles: str) -> Optional[int]:
+    """The generation index *smiles* was first scored in, or None.
+
+    The number of generations the run performed is not the generation a
+    molecule came from: every elite carried the run's total, so a seed and
+    a ninth-generation descendant both read "generation 9". A seed, scored
+    before any generation, is None rather than 0 -- 0 is the first bred
+    generation and means something else.
+    """
+    for generation in generations:
+        for scored in generation.get("scored") or []:
+            if str(scored.get("smiles", "")) == smiles:
+                index = generation.get("index")
+                return int(index) if isinstance(index, int) else None
+    return None
+
+
 def _write_cell(evidence_root: Path, work_root: Path, record: dict,
                 generations: list, oracle_calls: list, smiles: str,
                 score, provenance) -> tuple:
@@ -163,7 +180,7 @@ def _write_cell(evidence_root: Path, work_root: Path, record: dict,
         "lineage": {
             "seed": record.get("seed"),
             "rule": "seed" if not provenance else None,
-            "generation": len(generations),
+            "generation": _generation_of(generations, smiles),
             "parents": _parents_from_generations(generations, smiles),
         },
         "coordinates": {
@@ -251,13 +268,15 @@ def write_evidence(record: dict, work_root: Path,
     stem = _stem(best_smiles)
     seed_smiles = _root_seed_smiles(record, generations, best_smiles)
 
-    # Every OTHER occupied cell of the map, each with the same record:
-    # the archive's elites are the result of an archive run, and a
-    # reader opening a cell that is not the best one found nothing.
-    cell_entries = {best_smiles: {"stem": stem,
-                                  "candidate_record": _resolved(
-                                      candidate_path, evidence_root)}}
-    for cell in ((record.get("archive") or {}).get("cells") or []):
+    # Every occupied cell of the map, each with the same record: the
+    # archive's elites are the result of an archive run, and a reader
+    # opening a cell that is not the best one found nothing.
+    best_entry = {"stem": stem,
+                  "candidate_record": _resolved(candidate_path,
+                                                evidence_root)}
+    cell_entries: dict = {}
+    archive_cells = (record.get("archive") or {}).get("cells") or []
+    for cell in archive_cells:
         elite = str(cell.get("elite_smiles") or "")
         if not elite or elite in cell_entries:
             continue
@@ -273,6 +292,21 @@ def write_evidence(record: dict, work_root: Path,
             "cell": (list(key) if isinstance(key, (list, tuple)) else key),
             "candidate_record": _resolved(elite_path, evidence_root)}
 
+    # The run's best candidate belongs under "cells" only when it HOLDS a
+    # cell. In archive mode a winner can sit off the grid (its
+    # coordinates outside every bin), and listing it among the occupied
+    # cells contradicted the one-record-per-occupied-cell contract this
+    # manifest states. Its directory is written either way -- it is the
+    # run's headline and a GA run has no map at all -- and when it holds
+    # no cell the manifest names it as what it is.
+    best_off_grid = None
+    if best_smiles in cell_entries:
+        cell_entries[best_smiles].update(best_entry)
+    elif not archive_cells:
+        cell_entries[best_smiles] = best_entry
+    elif best_smiles:
+        best_off_grid = dict(best_entry)
+
     # Superseded elites: displaced from best, kept with the reason. The
     # generations' per-generation runner-ups and the failures list are the
     # observable record today -- nothing is evicted, so a displaced
@@ -285,6 +319,7 @@ def write_evidence(record: dict, work_root: Path,
                      "seed_setting": record.get("seed"),
                      "seed_smiles": seed_smiles},
         "cells": cell_entries,
+        "best_off_grid": best_off_grid,
         "code_hash": code_hash or None,
         "module_hash": _code_hashes(),
         "manifest_hash": None,  # filled below, over the finished bytes
@@ -395,16 +430,20 @@ def _root_seed_smiles(record: dict, generations: list,
             continue
         seen.add(current)
         if current in declared:
-            # The string the caller declared, whatever spelling the run
-            # recorded the molecule in.
-            return declared_by_canon.get(current, current)
+            # The CANONICAL seed, which is what the run measured and what
+            # the oracle wrote its geometry under: returning the caller's
+            # spelling instead ("OCC" for ethanol) made the coordinate
+            # lookup miss the directory the oracle had written and the
+            # record fall back to start.smiles. The spelling the caller
+            # typed stays in the run record's "seeds" list.
+            return canonical(current) or current
         frontier.extend(parents_of.get(current) or [])
     # No line back to a declared seed. Naming the first declared seed is a
     # guess, so it is only taken when there is exactly one: with several,
     # the guess would be wrong more often than right, and the reader is
     # better served by nothing.
     if len(declared_raw) == 1:
-        return declared_raw[0]
+        return canonical(declared_raw[0]) or declared_raw[0]
     return ""
 
 

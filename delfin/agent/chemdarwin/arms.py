@@ -74,17 +74,34 @@ from .benchmark import EvaluationFailed, run_arm
 
 #: QED and heavy-atom count per SMILES, shared by fitness() and
 #: behaviour(). Bounded, so a long campaign cannot grow it without end.
-_QED_MEMO: dict[str, tuple[float, int]] = {}
 _QED_MEMO_LIMIT = 50000
 
-#: How many times the descriptors were really computed (QED ran on a
-#: molecule), as opposed to answered from the memo. A list so the counter
-#: can be read and reset without a global statement in every reader.
-_QED_COMPUTED = [0]
+
+class _DescriptorLedger:
+    """The descriptor memo and its computation counter for ONE domain run.
+
+    ``fitness`` and ``behaviour`` are module-level functions (the arms call
+    them directly), so the ledger they write to is module-level too -- but
+    it is an OBJECT, and the domain that installed it keeps its own
+    reference. A later domain installs a fresh ledger without changing what
+    the earlier one reports: a shared counter made an arm's reported work
+    change when the next arm was built.
+    """
+
+    __slots__ = ("memo", "computed")
+
+    def __init__(self) -> None:
+        self.memo: dict[str, tuple[float, int]] = {}
+        self.computed = 0
 
 
-def reset_descriptor_memo() -> None:
-    """Empty the descriptor memo and zero its computation counter.
+#: The ledger the descriptor functions use: the one most recently
+#: installed by a domain (one domain per (arm, seed) run).
+_LEDGER = _DescriptorLedger()
+
+
+def reset_descriptor_memo() -> "_DescriptorLedger":
+    """Install a fresh descriptor ledger and return it.
 
     A domain is built per (arm, seed) so that run order cannot shift cache
     hits between arms -- but the memo sat module-wide, so the SECOND arm
@@ -92,8 +109,9 @@ def reset_descriptor_memo() -> None:
     physical evaluation for them. Every fresh domain starts from an empty
     memo, which is what made that promise true again.
     """
-    _QED_MEMO.clear()
-    _QED_COMPUTED[0] = 0
+    global _LEDGER
+    _LEDGER = _DescriptorLedger()
+    return _LEDGER
 
 __all__ = [
     "ARCHIVE_ABLATION",
@@ -169,16 +187,17 @@ def _qed_and_atoms(smiles: str) -> tuple[float, int]:
     it. The memo is sound because both are pure functions of the SMILES.
     """
     from rdkit.Chem import QED
-    known = _QED_MEMO.get(smiles)
+    ledger = _LEDGER
+    known = ledger.memo.get(smiles)
     if known is not None:
         return known
     mol = _mol(smiles)
     if mol is None:
         raise EvaluationFailed(f"{smiles!r} is not a molecule")
     answer = (float(QED.qed(mol)), mol.GetNumHeavyAtoms())
-    _QED_COMPUTED[0] += 1
-    if len(_QED_MEMO) < _QED_MEMO_LIMIT:
-        _QED_MEMO[smiles] = answer
+    ledger.computed += 1
+    if len(ledger.memo) < _QED_MEMO_LIMIT:
+        ledger.memo[smiles] = answer
     return answer
 
 def fitness(smiles: str) -> float:
@@ -244,7 +263,7 @@ class MoleculeDomain:
         # empty here: otherwise the arm that runs second reads the first
         # arm's descriptors out of the memo and reports physical work it
         # never performed.
-        reset_descriptor_memo()
+        self._ledger = reset_descriptor_memo()
 
     def initial(self, rng: random.Random) -> str:
         if self.same_initialisation:
@@ -300,7 +319,7 @@ class MoleculeDomain:
         SMILES is a miss that computes nothing), and the two together say
         what "real work" means without either standing in for the other.
         """
-        return _QED_COMPUTED[0]
+        return self._ledger.computed
 
     def valid(self, smiles: str) -> bool:
         """Whether *smiles* passes the shared validity filter.
