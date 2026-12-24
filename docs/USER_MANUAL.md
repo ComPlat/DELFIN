@@ -390,8 +390,10 @@ orca-mlips environment active). The files keep their names
 The ensemble's MLIP energies are a screen: for charged, open-shell or
 metal-containing systems re-rank the lowest conformers with DFT. Weights:
 UMA is gated (your own HuggingFace access), MACE is non-commercial
-(Academic Software License). The four keys are not in the shipped
-template; without them GOAT runs with xTB exactly as before.
+(Academic Software License). The shipped template carries
+`global_opt_method`, `global_opt_mlip_model` and `global_opt_time_limit`
+(empty); the other MLIP keys above are not in it. With `global_opt_method`
+empty, GOAT runs with xTB exactly as before.
 
 The older spellings are still accepted, so existing CONTROL.txt files keep
 working unchanged: `XTB_preOPT` is read as the older `XTB_OPT`, and `XTB_GOAT=yes` /
@@ -852,8 +854,11 @@ delfin tools profile standard        # the tools a profile (core, standard, all)
 `delfin doctor` verifies that the local installation is usable before you
 start a run: it probes ORCA, xTB and OpenMPI via `--version`, tests that the
 scratch directory is writable, and reports whether SLURM, the KIT-Toolbox
-API key and the doc-search index are configured. It never starts a
-computation and never opens a network connection. Each check prints one
+API key and the doc-search index are configured, plus one line per cluster
+in `remote.clusters` (asked of the local tunnel's control socket). It never
+starts a computation and opens no network connection, except with
+`--budget`, which also runs each logged-in cluster's budget script over its
+tunnel. Each check prints one
 `OK` / `MISSING` / `BROKEN` line with a detail, and `MISSING`/`BROKEN`
 results additionally print a fix hint. Only `BROKEN` (present but not
 working) makes the command exit non-zero — a machine without SLURM or
@@ -863,6 +868,7 @@ without a KIT key is a valid setup.
 delfin doctor               # human-readable report
 delfin doctor --json        # raw results as JSON (name/status/detail/fix_hint)
 delfin doctor --scratch /path/to/scratch
+delfin doctor --budget      # also the remaining compute budget per logged-in cluster
 ```
 
 ### Companion CLI tools
@@ -883,6 +889,9 @@ delfin doctor --scratch /path/to/scratch
 | `delfin_NMR OUTPUT` | ¹H NMR report from an ORCA NMR output (PNG) |
 | `delfin-docs-index` | Build the documentation search index from `literature/` |
 | `delfin-docs-server` · `delfin-ops-server` · `delfin-tools-server` | DELFIN's three MCP servers |
+| `delfin-weddell` | WEDDELL, the structure judge: `measure`, `full`, `manifold`, `check`, `inspect` and further subcommands on a built structure (same as `delfin weddell`) |
+| `delfin-cluster` | Batch construction of many SMILES: `prepare`, `slurm`, `run-shard`, `status`, `collect`, `repeat-stats` (same as `delfin cluster`; see [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md)) |
+| `delfin-dev` | Maintenance helpers for DELFIN itself: private fixture store, CI precheck, code maps, import graph, duplication census, worktree clean-up |
 
 ### delfin-voila
 
@@ -1204,7 +1213,7 @@ panel says what a SMILES would add.
 The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
 (in the ORCA Builder every frame becomes a named block).
 
-Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
+Batch construction of many SMILES with the metal-complex builders of this table -- MANTA, Architector, molSimplify, MACE, rxembed, Molassembler, MetalloGen and MeCoBi; not Quick, Convert or Convert + UFF -- (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
 
 ### delfin-build (ORCA/XTB DOCKER)
 
@@ -1262,7 +1271,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -1515,7 +1524,7 @@ Choose with `--provider` / `--model` or `/model`. Without `--provider` and witho
 
 ### KIT quotas
 
-KIT limits each API key to 6 million tokens an hour, 50 million tokens a day and 2,000 requests a day; the daily counts reset at 00:00 UTC. These limits are KIT's, not DELFIN's. When a key is over a limit, KIT answers with HTTP 429 and its message names the time the limit resets. DELFIN treats a 429 like other temporary endpoint errors: it retries the round up to seven times with growing pauses (about eight minutes in total), then ends the turn with the endpoint's message in the error.
+KIT limits each API key to 6 million tokens an hour, 50 million tokens a day and 2,000 requests a day; the daily counts reset at 00:00 UTC. These limits are KIT's, not DELFIN's. When a key is over a limit, KIT answers with HTTP 429 and its message names the time the limit resets. On a 429 for the hourly token quota DELFIN reads the reset time from the message and waits until then (at most 65 minutes, plus a few seconds of jitter) without sending a request, then retries the round; the wait counts toward the run's time budget and can be stopped. Other 429s, the daily request quota included, are treated like other temporary endpoint errors: the round is retried up to seven times with growing pauses, then the turn ends with the endpoint's message in the error. A daily-quota 429 also corrects DELFIN's shared request count for that key, and a swarm starts no new member on a key below its reserve.
 
 Every request counts, not only the turn's own: the action watcher (below) sends its own requests, and on KIT an allow needs a second model family, which is a second request. A bug report's request list counts the watcher's requests separately from the turn's.
 
@@ -1570,7 +1579,7 @@ When a phase runs past what is usual — 60 s without a first token, two minutes
 | `acceptEdits` | allowed inside the workspace | asks |
 | `bypassPermissions` | allowed, no prompts | no prompts |
 
-A session starts in `default` unless `--permission-mode` or `default_mode` in your permission settings names another level; `plan` applies only when one of them asks for it. `bypassPermissions` needs `--unattended` beside it, in a terminal session, on a `-p` run and on `delfin-agent run` alike, and a `bypassPermissions` default in your settings is never inherited: a terminal session starts in `default` instead, and a `-p` or `run` invocation without `--unattended` is refused (exit 2). With nobody to ask — a `-p` or `run` invocation without `--supervised` — `default` refuses every shell command off the allow-list and allows writes inside the workspace.
+A session starts in `default` unless `--permission-mode` or `default_mode` in your permission settings names another level; `plan` applies only when one of them asks for it. `bypassPermissions` needs `--unattended` beside it, in a terminal session, on a `-p` run and on `delfin-agent run` alike, and a `bypassPermissions` default in your settings is never inherited: a terminal session starts in `default` instead, and a `-p` or `run` invocation without `--unattended` is refused (exit 2). With nobody to ask — a `-p` or `run` invocation without `--supervised` — `default` refuses a shell command off the allow-list, unless the bubblewrap cage holds it (see *A caged command is not asked about* below), and allows writes inside the workspace.
 
 Cycle with `/permissions` or Shift+Tab: default → acceptEdits → plan → bypassPermissions → default. Shift+Tab stops on bypass only where the managed policy allows it and an isolation layer holds each command (elsewhere it steps over it), and the first time in a session it only asks: type `y` (Enter in the REPL) to switch -- in the full-screen window a click on `[y] switch` does the same, from 0.3 s after the offer appeared; any other key or line stays where it was. `/permissions bypassPermissions` stays refused. Two things hold at **every** level: the sandbox and the deny lists stay in force, and a file that defines the agent's own permissions always requires explicit confirmation.
 
@@ -1637,7 +1646,7 @@ Rules in `~/.delfin_settings.json` decide single actions in advance, in every le
   }
   ```
 
-  A key is written like an `agent.git_roles` key: `github.com/owner/repo` or any remote URL, compared with the workspace's origin push URL (else its only remote, else the checkout's top-level path); or an absolute or `~` path, with `*`/`?` a glob over the checkout's top-level directory, without them that directory and everything below it. The top-level `deny` and `ask` apply in every repository. The top-level `allow` also still applies in every repository, and each start names those rules with a one-line notice: set `"global_allow": true` to keep them without the notice, or `"global_allow": false` to turn them off and rely on `repos` alone. `/permissions` names the repository of the workspace and, for every allow, the repository it applies in (`every repository` for the top-level list), and lists the entries for other repositories; `delfin-agent capabilities` shows the same.
+  A key is written like an `agent.git_roles` key: `github.com/owner/repo` or any remote URL, compared with the workspace's origin push URL (else its only remote, else the checkout's top-level path); or an absolute or `~` path, with `*`/`?` a glob over the checkout's top-level directory, without them that directory and everything below it. The top-level `deny` and `ask` apply in every repository. The top-level `allow` also still applies in every repository, and each start names those rules with a one-line notice: set `"global_allow": true` to keep them without the notice, or `"global_allow": false` to turn them off and rely on `repos` alone. `/permissions` names the repository of the workspace and, for every allow, the repository it applies in (`every repository` for the top-level list), and lists the entries for other repositories; `delfin-agent capabilities` shows the repository of the workspace and the scope of every rule in force, but not the entries for other repositories.
 - A rule that cannot be read grants nothing. Broken rules, and rules naming a tool that does not exist, are listed when the terminal starts; a broken deny or ask is marked `ERROR`.
 - `/permissions` in the terminal shows the level, every rule in force with its file, and what is not in force; `/permissions rules` shows the rules alone. You edit the file yourself: the agent cannot write it from any tool or command.
 - What you granted during a session is listed too, and can be taken back. An "always allow" on a command dialog writes a bash rule into `~/.delfin/settings.json`, and "always allow reading here" writes a directory there — a different file from the permission rules above. `/permissions` and `/permissions granted` list those entries; `/permissions forget <pattern>` withdraws an allow rule, `/permissions forget deny <pattern>` a deny rule, and `/permissions unread <dir>` a readable directory. Each withdrawal removes the entry from the file **and** from the running session, and the agent is told mid-turn that the rule is gone, so it asks again instead of relying on it. A pattern DELFIN ships is refused rather than withdrawn: it stands in no file, so the removal could not be recorded and the next start would apply it again — deny it instead, which is recorded and outranks an auto-allow.
@@ -1760,7 +1769,7 @@ Whether a command is held by a filesystem layer (bubblewrap, Landlock or Seatbel
 
 | Start mode | Attended | Nobody to ask (`-p` from a script, a pipe) |
 |------------|----------|---------------------------------------------|
-| `bypassPermissions` | asked once per session (terminal; in the dashboard, in the approval panel while the session runs in `default`); yes keeps it, no starts in `default` | starts in `default`, with a notice on stderr; a command off the auto-allow list is refused (reads, workspace writes, the test runner and the auto-allowed commands still run) |
+| `bypassPermissions` | not asked: starts in `default`, with a notice; a command off the auto-allow list is asked | starts in `default`, with a notice on stderr; a command off the auto-allow list is refused (reads, workspace writes, the test runner and the auto-allowed commands still run) |
 | `acceptEdits` | starts, with a notice | starts, with a notice |
 | `default`, `plan` | unchanged | unchanged |
 
@@ -1859,7 +1868,7 @@ queued), ctrl+g sends into the running turn, esc ends the turn, shift+tab
 cycles the approval posture, ctrl+t toggles the task list, ↑/↓ and ctrl+r search the history, tab
 completes `/commands` and `@paths`, ctrl+l writes the session again. ctrl+p
 opens the command palette, with pickers for the model, the posture, the
-effort, the mode and a session to resume. `/keys` lists every key; `/editor`
+effort, the mode and a session to resume. `/keys` lists the keys of the prompt, of questions, of the agent view and of scrolling (not yet the agent view's move and back keys, nor the cluster view's); `/editor`
 edits the prompt in `$EDITOR`. `/rename <name>` names the session (without
 a name: after the opening words of its first prompt) -- the name stands on
 the prompt box's border, in the agent view and in the terminal's title,
@@ -2154,7 +2163,7 @@ The dialog shows a code; you confirm by typing it. For a **public** repository (
 
 **Swarm runs.** Agents started for one wave share a run when the orchestrator sets `DELFIN_SWARM_RUN=<run>`; the subagents of a session share one automatically. An agent records a finding with evidence ("test X is flaky, cause Y"); the others see each new finding once, between their tool calls, as data. A finding that tries to change permissions or switch off a check is refused. `/swarm` lists the runs, `/swarm harvest <run>` lists the findings with their evidence, `/swarm propose <run> <n>` keeps one as your private lesson, and `/swarm close <run>` ends a run and archives it.
 
-**The knowledge admin.** The admins are listed as `knowledge_admins` in the managed policy (`/etc/delfin/managed_policy.json`, written by an administrator; it takes precedence), else as `agent.knowledge_admins` in your settings. An admin is recognised by the operating-system account (the account of the process's uid, not the `$USER` variable) or the GitHub login, never by the handle you choose for your entries. Everyone can use `/knowledge` (entries by topic), `/knowledge search <words>`, `/knowledge lint`, `/knowledge dupes` (near-duplicates and contradictions) and `/knowledge stats` (expired entries, entries never loaded on this machine, references to files, functions or commands that no longer exist). Only the admin can use `/knowledge queue`, `accept <id>`, `reject <id> <reason>`, `edit <id> lesson=...`, `merge-into <id> <entry>`, `merge <keep> <drop>`, `move <entry> <topic>`, `rename <entry> <new>`, `retire <entry> <reason>`, `index` and `topic add <topic> <description>`. Each one shows the resulting diff, needs the admin's own code (two for the public DELFIN repository) and produces a local branch. The same commands run outside a session as `delfin-agent knowledge <command>`, with the code on the terminal. In CI, `tests/test_knowledge_lint.py` checks every entry: template, topic, length, content rules, duplicates, and that `INDEX.md` matches the entries.
+**The knowledge admin.** The admins are listed as `knowledge_admins` in the managed policy (`/etc/delfin/managed_policy.json`, written by an administrator; it takes precedence), else as `agent.knowledge_admins` in your settings. An admin is recognised by the operating-system account (the account of the process's uid, not the `$USER` variable) or the GitHub login, never by the handle you choose for your entries. Everyone can use `/knowledge` (entries by topic), `/knowledge search <words>`, `/knowledge lint`, `/knowledge dupes` (near-duplicates and contradictions) and `/knowledge stats` (expired entries, entries never loaded on this machine, references to files, functions or commands that no longer exist). Only the admin can use `/knowledge queue`, `accept <id>`, `reject <id> <reason>`, `edit <id> lesson=...`, `merge-into <id> <entry>`, `merge <keep> <drop>`, `move <entry> <topic>`, `rename <entry> <new>`, `retire <entry> <reason>`, `index` and `topic add <topic> <description>`. Each command that changes an entry shows the resulting diff, needs the admin's own code (two for the public DELFIN repository) and produces a local branch; `reject` records the decision and the reason in the queue and makes no branch, and `queue` only lists. The same commands run outside a session as `delfin-agent knowledge <command>`, with the code on the terminal. In CI, `tests/test_knowledge_lint.py` checks every entry: template, topic, length, content rules, duplicates, and that `INDEX.md` matches the entries.
 
 **What is never shared.** Your memories, your lessons until you share them, and swarm findings: none of these is ever written into a repository. Nothing is pushed for you. The agent cannot share, withdraw, confirm or curate, in any permission mode.
 
@@ -2192,7 +2201,7 @@ delfin-agent bug report --session latest -m "the plot came back empty"
 
 All three ways write the same report: conversation, engine messages, tool trace, turn and request timings, refused commands, model/provider/mode/effort/permissions, an allow-listed settings excerpt, versions and git head. Each report records which way it came (`dashboard`, `terminal` or `cli`), and `delfin-agent bug ls` shows it. Before anything is written, every credential DELFIN holds (credential file, keyring, the well-known key variables in the environment) and anything shaped like a key, token or password is redacted; a `REDACTIONS.txt` in the report says how many. If the redaction of a file fails, the file is replaced by a placeholder and `REDACTION_FAILED.txt` names it; the text is never written unredacted. A binary file the session touched is not copied, only listed with its size and sha256.
 
-Reports go to `$DELFIN_BUG_ARCHIVE` if set, else to `agent.bug_archive_dir` in `~/.delfin_settings.json`, else to `~/.delfin/agent_bugs`. To send reports to your group's maintainers, point either one at the shared archive directory, for example `"agent": {"bug_archive_dir": "/path/to/shared/AGENT_BUGS"}`. When a transfer target is configured (`transfer.host`, `transfer.remote_path`), the report can also be copied there over SSH, under `agent.bug_upload` (Settings tab, "Bug upload"): `ask` (the default) copies it only after a yes for that report (a second `[y/N]` naming the destination after `/bug` and `delfin-agent bug report`; in the dashboard, Send under the line naming the host), and with `--yes` or no one to ask the report stays local; `never` keeps every report local; `always` copies without asking, also in unattended runs. The local copy is always kept.
+Reports go to `$DELFIN_BUG_ARCHIVE` if set, else to `agent.bug_archive_dir` in `~/.delfin_settings.json`, else to `~/.delfin/agent_bugs`. To send reports to your group's maintainers, point either one at the shared archive directory, for example `"agent": {"bug_archive_dir": "/path/to/shared/AGENT_BUGS"}`. When a transfer target is configured (`transfer.host`, `transfer.user` and `transfer.remote_path`, all three), the report can also be copied there over SSH, under `agent.bug_upload` (Settings tab, "Bug upload"): `ask` (the default) copies it only after a yes for that report (a second `[y/N]` naming the destination after `/bug` and `delfin-agent bug report`; in the dashboard, Send under the line naming the host), and with `--yes` or no one to ask the report stays local; `never` keeps every report local; `always` copies without asking, also in unattended runs. The local copy is always kept.
 
 A report also carries your account name, the host name, the workspace path and copies of up to 40 text files the session touched, and it is made readable to the archive directory's group. Reports in a configured or shared archive are not deleted by DELFIN; the per-user fallback folder `~/.delfin/agent_bugs` keeps them for 30 days.
 
@@ -2389,7 +2398,7 @@ Keep a wall-clock limit of your own and start the process in its own process gro
 - **`bypassPermissions` drops the asking, not the boundary.** The workspace roots, the deny lists, the sandbox and the confirmation for files that define the agent's own permissions stay in force; reading outside the roots is refused. Every session — terminal, `-p` and `delfin-agent run` — accepts it only together with `--unattended` and never inherits it from your settings: without the flag a `-p` or `run` invocation exits 2; with it, a settings default of bypass starts in `default`.
 - **Isolation is on by default.** With `agent.bash_isolation: "auto"` every shell command runs under bubblewrap, else Landlock, else Seatbelt, whichever this host can run, in every permission mode; its network goes only through DELFIN's egress proxy to the allowed domains. Where none of the three works, an attended command runs without filesystem isolation and a bypass run says so.
 - **A caged command is not asked about.** In `default` and `acceptEdits`, a shell command that is not on the auto-allow list runs without a question when bubblewrap holds it and Landlock can confine its reads. It must pass every other check, and the network must not be `open`. It reads only the session's folders, the system and toolchain paths (`/usr`, `/etc`, `/opt`, the environments on `PATH`) and nothing else of your home directory. It runs with git metadata, `.github`, `.gitattributes`/`.gitmodules`, the agent's own settings and source, and calc read-only, and it cannot submit SLURM jobs. Commands that name a network client, git/gh, a package manager, a job scheduler, a signal, sudo or a deletion are still asked about, and so are commands that write a file from their own text (here-document, `tee`, a redirect of `cat`/`printf`/`echo`). Hosts without both bubblewrap and Landlock keep asking. `agent.caged_commands_run_unasked: false` restores the question everywhere.
-- **Nothing a driver passes widens what the agent may do.** The tool lists only narrow; the flags write no setting; settings, hooks and MCP servers from a checked-out repository wait for `/trust`; and the permission settings live outside every directory the agent may write.
+- **Nothing a driver passes widens what the agent may do.** The tool lists only narrow; the flags write no setting; settings, hooks and MCP servers from a checked-out repository wait for `/trust`; and the permission settings that can grant live outside every directory the agent may write (a repository's own `.delfin/settings.json` lies inside the workspace and may only add `deny` and `ask` rules; its `allow` is ignored).
 - **A driver does not run in your stores.** With `DELFIN_SCRATCH_STATE=DIR` in its environment a run keeps its session history and memory under `DIR/.delfin` instead of yours.
 
 #### Example in Python
@@ -2511,15 +2520,16 @@ For complete details, see [RETRY_LOGIC.md](RETRY_LOGIC.md).
 
 ### Automatic outputs
 
-Every run writes these, in this order, at the end:
+Every run writes these; `delfin_run.log` is opened when the run starts and `PROVENANCE.json` is started then too, the others are written at the end:
 
 | File | Where | Content |
 |------|-------|---------|
 | `DELFIN.txt` | run root | Redox potentials, preferred spin states, method provenance |
 | `ESD.txt` | run root | Excited-state results, when the ESD module produced data |
-| `DELFIN_Data.json` | run root | Every energy, rate and spectrum, machine-readable |
+| `DELFIN_Data.json` | run root | The energies, redox potentials and the excited-state and spectral results the run produced, machine-readable |
+| `PROVENANCE.json` | run root | How the results were made: input files with SHA-256, program and version, DELFIN commit, package versions, structure origin; completed at the end |
 | `DELFIN.docx` | run root | The Word report, with the plots embedded |
-| `delfin_run.log` | run root | Run-level log with timing and job status |
+| `delfin_run.log` | run root | Run-level log with timing and job status, written from the start |
 | `OCCUPIER.txt` | **each stage folder** | Which configuration won that stage, and why |
 | `occupier.log` | **each stage folder** | That stage's log |
 
