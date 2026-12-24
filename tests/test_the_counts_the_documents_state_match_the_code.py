@@ -50,7 +50,7 @@ def test_the_tree_states_the_registered_step_adapters():
     # another test registered, is not what the package ships.
     shipped = [n for n, a in _registry.list_steps().items()
                if type(a).__module__.startswith("delfin.tools.")]
-    stated = _tree_number(r"tools/\s+# step and pipeline system, (\d+) step adapters")
+    stated = _tree_number(r"tools/\s+# step and pipeline system, (\d+) (?:step )?adapters")
     assert stated == len(shipped)
 
 
