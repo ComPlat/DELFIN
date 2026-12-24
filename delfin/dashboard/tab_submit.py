@@ -1887,6 +1887,10 @@ def create_tab(ctx):
         'maxcore_widget': maxcore_widget,
         'control_check': control_check,
         'resource_note': resource_note,
+        # The CONTROL SUBMIT validates and sends, and whether its jobs build a SMILES:
+        # what the agent's /submit and /control validate judge.
+        'control_as_sent': lambda choice=None: (_control_for_the_jobs(choice=choice),
+                                                 _jobs_get_a_smiles(choice)),
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,
