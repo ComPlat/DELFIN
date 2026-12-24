@@ -832,3 +832,50 @@ def test_marks_without_meaning_do_not_make_a_frame_undecidable(marked, plain):
     frame = _mmff_frame(plain)
     assert _verdict(marked, frame) == _verdict(plain, frame)
     assert _verdict(marked, frame)["matches_smiles"] is True
+
+
+# --------------------------------------------------------------------------
+# Third review: cumulated double bonds of any length, and ends with two
+# equal groups.
+# --------------------------------------------------------------------------
+
+def test_butatriene_cis_trans_is_not_covered_and_never_a_match():
+    """An even number of cumulated double bonds has cis/trans like one
+    double bond, and the parser drops the marks. The gate does not say the
+    molecule has no stereo."""
+    verdict = _verdict("C/C=C=C=C/C", _mmff_frame("CC=C=C=CC"))
+    assert verdict["matches_smiles"] is False
+    assert verdict["undecidable"] is True
+    assert "cumulated" in verdict["detail"] and "not covered" in verdict["detail"]
+
+
+def test_a_cumulene_beside_a_covered_centre():
+    """The centre is read; the cumulene is not. Right centre: undecidable
+    (never a match). Wrong centre: flipped."""
+    smiles = "C/C=C=C=C/[C@H](O)CC"
+    right = _verdict(smiles, _mmff_frame("CC=C=C=C[C@H](O)CC"))
+    assert (right["undecidable"], right["matches_smiles"]) == (True, False)
+    assert "cumulated" in right["detail"]
+    wrong = _verdict(smiles, _mmff_frame("CC=C=C=C[C@@H](O)CC"))
+    assert (wrong["undecidable"], wrong["matches_smiles"]) == (False, False)
+    assert wrong["mismatched_centers"]
+
+
+@pytest.mark.parametrize("smiles", [
+    "CC(C)=C=C[C@H](O)CC",        # allene, one end carries two methyls
+    "CC(C)=C=CC/C=C/C",
+    "CC(C)=C=C=C(C)C/C=C/C",      # butatriene, one end carries two methyls
+    "C=C=C[C@H](O)CC",            # =CH2 end
+])
+def test_a_cumulene_end_with_two_equal_groups_has_no_stereo(smiles):
+    """No axis and no cis/trans where one end carries the same group twice:
+    the covered stereo decides, and the correct frame is a match."""
+    verdict = _verdict(smiles, _mmff_frame(smiles))
+    assert (verdict["undecidable"], verdict["matches_smiles"]) == (False, True)
+
+
+def test_the_reason_names_what_is_not_covered():
+    ring = _verdict("C[C@H]1CC[C@H](C)CC1", _mmff_frame("C[C@H]1CC[C@H](C)CC1"))
+    assert "no CIP label" in ring["detail"] and "cumulated" not in ring["detail"]
+    allene = _verdict("C/C=C=C/C", _mmff_frame("CC=C=CC"))
+    assert "cumulated" in allene["detail"] and "CIP" not in allene["detail"]
