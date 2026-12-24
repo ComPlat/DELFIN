@@ -19,7 +19,6 @@ import zipfile
 from pathlib import Path
 
 import ipywidgets as widgets
-import numpy as np
 from IPython.display import HTML, clear_output, display
 
 
