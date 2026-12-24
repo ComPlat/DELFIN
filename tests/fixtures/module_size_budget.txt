@@ -6,7 +6,7 @@
 # Columns are TAB-separated: kind, lines, name.
 module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
-module	8451	delfin/agent/cli.py
+module	8392	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
 module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
@@ -106,7 +106,7 @@ function	458	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_op
 function	627	delfin/dashboard/tab_chemdarwin.py::create_tab
 function	609	delfin/dashboard/tab_job_status.py::create_tab
 function	1298	delfin/dashboard/tab_literature.py::create_tab
-function	3251	delfin/dashboard/tab_orca_builder.py::create_tab
+function	3176	delfin/dashboard/tab_orca_builder.py::create_tab
 function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5188	delfin/dashboard/tab_settings.py::create_tab
 function	1887	delfin/dashboard/tab_submit.py::create_tab
@@ -130,7 +130,7 @@ module	22786	delfin/dashboard/structure_editor.py
 module	25124	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
-module	3501	delfin/dashboard/tab_orca_builder.py
+module	3442	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
 module	5293	delfin/dashboard/tab_settings.py
