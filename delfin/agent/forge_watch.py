@@ -10,7 +10,7 @@ runs in ``plan`` permission mode with no forge token in its environment.
 
 Three separations carry the whole design.
 
-**The token belongs to one child.** ``credentials.load_credential(
+**The token belongs to one child.** ``credential_read.read_credential(
 "forge_bot_token")`` returns it, it is put into exactly one environment —
 the ``gh`` child's, under the name ``GH_TOKEN`` — and that environment
 holds nothing else. It is never formatted into a prompt, a log line, an
@@ -66,7 +66,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from . import contained_run, credentials, output_guard, state_paths
+from . import contained_run, output_guard, state_paths
 from . import safe_git, untrusted, worktree
 
 #: The credential name the operator stores the bot's token under
@@ -422,7 +422,8 @@ def poll(repos: Iterable[str], since: str = "", *,
     """
     run = runner or contained_run.run
     if token is None:
-        token = credentials.load_credential(CREDENTIAL_NAME)
+        from .credential_read import read_credential
+        token = read_credential(CREDENTIAL_NAME)
     events: list[Event] = []
     for repo in [str(r).strip() for r in repos if str(r).strip()]:
         if "/" not in repo:

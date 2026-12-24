@@ -1,5 +1,5 @@
 ---
-domains: data
+domains: general
 ---
 # State the uncertainty with every figure
 > A number without its spread and population is a claim, not a result.
