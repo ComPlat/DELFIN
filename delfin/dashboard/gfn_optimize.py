@@ -746,30 +746,17 @@ def parameter_home(binary: Any) -> Optional[str]:
 
 
 def _where_it_looked(method: Any = None) -> str:
-    """The places tried, so a missing xtb is a fixable message, not a wall.
-
-    The places of the lookup *method* needs: g-xTB is found by
-    :func:`find_gxtb` (``$DELFIN_GXTB_BINARY``, the tool directory, PATH),
-    every other method by :func:`find_xtb`, so naming xtb's variables for a
-    missing g-xTB would send the user to set one that is never read.
-    """
-    places = []
-    spec = GFN_METHODS.get(str(method or '').strip().lower()) or {}
-    gxtb = spec.get('binary') == 'gxtb'
-    if gxtb:
-        places.append('$DELFIN_GXTB_BINARY')
+    """The places tried for *method*'s binary: find_gxtb's for g-xTB, else find_xtb's."""
+    gxtb = (GFN_METHODS.get(str(method or '').strip().lower()) or {}).get('binary') == 'gxtb'
+    places = ['$DELFIN_GXTB_BINARY'] if gxtb else []
     try:
         from delfin.qm_runtime import get_qm_tools_bin_dir
 
         places.append(str(get_qm_tools_bin_dir()))
     except Exception:
         pass
-    if gxtb:
-        places.append('PATH (as xtb-gxtb)')
-    else:
-        places += ['$DELFIN_XTB_BINARY', '$XTBHOME/$XTBPATH',
-                   str(Path(sys.executable).resolve().parent), 'PATH']
-    return ', '.join(places)
+    return ', '.join(places + (['PATH (as xtb-gxtb)'] if gxtb else [
+        '$DELFIN_XTB_BINARY', '$XTBHOME/$XTBPATH', str(Path(sys.executable).resolve().parent), 'PATH']))
 
 
 def xtb_available() -> bool:
