@@ -6,7 +6,9 @@ Input: the interpreter running the suite (its site-packages, its
 Output, installed once per session by ``tests/conftest.py``:
 
 * Spawning. ``subprocess.Popen._execute_child`` (every ``subprocess`` and
-  ``asyncio`` child), ``os.execv``/``os.execve`` and ``os.system`` refuse a
+  ``asyncio`` child), ``os.execv``/``os.execve``, ``os.posix_spawn``/
+  ``os.posix_spawnp`` and ``os.system`` (the hooks of ``tests/spawn_hooks.py``,
+  shared with the external-agent guard) refuse a
   package install whose target is not a temporary directory: ``pip
   install``/``uninstall`` (bare, ``<python> -m pip``, ``uv pip``),
   ``micromamba``/``mamba``/``conda`` ``install``/``create``/``update``/
@@ -53,11 +55,12 @@ import os
 import re
 import shlex
 import site
-import subprocess
 import sys
 import sysconfig
 import tempfile
 import threading
+
+import spawn_hooks
 
 #: Inherited by every child: each package manager is told it is offline.
 OFFLINE_ENV = {
@@ -83,10 +86,12 @@ class HermeticInstallRefused(PermissionError):
     """A test started a package install into a real environment."""
 
 
-_STATE: dict = {"installed": False, "originals": {}, "saved_env": {},
+_STATE: dict = {"installed": False, "saved_env": {},
                 "tmp_roots": (), "watched": {}, "throwaway": []}
 _TRIPS: list[str] = []
 _LOCK = threading.Lock()
+#: the name this guard's check carries in tests/spawn_hooks.py
+SPAWN_CHECK = "hermetic_install"
 
 
 # --------------------------------------------------------------------------
@@ -384,28 +389,10 @@ def _check(argv, cwd=None, env=None) -> None:
             f"was refused: {why[:200]}")
 
 
-def _execute_child(self, args, executable, *rest, **kw):
-    # positional order (3.11-3.13): preexec_fn, close_fds, pass_fds, cwd, env, ...
-    cwd = rest[3] if len(rest) > 3 else kw.get("cwd")
-    env = rest[4] if len(rest) > 4 else kw.get("env")
-    _check(args, cwd, env)
-    return _STATE["originals"]["_execute_child"](self, args, executable, *rest, **kw)
-
-
-def _wrap_exec(key):
-    original = _STATE["originals"][key]
-
-    def wrapper(path, args, *rest, **kw):
-        env = rest[0] if (key == "execve" and rest) else kw.get("env")
-        _check([path] + list(args or [])[1:], None, env)
-        return original(path, args, *rest, **kw)
-    wrapper.__name__ = getattr(original, "__name__", key)
-    return wrapper
-
-
-def _system(command):
-    _check(os.fsdecode(command))
-    return _STATE["originals"]["system"](command)
+def _spawn_check(spawn) -> None:
+    """The spawn check registered with tests/spawn_hooks.py: every entry
+    point, shell strings included (an install hides in ``sh -c`` too)."""
+    _check(spawn.args, spawn.cwd, spawn.env)
 
 
 # --------------------------------------------------------------------------
@@ -479,14 +466,7 @@ def install() -> None:
             saved[name] = None
             os.environ[name] = value
     _STATE["saved_env"] = saved
-    o = _STATE["originals"]
-    o["_execute_child"] = subprocess.Popen._execute_child
-    subprocess.Popen._execute_child = _execute_child
-    for key in ("execv", "execve"):
-        o[key] = getattr(os, key)
-        setattr(os, key, _wrap_exec(key))
-    o["system"] = os.system
-    os.system = _system
+    spawn_hooks.add(SPAWN_CHECK, _spawn_check)
     snapshot()
     _STATE["installed"] = True
 
@@ -494,11 +474,7 @@ def install() -> None:
 def uninstall() -> None:
     if not _STATE["installed"]:
         return
-    o = _STATE["originals"]
-    subprocess.Popen._execute_child = o.pop("_execute_child")
-    for key in ("execv", "execve"):
-        setattr(os, key, o.pop(key))
-    os.system = o.pop("system")
+    spawn_hooks.remove(SPAWN_CHECK)
     for name in _STATE["saved_env"]:
         os.environ.pop(name, None)
     _STATE["saved_env"] = {}

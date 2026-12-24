@@ -680,7 +680,11 @@ jobs:
           pip install -e ".[full,dev]" "numpy<2"
 
       - name: Measure coverage over this shard of the fast suite
+        # DELFIN_EXPECT_ISOLATION as in test-shard: the same runner image,
+        # so a cage test that cannot run fails here too instead of turning
+        # into an unmeasured skip.
         env:
+          DELFIN_EXPECT_ISOLATION: "1"
           PYTHONPATH: ${{ github.workspace }}/.github/ci
           PYTEST_ADDOPTS: >-
             -p shard_plugin --shard=${{ matrix.shard }}/${{ strategy.job-total }}

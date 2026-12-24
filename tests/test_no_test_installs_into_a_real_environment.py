@@ -27,7 +27,9 @@ from pathlib import Path
 
 import pytest
 
+import external_agent_guard
 import hermetic_install_guard as G
+import spawn_hooks
 from delfin import installer
 
 PROBE = "delfin-hermetic-probe-not-a-package"
@@ -143,3 +145,51 @@ echo "pip_exit=$?" >> '{log}'
     assert "NewConnectionError" not in text and "Retrying" not in text, text
     assert {d: sorted(os.listdir(d)) for d in G.watched_dirs()} == before
     assert not (tmp_path / "pip-target").exists()
+
+
+def _both_guards_refuse(agent_cli: Path, tmp_path: Path) -> None:
+    with pytest.raises(external_agent_guard.ExternalAgentTripwire):
+        subprocess.run([str(agent_cli), "-p", "hello"], capture_output=True, timeout=30)
+    with pytest.raises(external_agent_guard.ExternalAgentTripwire):
+        os.posix_spawn(str(agent_cli), [str(agent_cli)], dict(os.environ))
+    agent_trips = external_agent_guard.take_trips()
+    assert len(agent_trips) == 2, agent_trips
+    env = {**os.environ, "PIP_NO_INDEX": "1"}
+    with pytest.raises(G.HermeticInstallRefused):
+        subprocess.run([HOST_PY, "-m", "pip", "install", "--no-deps", PROBE],
+                       env=env, cwd=str(tmp_path), capture_output=True, timeout=120)
+    with pytest.raises(G.HermeticInstallRefused):
+        os.posix_spawn(HOST_PY, [HOST_PY, "-m", "pip", "install", "--no-deps", PROBE], env)
+    install_trips = G.take_trips()
+    assert len(install_trips) == 2 and all(PROBE in t for t in install_trips), install_trips
+
+
+def test_both_guards_hold_through_the_one_spawn_hook(tmp_path, monkeypatch):
+    """The install guard and the external-agent guard share one set of
+    spawn hooks (tests/spawn_hooks.py): neither wraps the other, both stay
+    in force, and neither depends on which was registered first."""
+    assert spawn_hooks.is_hooked()
+    order = spawn_hooks.checks()
+    assert {external_agent_guard.SPAWN_CHECK, G.SPAWN_CHECK} <= set(order)
+
+    agent_cli = tmp_path / "hostbin" / "claude"
+    _stand_in(agent_cli.parent, "claude", "#!/bin/sh\necho REAL-CLI-RAN\n")
+    monkeypatch.setitem(external_agent_guard._STATE, "real",
+                        external_agent_guard._STATE["real"] | {str(agent_cli.resolve())})
+    G.take_trips()
+    external_agent_guard.take_trips()
+
+    _both_guards_refuse(agent_cli, tmp_path)
+    saved = {name: spawn_hooks._CHECKS[name] for name in order}
+    try:
+        for name in order:                        # re-register in reverse
+            spawn_hooks._CHECKS.pop(name)
+        for name in reversed(order):
+            spawn_hooks._CHECKS[name] = saved[name]
+        assert spawn_hooks.checks() == tuple(reversed(order))
+        assert spawn_hooks.is_hooked()
+        _both_guards_refuse(agent_cli, tmp_path)
+    finally:
+        spawn_hooks._CHECKS.clear()
+        spawn_hooks._CHECKS.update(saved)
+    assert spawn_hooks.checks() == order
