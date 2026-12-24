@@ -382,10 +382,11 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     ``deadline`` (a ``time.monotonic`` value) bounds the whole exchange:
     each connect attempt gets an equal share of the time left among the
-    addresses still to try, and a watchdog shuts
-    the socket down when it passes, which ends a TLS handshake or a wait
-    for response headers that per-operation timeouts would let a slow
-    server stretch indefinitely.
+    addresses still to try, the TLS handshake gets what is left after
+    the connect, and a watchdog shuts the TLS socket down when the
+    deadline passes, which ends a handshake or a wait for response
+    headers that per-operation timeouts would let a slow server stretch
+    indefinitely.
     """
 
     def __init__(self, host: str, *, pinned_ips: list[str],
@@ -436,14 +437,25 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             except OSError as exc:
                 last = exc
                 continue
-            self._live = sock
+            # Wrap without the implicit handshake: wrap_socket detaches
+            # the plain socket, so the watchdog has to hold the TLS one
+            # before the handshake starts, and the handshake gets only
+            # the time that is left rather than the connect timeout.
+            tls = self._context.wrap_socket(
+                sock, server_hostname=self.host,
+                do_handshake_on_connect=False)
+            self._live = tls
+            self.sock = tls
             self._watchdog = threading.Timer(
                 max(0.0, self._remaining()), self._expire)
             self._watchdog.daemon = True
             self._watchdog.start()
-            self.sock = self._context.wrap_socket(
-                sock, server_hostname=self.host)
-            self._live = self.sock
+            left = self._remaining()
+            if left <= 0:
+                raise TimeoutError("remoteTrigger deadline exceeded")
+            tls.settimeout(left)
+            tls.do_handshake()
+            tls.settimeout(self.timeout)
             return
         raise last or OSError("no checked address to connect to")
 

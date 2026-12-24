@@ -754,3 +754,18 @@ def test_a_silent_first_address_leaves_time_for_the_next(sent, monkeypatch):
     assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
     assert [c.ip for c in calls] == [_PUBLIC_V4]
     assert elapsed < 0.4, elapsed
+
+
+def test_a_stalled_tls_handshake_ends_at_the_deadline(sent, monkeypatch):
+    """The connect uses most of the budget, then the TLS peer stalls. The
+    handshake must get only what is left, not a fresh socket timeout, and
+    the watchdog must reach the TLS socket, not the detached plain one."""
+    home, calls = sent
+    monkeypatch.setattr(N, "_REMOTE_TIMEOUT_S", 0.4)
+    sent.connect_delay = 0.3
+    sent.handshake_stall = 2.0
+    t0 = time.monotonic()
+    result = _REAL_SEND({"x": 1}, override_url="https://hooks.user.example/h")
+    elapsed = time.monotonic() - t0
+    assert result.sent is False
+    assert elapsed < 0.55, elapsed
