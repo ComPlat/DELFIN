@@ -42,6 +42,8 @@
       match: "Molpro ASE calculator requires the molpro-python interface."
     - file: "delfin/calculators.py"
       match: "OpenMM ASE calculator requires setup via openmmml."
+    - count: {file: "delfin/calculators.py", literal: "_FACTORIES"}
+      value: 34
     - file: "delfin/calculators.py"
       match: "def create_calculator(backend: str, **kwargs) -> Calculator:"
 
@@ -57,6 +59,8 @@
       match: "SchNetPack; requires a trained model (model_path kwarg)."
     - file: "delfin/mlp_tools/registry.py"
       match: "NequIP; requires a deployed model (model_path kwarg)."
+    - count: {file: "delfin/mlp_tools/calculators.py", literal: "_FACTORIES"}
+      value: 8
 
 - id: reports.end-of-run
   status: built
@@ -161,3 +165,32 @@
     - file: "delfin/agent/project_memory.py"
       match: "_RECOGNISED_NAMES = (\"DELFIN.MD\", \"DELFIN.md\", \"AGENTS.md\")"
     - test: "tests/test_project_instructions_reach_every_entry_path.py::test_the_terminal_turn_carries_all_three_once"
+
+- id: readme.ml-potentials-table
+  status: built
+  used_in: [README.md]
+  text: |-
+    8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation
+  evidence:
+    - count: {file: "delfin/mlp_tools/calculators.py", literal: "_FACTORIES"}
+      value: 8
+
+- id: readme.skills-shipped
+  status: built
+  used_in: [README.md]
+  text: |-
+    72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+  evidence:
+    - count: {glob: "delfin/agent/pack/skills/*.md"}
+      value: 72
+    - file: "delfin/agent/skills.py"
+      match: "_PACK_SKILLS_DIR = Path(__file__).resolve().parent / \"pack\" / \"skills\""
+
+- id: readme.submit-run-kinds
+  status: built
+  used_in: [README.md]
+  text: |-
+    Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`)
+  evidence:
+    - count: {file: "delfin/dashboard/submit_form.py", literal: "CALCULATIONS"}
+      value: 6

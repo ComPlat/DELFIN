@@ -48,7 +48,7 @@ Domain legend: 🧪 organic · 🧲 metal complex · 🔬 both / general · 🧱
 | **Hyperpolarizability** | 🔬 both | Static and frequency-dependent β tensors for NLO materials (organic and organometallic) |
 | **Structure Generation** | 🔬 both | SMILES→3D for organics (RDKit/Open Babel) AND metal complexes (MANTA, DELFIN's own deterministic coordination constructor; Architector; stepwise ORCA/xTB `%DOCKER` assembly) |
 | **Conformer Sampling** | 🔬 both | MANTA multi-start sampling with energy ranking, CREST conformer search, XTB-GOAT global optimization |
-| **ML Potentials** | 🔬 both | 8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation |
+| **ML Potentials** | 🔬 both | <!-- claim:readme.ml-potentials-table -->8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation<!-- /claim --> |
 | **Crystal Structure Generation** | 🧱 solid state | Genarris integration for random organic crystal generation with configurable space groups (generation, not lattice-energy ranking) |
 | **Fukui Indices** | 🔬 both | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, with ESP reporting |
 | **Imaginary-Mode Elimination** | 🔬 both | Iterative saddle escape: displaced single points on both sides of the imaginary mode, re-optimisation and frequency per round. ESD rates are refused on a structure still at a saddle |
@@ -266,7 +266,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
+| **Submit Job** | <!-- claim:readme.submit-run-kinds -->Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`)<!-- /claim --> |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -695,7 +695,7 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. 72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. <!-- claim:readme.skills-shipped -->72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.<!-- /claim -->
 
 ### Memory and sessions
 

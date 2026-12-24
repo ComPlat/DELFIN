@@ -178,6 +178,70 @@ def test_a_measured_claim_with_its_artifact_and_a_goal_worded_plan_are_green(tmp
     assert any("artifact is empty" in p for p in _check(root))
 
 
+# ----------------------------------------------------- count evidence
+
+_COUNTED = """\
+REGISTRY = {
+    "a": 1,
+    "b": 2,
+    "c": 3,
+}
+"""
+
+
+def _counted(tmp_path: Path, text: str, evidence: str, files=None) -> Path:
+    ledger = (_LEDGER.format(text=text).split("  evidence:\n")[0]
+              + "  evidence:\n" + evidence)
+    content = {"delfin/reg.py": _COUNTED, "delfin/skills/x.md": "x",
+               "delfin/skills/y.md": "y", "README.md": (
+                   "<!-- claim:calc.backends -->" + text + "<!-- /claim -->\n")}
+    content.update(files or {})
+    return _tree(tmp_path, ledger=ledger, files=content)
+
+
+_LITERAL = ('    - count: {file: "delfin/reg.py", literal: "REGISTRY"}\n'
+            '      value: 3\n')
+_GLOB = '    - count: {glob: "delfin/skills/*.md"}\n      value: 2\n'
+
+
+@pytest.mark.parametrize("text, evidence", [
+    ("Three backends are registered.", _LITERAL),
+    ("DELFIN registers 3 backends.", _LITERAL),
+    ("Two skills ship with DELFIN.", _GLOB),
+])
+def test_a_count_the_code_agrees_with_is_green(tmp_path, text, evidence):
+    assert _check(_counted(tmp_path, text, evidence)) == []
+
+
+def test_a_count_the_code_has_outgrown_is_named(tmp_path):
+    """The defect the kind exists for: the text was true, the code moved on."""
+    root = _counted(tmp_path, "Two skills ship with DELFIN.", _GLOB,
+                    files={"delfin/skills/z.md": "z"})
+    assert _check(root) == ["claim calc.backends: evidence count delfin/skills/*.md: "
+                            "the code counts 3, the text states 2"]
+
+
+@pytest.mark.parametrize("text, evidence, word", [
+    ("Fourteen backends are registered.", _LITERAL, "does not state 3"),
+    ("Backends 13 and 34 are registered.", _LITERAL, "does not state 3"),
+    ("Three backends are registered.", _LITERAL.replace("value: 3", "value: 4"),
+     "the code counts 3, the text states 4"),
+    ("Three backends are registered.", _LITERAL.replace("value: 3", 'value: "3"'),
+     "names the number the text states"),
+    ("Three backends are registered.", _LITERAL.replace("REGISTRY", "GONE"),
+     "binds no literal 'GONE'"),
+    ("Three backends are registered.", _LITERAL.replace("delfin/reg.py", "../reg.py"),
+     "not found"),
+    ("Two skills ship.", _GLOB.replace("delfin/skills/*.md", "../*.md"),
+     "inside the repository"),
+    ("Two skills ship.", '    - count: {match: "x"}\n      value: 2\n',
+     "names glob, or file + literal"),
+])
+def test_a_count_defect_is_named(tmp_path, text, evidence, word):
+    problems = _check(_counted(tmp_path, text, evidence))
+    assert any(word in p for p in problems), problems
+
+
 # ----------------------------------------------------- measure (R3 / W1)
 
 def test_a_region_hides_its_sentence_from_the_scan_and_nothing_else(tmp_path):
