@@ -1469,7 +1469,7 @@ def create_tab(ctx):
                 "Reset the form (or clear the field) to load the "
                 + calculation + " template.</span>")
             return
-        control_widget.value = shown
+        _builder_coupling.shown_by_the_tab(shown)  # step ② stays where the person put it
 
     def on_control_resources(change=None):
         """A PAL or maxcore line in the CONTROL (one pasted from an older
@@ -1631,7 +1631,7 @@ def create_tab(ctx):
     _goat_refresh_from_text()
     build_button.on_click(handle_build)
     build_method.observe(on_build_method, names='value')
-    _submit_plan.couple_builder(build_method, control_widget)  # step ② <-> the CONTROL line
+    _builder_coupling = _submit_plan.couple_builder(build_method, control_widget)  # step ② <-> the line
     calculation_widget.observe(on_calculation, names='value')
     calculation_widget.observe(_check_control_soon, names='value')
     coords_widget.observe(_preview_from_method, names='value')
@@ -1886,6 +1886,7 @@ def create_tab(ctx):
         'pal_widget': pal_widget,
         'maxcore_widget': maxcore_widget,
         'control_check': control_check,
+        'resource_note': resource_note,
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,

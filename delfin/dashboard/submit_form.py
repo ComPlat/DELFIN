@@ -126,22 +126,50 @@ def completed_for_the_run(calculation: str, field_text: str) -> str:
         completed = set_control_value(completed, key, value)
     return completed
 
+
+#: The line the tab writes into the field itself: step 2's builder
+#: (submit_plan.couple_builder) and the builder SUBMIT fills into an open
+#: line (submit_plan.builder_into). A field that differs from a template only
+#: there is still that template, untouched by the person.
+LINES_THE_TAB_WRITES: Tuple[str, ...] = ("smiles_converter",)
+
+
+def _without_the_lines_the_tab_writes(text: str) -> str:
+    for key in LINES_THE_TAB_WRITES:
+        text = _key_line(key).sub("", text)
+    return text.strip()
+
+
 def template_for_the_switch(calculation: str, field_text: str,
                             default_control: str) -> Optional[str]:
     """What the CONTROL field shows when the entry becomes *calculation*.
 
     The entry's template -- the big one for the DELFIN workflow -- while the
-    field is empty or still holds one of the templates untouched, so goat ->
-    delfin does not leave a GOAT-only CONTROL to be sent as the workflow.
+    field is empty or still holds one of the templates untouched, up to the
+    lines the tab writes itself (LINES_THE_TAB_WRITES), so goat -> delfin
+    does not leave a GOAT-only CONTROL to be sent as the workflow. A builder
+    on that line which is not the template's own goes with the switch.
     ``None`` when the field holds text of the person's own, which is never
     replaced.
     """
     templates = {**calculation_templates(), "delfin": default_control}
-    typed = str(field_text or "").strip()
-    if calculation not in templates or (typed and not any(
-            typed == control_for_the_field(text).strip() for text in templates.values())):
+    if calculation not in templates:
         return None
-    return control_for_the_field(templates[calculation])
+    shown = control_for_the_field(templates[calculation])
+    typed = str(field_text or "")
+    if not typed.strip():
+        return shown
+    bare = _without_the_lines_the_tab_writes(typed)
+    source = next((control_for_the_field(text) for text in templates.values()
+                   if _without_the_lines_the_tab_writes(control_for_the_field(text)) == bare),
+                  None)
+    if source is None:
+        return None
+    for key in LINES_THE_TAB_WRITES:
+        value = (_value_of(typed, key) or "").strip()
+        if value and not _is_a_choice_list(value) and value != (_value_of(source, key) or "").strip():
+            shown = set_control_value(shown, key, value)
+    return shown
 
 
 #: The kinds of run, as the Calculation dropdown offers them. Every entry

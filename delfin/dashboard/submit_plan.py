@@ -178,7 +178,7 @@ def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,
     return GIVEN
 
 
-def couple_builder(build_method, control_widget) -> None:
+def couple_builder(build_method, control_widget):
     """Step ② and the CONTROL's builder line, two ways.
 
     A builder chosen in step ② writes its converter into the line (a method
@@ -186,7 +186,14 @@ def couple_builder(build_method, control_widget) -> None:
     builder it names. The untouched field is not rewritten: a set line moves
     step ② once, at the start, and an open line leaves step ② on its own
     choice (it goes in at SUBMIT, ``builder_into``).
+
+    Returns the coupling; ``shown_by_the_tab(text)`` puts *text* into the
+    field without moving step ②: a calculation switch shows the next
+    entry's field (with the builder carried over, submit_form.
+    template_for_the_switch), which is no line a person changed.
     """
+    quiet = {"on": False}
+
     def _line_builder(text):
         return control_builder(text) if value_of(text, "smiles_converter") else ""
 
@@ -197,6 +204,8 @@ def couple_builder(build_method, control_widget) -> None:
                 control_widget.value, "smiles_converter", converter)
 
     def _from_the_line(change=None):
+        if quiet["on"]:
+            return                  # the tab showed a template, nobody changed the line
         if change is not None and (value_of(change["old"], "smiles_converter")
                                    == value_of(change["new"], "smiles_converter")):
             return                  # another line moved, not the builder's
@@ -204,9 +213,17 @@ def couple_builder(build_method, control_widget) -> None:
         if builder in BUILD_VALUES and builder != build_method.value:
             build_method.value = builder
 
+    def shown_by_the_tab(text):
+        quiet["on"] = True
+        try:
+            control_widget.value = text
+        finally:
+            quiet["on"] = False
+
     _from_the_line()
     build_method.observe(_from_step2, names="value")
     control_widget.observe(_from_the_line, names="value")
+    return types.SimpleNamespace(shown_by_the_tab=shown_by_the_tab)
 
 
 def plan_sentence(toggles: Dict[str, str], *, route: str = NOT_YET,
