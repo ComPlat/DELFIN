@@ -399,7 +399,20 @@ def chosen_orca_base(
     alphabetical order: the agent's jobs ran another ORCA than the
     dashboard's, and the version chosen in the settings tab never reached
     them.
+
+    The settings' ``runtime.orca_choice`` (:mod:`delfin.orca_choice`) comes
+    after ``explicit_orca_base`` and before everything else: ``"highest"``
+    answers the ORCA directory with the highest version found, a path
+    answers that ORCA directory (or raises
+    :class:`delfin.orca_choice.OrcaChoiceError`). ``"default"`` or no
+    setting leaves the order above exactly as it was.
     """
+    if not explicit_orca_base:
+        from delfin.orca_choice import chosen_orca_dir
+
+        picked = chosen_orca_dir(runtime=runtime_settings or {})
+        if picked:
+            return picked
     found = find_orca_dir(extra_roots or ())
     return resolve_orca_base(
         explicit_orca_base,
@@ -1501,6 +1514,24 @@ def _prepend_path_env_once(path_entry: str) -> None:
     )
 
 
+def export_orca_base(orca_base: str | Path | None) -> str:
+    """Make *orca_base* the ORCA this process and its children run.
+
+    Sets ``DELFIN_ORCA_BASE`` and ``ORCA_PATH`` (which the tool resolver
+    reads before PATH), puts the directory on PATH and names its
+    ``orca_plot``. Returns the directory, or ``""`` for an empty value.
+    """
+    orca_root = normalize_runtime_path(orca_base)
+    if orca_root:
+        os.environ["DELFIN_ORCA_BASE"] = orca_root
+        os.environ["ORCA_PATH"] = orca_root
+        _prepend_path_env_once(orca_root)
+        orca_plot = Path(orca_root) / "orca_plot"
+        if orca_plot.exists():
+            os.environ["ORCA_PLOT"] = str(orca_plot)
+    return orca_root
+
+
 def apply_runtime_environment(*, qm_tools_root: str = "", orca_base: str = "", csp_tools_root: str = "", mlp_tools_root: str = "", tool_binaries: dict[str, str] | None = None) -> None:
     qm_root = normalize_runtime_path(qm_tools_root)
     if qm_root:
@@ -1530,14 +1561,7 @@ def apply_runtime_environment(*, qm_tools_root: str = "", orca_base: str = "", c
         if mlp_bin.exists():
             _prepend_path_env_once(str(mlp_bin))
 
-    orca_root = normalize_runtime_path(orca_base)
-    if orca_root:
-        os.environ["DELFIN_ORCA_BASE"] = orca_root
-        os.environ["ORCA_PATH"] = orca_root
-        _prepend_path_env_once(orca_root)
-        orca_plot = Path(orca_root) / "orca_plot"
-        if orca_plot.exists():
-            os.environ["ORCA_PLOT"] = str(orca_plot)
+    export_orca_base(orca_base)
 
     configured_tool_binaries = {
         canonical_tool_name(name): value

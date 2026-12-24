@@ -630,6 +630,24 @@ def _orca_version_key(path: Path) -> tuple:
     return tuple(digits)
 
 
+def unpacked_orca_dirs(extra_roots: Sequence[str | Path] = ()) -> list[Path]:
+    """Unpacked ``orca_*`` directories under ``extra_roots``, ~/software and ~.
+
+    Newest first by the digits of the directory name. This only orders
+    the candidates: whether one is an ORCA directory, and which version it
+    is, is asked of the directory itself.
+    """
+    roots = [Path(str(r)).expanduser() for r in extra_roots]
+    roots += [Path.home() / "software", Path.home()]
+    unpacked = []
+    for root in roots:
+        try:
+            unpacked.extend(p for p in root.glob("orca_*") if p.is_dir())
+        except OSError:
+            continue
+    return sorted(unpacked, key=_orca_version_key, reverse=True)
+
+
 def runtime_settings() -> dict:
     """The ``runtime`` section of ~/.delfin_settings.json, or ``{}``.
 
@@ -711,15 +729,7 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
         if found:
             return found
 
-    roots = [Path(str(r)).expanduser() for r in extra_roots]
-    roots += [Path.home() / "software", Path.home()]
-    unpacked = []
-    for root in roots:
-        try:
-            unpacked.extend(p for p in root.glob("orca_*") if p.is_dir())
-        except OSError:
-            continue
-    for candidate in sorted(unpacked, key=_orca_version_key, reverse=True):
+    for candidate in unpacked_orca_dirs(extra_roots):
         found = take(candidate)
         if found:
             return found

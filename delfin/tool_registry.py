@@ -27,8 +27,9 @@ domain-neutral front door. Moving the table here is the follow-up step;
 A version can be asked for: ``find_tool("orca", min_version=7)`` or
 ``find_tool("orca>=7")`` answers the first install whose version, read
 from the binary, meets it (:mod:`delfin.tool_versions`: the installs the
-registry walk finds, then ``runtime.orca_base``, ``runtime.tool_roots``
-and ``$DELFIN_TOOL_ROOTS``). Without a version nothing of that runs and
+registry walk finds, then ``runtime.orca_base`` and the unpacked
+``orca_*`` directories under ~/software and ~, ``runtime.tool_roots`` and
+``$DELFIN_TOOL_ROOTS``). Without a version nothing of that runs and
 the answer is the one above. :func:`tool_installs` lists every install
 with its version.
 

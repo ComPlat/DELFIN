@@ -133,6 +133,28 @@ def _configure_environment() -> None:
     os.environ['MKL_NUM_THREADS'] = '1'
     os.environ['DELFIN_ORCA_PROGRESS'] = '0'
     os.environ['MPLBACKEND'] = 'Agg'
+    _export_job_orca()
+
+
+def _export_job_orca() -> None:
+    """The job's ORCA (``DELFIN_ORCA_BASE``) for every ORCA this job starts.
+
+    The backend passes the ORCA chosen in the settings only as
+    ``DELFIN_ORCA_BASE``; ``python -m delfin`` and ``run_orca`` find ORCA
+    through the tool resolver, which reads ``ORCA_PATH`` and PATH. This
+    exports it the way submit_delfin.sh does on SLURM. Only an ORCA
+    directory is exported.
+    """
+    orca_base = str(os.environ.get('DELFIN_ORCA_BASE') or '').strip()
+    if not orca_base:
+        return
+    try:
+        from delfin.qm_runtime import is_orca_dir
+        from delfin.runtime_setup import export_orca_base
+        if is_orca_dir(Path(orca_base).expanduser()):
+            export_orca_base(orca_base)
+    except Exception as exc:  # noqa: BLE001
+        print(f'WARNING: could not export DELFIN_ORCA_BASE: {exc}')
 
 
 def _resolve_orca_bin() -> str | None:

@@ -180,6 +180,7 @@ def test_a_program_without_a_companion_is_not_run(tool_shadow, tmp_path, monkeyp
     lone = _script(tmp_path / "desk" / "orca", f"touch '{mark}'\necho 'Program Version 9.0.0'\n",
                    companion=False)
     monkeypatch.setattr(qm_runtime, "discover_tool_installations", lambda name: [])
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # no ORCA unpacked in ~
     monkeypatch.setenv("DELFIN_TOOL_ROOTS", str(lone.parent))
     assert [i.version for i in tool_installs("orca")] == [None]
     assert find_tool("orca>=7") is None
