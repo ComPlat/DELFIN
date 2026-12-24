@@ -9,6 +9,27 @@ Every claim of independence below is proven by
 `tests/test_calc_types_dropdown.py`: each phase runs from a CONTROL holding
 only that block plus `start.txt`, binaries stubbed (see the test file).
 
+## 0. The Submit tab's entries and the keys their runs read
+
+Every entry but the DELFIN workflow starts from a small template in
+`delfin/define.py` that holds the keys its run reads and nothing else; the
+values are the big template's.
+`tests/test_each_calculation_template_holds_what_its_run_reads.py` runs each
+entry from its small template and from the CONTROL it started from before
+(binaries stubbed) and finds the same ORCA/xTB inputs and the same sbatch
+call.
+
+| entry | template | run | keys |
+|---|---|---|---|
+| Global optimisation only | `GOAT_ONLY_TEMPLATE` | `delfin` main chain, classic with nothing after GOAT (`submit_form.only_global_optimisation`) | input, charge, solvation; structure steps 1-3; `global_optimizer`, `global_opt_method`, `global_opt_mlip_model`, `global_opt_time_limit`, `multiplicity_global_opt`, `xTB_method`, `XTB_preOPT`, `XTB_SOLVATOR`, `number_explicit_solv_molecules` (`pipeline.run_classic_phase`, `xtb_crest.XTB_GOAT`); `method`, `calc_initial`, `oxidation_steps`, `reduction_steps` and the module switches `only_global_optimisation` writes; `PAL`, `maxcore`, `parallel_workflows`, `pal_jobs` (global job manager) |
+| Fukui indices | `FUKUI_TEMPLATE` | `delfin/cli_fukui.py` | input, charge, solvation; structure steps 1-3 (SMILES input); `multiplicity_0`, `multiplicity_global_opt`; the level of theory the bang line, basis, relativity and per-atom basis read (`xyz_io._build_bang_line`, `utils.resolve_level_of_theory`, `xyz_io.read_and_modify_file_1`); `print_MOs`, `print_Loewdin_population_analysis`; `PAL`, `maxcore`. `method=none`: the validator needs it, `cli_fukui` never reads it |
+| xTB hyperpolarizability | `HYPERPOL_XTB_TEMPLATE` | `pipeline.run_hyperpol_xtb_phase` | input, charge, solvation; structure steps 1-3; `multiplicity_global_opt`, `method=none`; the `hyperpol_xTB*` block; `PAL`, `maxcore`, `parallel_workflows`, `pal_jobs` |
+| xTB TADF screening | `TADF_XTB_TEMPLATE` | `pipeline.run_tadf_xtb_phase` | as hyperpolarizability, with the `tadf_xTB*` block and `xTB_method` |
+| CO2 coordination | `CO2_COORDINATION_TEMPLATE` | full OCCUPIER chain, then `delfin co2` | the whole big template plus the CO2 block (section 7) |
+
+Not in the xTB templates: a step 4 global optimisation. `XTB_GOAT` is called
+from the method phases only, and `method=none` runs none of them.
+
 ## 1. hyperpol_xTB — INDEPENDENT (only start.txt)
 
 - Phase reads: `delfin/cli.py:2298` (gate `hyperpol_xTB=yes`) →

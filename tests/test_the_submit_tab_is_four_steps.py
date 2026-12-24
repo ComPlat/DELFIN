@@ -309,23 +309,60 @@ def _timer_that_fires_now(_delay, function):
 
 
 def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, monkeypatch):
-    # The workflow's method=[classic|manually|OCCUPIER] is left untouched: a
-    # bare global optimisation sets it, so VALIDATE passes -- and so must the line.
+    # The global optimisation shows its own template, whose method line is
+    # the one the run is sent with: VALIDATE passes once charge and solvent
+    # are answered -- and so must the line.
     from delfin.dashboard import tab_submit
     monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
     refs, _ctx = tab
     refs["coords_widget"].value = WATER_XYZ
     refs["calculation_widget"].value = "goat"
     field = refs["control_widget"].value
-    assert "method=[classic|manually|OCCUPIER]" in field
+    assert "method=classic" in field and "calc_initial=no" in field
     for key, value in (("charge", "0"), ("solvent", "water")):
         field = set_control_value(field, key, value)
     refs["control_widget"].value = field
     refs["handle_validate_control"](object())
     assert "CONTROL.txt looks valid." in _out(refs, capsys)
     assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
-    refs["calculation_widget"].value = "delfin"           # the workflow needs the method
+    # Back on the workflow from an untouched GOAT template: the field shows
+    # the workflow's template again, whose method=[classic|manually|OCCUPIER]
+    # is still to be answered -- the line says so.
+    refs["control_widget"].value = sf.control_for_the_field(sf.calculation_templates()["goat"])
+    refs["calculation_widget"].value = "delfin"
+    assert refs["control_widget"].value == sf.control_for_the_field(_ctx.default_control)
     assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
+
+
+def test_back_on_the_workflow_the_field_shows_the_big_template_again(tab):
+    """delfin -> goat -> delfin: a GOAT-only CONTROL left in the field would
+    send the workflow as a bare global optimisation (calc_initial=no)."""
+    refs, ctx = tab
+    big = sf.control_for_the_field(ctx.default_control)
+    assert refs["control_widget"].value == big
+    refs["calculation_widget"].value = "goat"
+    assert refs["control_widget"].value == sf.control_for_the_field(
+        sf.calculation_templates()["goat"])
+    refs["calculation_widget"].value = "delfin"
+    assert refs["control_widget"].value == big
+
+
+def test_an_untouched_small_template_gives_way_to_the_next_one(tab):
+    refs, _ctx = tab
+    templates = sf.calculation_templates()
+    for kind in ("goat", "fukui", "hyperpol_xtb", "tadf_xtb", "co2", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == sf.control_for_the_field(templates[kind]), kind
+
+
+def test_a_changed_control_stays_through_every_switch(tab):
+    refs, _ctx = tab
+    refs["calculation_widget"].value = "goat"
+    typed = set_control_value(refs["control_widget"].value, "charge", "-1")
+    refs["control_widget"].value = typed
+    for kind in ("fukui", "hyperpol_xtb", "tadf_xtb", "co2", "delfin", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == typed, kind
 
 
 def test_global_optimisation_only_switches_the_other_modules_off(tab, capsys):
