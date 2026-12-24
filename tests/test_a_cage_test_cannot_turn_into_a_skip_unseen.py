@@ -116,7 +116,7 @@ def test_the_census_finds_a_new_cage_skip(tmp_path, monkeypatch):
         "def test_y():\n"
         "    if not A._landlock_functional():\n"
         "        pytest.skip('no Landlock')\n"
-        "@pytest.mark.skipif(sys.platform == 'win32', reason='posix only')\n"
+        "@pytest.mark.skipif(SLOW, reason='a slow test')\n"
         "def test_z(): pass\n") if self == planted else original_read(self, *a, **k))
     assert [line for _, line, _ in cage_skip_sites()] == [2, 6]
 
