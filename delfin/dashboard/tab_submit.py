@@ -21,9 +21,6 @@ from delfin.config import (
     parse_control_text,
     set_control_value,
     validate_control_text,
-    get_esd_hints,
-    get_occupier_hints,
-    get_orca_override_hints,
 )
 # Import .input_processing on first use: see submit_form._input_processing.
 from .submit_form import _input_processing  # noqa: E402
@@ -1201,35 +1198,13 @@ def create_tab(ctx):
         return _input_is_a_smiles(coords_widget.value.strip())
 
     def _print_validation(control_text, *, input_is_smiles, ok_line=True):
-        """VALIDATE's report on *control_text*; True when nothing blocks.
-
-        Errors block a submit; ESD, override, OCCUPIER and tool notes do not.
-        """
-        errors = validate_control_text(control_text, converts_smiles=input_is_smiles)
-        if errors:
-            print('CONTROL.txt validation failed:')
-            for err in errors:
-                print(f'- {err}')
-        elif ok_line:
-            print('CONTROL.txt looks valid.')
-        for title, hints in (('ESD hints', get_esd_hints(control_text)),
-                             ('ORCA override hints', get_orca_override_hints(control_text)),
-                             ('OCCUPIER sequence hints', get_occupier_hints(control_text))):
-            if hints:
-                print(f'{title} (non-blocking):')
-                for h in hints:
-                    print(f'  ℹ {h}')
-        # The converter and the GOAT MLIP this CONTROL names: the same rule
-        # SUBMIT JOB installs by, so the report says it first.
-        try:
-            tool_note = _tool_install.missing_note(control_text, input_is_smiles=input_is_smiles)
-        except Exception:  # noqa: BLE001 - a hint never breaks validation
-            tool_note = ''
-        if tool_note:
-            print('Tools (non-blocking):')
-            for part in tool_note.split('; '):
-                print(f'  ℹ {part}')
-        return not errors
+        """VALIDATE's report on *control_text* (submit_steps.validation_report);
+        True when nothing blocks."""
+        lines, nothing_blocks = _submit_steps.validation_report(
+            control_text, input_is_smiles=input_is_smiles, ok_line=ok_line)
+        for line in lines:
+            print(line)
+        return nothing_blocks
 
     def handle_submit(button, choice=None):
         """SUBMIT JOB: the calculation chosen, on the input chosen, with the

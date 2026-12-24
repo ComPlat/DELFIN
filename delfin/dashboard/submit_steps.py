@@ -194,14 +194,43 @@ def split_viewer_css() -> str:
 _VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
 
 
-def hints_for_the_check_line(control_text: str) -> list:
-    """The non-blocking hints VALIDATE printed, for the line under the
-    CONTROL: ESD, ORCA override and OCCUPIER sequence, each named."""
+def _hints_by_title(control_text: str):
+    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence."""
     from delfin.config import get_esd_hints, get_occupier_hints, get_orca_override_hints
-    return [f"{title}: {hint}" for title, hints in (
-        ("ESD", get_esd_hints(control_text)),
-        ("ORCA override", get_orca_override_hints(control_text)),
-        ("OCCUPIER sequence", get_occupier_hints(control_text))) for hint in hints]
+    return (("ESD", get_esd_hints(control_text)),
+            ("ORCA override", get_orca_override_hints(control_text)),
+            ("OCCUPIER sequence", get_occupier_hints(control_text)))
+
+
+def hints_for_the_check_line(control_text: str) -> list:
+    """The hints VALIDATE printed, for the line under the CONTROL, each named."""
+    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text)
+            for hint in hints]
+
+
+def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True):
+    """VALIDATE's report on *control_text*: its lines, and whether nothing blocks.
+
+    Errors block a submit; the hints (_hints_by_title) and the tools SUBMIT
+    installs first -- the same rule it installs by -- do not. The one
+    report: SUBMIT prints it, the agent's /control validate shows it.
+    """
+    from delfin.config import validate_control_text
+
+    from . import tool_install as _tool_install
+    errors = validate_control_text(control_text, converts_smiles=input_is_smiles)
+    lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
+             else ["CONTROL.txt looks valid."] if ok_line else [])
+    for title, hints in _hints_by_title(control_text):
+        if hints:
+            lines += [f"{title} hints (non-blocking):"] + [f"  ℹ {hint}" for hint in hints]
+    try:
+        tool_note = _tool_install.missing_note(control_text, input_is_smiles=input_is_smiles)
+    except Exception:  # noqa: BLE001 - a hint never breaks validation
+        tool_note = ""
+    if tool_note:
+        lines += ["Tools (non-blocking):"] + [f"  ℹ {part}" for part in tool_note.split("; ")]
+    return lines, not errors
 
 
 def control_check_html(calculation: str, control_text: str, errors, notes=()) -> str:

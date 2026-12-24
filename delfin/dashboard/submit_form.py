@@ -154,7 +154,7 @@ def completed_for_the_run(calculation: str, field_text: str) -> str:
 #: (submit_plan.couple_builder) and the builder SUBMIT fills into an open
 #: line (submit_plan.builder_into). A field that differs from a template only
 #: there is still that template, untouched by the person.
-LINES_THE_TAB_WRITES: Tuple[str, ...] = ("smiles_converter",)
+LINES_THE_TAB_WRITES: tuple[str, ...] = ("smiles_converter",)
 
 
 def _without_the_lines_the_tab_writes(text: str) -> str:

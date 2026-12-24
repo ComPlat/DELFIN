@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from delfin import define
-from delfin.config import read_control_file, set_control_value, validate_control_text
+from delfin.config import read_control_file, set_control_value
 from delfin.dashboard import submit_form as sf
 
 SHORT = ("goat", "fukui", "hyperpol_xtb", "tadf_xtb", "thermodynamics")
@@ -298,7 +298,7 @@ def test_the_agents_control_validate_checks_the_control_submit_sends(tab, calc):
     refs["control_widget"].value = _answered(refs["control_widget"].value)
     refs["coords_widget"].value = WATER_XYZ
     report = tab_agent._submit_tab_control_report(refs)
-    assert report.startswith("CONTROL looks valid."), report
+    assert report.startswith("CONTROL.txt looks valid."), report
 
 
 # ---------------------------------------------------------------------------

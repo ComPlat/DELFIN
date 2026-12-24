@@ -5302,21 +5302,11 @@ def _submit_tab_control(refs, choice=None):
 
 
 def _submit_tab_control_report(refs) -> str:
-    """`/control validate`: the validator's verdict and the ESD, ORCA
-    override and OCCUPIER hints on the CONTROL SUBMIT would send."""
-    from delfin.dashboard.tab_submit import (
-        validate_control_text, get_esd_hints, get_occupier_hints, get_orca_override_hints,
-    )
+    """`/control validate`: VALIDATE's report, the one SUBMIT prints
+    (submit_steps.validation_report), on the CONTROL SUBMIT would send."""
+    from delfin.dashboard.submit_steps import validation_report
     text, smiles = _submit_tab_control(refs)
-    errors = validate_control_text(text, converts_smiles=smiles)
-    lines = (["CONTROL validation failed:"] + [f"  - {err}" for err in errors]
-             if errors else ["CONTROL looks valid."])
-    for title, hints in (("ESD hints:", get_esd_hints(text)),
-                         ("ORCA override hints:", get_orca_override_hints(text)),
-                         ("OCCUPIER sequence hints:", get_occupier_hints(text))):
-        if hints:
-            lines += [title] + [f"  i {h}" for h in hints]
-    return "\n".join(lines)
+    return "\n".join(validation_report(text, input_is_smiles=smiles)[0])
 
 
 def _submit_tab_verdict(refs):
