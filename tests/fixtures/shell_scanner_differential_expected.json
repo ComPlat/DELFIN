@@ -4,7 +4,9 @@
   "single-quote-backslash": "the batch gate keeps a backslash verbatim inside '...' as bash does, so 'a\\' closes and the next command is gated (the base read \\' as an escape and hid the submit)",
   "empty-word": "an empty '' word is kept as a word (the base splitter took set('') <= set(';&|') as a separator and dropped it)",
   "amp-redirect": "&>f and &>> f send stdout and stderr to the file, as bash reads them, so the operator and its file are no command words (the base inline filter dropped only the spelling '&> f')",
-  "bare-redirect-target": "a bare >& takes the next word as its target, as bash does: in '>& rm -rf x' the file is rm and the command is -rf x"
+  "bare-redirect-target": "a bare >& takes the next word as its target, as bash does: in '>& rm -rf x' the file is rm and the command is -rf x",
+  "comment": "a # that begins a word starts a comment that bash ends at the newline: a << inside it starts no here-document, so the lines after it are commands of their own (the base consumed them as a body); a separator inside the comment still splits, which can only add segments",
+  "unreadable-segment": "a segment shlex cannot read ($'a\\'b' is one word to bash, an error to shlex) is split on white space instead of dropped, so the destructive-act reader still sees its program (the base hid it: 'echo $'\\'' & rm -rf x' read as nothing)"
  },
  "differences": [
   {
@@ -31,20 +33,6 @@
   {
    "reader": "readonly_safe",
    "cmd": "echo $'\\''",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "readonly_split",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
    "reasons": [
     "ansi-c"
    ]
@@ -94,20 +82,6 @@
   {
    "reader": "readonly_safe",
    "cmd": "cat f.txt ; echo $'\\''",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "readonly_split",
-   "cmd": "grep 'a|b' f & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "grep 'a|b' f & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
    "reasons": [
     "ansi-c"
    ]
@@ -1108,20 +1082,6 @@
    ]
   },
   {
-   "reader": "readonly_split",
-   "cmd": "echo \"a\\\"b\" & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "echo \"a\\\"b\" & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
    "reader": "irreversible",
    "cmd": "echo \"a\\\"b\"\ncmd >& out.log",
    "reasons": [
@@ -1227,20 +1187,6 @@
    ]
   },
   {
-   "reader": "readonly_split",
-   "cmd": "sbatch run.sh & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "sbatch run.sh & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
    "reader": "irreversible",
    "cmd": "sbatch run.sh\ncmd >& out.log",
    "reasons": [
@@ -1280,20 +1226,6 @@
    "cmd": "cat <<EOF\nhello; rm x\nEOF ; echo ''",
    "reasons": [
     "empty-word"
-   ]
-  },
-  {
-   "reader": "readonly_split",
-   "cmd": "cat <<-\"T\"\n\tx|y\n\tT & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "cat <<-\"T\"\n\tx|y\n\tT & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
    ]
   },
   {
@@ -1398,20 +1330,6 @@
   },
   {
    "reader": "readonly_split",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\npatch -p1 < fix.patch",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\npatch -p1 < fix.patch",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "readonly_split",
    "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF;echo `whoami`",
    "reasons": [
     "ansi-c"
@@ -1434,20 +1352,6 @@
   {
    "reader": "argv_ops",
    "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF |& find . -name '*.py' -exec rm {} \\;",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "readonly_split",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
    "reasons": [
     "ansi-c"
    ]
@@ -1680,25 +1584,11 @@
    ]
   },
   {
-   "reader": "readonly_split",
-   "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
    "reader": "irreversible",
    "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
    "reasons": [
     "ansi-c",
     "amp-redirect"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
    ]
   },
   {
@@ -1756,20 +1646,6 @@
    "cmd": "echo $(rm -rf x) ; echo ''",
    "reasons": [
     "empty-word"
-   ]
-  },
-  {
-   "reader": "readonly_split",
-   "cmd": "echo a\\\nb & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "echo a\\\nb & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
    ]
   },
   {
@@ -1843,24 +1719,10 @@
    ]
   },
   {
-   "reader": "readonly_split",
-   "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
-   ]
-  },
-  {
    "reader": "shared_checkout",
    "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
    "reasons": [
     "empty-word"
-   ]
-  },
-  {
-   "reader": "argv_ops",
-   "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
-   "reasons": [
-    "ansi-c"
    ]
   },
   {
@@ -2106,6 +1968,272 @@
    "cmd": "printf '%s\\n' a b ; ls -la && echo $'a\\\\\\'b'",
    "reasons": [
     "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat f.txt ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' & kill -9 123",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' & awk '{print $1}' f",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b';echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'x\\\\' & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' & rm -rf x",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo 'a\\' ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git checkout main;echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git checkout main |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git -C repo switch dev & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git push --force origin main ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG;echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git apply <<'D'\n--- a/x\n+++ b/x\nD;echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git apply <<'D'\n--- a/x\n+++ b/x\nD |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $(rm -rf x) & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls # a comment; rm x ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls # a comment; rm x & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "ls # a comment; rm x & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls # a comment; rm x & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls # a comment; rm x;cat <<-\"T\"\n\tx|y\n\tT",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "ls # a comment; rm x;cat <<-\"T\"\n\tx|y\n\tT",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls # a comment; rm x;cat <<-\"T\"\n\tx|y\n\tT",
+   "reasons": [
+    "comment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "VAR=1 env sudo rm -f y;echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "VAR=1 env sudo rm -f y |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cd repo && git checkout -b x & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "curl -X POST http://x -d @f ; echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sort -o out f;echo $'a\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sort -o out f |& echo $'\\''",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "awk '{print $1}' f & echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "printf '%s\\n' a b ; ls -la && echo $'a\\\\\\'b'",
+   "reasons": [
+    "unreadable-segment"
    ]
   }
  ]

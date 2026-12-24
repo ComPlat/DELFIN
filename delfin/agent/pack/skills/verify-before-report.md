@@ -1,5 +1,5 @@
 ---
-domains: research
+domains: general
 ---
 
 # verify-before-report

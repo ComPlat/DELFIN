@@ -1,0 +1,88 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+                        Program Version 6.1.1  -  RELEASE   -
+
+================================================================================
+                                 INPUT FILE
+================================================================================
+NAME = cation.inp
+|  1> ! wB97X-D4 def2-TZVP CPCM(water) Opt Freq
+|  2> * xyz 1 1
+|  3> C -0.729200 0.090900 0.041100
+|  3> O 0.670800 0.090900 -0.158900
+|  3> H -1.229200 0.940900 -0.458900
+|  3> H -1.229200 -0.759100 -0.458900
+|  3> H 1.170800 0.850900 0.141100
+|  4> *
+
+                               ************************
+                               * GEOMETRY OPTIMIZATION *
+                               ************************
+                    **** THE OPTIMIZATION HAS CONVERGED ****
+
+
+--------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+--------------------------
+  C     -0.729200000     0.090900000     0.041100000
+  O      0.670800000     0.090900000    -0.158900000
+  H     -1.229200000     0.940900000    -0.458900000
+  H     -1.229200000    -0.759100000    -0.458900000
+  H      1.170800000     0.850900000     0.141100000
+
+Total Charge           Charge          ....    1
+Multiplicity          Mult            ....    1
+
+Total Number of Atoms          ....    5
+
+               *           SCF CONVERGED AFTER  14 CYCLES          *
+---------------------------
+VIBRATIONAL FREQUENCIES
+---------------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+   0:         0.00 cm**-1
+   1:         0.00 cm**-1
+   2:         0.00 cm**-1
+   3:         0.00 cm**-1
+   4:         0.00 cm**-1
+   5:         0.00 cm**-1
+   6:      1629.98 cm**-1
+
+------------------
+THERMOCHEMISTRY AT 298.15K
+------------------
+Temperature                         ...     298.15 K
+Pressure                            ...      1.00 atm
+
+--------------------------------------------------
+INNER ENERGY
+--------------------------------------------------
+Electronic energy                    ...    -114.99856157 Eh
+Zero point energy                    ...    0.01800000 Eh
+
+--------------------------------------------------
+ENTHALPY
+--------------------------------------------------
+Total Enthalpy                       ...    -114.98196157 Eh
+
+--------------------------------------------------
+ENTROPY
+--------------------------------------------------
+Vibrational entropy computed according to the standard RRHO of an ideal gas
+Total entropy correction             ...    0.00420000 Eh
+
+--------------------------------------------------
+GIBBS FREE ENERGY
+--------------------------------------------------
+Thermal Gibbs free energy correction ...    -0.00420000 Eh
+Final Gibbs free energy         ...    -114.98616157 Eh
+
+
+FINAL SINGLE POINT ENERGY         -114.99856157
+
+                              ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec

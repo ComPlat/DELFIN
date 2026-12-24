@@ -1,0 +1,103 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+                              *****************
+                              * O   R   C   A *
+                              *****************
+
+                     Program Version 6.1.1  -  RELEASE   -
+
+================================================================================
+                             INPUT FILE
+================================================================================
+NAME = t.inp
+|  1> ! wB97X-D4 def2-SVP OptTS Freq TightSCF
+|  2> * xyz 0 2
+|  3> O 1.9089 -0.1476 0.8606
+|  4> Rh -1.3911 -0.1476 0.9106
+|  5> C -2.4911 -0.1476 0.9606
+|  6> C 0.8089 -0.1476 1.0106
+|  7> *
+
+                           ************************
+                           * GEOMETRY OPTIMIZATION *
+                           ************************
+                    **** THE OPTIMIZATION HAS CONVERGED ****
+
+--------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+--------------------------
+  O  1.9089 -0.1476 0.8606
+  Rh  -1.3911 -0.1476 0.9106
+  C  -2.4911 -0.1476 0.9606
+  C  0.8089 -0.1476 1.0106
+
+Total Charge           Charge          ....    0
+Multiplicity          Mult            ....    2
+
+Total Number of Atoms          ....    4
+
+               *           SCF CONVERGED AFTER  14 CYCLES          *
+
+----------------------
+UHF SPIN CONTAMINATION
+----------------------
+
+Warning: in a DFT calculation there is little theoretical justification to
+         calculate <S**2> as in Hartree-Fock theory. Consider it only as a
+         diagnostic tool!
+
+Expectation value of <S**2>     :   0.754029
+Ideal value S*(S+1) for S=0.5   :   0.750000
+Deviation                       :   0.004029
+
+FINAL SINGLE POINT ENERGY      -100.61277683
+
+---------------------------
+VIBRATIONAL FREQUENCIES
+---------------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+    0:        0.00 cm**-1
+    1:        0.00 cm**-1
+    2:        0.00 cm**-1
+    3:        0.00 cm**-1
+    4:        0.00 cm**-1
+    5:        0.00 cm**-1
+    6:     -293.69 cm**-1  ***imaginary mode***
+    7:       60.76 cm**-1
+    8:      -331.47 cm**-1  ***imaginary mode***
+    9:      303.82 cm**-1
+   10:      810.18 cm**-1
+   11:     1519.09 cm**-1
+   12:     3038.17 cm**-1
+
+------------------
+THERMOCHEMISTRY AT 298.15K
+------------------
+Temperature                         ...    298.15 K
+Pressure                            ...      1.00 atm
+
+--------------------------------------------------
+INNER ENERGY
+--------------------------------------------------
+Electronic energy                    ...    -100.61277683 Eh
+Zero point energy                    ...       0.00472000 Eh
+
+--------------------------------------------------
+ENTHALPY
+--------------------------------------------------
+Total Enthalpy                       ...    -100.62777683 Eh
+
+--------------------------------------------------
+ENTROPY
+--------------------------------------------------
+Vibrational entropy computed according to the QRRHO of S. Grimme (The Journal of Chemical Physics, 2012, 136, 9955)
+Total entropy correction             ...      -0.02000000 Eh
+
+--------------------------------------------------
+GIBBS FREE ENERGY
+--------------------------------------------------
+Thermal Gibbs free energy correction ...       0.02000000 Eh
+Final Gibbs free energy         ...    -100.63277683 Eh
+
+                              ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec
