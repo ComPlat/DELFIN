@@ -416,29 +416,57 @@ def declared_run(manifest: dict) -> dict:
     }
 
 
-def _declared_formula_words(oracle: str):
-    """The words the named oracle says its formula must contain.
+def _word_tuple(value) -> tuple:
+    """Declared words as single lower-case tokens, or () for anything else.
 
-    Returns ``(quantity_words, method_words)`` as the oracle class
-    declares them, or None when the name is not registered here -- a
-    plug-in oracle, or an environment without the chemistry stack. The
-    oracle declares them because reading them off its NAME is a guess:
-    taking the last word as the quantity is right for "qed" and
-    "xtb_gap" and wrong for a name spelled the other way round, where it
-    required "rdkit" in the formula and accepted "rdkit_total_energy"
-    for a QED run.
+    A declaration that is not a sequence of strings is not read as words:
+    ``None`` crashed the check and a bare ``"qed"`` was taken apart into
+    three letters, which then refused the honest formula. A declared word
+    that is itself several tokens ("homo_lumo_gap") is split, because the
+    formula is compared token by token and the whole phrase would never
+    match one.
     """
+    if isinstance(value, (str, bytes)):
+        return ()
+    if not isinstance(value, (tuple, list, set, frozenset)):
+        return ()
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            return ()
+        out.extend(w for w in re.split(r"[^a-z0-9]+", item.lower()) if w)
+    return tuple(out)
+
+
+def _oracle_declaration(oracle: str) -> dict:
+    """What the named oracle says a manifest about it must declare.
+
+    ``quantity`` the formula must name, ``method`` the formula or
+    ``measurement.method_version`` must name, ``distance`` whether the
+    oracle returns a distance to a target rather than the quantity
+    itself, and ``declared`` whether the oracle said any of it. When it
+    did not -- a plug-in oracle, an environment without the chemistry
+    stack, a malformed declaration -- the words are read off the NAME
+    (last word the quantity, the rest the method), which is a guess:
+    right for "qed" and "xtb_gap", wrong for a name spelled the other way
+    round, and the refusal says so.
+    """
+    words = [w for w in re.split(r"[^a-z0-9]+", str(oracle).lower()) if w]
+    guessed = {"quantity": tuple(words[-1:]), "method": tuple(words[:-1]),
+               "distance": False, "declared": False}
     try:
         from . import oracles as _shipped  # noqa: F401  (registers them)
         from .registry import ORACLES
     except Exception:
-        return None
-    cls = ORACLES.get(str(oracle))
-    quantity = tuple(str(w).lower() for w in getattr(cls, "quantity_words", ()))
+        return guessed
+    cls = ORACLES.get(str(oracle)) or ORACLES.get(str(oracle).lower())
+    quantity = _word_tuple(getattr(cls, "quantity_words", ()))
     if cls is None or not quantity:
-        return None
-    method = tuple(str(w).lower() for w in getattr(cls, "method_words", ()))
-    return (quantity, method)
+        return guessed
+    return {"quantity": quantity,
+            "method": _word_tuple(getattr(cls, "method_words", ())),
+            "distance": bool(getattr(cls, "objective_is_a_distance", False)),
+            "declared": True}
 
 
 def _signed_quantity(formula: str) -> tuple[bool, bool]:
@@ -504,6 +532,10 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
       ``xtb_total_energy`` is refused, because nothing then declares the
       gap. Words are matched whole: ``gapless_total_energy`` does not
       name the gap.
+    * Whether the oracle returns the quantity or a DISTANCE to a target.
+      ``penalised_logp`` returns ``-|logP - 2.0|``, so a formula of
+      ``logp`` with either direction declares an objective the run did
+      not have, however honestly it names the quantity.
     * The SIGN and the DIRECTION of that formula together -- the engine
       keeps the highest score the oracle returns, so the pair must read as
       "maximise the quantity as written": ``maximize`` on ``qed`` or
@@ -554,10 +586,23 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     # check passed and the record kept a declaration the run never
     # followed. method_version may name the METHOD (xtb-6.7.1/gfn2 is a
     # legitimate value for a gap oracle); the formula names the quantity.
-    words = [w for w in re.split(r"[^a-z0-9]+", str(oracle).lower()) if w]
-    formula = str(objective.get("formula", ""))
+    formula_value = objective.get("formula", "")
+    method_value = measurement.get("method_version", "")
+    # Both are text, and a value that is not text is refused rather than
+    # coerced: str() on a mapping made its KEYS the declared words, so
+    # {"qed": "whatever"} named the measurement and a method version of
+    # {"tool": "xtb"} named the method.
+    readable = (isinstance(formula_value, str)
+                and isinstance(method_value, str))
+    if not readable:
+        problems.append(
+            f"objective.formula {formula_value!r} and "
+            f"measurement.method_version {method_value!r} must both be "
+            f"text; a manifest that declares them any other way declares "
+            f"nothing this check can read")
+    formula = formula_value if isinstance(formula_value, str) else ""
     named = formula.lower()
-    method = str(measurement.get("method_version", "")).lower()
+    method = method_value.lower() if isinstance(method_value, str) else ""
     # Which word has to appear WHERE: the oracle declares its quantity
     # words, which must appear in the formula -- the field that says what
     # was optimised -- and its method words, which may appear in
@@ -567,20 +612,22 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     # is a guess and is recorded as one in _declared_formula_words.
     # Matching is by WORD, not by substring: "gapless_total_energy"
     # contains the letters of "gap" and names a different measurement.
-    declared = _declared_formula_words(oracle)
-    quantity_words, method_words = (declared if declared is not None
-                                    else (tuple(words[-1:]),
-                                          tuple(words[:-1])))
+    declaration = _oracle_declaration(oracle)
+    quantity_words = declaration["quantity"]
+    method_words = declaration["method"]
+    from_the_name = ("" if declaration["declared"] else
+                     ", read off the oracle name because this package "
+                     "does not know that oracle")
     tokens = {w for w in re.split(r"[^a-z0-9]+", named) if w}
     method_tokens = {w for w in re.split(r"[^a-z0-9]+", method) if w}
-    missing = [w for w in quantity_words if w not in tokens]
+    missing = [w for w in quantity_words if w not in tokens] if readable else []
     unaccounted = [w for w in method_words
                    if w not in tokens and w not in method_tokens]
     if missing:
         problems.append(
             f"objective.formula {objective.get('formula')!r} does not name "
-            f"the measurement the run performed (--oracle {oracle}): "
-            f"{', '.join(missing)} does not appear in it")
+            f"the measurement the run performed (--oracle {oracle}"
+            f"{from_the_name}): {', '.join(missing)} does not appear in it")
     if unaccounted:
         problems.append(
             f"objective.formula {objective.get('formula')!r} and "
@@ -615,6 +662,18 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
                 f"keeps the HIGHEST score --oracle {oracle} returns, which "
                 f"is 'maximize' on the quantity or 'minimize' on its "
                 f"negation")
+    # An oracle that returns a DISTANCE to a target does not return the
+    # quantity its name contains: penalised_logp returns -|logP - 2.0|,
+    # so "maximize logp" declares an objective the run never had, and the
+    # name check alone blessed it because the formula does name logP. A
+    # bare signed quantity is refused for such an oracle; the formula has
+    # to say that a distance is what was optimised.
+    if readable and declaration["distance"] and judgeable:
+        problems.append(
+            f"objective.formula {formula!r} declares the quantity itself, "
+            f"but --oracle {oracle} returns its DISTANCE to a target: the "
+            f"formula has to say so (as in -abs(logp - 2.0)), otherwise "
+            f"the manifest declares an objective the run did not have")
     return problems
 
 def _mismatch_message(digest: str, recorded, stored, live: dict) -> str:

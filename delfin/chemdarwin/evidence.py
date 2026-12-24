@@ -28,6 +28,7 @@ Determinism follows ``run_record``: ``sort_keys=True``, no timestamps.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -306,7 +307,12 @@ def write_evidence(record: dict, work_root: Path,
     # run's headline and a GA run has no map at all -- and when it holds
     # no cell the manifest names it as what it is.
     best_off_grid = None
-    if best_smiles in cell_entries:
+    if not best_smiles:
+        # A run with no best candidate (every seed unmeasurable) names
+        # none: the empty string was listed as an occupied cell under the
+        # fallback stem "molecule".
+        pass
+    elif best_smiles in cell_entries:
         cell_entries[best_smiles].update(best_entry)
     elif not has_archive:
         cell_entries[best_smiles] = best_entry
@@ -654,7 +660,10 @@ def _against(evidence_dir: Path, value: str) -> Path:
 
     The record stores paths relative to its own root, so the tree can be
     copied or read from anywhere; an absolute path (one written outside
-    the tree) is taken as it stands.
+    the tree) is kept as the root it names. The answer is always
+    absolute -- a reader can open it from any working directory -- and
+    normalised without following symlinks, so it stays under the
+    directory the caller handed in.
     """
     candidate = Path(value)
     if not candidate.is_absolute():
@@ -662,8 +671,11 @@ def _against(evidence_dir: Path, value: str) -> Path:
     # Absolute, because the record promises a path its reader can open
     # from anywhere: handed a relative evidence directory ("results/
     # evidence"), the resolved path was relative too and broke as soon as
-    # the caller changed directory.
-    return candidate.resolve()
+    # the caller changed directory. Absolute WITHOUT following symlinks:
+    # resolve() reported a path under the link target instead of under
+    # the directory the caller handed in, which is the directory the
+    # record is relative to.
+    return Path(os.path.abspath(candidate))
 
 
 def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
@@ -693,12 +705,24 @@ def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
             # molecule. Without that check, asking for "C"*82 returned
             # the evidence of "C"*81.
             written = json.loads(legacy.read_text(encoding="utf-8"))
-            identity = (written.get("identity") or {})
-            named = str(identity.get("canonical_smiles") or "")
-            if named and canonical(named) != (canonical(smiles) or smiles):
+            identity = written.get("identity")
+            identity = identity if isinstance(identity, dict) else {}
+            named = identity.get("canonical_smiles")
+            named = named if isinstance(named, str) else ""
+            # A record that does not say which molecule it is cannot be
+            # accepted under a name that is not unique: the first version
+            # of this guard only compared when the record happened to say,
+            # so a record without an identity block still came back for
+            # the wrong molecule. Both sides fall back to the spelling as
+            # written, so a key this stack cannot canonicalise is
+            # compared with itself instead of refusing its own record.
+            asked = canonical(smiles) or smiles
+            holds = (canonical(named) or named) if named else ""
+            if holds != asked:
                 raise FileNotFoundError(
                     f"no evidence for {smiles!r}: the directory written "
-                    f"under the previous stem rule holds {named!r}")
+                    f"under the previous stem rule holds "
+                    f"{named or 'no named molecule'}")
             path = legacy
     record = json.loads(path.read_text(encoding="utf-8"))
     for key in ("coordinates",):

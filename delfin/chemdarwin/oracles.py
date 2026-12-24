@@ -81,13 +81,15 @@ class QEDOracle:
 
     name = "qed"
     #: The words a manifest's objective.formula must name for this
-    #: oracle, and the words that may name the METHOD instead (none
-    #: here: RDKit's QED is both the method and the quantity). Declared
-    #: by the oracle because reading them off its NAME is a guess: the
-    #: last word is the quantity for "qed" and "xtb_gap" and not for a
-    #: name spelled the other way round.
+    #: oracle, and the words that may name the METHOD instead.
+    #: Declared by the oracle because reading them off its NAME is a
+    #: guess: the last word is the quantity for "qed" and "xtb_gap" and
+    #: not for a name spelled the other way round. "rdkit" is required
+    #: of one of the two fields because this measurement IS RDKit's: a
+    #: manifest whose method_version names another instrument describes
+    #: a different run.
     quantity_words = ("qed",)
-    method_words = ()
+    method_words = ("rdkit",)
 
     def score(self, candidate: Candidate) -> float:
         mol = mol_from_smiles(candidate.smiles)
@@ -106,10 +108,14 @@ class PenalisedLogP:
     """
 
     name = "penalised_logp"
-    #: The quantity is the logP itself; the penalty terms this oracle
-    #: subtracts are not machine-checked against the formula.
+    #: The formula must name the logP, and the method must name RDKit,
+    #: whose Crippen implementation this is.
     quantity_words = ("logp",)
-    method_words = ()
+    method_words = ("rdkit",)
+    #: This oracle returns the DISTANCE to its target, not the quantity:
+    #: a manifest declaring "maximize logp" declares an objective the
+    #: run never had, so a bare signed quantity is refused for it.
+    objective_is_a_distance = True
     target = 2.0
 
     def score(self, candidate: Candidate) -> float:

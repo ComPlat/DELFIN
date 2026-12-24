@@ -79,7 +79,8 @@ def test_a_quantity_is_named_by_a_word_not_by_its_letters():
     problems = run_mismatches(_manifest("gapless_total_energy", "maximize",
                                         "xtb-6.7.1/gfn2"),
                               rng_seed=5, oracle="xtb_gap", operators=[])
-    assert any("gap" in p for p in problems), problems
+    assert any("does not name the measurement" in p and "gap" in p
+               for p in problems), problems
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +191,7 @@ def test_a_relative_evidence_directory_resolves_to_absolute_paths(monkeypatch):
     it stands; a path like "results/evidence/CCO/candidate.json" breaks as
     soon as the caller changes directory.
     """
+    pytest.importorskip("rdkit", reason="the run measures with RDKit")
     work = Path(tempfile.mkdtemp(prefix="relative-"))
     record = Run(RunConfig(seed=1, budget=2, oracle="qed",
                            seeds=["CCO", "c1ccccc1"], mode="archive",

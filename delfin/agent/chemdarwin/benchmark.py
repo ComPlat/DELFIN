@@ -328,6 +328,13 @@ class BenchmarkRecord:
     #: instead of hiding it in the equal-budget proof.  ``None`` when the
     #: problem has no such count.
     physical_evaluations: Optional[int] = None
+    #: Descriptor computations charged to the problem (the QED runs its
+    #: measurements caused), when the problem can say.  Neither this nor
+    #: ``physical_evaluations`` bounds the other -- an unparseable SMILES
+    #: measures without computing, the archive computes without a
+    #: measurement of its own -- so both are reported and neither stands
+    #: in for the other.  ``None`` when the problem has no such count.
+    descriptor_computations: Optional[int] = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -341,6 +348,7 @@ class BenchmarkRecord:
             "over_budget_calls": self.over_budget_calls,
             "n_failed_evaluations": self.n_failed_evaluations,
             "physical_evaluations": self.physical_evaluations,
+            "descriptor_computations": self.descriptor_computations,
         }
 
 
@@ -576,6 +584,9 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
     # float) is reported as "unknown" rather than trusted into a record.
     physical_raw = getattr(problem, "physical_evaluations", None)
     physical = int(physical_raw) if isinstance(physical_raw, int) else None
+    descriptors_raw = getattr(problem, "descriptor_computations", None)
+    descriptors = (int(descriptors_raw)
+                   if isinstance(descriptors_raw, int) else None)
 
     return BenchmarkRecord(
         problem=problem.name,
@@ -591,6 +602,7 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
         over_budget_calls=int(meter.over_budget_calls),
         n_failed_evaluations=int(n_failed),
         physical_evaluations=physical,
+        descriptor_computations=descriptors,
     )
 
 
