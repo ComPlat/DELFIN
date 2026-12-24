@@ -23,8 +23,12 @@ _SAME = 1e-4
 
 #: The running flags of the presses that read the box on the way: the walk
 #: (its barrier against the thermal ceiling), the chain and the band (the
-#: free-energy line under a checked saddle).
-RUNNING = ('path_run', 'chain_run', 'band_run')
+#: free-energy line under a checked saddle), and "What is it?" (its G, H and
+#: T*S).
+RUNNING = ('path_run', 'chain_run', 'band_run', 'shape_run')
+
+#: What a priced structure was priced by, when the caller names nothing.
+_SADDLE_PRICE = 'the free energy under the saddle on screen'
 
 
 def running(state: Dict[str, Any]) -> bool:
@@ -32,13 +36,17 @@ def running(state: Dict[str, Any]) -> bool:
     return any(state.get(key) for key in RUNNING)
 
 
-def note_priced(state: Dict[str, Any], xyz: str, priced: Any) -> None:
+def note_priced(state: Dict[str, Any], xyz: str, priced: Any,
+                by: str = _SADDLE_PRICE) -> None:
     """Remember that the structure *xyz* was priced at the box's temperature
-    (*priced* is the free-energy lines; none means nothing read it)."""
+    (*priced* is the free-energy lines; none means nothing read it), and
+    *by* what, for the box's tooltip."""
     if priced and xyz:
         state['temperature_priced'] = xyz
+        state['temperature_priced_by'] = by
     else:
         state.pop('temperature_priced', None)
+        state.pop('temperature_priced_by', None)
 
 
 def priced_here(state: Dict[str, Any], here: str) -> bool:
@@ -51,30 +59,39 @@ def priced_here(state: Dict[str, Any], here: str) -> bool:
     return _gfn.largest_shift(xyz, here) <= _SAME
 
 
+def priced_by(state: Dict[str, Any], here: str) -> str:
+    """What priced the structure on screen at that T; '' when nothing did."""
+    if not priced_here(state, here):
+        return ''
+    return str(state.get('temperature_priced_by') or _SADDLE_PRICE)
+
+
 def _shown(widget: Any) -> bool:
     return getattr(widget.layout, 'display', '') != 'none'
 
 
-def readers(*, budget: Any, shape: Any, price: Any, scan_offered: bool,
-            priced: bool, running: bool = False) -> List[str]:
+def readers(*, budget: Any, price: Any, scan_offered: bool,
+            priced: Any, running: bool = False) -> List[str]:
     """The names of what reads the temperature now, in toolbar order.
 
-    *budget* is the Thermal switch, *shape* the "What is it?" press, *price*
-    the scan's E/G box; *scan_offered* whether a scan can be run, and
-    *priced* whether the structure on screen carries a band's or a path's
-    free energy; *running* whether a walk, chain or band that reads it runs.
+    *budget* is the Thermal switch, *price* the scan's E/G box;
+    *scan_offered* whether a scan can be run, and *priced* whether (or, as a
+    string, by what) the structure on screen carries a free energy at T;
+    *running* whether a walk, chain, band or "What is it?" that reads it
+    runs.  A press that merely could read T is not counted: a box nothing
+    on screen uses is a control that does nothing, so a press run without
+    it reads the default and its result line names the temperature, after
+    which the box is on screen to change and press again.
     """
     names = []
     if _shown(budget) and budget.value:
         names.append('the thermal budget')
-    if _shown(shape):
-        names.append('What is it?')
     if scan_offered and str(price.value) == 'G':
         names.append('the scan priced with G')
     if priced:
-        names.append("the free energy under the saddle on screen")
+        names.append(priced if isinstance(priced, str) else _SADDLE_PRICE)
     if running:
-        names.append('the path or band that is running')
+        names.append('the calculation that is running')
     return names
 
 

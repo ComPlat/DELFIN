@@ -4269,11 +4269,9 @@ def test_the_budget_goes_with_the_hand_that_pulls():
     assert part._thermal_live() is True
 
     part.submit_hand_dd.value = "move"
-    # The temperature itself stays: "What is it?" is on the row under GFN2
-    # and reads it, and the box is shown whenever something reads it.
-    group = group[:1] + group[2:]
-    assert _shown(part.submit_temperature)
-    assert "budget" not in part.submit_temperature.tooltip
+    # The temperature goes with it: nothing on screen reads it now ("What
+    # is it?" being offered is not reading it), and a box nothing reads is a
+    # control that does nothing.
     assert not any(_shown(w) for w in group), "it has nothing exact to say here"
     assert not _shown(part.submit_pull_slider), "a placement has no force"
     assert part._thermal_live() is False, "and nothing reads it while it is off"
