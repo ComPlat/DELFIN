@@ -12,6 +12,11 @@ default (delfin/weddell/detectors/falsealarm2.py):
 * ligand rings are the rings of the graph without the metal; partial eta coordination and
   macrocycles (more than eight atoms) carry no planarity demand; a ring of sp2 atoms is flat;
 * a carbon group is a decoordinated eta-ring only if the SMILES bonds one of its carbons to a metal;
+* an X-O-H angle is judged against the band of real crystals for its class (alcohol, phenol,
+  acid, other), measured on license-free COD structures (FA2_HYDROXYL_BAND);
+* atoms that are twins of the bare graph -- the two oxygens of an acid, a bound ring and its
+  free twin -- are told apart by their hydrogens and metal contacts, so the verdict does not
+  depend on the atom order of the frame;
 * a mapping that realises the SMILES bonds is preferred to one that does not.
 
 Every case below is hand-built or RDKit-embedded: no crystal data.  For each rule the test
@@ -120,10 +125,11 @@ def fa2t_oxime(noh_deg):
     return syms, P
 
 
-def fa2t_judge_xyz_hard(text):
-    """(n_hard, hard finding types) of the first frame through the public judge (a child process)."""
+def fa2t_judge_xyz_hard(text, config="paper_2026"):
+    """(n_hard, hard finding types) of the first frame through the public judge (a child process).
+    paper_2026 leaves the switch to the environment; best_2026_12 sets it."""
     from delfin.common import weddell_judge as wj
-    rec = wj.judge_xyz(text, "", config="best")
+    rec = wj.judge_xyz(text, "", config=config)
     assert "error" not in rec, rec.get("error")
     frame = rec["frames"][0]
     return frame["n_hard"], {f["type"] for f in frame["findings"] if f.get("hard")}
@@ -132,14 +138,14 @@ def fa2t_judge_xyz_hard(text):
 # ---------------------------------------------------------------------------
 # the switch
 # ---------------------------------------------------------------------------
-def test_the_switch_is_off_by_default_and_not_in_the_shipped_best_judge(monkeypatch):
+def test_the_switch_is_off_by_default_and_on_in_the_shipped_best_judge(monkeypatch):
     monkeypatch.delenv(SWITCH, raising=False)
     assert FA2.fa2_on() is False
     monkeypatch.setenv(SWITCH, "0")
     assert FA2.fa2_on() is False
     monkeypatch.setenv(SWITCH, "1")
     assert FA2.fa2_on() is True
-    assert SWITCH not in BEST.read_text(encoding="utf-8")
+    assert f"{SWITCH}=1" in BEST.read_text(encoding="utf-8").splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +282,8 @@ def test_judge_xyz_changes_its_verdict_with_the_switch(monkeypatch):
     assert "core_sp3donor" not in t_on
     assert n_on < n_off
     assert os.environ.get(SWITCH) == "1"
+    monkeypatch.delenv(SWITCH, raising=False)
+    assert fa2t_judge_xyz_hard(text, config="best") == (n_on, t_on)   # the best judge carries it
 
 
 # ---------------------------------------------------------------------------
