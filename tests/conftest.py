@@ -1826,15 +1826,51 @@ class _ToolShadow:
         for name in names:
             self._set(name, None)
 
-    def stand_in(self, name, script="#!/bin/sh\nexit 0\n"):
-        """An executable stand-in that every lookup of *name* answers."""
+    def stand_in(self, name, script="#!/bin/sh\nexit 0\n", *, version=None):
+        """An executable stand-in that every lookup of *name* answers.
+
+        ``version="7.0.0"`` makes it a fake install of that version: it
+        prints what the real program prints when its version is read
+        (``fake_install``), so ``find_tool("orca>=7")`` takes it.
+        """
         import os
 
-        self._dir.mkdir(parents=True, exist_ok=True)
-        exe = self._dir / str(name).replace("/", "_")
-        exe.write_text(script)
-        exe.chmod(0o755)
+        if version is not None:
+            exe = self.fake_install(name, version, self._dir / f"{name}-{version}")
+        else:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            exe = self._dir / str(name).replace("/", "_")
+            exe.write_text(script)
+            exe.chmod(0o755)
         self._set(name, os.fspath(exe))
+        return exe
+
+    #: What each program prints when its version is read, as measured
+    #: (ORCA 6.1.1: a banner line, then "Cannot open input file").
+    VERSION_BANNERS = {
+        "orca": "                         Program Version {v}  -  RELEASE   -",
+    }
+
+    @classmethod
+    def fake_install(cls, name, version, directory):
+        """A fake *name* install of *version* in *directory*; not shadowed.
+
+        For a test that puts several installs side by side and names
+        their directories in ``$DELFIN_TOOL_ROOTS``. ORCA gets the
+        ``orca_plot`` companion an ORCA directory has.
+        """
+        import pathlib
+
+        directory = pathlib.Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        banner = cls.VERSION_BANNERS[name].format(v=version)
+        exe = directory / name
+        exe.write_text(f"#!/bin/sh\necho '{banner}'\nexit 2\n")
+        exe.chmod(0o755)
+        if name == "orca":
+            companion = directory / "orca_plot"
+            companion.write_text("#!/bin/sh\nexit 0\n")
+            companion.chmod(0o755)
         return exe
 
     def reveal_host_qm_tools(self):
@@ -1854,12 +1890,16 @@ def tool_shadow(monkeypatch, tmp_path, _the_host_qm_tools_root_stays_out_of_the_
     """Hide or stand in any external program for this test only.
 
     ``tool_shadow.hide("orca")``, ``tool_shadow.stand_in("xtb", script)``,
+    ``tool_shadow.stand_in("orca", version="7.0.0")``,
+    ``tool_shadow.fake_install("orca", "7.0.0", dir)``,
     ``tool_shadow.reveal_host_qm_tools()``. Undone at the end of the test.
     """
-    yield _ToolShadow(monkeypatch, tmp_path)
-    from delfin import qm_runtime
+    from delfin import qm_runtime, tool_versions
 
+    tool_versions.clear_version_cache()
+    yield _ToolShadow(monkeypatch, tmp_path)
     qm_runtime.clear_resolver_cache()
+    tool_versions.clear_version_cache()
 
 
 # ---------------------------------------------------------------------------

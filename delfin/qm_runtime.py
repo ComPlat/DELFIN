@@ -630,6 +630,33 @@ def _orca_version_key(path: Path) -> tuple:
     return tuple(digits)
 
 
+def runtime_settings() -> dict:
+    """The ``runtime`` section of ~/.delfin_settings.json, or ``{}``.
+
+    Read as plain JSON, nothing migrated or written: a lookup must not
+    change the person's settings file.
+    """
+    try:
+        import json
+        settings_file = Path.home() / ".delfin_settings.json"
+        runtime = (json.loads(settings_file.read_text(encoding="utf-8")).get("runtime")
+                   or {}) if settings_file.is_file() else {}
+    except Exception:
+        runtime = {}
+    return runtime if isinstance(runtime, dict) else {}
+
+
+def settings_orca_bases() -> list[str]:
+    """``runtime.orca_base`` of the top level, ``local`` and ``slurm``, in that order."""
+    runtime = runtime_settings()
+    bases = []
+    for section in (runtime, runtime.get("local") or {}, runtime.get("slurm") or {}):
+        base = section.get("orca_base") if isinstance(section, dict) else ""
+        if base:
+            bases.append(str(base))
+    return bases
+
+
 def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
     """The ORCA directory DELFIN uses, or "" -- one answer for every asker.
 
@@ -671,15 +698,8 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
         seen.add(resolved)
         return resolved if is_orca_dir(resolved) else ""
 
-    try:
-        import json
-        settings_file = Path.home() / ".delfin_settings.json"
-        runtime = (json.loads(settings_file.read_text(encoding="utf-8")).get("runtime")
-                   or {}) if settings_file.is_file() else {}
-    except Exception:
-        runtime = {}
-    for section in (runtime, runtime.get("local") or {}, runtime.get("slurm") or {}):
-        found = take(section.get("orca_base") if isinstance(section, dict) else "")
+    for base in settings_orca_bases():
+        found = take(base)
         if found:
             return found
 
