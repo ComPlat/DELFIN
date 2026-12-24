@@ -65,9 +65,13 @@ from the base commit, so a pull request cannot loosen it), plus an
 always-run set (`.github/ci/always-run.txt`, tests that walk the
 repository, tests of modules that read the package's sources). A change it
 cannot judge runs the full suite: a `conftest.py`, the build and dependency
-files, `.github/`, `tests/support/`, a file a conftest loads or names, a
-non-Python file no Python file names, a selection that would carry most of
-the suite anyway, any error. The check verifies that every selected test
+files, `.github/workflows/ci.yml` and the files it names, `.github/ci/`, a
+file a conftest loads or names, a non-Python file no Python file names, a
+selection that would carry most of the suite anyway, any error.
+`MANIFEST.in` and a `pyproject.toml` change confined to its package-data
+tables select the tests that name them and the tests that build a
+distribution; another workflow or `.github/` file and `tests/support/` the
+tests that import or name them. The check verifies that every selected test
 ran exactly once and passed, and its summary says whether it ran a
 selection (with its count against the collected suite) or the full suite.
 The trade-off: the selection does not follow a function-level import inside
