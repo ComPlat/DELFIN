@@ -166,7 +166,8 @@ def test_cr_kept_key_keeps_the_builtin_number():
         assert too_short_bonds._FLOORS_MIN[p] == builtin["_FLOORS_MIN"][p]
 
 
-def test_cr_quota_rules_of_the_generator():
+def test_cr_quota_rules_of_the_generator(monkeypatch):
+    monkeypatch.setattr(GEN, "HARD_RULE", "quota")
     vals = sorted(float(i) for i in range(1000))                 # 1000 crystals, worst values 0..999
     assert GEN._quota_threshold(vals[:999], True, 1) is None    # 999 crystals cannot resolve 0.1 %
     hi = GEN._quota_threshold(vals, True, 1)
@@ -178,6 +179,7 @@ def test_cr_quota_rules_of_the_generator():
     tight = sorted([10.0] * 1000)                                # a stiff type inside its built-in window
     assert GEN._twist_window("amide", tight, {"amide": 48.0})[0] is None
     assert GEN._twist_window("amide", tight, {"amide": 48.0})[1]
+    assert GEN._twist_window("amide", sorted([80.0] * 1000), {"amide": 48.0})[0] is None   # stiff: always kept
     big, small = GEN.FLOOR_N_BIG, GEN.FLOOR_N_BIG - 1
     vals2, keep2 = GEN._gate_floor_table({"A|A": 1.0, "A|B": 1.2, "B|B": 1.2, "C|C": 1.0},
                                          {"A|A": small, "A|B": small, "B|B": big, "C|C": small},

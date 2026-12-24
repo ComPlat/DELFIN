@@ -18,7 +18,7 @@
   "xh": 0
  },
  "format": 2,
- "generator": "delfin.crystaltables.generators.weddell_embedded build --part calib --exclude-suffix 0 --holdout-mod 5 --split-seed codrecal2412",
+ "generator": "delfin.crystaltables.generators.weddell_embedded build --part calib --exclude-suffix 0 --holdout-mod 5 --split-seed codrecal2412 --hard-rule loosen-only",
  "source": "COD 2026-05-21 (Crystallography Open Database, CC0): the metal-complex set of delfin/weddell/calibration/cod/cod_metal.ids.gz, calibration part (ids ending in 0 and the hold-out fifth never read)",
  "tables": {
   "conj_jag_tol": {
@@ -56,6 +56,11 @@
   },
   "conj_type_thr": {
    "family": "torsion",
+   "keep": {
+    "amide": "stiff type: the built-in window is kept (it flags 0.248 % of the corpus crystals; a wider window needs evidence beyond the crystal quota)",
+    "biaryl": "the built-in window flags no more than the quota of the corpus crystals",
+    "ester": "stiff type: the built-in window is kept (it flags 0.815 % of the corpus crystals; a wider window needs evidence beyond the crystal quota)"
+   },
    "min_n": 1000,
    "n": {
     "amide": 2821,
@@ -70,13 +75,10 @@
    "sample": 84626,
    "thin": {},
    "values": {
-    "amide": 74.5,
     "amidinate": 88.1,
     "aryl_carboxyl": 90.0,
     "aryl_nitro": 90.0,
-    "biaryl": 90.0,
-    "enone": 90.0,
-    "ester": 77.9
+    "enone": 90.0
    }
   },
   "coord_angle_flag": {
@@ -116,6 +118,9 @@
   },
   "donor_h_fold_deg": {
    "family": "h",
+   "keep": {
+    "*": "the built-in value flags no more than the quota of the corpus crystals"
+   },
    "min_n": 1000,
    "n": {
     "*": 6964
@@ -123,9 +128,7 @@
    "rule": "p0.1 of the per-crystal smallest coordinated-donor M-X-H angle, whole degrees (crystal quota)",
    "sample": 84626,
    "thin": {},
-   "values": {
-    "*": 40.0
-   }
+   "values": {}
   },
   "h_arom_oop_tol": {
    "family": "h",
@@ -142,6 +145,9 @@
   },
   "h_methyl_hch_sum_min": {
    "family": "h",
+   "keep": {
+    "*": "the built-in value flags no more than the quota of the corpus crystals"
+   },
    "min_n": 1000,
    "n": {
     "*": 50307
@@ -149,12 +155,13 @@
    "rule": "p0.1 of the per-crystal smallest methyl HCH sum (crystal quota)",
    "sample": 84626,
    "thin": {},
-   "values": {
-    "*": 310.4
-   }
+   "values": {}
   },
   "h_sp3_collapse_min": {
    "family": "h",
+   "keep": {
+    "*": "the built-in value flags no more than the quota of the corpus crystals"
+   },
    "min_n": 1000,
    "n": {
     "*": 28227
@@ -162,9 +169,7 @@
    "rule": "p0.1 of the per-crystal smallest H-P-X angle at a non-planar 3-coordinate parent (crystal quota)",
    "sample": 84626,
    "thin": {},
-   "values": {
-    "*": 33.74
-   }
+   "values": {}
   },
   "mba_k_elem": {
    "family": "ml",
@@ -250,6 +255,9 @@
   },
   "mco_lo": {
    "family": "angle",
+   "keep": {
+    "*": "the built-in value flags no more than the quota of the corpus crystals"
+   },
    "min_n": 1000,
    "n": {
     "*": 7801
@@ -257,12 +265,13 @@
    "rule": "p0.1 of the per-crystal shortest M-CO C-O (crystal quota)",
    "sample": 84626,
    "thin": {},
-   "values": {
-    "*": 1.06
-   }
+   "values": {}
   },
   "methyl_angle_tol": {
    "family": "h",
+   "keep": {
+    "*": "the built-in value flags no more than the quota of the corpus crystals"
+   },
    "min_n": 1000,
    "n": {
     "*": 50160
@@ -270,9 +279,7 @@
    "rule": "p99.9 of the per-crystal largest methyl |HCH - 109.47| (crystal quota)",
    "sample": 84626,
    "thin": {},
-   "values": {
-    "*": 13.7
-   }
+   "values": {}
   },
   "neosilyl_mcsi_max": {
    "family": "bond",
@@ -340,20 +347,24 @@
   "too_short_floors": {
    "family": "bond",
    "keep": {
-    "As|C": "corpus floor higher than the built-in one with n < 10000",
-    "Br|C": "corpus floor higher than the built-in one with n < 10000",
-    "B|C": "corpus floor higher than the built-in one with n < 10000",
-    "B|N": "corpus floor higher than the built-in one with n < 10000",
-    "C|Cl": "corpus floor higher than the built-in one with n < 10000",
-    "C|Ge": "corpus floor higher than the built-in one with n < 10000",
-    "C|Sb": "corpus floor higher than the built-in one with n < 10000",
-    "N|O": "corpus floor higher than the built-in one with n < 10000",
-    "N|S": "corpus floor higher than the built-in one with n < 10000",
-    "N|Si": "corpus floor higher than the built-in one with n < 10000",
-    "O|S": "corpus floor higher than the built-in one with n < 10000",
-    "O|Si": "corpus floor higher than the built-in one with n < 10000",
-    "P|P": "corpus floor higher than the built-in one with n < 10000",
-    "P|S": "corpus floor higher than the built-in one with n < 10000"
+    "As|C": "corpus floor higher than the built-in one",
+    "Br|C": "corpus floor higher than the built-in one",
+    "B|C": "corpus floor higher than the built-in one",
+    "B|N": "corpus floor higher than the built-in one",
+    "C|Cl": "corpus floor higher than the built-in one",
+    "C|F": "corpus floor higher than the built-in one",
+    "C|Ge": "corpus floor higher than the built-in one",
+    "C|N": "corpus floor higher than the built-in one",
+    "C|O": "corpus floor higher than the built-in one",
+    "C|Sb": "corpus floor higher than the built-in one",
+    "C|Si": "corpus floor higher than the built-in one",
+    "N|O": "corpus floor higher than the built-in one",
+    "N|S": "corpus floor higher than the built-in one",
+    "N|Si": "corpus floor higher than the built-in one",
+    "O|S": "corpus floor higher than the built-in one",
+    "O|Si": "corpus floor higher than the built-in one",
+    "P|P": "corpus floor higher than the built-in one",
+    "P|S": "corpus floor higher than the built-in one"
    },
    "min_n": 200,
    "n": {
@@ -716,14 +727,10 @@
     "B|O": 1.254,
     "Cl|O": 1.277,
     "C|C": 1.16,
-    "C|F": 1.144,
     "C|I": 1.957,
-    "C|N": 1.117,
-    "C|O": 1.091,
     "C|P": 1.52,
     "C|S": 1.48,
     "C|Se": 1.69,
-    "C|Si": 1.758,
     "C|Sn": 2.041,
     "N|N": 1.089,
     "N|P": 1.509,
@@ -734,10 +741,14 @@
   "too_short_floors_min": {
    "family": "bond",
    "keep": {
-    "Br|C": "corpus floor higher than the built-in one with n < 10000",
-    "C|Se": "corpus floor higher than the built-in one with n < 10000",
-    "N|P": "corpus floor higher than the built-in one with n < 10000",
-    "Si|Si": "corpus floor higher than the built-in one with n < 10000"
+    "Br|C": "corpus floor higher than the built-in one",
+    "C|C": "corpus floor higher than the built-in one",
+    "C|N": "corpus floor higher than the built-in one",
+    "C|O": "corpus floor higher than the built-in one",
+    "C|S": "corpus floor higher than the built-in one",
+    "C|Se": "corpus floor higher than the built-in one",
+    "N|P": "corpus floor higher than the built-in one",
+    "Si|Si": "corpus floor higher than the built-in one"
    },
    "min_n": 200,
    "n": {
@@ -1153,13 +1164,9 @@
     "B|C": 1.4135,
     "B|N": 1.3232,
     "B|O": 1.2655,
-    "C|C": 1.1286,
     "C|Cl": 1.5481,
     "C|F": 1.0415,
-    "C|N": 1.0915,
-    "C|O": 1.0544,
     "C|P": 1.5263,
-    "C|S": 1.3962,
     "C|Sb": 2.0374,
     "C|Si": 1.6877,
     "C|Te": 2.0256,
@@ -1174,19 +1181,23 @@
   "too_short_floors_oldmin": {
    "family": "bond",
    "keep": {
-    "As|C": "corpus floor higher than the built-in one with n < 10000",
-    "Br|C": "corpus floor higher than the built-in one with n < 10000",
-    "B|N": "corpus floor higher than the built-in one with n < 10000",
-    "Cl|O": "corpus floor higher than the built-in one with n < 10000",
-    "C|Cl": "corpus floor higher than the built-in one with n < 10000",
-    "C|Ge": "corpus floor higher than the built-in one with n < 10000",
-    "C|Sb": "corpus floor higher than the built-in one with n < 10000",
-    "N|O": "corpus floor higher than the built-in one with n < 10000",
-    "N|S": "corpus floor higher than the built-in one with n < 10000",
-    "N|Si": "corpus floor higher than the built-in one with n < 10000",
-    "O|S": "corpus floor higher than the built-in one with n < 10000",
-    "P|P": "corpus floor higher than the built-in one with n < 10000",
-    "P|S": "corpus floor higher than the built-in one with n < 10000"
+    "As|C": "corpus floor higher than the built-in one",
+    "Br|C": "corpus floor higher than the built-in one",
+    "B|N": "corpus floor higher than the built-in one",
+    "Cl|O": "corpus floor higher than the built-in one",
+    "C|Cl": "corpus floor higher than the built-in one",
+    "C|F": "corpus floor higher than the built-in one",
+    "C|Ge": "corpus floor higher than the built-in one",
+    "C|N": "corpus floor higher than the built-in one",
+    "C|O": "corpus floor higher than the built-in one",
+    "C|Sb": "corpus floor higher than the built-in one",
+    "C|Si": "corpus floor higher than the built-in one",
+    "N|O": "corpus floor higher than the built-in one",
+    "N|S": "corpus floor higher than the built-in one",
+    "N|Si": "corpus floor higher than the built-in one",
+    "O|S": "corpus floor higher than the built-in one",
+    "P|P": "corpus floor higher than the built-in one",
+    "P|S": "corpus floor higher than the built-in one"
    },
    "min_n": 200,
    "n": {
@@ -1538,11 +1549,7 @@
    "values": {
     "B|C": 1.3194,
     "B|O": 1.2343,
-    "C|F": 1.0415,
     "C|I": 1.9317,
-    "C|N": 1.0915,
-    "C|O": 1.0546,
-    "C|Si": 1.6082,
     "C|Sn": 1.9649,
     "N|P": 1.4453,
     "O|P": 1.336,

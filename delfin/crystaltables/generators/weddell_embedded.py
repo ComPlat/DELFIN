@@ -37,9 +37,10 @@ covalent-radii fallback); such keys are listed under ``thin`` with their count.
 Hard thresholds of the hydrogen geometry, the M-CO C-O floor and the conjugation
 twist windows follow a crystal quota (``QUOTA``): the threshold flags at most
 0.1 % of the calibration crystals that carry the quantity (percentile of the
-per-crystal worst value, >= 1000 such crystals).  The bond floors and the stiff
-twist windows keep the detector's built-in number (listed under ``keep``) when
-the corpus gives no evidence against it (``FLOOR_N_BIG``, ``STIFF_TWIST``); the
+per-crystal worst value, >= 1000 such crystals).  The bond floors keep the
+detector's built-in number (listed under ``keep``) when the corpus gives no
+evidence against it (``FLOOR_N_BIG``); the stiff twist types always keep it
+(``STIFF_TWIST``); ``--hard-rule loosen-only`` moves no hard threshold tighter; the
 same rules apply to a CSD build.
 """
 from __future__ import annotations
@@ -68,8 +69,11 @@ MIN_N_DEFAULT = 30          # below this a percentile is a handful of structures
 QUOTA = 0.1
 QUOTA_MIN_CRYSTALS = 1000
 # conjugated_torsion: the twist is bounded at 90 deg; a window within TWIST_SNAP of the bound means the type
-# twists freely in the crystals, so the window is the bound itself (silent).  The stiff types keep the
-# detector's tight window (listed under "keep") unless the calibration crystals put it over its quota.
+# twists freely in the crystals, so the window is the bound itself (silent).  The stiff types (amide, ester:
+# a partial C-N / C-O double bond) always keep the detector's tight window (listed under "keep"): a few
+# twisted corpus crystals (coordinated or disordered groups) are no evidence that a twisted frame is right;
+# measured 24.12.2026: widening them from the crystal quota silenced 26 amide/ester findings on builder frames
+# whose crystal is planar.
 TWIST_BOUND = 90.0
 TWIST_SNAP = 1.0
 STIFF_TWIST = ("amide", "ester")
@@ -86,7 +90,7 @@ FLOOR_N_BIG = 10000
 #                A corpus cleaned more strictly than the one behind the built-in numbers has shorter tails, so
 #                its quota values are tighter without any evidence against the built-in ones (measured on the
 #                COD, 24.12.2026); loosen-only can therefore never add a hard finding on an existing key.
-HARD_RULE = "quota"
+HARD_RULE = "loosen-only"
 
 # Which detector family each table belongs to (the WEDDELL_COD_RECAL families).
 FAMILY = {
@@ -669,11 +673,11 @@ def _reduce_bond(vals, S, T):
 
 def _twist_window(t, worst, builtin):
     """(value, keep reason) of one conjugation type: crystal quota, snapped to the 90 deg bound; a stiff type
-    keeps the built-in window unless the calibration crystals put that window over its quota."""
+    keeps the built-in window whatever the corpus shows (see STIFF_TWIST)."""
     if t in STIFF_TWIST and t in builtin:
         over = sum(1 for w in worst if w > builtin[t]) / max(len(worst), 1)
-        if len(worst) >= QUOTA_MIN_CRYSTALS and over <= QUOTA / 100.0:
-            return None, f"stiff type: the built-in window flags {100.0 * over:.3f} % of the crystals (<= {QUOTA} %)"
+        return None, (f"stiff type: the built-in window is kept (it flags {100.0 * over:.3f} % of the corpus "
+                      "crystals; a wider window needs evidence beyond the crystal quota)")
     thr = _quota_threshold(worst, True, 1)
     if thr is None:
         return None, None
@@ -882,7 +886,7 @@ def main(argv=None):
             p.add_argument("--only", default="", help="comma list of measurements (default: all)")
             p.add_argument("--sample-override", type=int, default=0, help="testing: one sample size for all")
             p.add_argument("--workers", type=int, default=1)
-            p.add_argument("--hard-rule", choices=("quota", "loosen-only"), default="quota",
+            p.add_argument("--hard-rule", choices=("quota", "loosen-only"), default=HARD_RULE,
                            help="how a corpus may move a built-in hard threshold (see HARD_RULE)")
         else:
             p.add_argument("--out-dir", required=True)
