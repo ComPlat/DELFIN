@@ -317,7 +317,7 @@ DELFIN implements sophisticated multi-level parallelization with a **global job 
 - **CONTROL.txt propagation**: Each subprocess folder gets updated CONTROL.txt with correct PAL value
 - **Environment bootstrap**: Subprocesses initialize their global manager from `DELFIN_CHILD_GLOBAL_MANAGER` JSON payload
 
-This architecture ensures that the total CPU allocation (PAL) is never exceeded, regardless of how many workflows or subprocesses are running simultaneously.
+Within the redox workflows this keeps the cores in use within PAL. The CO2 coordinator's parallel orientation scan is an exception: each of its workers runs an ORCA job with PAL cores, and the number of workers (`max_workers`, 4 in the generated CO2 control file, otherwise `cpu_count // PAL`) is capped by the machine's core count, not by PAL.
 
 ### 3. Reproducibility
 
@@ -455,7 +455,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 
 ### Quality Metrics
 - **State assignment confidence**: Based on energy gaps and spin contamination analysis
-- **Wavefunction stability**: Automatic detection of wavefunction instabilities
+- **Wavefunction stability**: no general SCF stability analysis is run. One case is detected: a collapsed TD-DFT root (an excitation energy near zero or negative), the signature of a triplet instability of a closed-shell reference under full TD-DFT; with `enable_auto_recovery=yes` (the template default) the job is retried with the Tamm-Dancoff approximation (`tda true`)
 - **Convergence monitoring**: Systematic tracking of SCF and geometry convergence
 
 ### Error Propagation
