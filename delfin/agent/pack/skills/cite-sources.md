@@ -1,7 +1,7 @@
 ---
 name: cite-sources
 description: Cite every method choice and reference value in an answer against the local literature/manual index, with a locator, or mark it recalled -- so an answer cannot invent a method or a reference value.
-domains: code
+domains: chemistry
 ---
 
 # cite-sources

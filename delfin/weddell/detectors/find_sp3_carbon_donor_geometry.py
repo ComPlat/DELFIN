@@ -393,6 +393,7 @@ def _lone_pair_occupied(coords, syms, m_idx: int, d_idx: int):
     worst = None
     _nb = set(subs) | {m_idx, d_idx}
     _hb = os.environ.get("DELFIN_EYE_LONE_PAIR_HBOND", "0") == "1"
+    _fa2 = os.environ.get("WEDDELL2_FALSEALARM2", "0").strip() == "1"
     for x, xs in enumerate(syms):
         if x in _nb or xs in _METALS:
             continue
@@ -400,6 +401,10 @@ def _lone_pair_occupied(coords, syms, m_idx: int, d_idx: int):
         dist = float(_np.linalg.norm(xv))
         if dist < 0.4 or dist > _LP_CLASH_MAX:
             continue
+        if _fa2 and xs != "H" and any(
+                math.dist(coords[x], coords[s]) < (_covr(xs) + _covr(syms[s])) * 1.30 for s in subs):
+            continue                                     # WEDDELL2_FALSEALARM2: a 1,3 neighbour of the donor --
+            #                                              that distance is set by a bond angle, it is no clash
         c = float(_np.dot(xv / (dist + 1e-12), lp))
         if c > _LP_CONE_COS and _hb and xs == "H" and _lp_h_is_hbond_contact(coords, syms, x, d_idx, dist):
             continue                                     # H-bond contact to the acceptor lp, not a clash
