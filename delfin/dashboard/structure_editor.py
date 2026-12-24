@@ -15605,6 +15605,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_saddle_btn.tooltip = (
             'Search between two ends for the transition state between them, '
             f'from {where}. Says whether what it reached is one.')
+        _show_the_temperature()     # a press that read T has ended
 
     def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search'):
         """Write down that this structure has modes going the wrong way.
@@ -17748,6 +17749,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['chain_run'] = True
         state['chain_stop'] = False
+        _show_the_temperature()
         generation = state.get('gfn_generation')
         # The picture belongs to this run and to nothing else: a number the
         # page has not seen yet, so whatever was queued from before cannot
@@ -17853,6 +17855,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _remember('the path and the climb')
                     kept = xyz_document(
                         rows, f'From a path, optimised to {said["name"]}')
+                    _temperature.note_priced(state, kept, warm)
                     _write_coords(kept)
                     _note_the_saddle(
                         kept, found.get('imaginary'),
@@ -17914,6 +17917,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['band_run'] = True
         state['band_stop'] = False
+        _show_the_temperature()
         generation = state.get('gfn_generation')
         state['band_frame_run'] = int(state.get('gfn_run', 0)) + 1
         state['gfn_run'] = state['band_frame_run']
@@ -18024,6 +18028,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if state.get('path_run') or state.get('chain_run'):
             return
         state['path_run'] = True
+        _show_the_temperature()
         # The press keeps its name through this half.  A walk is one call to
         # xtb and cannot be interrupted part way, so a "Stop" on it would be a
         # button that does nothing -- what says the walk is running is the
@@ -19648,7 +19653,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             budget=submit_thermal_btn, shape=submit_shape_btn,
             price=submit_scan_energy,
             scan_offered=submit_scan_run_btn.layout.display != 'none',
-            priced=_temperature.priced_here(state, _current_xyz())))
+            priced=_temperature.priced_here(state, _current_xyz()),
+            running=_temperature.running(state)))
 
     def _tell_the_page_the_hand():
         """Say what the hand is worth, whether or not anybody touched it.

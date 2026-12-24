@@ -98,6 +98,56 @@ def test_the_band_leaves_the_temperature_on_screen_with_its_free_energy(
     assert 'saddle on screen' in (part.submit_temperature.tooltip or '')
 
 
+def test_a_running_walk_chain_or_band_reads_the_temperature():
+    hidden = _W(False, 'none')
+    for key in temperature.RUNNING:
+        assert temperature.running({key: True})
+    assert not temperature.running({'saddle_run': True})
+    assert temperature.readers(budget=hidden, shape=hidden, price=_W('E'),
+                               scan_offered=False, priced=False,
+                               running=True) == [
+        'the path or band that is running']
+
+
+def test_the_temperature_stays_on_screen_while_the_chain_uses_it(
+        tmp_path, monkeypatch):
+    """The chain reads T for its free-energy line after the path and the
+    climb: the box is on screen from the press until the line is gone, and
+    the saddle it priced keeps it there."""
+    pytest.importorskip('ipywidgets')
+    import threading
+
+    part, state, _box = _after_a_push(tmp_path, crossed=False)
+    part.submit_hand_dd.value = 'move'          # no budget
+    part.submit_shape_btn.layout.display = 'none'   # nothing else reads T
+    part._show_the_temperature()
+    assert not _shown(part.submit_temperature)
+    part.submit_saddle_how.value = 'orca'
+    asked, go = threading.Event(), threading.Event()
+
+    def path_to_saddle(*a, **k):
+        asked.set()
+        go.wait(10)
+        return {'ok': True, 'xyz': _SADDLE, 'imaginary': _FIRST,
+                'status': 'Reached.', 'seconds': 1.0, 'barrier': 20.0,
+                'path_seconds': 0.5}
+
+    monkeypatch.setattr(saddle, 'path_to_saddle', path_to_saddle)
+    monkeypatch.setattr(joins, 'connects', lambda *a, **k: {
+        'ok': True, 'joins': 'both', 'ends': [], 'seconds': 0.1})
+    monkeypatch.setattr(gfn, 'optimize_with_gfn', _a_saddle_hessian)
+    part.submit_saddle_btn.click()
+    assert asked.wait(5)
+    assert _shown(part.submit_temperature), 'the chain reads T unseen'
+    assert 'running' in (part.submit_temperature.tooltip or '')
+    go.set()
+    _wait(state, 'chain_run')
+    assert 'kcal/mol' in ' '.join(state.get('mol_status_lines') or ())
+    assert temperature.priced_here(state, part._current_xyz())
+    assert _shown(part.submit_temperature)
+    assert 'saddle on screen' in (part.submit_temperature.tooltip or '')
+
+
 # -- (b) every route to a saddle offers its mode ------------------------------
 
 def _band(tmp_path, monkeypatch):
