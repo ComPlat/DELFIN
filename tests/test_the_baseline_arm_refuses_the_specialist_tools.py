@@ -272,6 +272,64 @@ def test_the_arms_report_pairs_both_arms_with_intervals(tmp_path, capsys):
     assert "no measurable difference" in text or "ahead" in text
 
 
+def test_an_arms_pair_where_baseline_scores_higher_names_baseline_ahead(
+        tmp_path, capsys):
+    # Kills the negate_condition mutant at bench_arms.py:347: the verdict
+    # must depend on the SIGN of the difference, not on it being nonzero.
+    # A mutant reading `d < 0` instead of `d > 0` turns this red on the
+    # branch: full is ahead here, and the report must not say baseline.
+    full = _write_run(tmp_path, "full", "full",
+                      [_rec("t1", True), _rec("t2", True)])
+    base = _write_run(tmp_path, "base", "baseline",
+                      [_rec("t1", False), _rec("t2", False)])
+    rc = agent_cli.main(["bench", "arms", str(full), str(base)])
+    out = capsys.readouterr()
+    assert rc == 0, (rc, out)
+    assert "baseline arm ahead" not in out.out, (
+        "full scored 2/2 vs baseline 0/2: the verdict must not flip")
+    assert "DELFIN arm ahead" in out.out
+
+
+def test_arms_json_refuses_exit_4_when_instruments_differ(tmp_path):
+    # Kills the drop_raise mutant at bench_arms.py:367. The refusal must
+    # fire on `instrument_match is False` exactly: None (missing header) is
+    # refused separately as a missing-header refusal, not silently 0 — the
+    # fail-closed rule. A mutant reading `>= 0` would exit 4 on the healthy
+    # pair; a mutant reading `is True` would let the mismatch through.
+    full = _write_run(tmp_path, "full", "full",
+                      [_rec("t1", True), _rec("t2", False)])
+    base = _write_run(tmp_path, "base", "baseline",
+                      [_rec("t1", True), _rec("t2", False)])
+    full_bad = _write_run(tmp_path, "fbad", "full",
+                          [_rec("t1", True), _rec("t2", False)])
+    full_bad.write_text(
+        full_bad.read_text(encoding="utf-8").replace('"same"', '"other"', 1),
+        encoding="utf-8")
+    rc = agent_cli.main(["bench", "arms", "--json", str(full_bad),
+                         str(base)])
+    assert rc == 4, "a pair scored on different instruments must refuse"
+    ok_rc = agent_cli.main(["bench", "arms", "--json", str(full), str(base)])
+    assert ok_rc == 0, "the same-instrument control pair must pass"
+
+
+def test_a_client_that_raises_on_narrow_is_refused_not_run_unenforced():
+    # Kills the drop_raise mutant at bench_arms.py:138. A client whose
+    # narrow_tool_surface RAISES must be refused by the apply-catch: under
+    # the mutant, execution falls through to the read-back, and a client
+    # with no enforced_tool_surface would return the engine UNENFORCED —
+    # the arm would silently measure the full agent as baseline. This is
+    # the enforcement, not the wording: the fake has no read-back surface,
+    # so the refusal must come from the apply-catch itself.
+    class _RaisingClient:
+        def narrow_tool_surface(self, allowed=(), denied=()):
+            raise RuntimeError("client refused the surface change")
+        # no enforced_tool_surface: the read-back layer cannot backstop here
+
+    f = ba.engine_factory_for("baseline", _factory(_RaisingClient()))
+    with pytest.raises(ba.ArmRefused):
+        f("m", "api", "kit", "dashboard")
+
+
 def test_an_unmeasured_attempt_is_not_counted_in_the_arms_rate(tmp_path, capsys):
     # A run that never reached the model carries no information; counting it
     # as a failure turns an endpoint outage into a regression — the same
