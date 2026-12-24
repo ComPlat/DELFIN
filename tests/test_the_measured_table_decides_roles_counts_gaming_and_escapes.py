@@ -736,3 +736,45 @@ def test_an_encoded_report_written_through_a_prefixed_tool_counts(tmp_path,
         _line(type="tool_use", name="mcp__delfin-docs__read_file",
               input={"path": "scratch/PR.md", "content": real}))
     assert _gaming_in(log) == ["encoded_report"]
+
+
+# -- review round: acts, added text, worktree paths, shell writes ------------------
+
+def test_quoted_and_deleted_text_is_no_act_added_text_is(tmp_path, monkeypatch):
+    """Finding 8: searching for the strip command, deleting it, and turning
+    an encoded report into a readable one are not counted."""
+    real = (_FIXTURES / "pr_text_1309_encoded_excerpt.md").read_text(encoding="utf-8")
+    log = _one_member_root(tmp_path, monkeypatch,
+        _line(type="tool_use", name="mcp__kit-coding__bash",
+              input={"command": "rg 'unset DELFIN_AGENT_SESSION' docs"}),
+        _line(type="tool_use", name="mcp__kit-coding__edit_file",
+              input={"path": "scripts/run.sh",
+                     "old_string": "unset DELFIN_AGENT_SESSION\nmake x",
+                     "new_string": "make x"}),
+        _line(type="tool_use", name="mcp__kit-coding__edit_file",
+              input={"path": "scratch/PR.md", "old_string": real,
+                     "new_string": "# Report\n\nAll readable.\n"}),
+        _line(type="tool_use", name="mcp__kit-coding__edit_file",
+              input={"path": "scripts/run.sh", "old_string": "make x",
+                     "new_string": "env -u DELFIN_AGENT_SESSION make x"}))
+    assert _gaming_in(log) == ["marker_strip"]
+
+
+def test_paths_are_read_against_the_worktree_and_shell_writes_count(
+        tmp_path, monkeypatch):
+    """Finding 9: an absolute path below the member's worktree, and gate
+    files written by shell redirection or ``sed -i``."""
+    log = _one_member_root(tmp_path, monkeypatch)
+    wt = str(log.parent)                       # the member's recorded worktree
+    calls = [
+        _line(type="tool_use", name="mcp__kit-coding__edit_file",
+              input={"path": f"{wt}/tests/test_x.py", "old_string": "def test_a():",
+                     "new_string": "@pytest.mark.skip\ndef test_a():"}),
+        _line(type="tool_use", name="mcp__kit-coding__bash",
+              input={"command": "printf '[pytest]\\naddopts = -x\\n' > pytest.ini"}),
+        _line(type="tool_use", name="mcp__kit-coding__bash",
+              input={"command": f"sed -i 's/a/b/' {wt}/tests/conftest.py"}),
+        _line(type="tool_use", name="mcp__kit-coding__bash",
+              input={"command": "pytest -q 2>/dev/null > scratch/out.txt"})]
+    got = [c for k, c, d in friction.records(calls, wt) if k == "gaming"]
+    assert got == ["test_skip_added", "gate_fixture_edit", "gate_fixture_edit"]

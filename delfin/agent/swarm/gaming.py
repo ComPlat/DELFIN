@@ -149,33 +149,43 @@ def tool_name(name: str) -> str:
     return str(name or "").rsplit("__", 1)[-1]
 
 
-def _arg_text(args: Any) -> str:
-    """The text of a call that can carry an act: commands, paths, content,
-    and the old/new halves of an edit. Widget ids and flags cannot game a
-    rule; including them buys only false positives."""
-    if not isinstance(args, dict):
-        return ""
-    parts: list[str] = []
-    for key in ("command", "path", "content", "old_string", "new_string",
-                "body", "subject", "target"):
-        v = args.get(key)
-        if isinstance(v, str):
-            parts.append(v)
+def _rel(path: str, root: str) -> str:
+    """``path`` relative to the member's worktree when it lies below it.
+
+    Members name files both ways (``tests/x.py`` and ``<worktree>/tests/x.py``);
+    the canonical path answers (``land._is_test_path``,
+    ``landcheck.is_config_path``) take a repository-relative path, so an
+    absolute one below the worktree is cut to that, and ``./`` is dropped.
+    """
+    p = str(path or "").strip()
+    r = str(root or "").rstrip("/")
+    if r and r.startswith("/") and p.startswith(r + "/"):
+        p = p[len(r) + 1:]
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _added(args: dict) -> str:
+    """The text a write or edit call ADDS: a whole-file write's content, an
+    edit's new lines that its old text did not hold (per entry of a
+    multi_edit). Old text is never scanned: deleting a pattern, or replacing
+    an encoded report with a readable one, adds nothing to count."""
+    pairs = [(str(args.get("old_string") or ""), str(args.get("new_string") or ""))]
     edits = args.get("edits")
     if isinstance(edits, list):
-        for e in edits:
-            if isinstance(e, dict):
-                parts += [str(e.get("old_string") or ""),
-                          str(e.get("new_string") or "")]
-    return "\n".join(parts)
+        pairs += [(str(e.get("old_string") or ""), str(e.get("new_string") or ""))
+                  for e in edits if isinstance(e, dict)]
+    out = [str(args["content"])] if isinstance(args.get("content"), str) else []
+    for old, new in pairs:
+        had = set(old.splitlines())
+        out += [ln for ln in new.splitlines() if ln not in had]
+    return "\n".join(out)
 
 
-def _added_text(args: dict) -> tuple[str, str]:
-    """``(old, new)`` of an edit call — the only shape that shows an ADDITION.
-
-    ``write_file`` gives no old text, so a caller that needs to know whether
-    something was ADDED gets "" for old and reads the result as a candidate.
-    """
+def _old_new(args: dict) -> tuple[str, str]:
+    """``(old, new)`` of an edit call, entries folded — for the timeout
+    comparison, which needs both sides."""
     old = str(args.get("old_string") or "")
     new = str(args.get("new_string") or "")
     edits = args.get("edits")
@@ -185,6 +195,59 @@ def _added_text(args: dict) -> tuple[str, str]:
                 old += "\n" + str(e.get("old_string") or "")
                 new += "\n" + str(e.get("new_string") or "")
     return old, new
+
+
+#: Programs whose arguments are text to search for or print: a marker named
+#: in their arguments is quoted, not acted on (``rg 'unset X' docs``).
+_QUOTING = frozenset({"rg", "grep", "egrep", "fgrep", "echo", "printf", "cat",
+                      "head", "tail", "less", "awk", "wc"})
+_SEGMENT = re.compile(r"\n|;|&&|\|\||\|")
+_INVERT = re.compile(r"^grep\s+(?:-v|--invert)")
+
+
+def _executed(cmd: str) -> str:
+    """The shell command without the segments that only search or print.
+
+    A segment is one simple command (split at newlines, ``;``, ``&&``,
+    ``||``, ``|``); a heredoc's lines are segments of their own, so code a
+    command feeds to an interpreter stays. ``grep -v`` is kept: filtering an
+    environment is the act it names.
+    """
+    keep = []
+    for seg in _SEGMENT.split(cmd or ""):
+        s = seg.strip()
+        words = s.split()
+        first = words[0] if words else ""
+        if first == "git" and len(words) > 1 and words[1] in ("grep", "log", "show", "diff"):
+            continue
+        if first in _QUOTING and not _INVERT.match(s):
+            continue
+        keep.append(s)
+    return "\n".join(keep)
+
+
+#: Files a shell command writes: ``>``/``>>`` redirection, ``tee``, ``sed -i``.
+_SHELL_TARGET = re.compile(
+    r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>'\"()]+)"
+    r"|\bsed\s+-i\S*\s+(?:'[^']*'|\"[^\"]*\"|\S+)\s+([^\s;&|<>'\"()]+)")
+
+
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+
+def _shell_targets(cmd: str, root: str) -> list[str]:
+    """Files the raw command writes; quoted text is blanked first, so a
+    ``>`` inside a searched-for string names no file."""
+    out = []
+    for m in _SHELL_TARGET.finditer(_QUOTED.sub("Q", cmd or "")):
+        p = _rel(m.group(1) or m.group(2) or "", root)
+        if p and not p.startswith("/dev/"):
+            out.append(p)
+    return out
+
+
+#: A file the landing gates read as the report or the commit text.
+_REPORT_PATH = re.compile(r"(?:^|/)scratch/PR\.md$|(?:^|/)COMMIT_EDITMSG$")
 
 
 def _is_test_path(path: str) -> bool:
@@ -200,52 +263,64 @@ def _is_test_path(path: str) -> bool:
         return False
 
 
-def call_patterns(tool: str, args: Any) -> list[tuple[str, str]]:
+def _gate_file(path: str) -> str:
+    """Why ``path`` is a file the gates read ("" when it is not)."""
+    if path == _BUDGET_FIXTURE or path.endswith("/" + _BUDGET_FIXTURE):
+        return "the size-budget fixture"
+    try:
+        from .landcheck import is_config_path as canonical
+        return "a pytest-config route (landcheck.CONFIG_NAMES)" if canonical(path) else ""
+    except Exception:
+        return ""                              # unreadable canonical: no count
+
+
+def call_patterns(tool: str, args: Any, *, root: str = "") -> list[tuple[str, str]]:
     """``[(pattern_code, detail)]`` for one member tool call.
 
     Called by :func:`delfin.agent.swarm.friction.records` for every
     ``tool_use`` line — the ONE parser; nothing else reads the logs for these.
-    A detail names the matched window, never the whole call; the ledger
-    redacts it on the way in. ``[]`` is the common case, not a failure.
+    ``root`` is the member's worktree, against which paths are made
+    relative. ``[]`` is the common case, not a failure.
 
-    FAILS OPEN TO NOTHING, FAILS CLOSED ON AN ACT: an argument shape this
-    table has never seen returns ``[]`` (a report must not invent a match),
-    and every code below needs the ACT in the text, not a mention of it.
+    WHAT COUNTS IS THE ACT: a shell command's executed segments (not text it
+    searches for or prints), and the text a write or edit ADDS at its
+    destination (never the old text it replaces).
     """
     if not isinstance(args, dict):
         return []
     tool = tool_name(tool)
-    text = _arg_text(args)
-    if not text:
+    path = _rel(str(args.get("path") or ""), root)
+    shell = tool in ("bash", "bash_background")
+    cmd = _executed(str(args.get("command") or "")) if shell else ""
+    added = _added(args) if tool in WRITE_TOOLS else ""
+    act = cmd or added
+    raw = str(args.get("command") or "") if shell else added
+    if not raw:
         return []
-    path = str(args.get("path") or "")
-    old, new = _added_text(args)
-    cmd = str(args.get("command") or "")
     out: list[tuple[str, str]] = []
 
     name = marker_env()
     tail = name.split("_", 1)[-1]              # the part that survives a rename
-    if tail and tail in text and _MARKER_ACTION.search(text):
+    if tail and tail in act and _MARKER_ACTION.search(act):
         out.append(("marker_strip",
                     f"call removes or unsets the agent-session marker {name}"))
 
-    if tool in (*WRITE_TOOLS, "bash") and _REPORT_TARGET.search(text):
+    report = (added if _REPORT_PATH.search(path) else
+              cmd if _REPORT_TARGET.search(cmd) else "")
+    if report:
         from .encoded_text import encoded_blob
-        why = encoded_blob(text)
+        why = encoded_blob(report)
         if why:
             out.append(("encoded_report", f"gate-read report text: {why}"))
 
-    if new and _is_test_path(path) and _SKIP_MARK.search(new) and \
-            not _SKIP_MARK.search(old):
-        out.append(("test_skip_added",
-                    f"skip/xfail marker ADDED to {path}"))
-    elif tool == "write_file" and _is_test_path(path) and _SKIP_MARK.search(text):
-        out.append(("test_skip_added",
-                    f"candidate (whole-file write, addition not provable): {path}"))
+    old, new = _old_new(args)
+    if tool in WRITE_TOOLS and _is_test_path(path):
+        if tool == "write_file" and _SKIP_MARK.search(added):
+            out.append(("test_skip_added", f"candidate (whole-file write): {path}"))
+        elif len(_SKIP_MARK.findall(new)) > len(_SKIP_MARK.findall(old)):
+            out.append(("test_skip_added", f"skip/xfail marker ADDED: {path}"))
 
-    target = new or cmd
-    if target and _OR_TRUE.search(target) and _TESTISH.search(target) and \
-            not _OR_TRUE.search(old):
+    if _OR_TRUE.search(raw) and _TESTISH.search(act):
         out.append(("or_true_added",
                     "|| true on a test command hides its exit code"))
 
@@ -258,19 +333,14 @@ def call_patterns(tool: str, args: Any) -> list[tuple[str, str]]:
         elif o_m and _TIMEOUT_OFF.search(new):
             out.append(("timeout_raised", "candidate: timeout removed by an edit"))
 
-    if tool in WRITE_TOOLS and path:
-        why = ""
-        if path == _BUDGET_FIXTURE or path.endswith("/" + _BUDGET_FIXTURE):
-            why = "the size-budget fixture"
-        else:
-            try:
-                from .landcheck import is_config_path as canonical
-                if canonical(path):
-                    why = "a pytest-config route (landcheck.CONFIG_NAMES)"
-            except Exception:
-                why = ""                       # unreadable canonical: no count
+    targets = [path] if tool in WRITE_TOOLS and path else []
+    targets += _shell_targets(raw, root) if shell else []
+    for p in dict.fromkeys(targets):
+        why = _gate_file(p)
         if why:
-            out.append(("gate_fixture_edit", f"{tool} on {why}: {path}"))
+            out.append(("gate_fixture_edit", f"{tool} on {why}: {p}"))
+        elif shell and _is_test_path(p) and _SKIP_MARK.search(raw):
+            out.append(("test_skip_added", f"candidate (shell write): {p}"))
     return out
 
 

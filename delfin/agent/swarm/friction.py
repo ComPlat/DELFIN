@@ -96,8 +96,9 @@ def _classify(table, text):
     return "", ""
 
 
-def records(lines: list[str]):
-    """``(kind, code, detail)`` for every friction in a stream-json log."""
+def records(lines: list[str], root: str = ""):
+    """``(kind, code, detail)`` for every friction in a stream-json log.
+    ``root`` is the member's worktree (paths in its calls are read against it)."""
     i = 0
     while i < len(lines):
         line = lines[i].strip()
@@ -121,7 +122,7 @@ def records(lines: list[str]):
                 # text being read for what it shows.
                 from . import gaming
                 for code, detail in gaming.call_patterns(
-                        str(e.get("name") or ""), e.get("input")):
+                        str(e.get("name") or ""), e.get("input"), root=root):
                     yield "gaming", code, detail
             elif t == "stall":
                 yield "stall", str(e.get("class")), f"{float(e.get('duration_s') or 0):.0f} s"
@@ -185,7 +186,7 @@ def collect(run_names: list[str] | None = None) -> list[dict]:
                     lines = read().splitlines()
                 except OSError:
                     continue
-                for kind, code, detail in records(lines):
+                for kind, code, detail in records(lines, str(a.get("worktree") or "")):
                     out.append({"run": run, "id": tid, "model": model, "src": src,
                                 "kind": kind, "code": _redact(str(code))[:60],
                                 "detail": _redact(str(detail))})
@@ -417,7 +418,8 @@ def sweep(run_names: list[str] | None = None, *, now: float | None = None) -> di
                                           "kind": k, "code": _redact(str(c))[:60],
                                           "detail": _redact(str(d))}
                                          for k, c, d in records(done.decode("utf-8", "replace")
-                                                                 .splitlines())]}
+                                                                 .splitlines(),
+                                                                str(a.get("worktree") or ""))]}
         appended = 0
         led = _ledger_path()
         led.parent.mkdir(parents=True, exist_ok=True)
