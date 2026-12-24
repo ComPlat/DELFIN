@@ -154,7 +154,8 @@ def test_the_session_end_row_lands_in_the_same_ledger(ledger):
     from delfin.agent import session_end
     _spawn_child_burn(0.2)
     session_end.learn_at_session_end([], session_id="sess-x")
-    rows = tm.read_requests("sess-x", kinds=("session_end",))
+    rows = [r for r in tm.read_requests("sess-x")
+            if r.get("purpose") == "session_end"]
     assert len(rows) == 1
     row = rows[0]
     assert row["child_cpu_s"] >= 0.1, (

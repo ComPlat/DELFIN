@@ -655,16 +655,14 @@ def record_request(
         pass
 
 
-def read_requests(session: str, *, last_n: int | None = None,
-                  kinds: tuple[str, ...] | None = None) -> list[dict]:
+def read_requests(session: str,
+                  *, last_n: int | None = None) -> list[dict]:
     """Return the request entries for ``session`` (optionally the last N).
 
-    ``kinds`` selects by ``purpose``: with it, only the rows whose purpose
-    is one of them (a None purpose reads as ``""``, the turn's own
-    requests); without it, the pre-existing shape — every row. A filter
-    that silently returned nothing on a store whose rows had no such key
-    would read as "no failures happened", so the filter only narrows,
-    never invents.
+    Every row comes back, including the purpose-marked ones (the
+    classifier's, the usage ledger's): the readers that count the kinds
+    apart filter themselves, the same way ``format_requests`` and
+    ``budget_ledger`` already do.
     """
     try:
         p = requests_path(session)
@@ -675,9 +673,6 @@ def read_requests(session: str, *, last_n: int | None = None,
             try:
                 row = json.loads(line)
             except Exception:
-                continue
-            if (kinds is not None and isinstance(row, dict)
-                    and str(row.get("purpose") or "") not in kinds):
                 continue
             out.append(row)
         return out[-last_n:] if last_n else out
