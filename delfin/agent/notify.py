@@ -30,6 +30,7 @@ for more than ~3 seconds and never raise.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -217,24 +218,29 @@ def _resolved_addresses(host: str) -> list[str]:
     return [str(info[4][0]).split("%", 1)[0] for info in infos]
 
 
-def _is_blocked_host(host: str) -> bool:
+def _vetted_addresses(host: str) -> list[str]:
+    """The addresses *host* resolves to, when every one of them is public;
+    an empty list when the host is blocked or does not resolve.
+
+    The connection is then made to one of exactly these addresses, never
+    by resolving the name a second time: a name that answered a public
+    address for the check could answer loopback for the connect.
+    """
     h = host.lower()
     for pat in _BLOCKED_HOST_PATTERNS:
         if h.startswith(pat) or h == pat.rstrip("."):
-            return True
+            return []
     if h.endswith(".internal") or h.endswith(".local"):
-        return True
+        return []
     addrs = _resolved_addresses(h)
-    if not addrs:
-        # Nothing to check is nothing to send to: fail closed.
-        return True
+    # Nothing to check is nothing to send to: fail closed.
     for raw in addrs:
         try:
             if _is_internal_address(ipaddress.ip_address(raw)):
-                return True
+                return []
         except ValueError:
-            return True
-    return False
+            return []
+    return addrs
 
 
 def _load_trigger_config(workspace: Path | None) -> dict:
@@ -284,8 +290,38 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(_RefuseRedirect)
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS to the address that was checked, not to a fresh lookup of
+    the name. The name still goes into SNI and certificate verification
+    (``server_hostname``) and into the Host header."""
+
+    def __init__(self, host: str, *, pinned_ip: str, **kwargs: Any):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned_ip: str):
+        super().__init__()
+        self._pinned_ip = pinned_ip
+
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req,
+                            pinned_ip=self._pinned_ip, context=self._context)
+
+
+def _opener(pinned_ip: str) -> urllib.request.OpenerDirector:
+    # No proxy: through a proxy the name is resolved again by the proxy,
+    # which is the second lookup the pinning exists to avoid.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RefuseRedirect,
+        _PinnedHTTPSHandler(pinned_ip))
+
 
 @dataclass
 class TriggerResult:
@@ -306,7 +342,8 @@ def send_remote_trigger(
     - URL must come from settings.json (or ``override_url`` for tests).
     - Scheme must be https.
     - No address the host resolves to (IPv4 or IPv6) may be internal.
-    - A redirect is not followed.
+    - The connection goes to an address that was checked; a redirect
+      is not followed; environment proxies are not used.
     """
     cfg = _load_trigger_config(workspace)
     url = override_url or str(cfg.get("url", ""))
@@ -317,7 +354,8 @@ def send_remote_trigger(
     if parsed.scheme != "https":
         return TriggerResult(sent=False, error="https required")
     host = parsed.hostname or ""
-    if not host or _is_blocked_host(host):
+    vetted = _vetted_addresses(host) if host else []
+    if not vetted:
         return TriggerResult(sent=False, error=f"host blocked: {host}")
     body = json.dumps(payload, default=str).encode("utf-8")
     headers = {"Content-Type": "application/json"}
@@ -325,7 +363,8 @@ def send_remote_trigger(
         headers["X-Delfin-Secret"] = secret
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with _opener().open(req, timeout=_REMOTE_TIMEOUT_S) as resp:
+        with _opener(vetted[0]).open(
+                req, timeout=_REMOTE_TIMEOUT_S) as resp:
             return TriggerResult(sent=True, status_code=resp.status)
     except urllib.error.HTTPError as exc:
         return TriggerResult(sent=False, status_code=exc.code, error=str(exc))

@@ -315,3 +315,40 @@ def test_a_redirect_does_not_carry_the_secret_anywhere(sent):
     assert len(calls) == 1, [c.full_url for c in calls]
     assert result.sent is False
     assert result.status_code == 302
+
+
+def test_the_connection_goes_to_the_address_that_was_checked(
+        sent, monkeypatch):
+    """DNS rebinding: the name answers a public address when it is checked
+    and loopback when the connection resolves it again."""
+    home, calls = sent
+    answers = iter([[_PUBLIC_V4], ["127.0.0.1"]])
+    plain = socket.getaddrinfo
+
+    def rebinding(host, port, *a, **k):
+        if host == "rebind.example":
+            ip = next(answers, ["127.0.0.1"])[0]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     (ip, port or 0))]
+        return plain(host, port, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+
+    result = _REAL_SEND({"x": 1}, override_url="https://rebind.example/hook",
+                        override_secret=_SECRET)
+
+    assert [c.ip for c in calls] == [_PUBLIC_V4], [c.ip for c in calls]
+    assert result.sent is True
+    # The name is still what TLS verifies and what the server is told.
+    assert calls[0].tls_name == "rebind.example"
+    assert calls[0].headers["host"] == "rebind.example"
+    assert calls[0].port == 443
+
+
+def test_a_target_with_an_explicit_port_keeps_it(sent):
+    home, calls = sent
+    result = _REAL_SEND({"x": 1},
+                        override_url="https://hooks.user.example:8443/hook")
+    assert result.sent is True
+    assert [(c.ip, c.port) for c in calls] == [(_PUBLIC_V4, 8443)]
+    assert calls[0].headers["host"] == "hooks.user.example:8443"
