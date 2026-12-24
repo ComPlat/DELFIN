@@ -189,5 +189,5 @@ module	1543	delfin/manta/_pi_plane_full.py
 module	1953	delfin/manta/_post_optimizer.py
 module	3623	delfin/manta/_ring_pucker.py
 module	4056	delfin/manta/secondary_metal_modules.py
-module	4646	delfin/manta/topo_isomers.py
+module	4463	delfin/manta/topo_isomers.py
 module	1858	delfin/manta/topology_checks.py
