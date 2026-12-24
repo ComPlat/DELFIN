@@ -292,6 +292,22 @@ class MoleculeDomain:
             return None
         return fitness(smiles)
 
+    def _activate(self) -> None:
+        """Make THIS domain the one the descriptor functions write to.
+
+        fitness() and behaviour() are module-level -- the operators and
+        the archive call them directly -- so the ledger they write to is
+        module-level too, and it was whichever domain was built LAST.
+        Measured with two domains alive: a = MoleculeDomain(), b =
+        MoleculeDomain(), a.evaluate("CCO") reported one physical
+        evaluation and zero descriptor computations for a, and zero
+        physical evaluations and one descriptor computation for the
+        untouched b. Every measurement this domain performs installs its
+        own ledger first, so the two numbers describe the same run.
+        """
+        global _LEDGER
+        _LEDGER = self._ledger
+
     def _cached_measure(self, smiles: str) -> Optional[float]:
         """The cache and the physical counter, for EVERY caller.
 
@@ -304,6 +320,7 @@ class MoleculeDomain:
         """
         if smiles in self._cache:
             return self._cache[smiles]
+        self._activate()
         self.physical_evaluations += 1
         value = self._measure(smiles)
         self._cache[smiles] = value

@@ -261,6 +261,23 @@ def _safe_name(key: str) -> str:
     return text or "molecule"
 
 
+def _legacy_safe_name(key: str) -> str:
+    """The stem rule as it was before long keys carried a digest.
+
+    Evidence written by an earlier version of this package sits under the
+    truncated name, and a reader that only knows the new rule raises
+    FileNotFoundError on a tree it should be able to open. Readers try
+    the current name first and fall back to this one.
+    """
+    out = []
+    for char in key:
+        if char.isalnum():
+            out.append(char)
+        else:
+            out.append(f"_{ord(char):x}")
+    return "".join(out)[:80] or "molecule"
+
+
 def _xyz_block(mol) -> str:
     """The xyz text for a molecule with explicit hydrogens."""
     conf = mol.GetConformer()

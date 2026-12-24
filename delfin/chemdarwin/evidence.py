@@ -275,6 +275,12 @@ def write_evidence(record: dict, work_root: Path,
                   "candidate_record": _resolved(candidate_path,
                                                 evidence_root)}
     cell_entries: dict = {}
+    # Whether the run HAD a map is the archive key, not the number of
+    # cells it filled: an archive run can fill none (measured: seed 1,
+    # budget 1, four bins -- benzene is the best candidate and occupies
+    # no cell at 0/4 coverage), and reading an empty cell list as "no
+    # map" put that winner under "cells" and invented an occupied cell.
+    has_archive = isinstance(record.get("archive"), dict)
     archive_cells = (record.get("archive") or {}).get("cells") or []
     for cell in archive_cells:
         elite = str(cell.get("elite_smiles") or "")
@@ -302,7 +308,7 @@ def write_evidence(record: dict, work_root: Path,
     best_off_grid = None
     if best_smiles in cell_entries:
         cell_entries[best_smiles].update(best_entry)
-    elif not archive_cells:
+    elif not has_archive:
         cell_entries[best_smiles] = best_entry
     elif best_smiles:
         best_off_grid = dict(best_entry)
@@ -667,6 +673,15 @@ def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
     stem = _stem(smiles)
     root = Path(evidence_dir)
     path = root / stem / "candidate.json"
+    if not path.is_file():
+        # A tree written before long stems carried a digest names its
+        # directory by the truncated stem alone. The record is the same;
+        # only the directory name changed, so the reader accepts both
+        # rather than raising on evidence it can open.
+        from .oracles import _legacy_safe_name
+        legacy = root / _legacy_safe_name(smiles) / "candidate.json"
+        if legacy.is_file():
+            path = legacy
     record = json.loads(path.read_text(encoding="utf-8"))
     for key in ("coordinates",):
         for name, value in list((record.get(key) or {}).items()):
@@ -709,6 +724,18 @@ def read_run_manifest(evidence_dir: Path) -> dict:
             raise FileNotFoundError(
                 f"candidate record does not resolve: {named}")
         cell["candidate_record"] = str(resolved)
+    off_grid = manifest.get("best_off_grid") or {}
+    off_named = off_grid.get("candidate_record")
+    if off_named:
+        # The off-grid winner names a record like any cell does, and a
+        # reader that is handed an unresolved path finds nothing: the
+        # manifest resolved its cells and left this entry relative, so a
+        # missing record read as present.
+        resolved = _against(root, off_named)
+        if not resolved.is_file():
+            raise FileNotFoundError(
+                f"best_off_grid record does not resolve: {off_named}")
+        off_grid["candidate_record"] = str(resolved)
     for entry in manifest.get("superseded") or []:
         named = entry.get("record")
         if not named:
