@@ -33,9 +33,10 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence, TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:  # numpy is the chemistry stack's, not the agent's (pyproject [chem])
+    import numpy as np
 
 __all__ = [
     "CampaignBudget",
@@ -205,7 +206,7 @@ _CAMPAIGN_SEED = 0
 
 
 def _latin_hypercube_points(space_size: int, n: int,
-                            rng: Optional[np.random.Generator] = None,
+                            rng: "Optional[np.random.Generator]" = None,
                             ) -> list[int]:
     """Seed design: ``n`` distinct indices via scipy qmc Latin hypercube.
 
@@ -223,13 +224,14 @@ def _latin_hypercube_points(space_size: int, n: int,
         return sorted({min(i * stride, space_size - 1)
                        for i in range(n)})[:n]
     if rng is None:
+        import numpy as np
         rng = np.random.default_rng(_CAMPAIGN_SEED)
     sampler = LatinHypercube(d=1, seed=rng)
     sample = sampler.random(n).ravel()
     return sorted({int(s * space_size) for s in sample})[:n]
 
 
-def _gp_surrogate(x: np.ndarray, y: np.ndarray):
+def _gp_surrogate(x: "np.ndarray", y: "np.ndarray"):
     from sklearn.gaussian_process import GaussianProcessRegressor
     from sklearn.gaussian_process.kernels import Matern, WhiteKernel
     kernel = Matern(length_scale=0.3, nu=2.5) + WhiteKernel(noise_level=0.05)
@@ -286,6 +288,7 @@ def select_next(space: Sequence, observations: dict,
         design = [untried[p] for p in design[seed_offset % len(design):]]
         return design[:n]
     target = target or TargetGap(None)
+    import numpy as np
     x = np.array([i / max(len(space) - 1, 1)
                   for i in sorted(observations)]).reshape(-1, 1)
     y = np.array([target.score(observations[i])
@@ -305,6 +308,19 @@ def select_next(space: Sequence, observations: dict,
 # the loop itself
 # ---------------------------------------------------------------------------
 
+def _with_xyz_header(geom_xyz: str) -> str:
+    """The converter returns coordinate lines only; xtb needs the XYZ file.
+
+    A block that already starts with its atom count is returned unchanged.
+    """
+    from delfin.common.xyz_patterns import XYZ_COORD_LINE_RE
+    lines = geom_xyz.strip("\n").splitlines()
+    if lines and lines[0].strip().isdigit():
+        return geom_xyz if geom_xyz.endswith("\n") else geom_xyz + "\n"
+    atoms = [ln for ln in lines if XYZ_COORD_LINE_RE.match(ln)]
+    return f"{len(atoms)}\ncampaign candidate\n" + "\n".join(atoms) + "\n"
+
+
 def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
                        *, charge: int = 0, mult: int = 1,
                        cores: int = 1) -> dict:
@@ -316,7 +332,7 @@ def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
     work = Path(work_dir)
     work.mkdir(parents=True, exist_ok=True)
     geometry = work / "geometry.xyz"
-    geometry.write_text(geom_xyz, encoding="utf-8")
+    geometry.write_text(_with_xyz_header(geom_xyz), encoding="utf-8")
 
     from delfin.tools._registry import get as get_adapter
     adapter = get_adapter("xtb_sp")

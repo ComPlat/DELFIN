@@ -148,7 +148,7 @@ It needs no root and no module system: a Python 3.10/3.11 is taken from the mach
 
 Whatever is left out can be added later, three ways that share one list of tools (`delfin/installer.py`): `install.sh --only …`, the install buttons in the dashboard's Settings tab, or automatically the moment a calculation needs a tool (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches that off). `python -m delfin.installer --list` shows what can be installed, `--status` what is.
 
-**Just the agent (Linux, macOS, WSL):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
+**Just the agent (Linux, macOS, WSL; started directly on Windows, the agent and the dashboard refuse and name the two ways that work):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
 
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
@@ -159,8 +159,14 @@ bash DELFIN/delfin/installers/install_agent.sh --model kit.<id> --provider kit
 
 **PyPI install:**
 ```bash
-pip install delfin-complat
+pip install "delfin-complat[full]"
 ```
+
+Since 1.5.0 a bare `pip install delfin-complat` is the **agent only** — the
+CLI, the dashboard's agent tab, no chemistry. The calculations, structure
+building and reports need the chemistry stack: `delfin-complat[chem]` for
+the stack, `delfin-complat[full]` for stack + agent + documents (the set
+the bare install used to resolve), as above.
 
 **Development install (from source):**
 ```bash
@@ -168,10 +174,10 @@ git clone https://github.com/ComPlat/DELFIN.git
 cd DELFIN
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]"
+pip install -e ".[full,dev]"
 ```
 
-All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) are installed automatically. This exposes the console command **`delfin`** and enables `python -m delfin`.
+All Python dependencies (RDKit/Open Babel for SMILES workflows, ipywidgets/py3Dmol for dashboard visualisation, python-docx for reports) come with the `[full]` extra and are installed by the line above. A source checkout without extras is agent-only: the `delfin`, `delfin-manta`, `delfin-build` and `delfin-voila` commands say so and name `pip install "delfin-complat[chem]"`. This exposes the console command **`delfin`** and enables `python -m delfin`.
 
 PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the Word and ESD reports; without it those pictures are skipped with a notice in the log and everything else works. Install it with the `pymol` extra, `pip install "delfin-complat[pymol]"` (or `-e ".[pymol]"` from source). Its PyPI wheels need glibc 2.35 or newer, so on RHEL 9 and its clones (glibc 2.34, the usual HPC login nodes) the extra does not resolve; leave it out there.
 
@@ -182,7 +188,7 @@ PyMOL is optional. It renders the ESP, dipole-moment and orbital pictures of the
 ```bash
 python -m venv .venv          # with a Python 3.12 interpreter
 source .venv/bin/activate
-pip install -e ".[agent,docs,dev]" -c env/reference-environment.lock
+pip install -e ".[full,dev]" -c env/reference-environment.lock
 ```
 
 A byte-identical rebuild of published structures is only to be expected in this environment. The C math library belongs to it as well: the structures are built with the `libm` of glibc 2.34 (RHEL 9); another glibc rounds a few transcendental functions differently in the last digit at rare arguments, so a handful of systems can come out different. CI installs it on every push (job *reference environment* in `.github/workflows/ci.yml`) and runs the MANTA tests in it, so the file keeps resolving and the construction keeps passing there. The file pins the closure and nothing else, which is a security property as much as a tidiness one: a constraint applies to any package pip installs anyway, so a pin here fixes a version for whoever follows this section. Until 2026-11-20 the file was `pip freeze --all` of the build interpreter, and installing against it held urllib3, cryptography, requests and seven more at the versions of that day — 59 known advisories across 14 distributions, none of them a package that computes a coordinate. The full freeze is kept as a record in [`env/reference-environment-interpreter.txt`](env/reference-environment-interpreter.txt), which is not installed with, and the pins are audited on a schedule (`.github/workflows/audit.yml`). The construction does not use PyMOL, so the rebuild is the same with or without the `pymol` extra.
@@ -486,6 +492,8 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
 
+`delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
+
 ### Crystal tables
 
 MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.
@@ -553,7 +561,7 @@ DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define
 
 ## 🤖 AI agents
 
-DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand.
+DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand. DELFIN's own development runs differently, through supervised agent swarms; see [Development by agent swarms](#development-by-agent-swarms).
 
 ### Operating principles
 
@@ -628,11 +636,46 @@ For parallel research, read-only audits or planning that must not edit, the agen
 
 Your own presets can be added as markdown files in `~/.delfin/subagents/`. Subagents run in parallel (a writer preset gets its own git worktree, so concurrent edits cannot clobber) or in the background; a finished one can be continued with its context intact. Every delegated run is bounded — in wall-clock time, in how many tool calls it may make and in how much it may write back — so a subagent cannot run away with the session; the bounds are in Settings. A subagent may not spawn subagents of its own unless that depth is raised. Launch one with `/explore`, `/review`, `/plan` or `/delegate <task>`.
 
+### Development by agent swarms
+
+DELFIN's own code is largely written by agent swarms, under the same gates
+that a human contribution passes. The interactive agent above is one agent;
+the swarm is the development process behind it and runs through
+`delfin-agent swarm wave` ([`delfin/agent/swarm/`](delfin/agent/swarm/)).
+
+- **A wave** is a task list. Each task is one agent session on an
+  open-weight model, in its own git worktree and branch, caged by the
+  sandbox. A session can commit but cannot push or merge.
+- **Stages.** Builders work on narrow packages, an integrator joins them,
+  read-only reviewers check behaviour, claims, safety and tests, and a lander
+  prepares one branch for the base.
+- **The land check is measured, not argued.** An added test must fail on
+  the base and pass on the branch. Where it applies, a mutation proof checks
+  that the tests catch a change to the new lines. The existing tests that
+  import the touched code must still pass. A bundle that fails is sent back
+  with the findings, and after a bounded number of rounds a person decides
+  whether it is reworked, finished by hand or closed.
+- **A person merges.** A bundle reaches main only as a pull request that
+  passed the full CI and a review, and a person merges it. Review
+  findings are fixed before the merge, sometimes by hand, or the pull
+  request is closed. They are also recorded per pull request
+  (`swarm wave review-record`).
+- **Scale (2026-12-22).** In the 30 days before this date, 415 pull requests
+  were merged into main. 189 of them came from swarm waves (single waves and
+  bundles of waves), and they carried about 60 % of the added lines,
+  counting tests and data. The others were written by people or by an
+  interactive agent session. The CI suite collects about 69,000 tests.
+
+How the operators run waves well is described in
+[`docs/SWARM_PRACTICE.md`](docs/SWARM_PRACTICE.md), and what the tick does
+when a member fails is described in
+[`docs/SWARM_FAULT_MATRIX.md`](docs/SWARM_FAULT_MATRIX.md).
+
 ### Tools, MCP and safety
 
 - **Built-in tools**: read/edit/write files, grep, bash with long-running background jobs (isolation as below), code navigation, test runner, notebooks, documents and spreadsheets, web search and fetch, task tracking, scheduling, git worktrees, delegation, plus DELFIN-specific calculation and manual search.
 - **MCP (Model Context Protocol)**: connect external MCP servers over stdio or Streamable HTTP — their tools, resources and prompts join the agent's surface (configured in `~/.delfin/mcp_servers.json`). A tool reached through MCP runs in a process DELFIN did not launch a command line for, so the shell sandbox is not around it: give a stdio server `"roots": [...]` (read-write) or `"read_roots": [...]` (read-only) and it starts inside a namespace holding only those paths. Servers that declare neither run uncontained, and the startup banner, `/mcp` and `delfin-agent doctor` all say so. DELFIN's own servers can take their roots from your settings instead — `agent.mcp_isolation: "builtin"` binds the calculations, office, workspace and state folders read-write and the archive and runtime trees read-only; it is off by default because the roots are inferred.
-- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Windows, or on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
+- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
 - **Dashboard CLI-backend runner**: the dashboard's approval of a CLI-backend `Bash` call goes through a separate runner (`delfin/agent/sandbox.py`, `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`). `auto` uses bubblewrap or firejail where available, else `allowlist`. `allowlist` is a command allow-list, not a sandbox: it admits `python`, `awk`, `sed`, `find` and `tee`, which can run any program; `git` and `pip` pass only with a read-only sub-command, in every spelling (`pip3`, `python -m pip`), and `env`, `nohup` and `xargs` are judged by the command they run. In that mode the command runs under Landlock (writes only in the repository) where the kernel has it, with the network denied unless `DELFIN_AGENT_SANDBOX_NETWORK=1`: fully where seccomp user notification exists (`net=off`), TCP only on Landlock ABI 4 (`net=off-tcp`), and not at all on older kernels (`net=open`). Where the kernel has no Landlock the command runs unconfined. The line printed for each approved command names what was applied (`mode=…, fs=…, net=…`) and what is missing.
 - **Security model**: what the containment protects, against whom, what each layer guarantees on which host and the residual risks are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md); vulnerabilities are reported privately as described in [SECURITY.md](SECURITY.md).
 - **Permission modes**: `plan` (read-only) · `default` (destructive actions ask) · `diff_approval` (writes stage a diff for `/approve`) · `acceptEdits` (writes allowed, bash still asks) · `bypassPermissions` (no prompts; the deny lists and, where the host has one, the isolation layer still apply). Per-pattern allow-list rules can be remembered across sessions. Files that define the agent's own permissions always require confirmation, in every mode.
@@ -688,6 +731,20 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 - `delfin mlp_check` — ML-potential backends, PyTorch and CUDA
 - `delfin analysis_check` — Multiwfn, CENSO, ANMR, morfeus
 - `delfin csp_check` — Genarris availability
+
+### Installing and updating tools
+
+`delfin tools` is a short front end to `delfin/installer.py` — the one list of
+what DELFIN can install and the one place that installs it (`python -m
+delfin.installer` does the same). Output and exit codes are the installer's.
+ORCA is licensed: `delfin tools list` reports whether it was found, and it is
+never installed.
+
+- `delfin tools list` — every installable tool, by group, and whether ORCA was found
+- `delfin tools update [TOOL…]` — update the named tools, or every installed one
+- `delfin tools install TOOL…` — install these tools
+- `delfin tools repair [TOOL…]` — check the named tools, or every installed one, and fix what is broken
+- `delfin tools profile NAME` — the tools a profile (core, standard, all) installs
 
 ### Execution control
 
@@ -1048,7 +1105,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 ## 🛠️ Development
 
 * CLI entry points are defined in `pyproject.toml`
-* Development install: `pip install -e ".[agent,docs,dev]"`
+* Development install: `pip install -e ".[full,dev]"` (chemistry + agent + docs; the suite runs the construction)
 * Run the fast test suite: `pytest -m "not slow"`
 * Format: `black .` · Lint: `ruff check .`
 * Build a wheel: `pip wheel .`

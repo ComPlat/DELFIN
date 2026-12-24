@@ -55,7 +55,7 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "MANTA_PARALLEL_JOBS": "a positive integer (jobs in parallel), or empty",
     "MANTA_TIME_BUDGET": "a number >= 0 (minutes)",
     "number_explicit_solv_molecules": "an integer (0 = none)",
-    "method": "one of: classic, manually, OCCUPIER",
+    "method": "one of: classic, manually, OCCUPIER, none (none = no DFT chain)",
     "frequency_calculation": "yes or no (true/1/on also read as yes; empty = no)",
     "frequency_calculation_OCCUPIER": "yes or no (true/1/on also read as yes; empty = no)",
     "OCCUPIER_compare": "FSPE (electronic energy) or G (Gibbs free energy)",

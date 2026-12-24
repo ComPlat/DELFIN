@@ -193,7 +193,10 @@ def test_build_check_sort_in_the_tab(tab, tmp_path):
     assert _wait_within(lambda: "checked against SMILES" in output.value, 300)
     words = _panel_words_of(output.value)
     assert f"checked against SMILES {CISPLATIN}" in words
-    assert "Ensemble" in words and "possible isomers built" in words
+    # By barcode "N of M possible isomers built"; without barcodes the
+    # structures are counted by geometry and the line says it is an upper bound.
+    assert "Ensemble" in words and ("possible isomers built" in words
+                                    or "upper bound" in words)
     assert ("the settings validated in the MANTA/WEDDELL paper and the checks "
             "measured better since") in words
 

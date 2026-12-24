@@ -92,7 +92,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import audit_snapshot
+from . import audit_ownership, audit_snapshot
+from .lab_tools_registry import DEVICE_WRITE_TOOLS as _LAB_DEVICE_WRITES
 
 _LOG_LOCK = threading.Lock()
 
@@ -438,8 +439,9 @@ def _append_locked(path: Path, enriched: dict, link: Optional[str]
                     "head_last": head.get("last"),
                     "head_size": head.get("size"), "found_size": size}
         rec["prev"] = prev
-        line = _sign_line(json.dumps(rec, ensure_ascii=False),
-                          _audit_key())
+        key = _audit_key()
+        audit_ownership.stamp_kid(rec, key)
+        line = _sign_line(json.dumps(rec, ensure_ascii=False), key)
         data = line.encode("utf-8") + b"\n"
         if size and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data     # a torn line stays on its own line
@@ -510,6 +512,8 @@ def append(
     ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
+    if note := audit_ownership.refusal_note(path):
+        return _note_once((str(path), "refused"), note)
     now = _now()
     enriched = {"ts": _iso(now), **record}
     if session_id and not enriched.get("session_id"):
@@ -794,11 +798,7 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
                  "notes": [], "verified_from": 0, "bytes_checked": 0}
-    try:
-        from . import trust_store
-        key = trust_store.derived_key(_PURPOSE, create=False)
-    except Exception:
-        key = None
+    key = audit_ownership.reader_key(_PURPOSE)
 
     base = 0                    # the offset the bytes read below start at
     base_lines = 0              # how many lines end before ``base``
@@ -901,8 +901,7 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
                     hmac.new(key, raw[:m.start()] + b"}",
                              hashlib.sha256).hexdigest(),
                     m.group(1).decode()):
-                problem(i, "mac", "the signature does not match: the record "
-                        "was changed by a process without the account key")
+                problem(i, "mac", audit_ownership.mac_problem_note(rec, key))
         elif keyed_seen:
             rep["unkeyed"] += 1
             problem(i, "unkeyed", "a record without a signature after the "
@@ -1150,7 +1149,7 @@ def make_record(
 
 _WRITE_TOOLS = frozenset({
     "write_file", "edit_file", "multi_edit", "notebook_edit",
-    "apply_patch", "publish_report",
+    "apply_patch", "publish_report", *_LAB_DEVICE_WRITES,   # path=device.channel
     # Document writes. The fillers record the blank form/template as
     # their ``path``; the file they produced is named in the result, so
     # the report shows what was worked on either way.
@@ -1178,11 +1177,10 @@ _WRITE_TOOLS = frozenset({
 #   indistinguishable in the record from a native write; the journal
 #   lookup below is what separates them.
 #
-# ``bash`` came OFF this list on 2026-09-10. The stated reason for it
-# being here — "the write targets are not known before the command runs"
-# — was not true: ``_bash_write_targets`` is what the write GATE decides
-# on, so the targets are known, and the foreground executor now reads
-# each one before running and journals the ones whose bytes moved.
+# ``bash`` came OFF this list on 2026-09-10. The stated reason — "the
+# write targets are not known before the command runs" — was not true:
+# ``_bash_write_targets`` is what the write GATE decides on, so targets
+# are known and the foreground executor journals bytes that moved.
 #
 # What the target scanner cannot see -- a program the shell RUNS that
 # writes files of its own (``python3 build.py``) -- is journalled from a
@@ -1202,7 +1200,7 @@ _WRITE_TOOLS = frozenset({
 _UNJOURNALLED_WRITE_TOOLS = frozenset({
     "fill_series", "publish_report", "cluster_fetch",
     "cluster_run", "cluster_submit", "cluster_cancel", "cluster_upload",
-})
+    *_LAB_DEVICE_WRITES})   # a setpoint has no pre-image to keep
 # The cluster tools act on another machine: their rows carry a command line
 # that says what was done there (cluster_tools._audit).
 _COMMAND_TOOLS = frozenset({"bash", "bash_background", "cluster_run", "cluster_submit",

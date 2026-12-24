@@ -601,6 +601,8 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
             outcome=outcome)
         if ret != 0:
             raise RuntimeError("the constructor funnel ranked nothing (see GUPPY/)")
+        sampling._recorded_screen_method_writeback(
+                                                job / "guppy_settings.json")
         origin = outcome.get("origin_of_run", {})
         survivors = []
         for item in outcome.get("survivors", []):

@@ -98,13 +98,17 @@ class Cluster:
         (self.state / "sacct").write_text("")
 
     def ended(self) -> None:
-        (self.state / "squeue").write_text("")
-        end = time.strftime("%Y-%m-%dT%H:%M:%S")
-        (self.state / "sacct").write_text(f"{end}|4242|COMPLETED|00:00:30|00:30:00|small|1|{end}|fe\n")
+        # The results are in the folder BEFORE Slurm is told the job ended:
+        # a tick that sees COMPLETED while the folder is still missing backs
+        # off 60 s (watch._retry_after(1)), and the caller's 60 s deadline
+        # expired before the next fetch (run 50300815975, shard 2).
         for rel, text in DONE.items():
             path = self.svc.home / REMOTE / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+        (self.state / "squeue").write_text("")
+        end = time.strftime("%Y-%m-%dT%H:%M:%S")
+        (self.state / "sacct").write_text(f"{end}|4242|COMPLETED|00:00:30|00:30:00|small|1|{end}|fe\n")
 
     def submitted(self, sid: str, ws: Path) -> None:
         """What cluster_submit leaves: the record and the session's watch."""

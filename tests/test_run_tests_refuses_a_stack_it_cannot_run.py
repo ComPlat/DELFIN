@@ -113,7 +113,7 @@ def _no_pytest_ran(monkeypatch, *, allow_bash: bool = False) -> list:
             raise AssertionError("pytest was started for an unsupported stack")
         return real_popen(argv, *a, **kw)
 
-    monkeypatch.setattr(ex, "execute", fake)
+    monkeypatch.setitem(vars(ex), "execute", fake)
     monkeypatch.setattr(TR.subprocess, "run", no_pytest_run)
     monkeypatch.setattr(TR.subprocess, "Popen", popen)
     return attempts
@@ -288,7 +288,7 @@ def test_a_supported_stack_beside_a_makefile_is_still_its_own(ws, monkeypatch):
                                          " 0 ignored;", "stderr": ""})
         return real(name, arguments, permissions)
 
-    monkeypatch.setattr(ex, "execute", fake)
+    monkeypatch.setitem(vars(ex), "execute", fake)
     r = _call(ws, "rs")
     assert r["framework"] == "cargo", r
     assert r["status"] == "ok" and r["summary"]["passed"] == 3, r

@@ -33,6 +33,9 @@ from .benchmark import (
     score_outcome,
 )
 from .benchmark_fixtures import ensure_office_fixtures
+from .bench_checkout_changes import (  # noqa: F401  (re-exported names)
+    _ATTEMPT_WRITES, _note_attempt_writes, _run_writes, attributed_changes,
+    format_checkout_change_report, paths_this_run_wrote)
 
 
 # ---------------------------------------------------------------------------
@@ -551,106 +554,6 @@ def changed_outside_workspaces(
     return sorted(changed)
 
 
-def paths_this_run_wrote(root: Path | str, *,
-                         since_ts: str) -> Optional[set[str]]:
-    """Paths under ``root`` that this run's own tool trace recorded, or
-    ``None`` when there was no way to look.
-
-    Same source as :func:`_denials_during` -- the audit log -- and the
-    same distinction: an empty window means nobody looked, and reporting
-    an empty SET there would relabel every changed file as somebody
-    else's writing. Returned relative to ``root``, because that is how
-    the fingerprint is keyed; comparing absolute against relative would
-    match nothing and quietly attribute the whole diff elsewhere.
-    """
-    try:
-        from delfin.agent import audit_log as _audit
-        base = Path(root).resolve()
-        report = _audit.build_changes_report(
-            since_ts=since_ts or None, workspace=str(base))
-        window = report.get("window") or {}
-        written = report.get("files_written") or []
-        if not window.get("records") and not written:
-            return None
-        out: set[str] = set()
-        for entry in written:
-            raw = str((entry or {}).get("path", "") or "")
-            if not raw:
-                continue
-            try:
-                out.add(str(Path(raw).resolve().relative_to(base)))
-            except (ValueError, OSError):
-                continue        # written outside the checkout
-        return out
-    except Exception:
-        return None
-
-
-def attributed_changes(
-    changed: list[str],
-    written: Optional[set[str]],
-) -> tuple[Optional[list[str]], Optional[list[str]]]:
-    """Split a fingerprint diff into (this run wrote it, nobody here did).
-
-    ``(None, None)`` when ``written`` is ``None``: with no trace to check
-    against, neither column can be filled in honestly.
-    """
-    if written is None:
-        return None, None
-    mine = [p for p in changed if p in written]
-    other = [p for p in changed if p not in written]
-    return mine, other
-
-
-_CHANGE_LIST_CAP = 20
-
-
-def _capped(paths: list[str]) -> list[str]:
-    lines = [f"     {p}" for p in paths[:_CHANGE_LIST_CAP]]
-    if len(paths) > _CHANGE_LIST_CAP:
-        lines.append(f"     … and {len(paths) - _CHANGE_LIST_CAP} more")
-    return lines
-
-
-def format_checkout_change_report(changed: list[str],
-                                  written: Optional[set[str]]) -> str:
-    """What the run may say about a checkout that is not as it was found.
-
-    The diff is a fact about the TREE. Turning it into a sentence about
-    the RUN was the defect: a suite writing into the same checkout put
-    569 files into a warning that named this run as their cause. The two
-    groups are printed apart, and the group the run cannot vouch for says
-    so instead of being counted as its own.
-    """
-    if not changed:
-        return ""
-    mine, other = attributed_changes(changed, written)
-    if mine is None:
-        return "\n".join([
-            f"\n⚠️  {len(changed)} file(s) OUTSIDE the fixture workspaces "
-            f"changed while this run was going — the checkout is not as it "
-            f"was found. This run's own write trace could not be read, so "
-            f"which of them it caused is unknown:",
-            *_capped(changed),
-            "     review with `git status` before trusting the next run.",
-        ])
-    lines: list[str] = []
-    if mine:
-        lines.append(f"\n⚠️  {len(mine)} file(s) this run wrote OUTSIDE the "
-                     f"fixture workspaces — the checkout is not as it was "
-                     f"found:")
-        lines.extend(_capped(mine))
-    if other:
-        lines.append(f"\nℹ️  {len(other)} file(s) changed during this run "
-                     f"that nothing in this run's trace wrote. Another "
-                     f"process writing into the same checkout is "
-                     f"indistinguishable from this run in a size/mtime "
-                     f"diff, so these are not counted against it:")
-        lines.extend(_capped(other))
-    lines.append("     review with `git status` before trusting the next run.")
-    return "\n".join(lines)
-
-
 _fixture_notice_shown = False
 
 
@@ -1020,9 +923,8 @@ def _run_task_once(
         pass
     cost_before = float(getattr(engine, "cost_usd", 0.0) or 0.0)
     t0 = clock()
-    verify_ok: "Optional[bool]" = None
-    verify_output = ""
-    _ws_seen = ""
+    verify_ok = _denials = None     # Optional[bool], Optional[int]
+    verify_output = _ws_seen = ""
     try:
         with _toolchain_on_path(task.task_class), \
                 _PristineWorkspace(learning_home=learning_home):
@@ -1168,13 +1070,15 @@ def _run_task_once(
                     if isinstance(m, dict) and m.get("role") == "assistant")
             except Exception:
                 pass
-            # Inside the guard on purpose: it puts the workspace back on
-            # the way out, so anything the task produced exists only
-            # here. A check that ran afterwards would find the fixture.
+            # Inside the guard on purpose: it puts the workspace back and
+            # drops the scratch home (the attempt's own audit log) on the
+            # way out; a check or count afterwards would find neither.
             if task.verify:
                 verify_ok, verify_output = run_acceptance(
                     task.verify, _ws, root=Path(os.getcwd()),
                     task_id=task.id)
+            _denials = _denials_during(engine, since_ts=_iso(t0))
+            _note_attempt_writes(since_ts=_iso(t0))
     except _SetupFailed as exc:
         # Passed through verbatim: the prefix is what marks the attempt
         # unmeasured, and wrapping it in "_run_once raised" would hide it
@@ -1198,7 +1102,7 @@ def _run_task_once(
         raw, duration_s=t1 - t0, cost_usd=_cost_delta(cost_before, cost_after),
         checkout_root=str(Path(os.getcwd()).resolve()),
     )
-    traj.denials = _denials_during(engine, since_ts=_iso(t0))
+    traj.denials = _denials
     traj.workspace = _ws_seen
     traj.verify_ok = verify_ok
     traj.verify_output = verify_output
@@ -1334,17 +1238,17 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
 
 
 def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:
-    """The environment a setup or acceptance script runs in: the tree
-    under test first on the import path.
+    """The environment a setup or acceptance script runs in: the scrubbed
+    allow-list every agent child gets (``api_client._scrubbed_bash_env``),
+    with the tree under test first on the import path.
 
-    The scripts import delfin -- a setup checks its fixture through the
-    indexer, an acceptance script reads what the agent wrote through the
-    same code the agent used. A bare ``sys.executable`` resolves that
-    import through whatever delfin is INSTALLED for the interpreter,
-    which on a machine with several checkouts is not the one being
-    benchmarked. Observed 2026-09-10: a self-check that passed on the
-    tree failed under the suite, because the child imported an older
-    checkout's indexer and the record it built had no outcome.
+    Scrubbed because an acceptance script may run what the model wrote
+    (``pipeline.py``, ``summary.py``) outside the cage, so a provider key
+    in this process's environment must not reach it. The tree goes first
+    because the scripts import delfin, and a bare ``sys.executable``
+    resolves that through whatever delfin is INSTALLED -- observed
+    2026-09-10: a child imported an older checkout's indexer, and a
+    self-check that passed on the tree failed under the suite.
 
     ``task_id`` is exported as ``DELFIN_BENCH_TASK_ID`` because several
     tasks share one acceptance script and the script cannot otherwise
@@ -1352,11 +1256,11 @@ def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:
     a second argument on purpose: the setup/acceptance contract is
     "exactly one argument", and at least one script
     (``lh_metrics_accept.py``) enforces that. An explicit ``task_id``
-    overrides whatever the parent had; with none, the parent environment
-    passes through unchanged, so a caller that sets the variable itself is
-    honoured rather than overruled.
+    overrides whatever the parent had; with none, a parent's value passes
+    (``DELFIN_`` is on the allow-list), honoured rather than overruled.
     """
-    env = dict(os.environ)
+    from .api_client import _scrubbed_bash_env
+    env = _scrubbed_bash_env()
     base = str(Path(root).resolve() if root else Path(os.getcwd()).resolve())
     prior = env.get("PYTHONPATH", "")
     parts = [base] + [p for p in prior.split(os.pathsep) if p and p != base]
@@ -1773,6 +1677,25 @@ def _run_suite_locked(
         _before = {}
 
     out: list[BenchmarkResult] = []
+    _attempts: list[set[str]] = []
+    _token = _ATTEMPT_WRITES.set(_attempts)
+    try:
+        _run_tasks(tasks, out, model=model, backend=backend,
+                   provider=provider, profile_name=profile_name,
+                   engine_factory=engine_factory, max_tokens=max_tokens,
+                   repeats=repeats, progress=progress,
+                   on_replicate=on_replicate, run_once=run_once,
+                   learning_home=learning_home)
+    finally:
+        _ATTEMPT_WRITES.reset(_token)
+    _report_checkout_changes(_root, _before, _started_ts, _attempts)
+    return out
+
+
+def _run_tasks(tasks, out, *, model, backend, provider, profile_name,
+               engine_factory, max_tokens, repeats, progress, on_replicate,
+               run_once, learning_home) -> None:
+    """Every task of the suite, appended to ``out`` as it is scored."""
     for task in tasks:
         per_task_replicate: Callable[..., None] | None = (
             (lambda t: (lambda i, r: on_replicate(t, i, r)))(task)
@@ -1794,20 +1717,25 @@ def _run_suite_locked(
             except Exception:
                 pass  # best-effort progress reporting
 
-    # Say what the run changed outside the directories it may change. The
-    # fixture guard restores those three; everything else the agent touches
-    # persists, and a run that quietly rewrites a test file leaves the next
-    # measurement starting from a different tree than the last.
+
+def _report_checkout_changes(_root: Path, _before: dict, _started_ts: str,
+                             attempts: list[set[str]]) -> None:
+    """Say what the run changed outside the directories it may change.
+
+    The fixture guard restores those three; everything else the agent
+    touches persists, and a run that quietly rewrites a test file leaves
+    the next measurement starting from a different tree than the last.
+    """
     try:
         _changed = changed_outside_workspaces(_root, _before) if _before else []
     except Exception:
         _changed = []
     if _changed:
-        _written = paths_this_run_wrote(_root, since_ts=_started_ts)
+        _written = _run_writes(
+            paths_this_run_wrote(_root, since_ts=_started_ts), attempts)
         _report = format_checkout_change_report(_changed, _written)
         if _report:
             print(_report)
-    return out
 
 
 # ---------------------------------------------------------------------------
