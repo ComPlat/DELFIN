@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
-from delfin.define import TEMPLATE as CONTROL_TEMPLATE
+from delfin.define import OLD_TEMPLATE as CONTROL_TEMPLATE  # missing-key defaults: define.OLD_TEMPLATE
 
 from delfin.common.logging import get_logger
 
@@ -290,7 +290,7 @@ def _parse_sequence_block(lines: List[str], start_idx: int) -> Tuple[Dict[str, A
 
 
 def _load_template_defaults() -> Dict[str, Any]:
-    """Parse define.py TEMPLATE and cache defaults for missing CONTROL keys."""
+    """Parse CONTROL_TEMPLATE (define.OLD_TEMPLATE); cache missing-key defaults."""
     global _TEMPLATE_DEFAULTS_CACHE
     if _TEMPLATE_DEFAULTS_CACHE is None:
         parsed = _parse_control_file("<template>", keep_steps_literal=True, content=CONTROL_TEMPLATE)
