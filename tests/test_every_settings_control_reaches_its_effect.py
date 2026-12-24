@@ -173,10 +173,12 @@ def test_reload_reloads_the_agent_section(tab):
 def test_setup_cluster_keeps_the_office_folder(tab):
     built = tab()
     office = _stored(built)["paths"]["office_dir"]
+    running = set(threading.enumerate())
     built.control("setup_bwunicluster_btn").click()
-    for thread in list(threading.enumerate()):
-        if thread is not threading.current_thread() and thread.daemon:
-            thread.join(timeout=30)
+    # Only the thread the press started: other tests leave daemon threads
+    # (egress proxies) that never end, and joining each cost 30 s.
+    for thread in set(threading.enumerate()) - running:
+        thread.join(timeout=30)
     paths = _stored(built)["paths"]
     assert paths["office_dir"] == office and office
     assert paths["calculations_dir"].endswith("seed/calc")
