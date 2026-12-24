@@ -346,6 +346,23 @@ def test_a_value_never_reaches_over_a_line_end():
     assert "multiplicity_global_opt=---" not in sf.only_global_optimisation(TEMPLATE, site)
 
 
+def test_any_empty_key_is_empty_whatever_line_follows():
+    # Not only a row of dashes: every "key=" without a value read the next
+    # line, a normal key=value line included, because \s matches the line end.
+    for after in ("solvent=water", "------", "8"):
+        text = f"charge=\n{after}\nPAL=\n{after}\nmaxcore=\n{after}\n"
+        assert sf._value_of(text, "charge") == "", after
+        assert sf.resources_a_reader_of_the_control_sees(text) == \
+            sf.resources_a_reader_of_the_control_sees(""), after
+        # an emptied charge is still filled from the SMILES
+        assert sf._needs_smiles_charge(text, {}) is True, after
+        from delfin.dashboard.input_processing import parse_resource_settings
+        assert parse_resource_settings(text) == (None, None), after
+    for good in ("charge=2\nsolvent=water\n", "  charge = 2 \nx=1\n"):
+        assert sf._value_of(good, "charge") == "2"
+        assert sf._needs_smiles_charge(good, {}) is False
+
+
 def test_the_control_is_whole_for_every_calculation(tab):
     # User, 24.12.2026: "einfach immer wie das erste" -- the CONTROL text
     # stands open for every calculation, with no Edit CONTROL.txt button.

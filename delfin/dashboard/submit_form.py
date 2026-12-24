@@ -454,7 +454,7 @@ def _needs_smiles_charge(control_content, extras):
     if charge_extra is not None:
         v = charge_extra.strip()
         return not v or v == '[CHARGE]'
-    m = re.search(r'(?m)^charge\s*=\s*(.*)$', control_content, re.IGNORECASE)
+    m = re.search(_VALUE_LINE.format(key='charge'), control_content, re.IGNORECASE | re.MULTILINE)
     if not m:
         return True
     val = m.group(1).strip()

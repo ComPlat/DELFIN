@@ -353,8 +353,8 @@ def parse_resource_settings(control_text):
 
     Returns ``(pal, maxcore)`` as ints or *None* if not found.
     """
-    pal_match = re.search(r'^\s*PAL\s*=\s*(\d+)', control_text, flags=re.MULTILINE)
-    maxcore_match = re.search(r'^\s*maxcore\s*=\s*(\d+)', control_text, flags=re.MULTILINE)
+    pal_match = re.search(r'^[ \t]*PAL[ \t]*=[ \t]*(\d+)', control_text, flags=re.MULTILINE)
+    maxcore_match = re.search(r'^[ \t]*maxcore[ \t]*=[ \t]*(\d+)', control_text, flags=re.MULTILINE)
     pal = int(pal_match.group(1)) if pal_match else None
     maxcore = int(maxcore_match.group(1)) if maxcore_match else None
     return pal, maxcore
