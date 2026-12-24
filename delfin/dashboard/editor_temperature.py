@@ -60,7 +60,11 @@ def priced_here(state: Dict[str, Any], here: str) -> bool:
 
 
 def priced_by(state: Dict[str, Any], here: str) -> str:
-    """What priced the structure on screen at that T; '' when nothing did."""
+    """What priced the structure on screen at that T, or the mechanism strip
+    while it shows free energies (:mod:`editor_mechanism`); '' when nothing
+    did."""
+    if state.get('mechanism_reads_T'):
+        return 'the free energies of the mechanism'
     if not priced_here(state, here):
         return ''
     return str(state.get('temperature_priced_by') or _SADDLE_PRICE)

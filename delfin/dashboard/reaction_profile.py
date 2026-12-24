@@ -57,7 +57,8 @@ def _drawable(points: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def figure(points: Sequence[Dict[str, Any]], *, level: str,
            title: str = '', ceiling: Optional[float] = None,
-           ceiling_label: str = '', missing: Sequence[str] = ()):
+           ceiling_label: str = '', missing: Sequence[str] = (),
+           figsize: Optional[Sequence[float]] = None):
     """The profile as a matplotlib figure.
 
     *points* are what :func:`reaction_graph.profile` returns: dicts with
@@ -68,7 +69,7 @@ def figure(points: Sequence[Dict[str, Any]], *, level: str,
     """
     from matplotlib.figure import Figure
 
-    fig = Figure(figsize=_FIGSIZE, dpi=_DPI)
+    fig = Figure(figsize=tuple(figsize or _FIGSIZE), dpi=_DPI)
     fig.set_facecolor('white')
     ax = fig.add_subplot(111)
 

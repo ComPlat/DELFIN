@@ -49,6 +49,7 @@ from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
 from . import editor_download as _editor_download, editor_text as _text
 from . import editor_modes as _modes, push_ts as _push_ts
+from . import editor_mechanism as _mech
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -3139,7 +3140,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: the mode, and nothing else on the row -- the group fits on its line
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
-    submit_map = _map_panel.MapPanel()
+    submit_map, submit_mech = _map_panel.MapPanel(), _mech.MechanismStrip()
     submit_modes = _modes.ModesPanel()  # every mode + IR, after a Hessian
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
@@ -3457,7 +3458,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall, submit_map.panel, submit_modes.panel,
+            submit_gfn_wall, submit_mech.panel, submit_map.panel, submit_modes.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -11626,7 +11627,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         that action.
         """
         return {
-            **_marks.kept(state),     # marking is an action, so Undo takes it
+            **_mech.kept(state),      # marks, mechanism: actions Undo takes
             'bond_edits': dict(state.get('bond_edits') or {}),
             'hand_bonds': dict(state.get('hand_bonds') or {}),
             # The arrows hung on atoms.  They are drawn on the structure, they
@@ -11931,7 +11932,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # instead of being forced.
         state['scan_ends'] = entry.get('scan_ends')
         state['scan_push'] = entry.get('scan_push')
-        _marks.put_back(state, entry)
+        _mech.put_back(state, entry)
         state['saddle_start_wish'] = entry.get('saddle_start') or 'here'
         # And the walk that made them, with the picture of it and whether the
         # points are still this structure's -- see :func:`_structure_marks`.
@@ -15432,7 +15433,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     kept = xyz_document(rows, f'Optimised to {said["name"]}')
                     _write_coords(kept)
                     _note_the_saddle(
-                        kept, found.get('imaginary'),
+                        kept, found.get('imaginary'), proof=ends,
                         first_order=said['first_order'])
                     lines.append('It is in the box; Undo takes it back.')
                     lines.extend(_the_mode_is_offered(found.get('imaginary')))
@@ -15558,7 +15559,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             f'from {where}. Says whether what it reached is one.')
         _show_the_temperature()     # a press that read T has ended
 
-    def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search'):
+    def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search',
+                         proof=None):
         """Write down that this structure has modes going the wrong way.
 
         Said by whichever search found it -- the press, the chain, the climb --
@@ -15614,23 +15616,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         else:
             state['saddle_found'] = {'xyz': xyz, 'order': order,
                                      'modes': modes}
-            # And the search hears about it.  One mode going the wrong way is
-            # a transition state, which is an extremum of the surface and
-            # belongs in the list beside the minima.  Without an energy: none
-            # is in hand where a search reports what it reached, and pricing
-            # it here would be a single point nobody asked for.  So it is
-            # listed as what it is and carries no number, rather than
-            # borrowing one that is about something else.
+            # And the search hears about it: a transition state is an extremum
+            # beside the minima, without an energy (none is in hand here); the
+            # mechanism joins it to two minima only by *proof*.
             if order == 1:
-                _keep_a_point(xyz, None, 'transition state', by)
+                _keep_a_point(xyz, None, 'transition state', by, proof)
         _refresh_saddle_controls()
 
-    def _a_saddle_is_here(xyz, shape, by):
+    def _a_saddle_is_here(xyz, shape, by, proof=None):
         """Note a saddle the way the three searches do, for the routes that
         reach one otherwise ("What is it?", the band); the lines naming its
         mode presses, which are then on screen."""
         first = _saddle.verdict(shape, '', advise=False)['first_order']
-        _note_the_saddle(xyz, shape, first_order=first, by=by)
+        _note_the_saddle(xyz, shape, first_order=first, by=by, proof=proof)
         return _the_mode_is_offered(shape)
 
     def _the_mode_is_offered(shape):
@@ -16199,10 +16197,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 '' if can_run and len(ways) > 1 else 'none')
             submit_path_from_btn.layout.display = (
                 '' if _gfn.is_gfn_method(chosen) else 'none')
-            # Which half of the gesture is next.  A mark that is waiting for
-            # its partner is a different press from one that has none, and a
-            # button reading the same in both states is what made this look
-            # like a press that does nothing.
+            # Which half of the gesture is next: a mark waiting for its partner
+            # is a different press from one that has none.
             submit_path_from_btn.description = (
                 'Clear the marks'
                 if state.get('path_from') and state.get('path_to')
@@ -16210,6 +16206,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 else 'Mark the beginning')
             _marks.refresh(submit_mark_show_btn, state, _current_xyz(),
                            _gfn.is_gfn_method(chosen))
+            submit_mech.refresh()
             _show_the_temperature()
             # And what there is to do with a saddle, which exists exactly when
             # a search has found one and the box still holds it.  Not "when a
@@ -16690,7 +16687,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         except Exception:                          # noqa: BLE001  a guess only
             return False
 
-    def _keep_a_point(xyz, energy, kind, how):
+    def _keep_a_point(xyz, energy, kind, how, proof=None):
         """Remember a stationary point this question has been through.
 
         Extrema and nothing else -- "only minimum TS, no in-between things, so
@@ -16711,6 +16708,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         here = _structure_fingerprint(xyz or '')
         if not rows or not here:
             return
+        submit_mech.note(xyz, kind, proof)
         try:
             value = None if energy is None else float(energy)
         except (TypeError, ValueError):
@@ -17614,7 +17612,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # saddle reached by hand offers exactly what a saddle
                     # reached by pressing offers.  This is also the write that
                     # a host does not redraw -- see :func:`_note_the_saddle`.
-                    _note_the_saddle(kept, got.get('imaginary'))
+                    _note_the_saddle(kept, got.get('imaginary'), proof=ends)
                 # The module's own sentence, whichever rung ended the press:
                 # it is the one that knows which searches were tried, what
                 # each reached and whether the mode it found is the contact
@@ -17811,7 +17809,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _temperature.note_priced(state, kept, warm)
                     _write_coords(kept)
                     _note_the_saddle(
-                        kept, found.get('imaginary'),
+                        kept, found.get('imaginary'), proof=joins,
                         first_order=said['first_order'])
                     lines.append('It is in the box; Undo takes it back.')
                     lines.extend(_the_mode_is_offered(found.get('imaginary')))
@@ -17947,7 +17945,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         band = xyz_document(*kept)
                         _temperature.note_priced(state, band, warm)
                         lines += _a_saddle_is_here(
-                            band, found.get('imaginary'), 'the band')
+                            band, found.get('imaginary'), 'the band', joins)
                 _set_mol_status(*lines)
 
             schedule_ui_update(_done)
@@ -20821,6 +20819,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         claim=_claim_the_frame_run, payload=_frame_payload, current=_frame_run_is_current,
         channel=submit_gfn_frame, stop=_stop_the_mode, start=lambda: (
             _ensure_manip_bootstrap(), schedule_ui_update(_install_gfn_frame_watcher)))
+    submit_mech.wire(**submit_map.hooks, remember=_remember, run_js=ctx.run_js,
+                     temperature=submit_temperature, controls=_refresh_saddle_controls)
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)

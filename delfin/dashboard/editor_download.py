@@ -15,8 +15,9 @@ _SAVED = '<span style="color:#388e3c;">Saved to downloads</span>'
 _NOTHING = '<span style="color:#d32f2f;">No XYZ to download</span>'
 
 
-def download_script(text: str) -> str:
-    """The JavaScript that saves *text* as delfin_structure_<local time>.xyz.
+def download_script(text: str, stem: str = 'delfin_structure',
+                    ext: str = 'xyz', mime: str = 'chemical/x-xyz') -> str:
+    """The JavaScript that saves *text* as <stem>_<local time>.<ext>.
 
     The name carries the local time to the second, so two downloads of two
     states of the same molecule do not overwrite each other.
@@ -28,10 +29,10 @@ def download_script(text: str) -> str:
         f"const text={json.dumps(text)};"
         "const d=new Date();"
         "const p=function(n){return String(n).padStart(2,'0');};"
-        "const name='delfin_structure_'+d.getFullYear()+p(d.getMonth()+1)"
+        f"const name='{stem}_'+d.getFullYear()+p(d.getMonth()+1)"
         "+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())"
-        "+p(d.getSeconds())+'.xyz';"
-        "const blob=new Blob([text],{type:'chemical/x-xyz'});"
+        f"+p(d.getSeconds())+'.{ext}';"
+        f"const blob=new Blob([text],{{type:'{mime}'}});"
         "const url=URL.createObjectURL(blob);"
         "const a=document.createElement('a');"
         "a.href=url;a.download=name;a.style.display='none';"
