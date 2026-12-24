@@ -186,6 +186,21 @@ def test_cr_quota_rules_of_the_generator():
     assert set(keep2) == {"A|B"}
 
 
+def test_cr_loosen_only_rule_never_tightens_a_builtin_threshold(monkeypatch):
+    monkeypatch.setattr(GEN, "HARD_RULE", "loosen-only")
+    vals2, keep2 = GEN._gate_floor_table({"B|B": 1.2, "C|C": 1.0}, {"B|B": GEN.FLOOR_N_BIG, "C|C": 5},
+                                         {"B|B": 1.1, "C|C": 1.1})
+    assert vals2 == {"C|C": 1.0} and set(keep2) == {"B|B"}       # a higher floor is kept whatever n
+    wide = sorted([60.0] * 1000)
+    assert GEN._twist_window("enone", wide, {"enone": 88.0})[0] is None       # stricter -> kept
+    assert GEN._twist_window("enone", sorted([89.5] * 1000), {"enone": 88.0})[0] == GEN.TWIST_BOUND
+    T = {}
+    GEN._quota_table(T, "methyl_angle_tol", "r", 0, sorted([5.0] * 1000), True, 1)
+    assert T["methyl_angle_tol"]["values"] == {} and "*" in T["methyl_angle_tol"]["keep"]
+    GEN._quota_table(T, "methyl_angle_tol", "r", 0, sorted([40.0] * 1000), True, 1)
+    assert T["methyl_angle_tol"]["values"] == {"*": 40.0}
+
+
 def test_cr_generator_refuses_to_run_with_the_switch_on(tmp_path):
     os.environ[CR.SWITCH] = "1"
     with pytest.raises(SystemExit):

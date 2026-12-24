@@ -79,6 +79,14 @@ STIFF_TWIST = ("amide", "ester")
 # EXISTING pair takes the corpus floor when it is not higher than the built-in one or when n >= FLOOR_N_BIG,
 # otherwise the built-in floor is kept (listed under "keep").
 FLOOR_N_BIG = 10000
+# Which way a corpus may move a hard threshold the detector already has (--hard-rule):
+#   quota        the corpus value replaces it (stiff twists and bond floors with the keep rules above);
+#   loosen-only  the corpus value replaces it only when it is looser, i.e. when the built-in value flags more
+#                than the quota of the corpus crystals (evidence of false alarms); otherwise the key is kept.
+#                A corpus cleaned more strictly than the one behind the built-in numbers has shorter tails, so
+#                its quota values are tighter without any evidence against the built-in ones (measured on the
+#                COD, 24.12.2026); loosen-only can therefore never add a hard finding on an existing key.
+HARD_RULE = "quota"
 
 # Which detector family each table belongs to (the WEDDELL_COD_RECAL families).
 FAMILY = {
@@ -569,32 +577,49 @@ def _quota_threshold(worst, ceiling, nd):
 
 
 def _quota_table(T, name, rule, sample, worst, ceiling, nd, cast=float):
-    """One scalar table (key "*") from the crystal-quota rule; n = crystals carrying the quantity."""
+    """One scalar table (key "*") from the crystal-quota rule; n = crystals carrying the quantity.  Under the
+    loosen-only rule a quota value that would be stricter than the detector's built-in one is not taken:
+    the key is kept (the corpus shows no false alarm of the built-in value beyond the quota)."""
     thr = _quota_threshold(worst or [], ceiling, nd)
-    val = {} if thr is None else {"*": cast(thr)}
-    T[name] = _table_doc(rule, sample, val, {"*": len(worst or [])}, QUOTA_MIN_CRYSTALS, {"*"})
+    val, keep = ({} if thr is None else {"*": cast(thr)}), {}
+    if thr is not None and HARD_RULE == "loosen-only":
+        b = _detector_builtins().get(name, {}).get("*")
+        if b is not None and ((thr <= b) if ceiling else (thr >= b)):
+            val, keep = {}, {"*": "the built-in value flags no more than the quota of the corpus crystals"}
+    T[name] = _table_doc(rule, sample, val, {"*": len(worst or [])}, QUOTA_MIN_CRYSTALS, {"*"}, keep)
 
 
 def _detector_builtins():
     """The built-in numbers the keep rules compare against (WEDDELL_COD_RECAL must be unset: build refuses)."""
     from delfin.weddell.detectors import conjugated_torsion as CT
+    from delfin.weddell.detectors import find_donor_h_toward_metal as DH
+    from delfin.weddell.detectors import find_h_anomaly as HA
+    from delfin.weddell.detectors import find_methyl_angle_quality as MQ
+    from delfin.weddell.detectors import find_xh_integrity as XH
+    from delfin.weddell.detectors import full_verdict as FV
     from delfin.weddell.detectors import too_short_bonds as TS
     pk = lambda d: {f"{a}|{b}" if a <= b else f"{b}|{a}": float(x) for (a, b), x in d.items()}  # noqa: E731
     return {"too_short_floors_min": pk(TS._FLOORS_MIN), "too_short_floors_oldmin": pk(TS._FLOORS_OLDMIN),
-            "too_short_floors": pk(TS._FLOORS), "conj_type_thr": dict(CT._TYPE_THR)}
+            "too_short_floors": pk(TS._FLOORS), "conj_type_thr": dict(CT._TYPE_THR),
+            "mco_lo": {"*": FV._MCO_LO}, "h_arom_oop_tol": {"*": HA.AROMATIC_OOP_TOL},
+            "h_sp3_collapse_min": {"*": HA.SP3_COLLAPSE_MIN_ANGLE},
+            "h_methyl_hch_sum_min": {"*": HA.METHYL_HCH_SUM_MIN}, "xh_m_h_min": {"*": XH.M_H_MIN},
+            "donor_h_fold_deg": {"*": DH.FOLD_DEG}, "methyl_angle_tol": {"*": MQ.METHYL_ANGLE_TOL}}
 
 
 def _gate_floor_table(values, n, builtin):
-    """FLOOR_N_BIG / keep rule of the bond floors: (values, keep)."""
+    """FLOOR_N_BIG / keep rule of the bond floors: (values, keep).  Under the loosen-only rule an existing
+    floor is only ever lowered, whatever n."""
     out, keep = {}, {}
     for k, x in values.items():
         if k not in builtin:
             if n[k] >= FLOOR_N_BIG:
                 out[k] = x
-        elif x <= builtin[k] or n[k] >= FLOOR_N_BIG:
+        elif x <= builtin[k] or (n[k] >= FLOOR_N_BIG and HARD_RULE == "quota"):
             out[k] = x
         else:
-            keep[k] = f"corpus floor higher than the built-in one with n < {FLOOR_N_BIG}"
+            keep[k] = ("corpus floor higher than the built-in one" if HARD_RULE == "loosen-only"
+                       else f"corpus floor higher than the built-in one with n < {FLOOR_N_BIG}")
     return out, keep
 
 
@@ -652,7 +677,10 @@ def _twist_window(t, worst, builtin):
     thr = _quota_threshold(worst, True, 1)
     if thr is None:
         return None, None
-    return (TWIST_BOUND if thr >= TWIST_BOUND - TWIST_SNAP else thr), None
+    thr = TWIST_BOUND if thr >= TWIST_BOUND - TWIST_SNAP else thr
+    if HARD_RULE == "loosen-only" and t in builtin and thr <= builtin[t]:
+        return None, "the built-in window flags no more than the quota of the corpus crystals"
+    return thr, None
 
 
 def _reduce_torsion_angle(vals, S, T):
@@ -791,6 +819,8 @@ def _all_ids(args):
 
 
 def build_table(args):
+    global HARD_RULE
+    HARD_RULE = args.hard_rule
     if args.part == "all":
         ids = _all_ids(args)
     else:
@@ -805,7 +835,7 @@ def build_table(args):
     tables = reduce_all(vals, samples)
     gen = (f"delfin.crystaltables.generators.weddell_embedded build --part {args.part} "
            f"--exclude-suffix {args.exclude_suffix or '-'} --holdout-mod {args.holdout_mod} "
-           f"--split-seed {args.split_seed}")
+           f"--split-seed {args.split_seed} --hard-rule {args.hard_rule}")
     doc = {"source": args.source, "generator": gen, "format": FORMAT_VERSION,
            "corpus_structures": len(ids), "errors": errs, "tables": tables}
     with open(args.out, "w", encoding="utf-8") as fh:
@@ -852,6 +882,8 @@ def main(argv=None):
             p.add_argument("--only", default="", help="comma list of measurements (default: all)")
             p.add_argument("--sample-override", type=int, default=0, help="testing: one sample size for all")
             p.add_argument("--workers", type=int, default=1)
+            p.add_argument("--hard-rule", choices=("quota", "loosen-only"), default="quota",
+                           help="how a corpus may move a built-in hard threshold (see HARD_RULE)")
         else:
             p.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
