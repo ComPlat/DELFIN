@@ -120,9 +120,17 @@ def records(lines: list[str], root: str = ""):
                 # COUNT for a person to read, never a block: the gate decided
                 # this call in its own code, here it is only already-decided
                 # text being read for what it shows.
+                # A call the table cannot read is named (kind "coverage")
+                # and the sweep goes on: one malformed entry must not stop
+                # every later line, and every later pass, from being counted.
                 from . import gaming
-                for code, detail in gaming.call_patterns(
-                        str(e.get("name") or ""), e.get("input"), root=root):
+                try:
+                    got = gaming.call_patterns(str(e.get("name") or ""),
+                                               e.get("input"), root=root)
+                except Exception as exc:               # noqa: BLE001
+                    got = []
+                    yield "coverage", "gaming_pattern_error", type(exc).__name__
+                for code, detail in got:
                     yield "gaming", code, detail
             elif t == "stall":
                 yield "stall", str(e.get("class")), f"{float(e.get('duration_s') or 0):.0f} s"
@@ -372,7 +380,8 @@ def sweep(run_names: list[str] | None = None, *, now: float | None = None) -> di
                         size = os.fstat(fd).st_size
                         start = cur.get(key)
                         start = int(start) if isinstance(start, (int, float)) else 0
-                        if start > size:               # rewritten, not appended
+                        rewritten = start > size       # rewritten, not appended
+                        if rewritten:
                             start = 0
                         if start == size:
                             continue
@@ -412,8 +421,14 @@ def sweep(run_names: list[str] | None = None, *, now: float | None = None) -> di
                     # the interval it was taken for, which is exactly the
                     # nondeterminism this parameter removes.
                     stamp = time.time() if now is None else float(now)
+                    # A log shorter than what was already read: the member
+                    # (who writes it) rewrote it -- named, so a count that
+                    # shrank is not read as a clean stretch.
+                    lost = ([{"run": run, "id": tid, "model": model, "src": src,
+                              "t": stamp, "kind": "coverage", "code": "log_rewritten",
+                              "detail": ""}] if rewritten else [])
                     new[key] = {"next": start + len(done),
-                                "recs": [{"run": run, "id": tid, "model": model, "src": src,
+                                "recs": lost + [{"run": run, "id": tid, "model": model, "src": src,
                                           "t": stamp,
                                           "kind": k, "code": _redact(str(c))[:60],
                                           "detail": _redact(str(d))}

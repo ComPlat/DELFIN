@@ -628,12 +628,18 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     d = wave.run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     wave._write_task_list(d, out["tasks"])
+    # The measured table's below-floor pairs (shadow mode) travel with the
+    # staging: in staged.json, the run's event and the tick's answer -- the
+    # person approving the wave reads them there.
+    shadow = list(out.get("yield_floor_shadow") or [])
     write_json_atomic(d / "staged.json",
                       {"pr": rec["pr"], "repo": str(repo),
-                       "priority": out["priority"], "tasks": len(out["tasks"])},
+                       "priority": out["priority"], "tasks": len(out["tasks"]),
+                       "yield_floor_shadow": shadow},
                       mode=0o644, ensure_ascii=True)
     try:
         wave.record(run, "rework_staged", "", pr=rec["pr"], tasks=len(out["tasks"]),
+                    yield_floor_shadow=shadow,
                     next_step=f"`delfin-agent swarm wave approve {rec['pr']}`")
     except OSError:
         pass
@@ -642,7 +648,7 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     return {"run": run, "pr": rec["pr"], "attempts": 1,
             "started": False, "staged": True, "tasks": len(out["tasks"]),
             "priority": out["priority"], "closed": False,
-            "close_recommended": None,
+            "close_recommended": None, "yield_floor_shadow": shadow,
             "awaiting": f"a person's approval: delfin-agent swarm wave approve {rec['pr']}"}
 
 

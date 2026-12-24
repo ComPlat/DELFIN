@@ -23,9 +23,10 @@ What the table holds, per role and model:
   a row; a lander's self-check hold waits for a person and decides nothing.
   The member's ``outcome_t`` is the stamp of that deciding event. Counted by
   ``review_recall.first_pass_yield`` (fails closed on a bad row);
-* ``gaming``  — :mod:`.gaming` counts per run and member, joined to THAT
-  member's role before they are summed (a model serving two roles does not
-  lend one role's count to the other);
+* ``gaming``  — :mod:`.gaming` counts per run and member, selected by their
+  own stamps (not by the yield population) and joined to THAT member's role
+  before they are summed (a model serving two roles does not lend one
+  role's count to the other); report-file prevalence is ``gaming_files``;
 * ``escapes`` — harness review records (``weakness_sources.review_records``)
   whose verdicts hold a REWORK. Both landing routes join through recorded
   identities: ``wave/<run>-<tid>`` (``land.py`` opens one PR per member)
@@ -72,6 +73,14 @@ WINDOW_S = 7 * 86400.0
 #: A run whose event log is larger than this is not read by a build (named in
 #: coverage): the explicit bound on what one rebuild may read per run.
 EVENTS_CAP = 64 << 20
+#: The total event-log bytes one build may read, newest runs first; the runs
+#: past it are named in coverage (``runs_over_read_budget``). The first run
+#: is always read (it is under :data:`EVENTS_CAP`).
+EVENTS_BUDGET = 256 << 20
+#: How long the compose-time yield read is reused: every roster a tick
+#: composes reads the same window, so one tick reads the event logs once.
+YIELD_TTL_S = 300.0
+_YIELD_CACHE: dict = {}
 
 #: Tick events that say a member's delivery fell short.
 FELL_SHORT = frozenset({
@@ -106,8 +115,9 @@ def table_path() -> Path:
 def _runs(runs: list[str] | None, since: float | None, cov: dict) -> list[str]:
     """The named runs, or every run whose event log changed since ``since``
     (a run with no event written since then holds no outcome in the window),
-    minus runs over :data:`EVENTS_CAP` (counted in ``cov``)."""
-    out = []
+    minus runs over :data:`EVENTS_CAP` and, newest first, the runs past
+    :data:`EVENTS_BUDGET` in total (both counted in ``cov``)."""
+    out, seen = [], []
     for run in (list(runs) if runs else wave.runs()):
         try:
             st = (wave.run_dir(run) / "events.jsonl").stat()
@@ -120,6 +130,13 @@ def _runs(runs: list[str] | None, since: float | None, cov: dict) -> list[str]:
         if st.st_size > EVENTS_CAP:
             cov["runs_over_events_cap"] = cov.get("runs_over_events_cap", 0) + 1
             continue
+        seen.append((-st.st_mtime, run, st.st_size))
+    spent = 0
+    for _t, run, size in sorted(seen):
+        if spent and spent + size > EVENTS_BUDGET:
+            cov["runs_over_read_budget"] = cov.get("runs_over_read_budget", 0) + 1
+            continue
+        spent += size
         out.append(run)
     return out
 
@@ -218,42 +235,76 @@ def yield_table(runs: list[str] | None = None, *, since: float | None = None) ->
     return _yields(members(runs, since=since))
 
 
+def _window_yields() -> dict:
+    """The compose-time yield over the last :data:`WINDOW_S`, reused for
+    :data:`YIELD_TTL_S` per waves root: ten rosters composed on one tick
+    read the event logs once, not ten times."""
+    key = str(wave.root())
+    now = time.time()
+    hit = _YIELD_CACHE.get(key)
+    if hit and now - hit[0] < YIELD_TTL_S:
+        return hit[1]
+    y = yield_table(since=now - WINDOW_S)
+    _YIELD_CACHE.clear()
+    _YIELD_CACHE[key] = (now, y)
+    return y
+
+
 def _key(role: str, model: str) -> str:
     return f"{role}|{model or 'unknown'}"
 
 
-def _landed_members(branch: str) -> tuple[str, list[str]]:
-    """``(run, [role|model key])`` the review record's branch names, from
-    the recorded run state: ``land/<run>`` is every member of the run,
-    ``wave/<run>-<tid>`` the one member land.py opened it for. ``[]`` when no
-    recorded run owns the branch (``("", [])``)."""
-    from . import inspect
-
-    def agents(run: str) -> dict:
-        try:
-            if not (wave.run_dir(run) / "state.json").is_file():
-                return {}
-            return wave.load_state(run).get("agents") or {}
-        except wave.WaveError:
+def _agents(run: str) -> dict:
+    """The recorded members of ``run`` (``{}`` when no state is recorded)."""
+    try:
+        if not (wave.run_dir(run) / "state.json").is_file():
             return {}
+        return wave.load_state(run).get("agents") or {}
+    except wave.WaveError:
+        return {}
 
-    def key(tid: str, a: dict) -> str:
-        task = (a or {}).get("task") or {}
-        return _key(inspect.role_of(tid, task), str(task.get("model") or ""))
 
+def _member_key(tid: str, a: dict) -> str:
+    from . import inspect
+    task = (a or {}).get("task") or {}
+    return _key(inspect.role_of(tid, task), str(task.get("model") or ""))
+
+
+def _landed_members(rec: dict) -> tuple[str, list[str], str]:
+    """``(run, [role|model key], why_unmatched)`` for one review record.
+
+    A record that names its landing (``run`` and ``member``) is joined on
+    that identity. Otherwise the branch decides: ``land/<run>`` is every
+    member of the run, ``wave/<run>-<tid>`` the one member land.py opened
+    it for. Run names and member ids both hold ``-``, so a ``wave/`` branch
+    can split more than one way (run ``w`` member ``a-zz-land`` and run
+    ``w-a`` member ``zz-land``): every split a recorded run owns is found,
+    and more than one is ``ambiguous`` -- never the first guessed."""
+    branch = str(rec.get("branch") or "")
+    run, tid = str(rec.get("run") or ""), str(rec.get("member") or "")
+    if run and tid:
+        ag = _agents(run)
+        return ((run, [_member_key(tid, ag[tid])], "") if tid in ag
+                else ("", [], "the recorded member is not in its run's state"))
     if branch.startswith("land/"):
         run = branch[len("land/"):]
-        ag = agents(run)
-        return (run, [key(t, a) for t, a in ag.items()]) if ag else ("", [])
+        ag = _agents(run)
+        return ((run, [_member_key(t, a) for t, a in ag.items()], "") if ag
+                else ("", [], "no recorded run owns the branch"))
     if branch.startswith("wave/"):
         rest = branch[len("wave/"):]
+        hits = []
         for i, ch in enumerate(rest):
             if ch == "-":
-                ag = agents(rest[:i])
+                ag = _agents(rest[:i])
                 if rest[i + 1:] in ag:
-                    tid = rest[i + 1:]
-                    return rest[:i], [key(tid, ag[tid])]
-    return "", []
+                    hits.append((rest[:i], rest[i + 1:], ag[rest[i + 1:]]))
+        if len(hits) > 1:
+            return "", [], "ambiguous: " + ", ".join(f"{r}/{t}" for r, t, _a in hits)
+        if hits:
+            r, t, a = hits[0]
+            return r, [_member_key(t, a)], ""
+    return "", [], "no recorded run owns the branch"
 
 
 def escapes(runs: list[str] | None = None, *, since: float | None = None) -> dict:
@@ -262,7 +313,8 @@ def escapes(runs: list[str] | None = None, *, since: float | None = None) -> dic
     an escape: a later MERGE means it was fixed, not that it never escaped.
     ``runs`` keeps only records of those runs.
     Each distinct role|model counts once per record. A record no recorded
-    run owns stays in ``unmatched``, never guessed onto a member."""
+    run owns, or that more than one could own, stays in ``unmatched`` with
+    the reason, never guessed onto a member."""
     from . import weakness_sources
     recs, _bad = weakness_sources.review_records()
     out: dict = {}
@@ -275,12 +327,12 @@ def escapes(runs: list[str] | None = None, *, since: float | None = None) -> dic
         if since is not None and t < since:
             continue
         branch = str(rec.get("branch") or "")
-        run, landed = _landed_members(branch)
+        run, landed, why = _landed_members(rec)
         keys = set(landed)
         if runs and run not in runs:
             continue
         if not keys:
-            unmatched.append({"pr": rec.get("pr"), "branch": branch})
+            unmatched.append({"pr": rec.get("pr"), "branch": branch, "why": why})
             continue
         rework = "REWORK" in [str(v) for v in (rec.get("verdicts") or [])]
         for k in keys:
@@ -297,26 +349,42 @@ def escapes(runs: list[str] | None = None, *, since: float | None = None) -> dic
     return {"per_model_role": out, "unmatched": unmatched}
 
 
-def gaming_by_role(rows: list[dict], since: float | None) -> tuple[dict, dict]:
-    """``({role|model: {code: n}}, gaming population)``: the gaming counts
-    of the rows' members, each joined to its own member's role BEFORE they
-    are summed."""
+def gaming_by_role(runs: list[str] | None,
+                   since: float | None) -> tuple[dict, dict, dict]:
+    """``({role|model: {code: n}}, {role|model: {code: members}}, population)``.
+
+    Gaming is selected by ITS OWN stamps (the fold's days, the report
+    file's change time), not by the yield population: a member that games
+    today counts whether its first delivery was decided last week or not
+    yet. Each member is joined to its own role from its run's recorded
+    state BEFORE the counts are summed; a member no state names is counted
+    in ``gaming_unjoined``. Call events and report-file prevalence stay in
+    separate maps: one encoded report is never two gaming events."""
     from . import gaming
-    runs = sorted({m["run"] for m in rows})
-    if not runs:
-        return {}, gaming.report([])["population"]
     got, cov = gaming.rows(runs, since=since)
     rep = gaming.report(got, runs=runs, since=since, coverage=cov)
-    role_of = {(m["run"], m["id"]): _key(m["role"], m["model"]) for m in rows}
-    out: dict = {}
+    states: dict = {}
+    events: dict = {}
+    files: dict = {}
+    unjoined = 0
     for pm in rep["per_member"]:
-        k = role_of.get((pm["run"], pm["member"]))
-        if k is None:
+        if pm["run"] not in states:
+            states[pm["run"]] = _agents(str(pm["run"]))
+        a = states[pm["run"]].get(pm["member"])
+        if a is None:
+            unjoined += 1
             continue
-        t = out.setdefault(k, {})
+        k = _member_key(pm["member"], a)
+        t = events.setdefault(k, {})
         for code, n in pm["codes"].items():
             t[code] = t.get(code, 0) + n
-    return out, rep["population"]
+        f = files.setdefault(k, {})
+        for code in pm.get("files") or []:
+            f[code] = f.get(code, 0) + 1
+    pop = rep["population"]
+    pop["coverage"] = {**(pop.get("coverage") or {}), "gaming_unjoined": unjoined}
+    return ({k: v for k, v in events.items() if v},
+            {k: v for k, v in files.items() if v}, pop)
 
 
 def build(runs: list[str] | None = None, *, since: float | None = None,
@@ -368,14 +436,15 @@ def build(runs: list[str] | None = None, *, since: float | None = None,
                                 "why": str(exc)[:120]})
 
     esc = escapes(runs, since=since)
-    gam, gam_pop = gaming_by_role(rows, since)
-    for key in esc["per_model_role"]:
+    gam, gam_files, gam_pop = gaming_by_role(runs, since)
+    for key in [*esc["per_model_role"], *gam, *gam_files]:
         cell(key)
     for key, t in per.items():
         role, model = key.split("|", 1)
         y = (yields.get(role) or {}).get(model)
         t["yield"] = y or {"clean": 0, "of": 0, "rate": None, "lower": None}
         t["gaming"] = gam.get(key, {})
+        t["gaming_files"] = gam_files.get(key, {})          # a prevalence
         e = esc["per_model_role"].get(key)
         t["escape_rate"] = ({"escaped": e["escaped"], "of_reviewed": e["reviewed"],
                              "rate": e["escaped"] / e["reviewed"],
@@ -429,7 +498,7 @@ def check_roster(roster: dict, *, floor: float | None = None,
     alias changes, and a year-old pass rate is not today's. The refusal
     names model, role, the measured rate, the lower bound and the denominator.
     """
-    y = yield_table(since=time.time() - WINDOW_S)
+    y = _window_yields()
     floor = float(_setting("role_yield_floor", FLOOR_DEFAULT)) if floor is None else floor
     min_n = int(_setting("role_yield_min_n", MIN_N_DEFAULT)) if min_n is None else min_n
     bad = []
