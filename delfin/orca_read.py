@@ -488,7 +488,18 @@ _GEOMETRY_DONE_PATTERNS = (
     "OPTIMIZATION RUN DONE",
     "THE OPTIMIZATION HAS CONVERGED",
 )
+#: The done patterns that ARE a convergence verdict. ``OPTIMIZATION RUN
+#: DONE`` marks that a pass ended, not what it achieved (manual 6.1.1,
+#: 4.1.12; measured by delfin.reporting.delfin_collector), so an explicit
+#: negative outranks it wherever the two sit in the text.
+_GEOMETRY_DONE_VERDICTS = ("THE OPTIMIZATION HAS CONVERGED",)
 _GEOMETRY_FAILED_PATTERNS = (
+    # Case-folded comparison (see _geometry_converged_text), so these
+    # upper-case phrases also match ORCA's mixed-case warning
+    # "The optimization did not converge but reached the maximum number
+    # of optimization cycles." -- the manual's verdict for a run stopped
+    # at the cycle limit (6.1.1, 4.1.12), which prints INSTEAD of the
+    # converged banner. One list, used by every reader that imports it.
     "OPTIMIZATION DID NOT CONVERGE",
     "FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION",
 )
@@ -496,11 +507,34 @@ _GEOMETRY_FAILED_PATTERNS = (
 
 def _geometry_converged_text(text: str) -> Optional[bool]:
     """Optimization convergence from a bounded tail (delfin.api
-    parse_orca_output semantics: True/False markers, None when absent)."""
-    if any(p in text for p in _GEOMETRY_DONE_PATTERNS):
+    parse_orca_output semantics: True/False markers, None when absent).
+
+    Case-folded: the cycle-limit warning (manual 6.1.1, 4.1.12) is mixed
+    case, and an optimisation stopped at the cycle limit must read as not
+    converged however ORCA spells it.
+
+    The optimiser's verdicts follow the rule delfin.reporting
+    .delfin_collector measures and documents: an explicit negative
+    outranks the phase marker ``OPTIMIZATION RUN DONE`` wherever the two
+    sit (that marker says a pass ended, not what it achieved), and
+    between the two explicit kinds the LAST one decides, because a
+    restarted optimisation prints one verdict per pass. With no explicit
+    verdict but the phase marker present the run is treated as converged
+    -- the behaviour delfin.api and every prior reader had.
+    """
+    up = text.upper()
+
+    def _last(patterns) -> int:
+        return max((up.rfind(p.upper()) for p in patterns), default=-1)
+
+    failed = _last(_GEOMETRY_FAILED_PATTERNS)
+    converged = _last(_GEOMETRY_DONE_VERDICTS)
+    if failed >= 0:
+        return converged > failed
+    if converged >= 0:
         return True
-    if any(p in text for p in _GEOMETRY_FAILED_PATTERNS):
-        return False
+    if _last(_GEOMETRY_DONE_PATTERNS) >= 0:
+        return True   # phase marker only: the established reading
     return None
 
 
