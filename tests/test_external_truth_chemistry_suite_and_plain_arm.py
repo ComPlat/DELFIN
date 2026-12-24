@@ -263,6 +263,11 @@ def test_both_arms_are_measured_with_wilson_and_newcombe_intervals(
 
     root = _subtree_with_chem_workspace(tmp_path)
     monkeypatch.chdir(root)
+    # Machine-independent: the commit field is asserted against a
+    # stubbed get_git_commit_info, not this checkout's live git
+    # state -- the test passes on a git-archive extract or wheel.
+    monkeypatch.setattr("delfin.utils.get_git_commit_info",
+                        lambda: "deadbeef-fedcba")
 
     class _PlainClient:
         """Records what narrow_tool_surface was handed, like the real one."""
@@ -327,7 +332,8 @@ def test_both_arms_are_measured_with_wilson_and_newcombe_intervals(
     assert d["ci95"] == [round(lo, 4), round(hi, 4)]
     assert d["method"] == ab.INTERVAL_METHOD
     assert d["rate"] == 1.0 and d["contains_zero"] is False
-    assert rec["repeats"] == 2 and rec["commit"]
+    assert rec["repeats"] == 2
+    assert rec["commit"] == "deadbeef-fedcba"
     assert "narrow_tool_surface" in rec["plain_arm_switches"]
     assert rec["kind"].startswith("measurement")
     per = t["per_task"]["ext_ethane_rotation_barrier"]
@@ -445,3 +451,38 @@ def test_a_run_with_no_tasks_is_refused(tmp_path, capsys, monkeypatch):
     assert rc == 2
     assert "no external-truth task matches" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_plain_arm_does_not_record_a_narrowing_the_client_cannot_enforce():
+    # Kills the fail-open at bench_chem_external.py:246-251. A client whose
+    # narrow_tool_surface is the product's base-class NO-OP (api_client.py
+    # APIClient: stores nothing, enforced_tool_surface reads back empty)
+    # "takes" the call without raising — but the enforced surface stays
+    # empty, so the plain arm would run the FULL agent while the record
+    # claims a narrowing. The read-back decides: the switch is recorded
+    # only when every denied name is actually enforced afterwards.
+    class _NoOpClient:
+        # the shape of api_client.APIClient: narrow stores nothing,
+        # enforced reads back nothing
+        def narrow_tool_surface(self, allowed=(), denied=()):
+            pass
+
+        def enforced_tool_surface(self):
+            return ((), ())
+
+    class _Loader:
+        skip_external_memory = False
+
+    class _Engine:
+        kit_permissions = None
+        loader = None
+        client = None
+
+    from delfin.agent import bench_chem_external as ext
+    engine = _Engine()
+    engine.client = _NoOpClient()
+    engine.loader = _Loader()
+    took = ext._apply_plain_arm(engine)
+    assert "narrow_tool_surface" not in took, (
+        "the client cannot enforce the denied surface — recording the "
+        "switch claims a narrowing that did not happen")

@@ -366,3 +366,41 @@ def test_the_new_verb_and_flag_exist_on_the_real_parser():
     assert ns.bench_arm == "baseline"
     ns2 = p.parse_args(["bench", "arms", "a.jsonl", "b.jsonl"])
     assert ns2.bench_action == "arms"
+
+
+def test_arms_pair_where_both_files_record_baseline_is_refused(tmp_path, capsys):
+    # Kills the missing arm-pair check at bench_arms.py:322-323. cli_arms
+    # reads each side's recorded arm and prints it, but never COMPARES it:
+    # two runs of the SAME arm with different scores print a win/loss
+    # verdict — exactly the "compare DELFIN against DELFIN" the module
+    # docstring says it exists to prevent. The refusal must fire on the
+    # recorded arms, not the positional labels: both files here record
+    # "baseline", so the pair is not one full and one baseline.
+    full = _write_run(tmp_path, "full", "baseline",
+                      [_rec("t1", True), _rec("t2", True)])
+    base = _write_run(tmp_path, "base", "baseline",
+                      [_rec("t1", False), _rec("t2", False)])
+    rc = agent_cli.main(["bench", "arms", str(full), str(base)])
+    assert rc == 2, (
+        "two baseline-recorded files are not an arm pair — must refuse, "
+        f"got rc={rc}")
+    out = capsys.readouterr()
+    assert "baseline" in out.err and "full" in out.err, (
+        "the refusal must name both recorded arms")
+
+
+def test_arms_pair_swapped_positional_order_is_refused(tmp_path, capsys):
+    # Kills the positional-label trust at bench_arms.py:310-317: when the
+    # baseline-run file is passed FIRST, the recorded arms contradict the
+    # position labels ("settings that differ: run_args.arm: baseline ->
+    # full" printed above a verdict whose labels claim full-minus-baseline).
+    # The refusal must fire on the recorded arms: positions are labels, not
+    # measurements.
+    full = _write_run(tmp_path, "full", "baseline",
+                      [_rec("t1", True), _rec("t2", True)])
+    base = _write_run(tmp_path, "base", "full",
+                      [_rec("t1", False), _rec("t2", False)])
+    rc = agent_cli.main(["bench", "arms", str(full), str(base)])
+    assert rc == 2, (
+        "the recorded arms contradict the positional labels — must refuse, "
+        f"got rc={rc}")

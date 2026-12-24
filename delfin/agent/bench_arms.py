@@ -30,7 +30,7 @@ side: per-arm pass rate with its Wilson interval (the repository's own
 reused from ``bench_ab`` — a rate without an interval is a single number
 presented as a fact.
 
-Usage surface (``install_run_arm`` / ``install_arms_verb``, called from
+Usage surface (``install_run_options`` / ``install_arms_verb``, called from
 ``cli.build_parser``; ``cli_arms`` called from ``cli.cmd_bench``).
 """
 from __future__ import annotations
@@ -148,8 +148,8 @@ def engine_factory_for(
                     "denied tool: " + ", ".join(missing))
         try:
             engine.bench_arm = a
-        except Exception:
-            pass
+        except Exception as _exc:
+            engine._bench_arm_error = str(_exc)
         return engine
 
     return factory
@@ -241,7 +241,7 @@ def install_arms_verb(bench_sub: Any) -> None:
             "interval EXCLUDES zero. The two files must carry the same "
             "instrument digest (same scorer and task pack); a headerless "
             "or armless file is reported as the full arm of the older "
-            "format, a header written before 2026-12-23 says so."),
+            "format; unknown provenance is printed, not refused."),
     )
     p.add_argument("full", help="run file of the full (DELFIN) arm")
     p.add_argument("baseline", help="run file of the baseline arm")
@@ -321,6 +321,16 @@ def cli_arms(args: Any) -> int:
     chk = _bm.provenance_check(full_p, base_p)
     arms = {"full": _arm_of(heads["full"]),
             "baseline": _arm_of(heads["baseline"])}
+    if {arms["full"], arms["baseline"]} != {ARM_FULL, ARM_BASELINE}:
+        print("ERROR: the two files record the same arm "
+              f"(full side recorded {arms['full']!r}, "
+              f"baseline side recorded {arms['baseline']!r}); not an arm pair",
+              file=sys.stderr)
+        return 2
+    if arms["full"] != ARM_FULL or arms["baseline"] != ARM_BASELINE:
+        print("ERROR: the recorded arms contradict the positional labels",
+              file=sys.stderr)
+        return 2
 
     recs = {side: _bm.read_run(paths[side]) for side in ("full", "baseline")}
     stats = {side: arm_stats(recs[side]) for side in ("full", "baseline")}
