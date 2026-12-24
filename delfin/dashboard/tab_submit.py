@@ -1749,7 +1749,7 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         _step('①', 'Molecule'),
         job_name_widget,
-        _plan_row.row,  # the Run plan row: selection / GOAT toggles, one line
+        _plan_row.row,  # the Run plan row: one sentence of what the job does
         # Ketcher's Update (or Fetch it) stands behind the switch it belongs to.
         widgets.HBox([widgets.HTML('<b>Input:</b>'),
                       _editor.submit_input_mode, submit_draw_update_btn],
