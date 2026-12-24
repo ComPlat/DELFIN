@@ -212,7 +212,11 @@ def test_the_score_never_appears_in_findings_and_never_changes_a_verdict(small_t
 
 def test_the_bench_module_is_not_wired_into_any_shipped_path():
     # Step A adds an instrument only: no selection, no SORT FRAMES, no detector reads it.
+    # Other bench modules may have their own switched readers (bench/explain is read by
+    # common/weddell_judge.py behind WEDDELL2_EXPLAIN); this test names the modules of
+    # this step, so it pins exactly what step A promises.
     root = os.path.dirname(sup.HERE)
+    step_a = ("fine_order", "frame_query", "isomer_key2", "crystal_decoys", "stereo_extra")
     hits = []
     for base, _dirs, files in os.walk(os.path.join(root, "delfin")):
         if os.path.join("weddell", "bench") in base:
@@ -221,7 +225,7 @@ def test_the_bench_module_is_not_wired_into_any_shipped_path():
             if f.endswith(".py"):
                 with open(os.path.join(base, f), encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
-                if "weddell.bench" in text or "fine_order" in text or "frame_query" in text:
+                if any(name in text for name in step_a):
                     hits.append(os.path.join(base, f))
     assert hits == []
 
