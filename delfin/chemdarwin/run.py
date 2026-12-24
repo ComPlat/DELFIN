@@ -39,6 +39,7 @@ from pathlib import Path
 
 from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
+from .archive import NicheMap, descriptor_axes
 from .molecule import canonical
 from .oracles import BudgetedOracle
 from .registry import (
@@ -108,12 +109,19 @@ def _accepts_work_root(cls: type) -> bool:
 check_registrations()
 
 
+#: The bin count per archive axis when the caller names none. Defined here,
+#: where the run reads it, and quoted by the command line's help text: the
+#: two said different numbers (the help promised 24, the run used 32), and a
+#: person reading --help got a grid they did not ask for.
+ARCHIVE_BINS_DEFAULT = 32
+
 class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
                  "parents_per_generation", "breed_retries", "seeds",
-                 "work_root", "oracle_options", "operators")
+                 "work_root", "oracle_options", "mode", "archive_axes",
+                 "archive_bins", "operators")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
@@ -121,11 +129,37 @@ class RunConfig:
                  breed_retries: int = 3,
                  work_root: str | Path | None = None,
                  oracle_options: dict | None = None,
+                 mode: str = "ga",
+                 archive_axes: list[str] | None = None,
+                 archive_bins: int | list[int] | None = None,
                  operators: list[str] | None = None) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
+        # "ga" (the shipped loop, unchanged) or "archive": same RNG, same
+        # budget meter, same oracle wrapper, same record -- what differs is
+        # WHERE parents are drawn from (the niche map's elites, so an
+        # under-filled region's neighbours keep parenting) and WHAT the
+        # record gains (the map). See delfin/chemdarwin/archive.py.
+        if mode not in ("ga", "archive"):
+            raise ValueError(
+                f"unknown run mode {mode!r}; the shipped modes are "
+                f"'ga' and 'archive'")
+        self.mode = mode
+        # Descriptor axes and bin counts for archive mode. Defaults chosen
+        # for the shipped operator set (heavy-atom count separates the
+        # reachable molecules; the paper's own descriptors are masses and
+        # logP-like axes -- any named axis of `descriptor_axes` works).
+        # 32 cells of one heavy atom each spans the molecules the shipped
+        # operators can build from the route's seeds (up to the 24-atom
+        # crossover products) and leaves the rest of the grid visibly
+        # empty -- this span is this package's stated choice, not the
+        # paper's: the paper grids masses, not atom counts.
+        self.archive_axes = (tuple(archive_axes) if archive_axes else
+                             ("heavy_atoms",))
+        self.archive_bins = (ARCHIVE_BINS_DEFAULT if archive_bins is None
+                             else archive_bins)
         # Which operators a run may draw from. ``None`` — the default every
         # existing caller passes — keeps the old meaning: every registered
         # operator that fits the parent budget. A list names them, which is
@@ -164,6 +198,26 @@ class RunConfig:
         self.breed_retries = int(breed_retries)
 
 
+#: Every bucket the archive-mode proposal/rejection counts can hold, with
+#: what it means. The record's ``rejection_counts`` keys are always a
+#: subset of this, so a reader of run.json can look each one up; a class
+#: nothing produces stays absent from the record rather than padding it
+#: with zeroes.
+_REJECTION_CLASS_DOC = {
+    "operator_empty": "the operator's template matched nothing at all",
+    "invalid_product": "raw products were returned, none a valid new "
+                       "molecule",
+    "duplicate": "the proposal is a molecule this run already scored",
+    "children": "a valid new child kept for scoring",
+    "describable_unselected": "a valid sibling the draw did not pick",
+    "scored": "an oracle-measured candidate",
+    "seed_scored": "a scored candidate that came from the seed list",
+    "off_grid": "scored, but its coordinates lie outside the map's grid",
+    "undescribable": "scored, but no descriptor axis could read it",
+    "oracle_failed": "the oracle refused a number (failure, never a score)",
+}
+
+
 class Run:
     """A graph GA over the registered operators and one oracle.
 
@@ -193,10 +247,39 @@ class Run:
             self.operator_names = sorted(
                 name for name in _operator_names() if _fits(name)
             )
+        if not self.operator_names:
+            # An empty set means there is nothing to breed WITH, and the
+            # run used to discover that only in _breed(), after the seeds
+            # had been measured: with a binary oracle those evaluations are
+            # real time and real money, spent on a run that then died with
+            # "empty range for randrange()" and no finished record.
+            raise ValueError(
+                "a run needs at least one operator to breed with; "
+                + ("the operator list is empty"
+                   if config.operators is not None else
+                   "no registered operator fits this run's parent budget"))
         self.population: list[Scored] = []
         self.generations: list[dict] = []
         self.failures: list[dict] = []
         self.rejected_children = 0
+        # The niche map, archive mode only: None in "ga" mode keeps every
+        # existing code path (and every existing record byte) untouched.
+        # One map, built once; the run's single RNG, single BudgetedOracle
+        # and single population are unchanged -- the archive only decides
+        # where a SCORED candidate belongs and whether it wins its cell.
+        self.archive: NicheMap | None = None
+        # Proposal/rejection counts, run-wide, archive mode only. Every
+        # proposed candidate ends in exactly one bucket, so the map's
+        # emptiness can be read against what the operators actually
+        # produced (see the record's proposal_counts / rejection_counts).
+        self.rejection_counts: dict[str, int] = {}
+        # One counter for the identity the record reports: the number of
+        # breeding draws attempted (see bookkeeping.draws_balanced).
+        self._draw_count = 0
+        if config.mode == "archive":
+            self.archive = NicheMap(config.archive_axes, config.archive_bins)
+            self.archive.set_bin_widths(
+                NicheMap.default_widths(config.archive_axes))
         # Why the loop ended. Set by execute(), so a caller that read only the
         # record does not have to know that a 'stopped' key in the last
         # generation was the run's verdict.
@@ -301,12 +384,29 @@ class Run:
         # generation selects, and how many proposals it attempts.
         # ``parents_per_generation`` had no reader before this.
         wanted_parents = max(2, self.config.parents_per_generation)
+        # Archive mode draws parents from the MAP (one elite per cell, so
+        # a mediocre molecule that owns its region keeps parenting, instead
+        # of the population's best-out-of-k dominating every draw). GA mode
+        # keeps the population pool and its record bytes untouched.
+        pool = self.population
+        if self.archive is not None:
+            elites = self.archive.elite_pairs()
+            if elites:
+                # Draw parents from the MAP (one elite per cell, so a
+                # mediocre molecule that owns its region keeps parenting
+                # instead of the best-out-of-k dominating every draw). An
+                # empty map -- every seed failed or fell off the grid --
+                # leaves the population pool: the map redirects parents, it
+                # never disables breeding.
+                pool = elites
         parents = self.selector.select(
-            self.population, wanted_parents, self.rng)
+            pool, wanted_parents, self.rng)
         known = {candidate.smiles for candidate, _ in self.population}
         children: list[Candidate] = []
         proposed = 0
         for _ in range(self.config.selectors_population):
+            if self.archive is not None:
+                self._draw_count += 1
             name = self.operator_names[self.rng.randrange(
                 len(self.operator_names))]
             operator = get_operator(name)
@@ -316,6 +416,13 @@ class Run:
             proposed += outcome.raw or 0
             if not outcome.candidates:
                 self.rejected_children += 1
+                if self.archive is not None:
+                    # Two different facts: the template matched nothing at
+                    # all (raw == 0), or it produced raw products and none
+                    # survived validity/novelty. The operator set's reach is
+                    # what the empty-cell story is about, so they count apart.
+                    self._count("operator_empty" if not outcome.raw
+                                else "invalid_product")
                 if outcome.reason:
                     self.failures.append({
                         "operator": name, "stage": "operator",
@@ -324,8 +431,30 @@ class Run:
             pick = outcome.candidates[self.rng.randrange(
                 len(outcome.candidates))]
             if pick.smiles in known:
+                if self.archive is not None:
+                    self._count("duplicate")
+                    coords = descriptor_axes(pick.smiles, self.archive.axes)
+                    if coords is not None and \
+                            self.archive.cell_of(coords) >= 0:
+                        # The region was PROPOSED again and lost to what
+                        # already lives there -- per-cell evidence.
+                        self.archive.note_binned(coords, "duplicate")
                 continue
             known.add(pick.smiles)
+            if self.archive is not None:
+                self._count("children")
+                # Valid siblings the draw did not pick still fell in a
+                # cell: they were proposed there and discarded, which is
+                # per-cell evidence the run-wide counts cannot show.
+                for sibling in outcome.candidates:
+                    if sibling.smiles == pick.smiles:
+                        continue
+                    s_coords = descriptor_axes(sibling.smiles,
+                                               self.archive.axes)
+                    if s_coords is not None and \
+                            self.archive.cell_of(s_coords) >= 0:
+                        self.archive.note_binned(s_coords,
+                                                 "describable_unselected")
             children.append(pick)
         return children, proposed
 
@@ -366,12 +495,43 @@ class Run:
             self.failures.append({
                 "smiles": candidate.smiles, "stage": "oracle",
                 "reason": str(exc)})
+            if self.archive is not None:
+                # A failed measurement is a rejection class, not a score:
+                # it is counted, never placed. (The never-a-number rule at
+                # the archive boundary.)
+                self._count("oracle_failed")
             return False
         except BudgetExhausted:
             return False
         self.population.append((candidate, value))
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
+        if self.archive is not None:
+            # ONLY a successfully scored candidate reaches this line -- the
+            # failure paths above returned already. This is the archive
+            # boundary the acceptance criterion names: a candidate whose
+            # oracle call failed or was unavailable has no score to place
+            # and cannot get here.
+            coords = descriptor_axes(candidate.smiles, self.archive.axes)
+            if coords is None:
+                self._count("undescribable")
+            elif self.archive.cell_of(coords) < 0:
+                # Scored, but outside the map's grid: real, and not a cell's
+                # -- counted run-wide so an empty cell's story stays honest.
+                self._count("off_grid")
+            else:
+                self._count("scored")
+                if candidate.provenance == ("seed",):
+                    # Provenance, not arithmetic: a child that fell off the
+                    # grid is in `children` but not in `scored`, so
+                    # `scored - children` would understate the seeds.
+                    self._count("seed_scored")
+                self.archive.add(candidate, coords, value)
         return True
+
+    def _count(self, bucket: str, amount: int = 1) -> None:
+        """One more proposal/rejection of class ``bucket`` (archive mode)."""
+        self.rejection_counts[bucket] = (self.rejection_counts.get(bucket, 0)
+                                         + amount)
 
     def _score_of(self, smiles: str) -> float | None:
         for candidate, value in self.population:
@@ -382,7 +542,7 @@ class Run:
     # -- the record ----------------------------------------------------
     def record(self) -> dict:
         best = self.population[0] if self.population else None
-        return {
+        out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
             "budget": self.config.budget,
@@ -402,6 +562,41 @@ class Run:
                       "provenance": list(best[0].provenance)}
                      if best else None),
         }
+        if self.archive is None:
+            # "ga" mode: the shipped record, byte for byte as before. The
+            # archive section exists only where a map exists, so the
+            # determinism of every existing run's bytes is untouched.
+            return out
+        rc = dict(self.rejection_counts)
+        draws = sum(rc.get(k, 0) for k in
+                    ("children", "duplicate", "operator_empty",
+                     "invalid_product"))
+        out.update({
+            "mode": "archive",
+            "proposal_counts": {"seeds_attempted": len(self.config.seeds),
+                                "breeding_draws": draws},
+            "rejection_counts": {k: rc[k] for k in sorted(rc)},
+            "rejection_class_doc": {k: _REJECTION_CLASS_DOC[k]
+                                    for k in sorted(rc)},
+            "bookkeeping": {
+                # Every breeding draw lands in exactly one bucket: children
+                # (kept), duplicate, operator_empty, invalid_product. A
+                # mismatch here would mean the counts a reader trusts for
+                # "what was tried and rejected per cell" silently dropped
+                # proposals, so the run states the identity as data.
+                "draws_balanced": draws == self._draw_count,
+                # Seeds that measured successfully, counted at placement by
+                # provenance ("seed",) -- see _evaluate.
+                "seeds_scored": rc.get("seed_scored", 0),
+            },
+            "occupancy": f"{self.archive.occupancy()[0]} / "
+                         f"{self.archive.occupancy()[1]}",
+            "top10_mean": (sum(self.archive.top_scores(10))
+                           / min(10, len(self.archive.top_scores(10)))
+                           if self.archive.top_scores(10) else None),
+            "archive": self.archive.record(),
+        })
+        return out
 
 
 def _operator_names() -> list[str]:

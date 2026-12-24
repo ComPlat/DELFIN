@@ -422,7 +422,11 @@ def test_an_unattended_run_installs_fetches_and_calls_its_model(
     if git:
         cmd += f" && {git} -C {clone} fetch -q origin && echo fetched"
     argv = A._bash_isolation_argv(cmd, ws, perms)
+    # The suite's hermetic guard tells every pip to stay offline
+    # (PIP_NO_INDEX=1, tests/hermetic_install_guard.py); this install brings
+    # its own index and goes into --target under the workspace.
     out = _run(argv, ws, tmp_path, {"PIP_INDEX_URL": index,
+                                    "PIP_NO_INDEX": "0",
                                     "PIP_TRUSTED_HOST": "pypi.test",
                                     "PIP_DISABLE_PIP_VERSION_CHECK": "1"})
     assert out.returncode == 0, (out.stderr, session_web.seen, session_proxy.refused)
