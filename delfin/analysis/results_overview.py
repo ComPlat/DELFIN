@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import numpy as _np
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from delfin.atom_mapping import (
     atomic_mass, cov_radius, is_element_symbol, metal_symbols)
@@ -2501,6 +2501,45 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
     return entries
 
 
+#: calc_dir -> (signature of its geometry files, stage ids found there).
+_RUN_STAGES_CACHE: Dict[str, Tuple[tuple, List[str]]] = {}
+_RUN_STAGES_CACHE_MAX = 20000
+
+
+def _geometry_file_signature(calc_dir: str) -> tuple:
+    """(name, mtime_ns, size) of every file :func:`state_geometries` reads
+    a stage from. One directory listing; nothing is opened."""
+    names = {"initial.xyz"}
+    for stage in REDOX_STAGES:
+        names.update((stage + ".xyz", stage + ".inp"))
+    sig = []
+    with os.scandir(calc_dir) as entries:
+        for entry in entries:
+            if entry.name in names:
+                st = entry.stat()
+                sig.append((entry.name, st.st_mtime_ns, st.st_size))
+    return tuple(sorted(sig))
+
+
+def _run_stages(calc_dir: str) -> List[str]:
+    """Stage ids :func:`state_geometries` reports for *calc_dir*, cached.
+
+    Every rescan asks this for every discovered run; parsing each stage's
+    coordinates again is what made the rescan slower. The answer is reused
+    while the geometry files keep their names, mtimes and sizes, and is
+    recomputed as soon as one is added, removed or rewritten.
+    """
+    sig = _geometry_file_signature(calc_dir)
+    hit = _RUN_STAGES_CACHE.get(calc_dir)
+    if hit is not None and hit[0] == sig:
+        return list(hit[1])
+    stages = [s["stage"] for s in state_geometries(calc_dir)]
+    if len(_RUN_STAGES_CACHE) >= _RUN_STAGES_CACHE_MAX:
+        _RUN_STAGES_CACHE.clear()
+    _RUN_STAGES_CACHE[calc_dir] = (sig, stages)
+    return list(stages)
+
+
 def stage_ids_for_runs(calc_dirs) -> List[str]:
     """Stage ids at least one of *calc_dirs* holds, in DELFIN's own order.
 
@@ -2520,7 +2559,7 @@ def stage_ids_for_runs(calc_dirs) -> List[str]:
     seen: List[str] = []
     for path in calc_dirs or ():
         try:
-            stages = [s["stage"] for s in state_geometries(str(path))]
+            stages = _run_stages(str(path))
         except Exception:  # noqa: BLE001 - one unreadable run, not all
             continue
         for stage in stages:
