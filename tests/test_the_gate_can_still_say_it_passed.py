@@ -28,7 +28,11 @@ _WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 # The contexts the `main-required-checks` ruleset requires on main, by the
 # workflow that produces them (docs/MAIN_PROTECTION.md). Renaming a job
-# renames its check and silently drops the requirement.
+# renames its check and silently drops the requirement. Read from the live
+# ruleset (gh api repos/ComPlat/DELFIN/rulesets/25188885) on 2026-12-23:
+# ten checks, strict up-to-date policy off. The tenth,
+# `analyze (javascript-typescript)`, had been required for a while with this
+# list and the document still holding nine.
 _REQUIRED_CHECKS = {
     "ci.yml": {
         "tests (py3.11)",
@@ -190,6 +194,54 @@ def test_the_protection_document_names_the_workflow_of_each_check():
         for check in checks:
             assert (check, workflow) in documented, (
                 f"{check} is required ({workflow}) and not in the document")
+
+
+#: ``strict_required_status_checks_policy`` of the live ruleset.
+_STRICT_POLICY = False
+
+
+def _documented_required_checks() -> set:
+    """The table rows (``| `check` | wf.yml |``) under "The required
+    checks" in docs/MAIN_PROTECTION.md, up to the next heading."""
+    import re
+    text = _DOC.read_text(encoding="utf-8")
+    section = text.split("## The required checks", 1)[1].split("\n## ", 1)[0]
+    out = set()
+    for line in section.splitlines():
+        row = re.match(r"\|\s*(`[^|]+`)\s*\|\s*([\w-]+\.yml)\s*\|", line)
+        if row:
+            out.update((c, row.group(2)) for c in re.findall(r"`([^`]+)`", row.group(1)))
+    return out
+
+
+def test_the_document_lists_exactly_the_required_checks():
+    """Finding R-16 (2026-12-23): the ruleset required ten checks and the
+    document and this file named nine, so the tenth could be renamed away
+    with nothing turning red. Both directions: a row the ruleset does not
+    require is as wrong as a required check with no row."""
+    pinned = {(c, wf) for wf, checks in _REQUIRED_CHECKS.items() for c in checks}
+    documented = _documented_required_checks()
+    assert documented == pinned, (
+        f"in the document only: {sorted(documented - pinned)}; "
+        f"pinned only: {sorted(pinned - documented)}")
+    assert len(pinned) == 10
+    import re
+    count = re.search(r"`main-required-checks` requires (\w+) checks",
+                      _DOC.read_text(encoding="utf-8"))
+    words = {"nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+    assert count and words.get(count.group(1), -1) == len(pinned), count
+
+
+def test_the_document_states_the_strict_policy_the_ruleset_has():
+    """The document said "strict ... is on" after the ruleset had turned it
+    off; a reader then trusted a guarantee (the tested combination is the
+    one that lands) that main no longer had."""
+    text = " ".join(_DOC.read_text(encoding="utf-8").split())
+    stated = "`strict_required_status_checks_policy` is " + ("on" if _STRICT_POLICY else "off")
+    other = "`strict_required_status_checks_policy` is " + ("off" if _STRICT_POLICY else "on")
+    assert stated in text and other not in text
+    if not _STRICT_POLICY:
+        assert "Known limit:" in text and "outside the train" in text
 
 
 def test_the_window_tests_are_skipped_only_on_a_definite_no():

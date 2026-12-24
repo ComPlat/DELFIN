@@ -1998,16 +1998,18 @@ def _globs_inside(child_globs, parent_globs) -> bool:
 
     A parent with NO scope is unconstrained, so any child glob fits.
     Otherwise containment is proven against the EXECUTOR's own glob
-    semantics (``api_client._write_glob_regex``: ``*`` = ``[^/]*``, no
-    ``**``), not plain fnmatch — the two differ (``tests*`` matches
+    semantics (``api_client._write_glob_regex``: ``*`` = ``[^/]*``, ``?``
+    one character but no slash, ``**`` any run across slashes), not plain
+    fnmatch — the two differ (``tests*`` matches
     ``tests_evil/x.py`` under fnmatch, but no path is matched by the
     executor the same way a parent glob could). Every representative
     string the child glob can match must be matched by at least one
     parent glob's executor regex; a single escape means containment is
     NOT proven and the caller refuses — never widen. Representatives
-    replace each wildcard in the child glob with 'x' (one character),
-    'x/x' (spanning a slash) and '' (empty), so a difference in how a
-    pattern treats slashes or empty runs cannot slip through.
+    replace each ``*`` with '' or 'x', each ``?`` with 'x', and each
+    ``**`` run with '', 'x', 'x/x' and 'x/x/x' (spanning slashes), so a
+    difference in how a pattern treats slashes or empty runs cannot slip
+    through.
     """
     parent_globs = tuple(parent_globs or ())
     if not parent_globs:
@@ -2025,18 +2027,35 @@ def _globs_inside(child_globs, parent_globs) -> bool:
         if not any(cg.startswith(_glob_literal_prefix(pg))
                    for pg in parent_globs):
             return False
-        wildcards = [i for i, ch in enumerate(cg) if ch in "*?"]
         # The executor's ``*``/``?`` never cross a slash, ``**`` does —
-        # the representatives follow exactly that.
-        slots = [("", "x") if cg[i] == "*" else
-                 ("x",) if cg[i] == "?" else
-                 ("", "x", "x/x", "x/x/x")
-                 for i in wildcards]
-        for combo in itertools.product(*slots):
-            chars = list(cg)
-            for i, fill in zip(reversed(wildcards), reversed(combo)):
-                chars[i:i + 1] = fill
-            candidate = "".join(chars)
+        # the representatives follow exactly that. A ``**`` run is ONE
+        # slot (read character by character it was two ``*`` slots, and
+        # its slash-spanning fills were never tried: ``a/**`` passed as
+        # inside ``a/*``); a trailing ``/**`` also names the directory
+        # itself, as ``_write_glob_regex`` reads it.
+        parts = []
+        i, n = 0, len(cg)
+        while i < n:
+            if i + 3 == n and cg.endswith("/**"):
+                parts.append(("", "/x", "/x/x", "/x/x/x"))
+                i = n
+            elif cg.startswith("**/", i):
+                parts.append(("", "x/", "x/x/", "x/x/x/"))
+                i += 3
+            elif cg.startswith("**", i):
+                parts.append(("", "x", "x/x", "x/x/x"))
+                i += 2
+            elif cg[i] == "*":
+                parts.append(("", "x"))
+                i += 1
+            elif cg[i] == "?":
+                parts.append(("x",))
+                i += 1
+            else:
+                parts.append((cg[i],))
+                i += 1
+        for combo in itertools.product(*parts):
+            candidate = "".join(combo)
             if not any(rx.fullmatch(candidate) for rx in parent_regexes):
                 return False
     return True

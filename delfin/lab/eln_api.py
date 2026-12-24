@@ -273,6 +273,25 @@ def _kept(headers: Any) -> dict:
 # The transport: one seam, so a fake server can be the far end
 # ---------------------------------------------------------------------------
 
+def _stay_here() -> Any:
+    """A redirect is an error. urllib would follow it to any host and send
+    the ``Authorization`` header along; the ELN's API needs none."""
+    import urllib.request
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            to = urlsplit(newurl)
+            raise ClientError(
+                f"{req.get_method()} {display_url(req.full_url)}: the server "
+                f"redirects ({code}) to {to.scheme}://{to.hostname or ''}. "
+                "It was not followed, because the token would go there too. "
+                "If that is the notebook's address, a person sets it as "
+                "lab.eln.base_url",
+                route=f"{req.get_method()} {_path_of(req.full_url)}")
+
+    return Stay()
+
+
 def _urlopen_send(method: str, url: str, body: Optional[bytes],
                   headers: dict, timeout: float) -> tuple:
     """``(status, headers, body bytes)`` over urllib. The real transport.
@@ -280,22 +299,19 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
     A loopback target (the fake server in the tests, an instance in
     Docker on the same host) is sent WITHOUT the environment's HTTP
     proxy, which would otherwise intercept it; a remote ELN keeps the
-    default opener so an ``http_proxy`` is honoured. The same split
-    ``delfin.lab.chemotion`` makes, for the same measured reason.
+    default handlers so an ``http_proxy`` is honoured. The same split
+    ``delfin.lab.chemotion`` makes, for the same measured reason. Neither
+    follows a redirect (:func:`_stay_here`).
     """
     import urllib.error
     import urllib.request
 
     req = urllib.request.Request(url, data=body, headers=headers or {},
                                  method=method)
-    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
-              if is_loopback(url) else None)
+    opener = urllib.request.build_opener(_stay_here(), *(
+        [urllib.request.ProxyHandler({})] if is_loopback(url) else []))
     try:
-        # build_opener() returns an OpenerDirector (.open); the module's own
-        # entry point is urlopen -- the module has no .open, so a remote ELN
-        # was never reached before this distinction (measured 2026-12-04).
-        send = opener.open if opener is not None else urllib.request.urlopen
-        with send(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return int(resp.status), _kept(resp.headers), resp.read()
     except urllib.error.HTTPError as exc:
         # The server answered; its status and body are the answer.
