@@ -42,7 +42,7 @@ NO_TABLE_REASON = ("the small COD table needs the likelihood member, its builder
                    "(crystaltables/cod_coord_build) and tests/data/cod_coord_golden")
 HAVE_SMALL_TABLE = HAVE_MEMBER and HAVE_BUILDER and HAVE_LOCAL
 SHARED = os.environ.get("WEDDELL2_SHARED_TABLES",
-                        "/home/qmchem_max/delfin-swarm/shared_tables/weddell")
+                        os.path.join(os.path.expanduser("~"), "delfin-swarm", "shared_tables", "weddell"))
 SHARED_TABLE = os.environ.get(
     "WEDDELL2_COD_COORD_TABLE",
     os.path.join(SHARED, "cod_coord_q_2026_12.npz"),  # license-guard: allow -- CC0 COD table (open data)
