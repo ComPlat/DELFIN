@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 #: Methods a declared destination serves when the entry lists no routes.
 _DEFAULT_ROUTES = tuple((m, "/.*") for m in
@@ -79,8 +80,24 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
         if not value or any(c in value for c in "\r\n\x00"):
             raise ValueError(f"inject {name}: the configured value is empty or "
                              "not one header line")
-        url = str(use.get("url") or "")
+        url = use.get("url")
+        if not isinstance(url, str) or not url or url != url.strip() or any(
+                c in url for c in "\t\r\n\x00"):
+            # urlsplit strips surrounding space and drops tabs and newlines,
+            # while a scheme test on the raw string does not: " https://x"
+            # read as host x, port 443, tls False -- the credential header on
+            # a cleartext leg to the TLS port (found 2026-12-24).
+            raise ValueError(f"inject {name}: the destination url must be one "
+                             "string with no surrounding space and no control "
+                             "character")
         host, port = _endpoint_address(url)
+        tls = urlsplit(url).scheme.lower() == "https"
+        if "header" in use and not str(use.get("header") or "").strip():
+            raise ValueError(f"inject {name}: header is written but names no "
+                             "header; remove the key for Authorization")
+        if "form" in use and not str(use.get("form") or "").strip():
+            raise ValueError(f"inject {name}: form is written but names no "
+                             "form; remove the key for the default")
         header = str(use.get("header") or "Authorization")
         form = str(use.get("form") or "Bearer {}")
         if not _HEADER.match(header):
@@ -93,7 +110,7 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
             routes = [(str(m), str(p)) for m, p in routes]
             out.append(Injection(
                 host, port, header=header, value=form.replace("{}", value),
-                secret=value, routes=routes, tls=url.lower().startswith("https:"),
+                secret=value, routes=routes, tls=tls,
                 scan=lambda text, _v=value: secret_in(text, _v),
                 spellings=[t for _, t in credential_spellings(value)]))
         except (TypeError, ValueError, re.error) as exc:
