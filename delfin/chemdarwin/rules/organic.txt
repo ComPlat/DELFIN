@@ -1,0 +1,24 @@
+# The curated ChemDarwin reaction SMARTS, one rule per line:
+#   SMARTS  # what the rule does (the comment gives the operator its name)
+# Blank lines and lines that are only a comment carry no rule.
+# The count below is checked when this file loads, so a truncated
+# or half-edited copy fails at import instead of running short.
+# rules: 18
+[c&H1:1]1[c:2]:[c:3]:[c&H1:4]:[c:5]:[c:6]1>>[O:1]=[c:2]1[c:3][c:4]o[c:5][c:6]1 # Aromatischer 6-Ring -> O-heterozyklischer Ring mit Carbonyl
+[cH:1]:[cH:2]>>[c:1]1:[c:2]cccc1 # Ringfusion / Anellierung aus zwei benachbarten aromatischen CH
+[c&H1:1]:[c&H1:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[o:2]1[c:3][c:4][c:5][c:6]1 # Austausch aromatisches C -> O (Furan-aehnlich)
+[c&H1:1]:[c&H1:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[s:2]1[c:3][c:4][c:5][c:6]1 # Austausch aromatisches C -> S (Thiophen-aehnlich)
+[c&H1:1]:[c:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[n:1]:[c:2]:[c:3]:[c:4]:[c:5]:[c:6] # Austausch aromatisches C -> N (Pyridin-Analog)
+[c&H1:1]:[c:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[c:1]([C:7]#[C:8][c:9]1[c:10][c:11][c:12][c:13][c:14]1):[c:2]:[c:3]:[c:4]:[c:5]:[c:6] # Aromat-CH -> Alkynyl-Phenyl
+[c&H1:1]:[c:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[c:1]([CH:7]=[CH:8][c:9]1[c:10][c:11][c:12][c:13][c:14]1):[c:2]:[c:3]:[c:4]:[c:5]:[c:6] # Aromat-CH -> Alkenyl-Phenyl
+[c&H1:1]:[c:2]:[c:3]:[c:4]:[c:5]:[c:6]>>[c:1](c1ccccc1):[c:2]:[c:3]:[c:4]:[c:5]:[c:6] # Aromat-CH -> direktes Phenyl (Biaryl)
+[c&H1:1]>>[c:1][N+](=O)[O-] # Aromat-CH -> Nitro
+[c&H1:1]>>[c:1]Cl # Aromat-CH -> Chlor
+[c&H1:1]>>[c:1]Br # Aromat-CH -> Brom
+[c&H1:1]>>[c:1]I # Aromat-CH -> Iod
+[c&H1:1]>>[c:1]F # Aromat-CH -> Fluor
+[c&H1:1]>>[c:1]OC(=O)C # Aromat-CH -> Acetat (OAc)
+[c&H1:1]>>[c:1]C # Aromat-CH -> Alkyl (Methyl)
+[c&H1:1]>>[c:1]C#N # Aromat-CH -> Nitril
+[C;H1,H2:1]>>[C:1]Cl # Aliphatisches CH -> Chlor
+[C;H1,H2:1]>>[C:1][N+](=O)[O-] # Aliphatisches CH -> Nitro

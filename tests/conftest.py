@@ -2073,6 +2073,41 @@ def _no_external_agent_is_reached(request):
             + "\n  ".join(trips[:20]), pytrace=False)
 
 
+# ---------------------------------------------------------------------------
+# No test installs a package into a real environment
+# ---------------------------------------------------------------------------
+# Finding A2-F01 (2026-12-23): one defect in installer.switch_env made a
+# test run the real AI-tools installer, which pip-installed 108 packages
+# into the shared environment running the suite; two of them shipped a
+# top-level ``tests`` package and broke collection for every session on
+# that environment. The mechanism (spawn refusal, offline package
+# managers for every child, the site-packages comparison) lives in
+# tests/hermetic_install_guard.py and is installed in pytest_configure;
+# this fixture turns what it recorded during a test into that test's
+# failure.
+import hermetic_install_guard as _hermetic_install_guard  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_test_installs_into_a_real_environment():
+    """Fail the test that started a package install outside tmp, or that
+    changed the suite interpreter's site-packages or conda-meta."""
+    _hermetic_install_guard.take_trips()
+    _hermetic_install_guard.changes()
+    yield
+    _hermetic_install_guard.end_of_test()
+    trips = _hermetic_install_guard.take_trips()
+    changed = _hermetic_install_guard.changes()
+    if trips or changed:
+        pytest.fail(
+            "hermetic install guard: this test tried to install into a real "
+            "environment (use a stand-in installer, or a target under "
+            "tmp_path):\n  " + "\n  ".join(
+                trips[:20] + [f"the suite interpreter's environment changed "
+                              f"during this test: {c}" for c in changed]),
+            pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _model_lists_are_offline(monkeypatch):
     """A provider's model list on a non-loopback host answers as an
@@ -2318,12 +2353,14 @@ def pytest_configure(config):
         _LIFELINE_SAVED["DELFIN_VOILA_FOREGROUND"] = os.environ["DELFIN_VOILA_FOREGROUND"]
     os.environ["DELFIN_VOILA_FOREGROUND"] = "1"
     _external_agent_guard.install(is_credential)
+    _hermetic_install_guard.install()
     _hypothesis_store_outside_the_checkout()
     _private_tmp_of_the_suite()
 
 
 def pytest_unconfigure(config):
     import os
+    _hermetic_install_guard.uninstall()
     _external_agent_guard.uninstall()
     os.environ.pop("DELFIN_DASHBOARD_SESSIONS", None)
     os.environ.pop("DELFIN_VOILA_FOREGROUND", None)

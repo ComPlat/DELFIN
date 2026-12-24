@@ -123,9 +123,11 @@ def _context(tmp: Path) -> dict:
 
 
 def render(tree, *, module="delfin.dashboard.tab_settings", factory="create_tab",
-           section="", ctx=None, cwd=None, timeout: int = 900) -> str:
+           section="", ctx=None, cwd=None, home=None, timeout: int = 900) -> str:
     """The normalised tree ``module:factory`` builds from *tree* (a delfin root).
-    Both sides of a comparison need the SAME ``cwd``: the page prints it."""
+    Both sides of a comparison need the SAME ``cwd``: the page prints it.
+    Given a *home*, the render runs with that directory as its HOME and
+    DELFIN state root instead of the caller's."""
     tree = str(Path(tree).resolve())
     if not (Path(tree) / "delfin" / "__init__.py").is_file():
         raise RenderMismatch(f"{tree} holds no delfin package to render")
@@ -135,6 +137,9 @@ def render(tree, *, module="delfin.dashboard.tab_settings", factory="create_tab"
         probe.write_text(_PROBE)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         env["PYTHONPATH"] = ""
+        if home is not None:
+            env["HOME"] = str(home)
+            env["DELFIN_STATE"] = str(Path(home) / ".delfin")
         done = subprocess.run([sys.executable, str(probe), tree, module,
                                factory, section, json.dumps(ctx), str(out)],
                               cwd=cwd or work, capture_output=True, text=True,
@@ -177,8 +182,15 @@ def renders_identical(*, ref, tree, module="delfin.dashboard.tab_settings",
         ctx = _context(Path(tmp))
         shared = Path(tmp) / "cwd"
         shared.mkdir()
+        # One throwaway home for both sides, as for the cwd: the page shows
+        # live user state (the security panel verifies ~/.delfin/audit.log
+        # and prints its record count), and on a machine where other
+        # sessions write to the real home a record landing between the two
+        # renders made one tree render two pages.
+        home = Path(tmp) / "home"
+        (home / ".delfin").mkdir(parents=True)
         sides = {n: render(t, module=module, factory=factory, section=section,
-                           ctx=ctx, cwd=str(shared))
+                           ctx=ctx, cwd=str(shared), home=home)
                  for n, t in ((ref, base), ("worktree", tree))}
         left, right = sides[ref], sides["worktree"]
         if digest is not None:

@@ -316,6 +316,11 @@ print(tcp("127.0.0.1", port), get(f"http://allowed.test:{port}/"),
 
 def _run(argv, ws, tmp_path, extra_env=None):
     env = child_env(tmp_path)
+    # pip's configuration is the test's own: a runner that exports
+    # PIP_NO_INDEX=1 (or another index) would make pip ignore the test's
+    # local index and fail before the proxy is ever asked.
+    for key in [k for k in env if k.startswith("PIP_")]:
+        del env[key]
     env.update(extra_env or {})
     return subprocess.run(argv, cwd=str(ws), env=env, capture_output=True,
                           text=True, timeout=240)
@@ -422,7 +427,11 @@ def test_an_unattended_run_installs_fetches_and_calls_its_model(
     if git:
         cmd += f" && {git} -C {clone} fetch -q origin && echo fetched"
     argv = A._bash_isolation_argv(cmd, ws, perms)
+    # The suite's hermetic guard tells every pip to stay offline
+    # (PIP_NO_INDEX=1, tests/hermetic_install_guard.py); this install brings
+    # its own index and goes into --target under the workspace.
     out = _run(argv, ws, tmp_path, {"PIP_INDEX_URL": index,
+                                    "PIP_NO_INDEX": "0",
                                     "PIP_TRUSTED_HOST": "pypi.test",
                                     "PIP_DISABLE_PIP_VERSION_CHECK": "1"})
     assert out.returncode == 0, (out.stderr, session_web.seen, session_proxy.refused)
