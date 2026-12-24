@@ -2452,7 +2452,7 @@ def _bounded_count(lo: int, hi: int, name: str):
 #: CONTROL file leaves unset (absent, empty or a [placeholder]).  A key the file
 #: sets keeps the file's value.  STANDARD is the agreed default funnel; it goes
 #: into new templates only after the acceptance test on a fresh set.  THOROUGH
-#: is STANDARD with the larger numbers below.  The GOAT counts are not measured.
+#: is STANDARD with the larger numbers below.  No preset starts GOAT (measured, see STANDARD).
 FUNNEL_PRESETS = {
     "FAST": {
         "smiles_converter": "AUTO",
@@ -2467,8 +2467,12 @@ FUNNEL_PRESETS = {
         "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
         "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
         "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
-        "MANTA_BRANCHES": "1", "global_optimizer": "GOAT",
-        "global_opt_method": "XTB2",
+        "MANTA_BRANCHES": "1",
+        # GOAT is a choice, not the default: ranker study part B (23.12.2026,
+        # n 53) measured GOAT on the funnel winner at +4 pt crystal isomer
+        # [-4; +12], p 0.62, for 14.4 core-hours per run (9 of 53 runs hit the
+        # 6 h limit).  A CONTROL file that names global_optimizer keeps it.
+        "global_optimizer": "none", "global_opt_method": "XTB2",
     },
 }
 FUNNEL_PRESETS["THOROUGH"] = dict(

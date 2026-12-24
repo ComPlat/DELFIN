@@ -2,7 +2,7 @@
 name: hand-over-checked-work
 description: Run the pre-PR self-check, fix every blocker, only then hand work over
 argument-hint: [base-branch]
-domains: code
+domains: chemistry
 ---
 # Hand over checked work
 

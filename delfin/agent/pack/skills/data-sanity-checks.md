@@ -1,5 +1,5 @@
 ---
-domains: data
+domains: general
 ---
 # Sanity-check a table before you trust it
 > Every mechanical defect — mixed units, duplicated rows, gaps, outliers — is found by a stated rule, not by vibes.

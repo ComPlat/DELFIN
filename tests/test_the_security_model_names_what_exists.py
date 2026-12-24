@@ -188,7 +188,12 @@ def test_every_bare_module_name_exists():
 
 
 def test_every_cli_command_exists():
-    cli = (AGENT / "cli.py").read_text(encoding="utf-8")
+    # Subparser registration is not confined to cli.py: the audit family
+    # registers itself (delfin/agent/audit_cmd.py). The check is therefore
+    # over the whole source, exactly as the flag check above is -- the
+    # invariant is "the command is registered", not "it is registered in
+    # one file".
+    cli = _source()
     commands = set()
     for span in _spans(_doc_text()):
         m = _COMMAND.match(span)

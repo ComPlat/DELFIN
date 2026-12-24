@@ -103,6 +103,8 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from delfin.agent import provider_table as _provider_table
+
 from . import wave
 
 MAX_PROBES = 3
@@ -136,9 +138,17 @@ _ANTHROPIC_ROUTES = (("POST", "/messages"), ("POST", "/messages/count_tokens"),
 
 def provider_routes(provider: str, endpoint: str) -> tuple:
     """``(METHOD, path regex)`` pairs the forwarder sends on to *provider*'s
-    *endpoint*; the endpoint's path is their prefix."""
+    *endpoint*; the endpoint's path is their prefix.
+
+    Which shape a provider speaks is a fact of the one provider table
+    (``routes``), not a name every caller compares: the forwarder asks the
+    record, so a provider the table says speaks Anthropic's shape is
+    forwarded that way without this function being edited.
+    """
     base = re.escape(urlsplit(endpoint).path.rstrip("/"))
-    table = _ANTHROPIC_ROUTES if provider == "anthropic" else _OPENAI_ROUTES
+    record = _provider_table.record(provider)
+    table = _ANTHROPIC_ROUTES if record and record.routes == "anthropic" \
+        else _OPENAI_ROUTES
     return tuple((m, base + re.escape(p)) for m, p in table)
 
 
@@ -275,7 +285,7 @@ def resolve_grants(run_name: str, requested, *, member: str = "",
         table = {}
     if not isinstance(table, dict):
         table = {}
-    from delfin.agent.credentials import load_credential
+    from delfin.agent.credential_read import read_credential
     for name in requested:
         spec = table.get(name)
         why = ""
@@ -303,7 +313,7 @@ def resolve_grants(run_name: str, requested, *, member: str = "",
                         why = (f"{c[:60]} is not a grantable credential (grantable: "
                                + ", ".join(sorted(GRANTABLE_CREDENTIALS)) + ")")
                         break
-                    value = load_credential(c) or ""
+                    value = read_credential(c)
                     if not value:
                         why = f"{c} is not stored for the operator on this host"
                         break
@@ -880,8 +890,8 @@ def run(run_name: str, tid: str) -> dict:
         raise wave.WaveError("no model: name one in realrun.json or in the task")
     key = ""
     if provider in PROVIDER_KEYS:
-        from delfin.agent.credentials import load_credential
-        key = load_credential(PROVIDER_KEYS[provider]) or ""
+        from delfin.agent.credential_read import read_credential
+        key = read_credential(PROVIDER_KEYS[provider])
     repo = Path(st.get("repo") or ".")
     asked, grant_notes = _requested_grants(req)
     grants = resolve_grants(run_name, asked, member=tid, provider_key=key)
@@ -979,13 +989,10 @@ def known_secrets() -> tuple:
     """Every value a real run's harness may hold: each provider's key and
     each grantable credential, as stored for the operator. For redacting a
     text that was made outside :func:`run` (a refusal it raised)."""
-    from delfin.agent.credentials import load_credential
+    from delfin.agent.credential_read import read_credential
     out = []
     for name in (*PROVIDER_KEYS.values(), *GRANTABLE_CREDENTIALS):
-        try:
-            value = load_credential(name) or ""
-        except Exception:
-            value = ""
+        value = read_credential(name)
         if value:
             out.append(value)
     return tuple(out)

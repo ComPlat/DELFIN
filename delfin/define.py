@@ -484,13 +484,24 @@ thdy_smiles_converter=[NORMAL|QUICK|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|M
 thdy_preopt=[xtb|none|crest|goat]
 """
 
-#: NEW_TEMPLATE_READY: the maintainers' switch.  The approved new CONTROL
-#: head stays unused while False; flipping it selects the new text for
-#: `delfin --define`, the dashboard Submit tab and every derived default.
-#: Tests run BOTH templates either way.
-NEW_TEMPLATE_READY = False
+#: NEW_TEMPLATE_READY: the maintainers' switch.  True since 23.12.2026: the
+#: approved new CONTROL head is the text of `delfin --define`, the dashboard
+#: Submit tab and every derived default.  False would bring back the head
+#: shipped before.  Tests run BOTH templates either way.
+NEW_TEMPLATE_READY = True
 
-TEMPLATE = NEW_TEMPLATE if NEW_TEMPLATE_READY else TEMPLATE
+#: The CONTROL head shipped until 23.12.2026, byte for byte.  Every CONTROL
+#: file written from it must keep loading and running the path it ran then
+#: (no PRESET, no funnel unless its own converter asks for one).  So it stays
+#: the source of the defaults for every key a CONTROL file does not write
+#: (delfin.config.CONTROL_TEMPLATE), whatever NEW_TEMPLATE_READY says: a
+#: missing key means what it always meant.  Defaults from the new head would
+#: hand every old file PRESET=STANDARD with its preset fills -- the funnel and
+#: new MANTA_* values.  A file from the new head writes its PRESET, SELECTION
+#: and GUPPY lines itself, and PRESET fills what it leaves open.
+OLD_TEMPLATE = TEMPLATE
+
+TEMPLATE = NEW_TEMPLATE if NEW_TEMPLATE_READY else OLD_TEMPLATE
 
 # ---------------------------------------------------------------------------
 # Small CONTROL templates for the independent calculation types.
