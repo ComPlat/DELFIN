@@ -18,7 +18,7 @@ def _text() -> str:
 def test_front_matter_declares_domain():
     text = _text()
     assert text.startswith("---")
-    assert "domains: code" in text.split("---")[1]
+    assert "domains: chemistry" in text.split("---")[1]
     assert "name: cluster-workflows" in text.split("---")[1]
 
 

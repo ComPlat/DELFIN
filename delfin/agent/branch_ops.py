@@ -330,11 +330,11 @@ def cleanup_delete(repo, names, *, confirm: bool = False,
         candidates_by_name[name] = BC.Candidate(
             "branch", name, sha, "picked in a branch list",
             unmerged=BC.unmerged_count(repo, name))
-    # The second confirmation rides the same boolean the dashboard's
-    # dialog sets after the user has seen the count: one word (ok) after
-    # the listing names it on the phone.
-    second = (not confirm_unmerged) if confirm_unmerged is not None \
-        else confirm
+    # The second confirmation: ``confirm_unmerged`` when the caller says
+    # (True only after the user has seen the count, as the dashboard's
+    # dialog does; False where no count was shown), else the one word
+    # (ok) after a listing that named the count.
+    second = confirm_unmerged if confirm_unmerged is not None else confirm
     report = BC.delete(repo, list(candidates_by_name.values()),
                        confirm_unmerged=second)
     if report.deleted:

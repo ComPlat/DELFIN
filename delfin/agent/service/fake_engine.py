@@ -98,9 +98,17 @@ class FakeEngine:
         self.pause_key = ""
         self._stop = threading.Event()
         self._steer: queue.Queue[str] = queue.Queue()
+        # The same keys the real engine's get_status reports for the fields
+        # the dashboard's status line subscripts (``s["backend"]``,
+        # ``s["role"]``, ``s["role_index"]``, ``s["role_total"]``): a dict
+        # without them raises KeyError in the status refresh thread instead
+        # of rendering the fake session's row.
         self._status = {"input_tokens": 0, "output_tokens": 0,
                         "output_tokens_live": 0, "cost_usd": 0.0,
                         "cached_tokens": 0, "provider": "fake",
+                        "backend": "fake", "role": "solo_agent",
+                        "role_index": 0, "role_total": 1,
+                        "cycle_complete": False,
                         "mode": mode, "session_id": self.session_id}
 
     # -- the surface the worker and TerminalAgent use --------------------------
