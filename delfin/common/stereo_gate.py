@@ -39,7 +39,12 @@ the reader the heavy atoms in SMILES order.
   * Stereo the reader does not cover is never a match. The reader reads
     centres with a CIP label and double bonds. A SMILES may order more:
     cis/trans on a ring (atoms with a chiral mark and no CIP label), or
-    the axis of an allene, which the parser drops. For such
+    the stereo of cumulated double bonds of any length, which the parser
+    drops (an axis for an even number of double bonds, as in an allene;
+    cis/trans for an odd number, as in a butatriene). A chain end with two
+    equal groups has neither. Because the parser drops these marks, any
+    mark in the text counts as ordering such a chain. Atropisomers cannot
+    be written in SMILES and are not seen at all. For such
     a SMILES the gate answers "flipped" when the covered part is flipped
     and "undecidable" otherwise. A declared double bond or centre whose
     stereo gets no label from the frame is
@@ -134,12 +139,69 @@ def _stereo_gate_heavy_graph(mol, hydrogens_of):
     return out, heavy
 
 
+def _stereo_gate_cumulenes(template) -> Tuple[int, int]:
+    """Chains of two or more cumulated double bonds that have stereo: (number
+    with an axis, number with cis/trans).
+
+    A chain has stereo when each of its two end atoms carries two groups
+    that differ (symmetry class; a hydrogen is a group). An even number of
+    double bonds (allene) turns the two end planes against each other -- an
+    axis; an odd number (butatriene) leaves them in one plane -- cis/trans.
+    """
+    from rdkit import Chem
+
+    def doubles(atom):
+        return [b for b in atom.GetBonds()
+                if b.GetBondType() == Chem.BondType.DOUBLE]
+
+    inner = {a.GetIdx() for a in template.GetAtoms()
+             if a.GetDegree() == 2 and len(doubles(a)) == 2}
+    if not inner:
+        return 0, 0
+    ranks = list(Chem.CanonicalRankAtoms(template, breakTies=False))
+
+    def end_has_two_different_groups(end, chain_neighbour):
+        if end.GetTotalDegree() != 3:
+            return False
+        groups = [ranks[n.GetIdx()] for n in end.GetNeighbors()
+                  if n.GetIdx() != chain_neighbour]
+        groups += [-1] * end.GetTotalNumHs()
+        return len(groups) == 2 and groups[0] != groups[1]
+
+    axial = planar = 0
+    seen = set()
+    for start in sorted(inner):
+        if start in seen:
+            continue
+        run, stack, ends = set(), [start], []
+        while stack:
+            idx = stack.pop()
+            if idx in run:
+                continue
+            run.add(idx)
+            for bond in doubles(template.GetAtomWithIdx(idx)):
+                other = bond.GetOtherAtomIdx(idx)
+                if other in inner:
+                    stack.append(other)
+                else:
+                    ends.append((template.GetAtomWithIdx(other), idx))
+        seen |= run
+        if len(ends) != 2 or not all(end_has_two_different_groups(e, n)
+                                     for e, n in ends):
+            continue
+        if (len(run) + 1) % 2 == 0:
+            axial += 1
+        else:
+            planar += 1
+    return axial, planar
+
+
 @functools.lru_cache(maxsize=32)
 def _stereo_gate_declared(smiles: str):
     """What the SMILES orders, in the reader's terms, or None for a SMILES
     that cannot be read: (template, centres the reader covers, double bonds
-    the reader covers, atoms with a chiral mark the reader does not cover,
-    whether an allene axis is all the stereo the SMILES may order)."""
+    the reader covers, the stereo the reader does not cover -- one sentence
+    per cause)."""
     from rdkit import Chem
 
     template = Chem.MolFromSmiles(smiles)
@@ -154,22 +216,22 @@ def _stereo_gate_declared(smiles: str):
     uncovered = tuple(a.GetIdx() for a in template.GetAtoms()
                       if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
                       and a.GetIdx() not in centres)
-    # Stereo RDKit drops when it parses a SMILES: the axis of an allene.
-    # Only where the text carries marks at all and both ends of the
-    # cumulated atom are substituted (a =CH2 end has no axis); a mark on a
-    # double bond with two equal ends or on an atom that is no centre
-    # orders nothing and is not counted.
-    axes = ()
+    reasons = []
+    if uncovered:
+        reasons.append(f"{len(uncovered)} atom(s) with a chiral mark that has "
+                       "no CIP label (such as cis/trans on a ring)")
+    # Stereo RDKit drops when it parses a SMILES: that of cumulated double
+    # bonds. The marks are gone from the parsed molecule, so the text decides
+    # whether the SMILES orders anything at all.
     if any(mark in smiles for mark in "@/\\"):
-        axes = tuple(
-            a.GetIdx() for a in template.GetAtoms()
-            if sum(1 for b in a.GetBonds()
-                   if b.GetBondType() == Chem.BondType.DOUBLE) == 2
-            and all(n.GetTotalDegree() == 3 and n.GetTotalNumHs() < 2
-                    for n in a.GetNeighbors()))
-    unread_marks = bool(axes) and not centres and not bonds and not uncovered
-    uncovered = uncovered + axes
-    return template, centres, bonds, uncovered, unread_marks
+        axial, planar = _stereo_gate_cumulenes(template)
+        if axial:
+            reasons.append(f"{axial} chain(s) of cumulated double bonds with "
+                           "an axis (allene-like)")
+        if planar:
+            reasons.append(f"{planar} chain(s) of cumulated double bonds with "
+                           "cis/trans (butatriene-like)")
+    return template, centres, bonds, tuple(reasons)
 
 
 def _stereo_gate_relevant_atoms(template) -> List[int]:
@@ -372,18 +434,13 @@ def _stereo_gate_frame_verdict(xyz: str, smiles: str) -> dict:
     declared = _stereo_gate_declared(smiles)
     if declared is None:
         return _stereo_gate_undecidable("smiles parse failed")
-    _template, centres, bonds, uncovered, unread_marks = declared
-    if unread_marks:
-        return _stereo_gate_undecidable(
-            "the SMILES carries stereo marks and an allene axis, which is "
-            "not read as stereo: not covered")
+    _template, centres, bonds, uncovered = declared
     if not centres and not bonds and not uncovered:
         # the SMILES orders no stereo: nothing can be flipped
         return {"matches_smiles": True, "undecidable": False,
                 "mismatched_bonds": [], "mismatched_centers": [],
                 "atom_mapping": "not_needed"}
-    not_covered = (f"{len(uncovered)} atom(s) with stereo that has no CIP "
-                   "label (cis/trans on a ring, allene axis): not covered by the reader")
+    not_covered = "; ".join(uncovered) + ": not covered by the reader"
     if not centres and not bonds:
         return _stereo_gate_undecidable(not_covered)
     mapped, bound_reached = _stereo_gate_mapped_frames(xyz, smiles, MAX_MAPPINGS)
