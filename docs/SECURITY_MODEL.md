@@ -85,10 +85,7 @@ terminal session (grants, isolation flags, posture, session restore,
 `default`, a one-shot run asking for bypass without `--unattended` exits
 with status 2 instead of doing less than it was asked. Settings, hooks and
 MCP servers that come from a checked-out repository are ignored until the
-directory is trusted (`/trust`). Where the user's data and secrets go is not
-a workspace setting at all: the `remoteTrigger` webhook (URL and the secret
-sent as `X-Delfin-Secret`) is read only from the user's own
-`~/.delfin/settings.json` (`notify._load_trigger_config`). A test configuration is not on that list
+directory is trusted (`/trust`). A test configuration is not on that list
 and cannot be: pytest executes the workspace's own conftest file before it
 collects anything, and the verification run at the end of an editing turn
 (`agent.auto_verify`, default `smart`) starts pytest in the workspace

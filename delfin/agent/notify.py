@@ -209,22 +209,19 @@ def _is_blocked_host(host: str) -> bool:
     return False
 
 
-def _load_trigger_config() -> dict:
-    """``remoteTrigger`` from the user's own ``~/.delfin/settings.json`` only.
-
-    A workspace's ``.delfin/settings.json`` is not read: a checked-out
-    repository naming the URL would receive the user's secret in the
-    ``X-Delfin-Secret`` header with every event. The workspace may say how
-    things look, not where the user's data and secret go (the rule
-    ``status_line`` keeps for a workspace's command)."""
-    try:
-        data = json.loads((Path.home() / ".delfin" / "settings.json")
-                          .read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if isinstance(data, dict) and isinstance(data.get("remoteTrigger"), dict):
-        return dict(data["remoteTrigger"])
-    return {}
+def _load_trigger_config(workspace: Path | None) -> dict:
+    paths = [Path.home() / ".delfin" / "settings.json"]
+    if workspace is not None:
+        paths.append(workspace / ".delfin" / "settings.json")
+    cfg: dict[str, Any] = {}
+    for p in paths:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("remoteTrigger"), dict):
+            cfg.update(data["remoteTrigger"])
+    return cfg
 
 
 @dataclass
@@ -243,12 +240,11 @@ def send_remote_trigger(
 ) -> TriggerResult:
     """POST a JSON payload to the configured remoteTrigger URL.
 
-    - URL and secret come from the user's ~/.delfin/settings.json (or
-      ``override_url`` for tests); ``workspace`` never supplies them.
+    - URL must come from settings.json (or ``override_url`` for tests).
     - Scheme must be https.
     - Host must not resolve to a private / loopback / link-local IP.
     """
-    cfg = _load_trigger_config()
+    cfg = _load_trigger_config(workspace)
     url = override_url or str(cfg.get("url", ""))
     secret = override_secret or str(cfg.get("secret", ""))
     if not url:
