@@ -17,6 +17,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from delfin.common.orca_input import ONE_LINE_SETTINGS as ORCA_ONE_LINE_SETTINGS
 from delfin.orca_knowledge.probe import probe_input
 
 
@@ -28,22 +29,74 @@ class Issue:  # noqa: D401 - mirrors api.ValidationIssue fields
     suggestion: str = ""
 
 
+#: The ``%`` settings of the ORCA 6.1.1 manual's Table 2.2 ("Input keywords,
+#: which are prefixed with % but have no closing end"): base, cclib, id,
+#: ljcoefficients, maxcore, moinp, pointcharges.  Their value is the rest of
+#: their own line (a number or a quoted file name), never a body up to the
+#: next ``end``.  DELFIN writes %maxcore everywhere, %base (ESD, appended
+#: property jobs, IMAG) and %moinp (OCCUPIER, ESD, recovery retries).
+_ONE_LINE_SETTINGS = frozenset(ORCA_ONE_LINE_SETTINGS)
+
 #: Blocks ORCA knows but the OPI catalog does not list (block NAMES only;
 #: their options are still checked against _GAP_BLOCK_OPTIONS below).
 #: All are real ORCA blocks DELFIN itself writes. %pal/%maxcore are
 #: range-checked in delfin/api.py's validate_orca_input %pal/%maxcore
 #: branches; %scan is parsed by ORCA's own scan grammar and checked in
-#: check_scan_block here.
-_CATALOG_GAP_BLOCKS = {"maxcore", "pal", "scan"}
+#: check_scan_block here.  The catalog is derived from OPI 2.0.0, which has
+#: no block class for %esd and %plots and no field for the Table 2.2
+#: settings, so it reproduced exactly those gaps (OPI writer audit,
+#: 24-12-2026: %base, %moinp and %ESD were the only "unknown_block" errors
+#: on 3,079 inputs DELFIN wrote and ORCA 6.1.1 ran).
+_CATALOG_GAP_BLOCKS = {"pal", "scan", "esd", "plots"} | _ONE_LINE_SETTINGS
 
 #: Options of the gap blocks ORCA's manual documents (ORCA 6 manual,
 #: chapter 7: %pal and %maxcore are utility blocks with a fixed, tiny
 #: option set -- they are not in the OPI typed catalog because OPI does
-#: not model utility blocks).
+#: not model utility blocks).  A Table 2.2 setting carries a value, not
+#: options, so it has none here.
 _GAP_BLOCK_OPTIONS = {
     "pal": {"nprocs", "end"},
     "maxcore": {"end"},
+    # ORCA 6.1.1 manual, section 5.5.12 "Complete Keyword List for the ESD
+    # Module", plus the ISC Hessian names of section 5.5.4 (both spellings
+    # appear there: ISCISHESSIAN/ISCFSHESSIAN and ISCISHESS/ISCFSHESS; DELFIN
+    # writes the short one, delfin/esd_input_generator.py ISC writer).
+    "esd": {
+        "esdflag", "gshessian", "eshessian", "tshessian", "hessflag",
+        "states", "modelist", "singlemode", "doht", "fastder", "delq",
+        "stda", "approxaden", "usej", "useb", "samefreq", "dele", "tdip",
+        "tmdip", "socme", "lasere", "b", "lebedevintegrationpoints",
+        "geomstep", "stepscaling", "stepconstr", "coordsys", "tcutfreq",
+        "ifreqflag", "uf_dele", "uffreqerr", "temp", "unit", "centraldiff",
+        "convder", "scaling", "tdipscaling", "lines", "linew", "inlinew",
+        "rrslinew", "rorder", "rrintens", "rrtcutder", "rrtcutj",
+        "writehess", "maxtime", "npoints", "specrange", "specres",
+        "printvib", "printlevel",
+        "iscishess", "iscfshess", "iscishessian", "iscfshessian",
+    },
+    # ORCA 6.1.1 manual, sections 9.1.1 (contour plots) and 9.1.2 (surface
+    # plots): the cube DELFIN's Fukui SPs write (delfin/cli_fukui.py) uses
+    # Format, dim1-3 and ElDens("...").
+    "plots": {
+        "v1", "v2", "v3", "at1", "at2", "at3", "dim1", "dim2", "dim3",
+        "min1", "max1", "min2", "max2", "min3", "max3", "usecol",
+        "skeleton", "atoms", "ncont", "icont", "format", "mo", "uno",
+        "eldens", "spindens",
+    },
 }
+
+#: Options of catalog blocks that the OPI typed models leave out.  All are
+#: in the ORCA 6.1.1 manual and written by DELFIN's ESD/TD-DFT writers
+#: (delfin/common/tddft_settings.py: _OWN_KEYS and _PER_JOB_KEYS):
+#: DoSOC and NTOThresh (Table 5.8, "%tddft or %cis block input keywords");
+#: FollowIRoot (5.6.16 Excited State Geometry Optimization); IRootList and
+#: TRootList (5.6.7); SRoot, TRoot, TRootSSL (5.5.4 Intersystem Crossing
+#: Rates); NACME and ETF (5.5.5 Internal Conversion Rates, 5.6.18).
+_CATALOG_GAP_OPTIONS = {
+    "tddft": {"dosoc", "ntothresh", "followiroot", "irootlist", "trootlist",
+              "sroot", "troot", "trootssl", "nacme", "etf"},
+}
+_CATALOG_GAP_OPTIONS["cis"] = _CATALOG_GAP_OPTIONS["tddft"]  # Table 2.1 synonym
 
 _SOLVENT_FORMS = ("CPCM", "SMD", "CPCMC")
 
@@ -257,6 +310,10 @@ def check_blocks(text: str) -> list[Issue]:
         # Inline utility blocks (%maxcore N, %pal nprocs N end) carry no
         # multi-line body: their options are the rest of the SAME line.
         # A search to the next `end` would swallow the following text.
+        # The other Table 2.2 settings carry one value (a quoted file name
+        # or string), not options: nothing further to check on them.
+        if block_low in _ONE_LINE_SETTINGS and block_low != "maxcore":
+            continue
         if block_low in ("maxcore",):
             body = rest
         elif re.search(r"\bend\b", rest, re.IGNORECASE):
@@ -288,7 +345,9 @@ def check_blocks(text: str) -> list[Issue]:
             option = token.group(1)
             if option.lower() == "end":
                 break
-            known = (known_block_option(block, option)
+            known = ((known_block_option(block, option)
+                      or option.lower() in _CATALOG_GAP_OPTIONS.get(
+                          block_low, frozenset()))
                      if block_low not in _CATALOG_GAP_BLOCKS
                      else option.lower() in _GAP_BLOCK_OPTIONS.get(
                          block_low, frozenset()))

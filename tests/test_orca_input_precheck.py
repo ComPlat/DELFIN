@@ -1,0 +1,279 @@
+"""DELFIN reads every ORCA input before ORCA starts: warn, never block, never change it.
+
+delfin/common/orca_input_precheck.py, hooked into delfin/orca.py run_orca.
+No real ORCA anywhere: the start itself is a stand-in.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+
+import pytest
+
+from delfin import orca, smart_recalc
+from delfin.common import orca_input_precheck as pre
+from delfin.common.orca_input_checks import check_all
+
+FIXTURES = Path(__file__).parent / "fixtures" / "orca_inputs"
+
+WATER = (
+    "! PBE0 def2-SVP D4 RIJCOSX def2/J OPT\n"
+    "%pal nprocs 4 end\n"
+    "%maxcore 2000\n"
+    "* xyz 0 1\n"
+    "O 0.000000 0.000000 0.000000\n"
+    "H 0.960000 0.000000 0.000000\n"
+    "H -0.240000 0.930000 0.000000\n"
+    "*\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_developer_settings(monkeypatch):
+    """No developer settings file: the default ("warn") unless a test says otherwise."""
+    import delfin.user_settings as us
+
+    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {})
+
+
+def _precheck_codes(findings):
+    return {f.code for f in findings}
+
+
+# ----------------------------------------------------------------- catalog
+
+@pytest.mark.parametrize("name", sorted(p.relative_to(FIXTURES).as_posix()
+                                        for p in FIXTURES.rglob("*.inp")))
+def test_blocks_delfin_writes_are_known(name):
+    """%base, %moinp, %ESD, %tddft dosoc/sroot/... were false 'unknown' (OPI writer audit)."""
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    noise = [i for i in check_all(text) if i.code in ("unknown_block", "unknown_block_option")]
+    assert noise == [], [i.message for i in noise]
+
+
+def test_esd_tddft_plots_options_are_known():
+    text = (
+        WATER.replace("! PBE0", "! PBE0 ESD(ISC)")
+        + '%base "S1_T1_ISC"\n%moinp "S1.gbw"\n'
+        "%tddft\n  nroots 10\n  dosoc true\n  sroot 1\n  troot 1\n  trootssl 0\n"
+        "  followiroot true\n  nacme true\n  etf true\n  irootlist 1,2\nend\n"
+        '%ESD\n  ISCISHESS "S1.hess"\n  ISCFSHESS "T1.hess"\n  USEJ TRUE\n  DOHT TRUE\n'
+        "  DELE 11548\n  NPOINTS 131072\n  MAXTIME 12000\nEND\n"
+        '%plots\n  Format Gaussian_Cube\n  dim1 40\n  dim2 40\n  dim3 40\n  ElDens("x.cube");\nend\n'
+    )
+    assert check_all(text) == []
+
+
+def test_unknown_options_of_gap_blocks_still_warn():
+    text = WATER + "%esd\n  NOSUCHOPTION 1\nend\n%tddft\n  nosuchoption 1\nend\n"
+    msgs = [i.message for i in check_all(text) if i.code == "unknown_block_option"]
+    assert len(msgs) == 2, msgs
+
+
+# ------------------------------------------------------------------ checks
+
+def test_clean_input_has_no_findings(tmp_path):
+    assert pre.check_text(WATER, base_dir=tmp_path) == []
+
+
+def test_clean_xyzfile_input_has_no_findings(tmp_path):
+    (tmp_path / "start.xyz").write_text("3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n", encoding="utf-8")
+    text = WATER.split("* xyz")[0] + "* xyzfile 0 1 start.xyz\n"
+    assert pre.check_text(text, base_dir=tmp_path) == []
+
+
+@pytest.mark.parametrize("text, code", [
+    (WATER.replace("OPT", "OptTigth"), "unknown_keyword"),
+    (WATER + "%scff\n  maxiter 100\nend\n", "unknown_block"),
+    (WATER.replace("%maxcore 2000\n", "%scf\n  maxiter 100\n%maxcore 2000\n"), "structure"),
+    (WATER.replace("* xyz 0 1", "* xyz 0 2"), "charge_multiplicity_parity"),
+    (WATER.replace("* xyz 0 1", "* xyz 1 1"), "charge_multiplicity_parity"),
+    (WATER.replace("* xyz 0 1", "* xyz 0 0"), "bad_multiplicity"),
+    (WATER.split("* xyz")[0] + "* xyzfile 0 1 missing.xyz\n", "xyzfile_missing"),
+    (WATER.replace("*\n", ""), "structure"),
+])
+def test_broken_inputs_are_found(tmp_path, text, code):
+    assert code in _precheck_codes(pre.check_text(text, base_dir=tmp_path))
+
+
+def test_parity_of_an_xyz_file(tmp_path):
+    (tmp_path / "start.xyz").write_text("3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n", encoding="utf-8")
+    text = WATER.split("* xyz")[0] + "* xyzfile 0 2 start.xyz\n"
+    assert _precheck_codes(pre.check_text(text, base_dir=tmp_path)) == {"charge_multiplicity_parity"}
+
+
+def test_ecp_metal_and_newgto_parity(tmp_path):
+    text = ("! PBE0 def2-SVP OPT\n* xyz 2 3\n"
+            'Ni 0 0 0 NewGTO "def2-TZVP" end\nO 2.0 0 0\nH 2.5 0.8 0\nH 2.5 -0.8 0\n*\n')
+    assert pre.check_text(text, base_dir=tmp_path) == []  # 28+10-2 = 36 electrons, triplet
+
+
+def test_later_job_may_read_a_file_the_first_writes(tmp_path):
+    text = WATER + '$new_job\n! PBE0 def2-SVP SP\n%base "second"\n* xyzfile 0 1 first.xyz\n'
+    assert pre.check_text(text, base_dir=tmp_path) == []
+
+
+@pytest.mark.parametrize("coords", [
+    "O 0 0 0\nH : 0.96 0 0\nH -0.24 0.93 0\n",     # ghost atom
+    "O 0 0 0\nH 0.96 0 0\nQ 0.5 1 1 1\n",          # point charge
+])
+def test_unknown_composition_is_not_judged(tmp_path, coords):
+    text = "! PBE0 def2-SVP SP\n* xyz 0 2\n" + coords + "*\n"
+    assert "charge_multiplicity_parity" not in _precheck_codes(pre.check_text(text, base_dir=tmp_path))
+
+
+def test_qmmm_region_is_not_judged(tmp_path):
+    text = "! QM/XTB PBE0 def2-SVP\n%qmmm QMAtoms {0} end end\n* xyz 0 2\nO 0 0 0\nH 0.96 0 0\nH 0 0.96 0\n*\n"
+    assert "charge_multiplicity_parity" not in _precheck_codes(pre.check_text(text, base_dir=tmp_path))
+
+
+def test_new_job_findings_name_the_job(tmp_path):
+    text = WATER + "$new_job\n" + WATER.replace("* xyz 0 1", "* xyz 0 2")
+    parity = [f for f in pre.check_text(text, base_dir=tmp_path) if f.code == "charge_multiplicity_parity"]
+    assert [f.job for f in parity] == [2]
+
+
+# ------------------------------------------------------- before the start
+
+def _write_job_inp(tmp_path, text, name="job.inp"):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_clean_input_no_warning_no_file(tmp_path, caplog):
+    inp = _write_job_inp(tmp_path, WATER)
+    with caplog.at_level(logging.WARNING):
+        assert pre.check_before_start(inp, base_dir=tmp_path) == []
+    assert not pre.sidecar_path(inp).exists()
+    assert not [r for r in caplog.records if "input_check" in r.getMessage()]
+
+
+def test_broken_input_warns_once_and_writes_the_file(tmp_path, caplog):
+    inp = _write_job_inp(tmp_path, WATER.replace("OPT", "OptTigth").replace("* xyz 0 1", "* xyz 0 2"))
+    with caplog.at_level(logging.WARNING):
+        found = pre.check_before_start(inp, base_dir=tmp_path)
+    assert {"unknown_keyword", "charge_multiplicity_parity"} <= _precheck_codes(found)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "input_check" in r.getMessage()]
+    assert len(warnings) == 1 and "job.input_check.txt" in warnings[0].getMessage()
+    report = (tmp_path / "job.input_check.txt").read_text(encoding="utf-8")
+    assert "OptTigth" in report and "charge_multiplicity_parity" in report
+
+
+def test_stale_report_goes_when_the_input_is_clean_again(tmp_path):
+    inp = _write_job_inp(tmp_path, WATER.replace("* xyz 0 1", "* xyz 0 2"))
+    pre.check_before_start(inp, base_dir=tmp_path)
+    assert pre.sidecar_path(inp).exists()
+    inp.write_text(WATER, encoding="utf-8")
+    pre.check_before_start(inp, base_dir=tmp_path)
+    assert not pre.sidecar_path(inp).exists()
+
+
+def test_off_does_nothing(tmp_path, monkeypatch, caplog):
+    import delfin.user_settings as us
+
+    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {"orca": {"input_check": "off"}})
+    assert pre.check_mode() == "off"
+    inp = _write_job_inp(tmp_path, WATER.replace("OPT", "OptTigth"))
+    with caplog.at_level(logging.INFO):
+        assert pre.check_before_start(inp, base_dir=tmp_path) == []
+    assert not pre.sidecar_path(inp).exists()
+    assert not [r for r in caplog.records if "input_check" in r.getMessage()]
+
+
+@pytest.mark.parametrize("value, mode", [(None, "warn"), ("WARN", "warn"), ("bogus", "warn"), ("off", "off")])
+def test_mode_values(monkeypatch, value, mode):
+    import delfin.user_settings as us
+
+    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {"orca": {"input_check": value}})
+    assert pre.check_mode() == mode
+
+
+def test_a_crashing_check_is_one_line_and_returns(tmp_path, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise RuntimeError("parser exploded")
+
+    monkeypatch.setattr(pre, "check_text", boom)
+    inp = _write_job_inp(tmp_path, WATER)
+    with caplog.at_level(logging.INFO):
+        assert pre.check_before_start(inp, base_dir=tmp_path) == []
+    lines = [r.getMessage() for r in caplog.records if "input_check" in r.getMessage()]
+    assert len(lines) == 1 and "parser exploded" in lines[0]
+
+
+def test_a_slow_check_is_left_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(pre, "check_text", lambda *a, **k: time.sleep(5) or [])
+    inp = _write_job_inp(tmp_path, WATER)
+    t0 = time.monotonic()
+    assert pre.check_before_start(inp, base_dir=tmp_path, time_limit=0.2) == []
+    assert time.monotonic() - t0 < 2
+
+
+def test_a_large_input_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(pre, "check_text", lambda *a, **k: pytest.fail("read a large input"))
+    inp = _write_job_inp(tmp_path, WATER)
+    assert pre.check_before_start(inp, base_dir=tmp_path, max_bytes=10) == []
+
+
+# ------------------------------------------------------------- run_orca hook
+
+@pytest.fixture
+def stand_in_orca(monkeypatch):
+    started = []
+    monkeypatch.setattr(orca, "find_orca_executable", lambda: "/opt/orca/orca")
+    monkeypatch.setattr(orca, "_apply_control_overrides_to_input", lambda *a, **k: None)
+    monkeypatch.setattr(orca.smart_recalc, "should_skip", lambda *a, **k: False)
+    monkeypatch.setattr(orca.smart_recalc, "recalc_enabled", lambda: False)
+    monkeypatch.setattr(orca.smart_recalc, "smart_mode_enabled", lambda: False)
+    monkeypatch.setattr(orca.smart_recalc, "store_fingerprint", lambda *a, **k: None)
+    monkeypatch.setattr(orca, "_auto_generate_nmr_report", lambda *a, **k: True)
+    monkeypatch.setattr(orca, "_run_orca_subprocess",
+                        lambda orca_path, inp, out, *a, **k: started.append(Path(inp).read_bytes()) or True)
+    return started
+
+
+@pytest.mark.parametrize("text", [WATER, WATER.replace("OPT", "OptTigth").replace("* xyz 0 1", "* xyz 0 2")])
+def test_run_orca_starts_with_the_input_unchanged(tmp_path, stand_in_orca, text):
+    inp = _write_job_inp(tmp_path, text)
+    before = inp.read_bytes()
+    assert orca.run_orca(str(inp), str(tmp_path / "job.out")) is True
+    assert stand_in_orca == [before]
+    assert inp.read_bytes() == before
+    assert pre.sidecar_path(inp).exists() == (text != WATER)
+
+
+def test_run_orca_starts_when_the_check_crashes(tmp_path, stand_in_orca, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("broken checker")
+
+    monkeypatch.setattr(pre, "check_before_start", boom)
+    inp = _write_job_inp(tmp_path, WATER)
+    assert orca.run_orca(str(inp), str(tmp_path / "job.out")) is True
+    assert len(stand_in_orca) == 1
+
+
+def test_run_orca_skipped_by_smart_recalc_is_not_checked(tmp_path, stand_in_orca, monkeypatch):
+    monkeypatch.setattr(orca.smart_recalc, "should_skip", lambda *a, **k: True)
+    monkeypatch.setattr(pre, "check_before_start", lambda *a, **k: pytest.fail("checked a skipped job"))
+    inp = _write_job_inp(tmp_path, WATER)
+    assert orca.run_orca(str(inp), str(tmp_path / "job.out")) is True
+    assert stand_in_orca == []
+
+
+def test_isolated_run_looks_for_files_next_to_the_input(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(pre, "check_before_start", lambda path, base_dir=None, **k: seen.update(base=base_dir) or [])
+    inp = _write_job_inp(tmp_path, WATER)
+    orca._check_input_before_start(inp, working_dir=None, isolate=True)
+    assert seen["base"] == tmp_path
+    orca._check_input_before_start(inp, working_dir=tmp_path / "w", isolate=False)
+    assert seen["base"] == tmp_path / "w"
+
+
+def test_fingerprint_does_not_see_the_check(tmp_path):
+    inp = _write_job_inp(tmp_path, WATER.replace("* xyz 0 1", "* xyz 0 2"))
+    before = smart_recalc.compute_fingerprint(inp)
+    pre.check_before_start(inp, base_dir=tmp_path)
+    assert pre.sidecar_path(inp).exists()
+    assert smart_recalc.compute_fingerprint(inp) == before
