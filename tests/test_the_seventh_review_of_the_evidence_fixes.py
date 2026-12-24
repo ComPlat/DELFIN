@@ -101,13 +101,17 @@ def test_a_malformed_declaration_falls_back_instead_of_crashing():
         method_words = ()
 
     try:
-        # None: the words are read off the name instead of raising.
-        assert run_mismatches(_manifest("broken_words_oracle"), rng_seed=5,
+        # None: the words are read off the name instead of raising. The
+        # name words that are not the quantity are then required of the
+        # method version, so an honest declaration names them there.
+        assert run_mismatches(_manifest("broken_words_oracle", "maximize",
+                                        "broken-words-1.0"), rng_seed=5,
                               oracle="broken_words_oracle",
                               operators=[]) == []
         # A bare string: not read as three letters, so the honest formula
         # of the NAME passes.
-        assert run_mismatches(_manifest("bare_string_oracle"), rng_seed=5,
+        assert run_mismatches(_manifest("bare_string_oracle", "maximize",
+                                        "bare-string-1.0"), rng_seed=5,
                               oracle="bare_string_oracle",
                               operators=[]) == []
         # A declared phrase is compared token by token.
@@ -143,16 +147,17 @@ def test_a_formula_that_is_not_text_is_refused():
     assert any("must both be" in p for p in problems), problems
 
 
-def test_an_oracle_named_in_another_case_still_declares_its_words():
+def test_an_oracle_named_in_another_case_is_refused():
     """The registry lookup was case-sensitive while the guess lowercased,
-    so --oracle QED silently fell back to the guess.
+    so --oracle QED silently fell back to the guess and the check
+    certified a run the engine cannot start: get_oracle("QED") raises.
+    The check names the registered spelling instead.
     """
-    assert run_mismatches(_manifest("qed"), rng_seed=5, oracle="QED",
-                          operators=[]) == []
-    problems = run_mismatches(_manifest("qed", "maximize",
-                                        "xtb-6.7.1/gfn2"),
-                              rng_seed=5, oracle="QED", operators=[])
-    assert any("rdkit" in p for p in problems), problems
+    problems = run_mismatches(_manifest("qed"), rng_seed=5, oracle="QED",
+                              operators=[])
+    assert any("not a registered oracle name" in p for p in problems), (
+        problems)
+    assert any("'qed'" in p for p in problems), problems
 
 
 def test_a_guessed_word_set_says_that_it_was_guessed():

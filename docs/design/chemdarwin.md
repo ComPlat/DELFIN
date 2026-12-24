@@ -96,7 +96,16 @@ evidence contract, declared once, in full.
   2026-12-24). `objective.direction` and the formula's sign must agree
   with what the engine does — it keeps the HIGHEST score the oracle
   returns, so `maximize` on `qed` or `minimize` on `-qed`, never
-  `minimize` on `qed`. What is NOT bound is
+  `minimize` on `qed`. Two further rules come from the ORACLE, which
+  declares them rather than having them read off its name (found
+  2026-12-24): `measurement.method_version` must name the instrument the
+  oracle measures with (`rdkit` for the two descriptor oracles, `xtb` for
+  the gap oracle) — naming it in the formula instead left the method
+  version free to declare another instrument; and an oracle that returns
+  a DISTANCE to a target (`penalised_logp` returns `-|logP - 2.0|`)
+  refuses a formula that names only the quantity, with the direction
+  judged against the leading sign — the negative distance is maximised,
+  the distance itself minimised. What is NOT bound is
   said in `run_mismatches`: the prose declarations (pruning, aggregation,
   audit protocol) have no machine-readable counterpart in a run record, and
   the budget section declares its accounting in words rather than a number,

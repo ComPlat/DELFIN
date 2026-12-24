@@ -261,11 +261,21 @@ def write_evidence(record: dict, work_root: Path,
     failures = record.get("failures") or []
 
     # -- the occupied cell: identity, lineage, coordinates, raw material --
-    (candidate_path, candidate_record,
-     statements) = _write_cell(evidence_root, work_root, record,
-                               generations, oracle_calls, best_smiles,
-                               best.get("score"),
-                               best.get("provenance"))
+    # A run with no best candidate (every seed unmeasurable) has no
+    # candidate to record: the empty string was written as a full record
+    # under the fallback stem "molecule", which the manifest then named
+    # nowhere -- a directory no reader can reach, in a tree that promises
+    # one directory per occupied cell.
+    if best_smiles:
+        (candidate_path, candidate_record,
+         statements) = _write_cell(evidence_root, work_root, record,
+                                   generations, oracle_calls, best_smiles,
+                                   best.get("score"),
+                                   best.get("provenance"))
+    else:
+        candidate_path = None
+        candidate_record = {}
+        statements = _statements(False, 0, False, False)
     stem = _stem(best_smiles)
     seed_smiles = _root_seed_smiles(record, generations, best_smiles)
 
@@ -662,20 +672,29 @@ def _against(evidence_dir: Path, value: str) -> Path:
     copied or read from anywhere; an absolute path (one written outside
     the tree) is kept as the root it names. The answer is always
     absolute -- a reader can open it from any working directory -- and
-    normalised without following symlinks, so it stays under the
-    directory the caller handed in.
+    normalised without following symlinks, so a symlinked tree is read
+    under the name it was handed. A RELATIVE path that leaves the
+    evidence root raises instead of resolving: a record naming
+    "../../etc/passwd" is not evidence about this run.
     """
     candidate = Path(value)
-    if not candidate.is_absolute():
-        candidate = Path(evidence_dir) / candidate
+    if candidate.is_absolute():
+        return Path(os.path.normpath(candidate))
+    root = Path(os.path.abspath(evidence_dir))
     # Absolute, because the record promises a path its reader can open
     # from anywhere: handed a relative evidence directory ("results/
     # evidence"), the resolved path was relative too and broke as soon as
-    # the caller changed directory. Absolute WITHOUT following symlinks:
-    # resolve() reported a path under the link target instead of under
-    # the directory the caller handed in, which is the directory the
-    # record is relative to.
-    return Path(os.path.abspath(candidate))
+    # the caller changed directory. Normalised WITHOUT following
+    # symlinks, because resolve() reported a path under the link target
+    # rather than under the root the record is relative to.
+    resolved = Path(os.path.normpath(root / candidate))
+    # And a relative path may not leave the evidence root: "../../etc/
+    # passwd" resolved to a file outside the tree and the reader opened
+    # it. A record that names such a path is not evidence about this run.
+    if root != resolved and root not in resolved.parents:
+        raise FileNotFoundError(
+            f"{value!r} leaves the evidence root {str(root)!r}")
+    return resolved
 
 
 def read_candidate_evidence(evidence_dir: Path, smiles: str) -> dict:
