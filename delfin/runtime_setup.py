@@ -22,6 +22,7 @@ from delfin.qm_runtime import (
     resolve_tool,
     settings_selectable_tools,
 )
+from delfin.tool_registry import find_tool
 from delfin.system_tools import available_modules, discover_system_tool_candidates
 
 try:
@@ -244,7 +245,7 @@ def discover_orca_installations(
     for env_key in ("DELFIN_ORCA_BASE", "ORCA_BINARY", "ORCA_PATH"):
         _add_candidate(os.environ.get(env_key))
 
-    _add_candidate(shutil.which("orca"))
+    _add_candidate(find_tool("orca", scope="path"))
 
     for candidate in seed_candidates or []:
         _add_candidate(candidate)
@@ -355,7 +356,7 @@ def resolve_orca_base(
             )
         )
 
-    which_orca = shutil.which("orca")
+    which_orca = find_tool("orca", scope="path")
     if which_orca:
         candidates.append(str(Path(which_orca).resolve().parent))
 
@@ -762,7 +763,7 @@ def _find_system_python(current_executable: str) -> str:
                 return hit
 
     # 3. python3 on PATH
-    python3 = shutil.which("python3")
+    python3 = find_tool("python3", scope="path")
     if python3 and _python_version_ok(python3):
         return python3
 
@@ -980,7 +981,7 @@ def _find_openmpi_mpirun() -> Path:
         for candidate in candidates:
             if candidate.is_file():
                 return candidate
-    which_mpirun = shutil.which("mpirun")
+    which_mpirun = find_tool("mpirun", scope="path")
     if which_mpirun:
         return Path(which_mpirun)
     return software_dir / "openmpi" / "bin" / "mpirun"
@@ -1055,8 +1056,8 @@ def collect_bwunicluster_verification(
         },
         {
             "name": "sbatch",
-            "status": "ok" if shutil.which("sbatch") else "missing",
-            "detail": shutil.which("sbatch") or "sbatch not found in PATH",
+            "status": "ok" if find_tool("sbatch", scope="path") else "missing",
+            "detail": find_tool("sbatch", scope="path") or "sbatch not found in PATH",
         },
     ]
 
@@ -1629,7 +1630,7 @@ def collect_runtime_diagnostics(
 
     if backend == "slurm":
         submit_dir = Path(submit_templates_dir) if submit_templates_dir else None
-        sbatch_path = shutil.which("sbatch")
+        sbatch_path = find_tool("sbatch", scope="path")
         diagnostics.append(
             {
                 "name": "sbatch",

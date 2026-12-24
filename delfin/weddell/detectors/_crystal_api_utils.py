@@ -53,12 +53,12 @@ def _resolve_ccdc_wrapper() -> Optional[str]:
     Returns None (graceful) if no CSD install is present -> the Mogul axis then degrades to no-op.
     """
     import glob
-    import shutil
+    from delfin.tool_registry import find_tool
     for env in ("CCDC_WRAPPER", "CSD_RUN_PYTHON_API"):
         p = os.environ.get(env)
         if p and os.path.isfile(p):
             return p
-    w = shutil.which("run_csd_python_api")
+    w = find_tool("run_csd_python_api", scope="path")
     if w:
         return w
     home = os.path.expanduser("~")

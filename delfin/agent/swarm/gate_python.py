@@ -23,7 +23,7 @@ measurement as NOT MADE rather than as a branch that failed.
 from __future__ import annotations
 
 import os
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 
 
@@ -86,7 +86,7 @@ def refusal(python: str) -> str:
     if os.sep in python or (os.altsep and os.altsep in python):
         if not (os.path.isfile(python) and os.access(python, os.X_OK)):
             return f"the run's test interpreter {python} is not an executable file"
-    elif shutil.which(python) is None:
+    elif find_tool(python, scope="path") is None:
         return f"the run's test interpreter {python} is not on PATH"
     try:
         done = subprocess.run([python, "-c", "import pytest"],

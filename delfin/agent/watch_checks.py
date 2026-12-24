@@ -227,9 +227,9 @@ _ENDED = ("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
 def _ask_scheduler(argv: list[str], cwd: str):
     """The scheduler's answer, through its throttle: the output, None when
     the command failed, or ``scheduler_client.THROTTLED`` (not asked now)."""
-    import shutil
+    from delfin.tool_registry import find_tool
     from delfin import scheduler_client
-    if shutil.which(argv[0]) is None:
+    if find_tool(argv[0], scope="path") is None:
         raise ScheduleError(f"{argv[0]} is not installed on this host", "command")
 
     def runner(cmd):

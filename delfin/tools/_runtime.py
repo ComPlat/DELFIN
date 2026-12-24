@@ -123,10 +123,10 @@ def _default_slurm_query(job_id: str) -> Optional[str]:
     nothing changed" into "SLURM could not be reached", and a run that is
     burning an allocation into one that looks merely quiet.
     """
-    import shutil
+    from delfin.tool_registry import find_tool
     import subprocess
 
-    sacct = shutil.which("sacct")
+    sacct = find_tool("sacct", scope="path")
     if sacct is None:
         return None
     try:
@@ -481,12 +481,12 @@ class Runtime:
     def _submit_slurm(self, run_id, name, cores, work_dir):
         """Submit the run as a SLURM batch job (executed via execute_run)."""
         import shlex
-        import shutil
+        from delfin.tool_registry import find_tool
         import subprocess
         import sys
 
         rec = self.store.get(run_id)
-        sbatch = shutil.which("sbatch")
+        sbatch = find_tool("sbatch", scope="path")
         if sbatch is None:
             if rec is not None:
                 rec.status = RunStatus.FAILED.value
@@ -643,9 +643,9 @@ class Runtime:
         rec = self.store.get(run_id)
         slurm_job = rec.metrics.get("slurm_job_id") if rec else None
         if slurm_job:
-            import shutil
+            from delfin.tool_registry import find_tool
             import subprocess
-            scancel = shutil.which("scancel")
+            scancel = find_tool("scancel", scope="path")
             if scancel is None:
                 return False           # nothing was cancelled; say so
             try:

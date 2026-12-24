@@ -39,6 +39,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from delfin.tool_registry import find_tool
 
 #: The most member sessions one swarm job holds (the person's decision,
 #: 11.11.: more than eight sessions on one node starve each other).
@@ -163,7 +164,7 @@ def route(env: dict | None = None, *, prefer_job: bool = False,
     kind = host_kind(env)
     if kind == "login_node":
         return "here" if (here or login_node_opt_in(env)) else "job"
-    if prefer_job and kind == "slurm_job" and shutil.which(_SBATCH):
+    if prefer_job and kind == "slurm_job" and find_tool(_SBATCH, scope="path"):
         return "job"
     return "here"
 

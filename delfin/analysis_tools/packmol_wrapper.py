@@ -22,8 +22,8 @@ def _find_packmol() -> Optional[str]:
     once per session, through DELFIN's installer -- rather than the run
     stopping on a message that says to install it.
     """
-    import shutil
-    found = shutil.which("packmol")
+    from delfin.tool_registry import find_tool
+    found = find_tool("packmol", scope="path")
     if found:
         return found
     try:
@@ -32,7 +32,7 @@ def _find_packmol() -> Optional[str]:
         provide("packmol")
     except Exception:
         pass
-    return shutil.which("packmol")
+    return find_tool("packmol", scope="path")
 
 
 def solvate(

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import html
 import os
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 
 from . import provider_table as _provider_table
@@ -92,7 +92,7 @@ def cli_program_problem(path: str | None = None, *, run_help: bool = True) -> st
     the dashboard asks while building its tab and starts no program; an
     unknown version is taken as usable there.
     """
-    path = path or shutil.which(CLI_PROGRAM)
+    path = path or find_tool(CLI_PROGRAM, scope="path")
     if not path:
         return f"the CLI backend is selected, but its program ({CLI_PROGRAM}) is not on PATH"
     try:
@@ -137,7 +137,7 @@ def selection_problem(backend: str, provider: str, model: str = "") -> str:
             "the KIT Toolbox is selected, but no KIT_TOOLBOX_API_KEY is stored"
     if provider == "openai":
         if backend == "cli":
-            return "" if shutil.which("codex") else \
+            return "" if find_tool("codex", scope="path") else \
                 "the OpenAI CLI backend is selected, but its program is not on PATH"
         return "" if _key("OPENAI_API_KEY") else \
             "OpenAI is selected, but no OPENAI_API_KEY is stored"
@@ -152,9 +152,9 @@ def selection_problem(backend: str, provider: str, model: str = "") -> str:
 def connected_providers() -> list[str]:
     """Provider ids with a stored key or a usable program, in KEYED_PROVIDERS order."""
     found = [provider for name, provider, _ in KEYED_PROVIDERS if _key(name)]
-    if "claude" not in found and shutil.which(CLI_PROGRAM) and not cli_program_problem():
+    if "claude" not in found and find_tool(CLI_PROGRAM, scope="path") and not cli_program_problem():
         found.append("claude")
-    if "openai" not in found and shutil.which("codex"):
+    if "openai" not in found and find_tool("codex", scope="path"):
         found.append("openai")
     return found
 

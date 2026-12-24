@@ -59,7 +59,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
+from delfin.tool_registry import find_tool
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -288,7 +288,7 @@ def _gh_exe() -> str:
     Resolved here rather than left to the child's ``PATH``: the child's
     environment holds only the token, so a name alone would not be found.
     """
-    return shutil.which("gh") or ""
+    return find_tool("gh", scope="path") or ""
 
 
 def api_get(path: str, *, runner: Callable[..., Any], token: str,
@@ -584,7 +584,7 @@ def turn_argv() -> list[str]:
     running the same module, so a source checkout without the script still
     works.
     """
-    exe = shutil.which("delfin-agent")
+    exe = find_tool("delfin-agent", scope="path")
     if exe:
         return [exe]
     return [sys.executable, "-m", "delfin.agent.cli"]

@@ -53,7 +53,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-import shutil
+from delfin.tool_registry import find_tool
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -920,7 +920,7 @@ def ensure_property_json(work_dir: Union[str, Path], base_name: str) -> Optional
         return target
     if not (work_dir / f"{base_name}.property.txt").is_file():
         return None
-    if shutil.which("orca_2json") is None:
+    if find_tool("orca_2json", scope="path") is None:
         logger.info("orca_2json not on PATH; property JSON not created for '%s'",
                     base_name)
         return None

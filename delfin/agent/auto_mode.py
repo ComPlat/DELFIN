@@ -65,7 +65,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import threading
 import time
@@ -1361,7 +1361,7 @@ class AutoController:
                 return value
             if self.ci_probe is not None:
                 value = str(self.ci_probe(branch) or "")
-            elif shutil.which("gh"):
+            elif find_tool("gh", scope="path"):
                 r = subprocess.run(
                     ["gh", "run", "list", "--branch", branch, "--limit", "1",
                      "--json", "conclusion,displayTitle,url"],

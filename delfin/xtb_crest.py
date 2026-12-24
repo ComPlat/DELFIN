@@ -426,8 +426,8 @@ def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
 
 def _find_gxtb_for_goat():
     """The g-xTB binary for a GXTB GOAT, or None when it is not installed."""
-    from delfin.dashboard.gfn_optimize import find_gxtb
-    return find_gxtb()
+    from delfin.gxtb import discover
+    return discover()
 
 
 def XTB_GOAT(multiplicity, charge, config):

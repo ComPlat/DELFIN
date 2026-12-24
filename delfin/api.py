@@ -4129,8 +4129,8 @@ def _runtime_settings() -> dict:
 
 def _resolve_backend():
     """Pick the right backend (local vs slurm) for the running host."""
-    import shutil as _sh
-    if _sh.which("sbatch") and _sh.which("squeue"):
+    from delfin.tool_registry import find_tool
+    if find_tool("sbatch", scope="path") and find_tool("squeue", scope="path"):
         # Built the way the dashboard builds it: SLURMBackend never existed
         # under that name (the class is SlurmJobBackend), so on a cluster
         # every agent call that needed the queue -- list_active_calculations,

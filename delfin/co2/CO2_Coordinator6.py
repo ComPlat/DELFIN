@@ -16,6 +16,7 @@ import shutil
 import subprocess
 
 from delfin.inbound_guard import guarded
+from delfin.tool_registry import find_tool
 import numpy as np
 from io import StringIO
 from typing import Optional, Tuple, List, Dict, Sequence
@@ -988,7 +989,7 @@ def write_orca_sp_input(atoms, xyz_path, outdir, orca_keywords="GFN2-XTB SP ALPB
 def run_orca_job(inp: str, outdir: str) -> str:
     """Run ORCA on *inp* inside *outdir*; return the output path."""
     out = os.path.join(outdir, os.path.splitext(os.path.basename(inp))[0] + ".out")
-    orca_path = shutil.which("orca")
+    orca_path = find_tool("orca", scope="path")
     if orca_path is None:
         raise RuntimeError("ORCA wurde nicht gefunden! Ist es im $PATH?")
 
@@ -1073,7 +1074,7 @@ def write_orca_input_and_run(atoms, xyz_path, metal_index, co2_c_index, start_di
         f.writelines(sections)
     shutil.copy(xyz_path, xyz_target)
 
-    orca_path = shutil.which("orca")
+    orca_path = find_tool("orca", scope="path")
     if orca_path is None:
         raise RuntimeError("ORCA wurde nicht gefunden! Ist es im $PATH?")
 

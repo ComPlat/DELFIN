@@ -36,7 +36,7 @@ import math
 import os
 import re
 import shlex
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import sys
 import tempfile
@@ -203,11 +203,10 @@ _BY_NAME = {g.name: g for g in GROUPS}
 def _find_binary(name: str) -> str | None:
     """The binary the way DELFIN runs it (qm_tools, *_BINARY, PATH)."""
     try:
-        from delfin import qm_runtime
-        found = qm_runtime.find_tool_executable(name)
+        found = find_tool(name)
     except Exception:
         found = None
-    return found or shutil.which(name)
+    return found or find_tool(name, scope="path")
 
 
 def _dist_version(dist: str) -> str:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import importlib
 import os
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import tempfile
 from pathlib import Path
@@ -31,7 +31,7 @@ def get_analysis_tools_root() -> Path:
 def _which_any(*names: str) -> Optional[str]:
     """Return the first matching executable found in PATH."""
     for name in names:
-        path = shutil.which(name)
+        path = find_tool(name, scope="path")
         if path:
             return path
     return None
@@ -66,12 +66,12 @@ def _probe_cli_version(command: list[str], *, timeout: int = 10) -> Optional[str
 
 def multiwfn_available() -> bool:
     """Check whether the Multiwfn binary is in PATH."""
-    return shutil.which("Multiwfn") is not None
+    return find_tool("Multiwfn", scope="path") is not None
 
 
 def get_multiwfn_path() -> Optional[str]:
     """Return the full path to the Multiwfn binary, or None."""
-    return shutil.which("Multiwfn")
+    return find_tool("Multiwfn", scope="path")
 
 
 def get_multiwfn_version() -> Optional[str]:
@@ -104,7 +104,7 @@ def censo_available() -> bool:
             return True
     except (ModuleNotFoundError, ValueError):
         pass
-    return shutil.which("censo") is not None
+    return find_tool("censo", scope="path") is not None
 
 
 def get_censo_version() -> Optional[str]:
@@ -259,7 +259,7 @@ def get_nglview_version() -> Optional[str]:
 
 def packmol_available() -> bool:
     """Check whether the Packmol binary is in PATH."""
-    return shutil.which("packmol") is not None
+    return find_tool("packmol", scope="path") is not None
 
 
 def get_packmol_version() -> Optional[str]:

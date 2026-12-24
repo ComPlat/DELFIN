@@ -59,7 +59,7 @@ import copy
 import itertools
 import math
 import os
-import shutil
+from delfin.tool_registry import find_tool
 import sys
 import tempfile
 
@@ -895,7 +895,7 @@ def run_metallogen(spec, work, options=None):
     if opts.get("calculator", "orca") != "orca":
         raise NotExpressible("DELFIN runs MetalloGen only with its ORCA calculator (GFN2-xTB "
                              "through ORCA); its default xtb_gaussian route needs Gaussian")
-    orca = opts.get("orca") or shutil.which("orca")
+    orca = opts.get("orca") or find_tool("orca", scope="path")
     if not orca or not os.access(orca, os.X_OK):
         raise NotExpressible("MetalloGen's Gaussian-free route needs ORCA (orca and its "
                              "otool_xtb); no ORCA executable was found")

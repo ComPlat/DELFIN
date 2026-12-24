@@ -108,7 +108,6 @@ clone-size	88	delfin/agent/engine.py::AgentEngine._append_ambiguous_column_cavea
 clone-size	88	delfin/analysis_tools/multiwfn_wrapper.py::bond_order_analysis|delfin/analysis_tools/multiwfn_wrapper.py::population_analysis
 clone-size	88	delfin/ssh_transfer_jobs.py::build_rsync_download_command|delfin/ssh_transfer_jobs.py::build_rsync_verify_download_command
 clone-size	85	delfin/dashboard/tab_calculations_browser.py::create_tab._collect_table_col_values|delfin/dashboard/tab_remote_archive.py::create_tab._collect_table_col_values
-clone-size	85	delfin/reporting/delfin_docx_report.py::_orca_plot_binary|delfin/reporting/esp_report.py::_orca_plot_binary
 clone-size	85	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.method_line_from_control|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.method_line_from_control
 clone-size	83	delfin/tools/orca_opt_opi.py::run_opt_freq|delfin/tools/orca_opt_opi.py::run_opt_only
 clone-size	82	delfin/agent/agent_metrics.py::read_turns|delfin/agent/failure_log.py::read_failures|delfin/agent/subagents.py::read_telemetry

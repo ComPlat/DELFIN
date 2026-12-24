@@ -72,7 +72,7 @@ import os
 import re
 import secrets
 import shlex
-import shutil
+from delfin.tool_registry import find_tool
 import subprocess
 import tempfile
 import threading
@@ -793,7 +793,7 @@ def transport_status(settings: dict | None = None) -> dict:
             argv = []
         if not argv:
             detail["hook"] = f"unparseable command: {command!r}"
-        elif not (shutil.which(argv[0]) or Path(argv[0]).exists()):
+        elif not (find_tool(argv[0], scope="path") or Path(argv[0]).exists()):
             detail["hook"] = f"{argv[0]} not found"
         else:
             detail["hook"] = f"{argv[0]}"

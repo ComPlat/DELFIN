@@ -48,6 +48,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+from delfin.tool_registry import find_tool
 
 SCHEMA = 1
 
@@ -141,7 +142,7 @@ def _executable(name: str = "orca") -> str:
         from delfin.utils import find_tool_executable
         return str(find_tool_executable(name) or "")
     except Exception:                                   # noqa: BLE001
-        return str(shutil.which(name) or "")
+        return str(find_tool(name, scope="path") or "")
 
 
 def _steps(workspace: Path) -> list[tuple[Path, Path]]:

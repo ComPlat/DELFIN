@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -34,6 +34,7 @@ from delfin.mlp_tools.orca_extopt import (
     EXTOPT_RUN_TYPES,
     _build_with_opi,
 )
+from delfin.tool_registry import find_tool
 
 #: The ProgExt name DELFIN passes for an orca-mlips backend: the prefixed
 #: console-script alias.  orca-mlips README troubleshooting: 'ProgExt "uma"
@@ -190,7 +191,7 @@ def detect_orca_mlips(environ: Optional[Mapping[str, str]] = None) -> dict:
             "UMA (gated weights, own HuggingFace login) are opt-in: "
             "--install orca-mlips-mace / orca-mlips-uma)"
         ),
-        "xtb_required_for_solvent": bool(shutil.which("xtb")) is False,
+        "xtb_required_for_solvent": bool(find_tool("xtb", scope="path")) is False,
     }
 
 
@@ -524,7 +525,7 @@ def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -
     path = found.get(plugin)
     if path:
         return remap_staged(path)
-    on_path = shutil.which(name)
+    on_path = find_tool(name, scope="path")
     return str(Path(on_path).absolute()) if on_path else name
 
 

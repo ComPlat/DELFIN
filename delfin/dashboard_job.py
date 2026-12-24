@@ -31,13 +31,14 @@ import os
 import re
 import secrets
 import shlex
-import shutil
+import shutil  # noqa: F401 -- tests patch this module's shutil.which; find_tool asks it
 import socket
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from delfin.tool_registry import find_tool
 
 #: The SLURM job name every dashboard job carries.
 JOB_NAME = "delfin-dashboard"
@@ -459,7 +460,7 @@ def _pick(rows: list, job: str) -> dict | None:
 def main(args, argv: Sequence[str]) -> int:
     """Run ``delfin-voila`` from a login node (or ``--list``/``--attach``/
     ``--stop`` from anywhere)."""
-    if not shutil.which("sbatch"):
+    if not find_tool("sbatch", scope="path"):
         _say("No SLURM here (sbatch not found).")
         return 1
     rows = running()

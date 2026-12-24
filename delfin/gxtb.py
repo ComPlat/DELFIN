@@ -27,7 +27,6 @@ trusting the header.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -45,25 +44,15 @@ class GxtbNotFoundError(RuntimeError):
 def discover() -> Optional[str]:
     """The g-xTB build on this machine, or ``None``.
 
-    The same three places ``delfin/dashboard/gfn_optimize.find_gxtb``
-    looks: the ``DELFIN_GXTB_BINARY`` override, ``xtb-gxtb`` in DELFIN's
-    tools directory, and ``xtb-gxtb`` on the ``PATH``.  An ordinary
-    ``xtb`` is never a match: only ``xtb-gxtb`` names are accepted.
+    Asked of the tool registry under the ``xtb-gxtb`` ToolSpec: the
+    ``DELFIN_GXTB_BINARY`` override first, then ``xtb-gxtb`` in DELFIN's
+    tool directories, the interpreter's bin directory and the ``PATH``.
+    An ordinary ``xtb`` is never a match: only ``xtb-gxtb`` names are
+    accepted.
     """
-    override = os.environ.get(ENV_OVERRIDE)
-    if override and Path(override).is_file():
-        return override
-    try:
-        from delfin.qm_runtime import get_qm_tools_bin_dir
-        candidate = Path(get_qm_tools_bin_dir()) / "xtb-gxtb"
-        if candidate.is_file():
-            return str(candidate)
-    except (ImportError, OSError):
-        pass
-    found = shutil.which("xtb-gxtb")
-    if found:
-        return found
-    return None
+    from delfin.tool_registry import find_tool
+
+    return find_tool("xtb-gxtb")
 
 
 _VERIFIED: Dict[str, bool] = {}
@@ -81,13 +70,15 @@ def require() -> str:
     """
     found = discover()
     if not found:
+        from delfin.tool_registry import tool_not_found_message
+
         raise GxtbNotFoundError(
             "The g-xTB build was not found on this machine.  "
             "g-xTB ships as its own statically linked xtb build; an "
             "ordinary xtb accepts --gxtb and silently runs GFN2, so "
             "DELFIN does not fall back to it.  Point DELFIN at the "
             "g-xTB binary with the " + ENV_OVERRIDE + " environment "
-            "variable."
+            "variable.  " + tool_not_found_message("xtb-gxtb") + "."
         )
     if _VERIFIED.get(found):
         return found
