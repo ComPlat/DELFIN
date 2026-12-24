@@ -1066,14 +1066,11 @@ def _provider_key(name: str) -> str:
 
     Mirrors the lookup in delfin/agent/api_client.py so the dashboard's
     provider-availability checks see file-stored keys, not just env-var
-    keys.  Falls back to bare ``os.environ.get`` if the credentials
-    module is unavailable for any reason.
+    keys.  Read through the shared reader, which answers the environment
+    variable if the credentials module is unavailable for any reason.
     """
-    try:
-        from delfin.agent.credentials import load_credential as _lc
-        return _lc(name)
-    except Exception:
-        return os.environ.get(name, "")
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, env_fallback=True)
 
 
 # ---------------------------------------------------------------------------
@@ -9159,150 +9156,33 @@ def create_tab(ctx):
     })
 
     def _build_full_widget_registry() -> dict[str, widgets.Widget]:
-        """Build registry including widgets from all dashboard tabs."""
-        reg = dict(_ui_widgets)  # start with agent-tab widgets
+        """Build the registry including widgets from all dashboard tabs.
 
-        # Submit tab
-        _submit_map = {
-            "job-name": "job_name_widget",
-            "control": "control_widget",
-            "coords": "coords_widget",
-            "submit-btn": "submit_button",
-            "batch-smiles": "smiles_batch_widget",
-            "time-limit": "job_type_widget",
-            "custom-time": "custom_time_widget",
-        }
-        for alias, ref_key in _submit_map.items():
-            w = ctx.submit_refs.get(ref_key)
-            if w is not None:
-                reg[alias] = w
+        The aliases and the ref keys they resolve to come from
+        ``delfin.dashboard.control_vocabulary``, the one table the agent-facing
+        catalogue (``delfin.api.list_dashboard_widgets``) is also derived from.
+        They used to be four literals here and a fifth one in ``api.py``, and
+        the two had drifted: the catalogue named 28 of the 98 controls this
+        registry drives, so ``/ui`` refused names the agent had been told about
+        and could not be asked for the ones it had not.
 
-        # ORCA Builder tab
-        _orca_map = {
-            "orca-method": "orca_method",
-            "orca-basis": "orca_basis",
-            "orca-job-type": "orca_job_type",
-            "orca-charge": "orca_charge",
-            "orca-mult": "orca_multiplicity",
-            "orca-pal": "orca_pal",
-            "orca-maxcore": "orca_maxcore",
-            "orca-coords": "orca_coords",
-            "orca-dispersion": "orca_dispersion",
-            "orca-solvent": "orca_solvent",
-            "orca-preview": "orca_preview",
-            # Safe buttons (no real computation, no deletion)
-            "orca-convert-btn": "orca_convert_smiles_btn",
-            "orca-copy-coords-btn": "orca_copy_coords_btn",
-            "orca-check-numbering-btn": "orca_check_numbering_btn",
-            "orca-apply-numbering-btn": "orca_apply_numbering_btn",
-            "orca-save-btn": "orca_save_btn",
-            "orca-mol-prev-btn": "orca_mol_prev_btn",
-            "orca-mol-next-btn": "orca_mol_next_btn",
-            # Destructive buttons — registered but require user confirmation
-            "orca-submit-btn": "orca_submit_btn",
-        }
-        for alias, ref_key in _orca_map.items():
-            w = ctx.orca_builder_refs.get(ref_key)
-            if w is not None:
-                reg[alias] = w
+        A tab that is not built contributes nothing: its refs dict is empty, so
+        the alias is simply absent. That is why the same table serves a
+        dashboard showing five tabs and one showing ten.
+        """
+        from delfin.dashboard.control_vocabulary import by_tab
 
-        # Calculations Browser tab
-        _calc_map = {
-            # Navigation
-            "calc-path": "calc_path_input",
-            "calc-sort": "calc_sort_dropdown",
-            "calc-filter": "calc_folder_search",
-            "calc-search": "calc_search_input",
-            # File operations
-            "calc-new-folder-btn": "calc_new_folder_btn",
-            "calc-new-folder-name": "calc_new_folder_input",
-            "calc-rename-btn": "calc_rename_btn",
-            "calc-rename-name": "calc_rename_input",
-            "calc-duplicate-btn": "calc_duplicate_btn",
-            "calc-copy-btn": "calc_copy_btn",
-            "calc-copy-path-btn": "calc_copy_path_btn",
-            # Transfer / move
-            "calc-to-archive-btn": "calc_move_archive_btn",
-            "calc-to-calc-btn": "calc_back_to_calculations_btn",
-            "calc-ssh-btn": "calc_ssh_transfer_btn",
-            # Visualization & report
-            "calc-visualize": "calc_view_toggle",
-            "calc-png-btn": "calc_view_png_btn",
-            "calc-xyz-png-btn": "calc_xyz_png_btn",
-            "calc-report-btn": "calc_report_btn",
-            # Extract Table
-            "calc-table-btn": "calc_table_btn",
-            "calc-table-file": "calc_table_file_input",
-            "calc-table-scope": "calc_table_scope_dd",
-            "calc-table-recursive": "calc_table_recursive_cb",
-            "calc-table-decimal": "calc_table_decimal_comma_btn",
-            "calc-table-preset": "calc_table_preset_name",
-            "calc-table-save-btn": "calc_table_preset_save_btn",
-            "calc-table-add-col-btn": "calc_table_add_col_btn",
-            "calc-table-run-btn": "calc_table_run_btn",
-            "calc-table-csv-btn": "calc_table_csv_btn",
-            "calc-table-output": "calc_table_output",
-            # Recalc & editor
-            "calc-recalc-btn": "calc_recalc_btn",
-            "calc-recalc-time": "calc_recalc_time",
-            "calc-submit-recalc-btn": "calc_submit_recalc_btn",
-            "calc-editor": "calc_edit_area",
-            # Options dropdown (Recalc / Smart Recalc / Override / etc.)
-            "calc-options": "calc_options_dropdown",
-            "calc-override": "calc_override_input",
-            "calc-override-time": "calc_override_time",
-            "calc-override-btn": "calc_override_btn",
-            # Delete (blocked — agent cannot click)
-            "calc-delete-btn": "calc_delete_btn",
-        }
-        for alias, ref_key in _calc_map.items():
-            w = ctx.calc_browser_refs.get(ref_key)
-            if w is not None:
-                reg[alias] = w
-
-        # Remote Archive tab
-        _remote_map = {
-            "remote-path": "path_input",
-            "remote-filter": "filter_input",
-            "remote-sort": "sort_dropdown",
-            "remote-search": "search_input",
-            # File operations
-            "remote-new-folder-btn": "new_folder_btn",
-            "remote-new-folder-name": "new_folder_input",
-            "remote-rename-btn": "rename_btn",
-            "remote-rename-name": "rename_input",
-            "remote-duplicate-btn": "duplicate_btn",
-            "remote-copy-btn": "copy_btn",
-            "remote-copy-path-btn": "copy_path_btn",
-            "remote-download-btn": "download_btn",
-            # Transfer
-            "remote-to-calc-btn": "transfer_back_btn",
-            "remote-to-archive-btn": "transfer_to_archive_btn",
-            "remote-transfers-btn": "transfer_jobs_btn",
-            "remote-transfers-refresh-btn": "transfer_jobs_refresh_btn",
-            # Visualization
-            "remote-visualize": "view_toggle",
-            "remote-png-btn": "viewer_png_btn",
-            # Extract Table
-            "remote-table-btn": "table_btn",
-            "remote-table-file": "table_file_input",
-            "remote-table-scope": "table_scope_dd",
-            "remote-table-recursive": "table_recursive_cb",
-            "remote-table-decimal": "table_decimal_comma_btn",
-            "remote-table-preset": "table_preset_name",
-            "remote-table-save-btn": "table_preset_save_btn",
-            "remote-table-add-col-btn": "table_add_col_btn",
-            "remote-table-run-btn": "table_run_btn",
-            "remote-table-csv-btn": "table_csv_btn",
-            "remote-table-output": "table_output_html",
-            # Delete (blocked — agent cannot click)
-            "remote-delete-btn": "delete_btn",
-        }
-        _ra_refs = getattr(ctx, 'remote_archive_refs', {})
-        for alias, ref_key in _remote_map.items():
-            w = _ra_refs.get(ref_key)
-            if w is not None:
-                reg[alias] = w
+        reg = dict(_ui_widgets)  # the agent tab's own controls
+        for tab, refs in (
+                ("submit", ctx.submit_refs),
+                ("orca", ctx.orca_builder_refs),
+                ("calc", ctx.calc_browser_refs),
+                ("remote", getattr(ctx, "remote_archive_refs", {})),
+        ):
+            for alias, ref_key in by_tab().get(tab, {}).items():
+                w = (refs or {}).get(ref_key)
+                if w is not None:
+                    reg[alias] = w
 
         return reg
 
@@ -17012,18 +16892,17 @@ def create_tab(ctx):
             if arg.startswith("global "):
                 _scope, arg = "user", arg[7:].strip()
             if arg:
-                from delfin.agent.memory_store import delete_typed_memory
-                p = delete_typed_memory(ctx.repo_dir or ".", arg, scope=_scope)
-                if p is None and _scope == "project":
-                    # Convenience: fall back to the global store so a copied
-                    # name works without the explicit prefix.
-                    p = delete_typed_memory(ctx.repo_dir or ".", arg,
-                                            scope="user")
-                if p is not None:
-                    _append_system_message(f"Memory '{arg}' deleted.")
-                else:
-                    _append_system_message(
-                        f"No memory named '{arg}'. Use /memories for the list.")
+                # Without "global " both stores are searched: the recall
+                # merges them, so a copy left in the other one is still read.
+                # The answer is the guard's: certified by a scan, or not.
+                from delfin.agent.memory_guard import forget_typed_memory
+                try:
+                    result = forget_typed_memory(
+                        ctx.repo_dir or ".", arg,
+                        scope="user" if _scope == "user" else "all")
+                    _append_system_message(result.describe())
+                except Exception as exc:
+                    _append_system_message(f"Could not delete: {exc}")
             else:
                 _append_system_message(
                     "Usage: /forget [global] <name>  (see /memories, "

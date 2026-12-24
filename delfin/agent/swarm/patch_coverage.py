@@ -399,6 +399,7 @@ def measure(wt: Path, base: str, *, run: str, timeout: int = 3600) -> tuple[str,
         why = f"{NOT_MEASURED} (no added or changed Python line against {base})"
         return report_block({}, base, measured=False, why=why), why
     from . import land as _land
+    from . import gate_python
     tests, sel_why = _land.consuming_tests(wt, base)
     if sel_why or not tests:
         why = (f"{NOT_MEASURED}: no consuming suite to measure"
@@ -410,7 +411,7 @@ def measure(wt: Path, base: str, *, run: str, timeout: int = 3600) -> tuple[str,
                                    timeout=timeout,
                                    run_branch_code=functools.partial(
                                        _land.run_branch_code, **_land.test_cage(wt, run)),
-                                   python=_land.test_python(wt, run))
+                                   python=gate_python.require(run, wt))
         parsed = (None if cov is None
                   else report_block(uncovered_changed_lines(changed, cov),
                                     base, measured=True))

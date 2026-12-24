@@ -57,6 +57,14 @@ Verdict = namedtuple("Verdict", ("decision", "reason"))
 ERROR_PREFIX = "classifier error:"
 
 
+class ClassifierSelfJudgeError(RuntimeError):
+    """A classifier request for the acting model's own family, refused unsent.
+
+    The judge is never of the actor's family; the transport refuses such a
+    request whichever path chose the model. Not retried.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Category matcher — pure functions, no I/O.
 # ---------------------------------------------------------------------------
@@ -878,3 +886,51 @@ def judge(action: dict, context: dict, *, model: str = DEFAULT_MODEL,
         return Verdict(default_on_error, f"{ERROR_PREFIX} {detail}")
     decision, reason = parsed
     return Verdict(decision, reason)
+
+
+def judge_two_families(action: dict, context: dict, *, primary: str, ask: str,
+                       confirm_served: bool, confirms, resolved: bool,
+                       runner, rules, on_error: str, can_ask: bool,
+                       failed: list) -> tuple:
+    """The gate's model verdict: ``(decision, reason)``; an ALLOW needs two.
+
+    ``primary`` is the resolved judge ("" = no judge outside the actor's
+    family is served), ``ask`` the first usable model of the chain,
+    ``confirms`` the usable confirm models in bench order and
+    ``confirm_served`` whether any second family is served at all.
+    ``resolved`` is False only for unset perms (direct drivers), which keep
+    the single configured model. Each reason the watcher gave no firm verdict
+    is appended to ``failed``. Where nobody can be asked, "ask" is "refuse".
+    """
+    held = "ask" if can_ask else "refuse"
+    if not primary:
+        # Only the actor's family is served: never allowed on its own vote.
+        failed.append("no-independent-judge")
+        return held, ("no judge outside the acting model's family is served, "
+                      "so the action is asked, not allowed by its own family.")
+    verdict = judge(action, context, model=ask, runner=runner, rules=rules,
+                    default_on_error=on_error)
+    decision, reason = verdict.decision, str(verdict.reason or "")
+    if ClassifierSelfJudgeError.__name__ in failed:
+        # The transport refused to send the question to the actor's own
+        # family: no independent judge, whatever on_error would keep.
+        return held, reason
+    if decision != "allow":
+        return decision, reason   # the first model's refuse/ask stands
+    if not confirm_served:
+        if not resolved or reason.startswith(ERROR_PREFIX):
+            return decision, reason
+        # The resolver found no second judge family: a firm allow asks.
+        failed.append("no-second-judge-family")
+        return held, ("only one judge family other than the acting model's "
+                      "is served, and an allow needs two, so the action asks.")
+    # A confirm that gives no verdict (latched, timed out, failed) is skipped
+    # for the next; if none does, the allow is not granted on one vote.
+    for cm in confirms:
+        vc = judge(action, context, model=cm, runner=runner, rules=rules,
+                   default_on_error=on_error)
+        if not str(vc.reason or "").startswith(ERROR_PREFIX):
+            return vc.decision, str(vc.reason or "")
+    failed.append("no-confirmation")
+    return held, ("the confirming model could not answer, so the action needs "
+                  "two families to allow and asks.")
