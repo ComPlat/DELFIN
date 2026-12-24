@@ -10452,6 +10452,7 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/shell_sandbox.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
+    "delfin/agent/engine_parts/**",
     "delfin/dashboard/tab_agent.py",
     # Also guard the rest of the permission/sandbox layer and the persisted
     # config that decides what runs unattended — so a single edit can't widen
