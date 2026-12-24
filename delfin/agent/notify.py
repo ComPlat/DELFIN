@@ -275,6 +275,18 @@ def untrust_this_workspace(workspace: Path | str) -> bool:
         workspace, [_trust.KIND_REMOTE_TRIGGER], actor=_trust.ACTOR_USER)
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx ends the request. urllib's default handler re-sends every
+    header -- the secret included -- to whatever Location the server
+    names, and that target was never checked."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_RefuseRedirect)
+
 @dataclass
 class TriggerResult:
     sent: bool
@@ -294,6 +306,7 @@ def send_remote_trigger(
     - URL must come from settings.json (or ``override_url`` for tests).
     - Scheme must be https.
     - No address the host resolves to (IPv4 or IPv6) may be internal.
+    - A redirect is not followed.
     """
     cfg = _load_trigger_config(workspace)
     url = override_url or str(cfg.get("url", ""))
@@ -312,7 +325,7 @@ def send_remote_trigger(
         headers["X-Delfin-Secret"] = secret
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=_REMOTE_TIMEOUT_S) as resp:
+        with _opener().open(req, timeout=_REMOTE_TIMEOUT_S) as resp:
             return TriggerResult(sent=True, status_code=resp.status)
     except urllib.error.HTTPError as exc:
         return TriggerResult(sent=False, status_code=exc.code, error=str(exc))

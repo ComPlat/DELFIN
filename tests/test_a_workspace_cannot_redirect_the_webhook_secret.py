@@ -11,15 +11,17 @@ settings kind.
 The address check also resolved only IPv4 (``gethostbyname``), so IPv6
 loopback, link-local, unique-local and IPv4-mapped addresses passed.
 
-No network: DNS and ``urlopen`` are replaced in every test.
+No network: DNS and the socket under http.client are replaced in every
+test; urllib and http.client themselves run for real.
 """
 
 from __future__ import annotations
 
+import io
 import ipaddress
 import json
 import socket
-import urllib.request
+import ssl
 from pathlib import Path
 
 import pytest
@@ -82,32 +84,105 @@ def _fake_gethostbyname(host):
     raise socket.gaierror(socket.EAI_NONAME, "not known")
 
 
+class _Call:
+    """One connection the code under test opened, as the wire saw it."""
+
+    def __init__(self, ip: str, port: int, given: str):
+        self.ip = ip              # the address actually connected to
+        self.port = port
+        self.given = given        # what was handed to create_connection
+        self.tls_name = None      # server_hostname, when TLS was used
+        self.raw = b""
+
+    def _head(self) -> list[str]:
+        return self.raw.split(b"\r\n\r\n", 1)[0].decode(
+            "latin-1").split("\r\n")
+
+    @property
+    def headers(self) -> dict:
+        out = {}
+        for line in self._head()[1:]:
+            k, _, v = line.partition(":")
+            out[k.strip().lower()] = v.strip()
+        return out
+
+    @property
+    def full_url(self) -> str:
+        path = self._head()[0].split(" ")[1]
+        scheme = "https" if self.tls_name is not None else "http"
+        return f"{scheme}://{self.headers.get('host', '')}{path}"
+
+
+class _FakeSock:
+    def __init__(self, call: _Call, response: bytes):
+        self.call = call
+        self.response = response
+
+    def setsockopt(self, *a):
+        pass
+
+    def settimeout(self, *a):
+        pass
+
+    def sendall(self, data):
+        self.call.raw += bytes(data)
+
+    def makefile(self, mode="rb", *a, **k):
+        return io.BytesIO(self.response)
+
+    def close(self):
+        pass
+
+
+class _Wire(tuple):
+    """``home, calls = sent`` plus ``sent.responses``."""
+
+    def __new__(cls, pair, responses):
+        obj = super().__new__(cls, pair)
+        obj.responses = responses
+        return obj
+
+
+_OK = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+
 @pytest.fixture
 def sent(monkeypatch, tmp_path):
-    """Fake DNS, a private HOME, and a captured ``urlopen``."""
+    """Fake DNS, a private HOME, and a fake wire under http.client.
+
+    Every connection resolves its address through the (fake) resolver,
+    exactly as ``socket.create_connection`` does, and is recorded with the
+    address it really reached. ``responses`` is a queue of raw HTTP
+    answers; an empty queue answers 200.
+    """
     home = tmp_path / "home"
     (home / ".delfin").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
     monkeypatch.setattr(socket, "gethostbyname", _fake_gethostbyname)
+    monkeypatch.setenv("https_proxy", "")
+    monkeypatch.setenv("HTTPS_PROXY", "")
+    monkeypatch.setenv("http_proxy", "")
+    monkeypatch.setenv("HTTP_PROXY", "")
     WT.reset_announcements()
-    calls: list[urllib.request.Request] = []
+    calls: list[_Call] = []
+    responses: list[bytes] = []
 
-    class _Resp:
-        status = 200
+    def fake_create_connection(address, timeout=None, source_address=None,
+                               **kw):
+        host, port = address[0], address[1]
+        info = socket.getaddrinfo(host, port)
+        call = _Call(info[0][4][0], port, host)
+        calls.append(call)
+        return _FakeSock(call, responses.pop(0) if responses else _OK)
 
-        def __enter__(self):
-            return self
+    def fake_wrap(self, sock, server_hostname=None, **kw):
+        sock.call.tls_name = server_hostname
+        return sock
 
-        def __exit__(self, *exc):
-            return False
-
-    def fake_urlopen(req, timeout=None):
-        calls.append(req)
-        return _Resp()
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    return home, calls
+    monkeypatch.setattr(socket, "create_connection", fake_create_connection)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", fake_wrap)
+    return _Wire((home, calls), responses)
 
 
 def _write_settings(root: Path, trigger: dict) -> None:
@@ -117,9 +192,8 @@ def _write_settings(root: Path, trigger: dict) -> None:
         json.dumps({"remoteTrigger": trigger}), encoding="utf-8")
 
 
-def _secret_of(req) -> str:
-    return dict((k.lower(), v) for k, v in req.header_items()).get(
-        "x-delfin-secret", "")
+def _secret_of(call) -> str:
+    return call.headers.get("x-delfin-secret", "")
 
 
 # ---------------------------------------------------------------------------
@@ -219,3 +293,25 @@ def test_an_unresolvable_host_is_not_sent_to(sent):
     result = _REAL_SEND({"x": 1}, override_url="https://nowhere.example/hook")
     assert result.sent is False
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Transport
+# ---------------------------------------------------------------------------
+
+def test_a_redirect_does_not_carry_the_secret_anywhere(sent):
+    """A 3xx answer ends the request: urllib's default handler re-sends
+    the headers, secret included, to an unchecked Location."""
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    sent.responses.append(
+        b"HTTP/1.1 302 Found\r\n"
+        b"Location: http://169.254.169.254/latest/meta-data\r\n"
+        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+
+    result = _REAL_SEND({"event": "x"})
+
+    assert not [c for c in calls[1:] if _secret_of(c)], "secret followed"
+    assert len(calls) == 1, [c.full_url for c in calls]
+    assert result.sent is False
+    assert result.status_code == 302
