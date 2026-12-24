@@ -167,7 +167,8 @@ class _Walk:
 
 
 def _open_regular(walk: _Walk, flags: int, mode: int = 0o600, *,
-                  for_write: bool = False, truncate: bool = False) -> int:
+                  for_write: bool = False, truncate: bool = False,
+                  one_name: bool = False) -> int:
     """The final component opened ``O_NOFOLLOW|O_NONBLOCK`` relative to its
     parent and checked on the descriptor; the descriptor, blocking again.
 
@@ -178,6 +179,9 @@ def _open_regular(walk: _Walk, flags: int, mode: int = 0o600, *,
     is not a regular file. A write (``for_write``) also requires a link
     count of one: a hard link to a file of the harness's is a regular file
     whose content is that file's, and a write through it would reach it.
+    A whole-file read (``one_name``) requires the same: through a hard link
+    a member could have the harness read, and publish in a pull request
+    body, a file of the account's that it cannot name by path.
     ``O_TRUNC`` is never passed to the open; ``truncate`` empties the file
     only after every check passed. A file it creates is the owner's alone
     (0600): the member runs as the same account, and nobody else needs it."""
@@ -194,9 +198,10 @@ def _open_regular(walk: _Walk, flags: int, mode: int = 0o600, *,
         if not stat.S_ISREG(st.st_mode):
             raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} is not a "
                                     "regular file")
-        if for_write and st.st_nlink != 1:
+        if (for_write or one_name) and st.st_nlink != 1:
             raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} has "
-                                    f"{st.st_nlink} links; the harness writes only a file "
+                                    f"{st.st_nlink} links; the harness "
+                                    f"{'writes' if for_write else 'reads'} only a file "
                                     "with one name")
         import fcntl
         fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
@@ -220,10 +225,10 @@ def open_read(worktree, rel) -> int:
 def read_bytes(worktree, rel, *, limit: int = DEFAULT_LIMIT) -> bytes:
     """The bytes of ``rel`` below ``worktree``. Raises ``FileNotFoundError``
     when there is no such file and :class:`MemberPathRefused` (an
-    ``OSError``) for a link on the path, a non-regular file, or a file
-    above ``limit`` bytes."""
+    ``OSError``) for a link on the path, a non-regular file, a file with
+    more than one name (a hard link), or a file above ``limit`` bytes."""
     with _Walk(worktree, rel) as w:
-        fd = _open_regular(w, os.O_RDONLY)
+        fd = _open_regular(w, os.O_RDONLY, one_name=True)
         try:
             size = os.fstat(fd).st_size
             if size > limit:
