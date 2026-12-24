@@ -39,9 +39,17 @@ twist windows follow a crystal quota (``QUOTA``): the threshold flags at most
 0.1 % of the calibration crystals that carry the quantity (percentile of the
 per-crystal worst value, >= 1000 such crystals).  The bond floors keep the
 detector's built-in number (listed under ``keep``) when the corpus gives no
-evidence against it (``FLOOR_N_BIG``); the stiff twist types always keep it
-(``STIFF_TWIST``); ``--hard-rule loosen-only`` moves no hard threshold tighter; the
-same rules apply to a CSD build.
+evidence against it (``FLOOR_N_BIG``).  For every table that feeds a hard check
+(``_cod_recal.HARD``) ``--hard-rule loosen-only`` (the default) takes a corpus
+value only where it is looser than the built-in number; the stiff conjugation
+types (``_cod_recal.PINNED``: amide/ester twists, amide/ester/aryl-nitro jags)
+always keep it.  The same rules apply to a CSD build; WEDDELL applies them again
+when it reads a table.
+
+Every output carries the ``--source`` label (table, ``--stats-out`` summary, the
+split id lists).  For any source that is not the COD every output path inside a
+git work tree is refused (resolved through symlinks): CSD-derived numbers and id
+lists never land in a repository.
 """
 from __future__ import annotations
 
@@ -56,6 +64,8 @@ import zlib
 from multiprocessing import Pool
 
 import numpy as np
+
+from delfin.weddell.detectors import _cod_recal as _CR
 
 TABLE_NAME = "_embedded_bands.json"
 FORMAT_VERSION = 2
@@ -76,7 +86,7 @@ QUOTA_MIN_CRYSTALS = 1000
 # whose crystal is planar.
 TWIST_BOUND = 90.0
 TWIST_SNAP = 1.0
-STIFF_TWIST = ("amide", "ester")
+STIFF_TWIST = tuple(sorted(_CR.PINNED["conj_type_thr"]))
 # too_short_bonds floors: a floor taken from a sample minimum flags about 1/(n + 1) of the bonds of its pair
 # before the 0.99 margin.  With n >= FLOOR_N_BIG that is <= 1e-4 per bond, so a crystal with up to ten bonds
 # of a rare pair stays inside the 0.1 % crystal quota.  A NEW pair (no built-in floor) needs FLOOR_N_BIG; an
@@ -92,18 +102,8 @@ FLOOR_N_BIG = 10000
 #                COD, 24.12.2026); loosen-only can therefore never add a hard finding on an existing key.
 HARD_RULE = "loosen-only"
 
-# Which detector family each table belongs to (the WEDDELL_COD_RECAL families).
-FAMILY = {
-    "too_short_floors_min": "bond", "too_short_floors_oldmin": "bond", "too_short_floors": "bond",
-    "neosilyl_mcsi_max": "bond",
-    "conj_type_thr": "torsion", "conj_jag_tol": "torsion",
-    "mco_lo": "angle", "pyr_ctx_thr": "angle",
-    "h_arom_oop_tol": "h", "h_sp3_collapse_min": "h", "h_methyl_hch_sum_min": "h",
-    "xh_m_h_min": "h", "donor_h_fold_deg": "h", "methyl_angle_tol": "h",
-    "mba_k_elem": "ml", "mba_sib_ratio": "ml", "mba_trans_ratio": "ml", "coord_angle_flag": "ml",
-    "rgn_floor": "rest", "two_coord_linear_flag": "rest", "two_coord_ideal": "rest",
-    "two_coord_sharp_flag": "rest",
-}
+# Which detector family each table belongs to (the WEDDELL_COD_RECAL families; one list with the reader).
+FAMILY = dict(_CR.TABLE_FAMILY)
 
 # (sample size, seed) of each measurement, as documented by the detector that reads it.  0 = every
 # structure of the corpus: used where the documented sample was an accident of what was at hand (the
@@ -594,21 +594,70 @@ def _quota_table(T, name, rule, sample, worst, ceiling, nd, cast=float):
 
 
 def _detector_builtins():
-    """The built-in numbers the keep rules compare against (WEDDELL_COD_RECAL must be unset: build refuses)."""
+    """The built-in numbers the keep rules compare against (WEDDELL_COD_RECAL must be unset: build refuses).
+    Key "*" = a scalar; the entry ``"_default"`` of a table = the detector's number for a key it lacks."""
     from delfin.weddell.detectors import conjugated_torsion as CT
     from delfin.weddell.detectors import find_donor_h_toward_metal as DH
     from delfin.weddell.detectors import find_h_anomaly as HA
     from delfin.weddell.detectors import find_methyl_angle_quality as MQ
     from delfin.weddell.detectors import find_xh_integrity as XH
     from delfin.weddell.detectors import full_verdict as FV
+    from delfin.weddell.detectors import metal_bond_asymmetry as MB
+    from delfin.weddell.detectors import ring_piercing as RP
     from delfin.weddell.detectors import too_short_bonds as TS
+    from delfin.weddell.detectors import whole_system_anomaly as WS
     pk = lambda d: {f"{a}|{b}" if a <= b else f"{b}|{a}": float(x) for (a, b), x in d.items()}  # noqa: E731
     return {"too_short_floors_min": pk(TS._FLOORS_MIN), "too_short_floors_oldmin": pk(TS._FLOORS_OLDMIN),
-            "too_short_floors": pk(TS._FLOORS), "conj_type_thr": dict(CT._TYPE_THR),
-            "mco_lo": {"*": FV._MCO_LO}, "h_arom_oop_tol": {"*": HA.AROMATIC_OOP_TOL},
-            "h_sp3_collapse_min": {"*": HA.SP3_COLLAPSE_MIN_ANGLE},
+            "too_short_floors": pk(TS._FLOORS), "neosilyl_mcsi_max": {"Si": float(WS._NEOSILYL_MAX)},
+            "conj_type_thr": dict(CT._TYPE_THR, _default=CT._DEFAULT_THR),
+            "conj_jag_tol": dict(CT._JAG_TOL, _default=CT._JAG_DEFAULT),
+            "mco_lo": {"*": FV._MCO_LO},
+            "pyr_ctx_thr": dict(FV._PYR_CTX_THR, aromatic_C=FV._PYR_AROM_THR, aromatic_N=FV._PYR_AROM_THR,
+                                _default=FV._PYR_DEFAULT),
+            "rgn_floor": dict(RP._RGN_FLOOR),
+            "h_arom_oop_tol": {"*": HA.AROMATIC_OOP_TOL}, "h_sp3_collapse_min": {"*": HA.SP3_COLLAPSE_MIN_ANGLE},
             "h_methyl_hch_sum_min": {"*": HA.METHYL_HCH_SUM_MIN}, "xh_m_h_min": {"*": XH.M_H_MIN},
-            "donor_h_fold_deg": {"*": DH.FOLD_DEG}, "methyl_angle_tol": {"*": MQ.METHYL_ANGLE_TOL}}
+            "donor_h_fold_deg": {"*": DH.FOLD_DEG}, "methyl_angle_tol": {"*": MQ.METHYL_ANGLE_TOL},
+            "mba_sib_ratio": {"*": MB._SIB_RATIO}, "mba_trans_ratio": {"*": MB._TRANS_RATIO}}
+
+
+def _builtin_pair_floor(k):
+    """The effective built-in floor of pair ``"A|B"`` (the detector's chain incl. its covalent-radii fallback)."""
+    from delfin.weddell.detectors import too_short_bonds as TS
+    a, b = _pair_of(k)
+    return TS.floor_for(a, b)
+
+
+def _apply_hard_rule(T, B):
+    """The keep rules every table of a hard check gets, on top of each reducer's own rule: a pinned stiff
+    type always keeps the built-in number; under ``loosen-only`` a value that is not looser than the built-in
+    number (a key the detector lacks: than its default, a new bond pair: than its effective built-in floor)
+    is moved to ``keep``.  WEDDELL applies the same limits when it reads a table (``_cod_recal``)."""
+    for name, t in T.items():
+        b = B.get(name, {})
+        pin = _CR.PINNED.get(name, frozenset())
+        d = _CR.HARD.get(name)
+        keep = dict(t.get("keep", {}))
+        for k in sorted(t["values"]):
+            x = t["values"][k]
+            if k in pin:
+                keep[k] = "stiff type: the built-in window is kept"
+                continue
+            if HARD_RULE != "loosen-only" or d is None:
+                continue
+            base = b.get(k, b.get("_default"))
+            if base is None and name in _CR.PAIR_TABLES:
+                base = _builtin_pair_floor(k)
+            if base is None:
+                continue
+            if (x <= base) if d == "max" else (x >= base):
+                keep[k] = "not looser than the built-in number"
+        for k in keep:
+            t["values"].pop(k, None)
+            if isinstance(t.get("thin"), dict):
+                t["thin"].pop(k, None)
+        if keep:
+            t["keep"] = {k: keep[k] for k in sorted(keep)}
 
 
 def _gate_floor_table(values, n, builtin):
@@ -790,6 +839,7 @@ def reduce_all(vals, samples):
     _reduce_torsion_angle(vals, samples, T)
     _reduce_h(vals, samples, T)
     _reduce_ml_rest(vals, samples, T)
+    _apply_hard_rule(T, _detector_builtins())
     for name in T:
         T[name]["family"] = FAMILY[name]
     return T
@@ -847,7 +897,7 @@ def build_table(args):
         fh.write("\n")
     if args.stats_out:
         with open(args.stats_out, "w", encoding="utf-8") as fh:
-            json.dump(stats_of(vals), fh, indent=1, sort_keys=True)
+            json.dump(dict(stats_of(vals), source=args.source), fh, indent=1, sort_keys=True)
             fh.write("\n")
     print(f"wrote {args.out}: {len(tables)} tables from {len(ids)} structures")
     return 0
@@ -857,14 +907,37 @@ def write_split(args):
     calib, hold = corpus_parts(args.corpus, args.ids, args.exclude_suffix, args.holdout_mod, args.split_seed)
     for name, part in (("calib", calib), ("holdout", hold)):
         with open(os.path.join(args.out_dir, f"{name}.ids"), "w", encoding="utf-8") as fh:
-            fh.write("".join(r + "\n" for r in part))
+            fh.write(f"# source: {args.source}\n" + "".join(r + "\n" for r in part))
     print(f"calib {len(calib)}  holdout {len(hold)}")
     return 0
 
 
-def _inside_repo(path):
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.abspath(path).startswith(repo + os.sep)
+def _open_source(label):
+    """True only for a COD label ('COD ...'): every other corpus (CSD, CCDC, Cambridge, private) is protected."""
+    u = (label or "").strip().upper()
+    return (u == "COD" or u.startswith("COD ")) and not any(w in u for w in ("CSD", "CCDC", "CAMBRIDGE"))
+
+
+def _in_git_work_tree(path):
+    """True when ``path`` (resolved through symlinks; it need not exist yet) lies inside a git work tree."""
+    p = os.path.realpath(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(p, ".git")):
+            return True
+        up = os.path.dirname(p)
+        if up == p:
+            return False
+        p = up
+
+
+def _refuse_protected_outputs(args):
+    if _open_source(args.source):
+        return
+    outs = [args.out, args.stats_out] if args.cmd == "build" else [args.out_dir]
+    for o in outs:
+        if o and _in_git_work_tree(o):
+            sys.exit(f"refusing to write {o}: the source {args.source!r} is not the COD, and the path is inside "
+                     "a git work tree (write it outside, e.g. into WEDDELL_CALIBRATION_DIR)")
 
 
 def main(argv=None):
@@ -877,10 +950,11 @@ def main(argv=None):
         p.add_argument("--exclude-suffix", default="", help="never read ids ending in this (lockbox)")
         p.add_argument("--holdout-mod", type=int, default=5)
         p.add_argument("--split-seed", default="codrecal2412")
+        p.add_argument("--source", required=True,
+                       help="provenance label written into every output, e.g. 'COD 2026-05-21 ...' or "
+                            "'CSD 2026.1 ...'; any non-COD source refuses outputs inside a git work tree")
         if nm == "build":
             p.add_argument("--part", choices=("calib", "holdout", "all"), default="all")
-            p.add_argument("--source", required=True,
-                           help="provenance label, e.g. 'COD 2026-05-21 ...' or 'CSD 2026.1 ...'")
             p.add_argument("--out", required=True)
             p.add_argument("--stats-out", default=None, help="also write the percentile summary (aggregates)")
             p.add_argument("--only", default="", help="comma list of measurements (default: all)")
@@ -891,9 +965,8 @@ def main(argv=None):
         else:
             p.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
-    if args.cmd == "build" and _inside_repo(args.out) and "CSD" in args.source.upper():
-        sys.exit("refusing to write a CSD-derived table inside the repository")
-    if args.cmd == "build" and os.environ.get("WEDDELL_COD_RECAL", "0").strip() not in ("", "0"):
+    _refuse_protected_outputs(args)
+    if args.cmd == "build" and _CR.recal_families():
         sys.exit("unset WEDDELL_COD_RECAL: the keep rules compare with the detectors' built-in numbers")
     return build_table(args) if args.cmd == "build" else write_split(args)
 

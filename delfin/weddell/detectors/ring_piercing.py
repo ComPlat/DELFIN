@@ -105,10 +105,11 @@ _RGN_FLOOR = {
     "dense":  0.990,
     "cage":   0.862,
 }
-# WEDDELL_COD_RECAL (family "rest"): the same p0.1 per bucket measured on the COD; a missing bucket -> no flag.
+# WEDDELL_COD_RECAL (family "rest"): the same p0.1 per bucket measured on the COD; a missing bucket keeps its
+# built-in floor, and no floor becomes higher than the built-in one (ring_pierced is a hard check).
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
-    _RGN_FLOOR = _CR.recal_values("rgn_floor", "rest") or _RGN_FLOOR
+    _RGN_FLOOR = _CR.recal_dict("rgn_floor", "rest", _RGN_FLOOR) or _RGN_FLOOR
 except Exception:                                            # pragma: no cover
     pass
 # ==================================================================================================

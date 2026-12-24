@@ -1,10 +1,13 @@
 """WEDDELL_COD_RECAL: the crystal statistics embedded in the detectors, re-measured on the COD.
 
-Off (default): every detector keeps its built-in numbers (same objects) and the verdict is unchanged.
+Off (default): every detector keeps its built-in numbers (the constants of main) and the verdict is unchanged.
 On: the detectors read ``_embedded_bands.json`` (shipped COD table, or a CSD rebuild in
-``WEDDELL_CALIBRATION_DIR``); a thin key is absent so the detector's own fallback applies; families and
-single tables can be switched on alone.  The generator is deterministic and refuses to write a CSD table
-inside the repository.
+``WEDDELL_CALIBRATION_DIR``).  A key the table lacks, lists as thin or keeps keeps the built-in number; a
+table that feeds a hard check never moves a threshold tighter; the stiff conjugation types keep their
+built-in windows; a missing, malformed or unknown-format table keeps the built-in numbers (with a warning).
+Families and single tables can be switched on alone; the detectors read the switch at import.  The
+verdict record names the switch and the table source.  The generator is deterministic, applies the same
+rules, and refuses to write any output of a non-COD corpus inside a git work tree.
 """
 from __future__ import annotations
 
@@ -13,7 +16,9 @@ import hashlib
 import importlib
 import json
 import os
+import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +34,8 @@ from delfin.weddell.detectors import (conjugated_torsion, find_coord_angle_rmsd,
 
 REPO = Path(__file__).resolve().parents[1]
 FIX = REPO / "tests" / "fixtures" / "weddell_cod"
+MAIN_CONSTANTS = FIX / "builtin_constants_main.json"
+CONJ_FIXTURE = FIX / "4061816.xyz"          # COD (CC0) Pd complex with conjugated axes (aryl carboxyl)
 SHIPPED = Path(_config.shipped_calibration_dir()) / CR.TABLE
 DETECTORS = (too_short_bonds, whole_system_anomaly, conjugated_torsion, find_h_anomaly, find_xh_integrity,
              find_donor_h_toward_metal, find_methyl_angle_quality, metal_bond_asymmetry, find_coord_angle_rmsd,
@@ -39,6 +46,7 @@ SWITCHED = (
     (too_short_bonds, "_FLOORS_MIN", "too_short_floors_min", "bond", "pairs"),
     (too_short_bonds, "_FLOORS_OLDMIN", "too_short_floors_oldmin", "bond", "pairs"),
     (too_short_bonds, "_FLOORS", "too_short_floors", "bond", "pairs"),
+    (whole_system_anomaly, "_NEOSILYL_MAX", "neosilyl_mcsi_max", "bond", "si"),
     (conjugated_torsion, "_TYPE_THR", "conj_type_thr", "torsion", "dict"),
     (conjugated_torsion, "_JAG_TOL", "conj_jag_tol", "torsion", "dict"),
     (full_verdict, "_MCO_LO", "mco_lo", "angle", "scalar"),
@@ -49,14 +57,29 @@ SWITCHED = (
     (find_donor_h_toward_metal, "FOLD_DEG", "donor_h_fold_deg", "h", "scalar"),
     (find_methyl_angle_quality, "METHYL_ANGLE_TOL", "methyl_angle_tol", "h", "scalar"),
     (metal_bond_asymmetry, "_K_ELEM", "mba_k_elem", "ml", "dict"),
+    (metal_bond_asymmetry, "_SIB_RATIO", "mba_sib_ratio", "ml", "scalar"),
+    (metal_bond_asymmetry, "_TRANS_RATIO", "mba_trans_ratio", "ml", "scalar"),
     (find_coord_angle_rmsd, "PER_SHAPE_FLAG", "coord_angle_flag", "ml", "dict"),
     (ring_piercing, "_RGN_FLOOR", "rgn_floor", "rest", "dict"),
     (metric_two_coord_angle, "_LINEAR_FLAG", "two_coord_linear_flag", "rest", "dict"),
+    (metric_two_coord_angle, "_SHARP_FLAG", "two_coord_sharp_flag", "rest", "dict"),
+    (metric_two_coord_angle, "_IDEAL", "two_coord_ideal", "rest", "dict"),
 )
+# The tables that feed a hard check and which way is LOOSER (max = larger flags less, min = smaller), and the
+# stiff conjugation types; written out here so the test does not take them from the module it checks.
+T_HARD = {"too_short_floors_min": "min", "too_short_floors_oldmin": "min", "too_short_floors": "min",
+          "neosilyl_mcsi_max": "max", "conj_type_thr": "max", "conj_jag_tol": "max", "mco_lo": "min",
+          "pyr_ctx_thr": "max", "rgn_floor": "min", "h_arom_oop_tol": "max", "h_sp3_collapse_min": "min",
+          "h_methyl_hch_sum_min": "min", "methyl_angle_tol": "max", "xh_m_h_min": "min",
+          "donor_h_fold_deg": "min", "mba_sib_ratio": "max", "mba_trans_ratio": "max"}
+T_PINNED = {"conj_type_thr": {"amide", "ester"}, "conj_jag_tol": {"amide", "ester", "aryl_nitro"}}
+# literal numbers main keeps inline (no named constant there)
+MAIN_LITERALS = {"mco_lo": 0.98, "methyl_tol": 25.0, "neosilyl": 167.0}
 
 
 def _cr_reload_all():
     CR._LOADED.clear()
+    getattr(CR, "_WARNED", set()).clear()
     for m in DETECTORS:
         importlib.reload(m)
     importlib.reload(full_verdict)
@@ -80,6 +103,7 @@ def _cr_env(monkeypatch):
     monkeypatch.delenv(CR.SWITCH, raising=False)
     yield
     os.environ.pop(CR.SWITCH, None)
+    monkeypatch.undo()
     _cr_reload_all()
 
 
@@ -88,84 +112,392 @@ def _cr_table():
 
 
 def _cr_builtin():
-    """The built-in (switch-off) objects of every switched constant."""
+    """The built-in (switch-off) objects of every switched constant, plus the pyramidalization ceilings."""
     os.environ.pop(CR.SWITCH, None)
     _cr_reload_all()
-    return {a: copy.deepcopy(getattr(m, a)) for m, a, *_ in SWITCHED}
-
-
-def _cr_expected(table, kind, builtin=None):
-    """What a detector holds with the switch on: the table's values, plus the built-in value of every key the
-    table lists under keep; a thin scalar keeps the built-in value."""
-    t = _cr_table()["tables"][table]
-    v, keep = t["values"], t.get("keep", {})
-    if kind == "scalar":
-        return float(v["*"]) if "*" in v else builtin
-    conv = (lambda k: tuple(k.split("|", 1))) if kind == "pairs" else (lambda k: k)
-    out = {conv(k): builtin[conv(k)] for k in keep if builtin is not None and conv(k) in builtin}
-    out.update({conv(k): (float(x) if kind == "pairs" else x) for k, x in v.items()})
+    out = {a: copy.deepcopy(getattr(m, a)) for m, a, *_ in SWITCHED}
+    out["_PYR_CTX_THR"] = dict(full_verdict._PYR_CTX_THR)
+    out["_PYR_AROM_THR"] = full_verdict._PYR_AROM_THR
+    out["_BENT_ELEMENTS"] = tuple(metric_two_coord_angle._BENT_ELEMENTS)
     return out
 
 
-def _cr_verdict_digest():
+def _looser(table, x, base):
+    d = T_HARD.get(table)
+    if d is None or base is None:
+        return x
+    return max(x, base) if d == "max" else min(x, base)
+
+
+def _cr_expected(doc, table, kind, builtin, default=None):
+    """What a detector holds with its family on: the built-in numbers, every table key replaced (pinned keys
+    excepted), a hard table never tighter than the built-in number (new keys: than ``default``)."""
+    t = doc["tables"][table]
+    v = {k: float(x) for k, x in t["values"].items()}
+    if kind in ("scalar", "si"):
+        key = "*" if kind == "scalar" else "Si"
+        return _looser(table, v[key], builtin) if key in v else builtin
+    conv = (lambda k: tuple(k.split("|", 1))) if kind == "pairs" else (lambda k: k)
+    out = dict(builtin)
+    for k, x in v.items():
+        kk = conv(k)
+        if kk in T_PINNED.get(table, set()):
+            continue
+        out[kk] = _looser(table, x, builtin.get(kk, default))
+    return out
+
+
+_DEFAULTS = {"conj_type_thr": lambda: conjugated_torsion._DEFAULT_THR,
+             "conj_jag_tol": lambda: conjugated_torsion._JAG_DEFAULT}
+
+
+def _cr_check_all(doc, builtin):
+    for m, a, table, _family, kind in SWITCHED:
+        d = _DEFAULTS.get(table, lambda: None)()
+        assert getattr(m, a) == _cr_expected(doc, table, kind, builtin[a], d), a
+
+
+def _cr_use(tmp_path, monkeypatch, content, switch="1"):
+    """Point WEDDELL_CALIBRATION_DIR at a folder holding ``content`` as the table; switch on; reload."""
+    d = tmp_path / "cal"
+    d.mkdir(exist_ok=True)
+    (d / CR.TABLE).write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(d))
+    os.environ[CR.SWITCH] = switch
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _cr_reload_all()
+
+
+def _cr_verdict_digest(files=None):
     out = []
-    for f in sorted(FIX.glob("*.xyz")):
+    for f in files or sorted(FIX.glob("*.xyz")):
         syms, P = GEN.read_frame0(str(f))
         r = full_verdict.run_full(syms, np.asarray(P, float), None)
         out.append(hashlib.md5(json.dumps(r, sort_keys=True, default=str).encode()).hexdigest())
     return out
 
 
+def _cr_constants():
+    """The effective constants as recal/cr_dump_constants.py dumps them (null = a name main lacks)."""
+    def g(m, name):
+        v = getattr(m, name, None)
+        if isinstance(v, dict):
+            return {(f"{k[0]}|{k[1]}" if isinstance(k, tuple) else k): x for k, x in v.items()}
+        return list(v) if isinstance(v, tuple) else v
+    TS, CT, FV = too_short_bonds, conjugated_torsion, full_verdict
+    els = sorted(e for e in TS._COV_R if e not in TS._METALS and e != "H")
+    pairs = sorted({TS._pair(x, y) for x in els for y in els})
+    HA, TC = find_h_anomaly, metric_two_coord_angle
+    return {"type_thr": g(CT, "_TYPE_THR"), "type_thr_default": g(CT, "_DEFAULT_THR"),
+            "jag_tol": g(CT, "_JAG_TOL"), "jag_default": g(CT, "_JAG_DEFAULT"),
+            "per_shape_flag": g(find_coord_angle_rmsd, "PER_SHAPE_FLAG"),
+            "fold_deg": g(find_donor_h_toward_metal, "FOLD_DEG"),
+            "h": [g(HA, "AROMATIC_OOP_TOL"), g(HA, "SP3_COLLAPSE_MIN_ANGLE"), g(HA, "METHYL_HCH_SUM_MIN")],
+            "methyl_tol": g(find_methyl_angle_quality, "METHYL_ANGLE_TOL"), "m_h_min": g(find_xh_integrity, "M_H_MIN"),
+            "mco_lo": g(FV, "_MCO_LO"), "pyr_ctx": g(FV, "_PYR_CTX_THR"), "pyr_arom": g(FV, "_PYR_AROM_THR"),
+            "pyr_default": g(FV, "_PYR_DEFAULT"), "k_elem": g(metal_bond_asymmetry, "_K_ELEM"),
+            "sib": g(metal_bond_asymmetry, "_SIB_RATIO"), "trans": g(metal_bond_asymmetry, "_TRANS_RATIO"),
+            "two_lin": g(TC, "_LINEAR_FLAG"), "two_sharp": g(TC, "_SHARP_FLAG"), "two_ideal": g(TC, "_IDEAL"),
+            "bent": g(TC, "_BENT_ELEMENTS"), "rgn": g(ring_piercing, "_RGN_FLOOR"),
+            "neosilyl": g(whole_system_anomaly, "_NEOSILYL_MAX"), "floors_min": g(TS, "_FLOORS_MIN"),
+            "floors_oldmin": g(TS, "_FLOORS_OLDMIN"), "floors": g(TS, "_FLOORS"),
+            "floor_for": {f"{a}|{b}": TS.floor_for(a, b) for a, b in pairs}}
+
+
+# ------------------------------------------------------------------ off: the constants of main
+def test_cr_off_equals_the_constants_of_main():
+    main = json.loads(MAIN_CONSTANTS.read_text(encoding="utf-8"))
+    off = json.loads(json.dumps(_cr_constants()))
+    for k, v in main.items():
+        assert off[k] == (MAIN_LITERALS[k] if v is None else v), k
+    for _, _, table, family, _ in SWITCHED:
+        assert CR.recal_values(table, family) is None
+
+
 def test_cr_shipped_table_is_cod_and_complete():
     doc = _cr_table()
     assert doc["source"].startswith("COD ")
-    assert "CSD" not in doc["source"].upper().replace("CSD LICENCE", "")
+    assert doc["format"] in CR.FORMATS
     for _, _, table, family, _ in SWITCHED:
         t = doc["tables"][table]
         assert t["family"] == family
-        assert t["values"] or t["thin"] or t.get("keep"), table
         assert not set(t["thin"]) & set(t["values"]), table
         assert not set(t.get("keep", {})) & set(t["values"]), table
 
 
-def test_cr_off_returns_nothing_and_keeps_every_builtin_object():
-    assert CR.recal_families() == frozenset()
-    before = {(m.__name__, a): getattr(m, a) for m, a, *_ in SWITCHED}
-    for _, _, table, family, _ in SWITCHED:
-        assert CR.recal_values(table, family) is None
-    _cr_reload_all()
-    for m, a, *_ in SWITCHED:
-        assert getattr(m, a) == before[(m.__name__, a)], a
-    # the scalars the switch replaces keep the values of origin/main
-    assert whole_system_anomaly._NEOSILYL_MAX == 167.0
-    assert full_verdict._MCO_LO == 0.98
-    assert find_methyl_angle_quality.METHYL_ANGLE_TOL == 25.0
-
-
+# ------------------------------------------------------------------ on: merge rules
 def test_cr_on_reads_the_table_for_every_switched_constant():
     builtin = _cr_builtin()
     off = _cr_snapshot()
     os.environ[CR.SWITCH] = "1"
     _cr_reload_all()
-    changed = 0
-    for m, a, table, family, kind in SWITCHED:
-        assert getattr(m, a) == _cr_expected(table, kind, builtin[a]), a
-        changed += off[(m.__name__, a)] != _cr_dump(getattr(m, a))
-    assert changed >= len(SWITCHED) // 2     # hand values kept by the rules, thin scalars stay built-in
-    assert whole_system_anomaly._NEOSILYL_MAX == float(_cr_table()["tables"]["neosilyl_mcsi_max"]["values"]["Si"])
+    _cr_check_all(_cr_table(), builtin)
+    changed = sum(off[(m.__name__, a)] != _cr_dump(getattr(m, a)) for m, a, *_ in SWITCHED)
+    assert changed >= 8
 
 
-def test_cr_kept_key_keeps_the_builtin_number():
+def test_cr_shipped_table_moves_no_hard_threshold_tighter():
+    main = json.loads(MAIN_CONSTANTS.read_text(encoding="utf-8"))
+    os.environ[CR.SWITCH] = "1"
+    _cr_reload_all()
+    on = json.loads(json.dumps(_cr_constants()))
+    ceil = ("type_thr", "jag_tol", "pyr_ctx", "neosilyl", "methyl_tol", "sib", "trans", "pyr_arom")
+    floor = ("rgn", "fold_deg", "m_h_min", "mco_lo", "floor_for", "floors_min", "floors_oldmin", "floors")
+    for k in ceil + floor:
+        a, b = main[k], on[k]
+        a = MAIN_LITERALS.get(k) if a is None else a
+        pairs = a.items() if isinstance(a, dict) else [("*", a)]
+        for kk, x in pairs:
+            y = b.get(kk) if isinstance(b, dict) else b
+            if x is None:
+                continue
+            assert y is not None, (k, kk)                     # a built-in key never drops out
+            assert (y >= x) if k in ceil else (y <= x), (k, kk, x, y)
+    (oop, sp3, hch), (oop2, sp32, hch2) = main["h"], on["h"]
+    assert oop2 >= oop and sp32 <= sp3 and hch2 <= hch
+    assert on["bent"] == main["bent"]
+
+
+def _cr_tight_doc():
+    """The shipped table with every value of every hard table moved far TIGHTER, a stiff type wider, and
+    new keys that a detector has only its default for."""
+    doc = _cr_table()
+    for name, d in T_HARD.items():
+        t = doc["tables"][name]
+        step = -50.0 if d == "max" else 0.5
+        if name.startswith("too_short"):
+            step = 0.5
+        if name in ("rgn_floor",):
+            step = 0.5
+        t["values"] = {k: float(x) + step for k, x in t["values"].items()} or {"*": 0.0 if d == "max" else 999.0}
+    doc["tables"]["pyr_ctx_thr"]["values"].update({"vinyl_C": 29.4, "new_ctx": 10.0})
+    doc["tables"]["pyr_ctx_thr"]["values"].pop("generic_sp2_C", None)
+    doc["tables"]["conj_jag_tol"]["values"].update({"ester": 75.6, "aryl_nitro": 87.9, "amidinate": 85.5})
+    doc["tables"]["conj_type_thr"]["values"].update({"amide": 80.0, "new_type": 10.0})
+    doc["tables"]["neosilyl_mcsi_max"]["values"] = {"Si": 150.0}
+    return doc
+
+
+def test_cr_hard_tables_never_move_a_threshold_tighter(tmp_path, monkeypatch):
+    builtin = _cr_builtin()
+    doc = _cr_tight_doc()
+    _cr_use(tmp_path, monkeypatch, doc)
+    _cr_check_all(doc, builtin)
+    assert full_verdict._PYR_CTX_THR["vinyl_C"] == 34.0                     # 29.4 is tighter
+    assert full_verdict._PYR_CTX_THR["generic_sp2_C"] == 33.0               # missing context: built-in
+    assert full_verdict._PYR_CTX_THR["new_ctx"] == full_verdict._PYR_DEFAULT  # new context: not below default
+    assert full_verdict._PYR_AROM_THR >= builtin["_PYR_AROM_THR"]
+    assert ring_piercing._RGN_FLOOR == builtin["_RGN_FLOOR"]
+    assert whole_system_anomaly._NEOSILYL_MAX == 167.0
+    assert conjugated_torsion._TYPE_THR["new_type"] == conjugated_torsion._DEFAULT_THR
+    for p in too_short_bonds._FLOORS:
+        assert too_short_bonds._FLOORS[p] <= builtin["_FLOORS"][p] if p in builtin["_FLOORS"] else True
+
+
+def test_cr_floor_for_never_tighter_than_the_builtin_chain(tmp_path, monkeypatch):
+    os.environ.pop(CR.SWITCH, None)
+    _cr_reload_all()
+    off = _cr_constants()["floor_for"]
+    doc = _cr_table()
+    doc["tables"]["too_short_floors_min"]["values"].update({"S|S": 2.5, "C|Te": 2.5, "B|F": 1.9})
+    doc["tables"]["too_short_floors"]["values"].update({"P|Se": 2.6})
+    _cr_use(tmp_path, monkeypatch, doc, "bond")
+    on = _cr_constants()["floor_for"]
+    for k, x in off.items():
+        if x is not None:
+            assert on[k] is not None and on[k] <= x, (k, x, on[k])
+
+
+def test_cr_stiff_types_keep_their_builtin_windows(tmp_path, monkeypatch):
     builtin = _cr_builtin()
     doc = _cr_table()
-    keep = [tuple(k.split("|", 1)) for k in doc["tables"]["too_short_floors_min"].get("keep", {})]
-    assert keep, "the shipped table keeps at least one built-in floor"
-    os.environ[CR.SWITCH] = "bond"
+    doc["tables"]["conj_type_thr"]["values"].update({"amide": 80.0, "ester": 80.0})
+    doc["tables"]["conj_jag_tol"]["values"].update({"amide": 80.0, "ester": 80.0, "aryl_nitro": 80.0})
+    _cr_use(tmp_path, monkeypatch, doc, "torsion")
+    for t in ("amide", "ester"):
+        assert conjugated_torsion._TYPE_THR[t] == builtin["_TYPE_THR"][t]
+    for t in ("amide", "ester", "aryl_nitro"):
+        assert conjugated_torsion._JAG_TOL[t] == builtin["_JAG_TOL"][t]
+
+
+def test_cr_thin_or_missing_key_keeps_the_builtin_number(tmp_path, monkeypatch):
+    builtin = _cr_builtin()
+    os.environ[CR.SWITCH] = "1"
     _cr_reload_all()
-    for p in keep:
-        assert too_short_bonds._FLOORS_MIN[p] == builtin["_FLOORS_MIN"][p]
+    for m, a, _t, _f, kind in SWITCHED:
+        if kind in ("dict", "pairs"):
+            assert set(builtin[a]) <= set(getattr(m, a)), a       # no built-in key drops out
+    assert metric_two_coord_angle._BENT_ELEMENTS == builtin["_BENT_ELEMENTS"]
+    for p in (("S", "S"), ("C", "Te"), ("P", "Se"), ("B", "F")):
+        for a in ("_FLOORS_MIN", "_FLOORS_OLDMIN", "_FLOORS"):
+            if p in builtin[a]:
+                assert getattr(too_short_bonds, a)[p] <= builtin[a][p]
+    doc = _cr_table()
+    for name in ("two_coord_ideal", "two_coord_sharp_flag"):
+        doc["tables"].pop(name)
+    for k in ("S|S", "C|Te"):
+        doc["tables"]["too_short_floors_min"]["values"].pop(k, None)
+    _cr_use(tmp_path, monkeypatch, doc, "bond,rest")
+    assert metric_two_coord_angle._BENT_ELEMENTS == builtin["_BENT_ELEMENTS"]
+    assert metric_two_coord_angle._IDEAL == builtin["_IDEAL"]
+    assert metric_two_coord_angle._SHARP_FLAG == builtin["_SHARP_FLAG"]
+    for p in (("S", "S"), ("C", "Te")):
+        if p in builtin["_FLOORS_MIN"]:
+            assert too_short_bonds._FLOORS_MIN[p] == builtin["_FLOORS_MIN"][p]
 
 
+# ------------------------------------------------------------------ broken / foreign tables
+def _bad_variants():
+    doc = _cr_table()
+    out = {"truncated": json.dumps(doc)[:500], "toplist": [1, 2, 3], "tables_list": {"format": 2, "tables": []}}
+
+    def var(name, fn):
+        d = copy.deepcopy(doc)
+        fn(d)
+        out[name] = d
+    var("str_scalar", lambda d: d["tables"]["mco_lo"].__setitem__("values", {"*": "0.9x"}))
+    var("null_scalar", lambda d: d["tables"]["mco_lo"].__setitem__("values", {"*": None}))
+    var("str_torsion", lambda d: d["tables"]["conj_type_thr"]["values"].__setitem__("enone", "wide"))
+    var("str_pyr", lambda d: d["tables"]["pyr_ctx_thr"]["values"].__setitem__("aromatic_C", "x"))
+    var("keep_list", lambda d: d["tables"]["conj_type_thr"].__setitem__("keep", ["amide"]))
+    var("keep_str", lambda d: d["tables"]["conj_type_thr"].__setitem__("keep", "amide"))
+    var("bad_pairkey", lambda d: d["tables"]["too_short_floors"]["values"].__setitem__("CC", 1.0))
+    var("table_null", lambda d: d["tables"].__setitem__("two_coord_ideal", None))
+    var("format1_nokeep", lambda d: (d.__setitem__("format", 1), d["tables"]["conj_type_thr"].pop("keep", None)))
+    var("format_missing", lambda d: d.pop("format"))
+    var("format3", lambda d: d.__setitem__("format", 3))
+    var("bool_value", lambda d: d["tables"]["rgn_floor"]["values"].__setitem__("chain", True))
+    return out
+
+
+BAD_WHOLE = {"truncated", "toplist", "tables_list", "format1_nokeep", "format_missing", "format3"}
+BAD_TABLE = {"str_scalar": [("_MCO_LO", full_verdict)], "null_scalar": [("_MCO_LO", full_verdict)],
+             "str_torsion": [("_TYPE_THR", conjugated_torsion)], "str_pyr": [("_PYR_CTX_THR", full_verdict)],
+             "keep_list": [("_TYPE_THR", conjugated_torsion)], "keep_str": [("_TYPE_THR", conjugated_torsion)],
+             "bad_pairkey": [("_FLOORS", too_short_bonds)], "table_null": [("_IDEAL", metric_two_coord_angle)],
+             "bool_value": [("_RGN_FLOOR", ring_piercing)]}
+
+
+@pytest.mark.parametrize("variant", sorted(BAD_WHOLE | set(BAD_TABLE)))
+def test_cr_broken_table_keeps_the_builtin_numbers(variant, tmp_path, monkeypatch):
+    builtin = _cr_builtin()
+    _cr_use(tmp_path, monkeypatch, _bad_variants()[variant])      # the reload must not raise
+    if variant in BAD_WHOLE:
+        for m, a, *_ in SWITCHED:
+            assert getattr(m, a) == builtin[a], (variant, a)
+        assert full_verdict._PYR_CTX_THR == builtin["_PYR_CTX_THR"]
+    else:
+        for a, m in BAD_TABLE[variant]:
+            assert getattr(m, a) == builtin[a], (variant, a)
+    assert metric_two_coord_angle._BENT_ELEMENTS == builtin["_BENT_ELEMENTS"]
+    syms, P = GEN.read_frame0(str(CONJ_FIXTURE))
+    assert "n_hard" in full_verdict.run_full(syms, np.asarray(P, float), None)
+
+
+def test_cr_broken_table_warns(tmp_path, monkeypatch):
+    d = tmp_path / "cal"
+    d.mkdir()
+    (d / CR.TABLE).write_text(json.dumps({"format": 1, "tables": {}}), encoding="utf-8")
+    monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(d))
+    os.environ[CR.SWITCH] = "angle"
+    CR._LOADED.clear()
+    getattr(CR, "_WARNED", set()).clear()
+    with pytest.warns(RuntimeWarning, match="format"):
+        assert CR.recal_scalar("mco_lo", "angle", 0.98) == 0.98
+
+
+def test_cr_partial_licensee_table_keeps_every_other_builtin_number(tmp_path, monkeypatch):
+    builtin = _cr_builtin()
+    doc = _cr_table()
+    part = {"source": "partial licensee", "format": doc["format"],
+            "tables": {"mco_lo": dict(doc["tables"]["mco_lo"], values={"*": 0.91})}}
+    _cr_use(tmp_path, monkeypatch, part)
+    assert full_verdict._MCO_LO == 0.91                               # looser than 0.98: taken
+    for m, a, table, *_ in SWITCHED:
+        if table != "mco_lo":
+            assert getattr(m, a) == builtin[a], a
+
+
+def test_cr_licence_holder_table_in_calibration_dir_wins(tmp_path, monkeypatch):
+    doc = _cr_table()
+    doc["source"] = "test rebuild"
+    doc["tables"]["mco_lo"]["values"] = {"*": 0.91}
+    _cr_use(tmp_path, monkeypatch, doc, "angle")
+    assert full_verdict._MCO_LO == 0.91
+
+
+def test_cr_shipped_table_without_calibration_dir(monkeypatch):
+    builtin = _cr_builtin()
+    monkeypatch.delenv("WEDDELL_CALIBRATION_DIR", raising=False)
+    os.environ[CR.SWITCH] = "1"
+    _cr_reload_all()
+    _cr_check_all(_cr_table(), builtin)
+
+
+# ------------------------------------------------------------------ switch handling
+def test_cr_one_family_or_one_table_alone():
+    builtin = _cr_builtin()
+    off = _cr_snapshot()
+    doc = _cr_table()
+    os.environ[CR.SWITCH] = "torsion"
+    _cr_reload_all()
+    assert conjugated_torsion._TYPE_THR == _cr_expected(doc, "conj_type_thr", "dict", builtin["_TYPE_THR"],
+                                                        conjugated_torsion._DEFAULT_THR)
+    assert _cr_dump(find_donor_h_toward_metal.FOLD_DEG) == off[(find_donor_h_toward_metal.__name__, "FOLD_DEG")]
+    os.environ[CR.SWITCH] = "conj_jag_tol"
+    _cr_reload_all()
+    assert conjugated_torsion._JAG_TOL == _cr_expected(doc, "conj_jag_tol", "dict", builtin["_JAG_TOL"],
+                                                       conjugated_torsion._JAG_DEFAULT)
+    assert _cr_dump(conjugated_torsion._TYPE_THR) == off[(conjugated_torsion.__name__, "_TYPE_THR")]
+
+
+def test_cr_unknown_token_warns_and_is_ignored():
+    os.environ[CR.SWITCH] = "torsions,ml"
+    getattr(CR, "_WARNED", set()).clear()
+    with pytest.warns(RuntimeWarning, match="torsions"):
+        assert CR.recal_families() == frozenset({"ml"})
+
+
+def test_cr_detectors_read_the_switch_at_import():
+    builtin = _cr_builtin()
+    os.environ[CR.SWITCH] = "angle"
+    assert "angle" in CR.recal_families()                         # the switch is read at every call ...
+    assert full_verdict._MCO_LO == builtin["_MCO_LO"]             # ... the detectors at import
+    importlib.reload(full_verdict)
+    assert full_verdict._MCO_LO == _cr_expected(_cr_table(), "mco_lo", "scalar", builtin["_MCO_LO"])
+
+
+def test_cr_verdict_record_names_the_switch_and_the_table_source(tmp_path):
+    from delfin.crystaltables import tables_provenance
+    env = {k: v for k, v in os.environ.items() if k != CR.SWITCH}
+    env.pop("WEDDELL_CALIBRATION_DIR", None)
+    assert "cod_recal" not in tables_provenance(dict(env))
+    rec = tables_provenance(dict(env, **{CR.SWITCH: "ml,rest"}))["cod_recal"]
+    assert rec["switch"] == "ml,rest" and rec["families"] == ["ml", "rest"]
+    assert rec["table"] == "shipped" and rec["source"].startswith("COD ")
+    doc = _cr_table()
+    doc["source"] = "CSD 2026.1 licensee rebuild"
+    (tmp_path / CR.TABLE).write_text(json.dumps(doc), encoding="utf-8")
+    rec = tables_provenance(dict(env, **{CR.SWITCH: "1", "WEDDELL_CALIBRATION_DIR": str(tmp_path)}))["cod_recal"]
+    assert rec["table"].startswith("override:") and rec["source"] == "CSD 2026.1 licensee rebuild"
+
+
+def test_cr_verdict_unchanged_after_an_on_off_cycle():
+    syms, P = GEN.read_frame0(str(CONJ_FIXTURE))
+    ct = conjugated_torsion.analyze_conjugated_torsion([(s, *map(float, p)) for s, p in zip(syms, P)])
+    assert ct.get("axes"), "the fixture must carry conjugated axes"
+    first = _cr_verdict_digest()
+    conj_off = _cr_verdict_digest([CONJ_FIXTURE])
+    os.environ[CR.SWITCH] = "1"
+    _cr_reload_all()
+    assert _cr_verdict_digest([CONJ_FIXTURE]) != conj_off           # on changes this verdict (test has teeth)
+    os.environ.pop(CR.SWITCH)
+    _cr_reload_all()
+    assert _cr_verdict_digest() == first
+
+
+# ------------------------------------------------------------------ generator rules
 def test_cr_quota_rules_of_the_generator(monkeypatch):
     monkeypatch.setattr(GEN, "HARD_RULE", "quota")
     vals = sorted(float(i) for i in range(1000))                 # 1000 crystals, worst values 0..999
@@ -203,55 +535,28 @@ def test_cr_loosen_only_rule_never_tightens_a_builtin_threshold(monkeypatch):
     assert T["methyl_angle_tol"]["values"] == {"*": 40.0}
 
 
-def test_cr_generator_refuses_to_run_with_the_switch_on(tmp_path):
-    os.environ[CR.SWITCH] = "1"
-    with pytest.raises(SystemExit):
-        GEN.main(["build", "--corpus", str(FIX), "--source", "COD test", "--out", str(tmp_path / "t.json")])
+def test_cr_loosen_only_pass_covers_pyr_jag_rgn_and_neosilyl(monkeypatch):
+    monkeypatch.setattr(GEN, "HARD_RULE", "loosen-only")
+    B = GEN._detector_builtins()
 
-
-def test_cr_thin_key_falls_back_to_the_detector_rule():
-    doc = _cr_table()
-    os.environ[CR.SWITCH] = "1"
-    _cr_reload_all()
-    thin_pairs = {tuple(k.split("|", 1)) for k in doc["tables"]["too_short_floors"]["thin"]}
-    for p in thin_pairs:
-        assert p not in too_short_bonds._FLOORS     # unknown pair -> covalent-radii fallback
-    tc = doc["tables"]["two_coord_linear_flag"]["thin"]
-    for el in tc:
-        assert el not in metric_two_coord_angle._BENT_ELEMENTS
-
-
-def test_cr_one_family_or_one_table_alone():
-    builtin = _cr_builtin()
-    off = _cr_snapshot()
-    os.environ[CR.SWITCH] = "torsion"
-    _cr_reload_all()
-    assert conjugated_torsion._TYPE_THR == _cr_expected("conj_type_thr", "dict", builtin["_TYPE_THR"])
-    assert _cr_dump(find_donor_h_toward_metal.FOLD_DEG) == off[(find_donor_h_toward_metal.__name__, "FOLD_DEG")]
-    os.environ[CR.SWITCH] = "conj_jag_tol"
-    _cr_reload_all()
-    assert conjugated_torsion._JAG_TOL == _cr_expected("conj_jag_tol", "dict")
-    assert _cr_dump(conjugated_torsion._TYPE_THR) == off[(conjugated_torsion.__name__, "_TYPE_THR")]
-
-
-def test_cr_licence_holder_table_in_calibration_dir_wins(tmp_path, monkeypatch):
-    doc = _cr_table()
-    doc["source"] = "test rebuild"
-    doc["tables"]["mco_lo"]["values"] = {"*": 0.91}
-    (tmp_path / CR.TABLE).write_text(json.dumps(doc), encoding="utf-8")
-    monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(tmp_path))
-    os.environ[CR.SWITCH] = "angle"
-    _cr_reload_all()
-    assert full_verdict._MCO_LO == 0.91
-
-
-def test_cr_verdict_unchanged_after_an_on_off_cycle():
-    first = _cr_verdict_digest()
-    os.environ[CR.SWITCH] = "1"
-    _cr_reload_all()
-    os.environ.pop(CR.SWITCH)
-    _cr_reload_all()
-    assert _cr_verdict_digest() == first
+    def tab(values):
+        return {"rule": "r", "sample": 0, "min_n": 1, "values": dict(values), "n": {k: 99 for k in values},
+                "thin": {}}
+    T = {"pyr_ctx_thr": tab({"vinyl_C": 29.4, "generic_sp2_N": 30.0, "new_ctx": 10.0}),
+         "conj_jag_tol": tab({"amidinate": 85.5, "ester": 75.6, "aryl_nitro": 87.9, "enone": 88.0}),
+         "rgn_floor": tab({"chain": 0.95, "cage": 0.80}),
+         "neosilyl_mcsi_max": tab({"Si": 150.0})}
+    GEN._apply_hard_rule(T, B)
+    assert T["pyr_ctx_thr"]["values"] == {"generic_sp2_N": 30.0}            # 29.4 tighter, new below default
+    assert set(T["pyr_ctx_thr"]["keep"]) == {"vinyl_C", "new_ctx"}
+    assert T["conj_jag_tol"]["values"] == {"enone": 88.0}                   # stiff kept, 85.5 tighter
+    assert set(T["conj_jag_tol"]["keep"]) == {"amidinate", "ester", "aryl_nitro"}
+    assert T["rgn_floor"]["values"] == {"cage": 0.80} and set(T["rgn_floor"]["keep"]) == {"chain"}
+    assert T["neosilyl_mcsi_max"]["values"] == {} and set(T["neosilyl_mcsi_max"]["keep"]) == {"Si"}
+    monkeypatch.setattr(GEN, "HARD_RULE", "quota")
+    T2 = {"rgn_floor": tab({"chain": 0.95})}
+    GEN._apply_hard_rule(T2, B)
+    assert T2["rgn_floor"]["values"] == {"chain": 0.95}                     # quota: only the pinned keys
 
 
 def test_cr_generator_is_deterministic_on_a_tiny_corpus(tmp_path):
@@ -265,18 +570,55 @@ def test_cr_generator_is_deterministic_on_a_tiny_corpus(tmp_path):
     doc = json.loads(outs[0])
     assert doc["corpus_structures"] == len(list(FIX.glob("*.xyz")))
     assert set(doc["tables"]) >= {t for _, _, t, _, _ in SWITCHED}
+    assert doc["format"] in CR.FORMATS
 
 
-def test_cr_generator_split_is_disjoint_and_skips_the_lockbox(tmp_path):
-    assert GEN.main(["split", "--corpus", str(FIX), "--exclude-suffix", "1", "--out-dir", str(tmp_path)]) == 0
-    calib = (tmp_path / "calib.ids").read_text().split()
-    hold = (tmp_path / "holdout.ids").read_text().split()
+def test_cr_generator_split_is_disjoint_skips_the_lockbox_and_names_the_source(tmp_path):
+    assert GEN.main(["split", "--corpus", str(FIX), "--source", "COD test fixtures", "--exclude-suffix", "1",
+                     "--out-dir", str(tmp_path)]) == 0
+    calib = GEN._read_ids(str(tmp_path / "calib.ids"))
+    hold = GEN._read_ids(str(tmp_path / "holdout.ids"))
+    assert (tmp_path / "calib.ids").read_text().startswith("# source: COD test fixtures")
     assert not set(calib) & set(hold)
     assert not [r for r in calib + hold if r.endswith("1")]
     assert sorted(calib + hold) == sorted(f.stem for f in FIX.glob("*.xyz") if not f.stem.endswith("1"))
 
 
-def test_cr_generator_refuses_a_csd_table_inside_the_repository():
-    with pytest.raises(SystemExit):
-        GEN.main(["build", "--corpus", str(FIX), "--source", "CSD 2026.1", "--out",
-                  str(REPO / "delfin" / "weddell" / "calibration" / "x.json")])
+def test_cr_generator_writes_the_source_into_every_output(tmp_path):
+    o, s = tmp_path / "t.json", tmp_path / "s.json"
+    assert GEN.main(["build", "--corpus", str(FIX), "--source", "COD test fixtures", "--out", str(o),
+                     "--stats-out", str(s), "--sample-override", "50"]) == 0
+    assert json.loads(o.read_text())["source"] == "COD test fixtures"
+    assert json.loads(s.read_text())["source"] == "COD test fixtures"
+
+
+@pytest.mark.parametrize("label", ["CSD 2026.1", "CCDC 2026 export", "Cambridge Structural Database",
+                                   "my private corpus"])
+def test_cr_generator_refuses_a_non_cod_output_inside_a_git_work_tree(label, tmp_path):
+    cal = REPO / "delfin" / "weddell" / "calibration"
+    for argv in (["build", "--out", str(cal / "x.json")],
+                 ["build", "--out", str(tmp_path / "x.json"), "--stats-out", str(REPO / "x_stats.json")],
+                 ["split", "--out-dir", str(cal)]):
+        with pytest.raises(SystemExit, match="inside a git work tree"):
+            GEN.main(argv[:1] + ["--corpus", str(FIX), "--source", label] + argv[1:])
+    link = tmp_path / "link"
+    link.symlink_to(cal)
+    with pytest.raises(SystemExit, match="inside a git work tree"):
+        GEN.main(["build", "--corpus", str(FIX), "--source", label, "--out", str(link / "x.json")])
+    assert not (cal / "x.json").exists() and not (REPO / "x_stats.json").exists()
+
+
+def test_cr_generator_refuses_to_run_with_the_switch_on(tmp_path):
+    os.environ[CR.SWITCH] = "1"
+    with pytest.raises(SystemExit, match="unset WEDDELL_COD_RECAL"):
+        GEN.main(["build", "--corpus", str(FIX), "--source", "COD test", "--out", str(tmp_path / "t.json")])
+    os.environ[CR.SWITCH] = "off"
+    assert GEN.main(["build", "--corpus", str(FIX), "--source", "COD test", "--out", str(tmp_path / "t.json"),
+                     "--sample-override", "20"]) == 0
+
+
+def test_cr_gitignore_covers_the_generator_output_names():
+    for rel in ("calib.ids", "holdout.ids", "delfin/weddell/calibration/x_embedded_stats.json",
+                "delfin/weddell/calibration/_embedded_bands.csd.json", "embedded_csd_calib.json"):
+        r = subprocess.run(["git", "check-ignore", "-q", rel], cwd=REPO)
+        assert r.returncode == 0, rel

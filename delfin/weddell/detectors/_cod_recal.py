@@ -4,47 +4,152 @@ Several detectors keep crystal-measured numbers in their code (element-pair
 bond floors, p99.9 torsion windows, hydrogen-geometry tails, metal-ligand
 ratios, ...).  The numbers in the code were measured on the project's CSD
 corpus.  The calibration table ``_embedded_bands.json`` holds the same
-statistics measured with the same procedure on the COD (shipped in
-``delfin/weddell/calibration/``, written by
-``delfin.crystaltables.generators.weddell_embedded``); a CSD licence holder
-rebuilds it from the CSD into ``WEDDELL_CALIBRATION_DIR`` and WEDDELL reads that
-copy instead (``_config.calibration_file``).
+statistics measured on the COD (shipped in ``delfin/weddell/calibration/``,
+written by ``delfin.crystaltables.generators.weddell_embedded``); a CSD licence
+holder rebuilds it from the CSD into ``WEDDELL_CALIBRATION_DIR`` and WEDDELL
+reads that copy instead (``_config.calibration_file``).
 
 ``WEDDELL_COD_RECAL`` selects the detector families that read the table:
 
-* unset / ``0`` -- none: every detector keeps its built-in numbers, byte-identical;
+* unset / ``0`` / ``off`` -- none: every detector keeps its built-in numbers, byte-identical;
 * ``1`` / ``all`` -- all families;
 * a comma list of families (``bond,torsion,angle,h,ml,rest``) and/or single table names of
-  ``_embedded_bands.json`` (e.g. ``conj_type_thr``).
+  ``_embedded_bands.json`` (e.g. ``conj_type_thr``); an unknown token is ignored with a warning.
 
-A key the table does not carry (fewer observations than the table's minimum,
-listed under ``thin``) is absent from the returned dict, so the detector applies
-its own rule for an unknown key (its default or its covalent-radii fallback).
+The detectors read the switch and the table ONCE, when they are imported: a
+change of the switch takes effect in a new process (or after reloading the
+detector modules).  ``recal_families`` itself reads the environment at every call.
+
+What a detector gets with its family on (``recal_dict`` / ``recal_scalar``):
+
+* its built-in numbers, with every key the table holds replaced -- a key the table
+  lacks, lists as ``thin`` or under ``keep`` keeps the built-in number;
+* for a table that feeds a HARD check (``HARD``), never a value tighter than the
+  built-in one (for a key the detector has no number for: than its default);
+* for the stiff conjugation types (``PINNED``), always the built-in number;
+* the built-in numbers unchanged when the table is missing, malformed, of an
+  unknown format, or a value is not a finite number (a warning says why).
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import warnings
 
 SWITCH = "WEDDELL_COD_RECAL"
 TABLE = "_embedded_bands.json"
+FORMATS = frozenset({2})          # table formats this reader understands (generator FORMAT_VERSION)
 FAMILIES = ("bond", "torsion", "angle", "h", "ml", "rest")
+# Which detector family each table belongs to.
+TABLE_FAMILY = {
+    "too_short_floors_min": "bond", "too_short_floors_oldmin": "bond", "too_short_floors": "bond",
+    "neosilyl_mcsi_max": "bond",
+    "conj_type_thr": "torsion", "conj_jag_tol": "torsion",
+    "mco_lo": "angle", "pyr_ctx_thr": "angle",
+    "h_arom_oop_tol": "h", "h_sp3_collapse_min": "h", "h_methyl_hch_sum_min": "h",
+    "xh_m_h_min": "h", "donor_h_fold_deg": "h", "methyl_angle_tol": "h",
+    "mba_k_elem": "ml", "mba_sib_ratio": "ml", "mba_trans_ratio": "ml", "coord_angle_flag": "ml",
+    "rgn_floor": "rest", "two_coord_linear_flag": "rest", "two_coord_ideal": "rest",
+    "two_coord_sharp_flag": "rest",
+}
+# Tables that feed a HARD check, and which way a value is LOOSER: "max" = a larger value flags less
+# (a ceiling), "min" = a smaller value flags less (a floor).  The gated/soft tables (per-shape angle
+# flags, two-coordinate bands) and the k_E medians (a centre, not a threshold) are not limited.
+HARD = {
+    "too_short_floors_min": "min", "too_short_floors_oldmin": "min", "too_short_floors": "min",
+    "neosilyl_mcsi_max": "max", "conj_type_thr": "max", "conj_jag_tol": "max",
+    "mco_lo": "min", "pyr_ctx_thr": "max", "rgn_floor": "min",
+    "h_arom_oop_tol": "max", "h_sp3_collapse_min": "min", "h_methyl_hch_sum_min": "min",
+    "methyl_angle_tol": "max", "xh_m_h_min": "min", "donor_h_fold_deg": "min",
+    "mba_sib_ratio": "max", "mba_trans_ratio": "max",
+}
+# Keys that always keep the built-in number: the stiff conjugation types (a partial double bond; a
+# reference-free twist or kink there is a defect, a few twisted corpus crystals are no evidence).
+PINNED = {"conj_type_thr": frozenset({"amide", "ester"}),
+          "conj_jag_tol": frozenset({"amide", "ester", "aryl_nitro"})}
+PAIR_TABLES = frozenset({"too_short_floors_min", "too_short_floors_oldmin", "too_short_floors"})
 _LOADED: dict = {}
+_WARNED: set = set()
 
 
-def recal_families() -> frozenset:
-    """The families and single tables switched on by ``WEDDELL_COD_RECAL`` (read at every call).
-    A token is a family name or the name of one table of ``_embedded_bands.json``."""
-    v = os.environ.get(SWITCH, "0").strip()
+def _warn(msg: str) -> None:
+    if msg not in _WARNED:
+        _WARNED.add(msg)
+        warnings.warn(f"{SWITCH}: {msg}", RuntimeWarning, stacklevel=3)
+
+
+def _cr_parse_switch(v) -> frozenset:
+    v = str(v if v is not None else "0").strip()
     if v.lower() in ("", "0", "off", "no", "false"):
         return frozenset()
     if v.lower() in ("1", "on", "yes", "true", "all"):
         return frozenset(FAMILIES)
-    return frozenset(p.strip() for p in v.split(",") if p.strip())
+    toks = frozenset(p.strip() for p in v.split(",") if p.strip())
+    bad = sorted(t for t in toks if t not in FAMILIES and t not in TABLE_FAMILY)
+    if bad:
+        _warn(f"unknown token(s) {', '.join(bad)} ignored (families {', '.join(FAMILIES)} or table names)")
+    return frozenset(t for t in toks if t in FAMILIES or t in TABLE_FAMILY)
+
+
+def recal_families() -> frozenset:
+    """The families and single tables switched on by ``WEDDELL_COD_RECAL`` (reads the environment at
+    every call; the detectors call it once, at import).  A token is a family or a table name."""
+    return _cr_parse_switch(os.environ.get(SWITCH, "0"))
+
+
+def _cr_finite(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+
+
+def _valid_table(name: str, t):
+    """None when table ``t`` is well formed, else the reason."""
+    if not isinstance(t, dict):
+        return "is not an object"
+    v = t.get("values")
+    if not isinstance(v, dict):
+        return "has no values object"
+    for k, x in v.items():
+        if not isinstance(k, str) or not _cr_finite(x):
+            return f"value {k!r} is not a finite number"
+        if name in PAIR_TABLES:
+            p = k.split("|")
+            if len(p) != 2 or not p[0] or not p[1]:
+                return f"pair key {k!r} is not 'A|B'"
+    if "keep" in t and not isinstance(t["keep"], dict):
+        return "keep is not an object"
+    if "thin" in t and not isinstance(t["thin"], (dict, list)):
+        return "thin is not an object"
+    return None
+
+
+def _cr_load_doc(path: str):
+    """The validated document at ``path`` ({"source", "tables": {name: table or None}}) or None."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as e:
+        _warn(f"{path}: unreadable ({type(e).__name__}); built-in numbers")
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("tables"), dict):
+        _warn(f"{path}: not a table document; built-in numbers")
+        return None
+    if doc.get("format") not in FORMATS:
+        _warn(f"{path}: format {doc.get('format')!r} not in {sorted(FORMATS)}; built-in numbers")
+        return None
+    tables = {}
+    for name, t in doc["tables"].items():
+        why = _valid_table(name, t)
+        if why:
+            _warn(f"{path}: table {name} {why}; its built-in numbers are kept")
+            t = None
+        tables[name] = t
+    return {"source": str(doc.get("source") or ""), "tables": tables}
 
 
 def _table_doc():
-    """The parsed table (searched like every calibration table), or None when there is none."""
+    """The validated table document (searched like every calibration table), or None."""
     try:
         from delfin.weddell._config import calibration_file
         path = calibration_file(TABLE)
@@ -53,53 +158,77 @@ def _table_doc():
     if not path:
         return None
     if path not in _LOADED:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                _LOADED[path] = json.load(fh)
-        except (OSError, ValueError):
-            _LOADED[path] = None
+        _LOADED[path] = _cr_load_doc(path)
     return _LOADED[path]
 
 
 def recal_values(name: str, family: str):
-    """``{key: value}`` of table ``name`` when ``family`` is switched on and the table holds it,
-    else ``None`` (then the caller keeps its built-in numbers)."""
-    on = recal_families()
-    if family not in on and name not in on:
+    """``{key: value}`` of the validated table ``name`` when ``family`` (or the table) is switched on,
+    else ``None``.  Raw table values; the detectors use :func:`recal_dict` / :func:`recal_scalar`."""
+    try:
+        on = recal_families()
+        if family not in on and name not in on:
+            return None
+        t = ((_table_doc() or {}).get("tables") or {}).get(name)
+        return None if t is None else {k: float(x) for k, x in t["values"].items()}
+    except Exception as e:                                   # never stops a detector import
+        _warn(f"table {name}: {type(e).__name__}; built-in numbers")
         return None
-    doc = _table_doc()
-    t = (doc or {}).get("tables", {}).get(name)
-    if not isinstance(t, dict) or not isinstance(t.get("values"), dict):
-        return None
-    return dict(t["values"])
 
 
-def recal_pairs(name: str, family: str):
-    """Like :func:`recal_values` with ``"A|B"`` keys turned into ``("A", "B")`` tuples."""
+def _looser(name: str, x: float, base):
+    d = HARD.get(name)
+    if d is None or base is None:
+        return x
+    return max(x, float(base)) if d == "max" else min(x, float(base))
+
+
+def recal_dict(name: str, family: str, builtin: dict, default=None, pairs: bool = False):
+    """The detector's built-in dict with the table's keys replaced, or ``None`` when off / no valid table.
+    A key the table lacks keeps the built-in number; a pinned key always does; for a HARD table a value is
+    never tighter than the built-in one (a new key: than ``default``, when given)."""
     v = recal_values(name, family)
     if v is None:
         return None
-    return {tuple(k.split("|", 1)): float(x) for k, x in v.items()}
-
-
-def recal_merged(name: str, family: str, builtin: dict, pairs: bool = False):
-    """The table's values plus, for every key the table lists under ``keep`` (the generator's rule found
-    no evidence against the detector's own number), the detector's built-in value; ``None`` when off.
-    A key that is neither a value nor kept is absent (thin): the detector's missing-key rule applies."""
-    v = recal_values(name, family)
-    if v is None:
-        return None
-    doc = _table_doc()
-    keep = (doc or {}).get("tables", {}).get(name, {}).get("keep", {}) or {}
-    conv = (lambda k: tuple(k.split("|", 1))) if pairs else (lambda k: k)
-    out = {conv(k): builtin[conv(k)] for k in keep if conv(k) in builtin}
-    out.update({conv(k): float(x) for k, x in v.items()})
+    pin = PINNED.get(name, frozenset())
+    out = dict(builtin)
+    for k, x in v.items():
+        kk = tuple(k.split("|", 1)) if pairs else k
+        if kk in pin:
+            continue
+        out[kk] = _looser(name, x, builtin.get(kk, default))
     return out
 
 
 def recal_scalar(name: str, family: str, default: float) -> float:
-    """The table's single value (key ``*``) of ``name``, or ``default`` when off, absent or thin."""
+    """The table's single value (key ``*``) of ``name``, or ``default`` (the built-in number) when off,
+    absent, thin or malformed -- and for a HARD table never a value tighter than ``default``."""
     v = recal_values(name, family)
     if not v or "*" not in v:
         return default
-    return float(v["*"])
+    return _looser(name, v["*"], default)
+
+
+def recal_provenance(environ=None):
+    """Record of the statistics source for a verdict: ``None`` when the switch is off, else
+    ``{"switch", "families", "table", "source"}`` -- table ``shipped`` or ``override:<16 hex>`` (content
+    checksum of the copy in ``WEDDELL_CALIBRATION_DIR``); source = the table's own ``source`` field
+    (``invalid`` when the table is malformed or of an unknown format, ``none`` when there is none)."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get(SWITCH, "0"))
+    fams = _cr_parse_switch(raw)
+    if not fams:
+        return None
+    from delfin.weddell._config import shipped_calibration_dir
+    over = env.get("WEDDELL_CALIBRATION_DIR") or ""
+    path = os.path.join(over, TABLE) if over else ""
+    if path and os.path.isfile(path):
+        with open(path, "rb") as fh:
+            where = "override:" + hashlib.sha256(fh.read()).hexdigest()[:16]
+    else:
+        path, where = os.path.join(shipped_calibration_dir(), TABLE), "shipped"
+    if not os.path.isfile(path):
+        return {"switch": raw, "families": sorted(fams), "table": "none", "source": "none"}
+    doc = _cr_load_doc(path)
+    return {"switch": raw, "families": sorted(fams), "table": where,
+            "source": (doc or {}).get("source") or "invalid"}

@@ -330,6 +330,9 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
     ``{"root": "~/...", "tables": {rel: source}}``; a table from the folder or
     from a variable is recorded as ``folder:<16 hex>`` / ``env:<16 hex>`` (its
     content checksum), a shipped one as ``shipped``, a missing one as ``none``.
+    With ``WEDDELL_COD_RECAL`` on, ``"cod_recal"`` names the switch value, the
+    families, the embedded-statistics table (``shipped`` / ``override:<16 hex>``)
+    and that table's own ``source`` field; with the switch off the key is absent.
     """
     st = tables_status(environ, checksums=False)
     tabs: Dict[str, str] = {}
@@ -339,4 +342,9 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
         if src in ("folder", "env") and p and os.path.isfile(str(p)):
             src = f"{src}:{table_content_sha256(str(p))[:16]}"
         tabs[rel] = src
-    return {"root": _ct_home_relative(st["root"]), "tables": tabs}  # type: ignore[arg-type]
+    out: Dict[str, object] = {"root": _ct_home_relative(st["root"]), "tables": tabs}  # type: ignore[arg-type]
+    from delfin.weddell.detectors._cod_recal import recal_provenance
+    cr = recal_provenance(os.environ if environ is None else environ)
+    if cr is not None:
+        out["cod_recal"] = cr
+    return out

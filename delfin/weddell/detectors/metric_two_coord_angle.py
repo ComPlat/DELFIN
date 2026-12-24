@@ -86,16 +86,14 @@ _LINEAR_FLAG = {"O": 135.0, "S": 125.0, "Se": 122.0, "Te": 120.0, "N": 140.0}
 _SHARP_FLAG = {"O": 92.0, "S": 84.0, "Se": 84.0, "Te": 82.0, "N": 95.0}
 # elements handled (bent free 2-coordinate main-group centres)
 _BENT_ELEMENTS = ("O", "S", "Se", "Te", "N")
-# WEDDELL_COD_RECAL (family "rest"): the same three rules measured on the COD; an element the COD table
-# lacks is not handled (like any element outside _BENT_ELEMENTS).
+# WEDDELL_COD_RECAL (family "rest"): the same three rules measured on the COD, each merged into its
+# built-in table: an element the COD table lacks (thin, or a partial table) keeps its built-in numbers,
+# and the handled elements stay _BENT_ELEMENTS.
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
-    _LIN_COD = _CR.recal_values("two_coord_linear_flag", "rest")
-    if _LIN_COD:
-        _IDEAL = _CR.recal_values("two_coord_ideal", "rest") or {}
-        _SHARP_FLAG = _CR.recal_values("two_coord_sharp_flag", "rest") or {}
-        _LINEAR_FLAG = _LIN_COD
-        _BENT_ELEMENTS = tuple(e for e in _BENT_ELEMENTS if e in _LINEAR_FLAG and e in _IDEAL and e in _SHARP_FLAG)
+    _IDEAL = _CR.recal_dict("two_coord_ideal", "rest", _IDEAL) or _IDEAL
+    _SHARP_FLAG = _CR.recal_dict("two_coord_sharp_flag", "rest", _SHARP_FLAG) or _SHARP_FLAG
+    _LINEAR_FLAG = _CR.recal_dict("two_coord_linear_flag", "rest", _LINEAR_FLAG) or _LINEAR_FLAG
 except Exception:                                            # pragma: no cover
     pass
 

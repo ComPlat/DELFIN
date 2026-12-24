@@ -41,7 +41,7 @@ a3ac157cf74bf94dda5f893b306de7814e055a8775d66bf2543c71a816ac0bd2  _pyramid_env_c
 a00d2d5177f61ff6a0a552b527bc6c9554113a1c51732c203e70292e9060cb23  _torsion_bands.tsv
 6162b4c9476bd7a9d1fd4110f34382283ba6a51c965ed50ffbe6248903e69fd2  _torsion_sigbands.tsv
 5e7ae20d7b540a16f47a272b392a10762dc87ba250d0f6596abe78a0f860387f  _cshm_bands.json
-03d01f256b42d62e1dbe40252a557041c9beba107468275812a0da2872e290a0  _embedded_bands.json
+f2fb0ba5d16764cbabc4185b70112428494aabd2cb487e27798cbfd457b3776f  _embedded_bands.json
 #
 # ---- CSD (the project's tables; not shipped) -- status --------------------
 # file                                  status   rebuild input

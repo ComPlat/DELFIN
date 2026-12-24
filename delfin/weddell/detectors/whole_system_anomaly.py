@@ -100,11 +100,12 @@ _BOND_FLAG = 0.15         # above this = a named bond anomaly
 _CLASH_FRAC = 0.72        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
 _ANGLE_HARD = 75.0        # heavy-heavy-heavy angle below this = implausible for any hybridisation
 # sp3-carbon donor M-C-Si ceiling (neosilyl; clean p99.9).  WEDDELL_COD_RECAL (family "bond"): the
-# same p99.9 measured on the COD (calibration/_embedded_bands.json).
+# same p99.9 measured on the COD (calibration/_embedded_bands.json), never below the built-in ceiling.
 _NEOSILYL_MAX = 167.0
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
-    _NEOSILYL_MAX = (_CR.recal_values("neosilyl_mcsi_max", "bond") or {}).get("Si", _NEOSILYL_MAX)
+    _NEOSILYL_MAX = (_CR.recal_dict("neosilyl_mcsi_max", "bond", {"Si": _NEOSILYL_MAX}) or {}).get(
+        "Si", _NEOSILYL_MAX)
 except Exception:                                            # pragma: no cover
     pass
 

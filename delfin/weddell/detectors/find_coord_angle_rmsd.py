@@ -116,10 +116,10 @@ PER_SHAPE_FLAG: Dict[str, float] = {
 }
 PER_SHAPE_FLAG_DEFAULT = 20.0   # unknown shape -> ~global CCDC p80
 # WEDDELL_COD_RECAL (family "ml"): the same per-shape p95 (rounded up to 0.5) measured on the COD; a shape
-# the COD table lacks gets PER_SHAPE_FLAG_DEFAULT.
+# the COD table lacks keeps its built-in flag (soft/gated check: not limited to looser values).
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
-    PER_SHAPE_FLAG = _CR.recal_values("coord_angle_flag", "ml") or PER_SHAPE_FLAG
+    PER_SHAPE_FLAG = _CR.recal_dict("coord_angle_flag", "ml", PER_SHAPE_FLAG) or PER_SHAPE_FLAG
 except Exception:                                            # pragma: no cover
     pass
 # Global aggregate-distribution reference band (the PRIMARY honest signal).

@@ -23,6 +23,13 @@
  "tables": {
   "conj_jag_tol": {
    "family": "torsion",
+   "keep": {
+    "amide": "stiff type: the built-in window is kept",
+    "amidinate": "not looser than the built-in number",
+    "aryl_nitro": "stiff type: the built-in window is kept",
+    "biaryl": "not looser than the built-in number",
+    "ester": "stiff type: the built-in window is kept"
+   },
    "min_n": 30,
    "n": {
     "amide": 5970,
@@ -41,17 +48,12 @@
    "sample": 84626,
    "thin": {},
    "values": {
-    "amide": 51.8,
-    "amidinate": 85.5,
     "aryl_carboxyl": 88.9,
     "aryl_ether": 88.5,
-    "aryl_nitro": 87.9,
     "aryl_thioether": 88.7,
     "arylamine": 88.8,
-    "biaryl": 88.5,
     "conj": 88.8,
-    "enone": 88.2,
-    "ester": 75.6
+    "enone": 88.2
    }
   },
   "conj_type_thr": {
@@ -229,6 +231,9 @@
   },
   "mba_sib_ratio": {
    "family": "ml",
+   "keep": {
+    "*": "not looser than the built-in number"
+   },
    "min_n": 30,
    "n": {
     "*": 22231
@@ -236,12 +241,13 @@
    "rule": "hand value kept while above p99.99, else p99.99 + the detector's margin",
    "sample": 20000,
    "thin": {},
-   "values": {
-    "*": 1.4
-   }
+   "values": {}
   },
   "mba_trans_ratio": {
    "family": "ml",
+   "keep": {
+    "*": "not looser than the built-in number"
+   },
    "min_n": 30,
    "n": {
     "*": 10056
@@ -249,9 +255,7 @@
    "rule": "hand value kept while above p99.99, else p99.99 + the detector's margin",
    "sample": 20000,
    "thin": {},
-   "values": {
-    "*": 1.33
-   }
+   "values": {}
   },
   "mco_lo": {
    "family": "angle",
@@ -296,6 +300,10 @@
   },
   "pyr_ctx_thr": {
    "family": "angle",
+   "keep": {
+    "aromatic_N": "not looser than the built-in number",
+    "vinyl_C": "not looser than the built-in number"
+   },
    "min_n": 30,
    "n": {
     "amide_N": 4799,
@@ -315,18 +323,19 @@
    "values": {
     "amide_N": 22.4,
     "aromatic_C": 31.2,
-    "aromatic_N": 30.6,
     "carbonyl_C": 24.8,
     "generic_sp2_C": 34.2,
     "generic_sp2_N": 35.4,
     "generic_sp2_O": 14.2,
     "imine_N": 27.1,
-    "iminium_C": 23.1,
-    "vinyl_C": 29.4
+    "iminium_C": 23.1
    }
   },
   "rgn_floor": {
    "family": "rest",
+   "keep": {
+    "cage": "not looser than the built-in number"
+   },
    "min_n": 30,
    "n": {
     "cage": 26307,
@@ -338,7 +347,6 @@
    "sample": 84626,
    "thin": {},
    "values": {
-    "cage": 0.862,
     "chain": 0.824,
     "dense": 0.953,
     "sparse": 0.93
@@ -349,14 +357,19 @@
    "keep": {
     "As|C": "corpus floor higher than the built-in one",
     "Br|C": "corpus floor higher than the built-in one",
+    "B|B": "not looser than the built-in number",
     "B|C": "corpus floor higher than the built-in one",
     "B|N": "corpus floor higher than the built-in one",
+    "C|C": "not looser than the built-in number",
     "C|Cl": "corpus floor higher than the built-in one",
     "C|F": "corpus floor higher than the built-in one",
     "C|Ge": "corpus floor higher than the built-in one",
     "C|N": "corpus floor higher than the built-in one",
     "C|O": "corpus floor higher than the built-in one",
+    "C|P": "not looser than the built-in number",
+    "C|S": "not looser than the built-in number",
     "C|Sb": "corpus floor higher than the built-in one",
+    "C|Se": "not looser than the built-in number",
     "C|Si": "corpus floor higher than the built-in one",
     "N|O": "corpus floor higher than the built-in one",
     "N|S": "corpus floor higher than the built-in one",
@@ -723,14 +736,9 @@
     "Tl|Tl": 3
    },
    "values": {
-    "B|B": 1.49,
     "B|O": 1.254,
     "Cl|O": 1.277,
-    "C|C": 1.16,
     "C|I": 1.957,
-    "C|P": 1.52,
-    "C|S": 1.48,
-    "C|Se": 1.69,
     "C|Sn": 2.041,
     "N|N": 1.089,
     "N|P": 1.509,
@@ -741,6 +749,7 @@
   "too_short_floors_min": {
    "family": "bond",
    "keep": {
+    "As|C": "not looser than the built-in number",
     "Br|C": "corpus floor higher than the built-in one",
     "C|C": "corpus floor higher than the built-in one",
     "C|N": "corpus floor higher than the built-in one",
@@ -1159,7 +1168,6 @@
     "Tl|Tl": 3
    },
    "values": {
-    "As|C": 1.7929,
     "B|B": 1.4573,
     "B|C": 1.4135,
     "B|N": 1.3232,

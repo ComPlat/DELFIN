@@ -105,7 +105,7 @@ from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL
 from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL tables)
 
 # terminal / bridging M-CO C-O floor = clean p0.1 (adapt_ligand_specific).  WEDDELL_COD_RECAL (family
-# "angle"): p0.1 of the per-crystal shortest M-CO C-O on the COD (crystal quota).
+# "angle"): p0.1 of the per-crystal shortest M-CO C-O on the COD (crystal quota), never above 0.98.
 _MCO_LO = _CR.recal_scalar("mco_lo", "angle", 0.98)
 
 
@@ -541,10 +541,13 @@ _PYR_CTX_THR = {"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "
 _PYR_AROM_THR = 31.0
 _PYR_DEFAULT = 24.0
 # WEDDELL_COD_RECAL (family "angle"): the same clean-maximum + margin per context measured on the COD;
-# aromatic C and N merged into one ceiling as above; a context the COD table lacks gets _PYR_DEFAULT.
-_PYR_COD = _CR.recal_values("pyr_ctx_thr", "angle")
+# aromatic C and N merged into one ceiling as above; a context the COD table lacks keeps its built-in
+# ceiling, and no ceiling becomes lower than the built-in one (a new context: than _PYR_DEFAULT).
+_PYR_COD = _CR.recal_dict("pyr_ctx_thr", "angle",
+                          dict(_PYR_CTX_THR, aromatic_C=_PYR_AROM_THR, aromatic_N=_PYR_AROM_THR),
+                          default=_PYR_DEFAULT)
 if _PYR_COD:
-    _PYR_AROM_THR = max([v for k, v in _PYR_COD.items() if k.startswith("aromatic")] or [_PYR_DEFAULT])
+    _PYR_AROM_THR = max(v for k, v in _PYR_COD.items() if k.startswith("aromatic"))
     _PYR_CTX_THR = {k: v for k, v in _PYR_COD.items() if not k.startswith("aromatic")}
 # ENVIRONMENT-aware p99.9 ceilings from the FULL 307k clean CCDC (user 2026-07-15 "build the p99.9
 # environment table").  Keyed by the atom's topological environment signature -> the eye fires when an sp2
