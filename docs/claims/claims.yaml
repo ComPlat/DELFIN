@@ -128,9 +128,13 @@
   status: built
   used_in: [docs/USER_MANUAL.md]
   text: |-
-    **A model that cannot call tools is refused.** Every non-trivial action is a tool call, so such a model could only talk. Small models automatically get a shorter prompt and a reduced tool surface.
+    **A model that cannot call tools gets none.** Every non-trivial action is a tool call, so such a model can only talk: the dashboard says so when the session starts and suggests tool-capable models, and the session runs as plain chat. Small models automatically get a shorter prompt and a reduced tool surface.
   evidence:
     - test: "tests/test_model_capabilities.py::test_preflight_no_tool_support_blocks"
+    - file: "delfin/dashboard/tab_agent.py"
+      match: "_pf_ok, _pf_msg = _preflight(provider, model, _pf_base)"
+    - file: "delfin/agent/api_client.py"
+      match: "_caps is not None and not _caps.supports_tools)"
     - test: "tests/test_weak_model_support.py::test_compact_prompt_shrinks_solo_for_weak_model"
     - test: "tests/test_weak_model_sandbox.py::test_weak_model_core_tools_set_has_only_essentials"
 
