@@ -655,3 +655,41 @@ def test_a_repeated_address_is_tried_once(sent):
                         override_url="https://repeated.example/hook")
     assert result.sent is True
     assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
+
+
+# ---------------------------------------------------------------------------
+# NAT64 local-use prefix (RFC 8215)
+# ---------------------------------------------------------------------------
+
+_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+@pytest.fixture
+def registry_without_local_use(monkeypatch):
+    """An interpreter whose special-purpose registry predates RFC 8215
+    (older 3.10/3.11 releases) counts 64:ff9b:1::/48 as global. The check
+    must not depend on that."""
+    plain = ipaddress.IPv6Address.is_global
+
+    def is_global(self):
+        if self in _LOCAL_USE:
+            return True
+        return plain.fget(self)
+
+    monkeypatch.setattr(ipaddress.IPv6Address, "is_global",
+                        property(is_global))
+
+
+@pytest.mark.parametrize("host", [
+    "[64:ff9b:1::a9fe:a9fe]",         # /96 embedding of 169.254.169.254
+    "[64:ff9b:1:a9fe:a9:fe00::]",     # /48 embedding of the same
+    "[64:ff9b:1:0:a9:fea9:fe00:0]",   # /64 embedding of the same
+    "[64:ff9b:1::7f00:1]",            # /96 embedding of 127.0.0.1
+])
+def test_nat64_local_use_targets_are_judged_by_the_ipv4_inside(
+        sent, registry_without_local_use, host):
+    home, calls = sent
+    result = _REAL_SEND({"x": 1}, override_url=f"https://{host}/hook")
+    assert result.sent is False
+    assert "blocked" in result.error
+    assert calls == []

@@ -15,7 +15,8 @@ Two pieces:
           * https only
           * every resolved address (IPv4 and IPv6) must be global
             unicast (``ipaddress`` ``is_global``, not multicast), with
-            IPv4-mapped and NAT64 addresses judged as their IPv4 address
+            IPv4-mapped and NAT64 (64:ff9b::/96, 64:ff9b:1::/48)
+            addresses judged as their IPv4 address
 
         ``url`` MUST be configured in ~/.delfin/settings.json under
         ``"remoteTrigger": {"url": "...", "secret": "..."}``. This
@@ -201,7 +202,30 @@ def notification_backend() -> dict:
             "detail": f"no desktop notifier for platform {plat!r}"}
 
 
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# NAT64 prefixes recognisable from the address alone. The well-known
+# prefix is always a /96. The local-use /48 (RFC 8215) may be operated
+# with any RFC 6052 prefix length from /48 up, so every embedding those
+# lengths allow is decoded and each must be a global address.
+#
+# Known limit: a network-specific NAT64 prefix (an operator's own, e.g.
+# 2001:db8:64::/96) looks like any global IPv6 address; nothing in the
+# address says that a translator will deliver it to an embedded IPv4
+# address, so such a target is judged as the IPv6 address it is.
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _rfc6052_embeddings(addr: ipaddress.IPv6Address,
+                        ) -> list[ipaddress.IPv4Address]:
+    """The IPv4 address an RFC 6052 translator would reach, for each
+    prefix length /48, /56, /64 and /96 (bits 64-71 are skipped)."""
+    b = addr.packed
+    return [ipaddress.IPv4Address(raw) for raw in (
+        b[6:8] + b[9:11],     # /48
+        b[7:8] + b[9:12],     # /56
+        b[9:13],              # /64
+        b[12:16],             # /96
+    )]
 
 
 def _is_internal_address(addr: ipaddress.IPv4Address
@@ -211,15 +235,18 @@ def _is_internal_address(addr: ipaddress.IPv4Address
     ``is_global`` rather than a list of private ranges: it also excludes
     shared address space (100.64.0.0/10, where some clouds put their
     metadata service), documentation and benchmarking ranges. An IPv4
-    address carried inside IPv6 (mapped, or NAT64 well-known prefix) is
+    address carried inside IPv6 (mapped, or a NAT64 prefix above) is
     judged as the IPv4 address it reaches. Site-local fec0::/10 is
     deprecated but still counted global by ``ipaddress``.
     """
     mapped = getattr(addr, "ipv4_mapped", None)
     if mapped is not None:
         addr = mapped
-    elif addr.version == 6 and addr in _NAT64:
+    elif addr.version == 6 and addr in _NAT64_WELL_KNOWN:
         addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    elif addr.version == 6 and addr in _NAT64_LOCAL_USE:
+        return any(_is_internal_address(v4)
+                   for v4 in _rfc6052_embeddings(addr))
     if addr.version == 6 and addr.is_site_local:
         return True
     return not addr.is_global or addr.is_multicast
