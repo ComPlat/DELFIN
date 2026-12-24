@@ -266,7 +266,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
+| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `SUBMIT JOB`; the CONTROL is checked while you type) |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |

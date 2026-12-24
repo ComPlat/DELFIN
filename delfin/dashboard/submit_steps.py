@@ -192,27 +192,27 @@ def split_viewer_css() -> str:
 
 #: The autovalidator's own look: green check, red cross, 12px.
 _VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
-_SHOWN_ERRORS = 2
 
 
-def control_check_html(calculation: str, control_text: str, errors) -> str:
+def control_check_html(calculation: str, control_text: str, errors, notes=()) -> str:
     """The one check under the CONTROL, the same for every calculation.
 
-    The validator's verdict first (✓, or ✗ with the first errors), then the
-    keys *calculation* takes from the CONTROL (``settings_from_control``):
-    set ones as "word value", open ones in red -- unless a shown error
-    already names the key or its placeholder, so nothing is said twice.
+    The validator's verdict first (✓, or ✗ with every error, one per line:
+    there is no VALIDATE button to see more), then the keys *calculation*
+    takes from the CONTROL (``settings_from_control``): set ones as "word
+    value", open ones in red -- unless an error already names the key or
+    its placeholder, so nothing is said twice. *notes* (a tool SUBMIT
+    installs first, the builder SUBMIT writes in) close the line in grey.
     """
     errors = [str(error) for error in errors or ()]
-    shown = errors[:_SHOWN_ERRORS]
-    if shown:
-        more = (f" (+{len(errors) - len(shown)} more, see VALIDATE)"
-                if len(errors) > len(shown) else "")
-        head = ("<span style='color:#c62828;font-size:12px'>✗ "
-                + html.escape("; ".join(shown) + more) + "</span>")
+    if errors:
+        head = "<br>".join("<span style='color:#c62828;font-size:12px'>✗ "
+                           + html.escape(error) + "</span>" for error in errors)
     else:
         head = _VALID
-    said = " ".join(shown).lower()
+    head += "".join("<br><span style='color:#6b7280;font-size:12px'>ℹ "
+                    + html.escape(note) + "</span>" for note in notes or () if note)
+    said = " ".join(errors).lower()
     keys = [key for key, _word, _needed in
             _submit_form.SETTINGS_FROM_CONTROL.get(calculation, ())]
     rows = _submit_form.settings_from_control(calculation, control_text)

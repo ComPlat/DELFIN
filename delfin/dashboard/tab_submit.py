@@ -178,14 +178,8 @@ def create_tab(ctx):
         description='SUBMIT JOB', button_style='primary',
         layout=widgets.Layout(width='150px'),
     )
-    validate_button = widgets.Button(
-        description='VALIDATE CONTROL', button_style='warning',
-        layout=widgets.Layout(width='150px'),
-    )
 
     output_area = output_guard.guarded_output()
-    # VALIDATE and SUBMIT report in one place, under the two buttons.
-    validate_output = output_area
     # What SUBMIT computes -- the frame on screen, frames ticked, or the
     # SMILES they were built from -- and whether the form stays filled after
     # it (user, 21.12.2026: off by default, a submit starts fresh). The plan
@@ -219,17 +213,11 @@ def create_tab(ctx):
         tooltip='Build the 3D structure from the SMILES (or the drawing) with the '
                 'chosen method. The result appears in the preview.',
     )
-    #: Offered on a login node for the metal-complex constructors: the job
-    #: builds the SMILES itself with the same tool (CONTROL smiles_converter).
+    #: On a login node, for the metal-complex constructors: the job can build
+    #: the SMILES itself with the builder step ② wrote (Compute = Start SMILES).
     cluster_hint = widgets.HTML(value='')
-    build_in_job_button = widgets.Button(
-        description='Build it in the job', button_style='',
-        layout=widgets.Layout(width='170px'),
-        tooltip='Set smiles_converter in the CONTROL to this method: the submitted '
-                'job builds the SMILES itself on the cluster.',
-    )
     cluster_row = widgets.HBox(
-        [cluster_hint, build_in_job_button],
+        [cluster_hint],
         layout=widgets.Layout(gap='8px', align_items='center', display='none'),
     )
 
@@ -1425,26 +1413,6 @@ def create_tab(ctx):
             shutil.rmtree(job_dir, ignore_errors=True)
         return False
 
-    def handle_validate_control(button):
-        with validate_output:
-            clear_output()
-            _print_validation(_control_for_the_jobs(show=True),
-                              input_is_smiles=_jobs_get_a_smiles())
-            if _batch_is_the_input():
-                return
-            # Every job SUBMIT would create, and a folder one of them would
-            # land in that is already there.
-            jobs, reason = _jobs_to_create()
-            if reason:
-                print(f'Jobs: {reason}')
-                return
-            names = [job[0] for job in jobs]
-            print(f"Will submit {len(names)} job{'s' if len(names) != 1 else ''}: "
-                  + ', '.join(names))
-            for job in names:
-                if (ctx.calc_dir / job).exists():
-                    print(f'- the job folder {job} already exists: choose another job name.')
-
     # -- ② building: one method, one button ---------------------------
     def _chosen_build_button():
         return getattr(_editor, _submit_form.build_button_name(build_method.value))
@@ -1475,20 +1443,11 @@ def create_tab(ctx):
         if _submit_form.offers_the_cluster(method, _on_login_node()):
             cluster_hint.value = (
                 "<span style='color:#555;font-size:12px'>A login node builds on one core. "
-                "A large complex builds faster in the job:</span>")
+                "A large complex builds faster in the job: Compute = Start SMILES.</span>")
             cluster_row.layout.display = ''
         else:
             cluster_row.layout.display = 'none'
         _preview_from_method()
-
-    def handle_build_in_job(button):
-        converter = _submit_form.converter_for(build_method.value)
-        if not converter:
-            return
-        control_widget.value = _set_control_value(
-            control_widget.value, 'smiles_converter', converter)
-        _set_mol_status(f'smiles_converter={converter} is in the CONTROL: submit the SMILES '
-                        f'as it is, and the job builds it with {converter} on the cluster.')
 
     # -- ④ the run ------------------------------------------------------
     def on_calculation(change=None):
@@ -1585,12 +1544,16 @@ def create_tab(ctx):
         check_id = state['control_check_id']
 
         def _check():
-            try:  # the text VALIDATE and SUBMIT check, so the line never says otherwise
-                errors = validate_control_text(_control_for_the_jobs(),
-                                               converts_smiles=_jobs_get_a_smiles())
+            try:  # the text SUBMIT checks, so the line never says otherwise
+                smiles, text = _jobs_get_a_smiles(), _control_for_the_jobs()
+                errors = validate_control_text(text, converts_smiles=smiles)
+                notes = [_tool_install.missing_note(text, input_is_smiles=smiles)]
+                if smiles and not _submit_plan.value_of(control_widget.value, 'smiles_converter'):
+                    notes.append(_submit_plan.converter_note(text, build_method.value)
+                                 .strip('()') + ', written in at SUBMIT')
             except Exception:  # noqa: BLE001 - the line is a hint, never a crash
                 return
-            _schedule_ui_update(_show_control_check, check_id, errors)
+            _schedule_ui_update(_show_control_check, check_id, errors, notes)
             _refresh_charge_note()
 
         timer = threading.Timer(0.8, _check)
@@ -1626,10 +1589,10 @@ def create_tab(ctx):
         except Exception:  # noqa: BLE001 - the note is a hint, never a crash
             charge_note.value = ''
 
-    def _show_control_check(check_id, errors):
+    def _show_control_check(check_id, errors, notes=()):
         if check_id == state.get('control_check_id'):  # what each calculation takes, once
             control_check.value = _submit_steps.control_check_html(
-                calculation_widget.value, control_widget.value, errors)
+                calculation_widget.value, control_widget.value, errors, notes)
 
     # -- wiring ---------------------------------------------------------
     coords_widget.observe(update_molecule_view, names='value')
@@ -1666,10 +1629,8 @@ def create_tab(ctx):
     control_widget.observe(on_control_resources, names='value')
     control_widget.observe(_check_control_soon, names='value')
     _goat_refresh_from_text()
-    validate_button.on_click(handle_validate_control)
     build_button.on_click(handle_build)
     build_method.observe(on_build_method, names='value')
-    build_in_job_button.on_click(handle_build_in_job)
     _submit_plan.couple_builder(build_method, control_widget)  # step ② <-> the CONTROL line
     calculation_widget.observe(on_calculation, names='value')
     calculation_widget.observe(_check_control_soon, names='value')
@@ -1778,7 +1739,7 @@ def create_tab(ctx):
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         job_type_widget, custom_time_widget, spacer,
-        widgets.HBox([validate_button, submit_button, new_button, keep_input_checkbox],
+        widgets.HBox([submit_button, new_button, keep_input_checkbox],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
         output_area,
@@ -1915,11 +1876,9 @@ def create_tab(ctx):
         'job_type_widget': job_type_widget,
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
-        'handle_validate_control': handle_validate_control,
         # The four steps' own controls.
         'build_method': build_method,
         'build_button': build_button,
-        'build_in_job_button': build_in_job_button,
         'cluster_row': cluster_row,
         'builder_buttons': builder_buttons,
         'calculation_widget': calculation_widget,

@@ -160,16 +160,51 @@ def test_one_method_one_button_and_only_its_settings(tab):
     assert pressed == ["AUTO", "MANTA"]
 
 
-def test_building_in_the_job_sets_the_converter(tab, monkeypatch):
+def test_building_in_the_job_is_step2_and_start_smiles(tab, monkeypatch):
+    # No "Build it in the job" button (user, 24.12.2026: fewer buttons):
+    # choosing the method in step ② already writes its converter, and
+    # Compute = Start SMILES sends the SMILES for the job to build. On a
+    # login node the heavy methods say so in a hint, without a button.
     refs, _ctx = tab
     from delfin import hpc_guard
     monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: True)
     refs["build_method"].value = "RXEMBED"
     assert refs["cluster_row"].layout.display == ""
-    refs["build_in_job_button"].click()
+    assert "Start SMILES" in refs["cluster_row"].children[0].value
     assert "smiles_converter=RXEMBED" in refs["control_widget"].value
     refs["build_method"].value = "QUICK"
     assert refs["cluster_row"].layout.display == "none"
+
+
+def test_no_validate_and_no_build_in_job_button(tab):
+    # The line under the CONTROL checks live and SUBMIT validates anyway;
+    # step ② writes the builder. Neither button is left, nor a way to reach
+    # it through the tab's references.
+    import ipywidgets as widgets
+
+    from delfin.dashboard import tab_submit
+    refs, ctx = tab
+    for name in ("handle_validate_control", "build_in_job_button", "validate_button"):
+        assert name not in refs, name
+    widget, _refs = tab_submit.create_tab(ctx)
+    seen, todo = [], [widget]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, widgets.Button):
+            seen.append(node.description)
+        todo.extend(getattr(node, "children", ()) or ())
+    assert "SUBMIT JOB" in seen
+    assert "VALIDATE CONTROL" not in seen and "Build it in the job" not in seen
+
+
+def test_the_check_line_shows_every_error_and_no_dead_reference():
+    from delfin.dashboard import submit_steps
+    errors = ["Placeholder [CHARGE] must be replaced", "Placeholder [SOLVENT] must be replaced",
+              "Placeholder [METHOD] must be set"]
+    line = submit_steps.control_check_html("delfin", "", errors)
+    for error in errors:
+        assert error.split()[1] in line
+    assert "VALIDATE" not in line and "more" not in line
 
 
 def test_batch_is_the_third_way_in(tab):
@@ -309,20 +344,23 @@ def test_step2_skipped_the_job_builds_with_the_fields_line(tab, capsys):
     assert _converter_lines(written) == ["smiles_converter=MANTA"]
 
 
-def test_a_placeholder_builder_takes_step2s_in_sight(tab, capsys):
+def test_a_placeholder_builder_takes_step2s_in_sight(tab, capsys, monkeypatch):
     # Submitting a typed SMILES over the template's choice list used to fail
     # validation; the tab writes step ②'s builder into the field first, where
     # the person sees it.
+    from delfin.dashboard import tab_submit
+    monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
     refs, ctx = tab
     control = refs["control_widget"]
     assert _converter_lines(control.value)[0].startswith("smiles_converter=[")
-    control.value = _ready_control(control.value)
     refs["coords_widget"].value = "CCO"
-    refs["handle_validate_control"](object())             # VALIDATE: seen in the field
-    assert _converter_lines(control.value) == ["smiles_converter=AUTO"]
-    control.value = set_control_value(control.value, "smiles_converter", "[AUTO|MANTA]")
+    control.value = _ready_control(control.value)
+    # Before SUBMIT, the line under the CONTROL says which builder goes in.
+    assert "AUTO" in refs["control_check"].value and "SUBMIT" in refs["control_check"].value
+    refs["keep_input_checkbox"].value = True              # the field stays to be seen
     written = _sent_control_of(refs, ctx, capsys, "p", "CCO")
     assert _converter_lines(written) == ["smiles_converter=AUTO"]
+    assert _converter_lines(control.value) == ["smiles_converter=AUTO"]
 
 
 def test_a_batch_builds_with_the_fields_line_too(tab, capsys):
@@ -378,8 +416,6 @@ def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, mon
     for key, value in (("charge", "0"), ("solvent", "water")):
         field = set_control_value(field, key, value)
     refs["control_widget"].value = field
-    refs["handle_validate_control"](object())
-    assert "CONTROL.txt looks valid." in _out(refs, capsys)
     assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
     # Back on the workflow from an untouched GOAT template: the field shows
     # the workflow's template again, whose method=[classic|manually|OCCUPIER]
