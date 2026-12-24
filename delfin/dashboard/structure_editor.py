@@ -48,7 +48,7 @@ from . import saddle_joins as _saddle_joins
 from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
 from . import editor_download as _editor_download, editor_text as _text
-from . import editor_modes as _modes
+from . import editor_modes as _modes, push_ts as _push_ts
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -12677,30 +12677,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         """
         return _value_in(_current_xyz() or '', entry)
 
-    def _value_in(xyz, entry):
-        """The same, read off a geometry the caller names.
-
-        A push has to read its coordinate back from what the last force
-        actually did, and that geometry is in the middle of a run rather than
-        in the box.
-        """
-        here = _gfn.coordinates_of(xyz or '')
-        atoms = [int(i) for i in (entry.get('atoms') or ())]
-        if not atoms or any(i < 0 or 3 * i + 2 >= len(here) for i in atoms):
-            return None
-        at = [(here[3 * i], here[3 * i + 1], here[3 * i + 2]) for i in atoms]
-        if entry.get('kind') == 'distance' and len(at) == 2:
-            return math.dist(at[0], at[1])
-        if entry.get('kind') == 'angle' and len(at) == 3:
-            first = [a - b for a, b in zip(at[0], at[1])]
-            second = [a - b for a, b in zip(at[2], at[1])]
-            one = math.sqrt(sum(v * v for v in first)) or 1.0
-            two = math.sqrt(sum(v * v for v in second)) or 1.0
-            cosine = sum(a * b for a, b in zip(first, second)) / (one * two)
-            return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
-        if entry.get('kind') == 'dihedral' and len(at) == 4:
-            return _gfn._dihedral(at, 0, 1, 2, 3)
-        return None
+    # The same, read off a geometry the caller names (a push reads its
+    # coordinate back from mid-run geometries); one copy, in push_ts.
+    _value_in = _push_ts._value_in
 
     def _scan_legs():
         return list(state.get('scan_legs') or [])
@@ -13608,39 +13587,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _the_scan_press_says(True)
         label = _server_label(method)
 
-        def _push_target(here, leg):
-            """Where a push holds its target: this far ahead of the atoms.
-
-            Moved up with the structure at every step, so what the molecule
-            feels is a force of ``k * reach`` and not a spring that pulls
-            harder the further it has to go.  Which is what makes the ramp a
-            ramp of forces, and what a force means the same thing at every
-            point of the path.
-            """
-            now = _value_in(here, leg)
-            if now is None:
-                return None
-            kind = str(leg.get('kind') or 'distance')
-            way = -1.0 if float(leg['to']) < float(leg['from']) else 1.0
-            # A reach in the coordinate's own units.
-            #
-            # It was an Angstrom whatever the coordinate was, so a push on an
-            # angle or a torsion held its target one *degree* ahead where a
-            # reach is a hundred and eight of them -- see
-            # :data:`gfn_optimize.PUSH_REACH_DEGREES`, which existed and was
-            # not used here.  A push that asks for a hundredth of what it
-            # means to ask for does not refuse; it ramps a force against a
-            # target the structure is already at and nothing happens, which is
-            # what a user meets as "only walk the value works on an angle".
-            # The drag has converted since it was written; this had not.
-            reach = (_gfn.PUSH_REACH if kind == 'distance'
-                     else _gfn.PUSH_REACH_DEGREES)
-            target = now + way * reach
-            # And the floor is a distance's.  A bond cannot be asked for at or
-            # below zero; an angle of 0.2 degrees is not a floor, it is a
-            # different structure, and a torsion is periodic and has no floor
-            # at all.
-            return max(0.2, target) if kind == 'distance' else target
+        # Where a push holds its target: one reach ahead, in the coordinate's
+        # own units, the floor a distance's alone -- see push_ts._push_target.
+        _push_target = _push_ts._push_target
 
         # What the temperature will pay for, read once before the walk starts.
         #

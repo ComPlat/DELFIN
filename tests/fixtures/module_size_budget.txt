@@ -83,7 +83,7 @@ function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
 function	344	delfin/dashboard/saddle.py::optimise_to_saddle
-function	21586	delfin/dashboard/structure_editor.py::build
+function	21510	delfin/dashboard/structure_editor.py::build
 function	386	delfin/dashboard/structure_editor.py::build._climb_now
 function	1343	delfin/dashboard/structure_editor.py::build._gfn_follow_step
 function	1259	delfin/dashboard/structure_editor.py::build._gfn_follow_step._work
@@ -126,7 +126,7 @@ module	7289	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
-module	22786	delfin/dashboard/structure_editor.py
+module	22718	delfin/dashboard/structure_editor.py
 module	25124	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py

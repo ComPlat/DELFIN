@@ -149,9 +149,9 @@ def _fixture(name):
 
 
 @pytest.mark.parametrize('name, group, sigma, linear', [
-    ('h2o_hess.out', 'C2v', 2, False),
-    ('hcn_hess.out', 'C-inf-v', 1, True),
-    ('hcch_hess.out', 'D-inf-h', 2, True),
+    ('h2o_hess.txt', 'C2v', 2, False),
+    ('hcn_hess.txt', 'C-inf-v', 1, True),
+    ('hcch_hess.txt', 'D-inf-h', 2, True),
 ])
 def test_xtbs_own_group_and_sigma_are_read_from_its_thermo_table(
         name, group, sigma, linear):
@@ -173,8 +173,8 @@ def test_a_run_without_the_table_reads_none_not_a_default():
 
 def test_the_last_table_is_the_one_read():
     from delfin.dashboard.gfn_thermo import xtb_symmetry
-    first = _fixture('h2o_hess.out')
-    second = _fixture('hcch_hess.out')
+    first = _fixture('h2o_hess.txt')
+    second = _fixture('hcch_hess.txt')
     assert xtb_symmetry(first + second)['xtb_sigma'] == 2
     assert xtb_symmetry(second + first)['xtb_group'] == 'C2v'
 
