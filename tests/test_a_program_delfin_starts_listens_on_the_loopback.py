@@ -164,6 +164,23 @@ def test_the_program_binds_the_loopback_and_stops_when_its_caller_stops_it(tmp_p
             os.killpg(proc.pid, signal.SIGKILL)
 
 
+def _state(pid: int):
+    """The process state letter of *pid* from /proc, or None once it is gone.
+
+    Gone is an answer, not an error: a program whose supervisor was killed is
+    a zombie until its new parent reaps it, and the reap can land between
+    any two reads. The old check tested ``exists()`` and then read ``stat``,
+    and a reap in between made the read raise ``ProcessLookupError`` (CI,
+    2026-12-18) -- for a program that had ended exactly as asserted. Any
+    other error (a /proc that cannot be read at all) stays loud.
+    """
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
 def test_the_program_ends_with_its_supervisor(tmp_path):
     if not SG.available():
         return _runs_as_before_without_the_guard()
@@ -175,19 +192,9 @@ def test_the_program_ends_with_its_supervisor(tmp_path):
         os.kill(proc.pid, signal.SIGKILL)    # the supervisor dies hard
         proc.wait(timeout=30)
         deadline = time.time() + 10
-        while time.time() < deadline and os.path.exists(f"/proc/{child}"):
-            try:
-                with open(f"/proc/{child}/stat") as fh:
-                    if fh.read().rsplit(")", 1)[1].split()[0] == "Z":
-                        break
-            except OSError:
-                break
+        while time.time() < deadline and _state(child) not in (None, "Z"):
             time.sleep(0.1)
-        alive = os.path.exists(f"/proc/{child}")
-        if alive:
-            with open(f"/proc/{child}/stat") as fh:
-                alive = fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-        assert not alive, "the program outlived its supervisor"
+        assert _state(child) in (None, "Z"), "the program outlived its supervisor"
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)

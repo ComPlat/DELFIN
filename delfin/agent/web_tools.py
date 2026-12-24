@@ -1063,11 +1063,18 @@ _RESET_ATTEMPTS = 3
 # engine falls through to the keyless chain and is named in the error.
 
 def _credential(name: str) -> str:
-    try:
-        from .credentials import load_credential
-        return str(load_credential(name) or "").strip()
-    except Exception:  # best-effort: decides which keyed engine runs, not whether a request may leave: the egress gate runs regardless
-        return ""
+    """One credential, by NAME, through the shared reader.
+
+    A thin call and not a copy: this wrapper exists so the tests and the
+    engines below name one seam, and the reading itself is
+    :func:`delfin.agent.credential_read.read_credential`. Best effort by
+    contract -- it decides which keyed engine runs, not whether a request
+    may leave; the egress gate runs regardless. No ``env_fallback``: this
+    call site has always answered ``""`` to a store that raised, and it
+    keeps that answer.
+    """
+    from .credential_read import read_credential
+    return read_credential(name, strip=True)
 
 
 #: The engines a person set up, in the order ``auto`` tries them: Tavily,

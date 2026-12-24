@@ -40,38 +40,54 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
-# Cancel superseded runs on the same branch/PR to save CI minutes -- but not
-# on main. There, a superseded run is not wasted work: every commit on the
-# default branch is a state somebody may check out, and the only report on
-# whether it holds is its own run. Cancelling it leaves that commit
-# unverified and says nothing about it, and with several people pushing, a
-# run that takes longer than the gap between pushes is cancelled every time,
-# so main can go a whole morning without a single completed check while the
-# run list shows nothing but "cancelled". A pull request is the other case:
-# only its latest revision is going to be merged, so superseding is exactly
-# right there and stays on.
+# Cancel superseded runs on the same branch/PR to save CI minutes -- but
+# never a RUNNING run on main. There, a run that has started is not wasted
+# work: it is the report on a state of the default branch, and with several
+# people pushing, a run that takes longer than the gap between pushes would
+# be cancelled every time if cancel-in-progress were on, so main could go a
+# whole morning without a single completed check while the run list showed
+# nothing but "cancelled". A pull request is the other case: only its
+# latest revision is going to be merged, so superseding is exactly right
+# there and stays on.
 #
-# `cancel-in-progress` is only half of it: a run that is still QUEUED is
-# cancelled by the next one to enter its group no matter what that flag
-# says, and with one runner most pushes to main sit queued behind the run
-# before them. So on main the commit itself is the group -- a run there is
-# alone in its group, waits its turn, and is never superseded. Elsewhere
-# the branch is the group, which is what makes a new revision replace the old.
-# The branch, not github.ref: a pull request's ref is refs/pull/N/merge and a
-# dispatch on the same branch has refs/heads/<branch>, so with github.ref the
-# two ran side by side on the same commit -- twice the jobs, from a runner
-# pool the whole organisation shares (20 concurrent jobs on the free plan;
-# on 2026-12-04 those duplicates kept another repository's jobs queued).
-# The head repository is part of the key, so a fork's branch never shares a
-# group with a branch of this repository that happens to have its name.
+# `cancel-in-progress` is only half of it: a run that is still PENDING in
+# its group is cancelled by the next one to enter the group no matter what
+# that flag says. Pushes to main share one group (`push-main`) with the
+# flag off, so one run is in progress and at most one waits behind it; a
+# third push replaces the waiting one. Each main commit contains the ones
+# before it, so the run that does start verifies them too, and every
+# commit had its own full run on its pull request (or batch pull request)
+# before it merged. Until 2026-12-23 each main commit was its own group
+# and every one ran: on 2026-12-22 that put 100+ runs in the queue of the
+# 20 runners the organisation shares, and a batch pull request's CI was
+# not created for 50 minutes. The merge trains read the latest COMPLETED
+# main run and skip a cancelled one, so a replaced pending run tells them
+# nothing false.
+#
+# Elsewhere the branch is the group, which is what makes a new revision
+# replace the old. The branch, not github.ref: a pull request's ref is
+# refs/pull/N/merge and a dispatch on the same branch has
+# refs/heads/<branch>, so with github.ref the two ran side by side on the
+# same commit -- twice the jobs, from a runner pool the whole organisation
+# shares (20 concurrent jobs on the free plan; on 2026-12-04 those
+# duplicates kept another repository's jobs queued). The head repository is
+# part of the key, so a fork's branch never shares a group with a branch of
+# this repository that happens to have its name (and no branch group, which
+# always has a colon, is ever `push-main`). The nightly and a dispatch on
+# main fall in that branch group, not in `push-main`: a push never replaces
+# the nightly coverage run.
 #
 # A merge-queue run is the main case, not the pull-request one: its commit
 # is what main becomes if it passes, and the queue removes or rebuilds an
 # entry itself. So it is grouped by its own commit (prefixed, so the push
 # of the same commit after the merge never shares its group) and never
 # cancelled from here.
+#
+# packaging.yml, codeql.yml, dependency-review.yml and windows-launcher.yml
+# use this group expression and this flag unchanged (with their own prefix);
+# tests/test_a_superseded_or_draft_run_takes_no_runner.py holds them to it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
@@ -98,6 +114,34 @@ jobs:
     # Each shard is its own runner, so no state is shared between them.
     # The plan is a function of the commit alone, so a re-run of one shard
     # runs the same files.
+    #
+    # On a pull request the shards run a SELECTION, not the whole suite:
+    # the test files the change can reach (.github/ci/select_tests.py --
+    # its imports, followed both ways through delfin/ and tests/, the
+    # files it names, the tests that read the repository's own tree, and
+    # the always-run set in .github/ci/always-run.txt). Anything the
+    # selection cannot trust runs the full suite instead: a conftest.py,
+    # a build or dependency file, .github/, tests/support/, a non-Python
+    # file no Python file names, a selection that would carry most of the
+    # suite anyway, or any error while selecting. The selected files are
+    # planned over as few shards as their measured seconds need; the rest
+    # write an idle report after the checkout and release their runner.
+    # Measured on the 30 pull requests merged before 2026-12-22, see the
+    # pull request that introduced it. The selector is the BASE commit's
+    # copy, so a pull request cannot loosen the rule it is judged by.
+    #
+    # The trade-off: a static graph does not see everything (a module
+    # loaded under a name read from a setting, a file read under a computed
+    # path). A test missed that way passes here and fails on main, because
+    # every push to main, every merge-queue group, the nightly and a
+    # dispatch run the full suite exactly as before -- the step below runs
+    # only on pull_request, and `tests (py3.11)` refuses a selection on
+    # any other event. A batch pull request (head branch batch/*, built by
+    # the merge train out of several ready pull requests and merged on its
+    # own CI) runs the full suite too: its run is the only test of the
+    # combination before it reaches main, so it is judged like a push to
+    # main -- no selection step, and `tests (py3.11)` is given an event
+    # name other than pull_request, so a selection there fails.
     name: tests (py3.11, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     # Not on a draft (see the pull_request trigger above).
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -127,13 +171,38 @@ jobs:
           # lacks it -> 0 cases -> that guard test fails.
           fetch-depth: 0
 
+      - name: Select the tests this pull request affects
+        # The base commit's selector over the merge commit (HEAD^1 is the
+        # base branch, HEAD the merge of the pull request into it). No
+        # selector on the base, or a selector that fails: no selection
+        # file, and the plugin runs the full suite. Sets idle=true when the
+        # selection leaves this shard nothing to run.
+        id: select
+        if: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          sel="$RUNNER_TEMP/selector"
+          mkdir -p "$sel"
+          if git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/select_tests.py" select --base HEAD^1 --head HEAD \
+              --shards "$SHARDS" --shard "$SHARD" --out test-selection/selection.json ||
+              { rm -f test-selection/selection.json; echo "the selector failed: the full suite runs"; }
+          else
+            echo "the base commit has no selector: the full suite runs"
+          fi
+
       - name: Set up Python 3.11
+        if: ${{ steps.select.outputs.idle != 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Install package + test deps
+        if: ${{ steps.select.outputs.idle != 'true' }}
         # numpy<2 holds this leg on the old end of the range pyproject
         # admits (1.26). The other end, numpy 2.2 on Python 3.12, is the
         # reference-environment job below; without the pin both would test
@@ -163,6 +232,7 @@ jobs:
       # command (verify_recipe; test_a_shard_runs_what_the_unsharded_job_ran),
       # and the only later step is the report upload.
       - name: Install xtb 6.7.1 (conda-forge, build gfortran_ha02e54d_5)
+        if: ${{ steps.select.outputs.idle != 'true' }}
         env:
           MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba
           MICROMAMBA_URL: https://github.com/mamba-org/micromamba-releases/releases/download/2.9.0-0/micromamba-linux-64
@@ -178,6 +248,7 @@ jobs:
           echo "$RUNNER_TEMP/xtb/bin" >> "$GITHUB_PATH"
 
       - name: Run fast test suite (excludes heavy + order-dependent tests)
+        if: ${{ steps.select.outputs.idle != 'true' }}
         # A per-TEST deadline, for the reason pytest-timeout is declared in
         # pyproject: without one, a single test that waits forever sits
         # there until the job's 25-minute limit cancels it, and the run
@@ -196,13 +267,34 @@ jobs:
         # .github/ci/shard_plugin.py, which reports the other shards' files
         # as deselected, as -m does for slow tests, and removes both
         # variables before the first test, so no subprocess a test starts
-        # inherits them.
+        # inherits them. --shard-select names the selection the step above
+        # wrote; where there is none (every event but a pull request, or no
+        # usable selection) the plugin runs the full suite.
+        #
+        # DELFIN_EXPECT_ISOLATION: this runner promises a working cage, so a
+        # test marked requires_a_working_sandbox (tests/conftest.py) FAILS
+        # here when a caged command is refused, instead of skipping with the
+        # required check green. On the runner as it is, every such test runs;
+        # an image that loses bubblewrap or user namespaces turns this red.
         env:
+          DELFIN_EXPECT_ISOLATION: "1"
           PYTHONPATH: ${{ github.workspace }}/.github/ci
           PYTEST_ADDOPTS: >-
             -p shard_plugin --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-            --shard-report=shard-report
+            --shard-report=shard-report --shard-select=test-selection/selection.json
         run: pytest -q -m "not slow" --timeout=300 --timeout-method=signal
+
+      - name: Report an idle shard
+        # The selection gave this shard nothing: the report says so, and
+        # `tests (py3.11)` checks that it is past the selection's active
+        # shards and lists no test.
+        if: ${{ steps.select.outputs.idle == 'true' }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: >
+          python3 .github/ci/ci_shards.py idle --shard "$SHARD" --shards "$SHARDS"
+          --selection test-selection/selection.json --out shard-report
 
       - name: Keep the shard's report
         # Also after a failure: the report names what ran. overwrite, so a
@@ -224,7 +316,11 @@ jobs:
     # shard succeeded AND their reports prove the split complete: seven
     # reports for this commit, one collected suite, disjoint files, union
     # equal to the suite, every selected test finished. A missing report
-    # is a failure.
+    # is a failure. On a pull request the union is checked against the
+    # selection instead (one selection in every report, nothing past its
+    # active shards), and the summary says which of the two ran: the
+    # selection with its count against the collected suite, or the full
+    # suite. On every other event a selection is a failure.
     name: tests (py3.11)
     needs: test-shard
     # Also on a draft, on purpose: there the shards are skipped, so this
@@ -273,7 +369,10 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SHA: ${{ github.sha }}
-        run: python3 .github/ci/ci_shards.py verify shard-reports --shards 7 --sha "$SHA"
+          # A batch pull request is judged as a push to main: a selection
+          # in its reports fails (see test-shard).
+          EVENT: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'batch/') && 'batch_pull_request' || github.event_name }}
+        run: python3 .github/ci/ci_shards.py verify shard-reports --shards 7 --sha "$SHA" --event "$EVENT"
 
   container:
     # agent.bash_isolation = "container", driven for real. The fast suite
@@ -529,6 +628,18 @@ jobs:
             --select F821,F811,F601,F402,F823 \
             --output-format github
 
+      - name: The documents say what the claims ledger says
+        # docs/claims/claims.yaml is the one hand-edited place for a marked
+        # claim in README, manual and website; `--check` fails on a region
+        # edited by hand, a claim without its region and evidence that does
+        # not resolve. A step here, not a job of its own: it needs only
+        # pyyaml and seconds, this job also runs on a draft, and a job
+        # would take one more of the runners the organisation shares. The
+        # suite runs the same command (tests/test_the_claims_ledger_*).
+        run: |
+          pip install -c .github/ci/constraints-ci.txt pyyaml
+          python scripts/claims.py --check
+
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --
     # which parts of 344,000 lines no test reaches -- does not change
@@ -581,11 +692,18 @@ jobs:
           pip install -e ".[full,dev]" "numpy<2"
 
       - name: Measure coverage over this shard of the fast suite
+        # DELFIN_EXPECT_ISOLATION as in test-shard: the same runner image,
+        # so a cage test that cannot run fails here too instead of turning
+        # into an unmeasured skip.
         env:
+          DELFIN_EXPECT_ISOLATION: "1"
           PYTHONPATH: ${{ github.workspace }}/.github/ci
           PYTEST_ADDOPTS: >-
             -p shard_plugin --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-            --shard-report=shard-report
+            --shard-report=shard-report --shard-select=test-selection/selection.json
+        # The same options as the gate's shard: this job writes no
+        # selection, so the plugin runs the full suite, and `coverage`
+        # verifies that it did (a selection fails its verify).
         run: >
           pytest -q -m "not slow" --timeout=300 --timeout-method=signal
           --cov=delfin --cov-branch --cov-report=

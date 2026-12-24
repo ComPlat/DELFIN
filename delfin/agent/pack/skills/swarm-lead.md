@@ -1,7 +1,7 @@
 ---
 name: swarm-lead
 description: How the ONE lead session plans, routes and triages a DELFIN agent swarm -- plan with the user first, split by disjoint files, route questions, never type into a running member, protect the user's decisions and the approval path. Use when a goal should be finished by a swarm and a single session leads it.
-domains: agent-orchestration, code
+domains: chemistry
 ---
 
 # Leading a swarm from one session

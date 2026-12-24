@@ -187,10 +187,18 @@ def test_a_resume_over_the_provider_cap_waits(waves, monkeypatch):
 
 def test_a_resume_with_room_still_launches(waves, monkeypatch):
     """Control, green on BOTH sides: with room under the caps a resume
-    launches as before -- the normal case keeps its behaviour."""
+    launches as before -- the normal case keeps its behaviour.
+
+    The note carries a sleep token, as in the tests above: the stand-in
+    member sleeps on any ``sleep:N`` word of the brief it is handed, and a
+    resume hands it the note. With the bare note "go on" the relaunched
+    member exited about 25 ms after its launch, and on a busy runner the
+    ``_live`` sample below came later than that and read ``[]`` (CI red on
+    2026-12-22, two PR runs) -- a measurement of how fast the host ran the
+    next line, not of whether the resume launched."""
     _plant(waves, "r", "a", "prov", [_task("a", "prov")])
     _one_cap(waves, monkeypatch, "prov", 2)
-    got = json.loads(M.h_resume("r", "a", "go on"))
+    got = json.loads(M.h_resume("r", "a", "sleep:60 go on"))
     assert got["resumed"] is True, got
     assert _live("r") == ["a"], _live("r")
 

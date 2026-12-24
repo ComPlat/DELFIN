@@ -1,0 +1,3 @@
+# Protected patterns, one per line: a match that must remain unchanged.
+# The curated collection ships none, so this file is empty; a protected
+# pattern is added here, one per line, in the same form as forbidden.txt.

@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Transition states, reaction paths and scans (ORCA)
 > Full TS workflow: guess structures, OptTS, verify the single imaginary mode, IRC to both minima, relaxed scans, barrier with ZPE at one level of theory.
