@@ -158,10 +158,13 @@ class Held:
             " ".join([self._served_key(FINDINGS)] * 1) + "\n")
 
     @staticmethod
-    def key(findings: list[str]) -> str:
-        """The key ``_self_check_hold`` counts seen findings by."""
+    def key(findings: list[str], report_sha: str = "") -> str:
+        """The key ``_self_check_hold`` counts seen findings by: the findings
+        and the digest of the report they were judged on (``land_stale``; the
+        record here carries none, which the stage reads as "")."""
         import hashlib
-        return hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+        return hashlib.sha256("\n".join([*findings, report_sha]).encode()
+                              ).hexdigest()[:16]
 
     def _served_key(self, findings: list[str]) -> str:
         """The key ``_note_served`` records (HEAD plus findings)."""
