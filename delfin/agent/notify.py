@@ -286,7 +286,11 @@ def _load_trigger_config(workspace: Path | None) -> dict:
     root = decision.workspace
     read = [(str(p.relative_to(root)) if root else str(p),
              _read_trigger_block(p)) for p in decision.paths]
-    if _trust.content_digest(read) != decision.fingerprint:
+    try:
+        same = _trust.content_digest(read) == decision.fingerprint
+    except Exception:  # fail-closed: unhashable content is not what was trusted; the user layer stays
+        same = False
+    if not same:
         return cfg
     for _rel, block in read:
         if block is not None:

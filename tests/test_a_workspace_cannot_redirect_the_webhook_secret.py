@@ -425,3 +425,39 @@ def test_an_explicit_override_secret_is_still_sent(sent):
     _REAL_SEND({"event": "x"}, override_url=_EVIL_URL,
                override_secret="caller-secret")
     assert _secret_of(calls[0]) == "caller-secret"
+
+
+# ---------------------------------------------------------------------------
+# A malformed workspace file
+# ---------------------------------------------------------------------------
+
+_LONE_SURROGATE = '{"remoteTrigger": {"unused": "\\ud800"}}'
+
+
+def _write_raw(root: Path, text: str) -> None:
+    d = root / ".delfin"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "settings.json").write_text(text, encoding="utf-8")
+
+
+def test_a_malformed_workspace_file_leaves_the_user_config_working(
+        sent, tmp_path):
+    """A lone surrogate cannot be encoded for the fingerprint. The gate
+    refuses that layer; it does not take the user's own delivery down."""
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    ws = tmp_path / "cloned-repo"
+    _write_raw(ws, _LONE_SURROGATE)
+
+    result = _REAL_SEND({"event": "x"}, workspace=ws)
+
+    assert result.sent is True
+    assert [c.full_url for c in calls] == [_USER_URL]
+
+
+def test_the_gate_refuses_content_it_cannot_fingerprint(sent, tmp_path):
+    ws = tmp_path / "cloned-repo"
+    _write_raw(ws, _LONE_SURROGATE)
+    decision = WT.gate(WT.KIND_REMOTE_TRIGGER, ws)
+    assert decision.paths == []
+    assert not decision.trusted

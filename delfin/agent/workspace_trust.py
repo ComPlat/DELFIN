@@ -743,7 +743,10 @@ def gate(kind_name: str, workspace: Path | str | None) -> Decision:
     readable = [o for o in found if not o.escapes]
     escaping = [o for o in found if o.escapes]
 
-    fingerprint = digest(kind_name, root)
+    try:
+        fingerprint = digest(kind_name, root)
+    except Exception:  # fail-closed: content that cannot be fingerprinted (e.g. a lone surrogate) cannot match a grant
+        fingerprint = ""
     record = (_read_store().get("workspaces") or {}).get(str(root)) or {}
     granted = (record.get("kinds") or {}).get(kind_name) or {}
     trusted_at = str(granted.get("trusted_at", ""))
