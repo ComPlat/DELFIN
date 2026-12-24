@@ -230,7 +230,7 @@ def test_goat_input_freeze_only_with_yes(tmp_path, monkeypatch):
 
     xtb_crest.XTB_GOAT(1, 0, dict(base, goat_freeze_cistrans="yes"))
     yes_text = inp.read_text(encoding="utf-8")
-    assert "%goat\n  freezecistrans true\nend" in yes_text
+    assert "%goat" in yes_text and "freezecistrans true" in yes_text.lower()
 
     xtb_crest.XTB_GOAT(1, 0, dict(base, goat_freeze_cistrans="no"))
     no_text = inp.read_text(encoding="utf-8")
@@ -272,12 +272,12 @@ def test_centre_verdict_does_not_depend_on_the_atom_order():
     assert gate_frames("ClC[C@@H](C)O", frames)[0]["matches_smiles"] is False
 
 
-def test_other_topology_falls_back_to_the_file_order():
-    """No graph mapping (the frame is another molecule): the file order is
-    used as before, and the record says which reading was taken."""
+def test_other_topology_is_undecidable():
+    """No graph mapping (the frame is another molecule): no verdict."""
     frames = [{"xyz": _xyz_block(_embed("C/C=C/C")), "energy": -1.0}]
     verdict = gate_frames("C/C=C/CC", frames)[0]
-    assert verdict["atom_mapping"] == "file_order"
+    assert verdict["undecidable"] is True
+    assert verdict["atom_mapping"] == "none"
 
 
 def test_crest_gate_reads_the_ranked_conformers(tmp_path):
@@ -352,3 +352,296 @@ def test_pick_with_a_correct_minimum_keeps_it_and_says_so(tmp_path):
     assert chosen is None
     assert record["lowest_frame_matches_smiles"] is True
     assert (tmp_path / "stereo_gate.json").exists()
+
+
+# --------------------------------------------------------------------------
+# Rework after the independent review: what the gate cannot judge is
+# "undecidable", never "flipped"; the verdict holds under every symmetry.
+# --------------------------------------------------------------------------
+
+def _xyz_heavy_order(mol, heavy_order=None):
+    """XYZ text with the heavy atoms in *heavy_order* (hydrogens last)."""
+    conf = mol.GetConformer()
+    heavy = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() != 1]
+    hydrogens = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 1]
+    if heavy_order is not None:
+        heavy = [heavy[i] for i in heavy_order]
+    rows = []
+    for idx in heavy + hydrogens:
+        p = conf.GetAtomPosition(idx)
+        rows.append(f"{mol.GetAtomWithIdx(idx).GetSymbol()} {p.x:.6f} {p.y:.6f} {p.z:.6f}")
+    return f"{len(rows)}\n\n" + "\n".join(rows) + "\n"
+
+
+def _verdict(smiles, xyz):
+    return gate_frames(smiles, [{"xyz": xyz, "energy": -1.0}])[0]
+
+
+def _stretched_e_frame():
+    """E frame of OCC/C=C/Cl with the C-O bond stretched by 1.2 A: its bond
+    graph is no longer the molecule's (as for a bond the connectivity
+    perception does not see)."""
+    mol = _embed("OCC/C=C/Cl")
+    conf = mol.GetConformer()
+    direction = conf.GetAtomPosition(0) - conf.GetAtomPosition(1)
+    direction.Normalize()
+    moved = [0] + [n.GetIdx() for n in mol.GetAtomWithIdx(0).GetNeighbors()
+                   if n.GetAtomicNum() == 1]
+    for idx in moved:
+        conf.SetAtomPosition(idx, conf.GetAtomPosition(idx) + direction * 1.2)
+    return _xyz_heavy_order(mol)
+
+
+def _write_ensemble(path, frames):
+    """frames: (xyz text, energy) -> a multi-frame file, energy in the comment."""
+    text = ""
+    for xyz, energy in frames:
+        rows = xyz.splitlines()[2:]
+        text += f"{len(rows)}\n{energy}\n" + "\n".join(rows) + "\n"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_frame_of_another_species_is_undecidable_not_flipped(tmp_path):
+    """The SMILES is not the molecule in the frame (a ligand run that was
+    handed the main SMILES): the reader cannot build its 3D molecule. That
+    is no stereo flip."""
+    from delfin.common.stereo_gate import apply_gate
+    ligand = _xyz_heavy_order(_embed("CCO"))
+    verdict = _verdict("C/C=C/C(=O)O", ligand)
+    assert verdict["undecidable"] is True
+    assert verdict["matches_smiles"] is False
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [(ligand, -1.0)])
+    for mode in ("report", "pick"):
+        chosen, record = apply_gate("C/C=C/C(=O)O", ensemble, mode, tmp_path)
+        assert chosen is None, mode
+        assert record["undecidable"] is True
+        assert record["lowest_frame_matches_smiles"] is not False
+
+
+def test_a_frame_without_graph_mapping_is_undecidable():
+    """No bond-graph mapping onto the SMILES: the file order says nothing
+    (it read this E frame as Z and the other way round), so no verdict."""
+    frame = _stretched_e_frame()
+    for smiles in ("Cl/C=C/CCO", "Cl/C=C\\CCO"):
+        verdict = _verdict(smiles, frame)
+        assert verdict["undecidable"] is True, smiles
+        assert verdict["matches_smiles"] is False
+
+
+def test_pick_takes_only_frames_with_the_connectivity_of_the_smiles(tmp_path):
+    """pick skips a frame whose bond graph is not the SMILES's, even when it
+    lies lower than the first frame that is the ordered molecule."""
+    from delfin.common.stereo_gate import apply_gate
+    flipped = _xyz_heavy_order(_embed("OCC/C=C\\Cl"))
+    correct = _xyz_heavy_order(_embed("OCC/C=C/Cl"))
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [
+        (flipped, -1.0), (_stretched_e_frame(), -0.95), (correct, -0.9)])
+    chosen, record = apply_gate("Cl/C=C/CCO", ensemble, "pick", tmp_path)
+    assert record["chosen_frame_index"] == 2
+    assert chosen is not None
+
+
+@pytest.mark.parametrize("smiles", [
+    "CC(C)(C)/C=C/C=C\\C(C)(C)C",
+    "FC(F)(F)C(C(F)(F)F)/C=C/C=C\\C(C(F)(F)F)C(F)(F)F",
+])
+def test_symmetric_molecule_in_reversed_atom_order_matches(smiles):
+    """Two stereo bonds the symmetry maps onto each other, and end groups
+    with many equivalent atoms: the frame IS the molecule, in reversed atom
+    order. The mapping that shows it is not among the first few."""
+    mol = _embed(smiles)
+    n_heavy = mol.GetNumHeavyAtoms()
+    assert _verdict(smiles, _xyz_heavy_order(mol))["matches_smiles"] is True
+    reverse = _verdict(smiles, _xyz_heavy_order(mol, list(range(n_heavy))[::-1]))
+    assert reverse["undecidable"] is False
+    assert reverse["matches_smiles"] is True
+
+
+def test_symmetric_molecule_true_flip_is_still_a_flip():
+    """The E,E isomer is not the E,Z molecule, under no mapping."""
+    ee = _embed("CC(C)(C)/C=C/C=C/C(C)(C)C")
+    n_heavy = ee.GetNumHeavyAtoms()
+    for order in (None, list(range(n_heavy))[::-1]):
+        verdict = _verdict("CC(C)(C)/C=C/C=C\\C(C)(C)C", _xyz_heavy_order(ee, order))
+        assert verdict["undecidable"] is False
+        assert verdict["matches_smiles"] is False
+        assert verdict["mismatched_bonds"]
+
+
+@pytest.mark.parametrize("content", ["", "12\n-1.0\nC 0 0 0\n", "not an xyz file\n"])
+def test_an_unreadable_ensemble_is_undecidable_and_does_not_raise(tmp_path, content):
+    from delfin.common.stereo_gate import apply_gate
+    ensemble = tmp_path / "broken.xyz"
+    ensemble.write_text(content, encoding="utf-8")
+    for mode in ("report", "pick"):
+        chosen, record = apply_gate("C/C=C/C", ensemble, mode, tmp_path)
+        assert chosen is None
+        assert record["undecidable"] is True
+
+
+def test_goat_stage_survives_a_broken_ensemble(tmp_path, monkeypatch):
+    """A broken final ensemble does not end the GOAT stage: the minimum is
+    judged from the file the stage continues with and handed on."""
+    from delfin import xtb_crest
+    z_xyz = Chem.MolToXYZBlock(_embed("C/C=C\\C"))
+
+    def fake_run_orca(inp, out, working_dir=None):
+        work = tmp_path / "XTB2_GOAT"
+        (work / "XTB_GOAT.globalminimum.xyz").write_text(z_xyz, encoding="utf-8")
+        (work / "XTB2_GOAT.finalensemble.xyz").write_text("12\n-1.0\nC 0 0 0\n",
+                                                          encoding="utf-8")
+    monkeypatch.setattr(xtb_crest, "run_orca", fake_run_orca)
+    start = _write_start(tmp_path, _embed("C/C=C\\C"))
+    config = {"xTB_method": "XTB2", "PAL": 1, "maxcore": 1000,
+              "input_file": str(start), "SMILES": "C/C=C\\C",
+              "global_opt_stereo_gate": "pick"}
+    xtb_crest.XTB_GOAT(1, 0, config)
+    assert start.read_text(encoding="utf-8").split() == z_xyz.split()[1:]
+
+
+def test_report_judges_the_structure_the_stage_continues_with(tmp_path, monkeypatch):
+    """The stage continues with globalminimum.xyz. When that file and the
+    first ensemble frame differ, the verdict is about the file."""
+    from delfin import xtb_crest
+    e_xyz = Chem.MolToXYZBlock(_embed("C/C=C/C"))
+    z_rows = Chem.MolToXYZBlock(_embed("C/C=C\\C")).splitlines()[2:]
+
+    def fake_run_orca(inp, out, working_dir=None):
+        work = tmp_path / "XTB2_GOAT"
+        (work / "XTB_GOAT.globalminimum.xyz").write_text(e_xyz, encoding="utf-8")
+        (work / "XTB2_GOAT.finalensemble.xyz").write_text(
+            f"{len(z_rows)}\n-1.0\n" + "\n".join(z_rows) + "\n", encoding="utf-8")
+    monkeypatch.setattr(xtb_crest, "run_orca", fake_run_orca)
+    start = _write_start(tmp_path, _embed("C/C=C\\C"))
+    config = {"xTB_method": "XTB2", "PAL": 1, "maxcore": 1000,
+              "input_file": str(start), "SMILES": "C/C=C\\C",
+              "global_opt_stereo_gate": "report"}
+    xtb_crest.XTB_GOAT(1, 0, config)
+    record = json.loads((tmp_path / "XTB2_GOAT" / "stereo_gate.json").read_text())
+    assert record["lowest_frame_matches_smiles"] is False
+
+
+def _all_wrong_goat(tmp_path, monkeypatch, start_smiles):
+    """GOAT stage, pick, every ensemble frame E for the Z SMILES; the start
+    structure is *start_smiles*. Returns (start.txt text, minimum rows, record)."""
+    from delfin import xtb_crest
+    e_xyz = Chem.MolToXYZBlock(_embed("C/C=C/C"))
+    e_rows = e_xyz.splitlines()[2:]
+
+    def fake_run_orca(inp, out, working_dir=None):
+        work = tmp_path / "XTB2_GOAT"
+        (work / "XTB_GOAT.globalminimum.xyz").write_text(e_xyz, encoding="utf-8")
+        (work / "XTB2_GOAT.finalensemble.xyz").write_text(
+            (f"{len(e_rows)}\n-1.0\n" + "\n".join(e_rows) + "\n") * 2, encoding="utf-8")
+    monkeypatch.setattr(xtb_crest, "run_orca", fake_run_orca)
+    start = _write_start(tmp_path, _embed(start_smiles))
+    config = {"xTB_method": "XTB2", "PAL": 1, "maxcore": 1000,
+              "input_file": str(start), "SMILES": "C/C=C\\C",
+              "global_opt_stereo_gate": "pick"}
+    xtb_crest.XTB_GOAT(1, 0, config)
+    record = json.loads((tmp_path / "XTB2_GOAT" / "stereo_gate.json").read_text())
+    return start.read_text(encoding="utf-8"), e_rows, record
+
+
+def test_no_frame_matches_and_the_start_is_wrong_too_keeps_the_minimum(
+        tmp_path, monkeypatch):
+    """The start structure replaces the search result only when its own
+    stereo was checked and is the ordered one. Here the start is E as well:
+    the optimised minimum stays, and the record says no frame matched."""
+    after, e_rows, record = _all_wrong_goat(tmp_path, monkeypatch, "C/C=C/C")
+    assert after.split() == " ".join(e_rows).split()
+    assert record["result"] == "minimum_kept_no_frame_matches"
+    assert record.get("kept_original_start_structure") is not True
+
+
+def test_no_frame_matches_and_the_start_is_checked_takes_the_start(
+        tmp_path, monkeypatch):
+    start_rows = Chem.MolToXYZBlock(_embed("C/C=C\\C")).splitlines()[2:]
+    after, _e_rows, record = _all_wrong_goat(tmp_path, monkeypatch, "C/C=C\\C")
+    assert after.split() == " ".join(start_rows).split()
+    assert record["result"] == "original_start"
+    assert record["kept_original_start_structure"] is True
+
+
+def test_goat_stage_with_the_smiles_of_another_species_hands_on_the_minimum(
+        tmp_path, monkeypatch):
+    """A species run that inherited the main SMILES (stability constants):
+    with pick the search result is used as without the gate."""
+    from delfin import xtb_crest
+    ligand_xyz = Chem.MolToXYZBlock(_embed("CCO"))
+
+    def fake_run_orca(inp, out, working_dir=None):
+        work = tmp_path / "XTB2_GOAT"
+        (work / "XTB_GOAT.globalminimum.xyz").write_text(ligand_xyz, encoding="utf-8")
+    monkeypatch.setattr(xtb_crest, "run_orca", fake_run_orca)
+    start = _write_start(tmp_path, _embed("CCO"))
+    config = {"xTB_method": "XTB2", "PAL": 1, "maxcore": 1000,
+              "input_file": str(start), "SMILES": "C/C=C/C(=O)O",
+              "global_opt_stereo_gate": "pick"}
+    xtb_crest.XTB_GOAT(1, 0, config)
+    after = start.read_text(encoding="utf-8")
+    assert after.split() == ligand_xyz.split()[1:]
+    record = json.loads((tmp_path / "XTB2_GOAT" / "stereo_gate.json").read_text())
+    assert record["undecidable"] is True
+
+
+def test_a_metal_complex_is_never_called_flipped_on_its_own_geometry():
+    """A complex whose metal-ligand bond the connectivity perception may
+    not see: its own geometry is a match or undecidable, never a flip."""
+    smiles = "Cl[Zn](Cl)<-[n]1ccccc1/C=C/C"
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    params = AllChem.ETKDGv3()
+    params.randomSeed = 0xF00D
+    if AllChem.EmbedMolecule(mol, params) != 0:
+        pytest.skip("no embedding for the complex")
+    for asked in (smiles, "C/C=C/c1cccc[n]1->[Zn](Cl)Cl"):
+        verdict = _verdict(asked, _xyz_heavy_order(mol))
+        assert verdict["matches_smiles"] is True or verdict["undecidable"] is True
+
+
+def test_off_writes_nothing_into_the_stage_folder(tmp_path, monkeypatch):
+    """off and key absent: no gate file appears beside the optimiser's."""
+    for extra in ({}, {"global_opt_stereo_gate": "off"}):
+        work = _run_goat_stage(extra, tmp_path, _embed("C/C=C\\C"), monkeypatch)
+        names = {p.name for p in work.iterdir()}
+        assert not any(name.startswith("stereo_gate") for name in names), names
+
+
+def test_the_gate_keys_belong_to_the_goat_fingerprint(tmp_path):
+    """A CONTROL edit of either key between the GPU job and the CPU job must
+    not leave the GOAT marker valid; with both keys absent or off the
+    fingerprint is the one main computes, so markers written before stay
+    valid."""
+    from delfin.workflows.gpu_stage import inputs_fingerprint
+    (tmp_path / "input.txt").write_text("C 0 0 0\n", encoding="utf-8")
+    base = "input_file=input.txt\ncharge=0\nSMILES=C/C=C/C\n"
+
+    def fp(extra=""):
+        return inputs_fingerprint(base + extra, tmp_path)
+
+    plain = fp()
+    assert fp("global_opt_stereo_gate=off\ngoat_freeze_cistrans=no\n") == plain
+    assert fp("global_opt_stereo_gate=[off|report|pick]\ngoat_freeze_cistrans=[no|yes]\n") == plain
+    assert fp("global_opt_stereo_gate=pick\n") != plain
+    assert fp("global_opt_stereo_gate=report\n") != fp("global_opt_stereo_gate=pick\n")
+    assert fp("goat_freeze_cistrans=yes\n") != plain
+    # the SMILES reaches GOAT only through the gate
+    other = base.replace("C/C=C/C", "C/C=C\\C")
+    assert inputs_fingerprint(other, tmp_path) == plain
+    assert (inputs_fingerprint(other + "global_opt_stereo_gate=pick\n", tmp_path)
+            != fp("global_opt_stereo_gate=pick\n"))
+
+def test_classic_freeze_block_is_the_one_goat_block_text_writes(tmp_path, monkeypatch):
+    """One source for the %goat block: the classic input carries exactly the
+    text the MLIP input would."""
+    from delfin import xtb_crest
+    from delfin.mlp_tools.orca_mlips import goat_block_text
+    _stub_orca(monkeypatch, tmp_path)
+    _write_start(tmp_path, _embed("C/C=C\\C"))
+    config = {"xTB_method": "XTB2", "PAL": 1, "maxcore": 1000,
+              "input_file": str(tmp_path / "start.txt"),
+              "SMILES": "C/C=C\\C", "goat_freeze_cistrans": "yes"}
+    xtb_crest.XTB_GOAT(1, 0, config)
+    text = (tmp_path / "XTB2_GOAT" / "XTB_GOAT.inp").read_text(encoding="utf-8")
+    assert goat_block_text({"freezecistrans": True}) + "\n%pal" in text
