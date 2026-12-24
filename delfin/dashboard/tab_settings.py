@@ -44,6 +44,7 @@ from delfin.runtime_setup import (
     stage_packaged_mlp_tools,
 )
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
+from delfin.agent import provider_table
 from delfin.dashboard import tool_health
 from delfin.dashboard.widget_lifecycle import replace_children
 from delfin.dashboard.settings_sections import optional_section as _optional_section
@@ -4522,8 +4523,10 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             + html.escape(names.get(provider, provider or 'agent default'))
             + '</b> &middot; <code>' + html.escape(str(s.get('model') or 'default'))
             + '</code> &mdash; change it in the <b>Agent</b> tab.</span>')
+        roles_act = (not provider or provider_table.canonical(provider)
+                     in provider_table.ids_with('role_models'))
         role_models_note.value = (
-            '' if provider in ('', 'claude') else
+            '' if roles_act else
             '<span style="color:#ef6c00;font-size:12px;">Inactive now: the '
             'provider is ' + html.escape(names.get(provider, provider))
             + ', so the Agent tab model is used for every role.</span>')
