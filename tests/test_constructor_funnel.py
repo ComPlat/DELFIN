@@ -116,6 +116,7 @@ def test_an_old_template_control_file_never_takes_the_new_path(tmp_path):
     result = _run_template_probe(tmp_path, "old")
     assert result["imported"] == []
     assert result["quick_start_written"] is True
+    assert result["orca_calls"] == 0
     assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
     for mode, decision in result["decisions"].items():
         assert decision["funnel"] is False, mode
@@ -126,10 +127,12 @@ def test_a_shipped_template_control_file_takes_the_funnel(tmp_path):
     """Fresh interpreter: a CONTROL file written from the shipped head
     (PRESET=STANDARD, SELECTION and GUPPY left as choice lists) goes through
     the constructor funnel whichever of the ten modes it names; the real QUICK
-    conversion runs through it and writes start.txt."""
+    conversion runs through it, ranks through (stand-in) ORCA and writes
+    start.txt."""
     result = _run_template_probe(tmp_path, "shipped")
     assert "delfin.workflows.constructor_funnel" in result["imported"]
     assert result["quick_start_written"] is True
+    assert result["orca_calls"] >= 1      # the funnel ranked its frames
     assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
     for mode, decision in result["decisions"].items():
         assert decision["funnel"] is True, mode
