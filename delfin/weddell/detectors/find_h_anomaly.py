@@ -165,8 +165,9 @@ TRIANGLE_BOND_MAX = 1.20
 TRIANGLE_ANG_MIN = 100.0
 TRIANGLE_K1K2_MIN = 1.70
 
-# WEDDELL_COD_RECAL (family "h"): the three clean-tail values above measured with the same rules on the
-# COD (calibration/_embedded_bands.json); the YAML override, when present, still wins.
+# WEDDELL_COD_RECAL (family "h"): the three values above set on the COD by the generator's crystal-quota rule
+# (at most 0.1 % of the calibration crystals flagged; calibration/_embedded_bands.json); the YAML override,
+# when present, still wins.
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
     AROMATIC_OOP_TOL = _CR.recal_scalar("h_arom_oop_tol", "h", AROMATIC_OOP_TOL)

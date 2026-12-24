@@ -33,6 +33,14 @@ residue the calibration part (``calib``).  ``split`` writes both id lists.
 Keys with fewer observations than the table's minimum count get NO value: the
 detector then applies its rule for a key it does not know (its default or its
 covalent-radii fallback); such keys are listed under ``thin`` with their count.
+
+Hard thresholds of the hydrogen geometry, the M-CO C-O floor and the conjugation
+twist windows follow a crystal quota (``QUOTA``): the threshold flags at most
+0.1 % of the calibration crystals that carry the quantity (percentile of the
+per-crystal worst value, >= 1000 such crystals).  The bond floors and the stiff
+twist windows keep the detector's built-in number (listed under ``keep``) when
+the corpus gives no evidence against it (``FLOOR_N_BIG``, ``STIFF_TWIST``); the
+same rules apply to a CSD build.
 """
 from __future__ import annotations
 
@@ -49,8 +57,28 @@ from multiprocessing import Pool
 import numpy as np
 
 TABLE_NAME = "_embedded_bands.json"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MIN_N_DEFAULT = 30          # below this a percentile is a handful of structures, not a statistic
+
+# A HARD threshold is set by its false-alarm quota on whole crystals, not by an extreme percentile of
+# single values: the p(100 - QUOTA) of the per-crystal worst value (p(QUOTA) for a floor), so that at most
+# QUOTA per cent of the calibration crystals carrying the quantity are flagged.  A 0.1 % quota is resolved
+# only by >= 1000 such crystals (below, it is the single worst structure): fewer -> thin, and the detector
+# keeps its own rule.
+QUOTA = 0.1
+QUOTA_MIN_CRYSTALS = 1000
+# conjugated_torsion: the twist is bounded at 90 deg; a window within TWIST_SNAP of the bound means the type
+# twists freely in the crystals, so the window is the bound itself (silent).  The stiff types keep the
+# detector's tight window (listed under "keep") unless the calibration crystals put it over its quota.
+TWIST_BOUND = 90.0
+TWIST_SNAP = 1.0
+STIFF_TWIST = ("amide", "ester")
+# too_short_bonds floors: a floor taken from a sample minimum flags about 1/(n + 1) of the bonds of its pair
+# before the 0.99 margin.  With n >= FLOOR_N_BIG that is <= 1e-4 per bond, so a crystal with up to ten bonds
+# of a rare pair stays inside the 0.1 % crystal quota.  A NEW pair (no built-in floor) needs FLOOR_N_BIG; an
+# EXISTING pair takes the corpus floor when it is not higher than the built-in one or when n >= FLOOR_N_BIG,
+# otherwise the built-in floor is kept (listed under "keep").
+FLOOR_N_BIG = 10000
 
 # Which detector family each table belongs to (the WEDDELL_COD_RECAL families).
 FAMILY = {
@@ -76,12 +104,12 @@ SAMPLES = {
     "neosilyl": (0, 0),             # whole_system_anomaly sp3-donor M-C-Si: every structure
     "carbonyl": (0, 0),             # full_verdict M-CO band: every structure
     "pyramid": (50000, 0),          # full_verdict._PYR_CTX_THR: 50 000 structures
-    "conj_type": (40000, 0),        # conjugated_torsion --calibrate: 40 000, seed 0
+    "conj_type": (0, 0),            # conjugated_torsion --calibrate (40 000); every structure: crystal quota
     "conj_jag": (0, 0),             # conjugated_torsion --calibrate-planar (first made on 3000)
-    "h_anomaly": (40000, 1),        # find_h_anomaly: 40 000, seed 1
+    "h_anomaly": (0, 0),            # find_h_anomaly (40 000, seed 1); every structure: crystal quota
     "xh": (0, 0),                   # find_xh_integrity M_H_MIN: every structure
-    "donor_h": (25000, 42),         # find_donor_h_toward_metal --calibrate: 25 000, seed 42
-    "methyl": (25000, 0),           # find_methyl_angle_quality: 25 000
+    "donor_h": (0, 0),              # find_donor_h_toward_metal (25 000, seed 42); every structure: crystal quota
+    "methyl": (0, 0),               # find_methyl_angle_quality (25 000); every structure: crystal quota
     "mba": (20000, 0),              # metal_bond_asymmetry: 20 000
     "coord_angle": (0, 42),         # find_coord_angle_rmsd --calibrate (first made on 800, seed 42)
     "rgn": (0, 0),                  # ring_piercing (first made on about 3000)
@@ -105,10 +133,8 @@ PYR_MARGIN = {"vinyl_C": 2.1, "generic_sp2_C": 1.8, "generic_sp2_N": 2.4, "amide
 # metric_two_coord_angle: LINEAR_FLAG = ceil(p99.9) + margin, SHARP_FLAG = floor(p0.1) - margin.
 TWO_COORD_LIN_MARGIN = {"O": 10.0, "S": 12.0, "Se": 15.0, "Te": 16.0, "N": 7.0}
 TWO_COORD_SHARP_MARGIN = {"O": 8.0, "S": 6.0, "Se": 6.0, "Te": 6.0, "N": 9.0}
-# Values set by hand inside / above a clean percentile bracket: kept while the new corpus still puts
-# them there, else moved to the bracket's middle (inside) or to the bracket + the detector's margin (above).
-HAND_INSIDE = {"h_methyl_hch_sum_min": (280.0, 0.001, 0.01),     # sum of HCH, between p0.001 and p0.01
-               "methyl_angle_tol": (25.0, 99.9, 99.99)}          # max |HCH - 109.47|, between p99.9 and p99.99
+# Values set by hand above a clean percentile: kept while the new corpus still puts them there, else moved
+# to the percentile + the detector's margin.
 HAND_ABOVE = {"mba_sib_ratio": (1.40, 99.99, 0.04),              # above p99.99 (+0.04)
               "mba_trans_ratio": (1.33, 99.99, 0.07)}            # above p99.99 (+0.07)
 
@@ -241,7 +267,7 @@ def c_carbonyl(syms, P):
     atoms = _xyz_tuples(syms, P)
     adj, coords = L.build_bond_graph(atoms)
     v = [r["c_o_bond"] for r in L.detect_carbonyl(atoms, adj, coords) if r.get("c_o_bond") is not None]
-    return {"*": v} if v else {}
+    return {"*": v, "xmin": [min(v)]} if v else {}         # xmin: the crystal's worst value (quota rule)
 
 
 def c_pyramid(syms, P):
@@ -257,6 +283,8 @@ def c_conj_type(syms, P):
     out = {}
     for ax in CT.analyze_conjugated_torsion(_xyz_tuples(syms, P))["axes"]:
         out.setdefault(ax["type"], []).append(float(ax["twist_deg"]))
+    for t in [k for k in out]:                 # x|<type>: the crystal's largest twist of the type (quota rule)
+        out["x|" + t] = [max(out[t])]
     return out
 
 
@@ -291,6 +319,9 @@ def c_h_anomaly(syms, P):
             out.setdefault("sp3_min_angle", []).append(float(f["min_angle_to_neigh"]))
         elif c == "METHYL_INLINE":
             out.setdefault("methyl_hch_sum", []).append(float(f["sum_hch"]))
+    for k, worst in (("oop", max), ("sp3_min_angle", min), ("methyl_hch_sum", min)):
+        if out.get(k):                         # the crystal's worst value (quota rule)
+            out[k + "|x"] = [worst(out[k])]
     return out
 
 
@@ -309,7 +340,7 @@ def c_xh(syms, P):
         ps = syms[heavy[k]]
         if X._is_metal_sym(ps) and X._is_terminal_hydride_metal(ps) and float(d[k]) <= X.M_H_MAX:
             v.append(float(d[k]))
-    return {"*": v} if v else {}
+    return {"*": v, "xmin": [min(v)]} if v else {}
 
 
 def c_donor_h(syms, P):
@@ -331,7 +362,7 @@ def c_donor_h(syms, P):
             if n1 < 1e-6 or n2 < 1e-6:
                 continue
             v.append(math.degrees(math.acos(float(np.clip(np.dot(v1, v2) / (n1 * n2), -1, 1)))))
-    return {"*": v} if v else {}
+    return {"*": v, "xmin": [min(v)]} if v else {}
 
 
 def c_methyl(syms, P):
@@ -355,7 +386,7 @@ def c_methyl(syms, P):
                 angs.append(float(np.degrees(np.arccos(max(-1.0, min(1.0, np.dot(v1, v2) / (n1 * n2)))))))
         if angs:
             v.append(max(abs(a - 109.47) for a in angs))
-    return {"*": v} if v else {}
+    return {"*": v, "xmax": [max(v)]} if v else {}         # xmax: the crystal's worst value (quota rule)
 
 
 def c_mba(syms, P):
@@ -492,11 +523,15 @@ def min_clean(sorted_vals):
     return sorted_vals[0]
 
 
-def _table_doc(rule, sample, values, n, min_n, keys_all):
-    thin = {k: n.get(k, 0) for k in sorted(keys_all) if k not in values}
-    return {"rule": rule, "sample": sample, "min_n": min_n,
-            "values": {k: values[k] for k in sorted(values)},
-            "n": {k: n[k] for k in sorted(n)}, "thin": thin}
+def _table_doc(rule, sample, values, n, min_n, keys_all, keep=None):
+    keep = keep or {}
+    thin = {k: n.get(k, 0) for k in sorted(keys_all) if k not in values and k not in keep}
+    doc = {"rule": rule, "sample": sample, "min_n": min_n,
+           "values": {k: values[k] for k in sorted(values)},
+           "n": {k: n[k] for k in sorted(n)}, "thin": thin}
+    if keep:
+        doc["keep"] = {k: keep[k] for k in sorted(keep)}
+    return doc
 
 
 def _per_key(vals, min_n, fn):
@@ -513,16 +548,54 @@ def _pair_of(k):
     return (a, b)
 
 
-def _hand_inside(name, x):
-    hand, qlo, qhi = HAND_INSIDE[name]
-    lo, hi = lin_pct(x, qlo), lin_pct(x, qhi)
-    return hand if lo <= hand <= hi else round((lo + hi) / 2.0, 1)
-
-
 def _hand_above(name, x):
     hand, q, margin = HAND_ABOVE[name]
     p = lin_pct(x, q)
     return hand if hand > p else round(p + margin, 2)
+
+
+def _round_out(x, nd, up):
+    """Round AWAY from the flagged side (up for a ceiling, down for a floor), so rounding never adds alarms."""
+    f = 10.0 ** nd
+    return (math.ceil(x * f - 1e-9) if up else math.floor(x * f + 1e-9)) / f
+
+
+def _quota_threshold(worst, ceiling, nd):
+    """Crystal-quota threshold from the per-crystal worst values (sorted): a ceiling at p(100 - QUOTA), a
+    floor at p(QUOTA); None when fewer than QUOTA_MIN_CRYSTALS crystals carry the quantity."""
+    if len(worst) < QUOTA_MIN_CRYSTALS:
+        return None
+    return _round_out(lin_pct(worst, 100.0 - QUOTA if ceiling else QUOTA), nd, ceiling)
+
+
+def _quota_table(T, name, rule, sample, worst, ceiling, nd, cast=float):
+    """One scalar table (key "*") from the crystal-quota rule; n = crystals carrying the quantity."""
+    thr = _quota_threshold(worst or [], ceiling, nd)
+    val = {} if thr is None else {"*": cast(thr)}
+    T[name] = _table_doc(rule, sample, val, {"*": len(worst or [])}, QUOTA_MIN_CRYSTALS, {"*"})
+
+
+def _detector_builtins():
+    """The built-in numbers the keep rules compare against (WEDDELL_COD_RECAL must be unset: build refuses)."""
+    from delfin.weddell.detectors import conjugated_torsion as CT
+    from delfin.weddell.detectors import too_short_bonds as TS
+    pk = lambda d: {f"{a}|{b}" if a <= b else f"{b}|{a}": float(x) for (a, b), x in d.items()}  # noqa: E731
+    return {"too_short_floors_min": pk(TS._FLOORS_MIN), "too_short_floors_oldmin": pk(TS._FLOORS_OLDMIN),
+            "too_short_floors": pk(TS._FLOORS), "conj_type_thr": dict(CT._TYPE_THR)}
+
+
+def _gate_floor_table(values, n, builtin):
+    """FLOOR_N_BIG / keep rule of the bond floors: (values, keep)."""
+    out, keep = {}, {}
+    for k, x in values.items():
+        if k not in builtin:
+            if n[k] >= FLOOR_N_BIG:
+                out[k] = x
+        elif x <= builtin[k] or n[k] >= FLOOR_N_BIG:
+            out[k] = x
+        else:
+            keep[k] = f"corpus floor higher than the built-in one with n < {FLOOR_N_BIG}"
+    return out, keep
 
 
 def _floor_value(k, x):
@@ -538,22 +611,30 @@ def _floor_value(k, x):
 
 
 def _reduce_bond(vals, S, T):
+    B = _detector_builtins()
+    gate = (f"; a new pair needs n >= {FLOOR_N_BIG}, an existing pair keeps its built-in floor (keep) when the "
+            f"corpus floor is higher and n < {FLOOR_N_BIG}")
     v = vals.get("too_short_min")
     if v is not None:
         val, n = _per_key(v, 200, lambda k, x: round(min_clean(x) * 0.99, 4))
+        val, keep = _gate_floor_table(val, n, B["too_short_floors_min"])
         T["too_short_floors_min"] = _table_doc(
-            "min_clean x 0.99 (lower cut 0.72 x covsum), n >= 200", S["too_short_min"], val, n, 200, v)
+            "min_clean x 0.99 (lower cut 0.72 x covsum), n >= 200" + gate, S["too_short_min"], val, n, 200, v,
+            keep)
     v = vals.get("too_short_raw")
     if v is not None:
         nomb = {k: x for k, x in v.items() if _pair_of(k) not in MB_LOWERED}
         val, n = _per_key(nomb, 200, lambda k, x: round(x[0] * 0.99, 4))
+        val, keep = _gate_floor_table(val, n, B["too_short_floors_oldmin"])
         T["too_short_floors_oldmin"] = _table_doc(
-            "min x 0.99 (no lower cut), n >= 200, multiple-bond pairs excluded", S["too_short_raw"], val, n,
-            200, nomb)
+            "min x 0.99 (no lower cut), n >= 200, multiple-bond pairs excluded" + gate, S["too_short_raw"], val,
+            n, 200, nomb, keep)
         val, n = _per_key(v, 200, _floor_value)
+        val, keep = _gate_floor_table(val, n, B["too_short_floors"])
         T["too_short_floors"] = _table_doc(
             "p0.1 (no lower cut), n >= 200; multiple-bond pairs capped at the chemical floor, narrow pairs "
-            "at min_clean - 0.02, floor-is-min pairs at min_clean", S["too_short_raw"], val, n, 200, v)
+            "at min_clean - 0.02, floor-is-min pairs at min_clean" + gate, S["too_short_raw"], val, n, 200, v,
+            keep)
     v = vals.get("neosilyl")
     if v is not None:
         val, n = _per_key({"Si": v.get("Si", [])}, MIN_N_DEFAULT, lambda k, x: float(round(lin_pct(x, 99.9))))
@@ -561,12 +642,38 @@ def _reduce_bond(vals, S, T):
                                             S["neosilyl"], val, n, MIN_N_DEFAULT, {"Si"})
 
 
+def _twist_window(t, worst, builtin):
+    """(value, keep reason) of one conjugation type: crystal quota, snapped to the 90 deg bound; a stiff type
+    keeps the built-in window unless the calibration crystals put that window over its quota."""
+    if t in STIFF_TWIST and t in builtin:
+        over = sum(1 for w in worst if w > builtin[t]) / max(len(worst), 1)
+        if len(worst) >= QUOTA_MIN_CRYSTALS and over <= QUOTA / 100.0:
+            return None, f"stiff type: the built-in window flags {100.0 * over:.3f} % of the crystals (<= {QUOTA} %)"
+    thr = _quota_threshold(worst, True, 1)
+    if thr is None:
+        return None, None
+    return (TWIST_BOUND if thr >= TWIST_BOUND - TWIST_SNAP else thr), None
+
+
 def _reduce_torsion_angle(vals, S, T):
     v = vals.get("conj_type")
     if v is not None:
-        val, n = _per_key(v, MIN_N_DEFAULT, lambda k, x: round(lin_pct(x, 99.9), 1))
-        T["conj_type_thr"] = _table_doc("p99.9 of the twist per conjugation type", S["conj_type"], val, n,
-                                        MIN_N_DEFAULT, v)
+        B = _detector_builtins()["conj_type_thr"]
+        types = sorted(k for k in v if not k.startswith("x|"))
+        val, keep, n = {}, {}, {}
+        for t in types:
+            worst = v.get("x|" + t, [])
+            n[t] = len(worst)
+            x, why = _twist_window(t, worst, B)
+            if x is not None:
+                val[t] = x
+            elif why:
+                keep[t] = why
+        T["conj_type_thr"] = _table_doc(
+            f"p{100 - QUOTA} of the per-crystal largest twist per conjugation type (crystal quota {QUOTA} %, n = "
+            f"crystals >= {QUOTA_MIN_CRYSTALS}), within {TWIST_SNAP} deg of {TWIST_BOUND} -> {TWIST_BOUND}; "
+            f"stiff types {', '.join(STIFF_TWIST)} keep the built-in window unless it is over the quota",
+            S["conj_type"], val, n, QUOTA_MIN_CRYSTALS, types, keep)
     v = vals.get("conj_jag")
     if v is not None:
         val, n = _per_key(v, MIN_N_DEFAULT, lambda k, x: round(lin_pct(x, 99.9), 1))
@@ -574,9 +681,8 @@ def _reduce_torsion_angle(vals, S, T):
                                        n, MIN_N_DEFAULT, v)
     v = vals.get("carbonyl")
     if v is not None:
-        val, n = _per_key({"*": v.get("*", [])}, MIN_N_DEFAULT, lambda k, x: round(lin_pct(x, 0.1), 2))
-        T["mco_lo"] = _table_doc("p0.1 of the M-CO C-O length (terminal + bridging)", S["carbonyl"], val, n,
-                                 MIN_N_DEFAULT, {"*"})
+        _quota_table(T, "mco_lo", f"p{QUOTA} of the per-crystal shortest M-CO C-O (crystal quota)",
+                     S["carbonyl"], v.get("xmin"), False, 2)
     v = vals.get("pyramid")
     if v is not None:
         val, n = _per_key({k: x for k, x in v.items() if k in PYR_MARGIN}, MIN_N_DEFAULT,
@@ -588,35 +694,24 @@ def _reduce_torsion_angle(vals, S, T):
 def _reduce_h(vals, S, T):
     v = vals.get("h_anomaly")
     if v is not None:
-        val, n = _per_key({"*": v.get("oop", [])}, MIN_N_DEFAULT, lambda k, x: round(lin_pct(x, 99.9), 2))
-        T["h_arom_oop_tol"] = _table_doc("p99.9 of the H out-of-plane distance at a planar 3-coordinate parent",
-                                         S["h_anomaly"], val, n, MIN_N_DEFAULT, {"*"})
-        val, n = _per_key({"*": v.get("sp3_min_angle", [])}, MIN_N_DEFAULT,
-                          lambda k, x: round(lin_pct(x, 0.01), 2))
-        T["h_sp3_collapse_min"] = _table_doc(
-            "p0.01 of the minimum H-P-X angle at a non-planar 3-coordinate parent", S["h_anomaly"], val, n,
-            MIN_N_DEFAULT, {"*"})
-        val, n = _per_key({"*": v.get("methyl_hch_sum", [])}, MIN_N_DEFAULT,
-                          lambda k, x: _hand_inside("h_methyl_hch_sum_min", x))
-        T["h_methyl_hch_sum_min"] = _table_doc(
-            "hand value kept while inside [p0.001, p0.01] of the HCH sum, else the bracket middle",
-            S["h_anomaly"], val, n, MIN_N_DEFAULT, {"*"})
+        _quota_table(T, "h_arom_oop_tol", f"p{100 - QUOTA} of the per-crystal largest H out-of-plane distance at "
+                     "a planar 3-coordinate parent (crystal quota)", S["h_anomaly"], v.get("oop|x"), True, 2)
+        _quota_table(T, "h_sp3_collapse_min", f"p{QUOTA} of the per-crystal smallest H-P-X angle at a non-planar "
+                     "3-coordinate parent (crystal quota)", S["h_anomaly"], v.get("sp3_min_angle|x"), False, 2)
+        _quota_table(T, "h_methyl_hch_sum_min", f"p{QUOTA} of the per-crystal smallest methyl HCH sum "
+                     "(crystal quota)", S["h_anomaly"], v.get("methyl_hch_sum|x"), False, 1)
     v = vals.get("xh")
     if v is not None:
-        val, n = _per_key({"*": v.get("*", [])}, MIN_N_DEFAULT, lambda k, x: round(lin_pct(x, 0.01), 2))
-        T["xh_m_h_min"] = _table_doc("p0.01 of d(M-H), terminal-hydride metals", S["xh"], val, n,
-                                     MIN_N_DEFAULT, {"*"})
+        _quota_table(T, "xh_m_h_min", f"p{QUOTA} of the per-crystal shortest terminal d(M-H) (crystal quota)",
+                     S["xh"], v.get("xmin"), False, 2)
     v = vals.get("donor_h")
     if v is not None:
-        val, n = _per_key({"*": v.get("*", [])}, MIN_N_DEFAULT, lambda k, x: float(math.floor(lin_pct(x, 0.1))))
-        T["donor_h_fold_deg"] = _table_doc("floor(p0.1) of the coordinated-donor M-X-H angle", S["donor_h"],
-                                           val, n, MIN_N_DEFAULT, {"*"})
+        _quota_table(T, "donor_h_fold_deg", f"p{QUOTA} of the per-crystal smallest coordinated-donor M-X-H angle, "
+                     "whole degrees (crystal quota)", S["donor_h"], v.get("xmin"), False, 0)
     v = vals.get("methyl")
     if v is not None:
-        val, n = _per_key({"*": v.get("*", [])}, MIN_N_DEFAULT, lambda k, x: _hand_inside("methyl_angle_tol", x))
-        T["methyl_angle_tol"] = _table_doc(
-            "hand value kept while inside [p99.9, p99.99] of max |HCH - 109.47|, else the bracket middle",
-            S["methyl"], val, n, MIN_N_DEFAULT, {"*"})
+        _quota_table(T, "methyl_angle_tol", f"p{100 - QUOTA} of the per-crystal largest methyl |HCH - 109.47| "
+                     "(crystal quota)", S["methyl"], v.get("xmax"), True, 1)
 
 
 def _reduce_ml_rest(vals, S, T):
@@ -762,6 +857,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "build" and _inside_repo(args.out) and "CSD" in args.source.upper():
         sys.exit("refusing to write a CSD-derived table inside the repository")
+    if args.cmd == "build" and os.environ.get("WEDDELL_COD_RECAL", "0").strip() not in ("", "0"):
+        sys.exit("unset WEDDELL_COD_RECAL: the keep rules compare with the detectors' built-in numbers")
     return build_table(args) if args.cmd == "build" else write_split(args)
 
 

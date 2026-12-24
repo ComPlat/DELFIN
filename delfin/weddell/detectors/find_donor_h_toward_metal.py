@@ -95,7 +95,7 @@ FOLD_DEG = 30.0    # M-X-H below this = H folded ONTO the metal.  Re-calibrated 
                    # Every sub-30deg fold has d(M,H)<2.0 and is covered by metric_h_axis H_proximal_via_donor,
                    # so no genuine-defect coverage is lost (FP audit 2026-07-15).
 SEVERE_DEG = 15.0  # near-collinear H-on-M-X-bond (two builds at 12deg and 2.5deg); ~0 natural CCDC here
-# WEDDELL_COD_RECAL (family "h"): FOLD_DEG = floor(p0.1) of the same M-X-H angle measured on the COD.
+# WEDDELL_COD_RECAL (family "h"): FOLD_DEG = p0.1 of the per-crystal smallest M-X-H angle on the COD.
 try:
     from delfin.weddell.detectors import _cod_recal as _CR
     FOLD_DEG = _CR.recal_scalar("donor_h_fold_deg", "h", FOLD_DEG)

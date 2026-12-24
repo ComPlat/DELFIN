@@ -118,10 +118,10 @@ try:
     from delfin.weddell.detectors import _cod_recal as _CR
 except Exception:                                            # pragma: no cover
     _CR = None
-# WEDDELL_COD_RECAL (family "torsion"): the same per-type p99.9 measured on the COD; a type the COD
-# table lacks gets _DEFAULT_THR.
+# WEDDELL_COD_RECAL (family "torsion"): the per-type crystal-quota window on the COD (90 near the bound); a type the COD
+# table lacks gets _DEFAULT_THR; a type the table lists under "keep" keeps its built-in window.
 if _CR is not None:
-    _TYPE_THR = _CR.recal_values("conj_type_thr", "torsion") or _TYPE_THR
+    _TYPE_THR = _CR.recal_merged("conj_type_thr", "torsion", _TYPE_THR) or _TYPE_THR
 
 # ---- GROUP-FREE REPLACEMENT for _TYPE_THR (env DELFIN_EYE_TORSION_LAW, default OFF) --------------
 # _TYPE_THR above is a table of CHEMICAL GROUP NAMES.  Measured against 9,854,931 crystal torsions in

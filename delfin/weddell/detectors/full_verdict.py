@@ -105,7 +105,7 @@ from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL
 from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL tables)
 
 # terminal / bridging M-CO C-O floor = clean p0.1 (adapt_ligand_specific).  WEDDELL_COD_RECAL (family
-# "angle"): the same p0.1 measured on the COD.
+# "angle"): p0.1 of the per-crystal shortest M-CO C-O on the COD (crystal quota).
 _MCO_LO = _CR.recal_scalar("mco_lo", "angle", 0.98)
 
 

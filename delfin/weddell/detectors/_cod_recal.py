@@ -82,6 +82,21 @@ def recal_pairs(name: str, family: str):
     return {tuple(k.split("|", 1)): float(x) for k, x in v.items()}
 
 
+def recal_merged(name: str, family: str, builtin: dict, pairs: bool = False):
+    """The table's values plus, for every key the table lists under ``keep`` (the generator's rule found
+    no evidence against the detector's own number), the detector's built-in value; ``None`` when off.
+    A key that is neither a value nor kept is absent (thin): the detector's missing-key rule applies."""
+    v = recal_values(name, family)
+    if v is None:
+        return None
+    doc = _table_doc()
+    keep = (doc or {}).get("tables", {}).get(name, {}).get("keep", {}) or {}
+    conv = (lambda k: tuple(k.split("|", 1))) if pairs else (lambda k: k)
+    out = {conv(k): builtin[conv(k)] for k in keep if conv(k) in builtin}
+    out.update({conv(k): float(x) for k, x in v.items()})
+    return out
+
+
 def recal_scalar(name: str, family: str, default: float) -> float:
     """The table's single value (key ``*``) of ``name``, or ``default`` when off, absent or thin."""
     v = recal_values(name, family)

@@ -143,8 +143,8 @@ def _graph_methyl_frames(atoms, coords, smiles):
     return out or None
 
 
-# The H-C-H tolerance (degrees from 109.47): a hand value between the clean p99.9 and p99.99 (below).
-# WEDDELL_COD_RECAL (family "h"): the same rule on the COD (kept while inside that bracket there).
+# The H-C-H tolerance (degrees from 109.47); the history of the hand value is below.
+# WEDDELL_COD_RECAL (family "h"): the crystal-quota value of the COD table (p99.9 of the per-crystal worst).
 METHYL_ANGLE_TOL = 25.0
 try:
     from delfin.weddell.detectors import _cod_recal as _CR

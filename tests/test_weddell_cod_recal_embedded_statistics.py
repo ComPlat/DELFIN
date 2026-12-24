@@ -8,6 +8,7 @@ inside the repository.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib
 import json
@@ -86,13 +87,24 @@ def _cr_table():
     return json.loads(SHIPPED.read_text(encoding="utf-8"))
 
 
-def _cr_expected(table, kind):
-    v = _cr_table()["tables"][table]["values"]
-    if kind == "pairs":
-        return {tuple(k.split("|", 1)): float(x) for k, x in v.items()}
+def _cr_builtin():
+    """The built-in (switch-off) objects of every switched constant."""
+    os.environ.pop(CR.SWITCH, None)
+    _cr_reload_all()
+    return {a: copy.deepcopy(getattr(m, a)) for m, a, *_ in SWITCHED}
+
+
+def _cr_expected(table, kind, builtin=None):
+    """What a detector holds with the switch on: the table's values, plus the built-in value of every key the
+    table lists under keep; a thin scalar keeps the built-in value."""
+    t = _cr_table()["tables"][table]
+    v, keep = t["values"], t.get("keep", {})
     if kind == "scalar":
-        return float(v["*"])
-    return v
+        return float(v["*"]) if "*" in v else builtin
+    conv = (lambda k: tuple(k.split("|", 1))) if kind == "pairs" else (lambda k: k)
+    out = {conv(k): builtin[conv(k)] for k in keep if builtin is not None and conv(k) in builtin}
+    out.update({conv(k): (float(x) if kind == "pairs" else x) for k, x in v.items()})
+    return out
 
 
 def _cr_verdict_digest():
@@ -111,8 +123,9 @@ def test_cr_shipped_table_is_cod_and_complete():
     for _, _, table, family, _ in SWITCHED:
         t = doc["tables"][table]
         assert t["family"] == family
-        assert t["values"], table
+        assert t["values"] or t["thin"] or t.get("keep"), table
         assert not set(t["thin"]) & set(t["values"]), table
+        assert not set(t.get("keep", {})) & set(t["values"]), table
 
 
 def test_cr_off_returns_nothing_and_keeps_every_builtin_object():
@@ -130,15 +143,53 @@ def test_cr_off_returns_nothing_and_keeps_every_builtin_object():
 
 
 def test_cr_on_reads_the_table_for_every_switched_constant():
+    builtin = _cr_builtin()
     off = _cr_snapshot()
     os.environ[CR.SWITCH] = "1"
     _cr_reload_all()
     changed = 0
     for m, a, table, family, kind in SWITCHED:
-        assert getattr(m, a) == _cr_expected(table, kind), a
+        assert getattr(m, a) == _cr_expected(table, kind, builtin[a]), a
         changed += off[(m.__name__, a)] != _cr_dump(getattr(m, a))
-    assert changed >= len(SWITCHED) - 2      # the M-L sibling/trans ratios may keep their hand value
+    assert changed >= len(SWITCHED) // 2     # hand values kept by the rules, thin scalars stay built-in
     assert whole_system_anomaly._NEOSILYL_MAX == float(_cr_table()["tables"]["neosilyl_mcsi_max"]["values"]["Si"])
+
+
+def test_cr_kept_key_keeps_the_builtin_number():
+    builtin = _cr_builtin()
+    doc = _cr_table()
+    keep = [tuple(k.split("|", 1)) for k in doc["tables"]["too_short_floors_min"].get("keep", {})]
+    assert keep, "the shipped table keeps at least one built-in floor"
+    os.environ[CR.SWITCH] = "bond"
+    _cr_reload_all()
+    for p in keep:
+        assert too_short_bonds._FLOORS_MIN[p] == builtin["_FLOORS_MIN"][p]
+
+
+def test_cr_quota_rules_of_the_generator():
+    vals = sorted(float(i) for i in range(1000))                 # 1000 crystals, worst values 0..999
+    assert GEN._quota_threshold(vals[:999], True, 1) is None    # 999 crystals cannot resolve 0.1 %
+    hi = GEN._quota_threshold(vals, True, 1)
+    lo = GEN._quota_threshold(vals, False, 1)
+    assert sum(v > hi for v in vals) <= 1 and sum(v < lo for v in vals) <= 1
+    assert GEN._round_out(1.231, 2, True) == 1.24 and GEN._round_out(1.239, 2, False) == 1.23
+    free = sorted([89.5] * 1000)                                 # a type that twists up to the bound
+    assert GEN._twist_window("biaryl", free, {})[0] == GEN.TWIST_BOUND
+    tight = sorted([10.0] * 1000)                                # a stiff type inside its built-in window
+    assert GEN._twist_window("amide", tight, {"amide": 48.0})[0] is None
+    assert GEN._twist_window("amide", tight, {"amide": 48.0})[1]
+    big, small = GEN.FLOOR_N_BIG, GEN.FLOOR_N_BIG - 1
+    vals2, keep2 = GEN._gate_floor_table({"A|A": 1.0, "A|B": 1.2, "B|B": 1.2, "C|C": 1.0},
+                                         {"A|A": small, "A|B": small, "B|B": big, "C|C": small},
+                                         {"A|B": 1.1, "B|B": 1.1, "C|C": 1.1})
+    assert vals2 == {"B|B": 1.2, "C|C": 1.0}                      # new pair needs n; existing: lower or big n
+    assert set(keep2) == {"A|B"}
+
+
+def test_cr_generator_refuses_to_run_with_the_switch_on(tmp_path):
+    os.environ[CR.SWITCH] = "1"
+    with pytest.raises(SystemExit):
+        GEN.main(["build", "--corpus", str(FIX), "--source", "COD test", "--out", str(tmp_path / "t.json")])
 
 
 def test_cr_thin_key_falls_back_to_the_detector_rule():
@@ -154,10 +205,11 @@ def test_cr_thin_key_falls_back_to_the_detector_rule():
 
 
 def test_cr_one_family_or_one_table_alone():
+    builtin = _cr_builtin()
     off = _cr_snapshot()
     os.environ[CR.SWITCH] = "torsion"
     _cr_reload_all()
-    assert conjugated_torsion._TYPE_THR == _cr_expected("conj_type_thr", "dict")
+    assert conjugated_torsion._TYPE_THR == _cr_expected("conj_type_thr", "dict", builtin["_TYPE_THR"])
     assert _cr_dump(find_donor_h_toward_metal.FOLD_DEG) == off[(find_donor_h_toward_metal.__name__, "FOLD_DEG")]
     os.environ[CR.SWITCH] = "conj_jag_tol"
     _cr_reload_all()
