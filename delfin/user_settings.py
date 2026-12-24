@@ -521,6 +521,25 @@ def normalize_mlp_runtime(value):
     return out
 
 
+#: Top-level runtime keys a dashboard payload may not hold: a save keeps them.
+_RUNTIME_KEYS_WITHOUT_WIDGET = ("mlp", "orca_choice")
+
+
+def normalize_orca_choice_setting(value):
+    """``runtime.orca_choice``: "default", "highest" or a path, ``~`` expanded.
+
+    A path that is not an ORCA directory is kept: loading the settings must
+    not fail on it. ``delfin.orca_choice`` refuses it where a job would run
+    it, and says what was found instead.
+    """
+    text = str(value or "").strip()
+    if "\x00" in text or "\n" in text or "\r" in text:
+        raise ValueError("ORCA choice contains unsupported control characters.")
+    from delfin.orca_choice import normalize_choice
+
+    return normalize_choice(text)
+
+
 def carry_runtime_sections(previous_runtime, new_runtime):
     """``new_runtime`` plus the sections a widget payload does not hold.
 
@@ -529,8 +548,9 @@ def carry_runtime_sections(previous_runtime, new_runtime):
     """
     merged = dict(new_runtime or {})
     previous = previous_runtime if isinstance(previous_runtime, dict) else {}
-    if "mlp" in previous and "mlp" not in merged:
-        merged["mlp"] = previous["mlp"]
+    for key in _RUNTIME_KEYS_WITHOUT_WIDGET:
+        if key in previous and key not in merged:
+            merged[key] = previous[key]
     return merged
 
 
@@ -849,6 +869,10 @@ def _normalized_settings_dict(payload):
     if "mlp" in runtime:
         # Only when present: a settings file without it stays byte-identical.
         normalized["runtime"]["mlp"] = normalize_mlp_runtime(runtime.get("mlp"))
+    if "orca_choice" in runtime:
+        # Only when present, as runtime.mlp: "default", "highest" or a path.
+        normalized["runtime"]["orca_choice"] = normalize_orca_choice_setting(
+            runtime.get("orca_choice"))
     features = normalized.get("features", {})
     if features is None:
         features = {}

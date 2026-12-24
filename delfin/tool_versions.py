@@ -12,7 +12,9 @@ Candidates, in this order, nothing else (no filesystem-wide search):
 1. every install the registry walk finds
    (:func:`delfin.qm_runtime.discover_tool_installations`), in its order,
    so a requirement the ordinary answer meets is answered by it;
-2. for ORCA, the settings' ``runtime.orca_base`` (top level, local, slurm);
+2. for ORCA, the settings' ``runtime.orca_base`` (top level, local, slurm),
+   then the unpacked ``orca_*`` directories under ~/software and ~ that
+   :func:`delfin.qm_runtime.find_orca_dir` also looks in;
 3. the settings' ``runtime.tool_roots``, a list of directories;
 4. ``$DELFIN_TOOL_ROOTS``, directories separated by ``os.pathsep``.
 
@@ -240,11 +242,13 @@ def _split_roots(value) -> list[str]:
 
 def extra_roots(tool: str) -> list[tuple[str, str]]:
     """``(directory, source)`` for the roots named beyond the registry walk."""
-    from delfin.qm_runtime import canonical_tool_name, runtime_settings, settings_orca_bases
+    from delfin.qm_runtime import (canonical_tool_name, runtime_settings,
+                                   settings_orca_bases, unpacked_orca_dirs)
 
     roots: list[tuple[str, str]] = []
     if canonical_tool_name(tool) == "orca":
         roots += [(base, "settings:runtime.orca_base") for base in settings_orca_bases()]
+        roots += [(str(d), "unpacked") for d in unpacked_orca_dirs()]
     roots += [(r, "settings:runtime.tool_roots")
               for r in _split_roots(runtime_settings().get("tool_roots"))]
     roots += [(r, "env:" + TOOL_ROOTS_ENV)
@@ -258,7 +262,7 @@ def extra_root_places(tool: str) -> list[str]:
 
     places = []
     if canonical_tool_name(tool) == "orca":
-        places.append("settings runtime.orca_base")
+        places += ["settings runtime.orca_base", "~/software/orca_*", "~/orca_*"]
     places += ["settings runtime.tool_roots", "$" + TOOL_ROOTS_ENV]
     return places
 

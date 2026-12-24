@@ -3,7 +3,8 @@
 For every result (an energy, a property, a plot) produced from a run folder
 this builds a ``PROVENANCE.json`` that names *how* the result came to be: the
 input files it was made from (sha256 + path relative to the run), the program
-and version printed in the output banner, the exact submit command when one is
+and version printed in the output banner, the ORCA install the run resolves
+(its directory and the version read from it), the exact submit command when one is
 recorded, the DELFIN commit it was built with (plus whether the tree was
 dirty), the Python package versions, the structure origin (SMILES / file /
 previous step id), a placeholder host class, and time stamps.  All in one JSON
@@ -153,6 +154,34 @@ def _program_from_banner(output_text: str) -> dict:
     if has_orca_mark:
         return {"program": "orca", "version": MISSING}
     return {"program": MISSING, "version": MISSING}
+
+
+def _orca_install() -> dict:
+    """The ORCA install this process runs: its directory and its version.
+
+    The directory is the one DELFIN's tool resolver answers here (the
+    ORCA chosen in the settings reaches a job through ``ORCA_PATH`` and
+    PATH); the version is read from that binary
+    (:func:`delfin.tool_versions.read_version`). A home directory is
+    written as ``~``; what cannot be determined is recorded as missing.
+    """
+    try:
+        from delfin.tool_registry import find_tool
+        from delfin.tool_versions import read_version, version_text
+
+        path = find_tool("orca")
+        if not path:
+            return {"path": MISSING, "version": MISSING}
+        version = read_version(path, "orca")
+        directory = str(Path(path).parent)
+        home = str(Path.home())
+        if home not in ("", "/") and (directory == home
+                                      or directory.startswith(home + "/")):
+            directory = "~" + directory[len(home):]
+        return {"path": directory,
+                "version": version_text(version) if version else MISSING}
+    except Exception:  # noqa: BLE001 - a record is written even then
+        return {"path": MISSING, "version": MISSING}
 
 
 def _largest_output(run_root: Path) -> Path | None:
@@ -331,6 +360,7 @@ def build_record(
         "input_files": _input_files(run_root),
         "program": prog["program"],
         "program_version": prog["version"],
+        "orca_install": _orca_install(),
         "submit_command": _submit_command(run_root),
         "delfin": delfin,
         "python_packages": python_packages,
@@ -583,6 +613,11 @@ def format_for_display(record: dict) -> str:
     lines = [
         f"schema_version: {record.get('schema_version')}",
         f"program: {record.get('program')} {record.get('program_version')}",
+    ]
+    if isinstance(record.get("orca_install"), dict):
+        lines.append(f"orca install: {record['orca_install'].get('path')} "
+                     f"({record['orca_install'].get('version')})")
+    lines += [
         f"delfin commit: {record.get('delfin', {}).get('commit')} "
         f"dirty={record.get('delfin', {}).get('dirty')}",
         f"structure_origin: {record.get('structure_origin')}",
