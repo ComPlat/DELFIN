@@ -227,10 +227,15 @@ def _resolved_addresses(host: str) -> list[str]:
     """Every address *host* resolves to, IPv4 and IPv6. Empty when it
     does not resolve."""
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
         return []
-    return [str(info[4][0]).split("%", 1)[0] for info in infos]
+    out: list[str] = []
+    for info in infos:
+        ip = str(info[4][0]).split("%", 1)[0]
+        if ip not in out:
+            out.append(ip)
+    return out
 
 
 def _vetted_addresses(host: str) -> list[str]:
@@ -327,36 +332,48 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPS to the address that was checked, not to a fresh lookup of
-    the name. The name still goes into SNI and certificate verification
-    (``server_hostname``) and into the Host header."""
+    """HTTPS to the addresses that were checked, not to a fresh lookup of
+    the name. Each checked address is tried in order until one connects,
+    as ``socket.create_connection`` does for a name. The name still goes
+    into SNI and certificate verification (``server_hostname``) and into
+    the Host header."""
 
-    def __init__(self, host: str, *, pinned_ip: str, **kwargs: Any):
+    def __init__(self, host: str, *, pinned_ips: list[str], **kwargs: Any):
         super().__init__(host, **kwargs)
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = list(pinned_ips)
 
     def connect(self) -> None:
-        sock = socket.create_connection(
-            (self._pinned_ip, self.port), self.timeout, self.source_address)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        last: OSError | None = None
+        for ip in self._pinned_ips:
+            try:
+                sock = socket.create_connection(
+                    (ip, self.port), self.timeout, self.source_address)
+            except OSError as exc:
+                last = exc
+                continue
+            self.sock = self._context.wrap_socket(
+                sock, server_hostname=self.host)
+            return
+        raise last or OSError("no checked address to connect to")
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, pinned_ip: str):
+    def __init__(self, pinned_ips: list[str]):
         super().__init__()
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = pinned_ips
 
     def https_open(self, req):
         return self.do_open(_PinnedHTTPSConnection, req,
-                            pinned_ip=self._pinned_ip, context=self._context)
+                            pinned_ips=self._pinned_ips,
+                            context=self._context)
 
 
-def _opener(pinned_ip: str) -> urllib.request.OpenerDirector:
+def _opener(pinned_ips: list[str]) -> urllib.request.OpenerDirector:
     # No proxy: through a proxy the name is resolved again by the proxy,
     # which is the second lookup the pinning exists to avoid.
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _RefuseRedirect,
-        _PinnedHTTPSHandler(pinned_ip))
+        _PinnedHTTPSHandler(pinned_ips))
 
 
 @dataclass
@@ -406,7 +423,7 @@ def send_remote_trigger(
         headers["X-Delfin-Secret"] = secret
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with _opener(vetted[0]).open(
+        with _opener(vetted).open(
                 req, timeout=_REMOTE_TIMEOUT_S) as resp:
             return TriggerResult(sent=True, status_code=resp.status)
     except urllib.error.HTTPError as exc:

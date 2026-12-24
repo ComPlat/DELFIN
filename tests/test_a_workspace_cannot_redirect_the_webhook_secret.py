@@ -17,6 +17,7 @@ test; urllib and http.client themselves run for real.
 
 from __future__ import annotations
 
+import errno
 import io
 import ipaddress
 import json
@@ -49,6 +50,7 @@ _DNS = {
     "v6-ula.example": ["fd00::1"],
     "mixed.example": [_PUBLIC_V4, "fc00::5"],
     "v6-public.example": [_PUBLIC_V6],
+    "dual.example": [_PUBLIC_V6, _PUBLIC_V4],
 }
 
 
@@ -137,9 +139,11 @@ class _FakeSock:
 class _Wire(tuple):
     """``home, calls = sent`` plus ``sent.responses``."""
 
-    def __new__(cls, pair, responses):
+    def __new__(cls, pair, responses, unreachable=None, attempts=None):
         obj = super().__new__(cls, pair)
         obj.responses = responses
+        obj.unreachable = unreachable if unreachable is not None else set()
+        obj.attempts = attempts if attempts is not None else []
         return obj
 
 
@@ -167,11 +171,16 @@ def sent(monkeypatch, tmp_path):
     WT.reset_announcements()
     calls: list[_Call] = []
     responses: list[bytes] = []
+    unreachable: set[str] = set()
+    attempts: list[str] = []
 
     def fake_create_connection(address, timeout=None, source_address=None,
                                **kw):
         host, port = address[0], address[1]
         info = socket.getaddrinfo(host, port)
+        attempts.append(info[0][4][0])
+        if info[0][4][0] in unreachable:
+            raise OSError(errno.ENETUNREACH, "Network is unreachable")
         call = _Call(info[0][4][0], port, host)
         calls.append(call)
         return _FakeSock(call, responses.pop(0) if responses else _OK)
@@ -182,7 +191,7 @@ def sent(monkeypatch, tmp_path):
 
     monkeypatch.setattr(socket, "create_connection", fake_create_connection)
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", fake_wrap)
-    return _Wire((home, calls), responses)
+    return _Wire((home, calls), responses, unreachable, attempts)
 
 
 def _write_settings(root: Path, trigger: dict) -> None:
@@ -461,3 +470,30 @@ def test_the_gate_refuses_content_it_cannot_fingerprint(sent, tmp_path):
     decision = WT.gate(WT.KIND_REMOTE_TRIGGER, ws)
     assert decision.paths == []
     assert not decision.trusted
+
+
+# ---------------------------------------------------------------------------
+# Failover and deadline
+# ---------------------------------------------------------------------------
+
+def test_an_unreachable_first_address_fails_over_to_the_next(sent):
+    """The first checked address does not answer; the next checked one
+    does, without a new lookup of the name."""
+    home, calls = sent
+    sent.unreachable.add(_PUBLIC_V6)
+
+    result = _REAL_SEND({"x": 1}, override_url="https://dual.example/hook")
+
+    assert result.sent is True, result.error
+    assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
+    assert [c.ip for c in calls] == [_PUBLIC_V4]
+    assert calls[0].tls_name == "dual.example"
+
+
+def test_no_reachable_address_is_reported(sent):
+    home, calls = sent
+    sent.unreachable.update({_PUBLIC_V6, _PUBLIC_V4})
+    result = _REAL_SEND({"x": 1}, override_url="https://dual.example/hook")
+    assert result.sent is False
+    assert calls == []
+    assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
