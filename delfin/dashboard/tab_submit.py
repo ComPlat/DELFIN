@@ -1551,8 +1551,9 @@ def create_tab(ctx):
                 if smiles and not _submit_plan.value_of(control_widget.value, 'smiles_converter'):
                     notes.append(_submit_plan.converter_note(text, build_method.value)
                                  .strip('()') + ', written in at SUBMIT')
-            except Exception:  # noqa: BLE001 - the line is a hint, never a crash
-                return
+                notes += _submit_steps.hints_for_the_check_line(text)
+            except Exception as exc:  # noqa: BLE001 - the line says so, never a crash
+                errors, notes = [f'The check could not run: {exc}'], []
             _schedule_ui_update(_show_control_check, check_id, errors, notes)
             _refresh_charge_note()
 

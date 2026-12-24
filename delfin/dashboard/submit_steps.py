@@ -194,6 +194,16 @@ def split_viewer_css() -> str:
 _VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
 
 
+def hints_for_the_check_line(control_text: str) -> list:
+    """The non-blocking hints VALIDATE printed, for the line under the
+    CONTROL: ESD, ORCA override and OCCUPIER sequence, each named."""
+    from delfin.config import get_esd_hints, get_occupier_hints, get_orca_override_hints
+    return [f"{title}: {hint}" for title, hints in (
+        ("ESD", get_esd_hints(control_text)),
+        ("ORCA override", get_orca_override_hints(control_text)),
+        ("OCCUPIER sequence", get_occupier_hints(control_text))) for hint in hints]
+
+
 def control_check_html(calculation: str, control_text: str, errors, notes=()) -> str:
     """The one check under the CONTROL, the same for every calculation.
 
@@ -202,7 +212,8 @@ def control_check_html(calculation: str, control_text: str, errors, notes=()) ->
     takes from the CONTROL (``settings_from_control``): set ones as "word
     value", open ones in red -- unless an error already names the key or
     its placeholder, so nothing is said twice. *notes* (a tool SUBMIT
-    installs first, the builder SUBMIT writes in) close the line in grey.
+    installs first, the builder SUBMIT writes in, the ESD, ORCA override
+    and OCCUPIER hints) close the line in grey.
     """
     errors = [str(error) for error in errors or ()]
     if errors:
