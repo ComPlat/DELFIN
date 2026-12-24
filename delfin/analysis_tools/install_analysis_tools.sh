@@ -802,7 +802,9 @@ install_tblite() {
   log "installing tblite..."
   # A wheel or nothing: where none is published (some ARM boards) pip would
   # otherwise try to compile the Fortran library from source for minutes.
-  "${python_bin}" -m pip install --only-binary tblite tblite 2>&1 | tee -a "${LOG_DIR}/tblite_install.log"
+  # Optional: a failed install warns below instead of ending the run.
+  "${python_bin}" -m pip install --only-binary tblite tblite 2>&1 \
+    | tee -a "${LOG_DIR}/tblite_install.log" || true
 
   if python_has_module "${python_bin}" "tblite"; then
     local version

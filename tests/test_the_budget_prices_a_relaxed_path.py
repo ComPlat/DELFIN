@@ -4318,8 +4318,9 @@ def test_the_placing_hand_keeps_everything_that_still_works():
     part._refresh_scan()
     assert _shown(part.submit_scan_add_btn)
     assert _shown(part.submit_scan_run_btn)
-    assert "submit_pull_slider" not in EDITOR_SOURCE.split(
-        "def _push_target(")[1].split("\n        def ")[0]
+    from delfin.dashboard import push_ts
+    assert "submit_pull_slider" not in pathlib.Path(push_ts.__file__).read_text().split(
+        "def _push_target(")[1].split("\ndef ")[0]
 
     # Strength is how many steps the browser's own field takes per animation
     # frame -- the relaxation, not the hand -- and the rest of a structure

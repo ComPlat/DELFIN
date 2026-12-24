@@ -104,7 +104,10 @@ def test_a_push_reaches_as_far_in_degrees_as_it_does_in_angstrom():
     but 0.2 degrees is not a floor on an angle, and a torsion is periodic and
     has no floor at all.
     """
-    push = SOURCE.split('def _push_target(')[1].split('\n        def ')[0]
+    from pathlib import Path
+    from delfin.dashboard import push_ts
+    push = Path(push_ts.__file__).read_text().split(
+        'def _push_target(')[1].split('\ndef ')[0]
     assert '_gfn.PUSH_REACH_DEGREES' in push, push[:400]
     assert "kind == 'distance'" in push
     # The floor is a distance's, and is applied as one.
