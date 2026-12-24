@@ -22,8 +22,11 @@ the reader the heavy atoms in SMILES order.
     A frame matches when ONE mapping matches. The reader's answer depends
     on a mapping only through the stereo atoms and their neighbours, so the
     mappings are reduced to those that differ there and all of them are
-    read. The search is bounded (MAX_MAPPINGS); a frame that reaches the
-    bound without a match is undecidable, not flipped.
+    read. They come from the SMILES once (one mapping of the frame onto the
+    SMILES, then the symmetry of the SMILES), with equivalent end atoms
+    numbered first, so CF3 and tBu groups cost nothing. The symmetry search
+    is bounded (MAX_MAPPINGS); a frame without a match after a search that
+    reached the bound is undecidable, not flipped.
   * No mapping, no verdict. When the bond graph of the frame is not the
     bond graph of the SMILES (another species, a broken or stretched bond,
     a metal-ligand bond the connectivity perception does not see) the frame
@@ -49,6 +52,7 @@ the gate cannot judge, not an error of the stage.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -70,9 +74,10 @@ _ATOM_LINE_RE = re.compile(
     r"^\s*([A-Z][a-z]?)\s+(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s+"
     r"(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s+(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s*$")
 
-#: Bound of the graph-mapping search for one frame. Far above the symmetry
-#: of ordinary molecules (two (CF3)2CH ends: 10,368 mappings); a frame that
-#: reaches it without a match is undecidable.
+#: Bound of the symmetry search for one SMILES (done once, not per frame).
+#: Far above ordinary molecules: equivalent end atoms are numbered first, so
+#: two C(CF3)3 ends need 2 mappings. A frame that finds no match after a
+#: search that reached the bound is undecidable.
 MAX_MAPPINGS = 200_000
 
 
@@ -127,20 +132,74 @@ def _stereo_gate_relevant_atoms(template) -> List[int]:
     return sorted(relevant)
 
 
-def _stereo_gate_mapped_frames(xyz: str, smiles: str,
-                               max_mappings: int) -> Tuple[List[str], bool]:
-    """(*xyz* rewritten in SMILES order, once per mapping that differs on
-    the stereo-relevant atoms; whether the mapping search hit its bound)."""
+@functools.lru_cache(maxsize=32)
+def _stereo_gate_symmetry(smiles: str, max_mappings: int):
+    """What one SMILES contributes to every frame judged against it:
+    (heavy graph, symmetry mappings, whether their search hit its bound), or
+    None for a SMILES that cannot be read.
+
+    The symmetry mappings are the ways the molecule maps onto itself, one
+    per distinct placement of the stereo-relevant atoms. Equivalent end
+    atoms on one parent (the fluorines of a CF3, the methyls of a tBu) are
+    numbered before the search when no verdict depends on them: any
+    symmetry is one that keeps their numbering followed by a permutation
+    among them, and that permutation moves no stereo-relevant atom. Two
+    C(CF3)3 ends then give 2 mappings to read instead of 3.4 million.
+    """
     from rdkit import Chem
-    from rdkit.Chem import rdDetermineBonds
 
     template = Chem.MolFromSmiles(smiles)
     if template is None:
-        return [], False
+        return None
+    wanted, wanted_heavy = _stereo_gate_heavy_graph(
+        template, lambda a: a.GetTotalNumHs())
+    position = {idx: k for k, idx in enumerate(wanted_heavy)}
+    relevant = [position[i] for i in _stereo_gate_relevant_atoms(template)
+                if i in position]
+    relevant_set = set(relevant)
+    numbered = Chem.RWMol(wanted)
+    for atom in numbered.GetAtoms():
+        atom.SetIsotope(atom.GetIsotope() + 1)        # hydrogen count, never 0
+    for parent in wanted.GetAtoms():
+        siblings: dict = {}
+        for leaf in parent.GetNeighbors():
+            if leaf.GetDegree() == 1 and leaf.GetIdx() not in relevant_set:
+                siblings.setdefault((leaf.GetAtomicNum(), leaf.GetIsotope()),
+                                    []).append(leaf.GetIdx())
+        for group in siblings.values():
+            if len(group) > 1:
+                for rank, idx in enumerate(group, start=1):
+                    atom = numbered.GetAtomWithIdx(idx)
+                    atom.SetIsotope(atom.GetIsotope() + 1000 * rank)
+    numbered = numbered.GetMol()
+    numbered.UpdatePropertyCache(strict=False)
+    found = numbered.GetSubstructMatches(numbered, uniquify=False,
+                                         maxMatches=max_mappings)
+    symmetry, seen = [], set()
+    for mapping in found:
+        key = tuple(mapping[k] for k in relevant)
+        if key not in seen:
+            seen.add(key)
+            symmetry.append(mapping)
+    return wanted, tuple(symmetry), len(found) >= max_mappings
+
+
+def _stereo_gate_mapped_frames(xyz: str, smiles: str,
+                               max_mappings: int) -> Tuple[List[str], bool]:
+    """(*xyz* rewritten in SMILES order, once per symmetry mapping that
+    places the stereo-relevant atoms differently; whether the symmetry
+    search hit its bound)."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+
     lines = [ln for ln in str(xyz or "").splitlines() if _ATOM_LINE_RE.match(ln)]
     if not lines:
         return [], False
     try:
+        known = _stereo_gate_symmetry(smiles, max_mappings)
+        if known is None:
+            return [], False
+        wanted, symmetry, bound_reached = known
         block = f"{len(lines)}\n\n" + "\n".join(lines) + "\n"
         mol = Chem.MolFromXYZBlock(block)
         if mol is None:
@@ -148,29 +207,20 @@ def _stereo_gate_mapped_frames(xyz: str, smiles: str,
         rdDetermineBonds.DetermineConnectivity(mol)
         geometry, heavy = _stereo_gate_heavy_graph(
             mol, lambda a: sum(1 for n in a.GetNeighbors() if n.GetAtomicNum() == 1))
-        wanted, wanted_heavy = _stereo_gate_heavy_graph(
-            template, lambda a: a.GetTotalNumHs())
         if (geometry.GetNumAtoms() != wanted.GetNumAtoms()
                 or geometry.GetNumBonds() != wanted.GetNumBonds()):
             return [], False
-        matches = geometry.GetSubstructMatches(wanted, uniquify=False,
-                                               maxMatches=max_mappings)
-        position = {idx: k for k, idx in enumerate(wanted_heavy)}
-        relevant = [position[i] for i in _stereo_gate_relevant_atoms(template)
-                    if i in position]
+        onto = geometry.GetSubstructMatch(wanted)
     except Exception:  # noqa: BLE001 - no mapping is an answer, not a failure
+        return [], False
+    if not onto:
         return [], False
     hydrogens = [ln for ln in lines if _ATOM_LINE_RE.match(ln).group(1) == "H"]
     out: List[str] = []
-    seen = set()
-    for match in matches:
-        key = tuple(match[k] for k in relevant)
-        if key in seen:
-            continue
-        seen.add(key)
-        body = [lines[heavy[k]] for k in match] + hydrogens
+    for mapping in symmetry:
+        body = [lines[heavy[onto[k]]] for k in mapping] + hydrogens
         out.append(f"{len(body)}\nheavy atoms in SMILES order\n" + "\n".join(body) + "\n")
-    return out, len(matches) >= max_mappings
+    return out, bound_reached
 
 
 def frames_in_smiles_order(xyz: str, smiles: str,
