@@ -105,7 +105,18 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
         if form.count("{}") != 1 or any(c in form for c in "\r\n\x00"):
             raise ValueError(f"inject {name}: the form must hold the value once, "
                              "on one line")
-        routes = use.get("routes") or _DEFAULT_ROUTES
+        if "routes" in use:
+            routes = use.get("routes")
+            if not isinstance(routes, (list, tuple)) or not routes:
+                # "routes": [] reads as "no route may carry this credential",
+                # and the or-default turned it into every method on /.*
+                # (found 2026-12-24).
+                raise ValueError(f"inject {name}: routes is written but names "
+                                 "no route, so nothing may carry the "
+                                 "credential; remove the key to serve the "
+                                 "default routes")
+        else:
+            routes = _DEFAULT_ROUTES
         try:
             routes = [(str(m), str(p)) for m, p in routes]
             out.append(Injection(
