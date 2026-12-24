@@ -111,9 +111,15 @@ def test_the_control_key_reaches_the_enforcement_point():
 
 
 def test_the_template_ships_the_budget_it_documents():
+    # The old head writes the budget; the shipped head (23.12.2026) leaves
+    # the line out, and a CONTROL file without it reads the same 3600 s from
+    # the defaults (delfin/config.py, CONTROL_TEMPLATE = define.OLD_TEMPLATE).
     from delfin import define
+    from delfin.config import _load_template_defaults
 
-    assert "MANTA_TIME_BUDGET=3600" in define.TEMPLATE
+    assert "MANTA_TIME_BUDGET=3600" in define.OLD_TEMPLATE
+    assert "MANTA_TIME_BUDGET" not in define.TEMPLATE
+    assert float(_load_template_defaults()["MANTA_TIME_BUDGET"]) == 3600.0
 
 
 # --- the budget has to be read when it is used, not when the module loads ---
