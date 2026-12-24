@@ -65,9 +65,9 @@ def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
     had) when there is no imaginary mode or a side does not minimise.  The
     one stepping-down that :func:`connects` and the editor's naming of a
     saddle's ends share.  *should_stop* goes to every minimisation and is
-    asked between the two sides, so Stop and Undo end the check (not *ok*);
-    *solvation_model* goes to the minimisations (the mode's own Hessian is
-    :func:`climb.modes_of`, ALPB).
+    asked before the Hessian and between the two sides, so Stop and Undo
+    end the check (not *ok*); both it and *solvation_model* go to the
+    mode's own Hessian (:func:`climb.modes_of`) and to the minimisations.
     """
     from . import climb as _climb
     started = time.perf_counter()
@@ -79,9 +79,13 @@ def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
                 'graphs': [_gfn.bond_graph(one) for one in ends] if ok else [],
                 'seconds': time.perf_counter() - started}
 
+    extra = {key: value for key, value in (('should_stop', should_stop), (
+        'solvation_model', solvation_model)) if value}
+    if should_stop is not None and should_stop():
+        return _out(False, ())
     try:
         got = shapes(saddle_xyz, method, charge=charge, uhf=uhf,
-                     solvent=solvent)
+                     solvent=solvent, **extra)
     except Exception:
         got = None
     if not got or float(np.asarray(got['cm'])[0]) >= 0:
@@ -89,8 +93,6 @@ def ends_of(saddle_xyz: str, method: str = 'gfn2', *, charge: int = 0,
     # One column per mode, softest first: the first is the imaginary one.
     way = np.asarray(got['ways'], dtype=float)[:, 0]
     ends = []
-    extra = {key: value for key, value in (('should_stop', should_stop), (
-        'solvation_model', solvation_model)) if value}
     for sign in (1.0, -1.0):
         if should_stop is not None and should_stop():
             return _out(False, ends)
