@@ -44,9 +44,15 @@ def test_the_formula_alone_must_name_the_measurement():
     passed for --oracle qed -- the record then declared a measurement the
     run never performed.
     """
-    problems = run_mismatches(_manifest(formula="-homo_lumo_gap_ev"),
+    # The direction AGREES with this formula (minimize on a negation), so
+    # only the name rule can refuse it: under maximize the direction
+    # message answered instead, and it quotes "objective.formula" too, so
+    # the assertion passed without the name rule being tested at all.
+    problems = run_mismatches(_manifest(formula="-homo_lumo_gap_ev",
+                                        direction="minimize"),
                               rng_seed=5, oracle="qed", operators=[])
-    assert any("objective.formula" in p for p in problems), problems
+    assert any("does not name the measurement" in p for p in problems), (
+        problems)
     # The control: the honest declaration passes.
     assert run_mismatches(_manifest(), rng_seed=5, oracle="qed",
                           operators=[]) == []
@@ -215,6 +221,11 @@ def test_a_second_fresh_domain_does_the_same_descriptor_work_as_the_first():
             second.descriptor_computations) == (3, 2), (
         f"{first.descriptor_computations} and "
         f"{second.descriptor_computations}: the domains share one ledger")
+    # And the domain that measured last is the one the module-level
+    # descriptor functions write to, which is what the operators and the
+    # archive use: the two assertions above hold on their own because the
+    # domain NAMES its ledger when it measures.
+    assert arms._LEDGER is first._ledger
 
 
 # ---------------------------------------------------------------------------

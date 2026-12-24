@@ -178,6 +178,14 @@ Every elite on the map gets that directory, not the run's best alone — the
 manifest's `cells` names one record per occupied cell, and
 `read_candidate_evidence` opens each of them (measured 2026-12-24 on a
 seven-cell archive run: seven directories, seven records that read back).
+The run's best candidate can sit OFF the grid — its coordinates outside
+every bin, which an archive run reaches with a small budget — and then it
+is not one of the occupied cells: its record is written all the same and
+the manifest names it under `best_off_grid`, so a reader finds the
+headline without reading it as a cell that is filled (measured 2026-12-24:
+seed 1, budget 2, four bins — benzene wins, `cells` lists ethanol alone).
+A run with no map at all (no archive) names its best candidate under
+`cells`, which is the one record it has.
 Four rules keep it a record rather than a claim (all four were broken and
 measured on 2026-12-23):
 
@@ -197,7 +205,9 @@ measured on 2026-12-23):
   molecule's failure is never another molecule's refusal.
 * **The paths travel.** Every path is stored relative to the evidence root
   and resolved by the readers against the directory they are handed, so the
-  tree can be copied and read anywhere. Suite:
+  tree can be copied and read anywhere. What a reader gets back is
+  absolute and normalised without following symlinks, so it opens from any
+  working directory and still lies under the directory handed in. Suite:
   `tests/test_the_evidence_names_what_it_measured.py`.
 
 ## Interfaces

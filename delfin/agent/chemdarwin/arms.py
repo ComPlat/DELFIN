@@ -339,11 +339,14 @@ class MoleculeDomain:
     def descriptor_computations(self) -> int:
         """How many times the descriptors were really computed in this run.
 
-        physical_evaluations counts the molecules this domain measured for
-        the first time; this counts the QED computations those measurements
-        caused. The first is never smaller than the second (an unparseable
-        SMILES is a miss that computes nothing), and the two together say
-        what "real work" means without either standing in for the other.
+        physical_evaluations counts the molecules this domain measured
+        for the first time; this counts the QED computations charged to
+        it. NEITHER bounds the other: a SMILES that does not parse is a
+        measurement that computes nothing, while the archive's own
+        behaviour() call computes without a measurement of its own (and
+        past the memo cap a molecule is computed again on every call).
+        The two together say what "real work" means without either
+        standing in for the other, and the arms report prints both.
         """
         return self._ledger.computed
 
@@ -1142,17 +1145,19 @@ def format_arms_report(report: ArmsReport) -> str:
         f"reference arm (paired against): {ARCHIVE_ABLATION}",
         "",
         f"{'strategy':<22}{'seed':>5}{'spent':>7}{'best':>9}{'top10':>9}"
-        f"{'cells':>7}{'fail':>6}{'phys':>6}{'over':>6}",
+        f"{'cells':>7}{'fail':>6}{'phys':>6}{'desc':>6}{'over':>6}",
     ]
     for record, cells in zip(report.records, report.cells):
         top10 = ("n/a" if record.top10_mean is None
                  else f"{record.top10_mean:.3f}")
         phys = ("n/a" if record.physical_evaluations is None
                 else str(record.physical_evaluations))
+        desc = ("n/a" if record.descriptor_computations is None
+                else str(record.descriptor_computations))
         lines.append(
             f"{record.strategy:<22}{record.seed:>5}{record.budget:>7}"
             f"{record.best_of_run:>9.3f}{top10:>9}{cells:>7}"
-            f"{record.n_failed_evaluations:>6}{phys:>6}"
+            f"{record.n_failed_evaluations:>6}{phys:>6}{desc:>6}"
             f"{record.over_budget_calls:>6}"
         )
     lines.append("")

@@ -99,11 +99,17 @@ def test_a_domain_counts_the_descriptors_it_computed_itself():
     1) for the untouched b -- the work of one arm booked against another.
     """
     pytest.importorskip("rdkit", reason="the descriptors are RDKit's")
+    from delfin.agent.chemdarwin import arms
     from delfin.agent.chemdarwin.arms import MoleculeDomain
 
     first = MoleculeDomain()
     second = MoleculeDomain()
     first.evaluate("CCO")
+    # The domain that measured is also the one the module-level
+    # descriptor functions write to (what the operators and the archive
+    # call): without that, this test still passes on the per-domain
+    # ledger alone and says nothing about the active one.
+    assert arms._LEDGER is first._ledger
     assert (first.physical_evaluations,
             first.descriptor_computations) == (1, 1), (
         f"{first.physical_evaluations} physical evaluations and "
