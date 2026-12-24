@@ -38,6 +38,8 @@ import platform
 import shutil
 import socket
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -223,9 +225,7 @@ def _is_internal_address(addr: ipaddress.IPv4Address
     return not addr.is_global or addr.is_multicast
 
 
-def _resolved_addresses(host: str) -> list[str]:
-    """Every address *host* resolves to, IPv4 and IPv6. Empty when it
-    does not resolve."""
+def _lookup(host: str) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
@@ -238,7 +238,22 @@ def _resolved_addresses(host: str) -> list[str]:
     return out
 
 
-def _vetted_addresses(host: str) -> list[str]:
+def _resolved_addresses(host: str, timeout: float | None = None) -> list[str]:
+    """Every address *host* resolves to, IPv4 and IPv6. Empty when it
+    does not resolve, or not within *timeout* seconds: the system resolver
+    has no timeout of its own, so the lookup runs in a worker thread that
+    is abandoned at the deadline."""
+    if timeout is None:
+        return _lookup(host)
+    box: list[list[str]] = []
+    worker = threading.Thread(target=lambda: box.append(_lookup(host)),
+                              name="remote-trigger-dns", daemon=True)
+    worker.start()
+    worker.join(max(0.0, timeout))
+    return box[0] if box else []
+
+
+def _vetted_addresses(host: str, timeout: float | None = None) -> list[str]:
     """The addresses *host* resolves to, when every one of them is public;
     an empty list when the host is blocked or does not resolve.
 
@@ -252,7 +267,7 @@ def _vetted_addresses(host: str) -> list[str]:
             return []
     if h.endswith(".internal") or h.endswith(".local"):
         return []
-    addrs = _resolved_addresses(h)
+    addrs = _resolved_addresses(h, timeout)
     # Nothing to check is nothing to send to: fail closed.
     for raw in addrs:
         try:
@@ -336,44 +351,105 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     the name. Each checked address is tried in order until one connects,
     as ``socket.create_connection`` does for a name. The name still goes
     into SNI and certificate verification (``server_hostname``) and into
-    the Host header."""
+    the Host header.
 
-    def __init__(self, host: str, *, pinned_ips: list[str], **kwargs: Any):
+    ``deadline`` (a ``time.monotonic`` value) bounds the whole exchange:
+    every connect attempt gets only the time left, and a watchdog shuts
+    the socket down when it passes, which ends a TLS handshake or a wait
+    for response headers that per-operation timeouts would let a slow
+    server stretch indefinitely.
+    """
+
+    def __init__(self, host: str, *, pinned_ips: list[str],
+                 deadline: float, **kwargs: Any):
         super().__init__(host, **kwargs)
         self._pinned_ips = list(pinned_ips)
+        self._deadline = deadline
+        self._live: Any = None
+        self._watchdog: threading.Timer | None = None
+
+    def _remaining(self) -> float:
+        return self._deadline - time.monotonic()
+
+    def _expire(self) -> None:
+        live = self._live
+        if live is None:
+            return
+        try:
+            if isinstance(live, socket.socket):
+                # The plain socket method on the descriptor: it wakes a
+                # blocked read without touching the TLS object.
+                socket.socket.shutdown(live, socket.SHUT_RDWR)
+            else:
+                live.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def cancel_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
 
     def connect(self) -> None:
         last: OSError | None = None
         for ip in self._pinned_ips:
+            remaining = self._remaining()
+            if remaining <= 0:
+                last = TimeoutError("remoteTrigger deadline exceeded")
+                break
+            per_try = remaining if self.timeout is None else min(
+                self.timeout, remaining)
             try:
                 sock = socket.create_connection(
-                    (ip, self.port), self.timeout, self.source_address)
+                    (ip, self.port), per_try, self.source_address)
             except OSError as exc:
                 last = exc
                 continue
+            self._live = sock
+            self._watchdog = threading.Timer(
+                max(0.0, self._remaining()), self._expire)
+            self._watchdog.daemon = True
+            self._watchdog.start()
             self.sock = self._context.wrap_socket(
                 sock, server_hostname=self.host)
+            self._live = self.sock
             return
         raise last or OSError("no checked address to connect to")
 
+    def close(self) -> None:
+        self.cancel_watchdog()
+        super().close()
+
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, pinned_ips: list[str]):
+    def __init__(self, pinned_ips: list[str], deadline: float):
         super().__init__()
         self._pinned_ips = pinned_ips
+        self._deadline = deadline
+        self.connections: list[_PinnedHTTPSConnection] = []
+
+    def _connection(self, host: str, **kwargs: Any) -> _PinnedHTTPSConnection:
+        conn = _PinnedHTTPSConnection(
+            host, pinned_ips=self._pinned_ips, deadline=self._deadline,
+            **kwargs)
+        self.connections.append(conn)
+        return conn
 
     def https_open(self, req):
-        return self.do_open(_PinnedHTTPSConnection, req,
-                            pinned_ips=self._pinned_ips,
-                            context=self._context)
+        return self.do_open(self._connection, req, context=self._context)
+
+    def cancel_watchdogs(self) -> None:
+        for conn in self.connections:
+            conn.cancel_watchdog()
 
 
-def _opener(pinned_ips: list[str]) -> urllib.request.OpenerDirector:
+def _opener(pinned_ips: list[str], deadline: float,
+            ) -> tuple[urllib.request.OpenerDirector, _PinnedHTTPSHandler]:
     # No proxy: through a proxy the name is resolved again by the proxy,
     # which is the second lookup the pinning exists to avoid.
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _RefuseRedirect,
-        _PinnedHTTPSHandler(pinned_ips))
+    handler = _PinnedHTTPSHandler(pinned_ips, deadline)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RefuseRedirect, handler)
+    return opener, handler
 
 
 @dataclass
@@ -398,6 +474,8 @@ def send_remote_trigger(
     - No address the host resolves to (IPv4 or IPv6) may be internal.
     - The connection goes to an address that was checked; a redirect
       is not followed; environment proxies are not used.
+    - One deadline (``_REMOTE_TIMEOUT_S``) covers lookup, connect, TLS
+      and the response headers.
     """
     cfg = _load_trigger_config(workspace)
     configured_url = str(cfg.get("url", ""))
@@ -414,22 +492,35 @@ def send_remote_trigger(
     if parsed.scheme != "https":
         return TriggerResult(sent=False, error="https required")
     host = parsed.hostname or ""
-    vetted = _vetted_addresses(host) if host else []
+    deadline = time.monotonic() + _REMOTE_TIMEOUT_S
+    vetted = _vetted_addresses(host, _REMOTE_TIMEOUT_S) if host else []
     if not vetted:
+        if host and time.monotonic() >= deadline:
+            return TriggerResult(sent=False,
+                                 error=f"lookup timed out: {host}")
         return TriggerResult(sent=False, error=f"host blocked: {host}")
     body = json.dumps(payload, default=str).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if secret:
         headers["X-Delfin-Secret"] = secret
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    opener, handler = _opener(vetted, deadline)
     try:
-        with _opener(vetted).open(
-                req, timeout=_REMOTE_TIMEOUT_S) as resp:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return TriggerResult(sent=False, error="deadline exceeded")
+        with opener.open(req, timeout=remaining) as resp:
             return TriggerResult(sent=True, status_code=resp.status)
     except urllib.error.HTTPError as exc:
         return TriggerResult(sent=False, status_code=exc.code, error=str(exc))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError,
+            http.client.HTTPException, ValueError) as exc:
+        if time.monotonic() >= deadline:
+            return TriggerResult(sent=False,
+                                 error=f"deadline exceeded: {exc}")
         return TriggerResult(sent=False, error=str(exc))
+    finally:
+        handler.cancel_watchdogs()
 
 
 __all__ = [

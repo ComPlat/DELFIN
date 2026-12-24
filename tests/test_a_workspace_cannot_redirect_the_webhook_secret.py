@@ -23,6 +23,8 @@ import ipaddress
 import json
 import socket
 import ssl
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -130,10 +132,52 @@ class _FakeSock:
         self.call.raw += bytes(data)
 
     def makefile(self, mode="rb", *a, **k):
+        if self.response is _SLOW:
+            return _SlowReader(self)
         return io.BytesIO(self.response)
 
+    def shutdown(self, how=None):
+        self.closed.set()
+
     def close(self):
-        pass
+        self.closed.set()
+
+    @property
+    def closed(self):
+        ev = self.__dict__.get("_closed")
+        if ev is None:
+            ev = self.__dict__["_closed"] = threading.Event()
+        return ev
+
+
+# A server that accepts the request and sends its status line only after
+# _SLOW_AFTER seconds -- unless the socket is shut down first.
+_SLOW = object()
+_SLOW_AFTER = 1.5
+
+
+class _SlowReader(io.RawIOBase):
+    def __init__(self, sock):
+        self._sock = sock
+        self._data = None
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        if self._data is None:
+            if self._sock.closed.wait(_SLOW_AFTER):
+                raise OSError(errno.ECONNRESET, "shut down")
+            self._data = io.BytesIO(_OK)
+        n = self._data.readinto(b)
+        return n
+
+    def readline(self, size=-1):
+        if self._data is None:
+            if self._sock.closed.wait(_SLOW_AFTER):
+                raise OSError(errno.ECONNRESET, "shut down")
+            self._data = io.BytesIO(_OK)
+        return self._data.readline(size)
 
 
 class _Wire(tuple):
@@ -497,3 +541,37 @@ def test_no_reachable_address_is_reported(sent):
     assert result.sent is False
     assert calls == []
     assert sent.attempts == [_PUBLIC_V6, _PUBLIC_V4]
+
+
+
+def test_a_slow_lookup_ends_at_the_deadline(sent, monkeypatch):
+    home, calls = sent
+    monkeypatch.setattr(N, "_REMOTE_TIMEOUT_S", 0.2)
+    plain = socket.getaddrinfo
+
+    def slow(host, port, *a, **k):
+        if host == "slow-dns.example":
+            time.sleep(1.0)
+            return plain("hooks.user.example", port, *a, **k)
+        return plain(host, port, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    t0 = time.monotonic()
+    result = _REAL_SEND({"x": 1}, override_url="https://slow-dns.example/h")
+    elapsed = time.monotonic() - t0
+    assert result.sent is False
+    assert calls == []
+    assert elapsed < 0.8, elapsed
+
+
+def test_slow_response_headers_end_at_the_deadline(sent, monkeypatch):
+    """Per-operation socket timeouts restart with every byte; the request
+    as a whole still has one deadline."""
+    home, calls = sent
+    monkeypatch.setattr(N, "_REMOTE_TIMEOUT_S", 0.2)
+    sent.responses.append(_SLOW)
+    t0 = time.monotonic()
+    result = _REAL_SEND({"x": 1}, override_url="https://hooks.user.example/h")
+    elapsed = time.monotonic() - t0
+    assert result.sent is False
+    assert elapsed < 1.0, elapsed
