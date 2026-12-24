@@ -79,6 +79,7 @@ KIND_HOOKS = "hooks"
 KIND_MCP_SERVERS = "mcp_servers"
 KIND_SKILLS = "skills"
 KIND_COMMANDS = "commands"
+KIND_REMOTE_TRIGGER = "remote_trigger"
 
 _STORE_VERSION = 1
 
@@ -297,6 +298,27 @@ register_kind(Kind(
     extract=lambda raw: None,
     count=_count_commands,
     read=_read_commands,
+))
+
+# The remoteTrigger webhook target. It executes nothing, but the request
+# carries the user's ``remoteTrigger.secret`` from ``~/.delfin``, so a
+# workspace that may set the URL decides who receives that secret.
+def _extract_remote_trigger(raw: dict) -> Any:
+    obj = raw.get("remoteTrigger")
+    return obj if isinstance(obj, dict) else None
+
+
+def _count_remote_trigger(extracted: Any) -> int:
+    return 1 if isinstance(extracted, dict) and extracted else 0
+
+
+register_kind(Kind(
+    name=KIND_REMOTE_TRIGGER,
+    relative_paths=(".delfin/settings.json",),
+    noun="webhook setting",
+    grant_command="/trust grant webhook",
+    extract=_extract_remote_trigger,
+    count=_count_remote_trigger,
 ))
 
 

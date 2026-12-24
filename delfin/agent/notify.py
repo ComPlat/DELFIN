@@ -13,11 +13,16 @@ Two pieces:
         Hard restrictions mirror web_tools._check_url:
 
           * https only
-          * deny-list for localhost/RFC1918/cloud-metadata IPs
+          * every resolved address (IPv4 and IPv6) must be public:
+            no loopback, private/unique-local, link-local, reserved,
+            multicast or IPv4-mapped internal address
 
         ``url`` MUST be configured in ~/.delfin/settings.json under
         ``"remoteTrigger": {"url": "...", "secret": "..."}``. This
-        prevents the agent from blasting arbitrary URLs.
+        prevents the agent from blasting arbitrary URLs. A workspace's
+        ``.delfin/settings.json`` is read only when the user trusted it
+        (``workspace_trust`` kind ``remote_trigger``): otherwise a cloned
+        repository could point the user's secret at its own server.
 
 Both calls are fire-and-forget — they never block the agent loop
 for more than ~3 seconds and never raise.
@@ -193,6 +198,25 @@ def notification_backend() -> dict:
             "detail": f"no desktop notifier for platform {plat!r}"}
 
 
+def _is_internal_address(addr: ipaddress.IPv4Address
+                         | ipaddress.IPv6Address) -> bool:
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return (addr.is_loopback or addr.is_private or addr.is_link_local
+            or addr.is_reserved or addr.is_multicast)
+
+
+def _resolved_addresses(host: str) -> list[str]:
+    """Every address *host* resolves to, IPv4 and IPv6. Empty when it
+    does not resolve."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError, OSError):
+        return []
+    return [str(info[4][0]).split("%", 1)[0] for info in infos]
+
+
 def _is_blocked_host(host: str) -> bool:
     h = host.lower()
     for pat in _BLOCKED_HOST_PATTERNS:
@@ -200,19 +224,27 @@ def _is_blocked_host(host: str) -> bool:
             return True
     if h.endswith(".internal") or h.endswith(".local"):
         return True
-    try:
-        addr = ipaddress.ip_address(socket.gethostbyname(h))
-        if addr.is_private or addr.is_loopback or addr.is_link_local:
+    addrs = _resolved_addresses(h)
+    if not addrs:
+        # Nothing to check is nothing to send to: fail closed.
+        return True
+    for raw in addrs:
+        try:
+            if _is_internal_address(ipaddress.ip_address(raw)):
+                return True
+        except ValueError:
             return True
-    except (socket.gaierror, ValueError):
-        pass
     return False
 
 
 def _load_trigger_config(workspace: Path | None) -> dict:
     paths = [Path.home() / ".delfin" / "settings.json"]
     if workspace is not None:
-        paths.append(workspace / ".delfin" / "settings.json")
+        # The workspace layer only through the trust gate: it may replace
+        # the URL while the user's secret stays attached.
+        from . import workspace_trust as _trust
+        paths.extend(_trust.workspace_paths(
+            _trust.KIND_REMOTE_TRIGGER, workspace))
     cfg: dict[str, Any] = {}
     for p in paths:
         try:
@@ -222,6 +254,25 @@ def _load_trigger_config(workspace: Path | None) -> dict:
         if isinstance(data, dict) and isinstance(data.get("remoteTrigger"), dict):
             cfg.update(data["remoteTrigger"])
     return cfg
+
+
+def trust_this_workspace(workspace: Path | str) -> dict:
+    """Record that the USER trusts *workspace*'s remoteTrigger setting.
+
+    Called only from ``/trust grant webhook``; ``workspace_trust``
+    refuses any actor but the user.
+    """
+    from . import workspace_trust as _trust
+    return _trust.trust_workspace(
+        workspace, [_trust.KIND_REMOTE_TRIGGER], actor=_trust.ACTOR_USER)
+
+
+def untrust_this_workspace(workspace: Path | str) -> bool:
+    """Withdraw remoteTrigger trust for *workspace*.
+    ``/trust revoke webhook``."""
+    from . import workspace_trust as _trust
+    return _trust.revoke_workspace(
+        workspace, [_trust.KIND_REMOTE_TRIGGER], actor=_trust.ACTOR_USER)
 
 
 @dataclass
@@ -242,7 +293,7 @@ def send_remote_trigger(
 
     - URL must come from settings.json (or ``override_url`` for tests).
     - Scheme must be https.
-    - Host must not resolve to a private / loopback / link-local IP.
+    - No address the host resolves to (IPv4 or IPv6) may be internal.
     """
     cfg = _load_trigger_config(workspace)
     url = override_url or str(cfg.get("url", ""))
