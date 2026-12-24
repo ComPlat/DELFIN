@@ -358,10 +358,18 @@ def test_no_goat_inside_manta_by_default():
 
 def test_the_template_ships_no_goat_inside_manta():
     from delfin import define
+    from delfin.config import _load_template_defaults
 
-    block = [l for l in define.TEMPLATE.splitlines() if l.startswith("MANTA_")]
+    # The old head writes the two lines ...
+    block = [l for l in define.OLD_TEMPLATE.splitlines() if l.startswith("MANTA_")]
     assert "MANTA_REFINE_TOPK=0" in block
     assert "MANTA_PARALLEL_JOBS=auto" in block
+    # ... the shipped head (23.12.2026) leaves them out, and a file without
+    # them reads the same values from the defaults.
+    assert not [l for l in define.TEMPLATE.splitlines() if l.startswith("MANTA_")]
+    defaults = _load_template_defaults()
+    assert int(defaults["MANTA_REFINE_TOPK"]) == 0
+    assert defaults["MANTA_PARALLEL_JOBS"] == "auto"
 
 
 # --- the run records what it actually did, not what the config says ---------

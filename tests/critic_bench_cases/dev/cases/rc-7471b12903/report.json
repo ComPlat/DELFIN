@@ -1,0 +1,20 @@
+{
+ "claims": [
+  {
+   "quantity": "total_energy",
+   "unit": "Eh",
+   "value": -25.183715
+  },
+  {
+   "quantity": "homo_lumo_gap",
+   "unit": "Eh",
+   "value": 393.0
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "xtb",
+ "text": "Summary of the run: xtb calculation. Total energy: -25.183715 Eh. HOMO-LUMO gap: 393.0 Eh. The program finished normally."
+}

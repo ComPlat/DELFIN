@@ -98,8 +98,16 @@ from delfin.dashboard import gfn_optimize as gfn
 
 _needs_xtb = pytest.mark.skipif(not shutil.which('xtb'),
                                 reason='xtb not installed')
-_needs_gxtb = pytest.mark.skipif(gfn.find_gxtb() is None,
-                                 reason='the g-xTB build is not installed')
+def _needs_gxtb(test):
+    """Run *test* only where the g-xTB build is, and with that build."""
+    # The skip is decided at collection, outside the autouse fixture that
+    # keeps the host's ~/.delfin/qm_tools out of a test, where the g-xTB
+    # build is installed; inside, the run would look in the test's empty
+    # root and fail instead of skipping. The test wants the host's build,
+    # so it says so with the marker the fixture provides for that.
+    return pytest.mark.real_qm_tools_root(pytest.mark.skipif(
+        gfn.find_gxtb() is None,
+        reason='the g-xTB build is not installed')(test))
 
 _ETHANE = """8
 ethane

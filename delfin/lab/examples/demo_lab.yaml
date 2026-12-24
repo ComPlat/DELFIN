@@ -17,6 +17,7 @@ modules:
     devices:
       - id: hotplate
         driver: simulator
+        simulated: true
         model: hotplate
         stale_after_s: 5
         deadman_s: 30
@@ -34,6 +35,7 @@ modules:
             requires: "hotplate_probe.temperature < 160 degC"
       - id: stirrer
         driver: simulator
+        simulated: true
         model: stirrer
         writes:
           speed: {unit: rpm, min: 0, max: 1200, max_step: 600, level: benign}
@@ -46,6 +48,7 @@ modules:
       # proposal outside them is refused by the kernel.
       - id: reactor
         driver: simulator
+        simulated: true
         model: reactor
         stale_after_s: 5
         reads:
@@ -63,6 +66,7 @@ modules:
             requires: "stirrer.power == on and fume_hood.power == on"
       - id: fume_hood
         driver: simulator
+        simulated: true
         model: plug
         reads:
           power_w: {unit: W}
@@ -71,6 +75,7 @@ modules:
         safe_state: {power: on}
       - id: hotplate_probe
         driver: simulator
+        simulated: true
         model: sensor
         address: {follows: hotplate}
         stale_after_s: 5
@@ -78,6 +83,7 @@ modules:
           temperature: {unit: degC}
       - id: pump
         driver: simulator
+        simulated: true
         model: pump
         writes:
           flow: {unit: mL/min, min: 0, max: 10, max_step: 5, level: hazardous,
@@ -89,6 +95,7 @@ modules:
             requires: "fume_hood.power == on"
       - id: mains_bypass
         driver: simulator
+        simulated: true
         model: relay
         writes:
           power: {states: [on, off], level: forbidden}
@@ -99,6 +106,7 @@ modules:
     devices:
       - id: reader
         driver: simulator
+        simulated: true
         model: reader
         # The module has one position; the scanner declares it, so the
         # coordinator can prove this scanner is the one serving the sample
@@ -108,6 +116,7 @@ modules:
           barcode: {text: true}
       - id: uvvis
         driver: simulator
+        simulated: true
         model: analyser
         address: {position: A1}
         reads:
@@ -118,6 +127,7 @@ modules:
         safe_state: {run: idle}
       - id: lamp
         driver: simulator
+        simulated: true
         model: relay
         writes:
           power: {states: [on, off], level: benign}

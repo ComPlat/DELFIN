@@ -150,11 +150,46 @@ def _by_repo(wt, key: str, run: str):
 
 
 def test_python(wt, run: str) -> str:
-    """The interpreter the tests of worktree ``wt`` (of ``run``) run on: the
-    one ``agent.swarm.test_python_by_repo`` maps its repository to
-    (:func:`_by_repo`), else ``land.PYCI``."""
-    from . import land
-    return str(_by_repo(wt, "test_python_by_repo", run) or land.PYCI)
+    """The interpreter the tests of worktree ``wt`` (of ``run``) run on.
+
+    Three answers, in this order: an exact path ``agent.swarm.
+    test_python_by_repo`` maps the repository to (:func:`_by_repo`, the
+    operator's setting); else the ENVIRONMENT the SHIPPED default names for
+    the repository (:mod:`repo_python`: the checkout's NAME, ``sqc`` ->
+    ``sqc``, resolved on this host, configured per name by ``agent.swarm.
+    test_python_env_by_repo``); else ``land.PYCI``. A repository the shipped
+    table does not name, or one whose environment is not installed here, is
+    answered exactly as before this default existed -- no path is handed out
+    that is not there, and git is asked nothing for an unnamed repository.
+    The repository is the run's (``landcheck.operator_repo``), never one the
+    member's worktree names; an unreadable state falls back rather than
+    refusing, because the shipped default must not break a call the empty
+    mapping already answered.
+    """
+    from . import land, repo_python
+    by_path = _by_repo(wt, "test_python_by_repo", run)
+    if by_path:
+        return str(by_path)
+    from .landcheck import operator_repo
+    try:
+        where = operator_repo(run, wt)
+    except Exception:
+        return str(land.PYCI)
+    found = repo_python.python_for_repo(where, settings=land._S,
+                                        environ=os.environ)
+    if not found:
+        return str(land.PYCI)
+    # The SAME program under two names is one answer: an environment's
+    # ``bin/python`` and a run started as ``bin/python3`` are the same
+    # interpreter, and answering a different string for it would make every
+    # caller's equality check against ``land.PYCI`` (realrun.probe_python's
+    # "is this just DELFIN's own?") depend on spelling.
+    try:
+        if os.path.realpath(found) == os.path.realpath(str(land.PYCI)):
+            return str(land.PYCI)
+    except OSError:
+        pass
+    return str(found)
 
 
 #: A variable name, and the per-repository prefix every name must carry.

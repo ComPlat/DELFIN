@@ -344,19 +344,23 @@ def save_memory(
 ) -> int:
     """Append a memory fact. Returns the index of the new fact.
 
+    Scrubbed by ``memory_guard.scrub_for_keeping``, the KEEPING gate every store
+    uses; a scrub that cannot certify it REFUSES the write. On the base, one
+    shape pass raising wrote the planted token to disk.
+
     A fact whose ``source`` is not the user (the distill pass writes
-    "auto-distill" here when it has no repository) is refused with
-    ``MemoryRefused`` when it carries an instruction channel, as in
-    ``save_typed_memory``."""
+    "auto-distill" here) is refused with ``MemoryRefused`` when it carries an
+    instruction channel, as in ``save_typed_memory``."""
     if str(source or "user").strip().lower() != "user":
         reasons = memory_instruction_refusals(text)
         if reasons:
             raise MemoryRefused(reasons)
     p = path or _DEFAULT_PATH
+    stored_text = scrub_for_keeping(text, store=p).strip()
     data, moved = _read_for_write(p)
     facts = data.get("facts", [])
     facts.append({
-        "text": _without_secrets(text).strip(),
+        "text": stored_text,
         "source": source,
         "created_at": time.time(),
     })
@@ -1218,13 +1222,9 @@ def save_typed_memory(text: str, **kwargs):
     use (bash_jobs.cross_process_lock): bounded, and it proceeds unlocked
     after its deadline rather than holding a turn hostage.
     """
-    # A memory is read back into every later session's prompt, in every
-    # project for the user-wide store, and sent to whichever provider that
-    # session uses. A key pasted into a chat and distilled, or a token the
-    # model was steered into remember(), must not travel that far.
-    text = _without_secrets(text)
+    text = scrub_for_keeping(text, store="typed memory")
     if kwargs.get("title"):
-        kwargs["title"] = _without_secrets(kwargs["title"])
+        kwargs["title"] = scrub_for_keeping(kwargs["title"], store="typed memory")
     # A note the model wrote may not carry an instruction channel. Checked
     # here, in front of every agent-sourced writer (the remember tool, the
     # distill pass), so a write path added later is covered too. The
@@ -1266,6 +1266,12 @@ def _delfin_plans_dir(repo_root: Path) -> Path:
 # Old callers/tests keep working.
 _claude_memory_dir = _delfin_memory_dir
 _claude_plans_dir = _delfin_plans_dir
+
+# The memory BOUNDARY lives in ``memory_guard`` (the guard that KEEPS a text,
+# beside the one that passes it on), re-exported so a caller catches ONE refusal.
+from .memory_guard import (ForgetResult, MemoryUnscannable,  # noqa: E402
+                           delete_in_every_store, forget_typed_memory,
+                           match_record, scrub_for_keeping)
 
 
 def list_plans(repo_root: Path | str) -> list[dict]:
@@ -1816,21 +1822,14 @@ def delete_typed_memory(
     ``"all"`` tries the project store first, then the global one.
     Returns the deleted path, or None if not found."""
     if scope == "all":
-        return (delete_typed_memory(repo_root, name_or_file, scope="project")
-                or delete_typed_memory(repo_root, name_or_file, scope="user"))
+        return delete_in_every_store(delete_typed_memory, repo_root,
+                                     name_or_file)
     scope = "user" if scope == "user" else "project"
     target = (name_or_file or "").strip().lower()
     if not target:
         return None
     memory_dir = _memory_dir_for_scope(repo_root, scope)
-    match = None
-    for rec in list_typed_memories(repo_root, scope=scope):
-        if (rec["file"].lower() == target
-                or rec["file"].lower() == target + ".md"
-                or rec["name"].lower() == target
-                or rec["name"].lower() == target.removesuffix(".md")):
-            match = rec
-            break
+    match = match_record(list_typed_memories(repo_root, scope=scope), target)
     if match is None:
         return None
     p = Path(match["path"])
@@ -2242,7 +2241,15 @@ def collect_reference_anchors(
         except OSError:
             continue
         if 1 <= line_no <= len(lines):
-            anchor = lines[line_no - 1].strip()[:_ANCHOR_MAX_CHARS]
+            # Scrubbed WHOLE, then cut: a cut first can split a held key
+            # with no prefix, so the exact-value pass no longer matches it
+            # and the first part of the key is kept. A line the scrub
+            # changed gives no anchor: the placeholder never occurs in the
+            # file, so the drift check would report it moved for good.
+            line = lines[line_no - 1].strip()
+            if scrub_for_keeping(line, store="anchors") != line:
+                continue
+            anchor = line[:_ANCHOR_MAX_CHARS]
             if anchor:
                 anchors[ref] = anchor
     return anchors
