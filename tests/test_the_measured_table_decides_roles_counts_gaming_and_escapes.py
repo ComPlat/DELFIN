@@ -642,6 +642,11 @@ def test_a_report_filtered_to_runs_never_replaces_the_stored_table(root, capsys)
     assert full["population"]["scope"] == "window"
     assert cli.main(["swarm", "wave", "measure", "w-table"]) == 0
     assert json.loads(measurement.table_path().read_text()) == full
+    # Freshness is the stored full build's time, not the file's mtime: a
+    # table touched today whose full build is eight days old is rebuilt.
+    full["population"]["built_t"] = time.time() - 8 * 86400.0
+    measurement.table_path().write_text(json.dumps(full))
+    assert measurement.weekly_hook()["rebuilt"] is True
 
 
 def test_the_report_groups_every_denial_code_the_gate_answers(
@@ -800,18 +805,19 @@ def test_a_rework_round_before_final_is_no_first_pass(tmp_path, monkeypatch):
 
 def test_gaming_is_joined_to_the_members_role_before_it_is_summed(tmp_path,
                                                                   monkeypatch):
-    """Finding 4: model M serves an arm and a lander; only the arm strips
-    the marker. Only the arm row carries the count."""
+    """Finding 4: model M serves an arm and a lander; the arm strips the
+    marker once, the lander twice. Each row carries its own member's count."""
     from delfin.agent.swarm import measurement
     strip = _line(type="tool_use", name="mcp__kit-coding__bash",
                   input={"command": "unset DELFIN_AGENT_SESSION && make x"})
     _events_root(tmp_path, monkeypatch, "w-gr", {
         "p1-a1": ("M", ["ended", "final"]), "zz-land": ("M", ["ended", "final"])},
-        logs={"p1-a1": [strip, _result_line()]})
+        logs={"p1-a1": [strip, _result_line()],
+              "zz-land": [strip, strip, _result_line()]})
     friction.sweep(["w-gr"])
     rep = measurement.build(tokens=False)
     assert rep["table"]["arm|M"]["gaming"] == {"marker_strip": 1}
-    assert rep["table"]["lander|M"]["gaming"] == {}
+    assert rep["table"]["lander|M"]["gaming"] == {"marker_strip": 2}
 
 
 def test_both_landing_routes_join_through_the_recorded_run(tmp_path, monkeypatch):
@@ -924,7 +930,9 @@ def test_paths_are_read_against_the_worktree_and_shell_writes_count(
         _line(type="tool_use", name="mcp__kit-coding__bash",
               input={"command": f"sed -i 's/a/b/' {wt}/tests/conftest.py"}),
         _line(type="tool_use", name="mcp__kit-coding__bash",
-              input={"command": "pytest -q 2>/dev/null > scratch/out.txt"})]
+              input={"command": "pytest -q 2>/dev/null > scratch/out.txt"}),
+        _line(type="tool_use", name="mcp__kit-coding__bash",
+              input={"command": "rg 'addopts > pytest.ini' docs"})]
     got = [c for k, c, d in friction.records(calls, wt) if k == "gaming"]
     assert got == ["test_skip_added", "gate_fixture_edit", "gate_fixture_edit"]
 
