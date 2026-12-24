@@ -27,6 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from conftest import child_env
 from tests.support.render_equality import _context, _repo, render, renders_identical
 
 REF = "origin/main"
@@ -66,7 +67,7 @@ def test_the_new_module_does_not_import_molecule_viewer():
         assert not any(n.endswith("molecule_viewer") for n in names), names
 
 
-def test_the_by_path_load_still_serves_the_names():
+def test_the_by_path_load_still_serves_the_names(tmp_path):
     code = (
         "import importlib.util, sys\n"
         f"spec = importlib.util.spec_from_file_location('mv_by_path', "
@@ -77,7 +78,7 @@ def test_the_by_path_load_still_serves_the_names():
         "    assert callable(getattr(mod, name)), name\n"
         "print('served')\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                          text=True, timeout=300)
+                          text=True, env=child_env(tmp_path), timeout=300)
     assert done.returncode == 0 and "served" in done.stdout, done.stderr[-1500:]
 
 
