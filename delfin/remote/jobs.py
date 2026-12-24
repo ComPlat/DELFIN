@@ -651,15 +651,14 @@ def _pending_locked(write: bool = True):
             kept = {}
         yield kept
         if write:
-            fd2, tmp = tempfile.mkstemp(prefix=".remote_pending-", dir=str(path.parent))
-            try:
-                with os.fdopen(fd2, "w", encoding="utf-8") as fh:
-                    json.dump(kept, fh, indent=1, sort_keys=True)
-                os.replace(tmp, path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
-                raise
+            from delfin.agent import state_file as _sf
+            # indent 1 + sort_keys + json.dump's default ensure_ascii: this
+            # file's on-disk shape. mode_best_effort: mkstemp already sets
+            # 0600 and this fork never chmodded, so a filesystem refusing
+            # chmod must not lose the kept batch. The flock above is what
+            # makes the read-modify-write atomic against another writer.
+            _sf.write_json_atomic(path, kept, indent=1, sort_keys=True,
+                                  mode_best_effort=True, ensure_ascii=True)
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

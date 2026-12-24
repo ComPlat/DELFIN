@@ -153,20 +153,20 @@ class Sessions:
         if self.path is None:
             return
         now = self.clock()
-        tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}")
         try:
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self._live, handle)
-            os.replace(str(tmp), str(self.path))
+            from delfin.agent import state_file as _sf
+            # The keeper's mkstemp is O_CREAT|O_EXCL with a random name and
+            # 0600 from creation -- the same symlink resistance this got
+            # from O_NOFOLLOW (an O_EXCL open refuses an existing symlink
+            # without following it). json.dump's own defaults (compact,
+            # ensure_ascii True) reproduce what this wrote;
+            # mode_best_effort: this never chmodded after creation, so a
+            # filesystem that refuses chmod must not lose the logins.
+            _sf.write_json_atomic(self.path, self._live, indent=None,
+                                  mode_best_effort=True, ensure_ascii=True)
             self._saved_at = now
             self._write_failed = False
         except OSError as exc:
-            try:
-                os.unlink(str(tmp))
-            except OSError:
-                pass
             if not self._write_failed and self.log is not None:
                 self.log.warning(
                     "[delfin] dashboard logins are kept in memory only "

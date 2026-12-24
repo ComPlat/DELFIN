@@ -710,15 +710,13 @@ def _load_for_write() -> tuple[dict, Path | None]:
 def _save(state: dict) -> None:
     path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".remote_watch-", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, indent=1, sort_keys=True)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    from delfin.agent import state_file as _sf
+    # indent 1 + sort_keys + json.dump's default ensure_ascii: this store's
+    # on-disk shape. mode_best_effort: mkstemp already sets 0600, and this
+    # fork never chmodded, so a filesystem refusing chmod must not lose the
+    # watch state.
+    _sf.write_json_atomic(path, state, indent=1, sort_keys=True,
+                          mode_best_effort=True, ensure_ascii=True)
 
 
 @contextlib.contextmanager

@@ -145,7 +145,10 @@ def write_json_atomic(path: str | Path, data: Any, *,
                       default: Any = None, sort_keys: bool = False,
                       newline: bool = False, fsync_dir: bool = False,
                       chmod_after: int | None = None,
-                      ensure_ascii: bool = False) -> None:
+                      preserve_mode: bool = False,
+                      mode_best_effort: bool = False,
+                      require_existing: bool = False,
+                      ensure_ascii: bool = False) -> bool:
     """Write *data* as JSON so the file is never seen half-written.
 
     A temporary file in the same directory, then a rename: a reader
@@ -179,7 +182,13 @@ def write_json_atomic(path: str | Path, data: Any, *,
       ``ä``, so a reader that decodes with the locale still reads the file
       (13 of the migrated writers, review of #1114);
     * *fsync_dir* makes the rename itself durable, for a caller whose
-      readers are on another host sharing the home directory.
+      readers are on another host sharing the home directory;
+    * *preserve_mode*, *mode_best_effort* and *require_existing* are
+      passed through to ``write_bytes_atomic``: a restored file keeps its
+      permission bits, a caller whose mode is only belt-and-braces over
+      what ``mkstemp`` already set survives a filesystem that refuses
+      chmod, and a renewed record is left dropped when another process
+      dropped it while this one was being written.
 
     The temporary name is unique per call (``mkstemp``) and it is removed
     if the write fails. The fixed ``<name>.tmp`` this used before is not:
@@ -192,24 +201,67 @@ def write_json_atomic(path: str | Path, data: Any, *,
     payload = (json.dumps(data, indent=indent, ensure_ascii=ensure_ascii,
                           default=default, sort_keys=sort_keys)
                + ("\n" if newline else "")).encode("utf-8")
-    write_bytes_atomic(path, payload, mode=mode, fsync_dir=fsync_dir,
-                       chmod_after=chmod_after)
+    return write_bytes_atomic(path, payload, mode=mode, fsync_dir=fsync_dir,
+                              chmod_after=chmod_after,
+                              preserve_mode=preserve_mode,
+                              mode_best_effort=mode_best_effort,
+                              require_existing=require_existing)
 
 
 def write_bytes_atomic(path: str | Path, payload: bytes, *,
                        mode: int = 0o600, fsync_dir: bool = False,
-                       chmod_after: int | None = None) -> None:
+                       chmod_after: int | None = None,
+                       preserve_mode: bool = False,
+                       mode_best_effort: bool = False,
+                       require_existing: bool = False) -> bool:
     """Write *payload* so a reader sees the old file or the new one, never
-    a part. The one temp-file-then-rename in the code base:
-    ``write_json_atomic`` encodes and calls this, and a writer of other
-    bytes (a served script, a text file) calls it directly."""
+    a part: a temporary file in the same directory (``mkstemp``, unique per
+    call), then ``os.replace``. This is the keeper of that mechanism --
+    the writers that used to hand-roll it here and in the dashboard call
+    this. Two helpers keep their own shape on purpose and are not
+    renamings of this one: ``state_paths.write_text_atomic`` writes text
+    under the state root, and ``spreadsheet_view.write_text_atomic``
+    shares the name but takes a ``newline`` argument for spreadsheet
+    files; both are separate mechanisms the duplication audit recorded.
+
+    *preserve_mode* copies the DESTINATION's current permission bits onto
+    the temporary file before the rename, so a caller restoring a user
+    file does not silently turn it 0600; a destination that does not
+    exist yet keeps *mode*. *require_existing* renames only while the
+    destination still exists: a caller renewing a record another process
+    may have dropped in the meantime must leave it dropped, and gets
+    False instead of a file it never meant to create. *mode_best_effort*
+    tolerates a chmod that raises: for a caller whose mode duplicates what
+    ``mkstemp`` already set at creation, a filesystem that refuses chmod
+    must still get its record, while for the default the chmod staying
+    fatal is what guarantees the store is never briefly left wider.
+    The return is True
+    when the rename happened, False when *require_existing* skipped it.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    keep_mode: int | None = None
+    if preserve_mode:
+        try:
+            keep_mode = os.stat(p).st_mode & 0o7777
+        except OSError:
+            keep_mode = None
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp",
                                     dir=str(p.parent))
     tmp = Path(tmp_name)
     try:
-        os.chmod(tmp, mode)
+        if keep_mode is not None:
+            try:
+                os.chmod(tmp, keep_mode)
+            except OSError:
+                pass
+        elif mode_best_effort:
+            try:
+                os.chmod(tmp, mode)
+            except OSError:
+                pass
+        else:
+            os.chmod(tmp, mode)
         view = memoryview(payload)
         while view:
             written = os.write(fd, view)
@@ -221,6 +273,9 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
         raise
     os.close(fd)
     try:
+        if require_existing and not p.exists():
+            _unlink_quietly(tmp)
+            return False
         os.replace(tmp, p)
     except BaseException:
         _unlink_quietly(tmp)
@@ -232,6 +287,7 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
             pass
     if fsync_dir:
         _fsync_dir(p.parent)
+    return True
 
 
 def copytree_atomic(src: str | Path, dst: str | Path) -> None:

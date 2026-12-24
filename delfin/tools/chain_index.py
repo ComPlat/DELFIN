@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -191,19 +189,12 @@ def _rewrite(path: Path, new_entries: List[Dict[str, Any]]) -> None:
     payload = "".join(
         json.dumps(e, sort_keys=True) + "\n" for e in kept
     )
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".chain_index.", suffix=".tmp", dir=str(path.parent)
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    # JSONL, not one JSON document, so the bytes keeper rather than the
+    # JSON one. fsync of the payload, temp-file-then-rename and the
+    # crash-clean temp are what this did by hand; mode_best_effort because
+    # mkstemp already sets 0600 and this writer never chmodded.
+    from delfin.agent.state_file import write_bytes_atomic
+    write_bytes_atomic(path, payload.encode("utf-8"), mode_best_effort=True)
 
 
 __all__ = ["INDEX_FILENAME", "MAX_ENTRIES", "index_path", "record", "load"]

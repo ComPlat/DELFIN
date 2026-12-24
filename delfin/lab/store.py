@@ -116,6 +116,13 @@ def pid_alive(pid: int) -> bool:
 
 
 def _write_atomic(path: Path, data: dict) -> None:
+    """Whole-file write: compact JSON, sort_keys, 0600.
+
+    Deliberately NOT the keeper (``delfin.agent.state_file``): the lab
+    safety kernel must keep working when ``delfin.agent`` cannot be
+    imported at all (pinned by
+    ``test_the_operator_sees_every_lab_module_and_stops_them.py``), so
+    this store keeps its own temp-file-then-rename."""
     fd, tmp = tempfile.mkstemp(prefix=".state-", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
