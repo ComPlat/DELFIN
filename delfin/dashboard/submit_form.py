@@ -365,15 +365,21 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
     nothing waits on an OCCUPIER tree, every other module off
     (:data:`MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION`), and the optimiser it
     names -- GOAT unless it names CREST. A site that keeps its own
-    ``only_GOAT.txt`` keeps it: that file is the base, and the field's charge, solvent, converter and
-    global-optimisation keys are carried into it where the field sets them.
+    ``only_GOAT.txt`` keeps it: that file is the base, and the field's
+    charge, solvent, converter and global-optimisation keys are carried into
+    it where the person set them. A value the untouched GOAT field already
+    holds (its AUTO builder, its CPCM) is nobody's choice and leaves the
+    site's own; so is a value only the completion adds, which is why the
+    caller hands the field here, not the completed text.
     """
     text = str(control_text or "")
     if site_template:
         base = str(site_template)
+        untouched = calculation_templates()["goat"]
         for key in _CARRIED_INTO_A_SITE_TEMPLATE:
-            value = _value_of(text, key)
-            if value and not _is_a_choice_list(value):
+            value = (_value_of(text, key) or "").strip()
+            if (value and not _is_a_choice_list(value)
+                    and value != (_value_of(untouched, key) or "").strip()):
                 base = set_control_value(base, key, value)
         return base
     named = (_value_of(text, "global_optimizer") or "").strip().upper()
@@ -406,13 +412,15 @@ def control_as_submitted(calculation: str, field_text: str,
                          site_goat_template: Callable[[], Optional[str]] = lambda: None) -> str:
     """The CONTROL a job of *calculation* gets from the field, before the
     input and the resources go in: the field completed (completed_for_the_run),
-    a global optimisation only rewritten (only_global_optimisation, a site's
-    only_GOAT.txt -- *site_goat_template()* -- as its base), and a
-    thermodynamics run with the stability constant on, whatever the CONTROL
-    says. Every other entry is sent as completed."""
+    a global optimisation only rewritten (only_global_optimisation; a site's
+    only_GOAT.txt -- *site_goat_template()* -- as its base takes what the
+    person set in the field), and a thermodynamics run with the stability
+    constant on, whatever the CONTROL says. Every other entry is sent as
+    completed."""
     text = completed_for_the_run(calculation, field_text)
     if calculation == "goat":
-        text = only_global_optimisation(text, site_goat_template())
+        site = site_goat_template()
+        text = only_global_optimisation(field_text if site else text, site)
     elif calculation == "thermodynamics":
         text = _with_the_stability_constant_on(text)
     return text
