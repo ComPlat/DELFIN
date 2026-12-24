@@ -327,19 +327,30 @@ def test_a_redirect_does_not_carry_the_secret_anywhere(sent):
 def test_the_connection_goes_to_the_address_that_was_checked(
         sent, monkeypatch):
     """DNS rebinding: the name answers a public address when it is checked
-    and loopback when the connection resolves it again."""
+    and loopback when the connection resolves it again. One answer
+    sequence serves both resolver calls, so the test holds whichever one
+    the check uses."""
     home, calls = sent
-    answers = iter([[_PUBLIC_V4], ["127.0.0.1"]])
-    plain = socket.getaddrinfo
+    answers = iter([_PUBLIC_V4])
+    plain_gai = socket.getaddrinfo
+    plain_ghbn = socket.gethostbyname
 
-    def rebinding(host, port, *a, **k):
+    def next_answer() -> str:
+        return next(answers, "127.0.0.1")
+
+    def rebinding_gai(host, port, *a, **k):
         if host == "rebind.example":
-            ip = next(answers, ["127.0.0.1"])[0]
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
-                     (ip, port or 0))]
-        return plain(host, port, *a, **k)
+                     (next_answer(), port or 0))]
+        return plain_gai(host, port, *a, **k)
 
-    monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+    def rebinding_ghbn(host):
+        if host == "rebind.example":
+            return next_answer()
+        return plain_ghbn(host)
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding_gai)
+    monkeypatch.setattr(socket, "gethostbyname", rebinding_ghbn)
 
     result = _REAL_SEND({"x": 1}, override_url="https://rebind.example/hook",
                         override_secret=_SECRET)
