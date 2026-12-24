@@ -57,24 +57,50 @@ def arm_failure_table(summary: dict):
     return table_from_dict(summary["failure_table"])
 
 
-def comparison_halt_findings(ei: dict, rnd: dict, spec_dir: Path) -> list:
+def comparison_halt_findings(ei: dict, rnd: dict, ei_spec: Path,
+                             rnd_spec: Path) -> list:
     """The stop-and-investigate gate's verdict for the two-arm demo.
 
-    Each strategy folder's CAMPAIGN.json declares its own thresholds
-    (``halt_thresholds``; operational, not scientific); the comparison
-    checks BOTH arms' tables against them, including the between-arm
-    difference in any declared stratum — if one arm lost far more
-    candidates to infrastructure than the other, the EI-vs-random
-    verdict is not about the acquisition at all.
+    Each strategy folder's CAMPAIGN.json declares its OWN thresholds
+    (``halt_thresholds``; operational, not scientific), so each arm is
+    checked against the limits it declared: reading one folder's block
+    and applying it to both arms let the arm with the stricter
+    declaration exceed its own limit and still pass, which is the one
+    thing a pre-declared gate exists to prevent.
+
+    The between-arm difference is a statement about the PAIR, so it is
+    checked once against the stricter of the two declarations — if one
+    arm lost far more candidates to infrastructure than the other, the
+    EI-vs-random verdict is not about the acquisition at all.
     """
     import json
     from delfin.agent.campaign_failures import (
         HaltThresholds, halt_findings)
-    thresholds = HaltThresholds.from_manifest(
-        json.loads((spec_dir / "CAMPAIGN.json").read_text()).get(
-            "halt_thresholds"))
-    return halt_findings([arm_failure_table(ei), arm_failure_table(rnd)],
-                         thresholds)
+
+    def _declared(spec: Path) -> HaltThresholds:
+        return HaltThresholds.from_manifest(
+            json.loads((spec / "CAMPAIGN.json").read_text()).get(
+                "halt_thresholds"))
+
+    ei_limits = _declared(Path(ei_spec))
+    rnd_limits = _declared(Path(rnd_spec))
+    ei_table = arm_failure_table(ei)
+    rnd_table = arm_failure_table(rnd)
+    findings = list(halt_findings([ei_table], ei_limits))
+    findings += list(halt_findings([rnd_table], rnd_limits))
+    # The strictest declaration of the pair for the between-arm check: a
+    # smaller difference limit and a smaller population bar both mean
+    # "check more", and the pair is held to whichever arm asked for more.
+    strict = HaltThresholds(
+        max_unscorable_fraction=min(ei_limits.max_unscorable_fraction,
+                                    rnd_limits.max_unscorable_fraction),
+        max_arm_difference=min(ei_limits.max_arm_difference,
+                               rnd_limits.max_arm_difference),
+        min_population=min(ei_limits.min_population,
+                           rnd_limits.min_population))
+    findings += [f for f in halt_findings([ei_table, rnd_table], strict)
+                 if f.get("threshold") == "max_arm_difference"]
+    return findings
 
 
 def main() -> int:
@@ -156,6 +182,7 @@ def main() -> int:
     # it says they must not be read as a comparison yet, and the exit code
     # says so too.
     findings = comparison_halt_findings(ei, rnd,
+                                        work_root / "campaign_ei",
                                         work_root / "campaign_random")
     report["halt_findings"] = findings
     if findings:

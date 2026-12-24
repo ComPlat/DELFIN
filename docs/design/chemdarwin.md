@@ -88,10 +88,15 @@ evidence contract, declared once, in full.
   measured 2026-12-23, each naming its field): the molecules the search
   starts from are `comparison.initial_candidates`, the operators it may use
   are `comparison.operators`, the run's `--seed` must be one of
-  `comparison.random_seeds`, and `measurement.method_version` together with
-  `objective.formula` must name the measurement the oracle performs — so
-  `--oracle qed` under a manifest declaring `xtb-6.7.1/gfn2` and
-  `-homo_lumo_gap_ev` is refused instead of recorded. What is NOT bound is
+  `comparison.random_seeds`, and `objective.formula` itself must name the
+  measurement the oracle performs — so `--oracle qed` under a formula of
+  `-homo_lumo_gap_ev` is refused instead of recorded even when
+  `measurement.method_version` names QED (reading the two fields as one
+  string let the formula declare a different measurement, found
+  2026-12-24). `objective.direction` and the formula's sign must agree
+  with what the engine does — it keeps the HIGHEST score the oracle
+  returns, so `maximize` on `qed` or `minimize` on `-qed`, never
+  `minimize` on `qed`. What is NOT bound is
   said in `run_mismatches`: the prose declarations (pruning, aggregation,
   audit protocol) have no machine-readable counterpart in a run record, and
   the budget section declares its accounting in words rather than a number,
@@ -169,6 +174,10 @@ finished one.
 `delfin/chemdarwin/evidence.py` writes `DIR/evidence/` beside every run:
 one directory per occupied cell with `candidate.json`, the coordinates, the
 conformer outcomes and the raw output, plus a `manifest.json` over the run.
+Every elite on the map gets that directory, not the run's best alone — the
+manifest's `cells` names one record per occupied cell, and
+`read_candidate_evidence` opens each of them (measured 2026-12-24 on a
+seven-cell archive run: seven directories, seven records that read back).
 Four rules keep it a record rather than a claim (all four were broken and
 measured on 2026-12-23):
 

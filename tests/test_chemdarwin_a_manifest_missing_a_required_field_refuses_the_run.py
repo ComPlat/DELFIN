@@ -69,7 +69,11 @@ BASE = {
         "nature": "measured",
         "proxies": [],
         "units": "dimensionless",
-        "direction": "minimize",
+        # QED: the engine keeps the highest score the oracle returns, so
+        # the declared direction on the plain quantity is "maximize". This
+        # fixture declared "minimize qed" -- a run searching for the worst
+        # molecule it measured -- and nothing checked the pair.
+        "direction": "maximize",
         "constraints": ["soluble_in_water"],
         "normalisation": "z-score over the training set",
     },
@@ -291,9 +295,13 @@ def test_both_directions_validate_and_an_unknown_one_refuses(tmp_path,
     from _DIRECTIONS refuses the maximize manifest below; dropping the
     membership check lets a nonsense direction through.
     """
-    for direction in ("minimize", "maximize"):
+    # The formula carries the sign the direction needs: the run maximises
+    # what the oracle returns, so "minimize" is only declarable on the
+    # negated quantity. Both pairs are honest declarations of the same run.
+    for direction, formula in (("minimize", "-qed"), ("maximize", "qed")):
         manifest = valid_manifest()
         manifest["objective"]["direction"] = direction
+        manifest["objective"]["formula"] = formula
         rc, out_dir = _drive(tmp_path, manifest,
                              out=f"run-{direction}")
         captured = capsys.readouterr()

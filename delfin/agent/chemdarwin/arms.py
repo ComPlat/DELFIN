@@ -77,6 +77,24 @@ from .benchmark import EvaluationFailed, run_arm
 _QED_MEMO: dict[str, tuple[float, int]] = {}
 _QED_MEMO_LIMIT = 50000
 
+#: How many times the descriptors were really computed (QED ran on a
+#: molecule), as opposed to answered from the memo. A list so the counter
+#: can be read and reset without a global statement in every reader.
+_QED_COMPUTED = [0]
+
+
+def reset_descriptor_memo() -> None:
+    """Empty the descriptor memo and zero its computation counter.
+
+    A domain is built per (arm, seed) so that run order cannot shift cache
+    hits between arms -- but the memo sat module-wide, so the SECOND arm
+    to see a molecule got its descriptors free while still counting a
+    physical evaluation for them. Every fresh domain starts from an empty
+    memo, which is what made that promise true again.
+    """
+    _QED_MEMO.clear()
+    _QED_COMPUTED[0] = 0
+
 __all__ = [
     "ARCHIVE_ABLATION",
     "ARCHIVE_DRIVEN",
@@ -158,6 +176,7 @@ def _qed_and_atoms(smiles: str) -> tuple[float, int]:
     if mol is None:
         raise EvaluationFailed(f"{smiles!r} is not a molecule")
     answer = (float(QED.qed(mol)), mol.GetNumHeavyAtoms())
+    _QED_COMPUTED[0] += 1
     if len(_QED_MEMO) < _QED_MEMO_LIMIT:
         _QED_MEMO[smiles] = answer
     return answer
@@ -221,6 +240,11 @@ class MoleculeDomain:
         self.same_initialisation = bool(same_initialisation)
         self.physical_evaluations = 0
         self._cache: dict[str, Optional[float]] = {}
+        # One domain per (arm, seed) run, so the descriptor memo starts
+        # empty here: otherwise the arm that runs second reads the first
+        # arm's descriptors out of the memo and reports physical work it
+        # never performed.
+        reset_descriptor_memo()
 
     def initial(self, rng: random.Random) -> str:
         if self.same_initialisation:
@@ -265,6 +289,18 @@ class MoleculeDomain:
         value = self._measure(smiles)
         self._cache[smiles] = value
         return value
+
+    @property
+    def descriptor_computations(self) -> int:
+        """How many times the descriptors were really computed in this run.
+
+        physical_evaluations counts the molecules this domain measured for
+        the first time; this counts the QED computations those measurements
+        caused. The first is never smaller than the second (an unparseable
+        SMILES is a miss that computes nothing), and the two together say
+        what "real work" means without either standing in for the other.
+        """
+        return _QED_COMPUTED[0]
 
     def valid(self, smiles: str) -> bool:
         """Whether *smiles* passes the shared validity filter.

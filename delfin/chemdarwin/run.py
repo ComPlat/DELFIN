@@ -354,6 +354,12 @@ class Run:
             except OracleUnavailable as exc:
                 # This machine (or the policy) cannot measure anything: not a
                 # verdict on the operators, so it is not "no valid offspring".
+                partial = getattr(exc, "partial_generation", None)
+                if partial is not None:
+                    # Children measured before the oracle went away stay in
+                    # the population, so their lineage is kept too.
+                    partial["retries_used"] = attempts - 1
+                    self.generations.append(partial)
                 self.failures.append({"smiles": "", "stage": "oracle",
                                       "reason": str(exc)})
                 self.stopped = "oracle_unavailable"
@@ -417,7 +423,12 @@ class Run:
         copies of one molecule.
         """
         if not self.population:
-            return [], 0, []
+            # Four values, like every other return here: unpacking three
+            # into four raised ValueError out of execute() for a run whose
+            # seeds all failed to measure -- the one case this branch
+            # exists for, and the record it should have written says
+            # no_valid_offspring.
+            return [], 0, [], {}
         # Two different numbers, which the base conflated: how many parents a
         # generation selects, and how many proposals it attempts.
         # ``parents_per_generation`` had no reader before this.
@@ -522,10 +533,22 @@ class Run:
                           bred_from: dict[str, list[str]]) -> dict:
         scored: list[dict] = []
         calls_before = self.oracle.used
+        # An oracle that becomes unavailable part-way through the
+        # generation does not undo the children already measured: they are
+        # in the population and one of them can win the run. Dropping the
+        # generation record dropped their LINEAGE with it, and the evidence
+        # then reported the winner with no parents and guessed a seed. The
+        # partial record travels on the exception, and execute() keeps it.
+        unavailable: OracleUnavailable | None = None
         for child in children:
             if self.oracle.exhausted:
                 break
-            if self._evaluate(child):
+            try:
+                measured = self._evaluate(child)
+            except OracleUnavailable as exc:
+                unavailable = exc
+                break
+            if measured:
                 scored.append({
                     "smiles": child.smiles,
                     "provenance": list(child.provenance),
@@ -536,7 +559,7 @@ class Run:
                 })
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
         best = self.population[0] if self.population else None
-        return {
+        record = {
             "index": index,
             "children_proposed": proposed,
             "children_valid": len(children),
@@ -548,6 +571,11 @@ class Run:
             # evidence reads back. Empty for the seed population alone.
             "parents": parents,
         }
+        if unavailable is not None:
+            record["stopped"] = "oracle unavailable part-way"
+            unavailable.partial_generation = record
+            raise unavailable
+        return record
 
     def _evaluate(self, candidate: Candidate) -> bool:
         """Score *candidate* into the population. False when it failed."""

@@ -325,7 +325,8 @@ def test_the_two_arm_demo_comparison_halts_on_a_one_sided_failure_rate(
     holder["gaps"] = {i: (None if i < 3 else 2.0 + 0.1 * i)
                       for i in range(12)}
     rnd = run_demo._run_strategy(tmp_path, "random")
-    findings = run_demo.comparison_halt_findings(ei, rnd, folders["random"])
+    findings = run_demo.comparison_halt_findings(ei, rnd, folders["ei"],
+                                                 folders["random"])
     assert any(f["threshold"] == "max_arm_difference" for f in findings), \
         findings
 

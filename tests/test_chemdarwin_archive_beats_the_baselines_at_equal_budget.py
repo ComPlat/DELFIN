@@ -163,8 +163,10 @@ def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
 
     The baseline the package's text names -- a walk that takes whatever it
     measures, uphill or not -- told apart from the greedy climb above.
-    Measured at budget 48: it covers 3 cells at each of the three seeds and
-    stops itself after 4 calls, the climb after 5.
+    Measured at budget 48, with the dead-end redraw below: it measures 6,
+    6 and 7 molecules at seeds 1, 2 and 3 and covers 3, 3 and 4 cells;
+    the climb stops after 5 calls on 3 cells. Before the redraw it
+    measured the four seeds and nothing else at every seed.
     """
     rng = random.Random(seed)
     oracle = BudgetedOracle(get_oracle("qed"), budget)
@@ -177,7 +179,15 @@ def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
         except OracleFailure:
             continue
     names = sorted(["crossover:biaryl", "mutation:oh_to_nh2"])
-    current = sorted(scored)[0] if scored else None
+    # Where the walk starts, and what it does at a dead end. Taking the
+    # alphabetically first seed started it at CC(=O)O -- acetic acid
+    # matches neither shipped rule (no sp3 C-OH, no aromatic CH), so every
+    # proposal failed at every RNG seed and the "walk" measured its four
+    # seeds and stopped. A walk that cannot step from where it stands
+    # re-draws its position among the molecules it has measured, and stops
+    # only when none of them can take a step.
+    current = rng.choice(sorted(scored)) if scored else None
+    stuck: set[str] = set()
     while not oracle.exhausted and current is not None:
         adopted = False
         for _ in range(redraw_cap):
@@ -207,7 +217,11 @@ def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
             adopted = True
             break
         if not adopted:
-            break
+            stuck.add(current)
+            elsewhere = [s for s in sorted(scored) if s not in stuck]
+            if not elsewhere:
+                break
+            current = rng.choice(elsewhere)
     return scored, oracle.used
 
 
@@ -226,9 +240,9 @@ def test_the_archive_illuminates_more_cells_at_the_same_ceiling(seed):
             and wk_used <= budget and cl_used <= budget)
     # Coverage: the operational meaning of the package. Measured at budget
     # 48: the archive reaches 7 cells on 22-36 calls, the GA 5 (seed 1) or
-    # 3, and both baselines 3 cells -- the walk stopping itself after 4
-    # calls and the climb after 5. The baselines' spend is part of the
-    # result and is asserted below, not hidden.
+    # 3, the walk 3, 3 and 4 cells on 6-7 calls, and the climb 3 cells on
+    # 5. The baselines' spend is part of the result and is asserted below,
+    # not hidden.
     assert ar_occ > ga_occ, (
         f"seed {seed}: archive {ar_occ} cells, GA {ga_occ} -- not a win; "
         f"spends {ar_used} vs {ga_used} calls")
@@ -275,13 +289,16 @@ def test_the_coverage_win_survives_an_exactly_equal_call_count():
             f"{ar_occ} < GA's {ga_occ}")
         leads += ar_occ > ga_occ
         ties += ar_occ == ga_occ
-    # What the loop above asserted per seed is the claim: at exactly the
-    # GA's own spend the archive never covers less. The tally is reported,
-    # not asserted into a tautology -- "ties == 3 or leads >= 1" followed
-    # from the per-seed assertions and could never fail.
-    assert leads + ties == len(SEED_TRIO), (
-        f"every seed must land in exactly one of the two outcomes: "
-        f"{leads} leads, {ties} ties over {len(SEED_TRIO)} seeds")
+    # The measured outcome, pinned: at exactly the GA's own spend the
+    # archive TIES at all three seeds and leads at none. Counting the two
+    # outcomes and asserting they add up to three could not fail -- each
+    # seed increments exactly one of them after the assertion above, so
+    # the sum was a tautology dressed as a completeness check. These two
+    # numbers fail if the archive starts leading (the claim would then be
+    # stronger than the text says) or if a seed stops tying.
+    assert (leads, ties) == (0, 3), (
+        f"measured: 0 leads and 3 ties at the GA's own spend; this run "
+        f"reports {leads} leads and {ties} ties")
 
 
 def test_per_cell_best_values_are_reported_for_the_archive_run():

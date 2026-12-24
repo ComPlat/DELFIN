@@ -124,7 +124,7 @@ def test_editing_one_value_after_the_record_refuses_naming_the_field(
     ("chemical_domain", "edit_radius", 2),
     ("measurement", "solvent", "dmf"),
     ("map", "bin_edges", [0.0, 45.0, 90.0]),
-    ("objective", "direction", "maximize"),
+    ("objective", "units", "kcal/mol"),
     ("comparison", "random_seeds", [4, 5, 6]),
     ("budget", "audit_allocation", "20% of the meter"),
     ("audit", "sampling_seed", 999),
@@ -232,8 +232,8 @@ def test_the_digest_of_the_test_manifest_is_a_pinned_hex(tmp_path):
     from delfin.chemdarwin.campaign import manifest_hash
 
     digest = manifest_hash(valid_manifest())
-    assert digest == ("876640f69bc92f9643145388b0bdc0b1e4dee19641c1fa5f"
-                      "50357a27c33e8dea"), (
+    assert digest == ("ac30d08172b55958f675141777e562fe80440451f279da86"
+                      "d1e9c8d2565ecc33"), (
         "the canonical form of a manifest changed: old campaign records "
         "would no longer verify")
 
