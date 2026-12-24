@@ -173,7 +173,8 @@ def orca_out_section(path, title: str, n: int | None = None,
 
     ``title`` names the section as returned by :func:`orca_out_index`
     (case-insensitive on the canonical form). ``n`` selects the *n*-th
-    occurrence (1-based); ``None`` means the first. At most ``max_lines``
+    occurrence (1-based); ``None`` means the first, a negative ``n``
+    counts from the end (``-1`` is the last). At most ``max_lines``
     lines are returned, starting at the section's marker line. Raises
     ``KeyError`` when no section matches (or ``IndexError`` for an ``n``
     beyond the occurrences). Only the returned range is read.
@@ -184,6 +185,8 @@ def orca_out_section(path, title: str, n: int | None = None,
         raise KeyError(f"no ORCA section named {title!r} in {path}")
     if n is None:
         n = 1
+    elif n < 0:
+        n = len(sections) + 1 + n
     if n < 1 or n > len(sections):
         raise IndexError(f"{title!r} has {len(sections)} occurrence(s); "
                          f"requested n={n}")

@@ -188,7 +188,7 @@ def waves(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "_children", lambda pid: {int(pid)})
     monkeypatch.setattr(guard, "_systemctl", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(guard, "_honeytoken", lambda: {})
-    monkeypatch.setattr(guard, "_rework_wave_starts", lambda: [])
+    monkeypatch.setattr(guard, "_rework_wave_stagings", lambda: [])
     monkeypatch.setattr(guard, "_ledger", lambda lim: {})
     monkeypatch.setattr(guard, "_state_file", lambda: root / "guard_state.json")
     # The bounds the reader judges with come from the HOST's user settings

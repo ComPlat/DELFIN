@@ -50,15 +50,18 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
+from . import prechecks
 #: Item 7's rule -- what proves a claim about a page -- lives in its own module
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
 from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
                        drives_a_page, is_ui_path, ui_claims)
-from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-exported)
+                          report_verdict, subtree_case)
 # The base-ref machinery (_operator_git, base_commit, refresh_base and the
 # new local_branch_tip / configured_remotes) lives in :mod:`.base_ref` --
 # extracted from this module, which sits at its size-budget ceiling.
@@ -1721,15 +1724,12 @@ def blocking_findings(result: dict) -> list[str]:
 
     Input: a duty result. Output: ``[]`` when nothing blocks, otherwise one
     sentence per finding: a failure only the merged bundle has (``yours``), an
-    added test that passes on the base and carries no reason (``not red on the
-    base``), a surviving mutant on a security-relevant line, a test that fails
-    only because a line was inserted (``pins lines``), a merge conflict (which
-    leaves the merged run unmeasured, so nothing about main is known), a run
-    that did not finish (``truncated``: the window it did not reach is not a
-    window with no survivor), a tree that ships its own pytest configuration
-    (P6), a test run that gave no verdict, a base that could not be refreshed (a STALE base is not current main),
-    and an invariant suite the bundle deletes. Every one of them is a person's to
-    settle; none of them can be a measured pass.
+    added test green on the base with no reason (``not red on the base``), a
+    surviving security-relevant mutant, a test that fails only because a line
+    was inserted (``pins lines``), a merge conflict, a run that did not finish
+    (``truncated``), a tree shipping its own pytest configuration (P6), a test
+    run with no verdict, a STALE base, an invariant suite the bundle deletes,
+    and the :mod:`prechecks` classes. None of them can be a measured pass.
     """
     out: list[str] = []
     if result.get("base_unresolved"):
@@ -1822,6 +1822,7 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"{f['file']}:{f['line']} decides by text alone ({f['rule']!r}); "
                    f"no test names these spellings of the same act: "
                    f"{', '.join(f['missing'][:5])}")
+    out.extend(prechecks.lines(result))      # stale pins, git identity, base imports
     for why in result.get("classes_not_measured") or []:
         out.append(f"the review-class checks did NOT run: {why} -- NOT MEASURED, "
                    f"not clean")
@@ -1923,7 +1924,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     call is handed that commit, so nothing a member's worktree configures or a
     sibling moves between two calls changes what "the base" is mid-duty.
     """
-    import time
     base = check_base(base)
     started = time.monotonic()
     cap = configured_budget() if budget_s is None else float(budget_s)
@@ -1988,7 +1988,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # which ``blocking_findings`` reports as NOT MEASURED, never as clean.
     for key, fn in (("evidence_files", lambda: evidence_files(wt, at)),
                     ("untouched_tests", lambda: product_untouched_tests(wt, at)),
-                    ("text_only", lambda: text_only_decisions(wt, at))):
+                    ("text_only", lambda: text_only_decisions(wt, at)),
+                    ("prechecks", lambda: prechecks.run(wt, at))):
         try:
             result[key] = fn()
         except Exception as exc:
@@ -2073,6 +2074,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             result["realrun_rows"] = len(land._realrun_rows(run, tid))
         except Exception:
             result["realrun_rows"] = 0
+    from . import land_stale  # the report text the findings below are judged on
+    result["report_sha"] = land_stale.report_digest(wt)
     try:
         result["claims"] = unsupported_claims(wt, result)
     except Exception as exc:
@@ -2141,49 +2144,9 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
         if not report.is_file():
             raise RuntimeError(f"{tag}: the run wrote no JUnit report")
         return report_verdict(cases(report), getattr(done, "returncode", None),
-                              tests, tag=tag)
+                              tests, tag=tag, report=report)
     finally:
         _remove_tree(report_dir)
-
-
-#: pytest's exit codes that come with a complete report: 0 all passed, 1 some
-#: test failed or errored. 2 (interrupted), 3 (internal error), 4 (usage) and 5
-#: (nothing collected) leave the selection unmeasured.
-_PYTEST_COMPLETE = frozenset({0, 1})
-
-
-def report_verdict(got: dict[str, str], returncode, tests, *,
-                   tag: str = "run") -> dict[str, str]:
-    """``got`` when the report and pytest's exit code agree, else RuntimeError.
-
-    Three disagreements, each measured or shown possible on 2026-12-06:
-
-    * a NON-EMPTY selection with no case at all (``python_functions =
-      nope_*`` in a ``.pytest.ini``: pytest exits 5 and the report is empty,
-      and an empty report read as "nothing failed");
-    * an exit code other than 0 or 1 (interrupted, internal error, usage);
-    * an exit code that contradicts the cases: 0 with a failing case, or 1
-      with none -- one of the two is not what happened.
-
-    A test module that rewrites the report from inside the same process
-    (pytest's own junitxml hooks) and keeps the exit code consistent is NOT
-    caught here; that needs a report written outside the run's process.
-    """
-    if tests and not got:
-        raise RuntimeError(f"{tag}: the report has no test case for a selection "
-                           f"of {len(list(tests))} (exit {returncode}); nothing "
-                           f"was measured")
-    if returncode is None:
-        return got
-    if returncode not in _PYTEST_COMPLETE:
-        raise RuntimeError(f"{tag}: pytest exited {returncode}, which is not a "
-                           f"finished run; its report is not a verdict")
-    failing = any(state == "fail" for state in got.values())
-    if failing != (returncode == 1):
-        raise RuntimeError(f"{tag}: pytest exited {returncode} but its report "
-                           f"lists {'a' if failing else 'no'} failing case; the two "
-                           f"disagree, so neither is a verdict")
-    return got
 
 
 def _record(run: str, tid: str, result: dict) -> None:
@@ -2263,7 +2226,9 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         _skip(result, "the base control")
         raise RuntimeError(f"base: {limit:.0f} s left for a run the merged side "
                            f"took {merged_s:.0f} s for -- NOT started, not green")
-    on_base = pytest_dir(Path(base_dir), present, "base", limit=limit)
+    from . import land_base  # the guard floor's base run, cached per base commit
+    on_base = land_base.control(wt, run, base, base_dir, present, pytest_dir,
+                                limit=limit, result=result)
     result["control_tests"] = present
     result["control_missing"] = sorted(set(tests) - set(present))
     # A test is "yours" when it fails only on the merged tree AND the base
