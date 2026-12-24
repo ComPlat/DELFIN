@@ -243,9 +243,11 @@ def fa2_frame_h_count(syms, P):
 
 
 def fa2_twin_resolved(syms, P, m, mapping):
-    """The mapping, moved by an automorphism of the SMILES ligand graph (heavy atoms, metals left
-    out) so that the frame's hydrogens sit where the SMILES puts them and the SMILES bonds -- the
-    metal-ligand bonds included -- are realised as contacts.
+    """The mapping, moved by an automorphism of the SMILES ligand graph (heavy atoms matched by
+    element and hybridisation, metals left out) so that the frame's hydrogens sit where the SMILES
+    puts them and the SMILES bonds -- the metal-ligand bonds included -- are realised as contacts.
+    Matching the hybridisation keeps an sp2 centre from being re-read as an sp3 twin of the bare
+    graph (a ring C=C and a CH2-CH2 across it) when a distorted frame miscounts its hydrogens.
 
     The shared structure mapping (find_ml_bond_length._structure_mapping) matches the heavy atoms
     by element and bonds only, and its last route drops the metal: between atoms that are twins in
@@ -281,7 +283,7 @@ def fa2_twin_resolved(syms, P, m, mapping):
         G = nx.Graph()
         for a in m.GetAtoms():
             if a.GetSymbol() != "H" and not _fa2_is_metal(a.GetSymbol()):
-                G.add_node(a.GetIdx(), el=a.GetSymbol())
+                G.add_node(a.GetIdx(), el=(a.GetSymbol(), str(a.GetHybridization())))
         for b in m.GetBonds():
             if b.GetBeginAtomIdx() in G and b.GetEndAtomIdx() in G:
                 G.add_edge(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
