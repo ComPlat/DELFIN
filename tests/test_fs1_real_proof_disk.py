@@ -21,18 +21,21 @@ def failing_redactor(monkeypatch):
     monkeypatch.setattr("delfin.agent.output_guard.scrub_secrets", boom)
 
 
-def test_real_memory_write_stores_placeholder_not_secret(
+def test_real_memory_write_refuses_rather_than_storing_the_secret(
         failing_redactor, tmp_path, monkeypatch):
+    """The real write path, through the store's own file: nothing is written.
+
+    This used to assert the placeholder on disk. It changed with the writer:
+    ``save_memory`` now asks the certified primitive, and a scrub that cannot
+    certify the text refuses the write, so there is no file to hold a marker.
+    The secret is still the point -- it reaches no file either way.
+    """
     store = tmp_path / "agent_memory.json"
     monkeypatch.setattr(memory_store, "_DEFAULT_PATH", store)
-    idx = memory_store.save_memory(
-        f"the user said to keep {SECRET} in mind", source="user")
-    facts = memory_store.load_memories(store)
-    assert facts[idx]["text"] == (
-        memory_store.REDACT_FAILED_PLACEHOLDER)
-    raw = store.read_text(encoding="utf-8")
-    assert SECRET not in raw
-    assert memory_store.REDACT_FAILED_PLACEHOLDER in raw
+    with pytest.raises(memory_store.MemoryUnscannable):
+        memory_store.save_memory(
+            f"the user said to keep {SECRET} in mind", source="user")
+    assert not store.exists(), "the store was written by a refused save"
 
 
 def test_real_task_state_save_stores_placeholder_not_secret(

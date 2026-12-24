@@ -872,6 +872,22 @@ def _opi_blocks(blocks: Sequence[tuple[str, dict[str, Any]]]) -> list:
     return [classes[name](**opts) for name, opts in blocks]
 
 
+def goat_block_text(options: Optional[Mapping[str, Any]] = None) -> str:
+    """The plain-text ``%goat`` block for *options*, or ``""`` for none.
+
+    The same text :func:`build_orca_mlips_input` writes for a GOAT run, from
+    the same :func:`normalize_goat_options` and the same block writer, so a
+    caller that only needs the block (the ORCA builder's MLIP level) cannot
+    drift from the input written here.  Options are validated exactly as
+    there: an unknown ``%goat`` option, an unquotable value or an ``nworkers``
+    that is not a positive multiple of 4 raises ``ValueError`` (Table 4.9).
+    """
+    opts = normalize_goat_options(options)
+    if not opts:
+        return ""
+    return "\n".join(_plain_block("goat", opts))
+
+
 def _plain_block(name: str, opts: Mapping[str, Any]) -> list[str]:
     lines = [f"%{name}"]
     for key, value in opts.items():

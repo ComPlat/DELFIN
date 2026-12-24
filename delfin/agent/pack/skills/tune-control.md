@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Tune CONTROL parameters
 > Read the active CONTROL.txt, research what it should say for this system,

@@ -101,6 +101,9 @@ def adapt_geometry_faults(syms, P, smiles=None):
         return []
 
 
+from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+
+
 def adapt_hapto_integrity(syms, P, smiles=None):
     """hapto_* — eta^n-ring (Cp/arene/allyl/cod) INTEGRITY: slip, decoordination,
     ring C-H crush, C-C irregularity, non-planarity, exocyclic clash.  NEW type
@@ -116,6 +119,9 @@ def adapt_hapto_integrity(syms, P, smiles=None):
             where = f"{msym}{m}-ring[" + ",".join(str(i) for i in idxs[:6]) + "]"
             ring_m = list(idxs) + ([m] if m is not None else [])
             for fl in ring.get("flags", []):
+                if fl == "decoordinated" and smiles and _FA2.fa2_on() and \
+                        _FA2.fa2_never_bound_group(syms, np.asarray(P, float), smiles, idxs):
+                    continue    # WEDDELL2_FALSEALARM2: the SMILES bonds no carbon of this group to a metal
                 if fl == "decoordinated":
                     out.append({"type": "hapto_decoord", "where": where,
                                 "detail": f"eta-ring centroid {ring.get('centroid_dist')}A from {msym} (>2.5)",
@@ -2041,12 +2047,18 @@ def _smiles_flat_rings(syms, P, smiles):
         if m is None:
             return None
         heavy = [i for i in range(len(syms)) if syms[i] != "H"]
-        if m.GetNumAtoms() != len(heavy):
-            return None
-        mapping = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
-        if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms()):
-            return None
-        if SG._identity_map_fidelity(m, np.asarray(P, float), mapping) < SG._ID_MAP_MIN_FIDELITY:
+        _fa2 = _FA2.fa2_on()
+        mapping = None
+        if m.GetNumAtoms() == len(heavy):
+            mapping = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
+            if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms()) or \
+                    SG._identity_map_fidelity(m, np.asarray(P, float), mapping) < SG._ID_MAP_MIN_FIDELITY:
+                mapping = None
+        if mapping is None and _fa2:
+            # WEDDELL2_FALSEALARM2: the SMILES decides which rings are flat on ANY atom order (crystals,
+            # metal-first builds), through the shared structure mapping instead of the degree heuristic.
+            mapping = _FA2.fa2_ring_map(syms, np.asarray(P, float), smiles, m)
+        if mapping is None:
             return None
         dbl = set()
         for b in m.GetBonds():
@@ -2061,7 +2073,10 @@ def _smiles_flat_rings(syms, P, smiles):
                 continue
             if all(sum(1 for r2 in m.GetRingInfo().AtomRings() if i in r2) >= 3 for i in ring):
                 continue                                  # fused cage (fullerene, bowl): curvature is the chemistry
-            if all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring):
+            if _fa2 and (any(i not in mapping for i in ring) or _FA2.fa2_partial_hapto(m, ring)):
+                continue                                  # unmapped, or folded by partial eta coordination
+            if (_FA2.fa2_ring_is_flat(m, ring, dbl) if _fa2 else
+                    all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring)):
                 out.append([mapping[i] for i in ring])
         return out
     except Exception:
@@ -2072,11 +2087,17 @@ def core_anomalies(syms, P, top=80, smiles=None):
     """Read the CORE reference-free anomalies WITHOUT recomputing / changing the score."""
     import re
     from delfin.weddell.detectors import whole_system_anomaly as W
-    r = W.whole_system_realism(syms, P, top=top, arom_rings=_smiles_flat_rings(syms, P, smiles))
+    _flat = _smiles_flat_rings(syms, P, smiles)
+    _kinds = None
+    if _flat is None and smiles and _FA2.fa2_on() and os.environ.get("DELFIN_EYE_CORE_CHEM", "0") == "1":
+        _kinds = _FA2.fa2_flat_ring_kinds(smiles)      # unmappable frame: at least the KINDS of flat ring
+    r = W.whole_system_realism(syms, P, top=top, arom_rings=_flat, flat_ring_kinds=_kinds)
     out = []
     for a in r.get("worst_anomalies", []):
         t = a.get("type", "")
         idx = [int(n) for _, n in re.findall(r"([A-Z][a-z]?)(\d+)", a.get("where", "") or "")]
+        if t == "termgroup" and len(idx) == 2 and _FA2.fa2_on():
+            idx = idx[1:]                 # where = "<element><member count>-<centre>": the count is no atom
         base = _CORE_SEV.get(t, 2.0)
         if t == "bond" and "COLLAPSED" in (a.get("detail", "") or ""):
             base = 6.0
@@ -2090,7 +2111,14 @@ def _dedup(findings):
     (1) exact atom-set equality -> one entry (union of sources+types, max severity).
     (2) a 2-atom proximity/collapse finding is absorbed into any kept finding whose
         atom-set is a superset AND that is itself a proximity/collapse finding.
-    Structure-level findings (no atoms) are deduped by (type, where)."""
+    Structure-level findings (no atoms) are deduped by (type, where).
+    Behind WEDDELL2_EXPLAIN=1 the emitting detector's numeric fields
+    (build/expected/delta/band_lo/band_hi) survive the merge so the explain
+    hook in compact_record can read them; additive keys only -> with the
+    switch off the merged record is byte-identical."""
+    explain_on = os.environ.get("WEDDELL2_EXPLAIN", "").strip() in ("1", "true", "TRUE", "yes")
+    _NUM = ("build", "expected", "delta", "band_lo", "band_hi") if explain_on else ()
+
     def _fam(t):
         return t.startswith(_PROX_FAMILY) or t in ("core_" + x for x in _CORE_PROX) \
             or any(t == "core_" + x for x in _CORE_PROX)
@@ -2101,9 +2129,14 @@ def _dedup(findings):
         atoms = _norm_atoms(f.get("atoms"))
         key = tuple(atoms) if atoms else ("S", f.get("type"), f.get("where"))
         if key not in exact:
-            exact[key] = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
-                          "severity": float(f.get("severity", 1.0)), "atoms": atoms,
-                          "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            e = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+                 "severity": float(f.get("severity", 1.0)), "atoms": atoms,
+                 "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            if explain_on:
+                for k in _NUM:
+                    if f.get(k) is not None:
+                        e[k] = f.get(k)
+            exact[key] = e
             order.append(key)
         else:
             e = exact[key]

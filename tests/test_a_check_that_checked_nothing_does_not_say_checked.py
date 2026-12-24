@@ -33,6 +33,11 @@ import pytest
 
 from delfin.agent import subagents as sa
 
+# The verification cluster moved from ``subagents`` to ``subagent_verify``.
+# The moved verifier resolves the evidence collector and the two claim
+# scanners through ``subagents`` at call time, so a patch on ``sa.<name>``
+# still reaches it -- which is what these crash-path tests rely on.
+
 
 _TRACE = [{"name": "read_file", "input": {"path": "a.py"}, "output": "x = 1"}]
 
@@ -98,7 +103,7 @@ def test_a_crash_after_the_status_was_set_still_reports_unavailable(
     """The status is assigned before the scanners run, so the interesting
     crash is the one that happens after it."""
     monkeypatch.setattr(sa, "_report_claim_scanners", _explode, raising=False)
-    monkeypatch.setattr(sa, "scan_report_test_claims", _explode, raising=False)
+    monkeypatch.setattr(sa, "scan_report_test_claims", _explode)
     monkeypatch.setattr(
         sa, "scan_report_completion_claims", _explode, raising=False)
     v = sa.verify_subagent_report(_payload("All tests pass."))

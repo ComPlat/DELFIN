@@ -561,6 +561,10 @@ include = ["delfin*"]
     "ai_tools/*.txt",
     "submit_templates/*.sh",
 ]
+# The curated rule sets: data the loader reads by name, so they must travel
+# with the package. Without this line an installed wheel carries
+# delfin/chemdarwin/rules.py and no delfin/chemdarwin/rules/ directory.
+"delfin.chemdarwin" = ["rules/*.txt"]
 # 3Dmol is vendored so viewers work without outbound network; leaving it
 # out of the wheel silently returns every viewer to the two CDNs.
 "delfin.dashboard" = ["static/*.js", "static/*.txt"]

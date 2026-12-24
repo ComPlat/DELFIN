@@ -403,10 +403,16 @@ def test_a_real_run_request_is_checked():
 def test_the_real_runs_hand_each_provider_the_key_its_client_reads():
     import inspect
     from delfin.agent import api_client as A
+    from delfin.agent import provider_table
     src = inspect.getsource(A.create_client)
+    # The client reads each provider's key name from the one provider table,
+    # so the run's key map must name the same variable the table records.
     for provider, key in realrun.PROVIDER_KEYS.items():
-        assert key in src or key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY") and key in inspect.getsource(A), (provider, key)
-    assert 'key_env_var="KIT_TOOLBOX_API_KEY"' in src and 'key_env_var="BLABLADOR_API_KEY"' in src
+        assert provider_table.key_names().get(provider) == key, (provider, key)
+    assert "key_env_var=_kit_record.key_env" in src
+    assert "key_env_var=_bla_record.key_env" in src
+    assert provider_table.PROVIDERS["kit"].key_env == "KIT_TOOLBOX_API_KEY"
+    assert provider_table.PROVIDERS["blablador"].key_env == "BLABLADOR_API_KEY"
 
 
 # -- the tick and the brake -----------------------------------------------------------

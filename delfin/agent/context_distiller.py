@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import provider_table as _provider_table
+
 # Rough chars-per-token estimate.  Anthropic models average ~3.5-4 chars/token.
 _CHARS_PER_TOKEN = 4
 
@@ -157,7 +159,8 @@ class ContextDistiller:
         export an Anthropic key, ships this engine's injected context to a
         provider the user never chose.
         """
-        if self.provider not in ("claude", "anthropic"):
+        record = _provider_table.record(self.provider)
+        if record is None or record.routes != "anthropic":
             return ""
         if self._client is None:
             try:

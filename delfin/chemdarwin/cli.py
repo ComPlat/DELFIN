@@ -20,7 +20,8 @@ import json
 import shlex
 from pathlib import Path
 
-from .run import Run, RunConfig, run_record
+from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
+from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,6 +40,35 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    run.add_argument("--operators", nargs="+", default=None, metavar="NAME",
+                     help="operators this run may draw from (default: every "
+                          "registered one that fits the parent budget). "
+                          "Names an arity-3 operator such as "
+                          "morphing:ruleset, which the default set skips.")
+    run.add_argument("--rules", default=None,
+                     help="reaction-SMARTS rule file (SMARTS  # name per "
+                          "line) registered as operators for this run")
+    run.add_argument("--mode", choices=("ga", "archive"), default="ga",
+                     help="'ga' (the shipped tournament loop) or "
+                          "'archive' (parents are drawn from the niche "
+                          "map's cell elites; the record gains the map)")
+    run.add_argument("--archive-axis", action="append", default=None,
+                     metavar="NAME",
+                     help="descriptor axis the map is gridded on "
+                          "(repeatable; default heavy_atoms). Names: "
+                          "heavy_atoms, mol_wt, logp, tpsa, "
+                          "molar_refractivity, num_rings, frac_csp3")
+    run.add_argument("--archive-bins", type=int, default=None,
+                     help=f"bin count per archive axis (default "
+                          f"{ARCHIVE_BINS_DEFAULT})")
+    describe = sub.add_parser(
+        "describe",
+        help="conjugated span and backbone twist of SMILES strings",
+    )
+    describe.add_argument("--smiles", action="append", required=True,
+                          help="a molecule to describe; repeatable")
+    describe.add_argument("--seed", type=int, default=DEFAULT_SEED,
+                          help="RDKit embedding seed for the twist")
     return parser
 
 
@@ -46,6 +76,8 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.subcommand == "describe":
+        return _describe_cli(args)
     # Made before the run, not after: an oracle that runs a binary writes the
     # geometry and its output into this directory while it measures, so
     # creating it at the end meant the first measurement had nowhere to go.
@@ -53,6 +85,10 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       mode=args.mode,
+                       archive_axes=args.archive_axis,
+                       archive_bins=args.archive_bins,
+                       operators=args.operators,
                        # Where an oracle that runs a binary writes. The run
                        # directory is the one the user asked for, so a
                        # measurement never lands in the checkout the command
@@ -63,19 +99,41 @@ def run_cli(argv: list[str]) -> int:
                        # by the calculation policy and killed at the bound.
                        oracle_options={"gate": _policy_gate,
                                        "timeout_s": _wall_limit()})
+    registered: list[str] = []
     try:
-        run = Run(config)
-    except (KeyError, ValueError) as exc:
-        # A name the registry does not hold (KeyError) or a value the config
-        # refuses (ValueError: a negative budget) is an argument mistake, and
-        # a person typing one gets the command line's answer, not a traceback.
-        # ``parser.error`` prints the message and exits 2, which is what argu-
-        # ment errors already do here, so a script sees one shape.
-        parser.error(exc.args[0] if exc.args else str(exc))
-    # Created only once the arguments were accepted: a refused command line
-    # leaves no empty directory behind.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    record = run.execute()
+        try:
+            # Registered inside the try so a rule file's refusals — a path
+            # that does not exist, a malformed line, a duplicate operator
+            # name — reach the command line's answer like every other
+            # argument mistake.
+            if args.rules:
+                from .rules import register_rule_file
+                registered = register_rule_file(args.rules)
+            run = Run(config)
+        except (KeyError, ValueError) as exc:
+            # A name the registry does not hold (KeyError) or a value the
+            # config refuses (ValueError: a negative budget) is an argument
+            # mistake, and a person typing one gets the command line's
+            # answer, not a traceback. ``parser.error`` prints the message
+            # and exits 2, which is what argument errors already do here,
+            # so a script sees one shape.
+            parser.error(exc.args[0] if exc.args else str(exc))
+        # Created only once the arguments were accepted: a refused command
+        # line leaves no empty directory behind.
+        out_dir.mkdir(parents=True, exist_ok=True)
+        record = run.execute()
+    finally:
+        # Registered FOR THIS RUN, as the flag says. The registry is
+        # process-global, so without this a second run in the same process
+        # -- a test, a notebook, a dashboard session -- silently kept the
+        # first run's rule operators even with no --rules at all. The
+        # cleanup covers the refusals too: parser.error raises SystemExit
+        # after the file was registered, and an unknown oracle left all 18
+        # of its operators in the registry for whatever ran next.
+        if registered:
+            from .registry import unregister_operator
+            for name in registered:
+                unregister_operator(name)
     path = run_record(record, out_dir)
     print(f"chemdarwin run written: {path}")
     if record.get("stopped") == "oracle_unavailable":
@@ -85,6 +143,26 @@ def run_cli(argv: list[str]) -> int:
                        if f.get("stage") == "oracle"), "no measurement")
         print(f"SKIPPED: {reason}", file=__import__("sys").stderr)
         return 3
+    return 0
+
+
+def _describe_cli(args: argparse.Namespace) -> int:
+    """``delfin chemdarwin describe``: the two descriptors as JSON.
+
+    Each ``--smiles`` gets one record with both descriptors, their value and
+    the reason when there is none. A molecule with no computable descriptor
+    is reported with its reason and does not exit non-zero -- the descriptor
+    refusing is the answer, and a caller reading the JSON tells a measured
+    value from an unmeasured one by the ``reason`` field.
+    """
+    records = []
+    for smiles in args.smiles:
+        span = conjugated_span(smiles)
+        twist = backbone_twist(smiles, seed=args.seed)
+        records.append({"smiles": smiles,
+                        "conjugated_span": span.as_dict(),
+                        "backbone_twist": twist.as_dict()})
+    print(json.dumps(records, indent=2, sort_keys=True))
     return 0
 
 

@@ -1057,24 +1057,21 @@ def _memories(ctx, args: str) -> CommandResult:
 
 
 def _forget(ctx, args: str) -> CommandResult:
-    """Delete one memory, by name.
+    """Delete one memory, by name, from every store that holds it.
 
-    Both stores are searched and the deletion is reported with the path
-    it removed: a "done" that names nothing cannot be told apart from a
-    no-op, and this one deletes a file.
+    The deletion is reported with the path it removed AND with what certified
+    it: a "done" that names nothing cannot be told apart from a no-op, this one
+    deletes a file, and an unverified removal may leave a recalled copy.
     """
     name = args.strip()
     if not name:
         return CommandResult(output="usage: /forget <name>  (see /memories)")
     try:
-        from .memory_store import delete_typed_memory
-        path = delete_typed_memory(ctx.workspace, name, scope="all")
+        from .memory_guard import forget_typed_memory
+        result = forget_typed_memory(ctx.workspace, name, scope="all")
     except Exception as exc:
         return CommandResult(output=f"could not delete: {exc}")
-    if path is None:
-        return CommandResult(output=(
-            f"no memory named {name!r} — /memories lists them"))
-    return CommandResult(output=f"deleted {name} → {path}")
+    return CommandResult(output=result.describe())
 
 
 def _undo(ctx, _args: str) -> CommandResult:

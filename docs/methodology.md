@@ -328,16 +328,55 @@ This architecture ensures that the total CPU allocation (PAL) is never exceeded,
 ## Performance and Validation
 
 ### Benchmark Performance
-DELFIN has been extensively validated across multiple datasets totaling over 600 experimentally characterized systems:
 
-#### Ground-State Redox Potentials
-- **Mean Absolute Deviation (MAD)**: 0.08-0.17 eV depending on system class
-- **Adjusted R²**: 0.93-0.97 for most datasets
-- **Coverage**: Organic molecules, transition metal complexes, photoredox catalysts
+The repository holds four benchmark sets of calculated against experimental
+potentials, one CSV each under `examples/DELFIN_Paper_Calcualtions/statistics/`
+(QCPAS, OROP, OMROP, PPRPP; 623 ground-state points with both values). Every
+number in this section is recomputed from those files by
 
-#### Excited-State Properties
-- **E₀₀ energies**: MAD = 0.10 eV, R² = 0.76
-- **Excited-state redox potentials**: MAD = 0.12-0.16 eV
+`python scripts/redox_benchmark_stats.py --markdown`
+
+and `tests/test_the_redox_benchmark_numbers_are_the_csv_ones.py` fails when the
+table below and the script's output differ. Potentials are in V; errors are
+calculated minus experimental.
+
+How the points are counted and treated:
+
+- **Raw**: every row with both a calculated and an experimental value; nothing
+  removed, no offset. Rows with an experimental value but no calculated one are
+  not counted. OROP contributes one point per compound (the oxidation pair if
+  complete, otherwise the reduction pair).
+- **Treated** (the protocol of `calc_combined_stats.py` next to the data): per
+  set, the 5 points with the largest absolute error are removed, and the mean
+  signed error of the remaining points is subtracted from every calculated value.
+  The offset is fitted on the same points it is evaluated on, so MD is 0 by
+  construction and the treated MAE is not an out-of-sample error.
+- **Pooled**: the four sets concatenated. The treated pooled row combines four
+  separately shifted sets; it is not the error of one protocol.
+
+<!-- redox-stats:begin -->
+| Set | N raw | MAE raw (V) | MD raw (V) | RMSE raw (V) | max abs. error raw (V) | R² raw | N treated | offset removed (V) | MAE treated (V) | R² treated |
+|---|---|---|---|---|---|---|---|---|---|---|
+| QCPAS | 253 | 0.180 | -0.107 | 0.240 | 0.86 | 0.91 | 248 | -0.100 | 0.144 | 0.94 |
+| OROP | 192 | 0.250 | -0.047 | 0.405 | 2.64 | 0.93 | 187 | -0.032 | 0.214 | 0.96 |
+| OMROP | 119 | 0.470 | -0.240 | 0.629 | 2.31 | 0.61 | 114 | -0.203 | 0.384 | 0.76 |
+| PPRPP (E_red) | 59 | 0.083 | +0.046 | 0.113 | 0.36 | 0.93 | 54 | +0.043 | 0.054 | 0.97 |
+| Pooled | 623 | 0.248 | -0.100 | 0.388 | 2.64 | 0.93 | 603 | per set | 0.203 | 0.96 |
+
+Pooled raw MAE, 95 % bootstrap interval (2000 resamples, seed 0): 0.225 to 0.272 V.
+
+| PPRPP column | N raw | MAE raw | R² raw | N treated | MAE treated | R² treated |
+|---|---|---|---|---|---|---|
+| PPRPP E_ox | 59 | 0.114 | 0.86 | 54 | 0.093 | 0.90 |
+| PPRPP E_00 | 59 | 0.102 | 0.53 | 54 | 0.069 | 0.72 |
+| PPRPP E_red* | 59 | 0.123 | 0.76 | 54 | 0.089 | 0.89 |
+| PPRPP E_ox* | 59 | 0.159 | 0.80 | 54 | 0.133 | 0.87 |
+<!-- redox-stats:end -->
+
+MAE values in the second table are in eV for E_00 and in V otherwise. The raw
+MAE is the error of the protocol as it was run on these sets; the treated MAE
+describes the scatter after a per-set constant shift. No train/holdout split
+exists for these sets.
 
 #### Computational Efficiency
 - **Global optimization**: GOAT/CREST integration for robust geometry prediction
@@ -345,7 +384,8 @@ DELFIN has been extensively validated across multiple datasets totaling over 600
 - **Automated workflows**: Minimal user intervention required
 
 ### Accuracy Comparison
-DELFIN demonstrates competitive or superior accuracy compared to manual DFT calculations while providing full automation for non-experts in quantum chemistry.
+No comparison against manual DFT calculations or other tools is part of the
+repository's data, so none is claimed here.
 
 ## Computational Parameters and Convergence Criteria
 
@@ -409,7 +449,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 - **Conformational sampling**: Global optimization may not capture all relevant minima
 
 ### Statistical Error Analysis
-- **Energy precision**: Typically 0.001-0.01 Hartree depending on system size and convergence
+- **Energy precision**: set by the SCF and geometry convergence criteria of the ORCA input; not measured as a separate quantity here
 - **Spin contamination**: ⟨S²⟩ deviations monitored for broken-symmetry states
 - **Geometry optimization**: RMS gradient convergence to 10⁻⁴ Hartree/Bohr
 
@@ -419,7 +459,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 - **Convergence monitoring**: Systematic tracking of SCF and geometry convergence
 
 ### Error Propagation
-- **Redox potential uncertainty**: Propagated from individual state energies (typically ±0.05-0.15 eV)
+- **Redox potential uncertainty**: an error of 1 mEh in a Gibbs energy difference moves a 1-electron potential by 0.027 V; no propagated uncertainty is reported per potential
 - **Temperature effects**: Entropy contributions affect Gibbs free energy differences
 - **Reference electrode**: Solvent-specific E_ref uncertainties
 
@@ -442,10 +482,9 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 - **Dynamic effects**: Static calculations do not capture dynamic solvation
 
 ### Accuracy Expectations
-- **Ground-state redox potentials**: MAD = 0.08-0.17 eV (system dependent)
-- **Excited-state properties**: MAD = 0.10-0.16 eV (higher uncertainty)
-- **Spin-state assignment**: >95% success rate for well-defined systems
-- **Geometry prediction**: RMSD < 1.0 Å for most transition metal complexes
+- **Ground-state redox potentials**: raw MAE 0.083-0.470 V per set and 0.248 V pooled (N = 623); see the table under *Benchmark Performance* for N, treatment and interval.
+- **E₀₀ and excited-state redox potentials**: PPRPP only (N = 59 raw), raw MAE 0.102-0.159 V; same table.
+- **Spin-state assignment** and **geometry accuracy**: no reference set is in the repository, so no success rate or RMSD is stated.
 
 ### Best Practice Recommendations
 - **Input preparation**: Use reasonable starting geometries, validate with XRD when available

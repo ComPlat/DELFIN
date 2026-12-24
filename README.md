@@ -15,7 +15,7 @@
 
 **DELFIN is operated by AI agents.** They configure and submit calculations, monitor them, interpret the outputs, and modify DELFIN's own code where a workflow has to be extended. Work that stands on its own is delegated to subagents running in parallel, each with its own tools and permissions.
 
-Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)). Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.
+Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). <!-- claim:agent.shell-isolation-by-host -->The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)).<!-- /claim --> Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). <!-- claim:agent.principles-first -->Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.<!-- /claim -->
 
 > 🧬 organic chemistry · 🧲 transition-metal complexes · 💡 photoactive materials · 🔋 redox systems · 🔬 spectroscopy · ⚛ excited-state dynamics
 
@@ -148,7 +148,7 @@ It needs no root and no module system: a Python 3.10/3.11 is taken from the mach
 
 Whatever is left out can be added later, three ways that share one list of tools (`delfin/installer.py`): `install.sh --only …`, the install buttons in the dashboard's Settings tab, or automatically the moment a calculation needs a tool (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches that off). `python -m delfin.installer --list` shows what can be installed, `--status` what is.
 
-**Just the agent (Linux, macOS, WSL):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
+**Just the agent (Linux, macOS, WSL; started directly on Windows, the agent and the dashboard refuse and name the two ways that work):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
 
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
@@ -400,7 +400,7 @@ A structure with an imaginary frequency is not a minimum, and rate constants com
 
 ### ML potentials and the calculator factory
 
-34 computational backends behind one interface, each returning a standard ASE `Calculator`:
+<!-- claim:calculators.backends -->34 computational backends behind one interface, each returning a standard ASE `Calculator`:<!-- /claim -->
 
 ```python
 from delfin.calculators import create_calculator
@@ -414,7 +414,7 @@ atoms.calc = calc
 energy = atoms.get_potential_energy()
 ```
 
-All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`). These calculators and the non-ORCA engines are used through the step and pipeline system (`delfin-step`, `delfin-pipeline`); the `CONTROL.txt` workflow itself runs on ORCA.
+All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. <!-- claim:calculators.ml-potential-weights -->Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`).<!-- /claim --> These calculators and the non-ORCA engines are used through the step and pipeline system (`delfin-step`, `delfin-pipeline`); the `CONTROL.txt` workflow itself runs on ORCA.
 
 ### Crystal structure generation (Genarris)
 
@@ -436,7 +436,7 @@ Automated CO₂ placement around metal centres with relaxed distance scans (1.6�
 | **NMR** | `delfin_NMR output.out` | ¹H NMR spectrum plot and report from an ORCA NMR output |
 | **AFP** | `delfin --afp` | Absorption/fluorescence/phosphorescence combined plot |
 
-The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.
+<!-- claim:reports.end-of-run -->The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.<!-- /claim -->
 
 ---
 
@@ -598,7 +598,7 @@ A mode decides which role prompt and which surface the agent gets:
 
 ### Works with any tool-capable model
 
-The agent is provider-agnostic. A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.
+The agent is provider-agnostic. <!-- claim:agent.model-without-tools-refused -->A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.<!-- /claim -->
 
 | Provider | Primary backend | Notes |
 |----------|------------------|-------|
@@ -608,7 +608,7 @@ The agent is provider-agnostic. A model that cannot call tools is refused with a
 | **Helmholtz Blablador** | API via `BLABLADOR_API_KEY` | Helmholtz-hosted open-weights models, OpenAI-compatible; same measured default as KIT |
 | **Ollama / vLLM / LM Studio** (local & open source) | OpenAI-compatible endpoint via `OLLAMA_HOST` (default `http://localhost:11434`) | **no API key, runs offline.** Any pulled model, e.g. `ollama pull qwen2.5-coder`. Tool-capable models (`qwen2.5-coder`, `qwen3-coder`, `llama3.3`) are the ones to pick. |
 
-A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. Weak or small models automatically get a slimmer prompt and a reduced tool surface.
+A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. <!-- claim:agent.weak-model-slim -->Weak or small models automatically get a slimmer prompt and a reduced tool surface.<!-- /claim -->
 
 Available providers are auto-detected from environment variables and PATH. DELFIN treats each LLM the way it treats ORCA, xTB or CREST: a dependency that you install and authenticate yourself. DELFIN bundles no LLM and redistributes none; it calls each provider's official API, OpenAI-compatible endpoint or CLI binary. Hosted usage runs under your own account and billing; local models run on your own hardware at no per-token cost.
 
@@ -675,7 +675,7 @@ when a member fails is described in
 
 - **Built-in tools**: read/edit/write files, grep, bash with long-running background jobs (isolation as below), code navigation, test runner, notebooks, documents and spreadsheets, web search and fetch, task tracking, scheduling, git worktrees, delegation, plus DELFIN-specific calculation and manual search.
 - **MCP (Model Context Protocol)**: connect external MCP servers over stdio or Streamable HTTP — their tools, resources and prompts join the agent's surface (configured in `~/.delfin/mcp_servers.json`). A tool reached through MCP runs in a process DELFIN did not launch a command line for, so the shell sandbox is not around it: give a stdio server `"roots": [...]` (read-write) or `"read_roots": [...]` (read-only) and it starts inside a namespace holding only those paths. Servers that declare neither run uncontained, and the startup banner, `/mcp` and `delfin-agent doctor` all say so. DELFIN's own servers can take their roots from your settings instead — `agent.mcp_isolation: "builtin"` binds the calculations, office, workspace and state folders read-write and the archive and runtime trees read-only; it is off by default because the roots are inferred.
-- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Windows, or on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
+- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
 - **Dashboard CLI-backend runner**: the dashboard's approval of a CLI-backend `Bash` call goes through a separate runner (`delfin/agent/sandbox.py`, `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`). `auto` uses bubblewrap or firejail where available, else `allowlist`. `allowlist` is a command allow-list, not a sandbox: it admits `python`, `awk`, `sed`, `find` and `tee`, which can run any program; `git` and `pip` pass only with a read-only sub-command, in every spelling (`pip3`, `python -m pip`), and `env`, `nohup` and `xargs` are judged by the command they run. In that mode the command runs under Landlock (writes only in the repository) where the kernel has it, with the network denied unless `DELFIN_AGENT_SANDBOX_NETWORK=1`: fully where seccomp user notification exists (`net=off`), TCP only on Landlock ABI 4 (`net=off-tcp`), and not at all on older kernels (`net=open`). Where the kernel has no Landlock the command runs unconfined. The line printed for each approved command names what was applied (`mode=…, fs=…, net=…`) and what is missing.
 - **Security model**: what the containment protects, against whom, what each layer guarantees on which host and the residual risks are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md); vulnerabilities are reported privately as described in [SECURITY.md](SECURITY.md).
 - **Permission modes**: `plan` (read-only) · `default` (destructive actions ask) · `diff_approval` (writes stage a diff for `/approve`) · `acceptEdits` (writes allowed, bash still asks) · `bypassPermissions` (no prompts; the deny lists and, where the host has one, the isolation layer still apply). Per-pattern allow-list rules can be remembered across sessions. Files that define the agent's own permissions always require confirmation, in every mode.
@@ -700,7 +700,7 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 ### Memory and sessions
 
 - **Persistent memory**: facts and preferences survive across sessions and are recalled by relevance (`/remember`, `/memories`, `/forget`). Memory is scoped by domain, so a preference recorded while coding does not surface in an office session.
-- **Project instructions**: a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.
+- **Project instructions**: <!-- claim:agent.project-instructions -->a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.<!-- /claim -->
 - **Long sessions**: token-aware compaction keeps long conversations coherent; `/compact` and `/context` expose the state.
 - **Agent workspace**: `~/agent_workspace/` for uploaded reference files.
 - **Cost tracking**: per-session token usage and cost in real time (local models are free).
@@ -731,6 +731,20 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 - `delfin mlp_check` — ML-potential backends, PyTorch and CUDA
 - `delfin analysis_check` — Multiwfn, CENSO, ANMR, morfeus
 - `delfin csp_check` — Genarris availability
+
+### Installing and updating tools
+
+`delfin tools` is a short front end to `delfin/installer.py` — the one list of
+what DELFIN can install and the one place that installs it (`python -m
+delfin.installer` does the same). Output and exit codes are the installer's.
+ORCA is licensed: `delfin tools list` reports whether it was found, and it is
+never installed.
+
+- `delfin tools list` — every installable tool, by group, and whether ORCA was found
+- `delfin tools update [TOOL…]` — update the named tools, or every installed one
+- `delfin tools install TOOL…` — install these tools
+- `delfin tools repair [TOOL…]` — check the named tools, or every installed one, and fix what is broken
+- `delfin tools profile NAME` — the tools a profile (core, standard, all) installs
 
 ### Execution control
 
@@ -1201,7 +1215,7 @@ The concept DOI [10.5281/zenodo.17208144](https://doi.org/10.5281/zenodo.1720814
 
 This project is licensed under the GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later).
 
-The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist. The texts are also published at <https://www.gnu.org/licenses/>.
+The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). <!-- claim:licence.texts-in-every-wheel -->Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist.<!-- /claim --> The texts are also published at <https://www.gnu.org/licenses/>.
 
 Non-binding citation request:
 If you use this software in research, please cite the associated paper (see [CITATION.cff](./CITATION.cff)).

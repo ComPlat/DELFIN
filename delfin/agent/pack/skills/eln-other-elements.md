@@ -1,7 +1,7 @@
 ---
 name: eln-other-elements
 description: Wellplates, screens, cell lines, devices, vessels, protein samples and generic elements in a Chemotion ELN -- fill a plate with samples and readouts, start a screen, keep a device record -- and reports, file copies and exports.
-domains: code
+domains: chemistry
 ---
 # ELN: plates, screens, cells, devices and files
 > The element types beside samples, reactions and plans, through the same `eln_change`.

@@ -1092,6 +1092,18 @@ USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = (
     # fixture index made four search tests answer from the previous test's
     # documents rather than the ones it installed (measured 2026-12-08).
     ("delfin.agent.search_sources", "_index_cache_dir", "cache/manual_index"),
+    # The three stores of the knowledge share and the swarm run, all spelled
+    # ``Path.home() / ".delfin"`` themselves on the base, so neither
+    # ``DELFIN_STATE`` nor this table could move them: a run pointed at its
+    # own state root still queued a share's record into the real home, cached
+    # a fixture repository's visibility there (which decides the public rules
+    # for that path from then on), and wrote a fixture run's findings beside
+    # the user's own. Measured on the base with ``DELFIN_STATE`` set: all
+    # three landed in the real home.
+    ("delfin.agent.knowledge_share", "queue_dir", "knowledge/queue"),
+    ("delfin.agent.repo_visibility", "_cache_path",
+     "knowledge/visibility.json"),
+    ("delfin.agent.swarm_memory", "_root", "swarm"),
 )
 
 #: Constants that point into the user's real ``~/.delfin`` DELIBERATELY:

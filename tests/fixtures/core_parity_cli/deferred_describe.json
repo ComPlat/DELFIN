@@ -109,7 +109,7 @@
         "include_usage": true
       },
       "tool_count": 28,
-      "tools_sha256": "adaee0d4b498f66fe4e8203dd765adeb6d4a896bfb4913cd8b9eb205672fd18a"
+      "tools_sha256": "014369395b0bd56828c52169446ede4128e12be31472af1c63d9b7f15fff504f"
     },
     {
       "max_tokens": 32768,
@@ -148,7 +148,7 @@
         "include_usage": true
       },
       "tool_count": 29,
-      "tools_sha256": "20504f54df7c1aa403220b01a870f56dbd09471e3578c7c062fcbd9762f9c2fd"
+      "tools_sha256": "92f4c04bf240ab0051bb9b7de1cdfe84d60ff78aa2c4b039a56a0dc24992bd92"
     }
   ],
   "returncode": 0,
@@ -176,7 +176,7 @@
     }
   ],
   "tool_surfaces": {
-    "20504f54df7c1aa403220b01a870f56dbd09471e3578c7c062fcbd9762f9c2fd": "<tool-surface: tool_surfaces/<digest>.json>",
-    "adaee0d4b498f66fe4e8203dd765adeb6d4a896bfb4913cd8b9eb205672fd18a": "<tool-surface: tool_surfaces/<digest>.json>"
+    "014369395b0bd56828c52169446ede4128e12be31472af1c63d9b7f15fff504f": "<tool-surface: tool_surfaces/<digest>.json>",
+    "92f4c04bf240ab0051bb9b7de1cdfe84d60ff78aa2c4b039a56a0dc24992bd92": "<tool-surface: tool_surfaces/<digest>.json>"
   }
 }

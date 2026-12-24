@@ -1,7 +1,7 @@
 ---
 name: swarm-orchestrate
 description: When a DELFIN agent swarm pays off and when one session is better, and how to build one (swarm.yaml, dry-run start, triage, merge)
-domains: agent-orchestration, code
+domains: chemistry
 ---
 
 # Orchestrating an agent swarm

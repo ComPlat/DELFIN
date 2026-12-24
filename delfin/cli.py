@@ -645,6 +645,106 @@ def _override_output_path(folder_name: str, workspace_root: Path) -> Path:
     return (workspace_root / f"{base}.out").resolve()
 
 
+#: Result codes of :func:`_rewrite_occupier_preferred_index`.
+_OCC_REWRITE_OK = "ok"
+_OCC_REWRITE_READ_FAILED = "read_failed"
+_OCC_REWRITE_LINE_MISSING = "line_missing"
+
+
+def _rewrite_occupier_preferred_index(
+    occ_path: Path,
+    preferred_index: int,
+    folder_label: str,
+    origin: str,
+) -> str:
+    """Rewrite one OCCUPIER.txt to a new Preferred Index, with provenance.
+
+    The ONE mechanism a preferred-index override needs on the file: replace
+    the Preferred Index line, refresh the ``(Manual Override Applied: ...)``
+    marker, and retag the FINAL SINGLE POINT ENERGY listing
+    (``<-- OVERRIDE`` / ``<-- was PREFERRED (pre-override)``) so the file
+    records what was picked automatically vs. what the override forces.
+    Both override sites call this -- the pre-OCCUPIER application in
+    :func:`_apply_occupier_overrides` and the post-OCCUPIER reapplication in
+    ``main`` -- so an overridden OCCUPIER.txt has the same shape no matter
+    when the rewrite ran. Before this existed once, the post-OCCUPIER copy
+    wrote the bare index and silently lost the marker and the retag.
+
+    Returns ``_OCC_REWRITE_OK``, ``_OCC_REWRITE_READ_FAILED`` or
+    ``_OCC_REWRITE_LINE_MISSING``; each caller decides what a miss costs it.
+    A failed *write* still reports OK: the override is re-forced at runtime
+    from the override map, so a file lagging behind is a warning, not a lost
+    override.
+    """
+    try:
+        content = occ_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Failed to read %s: %s", occ_path, exc)
+        return _OCC_REWRITE_READ_FAILED
+
+    # Capture the originally preferred index BEFORE rewriting, so we can
+    # still flag it in the FSPE listing (traceability: what was picked
+    # automatically vs. what the override forces).
+    original_preferred: int | None = None
+    _orig_marker = re.search(
+        r"FINAL SINGLE POINT ENERGY \((\d+)\)[^\n]*<--\s*PREFERRED VALUE",
+        content,
+    )
+    if _orig_marker:
+        try:
+            original_preferred = int(_orig_marker.group(1))
+        except ValueError:
+            original_preferred = None
+    if original_preferred is None:
+        _orig_idx_match = _PREFERRED_INDEX_RE.search(content)
+        if _orig_idx_match:
+            try:
+                original_preferred = int(_orig_idx_match.group(2))
+            except ValueError:
+                original_preferred = None
+
+    new_content, count = _PREFERRED_INDEX_RE.subn(rf"\g<1>{preferred_index}", content, count=1)
+    if count == 0:
+        logger.error("Preferred Index line not found in %s; override skipped.", occ_path)
+        return _OCC_REWRITE_LINE_MISSING
+
+    # Remove any existing override marker, then insert a fresh one
+    # after the Preferred Index line.
+    from datetime import date
+    new_content = _OVERRIDE_MARKER_RE.sub("", new_content)
+    override_marker = f"(Manual Override Applied: Index {preferred_index}, Date {date.today().isoformat()})"
+    lines = new_content.splitlines(True)
+    out_lines: list[str] = []
+    for line in lines:
+        out_lines.append(line)
+        if _PREFERRED_INDEX_RE.search(line):
+            out_lines.append(override_marker + "\n")
+    new_content = "".join(out_lines)
+
+    def _retag_fspe(match: re.Match) -> str:
+        head = match.group(1)
+        idx_str = match.group(2)
+        try:
+            idx_val = int(idx_str)
+        except ValueError:
+            return match.group(0)
+        if idx_val == preferred_index:
+            return f"{head} <-- OVERRIDE"
+        if original_preferred is not None and idx_val == original_preferred:
+            return f"{head} <-- was PREFERRED (pre-override)"
+        return head
+
+    new_content = _FSPE_LINE_RE.sub(_retag_fspe, new_content)
+
+    try:
+        if new_content != content:
+            occ_path.write_text(new_content, encoding="utf-8")
+        logger.info("[recalc] Set Preferred Index in %s to %d (%s)", folder_label, preferred_index, origin)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not rewrite %s (will still force override at runtime): %s", occ_path, exc)
+    return _OCC_REWRITE_OK
+
+
 def _apply_occupier_overrides(
     overrides: dict[str, int],
     workspace_root: Path,
@@ -668,74 +768,14 @@ def _apply_occupier_overrides(
             ok = False
             continue
 
-        try:
-            content = occ_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to read %s: %s", occ_path, exc)
+        rewrite = _rewrite_occupier_preferred_index(
+            occ_path, preferred_index, folder_name, "--occupier-override"
+        )
+        if rewrite == _OCC_REWRITE_READ_FAILED:
             ok = False
             continue
-
-        # Capture the originally preferred index BEFORE rewriting, so we can
-        # still flag it in the FSPE listing (traceability: what was picked
-        # automatically vs. what the override forces).
-        original_preferred: int | None = None
-        _orig_marker = re.search(
-            r"FINAL SINGLE POINT ENERGY \((\d+)\)[^\n]*<--\s*PREFERRED VALUE",
-            content,
-        )
-        if _orig_marker:
-            try:
-                original_preferred = int(_orig_marker.group(1))
-            except ValueError:
-                original_preferred = None
-        if original_preferred is None:
-            _orig_idx_match = _PREFERRED_INDEX_RE.search(content)
-            if _orig_idx_match:
-                try:
-                    original_preferred = int(_orig_idx_match.group(2))
-                except ValueError:
-                    original_preferred = None
-
-        new_content, count = _PREFERRED_INDEX_RE.subn(rf"\g<1>{preferred_index}", content, count=1)
-        if count == 0:
-            logger.error("Preferred Index line not found in %s; override skipped.", occ_path)
+        if rewrite == _OCC_REWRITE_LINE_MISSING:
             ok = False
-        else:
-            # Remove any existing override marker, then insert a fresh one
-            # after the Preferred Index line.
-            from datetime import date
-            new_content = _OVERRIDE_MARKER_RE.sub("", new_content)
-            override_marker = f"(Manual Override Applied: Index {preferred_index}, Date {date.today().isoformat()})"
-            lines = new_content.splitlines(True)
-            out_lines: list[str] = []
-            for line in lines:
-                out_lines.append(line)
-                if _PREFERRED_INDEX_RE.search(line):
-                    eol = "\n" if not line.endswith("\n") else ""
-                    out_lines.append(override_marker + "\n")
-            new_content = "".join(out_lines)
-
-            def _retag_fspe(match: re.Match) -> str:
-                head = match.group(1)
-                idx_str = match.group(2)
-                try:
-                    idx_val = int(idx_str)
-                except ValueError:
-                    return match.group(0)
-                if idx_val == preferred_index:
-                    return f"{head} <-- OVERRIDE"
-                if original_preferred is not None and idx_val == original_preferred:
-                    return f"{head} <-- was PREFERRED (pre-override)"
-                return head
-
-            new_content = _FSPE_LINE_RE.sub(_retag_fspe, new_content)
-
-            try:
-                if new_content != content:
-                    occ_path.write_text(new_content, encoding="utf-8")
-                logger.info("[recalc] Set Preferred Index in %s to %d (--occupier-override)", folder_name, preferred_index)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not rewrite %s (will still force override at runtime): %s", occ_path, exc)
 
         if isinstance(cache, dict):
             cache.pop(folder_name, None)
@@ -1705,6 +1745,11 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.cli_chain import main as _chain_main
 
         return _chain_main(arg_list[1:])
+    if arg_list and arg_list[0] == "tools":
+        # A thin front end to delfin.installer.main: one list, one place.
+        from delfin.cli_tools import main as _tools_main
+
+        return _tools_main(arg_list[1:])
 
     if arg_list and arg_list[0] in {"--version", "-V"}:
         # Answered from delfin/__init__.py, BEFORE the parser and everything it
@@ -2273,17 +2318,14 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(pending_rewrites, dict) and pending_rewrites:
                 logger.info("[recalc] Reapplying %d OCCUPIER override(s) after OCCUPIER phase", len(pending_rewrites))
                 for folder_name, preferred_index in pending_rewrites.items():
-                    folder_path = workspace_root / folder_name
-                    occ_path = folder_path / "OCCUPIER.txt"
+                    occ_path = workspace_root / folder_name / "OCCUPIER.txt"
+                    # The one rewrite mechanism, shared with the pre-OCCUPIER
+                    # application: the file keeps the override marker and the
+                    # retagged FSPE listing after OCCUPIER rewrote it.
                     if occ_path.exists():
-                        try:
-                            content = occ_path.read_text(encoding="utf-8", errors="ignore")
-                            new_content, count = _PREFERRED_INDEX_RE.subn(rf"\g<1>{preferred_index}", content, count=1)
-                            if count > 0 and new_content != content:
-                                occ_path.write_text(new_content, encoding="utf-8")
-                                logger.info("[recalc] Re-set Preferred Index in %s to %d (post-OCCUPIER)", folder_name, preferred_index)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("[recalc] Could not rewrite %s after OCCUPIER: %s", occ_path, exc)
+                        _rewrite_occupier_preferred_index(
+                            occ_path, preferred_index, folder_name, "post-OCCUPIER"
+                        )
                 config.pop("_occ_overrides_pending_rewrite", None)
     
         # ------------------- classic --------------------

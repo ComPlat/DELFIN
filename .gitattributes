@@ -1,0 +1,7 @@
+# Git for Windows writes text files with CRLF by default. A shell script or a
+# batch template with CRLF does not run in WSL or on the server it is copied to.
+*.sh             text eol=lf
+*.sbatch         text eol=lf
+*.service        text eol=lf
+*.timer          text eol=lf
+tests/stubs/xtb  text eol=lf

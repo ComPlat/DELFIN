@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Recover a failed job in the dashboard
 > Diagnose first, recalc second, never overwrite the old run.

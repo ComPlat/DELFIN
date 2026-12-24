@@ -518,12 +518,16 @@ class Kernel:
                                  f"{holder.get('person')} a moment ago")
             elif self.estopped(d, doc):
                 doc_out = refuse("estop", "e-stop arrived during the check")
-            elif (level == "hazardous" or d.driver != "simulator") and not approval:
-                # A device that is not the simulator is real hardware: every
-                # write to it needs a person's single-use grant, whatever its
-                # level and whatever the permission mode (the maintainer,
-                # 2026-11-26: open slowly; a harmless step on a real stirrer
-                # is still an act in the lab).
+            elif (level == "hazardous" or not d.is_simulated) and not approval:
+                # A device the manifest did not declare simulated is real
+                # hardware: every write to it needs a person's single-use
+                # grant, whatever its level and whatever the permission
+                # mode (the maintainer, 2026-11-26: open slowly; a harmless
+                # step on a real stirrer is still an act in the lab).
+                # `d.is_simulated` needs BOTH the declaration and the
+                # simulator driver: neither the driver's name alone nor the
+                # declaration alone exempts a device, so a hardware driver
+                # declared simulated still waits for a person.
                 rec = _approvals.file_request(
                     doc, digest_=dig, person=actor.person,
                     session=actor.session, device=d.id, channel=ch.name,
@@ -541,7 +545,7 @@ class Kernel:
                 # required -- a hazardous level OR real hardware. Checking
                 # only the hazardous level let any non-empty `approval`
                 # string through to a real device's benign write.
-                if level == "hazardous" or d.driver != "simulator":
+                if level == "hazardous" or not d.is_simulated:
                     why = _approvals.consume(doc, approval, digest_=dig,
                                              person=actor.person, now=now)
                     if why:
@@ -564,7 +568,7 @@ class Kernel:
             elif doc_out["code"] == "approval":
                 _audit.alert("lab_approval_refused", doc_out["reason"])
             return self._refused(actor, d.id, doc_out)
-        if level == "hazardous" or d.driver != "simulator":
+        if level == "hazardous" or not d.is_simulated:
             _audit.record("approval_consumed", id=approval, device=d.id,
                           **actor.as_dict())
         drv = self.driver(d)
