@@ -44,6 +44,9 @@ class DriverDeclaration:
     device_watchdog: str
     module: Optional[str] = None
     factory: Optional[str] = None
+    #: True only for a driver that reaches no instrument; a manifest may
+    #: declare a device ``simulated: true`` only on such a driver.
+    simulated: bool = False
 
     def __post_init__(self) -> None:
         if self.status not in (IMPLEMENTED, PLANNED):
@@ -73,7 +76,8 @@ DECLARED: Tuple[DriverDeclaration, ...] = (
     DriverDeclaration(
         name="simulator", status=IMPLEMENTED,
         module=".simulator", factory="SimulatorDriver",
-        device_watchdog="yes (deadline in the simulated device)"),
+        device_watchdog="yes (deadline in the simulated device)",
+        simulated=True),
     DriverDeclaration(
         name="shelly_rpc", status=IMPLEMENTED,
         module=".shelly_tasmota", factory="ShellyDriver",
@@ -136,6 +140,12 @@ def names(status: Optional[str] = None) -> Tuple[str, ...]:
 def implemented() -> Tuple[str, ...]:
     """The names a manifest may name (``DRIVERS_IMPLEMENTED``)."""
     return names(IMPLEMENTED)
+
+
+def simulated() -> Tuple[str, ...]:
+    """The implemented drivers that reach no instrument."""
+    return tuple(d.name for d in DECLARED
+                 if d.status == IMPLEMENTED and d.simulated)
 
 
 def planned() -> Tuple[str, ...]:

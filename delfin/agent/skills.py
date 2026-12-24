@@ -62,13 +62,16 @@ class Skill:
         and ``compare_tables``, and neither role can reach the other's
         surface -- so offering both to both meant every session was told
         about playbooks whose first step it could not execute.
+
+        The routing tables are the pointer module's, not a copy here: the
+        vocabulary of domains has to have one home, and it is the module
+        that already decides which skill a piece of text calls for. This is
+        the EXECUTABLE question, which is wider than the advertised one --
+        a skill named out loud still loads in a technical session even when
+        the folder gave no reason to advertise it.
         """
-        if not self.domains:
-            return True
-        d = (domain or "").strip().lower()
-        if not d:
-            return True
-        return d in self.domains
+        from .skill_pointers import applies_in
+        return applies_in(domain, self.domains)
 
     def to_summary(self) -> dict:
         return {
@@ -149,6 +152,15 @@ def _parse_domains(raw: object) -> tuple[str, ...]:
     the inline YAML list ``[office, code]``. Anything unparseable reads as
     "no domain given", which means universal -- a typo must not be able to
     hide a skill from every session at once.
+
+    Each label is kept AS WRITTEN and folded only where it is read: the
+    pointer module's fold runs at the routing question, not here. Folding
+    at parse time erased the distinction the partition tests pin -- a
+    shipped ``data`` tag and an ``office`` tag both landed on ``general``,
+    so the office half leaked into the technical one -- and an exact-tuple
+    check (``('general',)`` alone is universal) could not see the skill's
+    own word any more. The raw label is what the skill declared; the
+    router decides what it means.
     """
     if not isinstance(raw, str):
         return ()
@@ -413,7 +425,32 @@ def discover_skills(
     found = sorted(by_name.values(), key=lambda s: s.name)
     if not domain:
         return found
-    return [s for s in found if s.applies_to(domain)]
+    # The advertised half, routed: general plus the session's own domain,
+    # with "code" refined to "chemistry" when the folder holds DELFIN's
+    # artifacts. The refinement lives in skill_pointers and reads the
+    # workspace HERE because this is the only call that has both the
+    # domain and the folder -- api_client hands the folder to no one else.
+    # Offering is narrower than ``applies_to`` on purpose: this list is
+    # pasted into the ``skill`` schema on every request, and what a name
+    # cannot reach here it can still reach by ``get_skill`` -- routing
+    # trims advertising, never the catalogue.
+    from .skill_pointers import offered_domain, offered_in
+    eff = offered_domain(ws, domain)
+    return [s for s in found if offered_in(eff, s.domains)]
+
+
+# --------------------------------------------------------------------------
+# The routing vocabulary, re-exported at the registry's own surface.
+#
+# One vocabulary, no second registry: ``memory_store`` names office /
+# code / general for its own records and this module's names are THE SAME
+# NAMES, so ``skills.DOMAIN_OFFICE == memory_store.DOMAIN_OFFICE`` and a
+# caller cannot drift between them. ``chemistry`` is the pointer module's
+# refinement of ``code`` -- memory_store has no chemistry half.
+# --------------------------------------------------------------------------
+from .skill_pointers import (DOMAIN_CHEMISTRY, DOMAIN_CODE, DOMAIN_OFFICE,
+                             DOMAIN_GENERAL, SESSION_DOMAINS)
+
 
 
 def get_skill(
