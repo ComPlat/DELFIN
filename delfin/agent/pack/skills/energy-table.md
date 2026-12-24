@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Build energy table
 > Extract Gibbs / ZPE / electronic energies across all calc folders into a CSV.

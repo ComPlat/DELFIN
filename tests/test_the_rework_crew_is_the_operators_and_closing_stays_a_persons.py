@@ -193,7 +193,7 @@ def test_the_tick_records_a_close_recommendation_and_calls_no_gh(
     """
     rec = dict(_RECORD, verdicts=["REWORK", "REWORK"])
     _write_record(root, verdicts=rec["verdicts"])
-    out = rework.start_from_record("rework-1042", rec, repo=str(root))
+    out = rework.stage_from_record("rework-1042", rec, repo=str(root))
     assert no_gh == [], f"a PR was closed without a person: {no_gh}"
     assert out["closed"] is False, "the tick closes nothing"
     assert "close_recommended" in out, "the recommendation is not recorded"

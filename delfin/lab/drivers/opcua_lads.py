@@ -66,8 +66,8 @@ def _credential(secret_ref: str) -> str:
         raise DriverError("device address secret_ref must be cred:<name>, "
                           "never an inline secret")
     name = str(secret_ref)[len("cred:"):]
-    from delfin.agent.credentials import load_credential
-    value = load_credential(name)
+    from delfin.agent.credential_read import read_credential
+    value = read_credential(name)
     if not value:
         raise DriverError("a referenced credential is not set; configure it in "
                           "the credential store")
