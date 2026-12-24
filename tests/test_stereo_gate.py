@@ -645,3 +645,23 @@ def test_classic_freeze_block_is_the_one_goat_block_text_writes(tmp_path, monkey
     xtb_crest.XTB_GOAT(1, 0, config)
     text = (tmp_path / "XTB2_GOAT" / "XTB_GOAT.inp").read_text(encoding="utf-8")
     assert goat_block_text({"freezecistrans": True}) + "\n%pal" in text
+
+
+_BULKY_EZ = ("FC(F)(F)C(C(F)(F)F)(C(F)(F)F)/C=C/C=C\\"
+             "C(C(F)(F)F)(C(F)(F)F)C(F)(F)F")
+_BULKY_EE = _BULKY_EZ.replace("/C=C\\", "/C=C/")
+
+
+def test_millions_of_mappings_do_not_make_a_frame_undecidable():
+    """Two C(CF3)3 ends: 3.4 million graph mappings, all but two of them
+    permutations of fluorines and CF3 groups that no stereo verdict depends
+    on. The frame in reversed atom order is still read as the molecule, and
+    the E,E isomer as flipped -- neither is 'undecidable'."""
+    mol = _embed(_BULKY_EZ)
+    n_heavy = mol.GetNumHeavyAtoms()
+    reverse = list(range(n_heavy))[::-1]
+    same = _verdict(_BULKY_EZ, _xyz_heavy_order(mol, reverse))
+    assert (same["undecidable"], same["matches_smiles"]) == (False, True)
+    other = _verdict(_BULKY_EZ, _xyz_heavy_order(_embed(_BULKY_EE), reverse))
+    assert (other["undecidable"], other["matches_smiles"]) == (False, False)
+    assert other["mismatched_bonds"]
