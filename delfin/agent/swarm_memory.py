@@ -66,7 +66,19 @@ class SwarmEntry:
 
 
 def _root() -> Path:
-    return Path.home() / ".delfin" / "swarm"
+    """``<state root>/swarm``: where the findings of every run are kept.
+
+    Through ``state_paths.state_root()``, the one function that decides where
+    DELFIN's state lives, so ``DELFIN_STATE`` moves the store with every other
+    one (measured on the base: with the variable set, a run's findings were
+    still written into the real home, beside the user's own runs). Registered
+    in ``state_paths.USER_STATE_RESOLVERS`` under this name, which is how the
+    suite and a benchmark attempt point it at their own copy -- a run's
+    fixture findings must neither be read back as a real run's nor be
+    archived over one.
+    """
+    from .state_paths import state_root
+    return state_root() / "swarm"
 
 
 def _check_run(run_id: str) -> str:
@@ -113,9 +125,21 @@ def _refusals(text: str, evidence: str) -> list[str]:
     for f in instruction_findings(text):
         reasons.append(f"instruction refused ({f.rule}): {f.snippet!r}")
     try:
-        from .output_guard import scrub_secrets
-        if scrub_secrets(text) != text:
-            reasons.append("carries a credential or token")
+        # The CERTIFIED form: a scan that did not finish may not read as "no
+        # credential here". ``scrub_secrets`` returns its input when a pass
+        # fails, so "clean" and "never scanned" were the same answer and the
+        # finding was written to a store that a later session reads.
+        # The evidence pointer is written beside the text and read back with
+        # it, and its format check admits any 160 non-space characters, so
+        # a token can ride in it ("doc:<token>"): both fields are scanned.
+        from .output_guard import scrub_secrets_certified
+        for label, value in (("finding", text), ("evidence", evidence)):
+            scrubbed, certified = scrub_secrets_certified(value)
+            if not certified:
+                reasons.append(f"the secret scan did not finish, so this "
+                               f"{label} was not searched for credentials")
+            elif scrubbed != value:
+                reasons.append(f"the {label} carries a credential or token")
     except Exception as exc:
         reasons.append(f"secret scan unavailable ({exc!r})")
     return reasons
