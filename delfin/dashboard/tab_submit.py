@@ -1509,25 +1509,20 @@ def create_tab(ctx):
         _set_resources_for(calculation_widget.value)
         _show_template_for(calculation_widget.value)
 
-    #: The matching template when the entry changes. Text the user has typed
-    #: is never overwritten without asking: a filled CONTROL field keeps its
-    #: content, and the note under the field says the template is a reset
+    #: The matching template when the entry changes (submit_form.
+    #: template_for_the_switch). Text the user has typed is never
+    #: overwritten: the note under the field says the template is a reset
     #: away (the form's reset button, or clearing the field).
     def _show_template_for(calculation):
-        templates = _submit_form.calculation_templates()
-        if calculation not in templates:
-            return
-        typed = control_widget.value.strip()
-        untouched = typed == _submit_form.control_for_the_field(
-            ctx.default_control).strip()
-        if typed and not untouched:
+        shown = _submit_form.template_for_the_switch(
+            calculation, control_widget.value, ctx.default_control)
+        if shown is None:
             resource_note.value = (
                 "<span style='color:#888;font-size:12px'>Kept the CONTROL you typed. "
                 "Reset the form (or clear the field) to load the "
                 + calculation + " template.</span>")
             return
-        control_widget.value = _submit_form.control_for_the_field(
-            templates[calculation])
+        control_widget.value = shown
 
     def on_control_resources(change=None):
         """A PAL or maxcore line in the CONTROL (one pasted from an older

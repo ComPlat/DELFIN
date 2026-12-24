@@ -86,6 +86,24 @@ def calculation_templates() -> Dict[str, str]:
         "co2": CO2_COORDINATION_TEMPLATE,
     }
 
+def template_for_the_switch(calculation: str, field_text: str,
+                            default_control: str) -> Optional[str]:
+    """What the CONTROL field shows when the entry becomes *calculation*.
+
+    The entry's template -- the big one for the DELFIN workflow -- while the
+    field is empty or still holds one of the templates untouched, so goat ->
+    delfin does not leave a GOAT-only CONTROL to be sent as the workflow.
+    ``None`` when the field holds text of the person's own, which is never
+    replaced.
+    """
+    templates = {**calculation_templates(), "delfin": default_control}
+    typed = str(field_text or "").strip()
+    if calculation not in templates or (typed and not any(
+            typed == control_for_the_field(text).strip() for text in templates.values())):
+        return None
+    return control_for_the_field(templates[calculation])
+
+
 #: The kinds of run, as the Calculation dropdown offers them. Every entry
 #: but the DELFIN workflow has its own template (calculation_templates;
 #: delfin/define.py: GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE,

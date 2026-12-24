@@ -280,12 +280,44 @@ def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, mon
     refs["handle_validate_control"](object())
     assert "CONTROL.txt looks valid." in _out(refs, capsys)
     assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
-    # The workflow's method=[classic|manually|OCCUPIER] left unanswered: the
-    # workflow needs the method, the line says so.
+    # Back on the workflow from an untouched GOAT template: the field shows
+    # the workflow's template again, whose method=[classic|manually|OCCUPIER]
+    # is still to be answered -- the line says so.
+    refs["control_widget"].value = sf.control_for_the_field(sf.calculation_templates()["goat"])
     refs["calculation_widget"].value = "delfin"
-    refs["control_widget"].value = set_control_value(
-        field, "method", "[classic|manually|OCCUPIER]")
+    assert refs["control_widget"].value == sf.control_for_the_field(_ctx.default_control)
     assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
+
+
+def test_back_on_the_workflow_the_field_shows_the_big_template_again(tab):
+    """delfin -> goat -> delfin: a GOAT-only CONTROL left in the field would
+    send the workflow as a bare global optimisation (calc_initial=no)."""
+    refs, ctx = tab
+    big = sf.control_for_the_field(ctx.default_control)
+    assert refs["control_widget"].value == big
+    refs["calculation_widget"].value = "goat"
+    assert refs["control_widget"].value == sf.control_for_the_field(
+        sf.calculation_templates()["goat"])
+    refs["calculation_widget"].value = "delfin"
+    assert refs["control_widget"].value == big
+
+
+def test_an_untouched_small_template_gives_way_to_the_next_one(tab):
+    refs, _ctx = tab
+    templates = sf.calculation_templates()
+    for kind in ("goat", "fukui", "hyperpol_xtb", "tadf_xtb", "co2", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == sf.control_for_the_field(templates[kind]), kind
+
+
+def test_a_changed_control_stays_through_every_switch(tab):
+    refs, _ctx = tab
+    refs["calculation_widget"].value = "goat"
+    typed = set_control_value(refs["control_widget"].value, "charge", "-1")
+    refs["control_widget"].value = typed
+    for kind in ("fukui", "hyperpol_xtb", "tadf_xtb", "co2", "delfin", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == typed, kind
 
 
 def test_global_optimisation_only_switches_the_other_modules_off(tab, capsys):
