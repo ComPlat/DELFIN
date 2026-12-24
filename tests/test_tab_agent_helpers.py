@@ -1623,8 +1623,10 @@ def test_plan_turns_are_exempt_from_claim_grounding():
     workspace made every plan a false alarm (field case 20260729-125618:
     3 flags on tetris_game.py / snake_game.py / game_dashboard.ipynb)."""
     from pathlib import Path as _P
-    eng = (_P(__file__).resolve().parent.parent / "delfin" / "agent"
-           / "engine.py").read_text(encoding="utf-8")
+    agent = _P(__file__).resolve().parent.parent / "delfin" / "agent"
+    # The engine is engine.py plus the parts it inherits (engine_parts/).
+    eng = "".join(p.read_text(encoding="utf-8") for p in (
+        agent / "engine.py", *sorted((agent / "engine_parts").glob("*.py"))))
     assert "def _turn_describes_intent(" in eng
     assert 'getattr(self.kit_permissions, "mode", "") or "") == "plan"' in eng
     assert "exit_plan_mode" in eng
