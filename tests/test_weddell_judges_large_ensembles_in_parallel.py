@@ -710,14 +710,15 @@ def test_every_module_the_judge_child_loads_is_in_the_cache_key(tmp_path):
 #: Modules that listed files name but the judge child does not load: the
 #: builder side of delfin/manta (single_structure builds, _gfnff_rank ranks
 #: with xtb), the optional external builders of smiles_converter, and the
-#: parent side of weddell_judge (worker policy, killing children). The
+#: parent side of weddell_judge (worker policy, killing children), and the
+#: version reader tool_registry imports only for a versioned lookup. The
 #: runtime test above shows the child does not load them; a new name outside
 #: the list and outside this set fails the test below.
 _NAMED_BUT_NOT_LOADED = frozenset({
     "class_modules/__init__.py", "class_modules/registry.py",
     "class_modules/smiles_name_lookup.py", "classify.py", "ensemble_router.py",
     "topology_hard_gate.py", "qm_runtime.py", "common/external_builders.py",
-    "common/manta_build.py", "hpc_guard.py",
+    "common/manta_build.py", "hpc_guard.py", "tool_versions.py",
 })
 
 
