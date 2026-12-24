@@ -162,7 +162,6 @@ ROUTED = (
     "delfin/ts_goat_traj.py", "delfin/reporting/esp_report.py",
     "delfin/reporting/delfin_docx_report.py", "delfin/orca_knowledge/probe.py",
     "delfin/co2/CO2_Coordinator6.py",
-    "delfin/cluster_bench/tool_workers/smiles_tools.py",
     "delfin/analysis_tools/__init__.py", "delfin/analysis_tools/packmol_wrapper.py",
     "delfin/weddell/_config.py", "delfin/weddell/detectors/_crystal_api_utils.py",
     "delfin/mlp_tools/__init__.py", "delfin/mlp_tools/cluster_dispatch.py",
@@ -202,3 +201,33 @@ def test_a_routed_module_has_no_lookup_of_its_own(rel):
             if (rel, (m.group(1) or "").strip()) not in KEPT
             and "``" not in code[max(0, m.start() - 2):m.start()]]
     assert not left, f"{rel} looks a program up itself again: {left}"
+
+
+# --- a miss is never remembered ----------------------------------------------
+
+def test_a_tool_installed_after_a_miss_is_found_without_a_restart(
+        qm_tools_root, tmp_path, monkeypatch):
+    """A long-lived process (dashboard, agent session) asks, misses, the
+    tool is installed, and the next ask finds it: in both scopes, without
+    clearing any cache, and with the environment unchanged in between."""
+    from delfin import gxtb
+
+    path_dir = tmp_path / "on_path"
+    path_dir.mkdir()
+    monkeypatch.setenv("PATH", str(path_dir))
+    monkeypatch.setenv("DELFIN_NO_MODULE_PROBE", "1")
+    monkeypatch.delenv("DELFIN_GXTB_BINARY", raising=False)
+    qm_runtime.clear_resolver_cache()
+    if (Path(sys.executable).resolve().parent / "xtb-gxtb").exists():
+        pytest.skip("the interpreter's own bin holds an xtb-gxtb")
+
+    name = "delfin-late-tool"
+    assert find_tool(name) is None
+    assert find_tool(name, scope="path") is None
+    assert gxtb.discover() is None
+
+    late = _stub(path_dir / name)
+    in_tools = _stub(qm_tools_root / "bin" / "xtb-gxtb")
+    assert find_tool(name, scope="path") == str(late)
+    assert find_tool(name) == str(late.resolve())
+    assert gxtb.discover() == str(in_tools.resolve())

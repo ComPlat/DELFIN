@@ -85,9 +85,11 @@ def _directly_runs(node: ast.Call) -> bool:
     ``shutil.which("squeue")`` and ``_sh.which(...)`` are *presence probes*,
     not runs — they resolve a path, they never execute the command, so they
     are not the per-widget query load finding 1 objects to. ``which`` calls
-    are therefore not classified as direct runs.
+    are therefore not classified as direct runs, and neither is
+    ``find_tool("sbatch", scope="path")``, the same probe through
+    ``delfin.tool_registry``.
     """
-    if _call_func_name(node) == "which":
+    if _call_func_name(node) in ("which", "find_tool"):
         return False
     if not node.args:
         return False
@@ -149,6 +151,7 @@ def test_scanner_does_not_flag_which_presence_probe():
     # shutil.which(...) is a presence probe, not a run — not throttled.
     assert _scan_source("_sh.which('squeue')") == []
     assert _scan_source("shutil.which('sbatch') and shutil.which('squeue')") == []
+    assert _scan_source("find_tool('sbatch', scope='path')") == []
 
 
 def test_scanner_does_not_flag_bash_strings_not_executed():
