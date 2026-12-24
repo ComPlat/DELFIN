@@ -34,6 +34,12 @@ def _module_source() -> str:
     return _TAB_AGENT.read_text(encoding="utf-8")
 
 
+def _page_source() -> str:
+    """The tab module and its stylesheet module (agent_tab/style.py), as text."""
+    return _module_source() + (_TAB_AGENT.parent / "agent_tab" / "style.py"
+                               ).read_text(encoding="utf-8")
+
+
 def _chat_scroll_js() -> str:
     blocks = [
         node.value
@@ -69,7 +75,7 @@ def test_the_inserted_button_carries_no_state():
 
 
 def test_the_stylesheet_reads_the_decision_off_the_host():
-    src = _module_source()
+    src = _page_source()
     assert re.search(
         r'\.delfin-agent-chat-host:not\(\[data-delfin-follow="0"\]\)\s*'
         r'\.delfin-chat-jump', src), (
