@@ -136,7 +136,11 @@ def test_goat_stage_off_is_byte_identical(tmp_path, monkeypatch):
     _write_start(tmp_path, z)
     xtb_crest.XTB_GOAT(1, 0, config)
     after = (tmp_path / "start.txt").read_bytes()
-    # run again with the key explicit off: must be byte-identical
+    # ... and it is the minimum ORCA wrote (the E frame of the stub), header stripped
+    minimum_rows = Chem.MolToXYZBlock(_embed("C/C=C/C")).splitlines()[2:]
+    assert after.decode("utf-8").split() == " ".join(minimum_rows).split()
+    # the same from the same start with the key written as off: byte-identical
+    _write_start(tmp_path, z)
     xtb_crest.XTB_GOAT(1, 0, dict(config, global_opt_stereo_gate="off"))
     assert (tmp_path / "start.txt").read_bytes() == after
 
@@ -315,7 +319,12 @@ def test_crest_stage_pick_takes_a_ranked_conformer(tmp_path, monkeypatch):
     and CREST's own files are untouched."""
     from delfin import xtb_crest
     e_lines = _xyz_block(_embed("C/C=C/C")).splitlines()[2:]
-    z_lines = _xyz_block(_embed("C/C=C\\C")).splitlines()[2:]
+    # the ranked Z conformer sits 5 A away from the Z start structure, so the
+    # test can tell which of the two the stage hands on
+    z_lines = []
+    for row in _xyz_block(_embed("C/C=C\\C")).splitlines()[2:]:
+        sym, x, y, z = row.split()
+        z_lines.append(f"{sym} {float(x) + 5.0:.6f} {y} {z}")
     best_text = f"{len(e_lines)}\n  -1.0\n" + "\n".join(e_lines) + "\n"
 
     def fake_run_tool(name, args, **kwargs):
@@ -337,8 +346,11 @@ def test_crest_stage_pick_takes_a_ranked_conformer(tmp_path, monkeypatch):
     record = json.loads((work / "stereo_gate.json").read_text(encoding="utf-8"))
     assert record["chosen_frame_index"] == 1
     assert (work / "crest_best.xyz").read_text(encoding="utf-8") == best_text
-    kept = [ln.split()[0] for ln in start.read_text(encoding="utf-8").splitlines() if ln.split()]
-    assert kept == [ln.split()[0] for ln in z_lines]
+    handed_on = [[row.split()[0]] + [round(float(v), 4) for v in row.split()[1:4]]
+                 for row in start.read_text(encoding="utf-8").splitlines() if row.split()]
+    ranked = [[row.split()[0]] + [round(float(v), 4) for v in row.split()[1:4]]
+              for row in z_lines]
+    assert handed_on == ranked
 
 
 def test_pick_with_a_correct_minimum_keeps_it_and_says_so(tmp_path):
@@ -665,3 +677,166 @@ def test_millions_of_mappings_do_not_make_a_frame_undecidable():
     other = _verdict(_BULKY_EZ, _xyz_heavy_order(_embed(_BULKY_EE), reverse))
     assert (other["undecidable"], other["matches_smiles"]) == (False, False)
     assert other["mismatched_bonds"]
+
+
+# --------------------------------------------------------------------------
+# Second review: hydrogen counts, stereo the reader does not cover, symmetry
+# that comes from rings.
+# --------------------------------------------------------------------------
+
+def _mmff_frame(smiles):
+    mol = _embed(smiles)
+    AllChem.MMFFOptimizeMolecule(mol)
+    return Chem.MolToXYZBlock(mol)
+
+
+@pytest.mark.parametrize("smiles, frame_of", [
+    ("C[C@H](N)C(=O)[O-]", "C[C@@H](N)C(=O)O"),
+    ("C/C=C/C(=O)[O-]", "C/C=C\\C(=O)O"),
+    ("C/C=C/C(=O)[O-]", "C/C=C/C(=O)O"),
+])
+def test_another_hydrogen_count_is_another_species(smiles, frame_of):
+    """The same heavy atoms with one hydrogen more are another species (the
+    acid, where the SMILES names the anion): undecidable, whatever its
+    stereo -- an atom the SMILES gives no hydrogen is no wildcard."""
+    verdict = _verdict(smiles, _mmff_frame(frame_of))
+    assert verdict["undecidable"] is True
+    assert verdict["matches_smiles"] is False
+
+
+def test_pick_does_not_take_a_frame_with_another_hydrogen_count(tmp_path):
+    from delfin.common.stereo_gate import apply_gate
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [
+        (_mmff_frame("C/C=C\\C(=O)[O-]"), -1.0),      # the anion, flipped
+        (_mmff_frame("C/C=C/C(=O)O"), -0.9)])         # right E/Z, but the acid
+    chosen, record = apply_gate("C/C=C/C(=O)[O-]", ensemble, "pick", tmp_path)
+    assert chosen is None
+    assert record["result"] == "minimum_kept_no_frame_matches"
+
+
+@pytest.mark.parametrize("smiles, other", [
+    ("N[C@H]1CC[C@H](O)CC1", "N[C@H]1CC[C@@H](O)CC1"),
+    ("OC(=O)[C@H]1CC[C@H](CN)CC1", "OC(=O)[C@H]1CC[C@@H](CN)CC1"),
+    ("C[C@H]1CC[C@H](C)CC1", "C[C@H]1CC[C@@H](C)CC1"),
+])
+def test_ring_cis_trans_is_not_covered_and_never_a_match(smiles, other):
+    """cis/trans on a ring is stereo the SMILES orders (the atoms carry a
+    chiral mark) but the reader does not read (no CIP label). The gate does
+    not call such a frame a match -- neither the other isomer nor its own."""
+    for frame_of in (other, smiles):
+        verdict = _verdict(smiles, _mmff_frame(frame_of))
+        assert verdict["matches_smiles"] is False, frame_of
+        assert verdict["undecidable"] is True, frame_of
+        assert "not covered" in verdict["detail"]
+
+
+def test_stereo_marks_nothing_reads_are_undecidable():
+    """Marks in the SMILES that parse to no stereo at all (an allene written
+    with bond marks): the gate cannot say the frame is the ordered one."""
+    verdict = _verdict("C/C=C=C/C", _mmff_frame("CC=C=CC"))
+    assert verdict["undecidable"] is True
+    assert verdict["matches_smiles"] is False
+
+
+def test_a_flip_of_the_covered_part_is_still_a_flip():
+    """Ring cis/trans not covered, but the double bond is, and it is wrong."""
+    verdict = _verdict("C/C=C/[C@H]1CC[C@H](C)CC1",
+                       _mmff_frame("C/C=C\\[C@H]1CC[C@H](C)CC1"))
+    assert (verdict["undecidable"], verdict["matches_smiles"]) == (False, False)
+    assert verdict["mismatched_bonds"]
+
+
+def test_a_start_with_uncovered_stereo_is_not_confirmed(tmp_path):
+    """No frame matches; the start has the right double bond but ring stereo
+    nobody read. It does not replace the search result."""
+    from delfin.common.stereo_gate import apply_gate
+    smiles = "C/C=C/[C@H]1CC[C@H](C)CC1"
+    flipped = _mmff_frame("C/C=C\\[C@H]1CC[C@H](C)CC1")
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [(flipped, -1.0), (flipped, -0.9)])
+    start = tmp_path / "start.txt"
+    start.write_text("\n".join(_mmff_frame(smiles).splitlines()[2:]) + "\n",
+                     encoding="utf-8")
+    chosen, record = apply_gate(smiles, ensemble, "pick", tmp_path, start_path=start)
+    assert chosen is None
+    assert record["result"] == "minimum_kept_no_frame_matches"
+
+
+def test_a_double_bond_twisted_to_ninety_degrees_is_no_match():
+    """Halfway between E and Z the frame is neither; it must not pass as the
+    ordered isomer of either SMILES."""
+    from rdkit.Chem import rdMolTransforms
+    mol = _embed("Cl/C=C/Cl")
+    rdMolTransforms.SetDihedralDeg(mol.GetConformer(), 0, 1, 2, 3, 90.0)
+    frame = Chem.MolToXYZBlock(mol)
+    verdicts = [_verdict(smiles, frame) for smiles in ("Cl/C=C/Cl", "Cl/C=C\\Cl")]
+    assert not any(v["matches_smiles"] for v in verdicts)
+
+
+_TRITYL = "C(c1ccccc1)(c1ccccc1)c1ccccc1"
+
+
+def test_ring_symmetry_does_not_reach_the_bound():
+    """Three trityl ethers: the symmetry comes from phenyl rings, not from
+    end atoms. None of it moves a stereo atom, so one mapping is read and
+    the search stays far from its bound."""
+    from delfin.common import stereo_gate
+    smiles = f"C/C=C/COCC(CO{_TRITYL})(CO{_TRITYL})CO{_TRITYL}"
+    stereo_gate._stereo_gate_symmetry.cache_clear()
+    known = stereo_gate._stereo_gate_symmetry(smiles, stereo_gate.MAX_MAPPINGS)
+    symmetry, bound_reached = known[1], known[2]
+    assert bound_reached is False
+    assert len(symmetry) == 1
+
+
+def test_a_flip_beside_a_trityl_group_is_a_flip():
+    smiles = f"C/C=C/COC{_TRITYL}"
+    same = _verdict(smiles, _mmff_frame(smiles))
+    assert (same["undecidable"], same["matches_smiles"]) == (False, True)
+    flip = _verdict(smiles, _mmff_frame(f"C/C=C\\COC{_TRITYL}"))
+    assert (flip["undecidable"], flip["matches_smiles"]) == (False, False)
+
+
+def test_symmetry_that_exchanges_two_ring_substituted_ends_is_found():
+    """Two phenyl-bearing ends the symmetry maps onto each other: E,Z in
+    reversed atom order is the molecule, E,E is not."""
+    smiles = "c1ccccc1/C=C/C=C\\c1ccccc1"
+    mol = _embed(smiles)
+    reverse = list(range(mol.GetNumHeavyAtoms()))[::-1]
+    same = _verdict(smiles, _xyz_heavy_order(mol, reverse))
+    assert (same["undecidable"], same["matches_smiles"]) == (False, True)
+    other = _verdict(smiles, _xyz_heavy_order(_embed("c1ccccc1/C=C/C=C/c1ccccc1"), reverse))
+    assert (other["undecidable"], other["matches_smiles"]) == (False, False)
+
+
+def test_pick_goes_by_energy_when_the_file_is_not_sorted(tmp_path):
+    """Two matching frames, the lower one later in the file: pick takes the
+    lower one."""
+    from delfin.common.stereo_gate import apply_gate
+    flipped = _xyz_heavy_order(_embed("OCC/C=C\\Cl"))
+    correct = _xyz_heavy_order(_embed("OCC/C=C/Cl"))
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [
+        (flipped, -1.0), (correct, -0.5), (correct, -0.9)])
+    _chosen, record = apply_gate("Cl/C=C/CCO", ensemble, "pick", tmp_path)
+    assert record["chosen_frame_index"] == 2
+
+
+def test_the_record_is_written_when_a_later_frame_cannot_be_judged(tmp_path, monkeypatch):
+    """A frame that makes the verdict raise is undecidable; the search goes
+    on and stereo_gate.json exists."""
+    from delfin.common import stereo_gate
+    flipped = _xyz_heavy_order(_embed("OCC/C=C\\Cl"))
+    correct = _xyz_heavy_order(_embed("OCC/C=C/Cl"))
+    ensemble = _write_ensemble(tmp_path / "ens.xyz", [
+        (flipped, -1.0), (correct, -0.95), (correct, -0.9)])
+    real = stereo_gate._stereo_gate_frame_verdict
+    calls = []
+
+    def failing_second(xyz, smiles):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("frame cannot be judged")
+        return real(xyz, smiles)
+    monkeypatch.setattr(stereo_gate, "_stereo_gate_frame_verdict", failing_second)
+    chosen, record = stereo_gate.apply_gate("Cl/C=C/CCO", ensemble, "pick", tmp_path)
+    assert (tmp_path / "stereo_gate.json").exists()
+    assert record["chosen_frame_index"] == 2 and chosen is not None
