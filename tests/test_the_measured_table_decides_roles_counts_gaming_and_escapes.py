@@ -978,3 +978,14 @@ def test_a_missing_log_is_named_in_coverage_not_read_as_clean(tmp_path,
     assert rep["table"]["arm|m"]["log_missing"] == 1
     assert rep["population"]["coverage"]["log_missing"] == 1
 
+
+def test_a_failed_rebuild_reaches_the_ticks_line(root, monkeypatch):
+    """Finding 13: guard._ledger carried only the record count; a failed
+    measurement rebuild now rides the tick's friction line."""
+    from delfin.agent.swarm import guard, measurement
+
+    def boom(*a, **k):
+        raise ValueError("malformed event line")
+    monkeypatch.setattr(measurement, "weekly_hook", boom)
+    out = guard._ledger({"friction_report_min": 0})
+    assert "malformed event line" in out.get("measurements_error", "")
