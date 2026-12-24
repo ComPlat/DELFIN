@@ -8,6 +8,10 @@ recursive-include delfin/notebooks *.ipynb
 recursive-include delfin/logo *.png *.PNG *.gif
 recursive-include tests *.py
 
+# The curated reaction-SMARTS rule sets the ChemDarwin loader reads by name.
+# They are data, not code, so "recursive-include delfin *.py" does not carry
+# them and an installed wheel would hold the loader without its rules.
+include delfin/chemdarwin/rules/*.txt
 include delfin/qm_tools/*.txt
 include delfin/qm_tools/*.sh
 include delfin/submit_templates/*.sh

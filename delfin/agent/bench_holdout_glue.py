@@ -44,7 +44,7 @@ receives it as an argument and nothing here stores, logs or prints it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Callable, Optional
 
 from .bench_holdout import Instance, GRADING_LEVELS
@@ -160,14 +160,14 @@ class GlueRunner:
                 kwargs["provider"] = inferred
         result = run_task_fn(task, model=model, **kwargs)
         answer, evidence = self._collect()
-        return GlueRun(
-            task_id=result.task_id, task_class=result.task_class,
-            model=result.model, success=result.success,
-            quality_0_100=result.quality_0_100,
-            duration_s=result.duration_s, error=result.error,
-            unmeasured=result.unmeasured,
-            answer=answer, evidence=evidence,
-        )
+        # Every BenchmarkResult field is carried over, not a hand-picked
+        # few: the nightly reads tokens, cost and tool calls off this
+        # object, and a GlueRun built from six fields recorded every
+        # holdout round as free (0 tokens, $0, 0 tool calls).
+        carried = {f.name: getattr(result, f.name)
+                   for f in fields(BenchmarkResult)
+                   if f.init and hasattr(result, f.name)}
+        return GlueRun(**carried, answer=answer, evidence=evidence)
 
     def _collect(self) -> tuple:
         """(answer, evidence) for the Grader; empty when there is

@@ -753,8 +753,9 @@ def command_refusal(command: str, kind: str) -> str:
             if why:
                 return (f"Refused on this cluster login node: {why} "
                         "Commit, then run the tests with `delfin-agent test-on-slurm "
-                        "--run-dir <repo>/.delfin/hpc_tests/<name> <repo> <ref> "
-                        "dev_cpu 20 <test files>` and read the log it names. (Not a "
+                        "<repo> <ref> dev_cpu 20 <test files>` and read the log it "
+                        "names; its run dir lies in the workspace's state "
+                        "directory, outside the repository. (Not a "
                         "shared login node: the user sets DELFIN_HOST_KIND="
                         "workstation or hpc.host_kind.)")
             continue

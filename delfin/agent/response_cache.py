@@ -46,6 +46,8 @@ import json
 import time
 from typing import Any, Callable, Optional
 
+from . import provider_table as _provider_table
+
 #: The request field that turns the endpoint's response cache off. The
 #: openai SDK merges ``extra_body`` into the TOP LEVEL of the JSON body,
 #: so the endpoint sees exactly ``{"cache": {"no-cache": true}}``.
@@ -53,7 +55,8 @@ FIELD: dict[str, Any] = {"cache": {"no-cache": True}}
 
 #: The providers whose endpoints are LiteLLM gateways that honour the
 #: field. Both were measured 2026-12-01 to replay identical requests.
-LITELLM_PROVIDERS = ("kit", "blablador")
+#: Derived from the one provider table (its ``litellm`` field).
+LITELLM_PROVIDERS = _provider_table.litellm_providers()
 
 #: Where the record says what was done about the cache.
 SENT = "off_for_measurement"

@@ -163,7 +163,7 @@ def test_the_cost_and_duration_still_count_the_outage():
 def test_the_summary_line_says_it_out_loud():
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "delfin" / "agent"
-           / "cli.py").read_text(encoding="utf-8")
+           / "cli_bench.py").read_text(encoding="utf-8")
     i = src.index("passed \"")
     block = src[i:i + 1500]
     assert "NOT MEASURED" in block

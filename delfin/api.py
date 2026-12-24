@@ -3880,100 +3880,26 @@ def describe_tool(name: str) -> dict:
 # without trial-and-error)
 # ---------------------------------------------------------------------------
 
-_WIDGET_CATALOG: list[dict] = [
-    # Submit-Tab
-    {"name": "control", "tab": "submit", "type": "Textarea",
-     "purpose": "CONTROL.txt content (use /control key for single keys)."},
-    {"name": "coords", "tab": "submit", "type": "Textarea",
-     "purpose": "Coordinates (XYZ / SMILES / batch)."},
-    {"name": "batch-smiles", "tab": "submit", "type": "Textarea",
-     "purpose": "Batch SMILES/XYZ (use /batch from-calc to populate)."},
-    {"name": "job-name", "tab": "submit", "type": "Text",
-     "purpose": "Job name (used as folder prefix)."},
-    {"name": "submit-btn", "tab": "submit", "type": "Button",
-     "purpose": "Submit the configured job (DESTRUCTIVE)."},
-    {"name": "time-limit", "tab": "submit", "type": "Dropdown",
-     "purpose": "SLURM time limit preset.",
-     "values": ["00:30:00", "01:00:00", "06:00:00",
-                "12:00:00", "24:00:00", "48:00:00", "custom"]},
-    {"name": "custom-time", "tab": "submit", "type": "Text",
-     "purpose": "Custom HH:MM:SS, only used when time-limit=custom."},
-    # ORCA Builder
-    {"name": "orca-method", "tab": "orca", "type": "Dropdown",
-     "purpose": "Functional / method.",
-     "values": ["BP86", "PBE0", "B3LYP", "TPSS", "wB97X-D3",
-                "CAM-B3LYP", "r2SCAN", "PBE", "M06-2X"]},
-    {"name": "orca-basis", "tab": "orca", "type": "Dropdown",
-     "purpose": "Basis set.",
-     "values": ["def2-SVP", "def2-TZVP", "def2-TZVPP",
-                "def2-QZVP", "ma-def2-TZVP", "x2c-TZVPall",
-                "ZORA-def2-TZVP", "SARC-ZORA-TZVP", "pcSseg-2"]},
-    {"name": "orca-job-type", "tab": "orca", "type": "Dropdown",
-     "purpose": "Job type.",
-     "values": ["SP", "OPT", "OPT Freq", "Freq", "TDDFT",
-                "NEB-TS", "Scan"]},
-    {"name": "orca-charge", "tab": "orca", "type": "IntText",
-     "purpose": "Total molecular charge."},
-    {"name": "orca-mult", "tab": "orca", "type": "IntText",
-     "purpose": "Spin multiplicity (2S+1)."},
-    {"name": "orca-pal", "tab": "orca", "type": "IntText",
-     "purpose": "PAL — number of MPI processes."},
-    {"name": "orca-maxcore", "tab": "orca", "type": "IntText",
-     "purpose": "%maxcore in MB per process."},
-    {"name": "orca-coords", "tab": "orca", "type": "Textarea",
-     "purpose": "Coordinate block (xyz, gbw, etc.)."},
-    {"name": "orca-dispersion", "tab": "orca", "type": "Dropdown",
-     "purpose": "Dispersion correction.",
-     "values": ["", "D3BJ", "D3(0)", "D4"]},
-    {"name": "orca-solvent", "tab": "orca", "type": "Dropdown",
-     "purpose": "Solvent for CPCM/SMD.",
-     "values": ["", "water", "methanol", "ethanol",
-                "acetonitrile", "DMSO", "DMF", "toluene",
-                "thf", "chloroform", "dcm"]},
-    {"name": "orca-preview", "tab": "orca", "type": "Textarea",
-     "purpose": "Live INP preview generated from the form."},
-    {"name": "orca-submit-btn", "tab": "orca", "type": "Button",
-     "purpose": "Submit the ORCA job (DESTRUCTIVE)."},
-    # Calc Browser
-    {"name": "calc-path", "tab": "calc", "type": "Text",
-     "purpose": "Current path inside calc/ or archive/."},
-    {"name": "calc-options", "tab": "calc", "type": "Dropdown",
-     "purpose": "Action for selected file.",
-     "values": ["", "Recalc", "Smart Recalc", "Visualize",
-                "Generate Report", "Override / Resubmit"]},
-    {"name": "calc-editor", "tab": "calc", "type": "Textarea",
-     "purpose": "Editor for CONTROL.txt (Smart Recalc panel)."},
-    {"name": "calc-override-time", "tab": "calc", "type": "Text",
-     "purpose": "Time-limit override for the resubmit."},
-    {"name": "calc-override-btn", "tab": "calc", "type": "Button",
-     "purpose": "Submit resubmit/override (DESTRUCTIVE)."},
-    # Agent tab itself
-    {"name": "send-btn", "tab": "agent", "type": "Button",
-     "purpose": "Send the current input to the agent."},
-    {"name": "input", "tab": "agent", "type": "Textarea",
-     "purpose": "User-input area."},
-    {"name": "mode", "tab": "agent", "type": "Dropdown",
-     "purpose": "Agent mode.",
-     "values": ["dashboard", "solo", "quick", "reviewed",
-                "tdd", "cluster", "full"]},
-    {"name": "perm", "tab": "agent", "type": "Dropdown",
-     "purpose": "Permission profile.",
-     "values": ["plan", "ask_all", "repo_free", "all_free"]},
-]
-
-
+# The catalogue is the dashboard's own control vocabulary, not a copy of it:
+# this literal used to list 28 of the 98 controls the Agent tab can drive, so
+# the agent's reference named controls it could not reach and hid the ones it
+# could. delfin/dashboard/control_vocabulary.py holds the one table, both this
+# catalogue and the tab's `/ui` registry read it, and
+# tests/test_the_control_vocabulary_matches_the_registry.py holds the table and
+# the live registry equal. Nothing is imported at module scope: delfin.api is
+# imported by the CLI and the tool dispatch, where importing the dashboard
+# would pull ipywidgets in for every command.
 def list_dashboard_widgets(tab: str = "") -> list[dict]:
-    """Return the static catalog of /ui-controllable widgets.
+    """Return the catalogue of /ui-controllable widgets.
 
-    Optionally filter by ``tab`` (submit / orca / calc / agent).
+    Optionally filter by ``tab`` (submit / orca / calc / remote / agent).
     Each entry: name, tab, type, purpose, and (for dropdowns) an
-    explicit ``values`` list — no need to /ui options first.
+    explicit ``values`` list — no need to /ui options first. The
+    entries come from the dashboard's own control vocabulary, so this
+    list cannot name a control the tabs do not build.
     """
-    t = (tab or "").strip().lower()
-    return [
-        dict(e) for e in _WIDGET_CATALOG
-        if not t or e["tab"].lower() == t
-    ]
+    from delfin.dashboard.control_vocabulary import catalog
+    return catalog(tab)
 
 
 def get_widget_options(name: str) -> list:
@@ -3984,11 +3910,8 @@ def get_widget_options(name: str) -> list:
     """
     if not name:
         return []
-    target = str(name).strip().lower()
-    for e in _WIDGET_CATALOG:
-        if e["name"].lower() == target:
-            return list(e.get("values", []))
-    return []
+    from delfin.dashboard.control_vocabulary import options
+    return options(name)
 
 
 # ---------------------------------------------------------------------------

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import os
 import re
-import resource
 import shutil
 import subprocess
 import threading
@@ -38,6 +37,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from delfin import installer as _installer
+
+try:
+    import resource
+except ImportError:                     # Windows has no per-process limits
+    resource = None
 
 __all__ = [
     'ToolHealth', 'PROBES', 'known_tools', 'probe_environment',
@@ -251,7 +255,8 @@ def probe_environment(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]
       printing a line.
     """
     source = dict(env if env is not None else os.environ)
-    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    soft, hard = (resource.getrlimit(resource.RLIMIT_STACK)
+                  if resource is not None else (None, None))
     xtbpath = source.get('XTBPATH', '')
     on_path = []
     for part in xtbpath.split(os.pathsep):
@@ -269,7 +274,8 @@ def probe_environment(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]
             ' from the home directory instead of its own parameters; a '
             'damaged one there fails every GFN2 run with a backtrace while '
             'GFN-FF still works')
-    if soft not in (resource.RLIM_INFINITY,) and soft < 2 * 1024 * 1024:
+    if (soft is not None and soft != resource.RLIM_INFINITY
+            and soft < 2 * 1024 * 1024):
         warnings.append(
             f'the stack limit is {soft // 1024} KiB; a Hessian on a hundred '
             'atoms was measured to die with no message below about 2 MiB')

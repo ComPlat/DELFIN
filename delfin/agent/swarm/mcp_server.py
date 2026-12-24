@@ -29,7 +29,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, resume_refusal, wave
+from . import friction, guard, landing_state, resume_refusal, wave
 
 
 def _dumps(obj: Any) -> str:
@@ -51,35 +51,54 @@ def h_runs() -> str:
     def runs():
         out = []
         for run in wave.runs():
-            members = wave.status(run)["members"]
+            report = wave.status(run)
+            members = report["members"]
             states = {}
             for m in members:
                 states[m["state"]] = states.get(m["state"], 0) + 1
+            land = landing_state.landing_state(run, report=report)
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
-                        "final": sum("final" in m["marks"] for m in members)})
+                        "final": sum("final" in m["marks"] for m in members),
+                        "landing": {k: land[k] for k in (
+                            "refused", "classes", "oldest_refusal_age_min")}})
         return {"root": str(wave.root()), "runs": out,
                 "stopped": guard._flag().read_text().strip() if guard._flag().exists() else ""}
     return _answer(runs)
 
 
 def h_status(run: str) -> str:
-    """``wave.status`` plus the resumes the rules refused (``resume_refusals``).
+    """``wave.status`` plus the resumes the rules refused (``resume_refusals``)
+    and each member's landing outcome (``landing``).
 
-    The refusals are added HERE and not inside ``wave.status`` because
+    Both are added HERE and not inside ``wave.status`` because
     ``swarm/wave.py`` is a containment path; ``wave status`` is the verb people
-    read, and it is this handler that carries them. The key is always present
-    (an empty list when nothing was refused), so a reader can tell "no refusal"
-    from "this build does not report them".
+    read, and it is this handler that carries them. ``resume_refusals`` is
+    always present (an empty list when nothing was refused), so a reader can
+    tell "no refusal" from "this build does not report them". The landing
+    reader is a post-process on the stage's own files, not a second status:
+    the rows keep every key they had, and each gains ``landing`` -- so no
+    existing reader of a member's ``state`` changes meaning when a wave is
+    refused.
     """
     def status():
-        out = wave.status(run)
-        return dict(out, resume_refusals=resume_refusal.rows(run))
+        report = wave.status(run)
+        land = landing_state.landing_state(run, report=report)
+        by_id = {r["id"]: r for r in land["members"]}
+        for m in report["members"]:
+            r = by_id.get(str(m.get("id"))) or {}
+            m["landing"] = {k: v for k, v in r.items()
+                            if k in ("state", "classes", "n_findings", "head",
+                                     "result_file", "age_min", "decision",
+                                     "alive")}
+        report["landing"] = {k: land[k] for k in ("refused", "classes",
+                                                  "oldest_refusal_age_min")}
+        return dict(report, resume_refusals=resume_refusal.rows(run))
     return _answer(status)
 
 
 def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
-            parallel: int = 0, priority: int = 0) -> str:
+            parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
     def start():
         if guard._flag().exists():
             raise wave.WaveError("the swarm is stopped (EMERGENCY_STOPPED): clear the stop first")
@@ -88,6 +107,12 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
             st = wave.load_state(run)
             st["stages"] = bool(stages_on)
             st["driven"] = True
+            # The interpreter THIS run's tests run on, chosen once here and read
+            # by every land path (``gate_python``). Emptied of the key when the
+            # caller names none, so a run without the field keeps the gate's own.
+            st.pop("test_python", None)
+            if test_python:
+                st["test_python"] = str(test_python)
             try:
                 st["priority"] = int(priority)
             except (TypeError, ValueError):
@@ -102,7 +127,7 @@ def h_priority(run: str, n: int) -> str:
 
 
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
-              reviewer: dict, fixer: dict, base: str = "origin/main",
+              reviewer: dict | list, fixer: dict, base: str = "origin/main",
               stages: list | None = None, arm_refs: dict | None = None,
               priority: int = 0) -> str:
     """The whole task list of a wave from its packages; starts nothing.
@@ -342,14 +367,16 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_start(run: str, tasks: list, repo: str, stages: bool = True,
-                   parallel: int = 0, priority: int = 0) -> str:
+                   parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
         """Start a wave: tasks = [{"id", "brief", "base"?, "provider"?, "model"?,
         "seconds"?, "turns"?, "after"?, "after_min"?, "after_wait_s"?, "collect"?,
         "attach"?, "hide"?, "no_realrun"?}], repo = the git repository. Starts what is
         ready now; the tick starts the rest as their dependencies end. With stages,
         every member that ends gets its real runs and a resume to read them. priority:
-        an integer (default 0); the tick starts the highest-priority ready run first."""
-        return h_start(run, tasks, repo, stages, parallel, priority)
+        an integer (default 0); the tick starts the highest-priority ready run first.
+        test_python: the interpreter THIS run's tests run on (empty: the gate's own),
+        read by every land path -- give it when the repository's tests need their own."""
+        return h_start(run, tasks, repo, stages, parallel, priority, test_python)
 
     @mcp.tool()
     def wave_priority(run: str, n: int) -> str:
@@ -360,12 +387,13 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
-                     reviewer: dict, fixer: dict, base: str = "origin/main",
+                     reviewer: dict | list, fixer: dict, base: str = "origin/main",
                      stages: list | None = None, arm_refs: dict | None = None,
                      priority: int = 0) -> str:
         """The wave as it has been run, as a task list: packages [{id, title, body}];
         arms [{provider, model}, ...] of different families; integrator, lander,
-        reviewer (another family than the lander), fixer {provider, model}. Returns the
+        reviewer (another family than the lander; a list of two families lets a block
+        rest on their agreement), fixer {provider, model}. Returns the
         tasks for wave_start; starts nothing. arm_refs {pkg: ["run/tid", ...]} reuses arms
         that already ran. priority (default 0) is the run's intended start priority.
         docs/ORCHESTRATING_WAVES.md says how."""

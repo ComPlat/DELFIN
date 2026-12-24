@@ -1796,7 +1796,7 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     XTB2-optimised geometry in DELFIN coordinate format (no XYZ header),
     ready for XTB_OPT / XTB_GOAT / GOAT / subsequent ORCA steps.
     """
-    from delfin.guppy_sampling import run_sampling
+    from delfin.guppy_sampling import run_sampling, _recorded_screen_method
 
     workdir = start_path.parent / "GUPPY"
     guppy_input = start_path.parent / "guppy_input.txt"
@@ -1854,6 +1854,11 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
         'selection': dict(selection),
         'solvent': manta_solvent,
         'solvation': manta_solvation or 'gas phase',
+        # The screen method that actually ran, not the one MANTA_SCREEN
+        # asked for: an ordinary xtb served GFN2 under --gxtb is the exact
+        # failure the helper's verification guards against, and this is
+        # where the run summary says which one answered.
+        'screen_method_run': _recorded_screen_method() or 'none',
         'rmsd_cutoff': rmsd_cutoff,
         'energy_window_kcal': energy_window_kcal,
         'input_file': guppy_input.name,
@@ -1903,6 +1908,13 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     )
     if ret != 0:
         raise RuntimeError("GUPPY sampling returned non-zero status")
+
+    # The settings file was written before the sampling ran, so its
+    # screen_method_run was computed too early and reads 'none'.  Now the
+    # screen has actually run, rewrite the key from the recorder global:
+    # the artifact must name the method that was really used.
+    from delfin.guppy_sampling import _recorded_screen_method_writeback
+    _recorded_screen_method_writeback(guppy_settings_path)
 
     summary_path = workdir / "guppy_goat_summary.json"
     if summary_path.exists():

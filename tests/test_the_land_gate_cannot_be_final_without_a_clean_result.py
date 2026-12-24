@@ -876,8 +876,15 @@ def test_a_pytest_config_that_collects_nothing_is_not_measured(repo, monkeypatch
     got = landcheck.run(repo.wt, repo.base, cage=(True, ""))
     assert got["ok"] is False, got["findings"]
     assert any(cfg in f for f in got["findings"]), got["findings"]
-    assert got.get("not_measured"), got["findings"]
-    assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
+    # The harness's own configuration overrides the shipped one, so every run
+    # has its cases: ``test_keep`` is measured red on the merged tree, and the
+    # added file -- which imports ``guard``, a name the bundle adds to
+    # ``delfin.mod`` -- cannot be collected on the base, which is red there
+    # (``land_base.absent_on_base``). Before that rule this exit 4 was the
+    # duty's "gave no verdict" finding.
+    assert any("tests.test_keep.test_keep" in f for f in got["findings"]), got["findings"]
+    assert [r["test"] for r in got.get("red_by_collection") or []] == \
+        ["tests/test_new.py"], got.get("red_by_collection")
 
 
 def test_an_added_test_with_no_case_in_the_report_is_not_red_on_the_base(repo):

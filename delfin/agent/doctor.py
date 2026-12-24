@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from . import provider_table as _provider_table
 from . import safe_git
 
 PASS = "PASS"
@@ -40,16 +41,25 @@ _ICONS = {PASS: "✅", WARN: "⚠️", FAIL: "❌"}
 
 # Provider label → credential name consumed by the engine (see
 # ``credentials._WELL_KNOWN_KEYS``).  Labels are what the report shows;
-# values are looked up but NEVER printed.
-_PROVIDER_KEYS: tuple[tuple[str, str], ...] = (
-    ("KIT", "KIT_TOOLBOX_API_KEY"),
-    ("Blablador", "BLABLADOR_API_KEY"),
-    ("Anthropic", "ANTHROPIC_API_KEY"),
-    ("OpenAI", "OPENAI_API_KEY"),
-)
+# values are looked up but NEVER printed — derived from the one provider
+# table, so a provider added there is reported without editing this tuple.
+_PROVIDER_KEYS: tuple[tuple[str, str], ...] = tuple(
+    (_provider_table.provider_labels()[provider], env)
+    for provider, env in _provider_table.key_names().items()
+    if provider in _provider_table.provider_labels())
 
 _CHEM_BINARIES: tuple[str, ...] = ("xtb", "orca")
 _PYTHON_DEPS: tuple[str, ...] = ("rdkit", "openbabel")
+
+#: The extra that carries the chemistry stack, and the command that installs
+#: it. A bare ``pip install delfin-complat`` is the agent only (pyproject:
+#: ``dependencies`` grew out of what `delfin-agent` needs to start), so the
+#: doctor says which install brings the stack rather than leaving a person to
+#: install the five packages one at a time. ``[full]`` is the whole thing.
+#: The probe itself lives in ``chem_stack`` (extracted for the size ratchet).
+from . import chem_stack as _chem_stack
+
+CHEM_INSTALL_COMMAND = _chem_stack.CHEM_INSTALL_COMMAND
 
 _DISK_WARN_GB = 1.0
 
@@ -172,10 +182,10 @@ def _stale_documents(index: dict) -> list[str]:
 
 def _check_credentials(ctx: dict) -> list[dict]:
     """Which providers have keys — presence only, values never shown."""
-    from .credentials import load_credential
+    from .credential_read import read_credential
 
     have = [label for label, name in _PROVIDER_KEYS
-            if bool(load_credential(name))]
+            if bool(read_credential(name))]
     missing = [label for label, _ in _PROVIDER_KEYS if label not in have]
     if not have:
         return [_row(
@@ -229,27 +239,14 @@ def _check_binaries(ctx: dict) -> list[dict]:
 
 
 def _check_python_deps(ctx: dict) -> list[dict]:
-    """Optional chemistry Python deps — import probe, importorskip style."""
-    out: list[dict] = []
-    for mod in _PYTHON_DEPS:
-        try:
-            importlib.import_module(mod)
-        except Exception as exc:
-            fix = f"pip install {mod}  (or via conda)"
-            try:
-                from delfin.tools._environment import tool_info
-                hint = tool_info(mod, "python").install_hint
-                if hint:
-                    fix = hint
-            except Exception:
-                pass
-            out.append(_row(
-                f"python: {mod}", WARN,
-                f"not importable ({type(exc).__name__})", fix,
-            ))
-        else:
-            out.append(_row(f"python: {mod}", PASS, "importable"))
-    return out
+    """The chemistry stack — one row; probe in ``chem_stack`` (size ratchet).
+
+    The row reads the same as before the extraction: absent stack is NOT
+    INSTALLED carrying the single [chem] command, a partly broken stack
+    keeps its per-package rows. See ``chem_stack`` for why the per-package
+    rows of the old check no longer answer the question a person asks.
+    """
+    return _chem_stack.rows(_PYTHON_DEPS, _row)
 
 
 def _check_optional_tools(ctx: dict) -> list[dict]:

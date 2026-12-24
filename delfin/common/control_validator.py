@@ -2452,7 +2452,7 @@ def _bounded_count(lo: int, hi: int, name: str):
 #: CONTROL file leaves unset (absent, empty or a [placeholder]).  A key the file
 #: sets keeps the file's value.  STANDARD is the agreed default funnel; it goes
 #: into new templates only after the acceptance test on a fresh set.  THOROUGH
-#: is STANDARD with the larger numbers below.  The GOAT counts are not measured.
+#: is STANDARD with the larger numbers below.  No preset starts GOAT (measured, see STANDARD).
 FUNNEL_PRESETS = {
     "FAST": {
         "smiles_converter": "AUTO",
@@ -2467,8 +2467,12 @@ FUNNEL_PRESETS = {
         "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
         "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
         "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
-        "MANTA_BRANCHES": "1", "global_optimizer": "GOAT",
-        "global_opt_method": "XTB2",
+        "MANTA_BRANCHES": "1",
+        # GOAT is a choice, not the default: ranker study part B (23.12.2026,
+        # n 53) measured GOAT on the funnel winner at +4 pt crystal isomer
+        # [-4; +12], p 0.62, for 14.4 core-hours per run (9 of 53 runs hit the
+        # 6 h limit).  A CONTROL file that names global_optimizer keeps it.
+        "global_optimizer": "none", "global_opt_method": "XTB2",
     },
 }
 FUNNEL_PRESETS["THOROUGH"] = dict(
@@ -2640,7 +2644,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # The funnel: screen -> optimise -> refine.  Each stage is switchable on
     # its own because they cost three different amounts.
     FieldSpec("MANTA_SCREEN", _as_manta_rank, default="",
-             help="The single point that puts the frames in an energy order: none, clash, gfnff, gfn0, gfn1, gfn2, gxtb. This is the cheap stage -- one energy per (frame, multiplicity) pair, no geometry change -- and it exists so the expensive stage can be pointed at the frames worth optimising. none leaves the builder's own order, which is least-steric-clash and largely tied. gxtb needs the separate g-xTB build; an ordinary xtb accepts the flag and silently runs GFN2, so DELFIN verifies the binary before using it."),
+               help="The single point that puts the frames in an energy order: none, clash, gfnff, gfn0, gfn1, gfn2, gxtb. This is the cheap stage -- one energy per (frame, multiplicity) pair, no geometry change -- and it exists so the expensive stage can be pointed at the frames worth optimising. none leaves the builder's own order, which is least-steric-clash and largely tied. gxtb runs through the separate g-xTB build in gas phase -- no solvent model, no CPCM -- and DELFIN verifies the binary before using it; an ordinary xtb accepts the flag and silently runs GFN2."),
     FieldSpec("MANTA_SCREEN_ABOVE", _as_int, default="",
              help="Frame count above which the single-point screen runs even though MANTA_SCREEN is unset. Measured over 5810 builds at champion/extreme with max_isomers=0, the ensemble is p50 14 frames, p75 33, p90 64, p95 90, p99 190, max 399 -- so optimising everything is right for the median system and wrong for its tail, where every extra frame is an ORCA optimisation. Above this many, the run screens with gfn2 and optimises the best this many instead. An explicit MANTA_SCREEN always wins over it. 0 switches the rule off and optimises whatever the builder returned."),
     FieldSpec("MANTA_SCREEN_KEEP", _as_manta_keep, default="",
@@ -2648,7 +2652,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("MANTA_OPT", _as_manta_opt, default="",
              help="Whether the surviving frames get a real geometry optimisation (xtb), one with the metal and its donor atoms held in place (xtb_held_shell: every metal-donor distance stays as built; a free GFN2 optimisation measured MANTA2 frames with all M-L within 0.05 A drop from 20.9 to 12.6 %), or none at all. With none, the screen is the entire ranking: nothing is optimised and the winner is the lowest single point. That is a deliberate mode for a cheap first look at a large ensemble, not a way to skip work by accident."),
     FieldSpec("MANTA_OPT_METHOD", _as_str, default="",
-             help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method."),
+             help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method. gxtb runs the separate g-xTB build in gas phase -- no solvent model, no CPCM -- and DELFIN verifies the binary before using it; an ordinary xtb accepts the flag and silently runs GFN2."),
     FieldSpec("MANTA_MULTIPLICITIES", _as_manta_multiplicities, default="",
              help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several builds and optimises every frame at each of them, but frames are ranked only within one multiplicity, never across: plain GFN2 puts a too-low spin state first in about half of all metal complexes. The job continues with the best frame at the auto multiplicity (or MANTA_RANK_MULTIPLICITY) when it is listed, else at the lowest listed one; the best frame of every multiplicity is written as GUPPY/best_coordniation_M<m>.xyz, and a refinement runs each frame at its own multiplicity. GUPPY hands on geometry only; OCCUPIER decides the spin."),
     FieldSpec("MANTA_REFINE", _as_manta_refine, default="",

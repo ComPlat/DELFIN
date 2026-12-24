@@ -294,6 +294,12 @@ def package_ref(command: str, args: list[str]) -> Optional[PackageRef]:
     while idx < len(tokens):
         tok = tokens[idx]
         if tok.startswith("-"):
+            # ``--package=X`` / ``--from=X`` / ``-p=X`` name the package in
+            # one token, as the runners accept: the value after the first
+            # ``=`` (a PEP 440 ``pkg==1.2.3`` keeps its own ``==``).
+            flag, eq, value = tok.partition("=")
+            if eq and flag in carry_flags:
+                return _parse_pkg_token(ecosystem, value)
             if tok in carry_flags and idx + 1 < len(tokens):
                 return _parse_pkg_token(ecosystem, tokens[idx + 1])
             if tok in _SKIP_VALUE_FLAGS:

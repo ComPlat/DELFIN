@@ -52,12 +52,22 @@ def redactor_fails(monkeypatch):
 
 # -- the memory store: what actually lands on disk --------------------------
 
-def test_memory_store_disk_holds_the_placeholder_not_the_secret(
+def test_memory_store_refuses_the_write_rather_than_storing_a_placeholder(
         tmp_path, redactor_fails):
+    """A redactor that fails leaves NOTHING on disk.
+
+    This test used to pin the placeholder instead. It changed with the writer:
+    a kept value is now scrubbed by the certified primitive, and a scrub that
+    cannot certify REFUSES the write -- a placeholder in place of the fact is
+    data loss that reads as a successful write (see
+    tests/test_the_memory_writers_refuse_rather_than_lose_the_fact.py for the
+    real run that measured it). Both properties are asserted, so the change
+    cannot be read as "the leak got quieter": no secret, and no file at all.
+    """
     store = tmp_path / "agent_memory.json"
-    memory_store.save_memory(f"note {GH}", path=store)
-    on_disk = store.read_text(encoding="utf-8")
-    assert [GH in on_disk, PLACEHOLDER in on_disk] == [False, True]
+    with pytest.raises(memory_store.MemoryUnscannable):
+        memory_store.save_memory(f"note {GH}", path=store)
+    assert not store.exists(), "the store was written by a refused save"
 
 
 def test_memory_store_normal_path_redacts_the_token_and_keeps_the_prose(

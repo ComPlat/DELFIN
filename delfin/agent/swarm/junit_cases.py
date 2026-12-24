@@ -1,9 +1,10 @@
-"""How the land duty reads a JUnit report: one state per case, and the
-state of one pytest node id in it.
+"""How the land duty reads a JUnit report: one state per case, the state of
+one pytest node id in it, and whether a report is a verdict at all
+(``report_verdict``, with the collection failures of a run that is not).
 
-Moved out of ``delfin.agent.swarm.landcheck`` (which re-exports all three
-names) to keep that module inside its size budget; the duty, its tests and
-``land`` read them through ``landcheck`` as before.
+Moved out of ``delfin.agent.swarm.landcheck`` (which re-exports these names)
+to keep that module inside its size budget; the duty, its tests and ``land``
+read them through ``landcheck`` as before.
 """
 
 from __future__ import annotations
@@ -31,6 +32,24 @@ def cases(report) -> dict[str, str]:
     cases it lists, is not a verdict and raises here instead of being read as
     one (item 13). The count check IS ``land._junit_counts``, called first.
     """
+    root = _root(report)
+    got: dict[str, str] = {}
+    for tc in root.iter("testcase"):
+        if tc.find("failure") is not None or tc.find("error") is not None:
+            state = "fail"
+        elif tc.find("skipped") is not None:
+            # A skip is not a pass: the test did not run. Kept distinct so the
+            # red-on-base check can say "skipped on the base" instead of
+            # treating the absence of an execution as evidence.
+            state = "skip"
+        else:
+            state = "ok"
+        got[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = state
+    return got
+
+
+def _root(report):
+    """The report's XML root, opened as :func:`cases` describes (or RuntimeError)."""
     import errno
     import stat
     import xml.etree.ElementTree as ET
@@ -61,19 +80,7 @@ def cases(report) -> dict[str, str]:
     finally:
         if fd >= 0:
             os.close(fd)
-    got: dict[str, str] = {}
-    for tc in root.iter("testcase"):
-        if tc.find("failure") is not None or tc.find("error") is not None:
-            state = "fail"
-        elif tc.find("skipped") is not None:
-            # A skip is not a pass: the test did not run. Kept distinct so the
-            # red-on-base check can say "skipped on the base" instead of
-            # treating the absence of an execution as evidence.
-            state = "skip"
-        else:
-            state = "ok"
-        got[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = state
-    return got
+    return root
 
 
 def _file_of(case: str) -> str:
@@ -144,3 +151,78 @@ def subtree_case(got: dict[str, str], node: str) -> str:
             return "fail"
         state = value
     return state
+
+
+# -- is a report a verdict (moved from landcheck, which re-exports it) --------
+
+#: pytest's exit codes that come with a complete report: 0 all passed, 1 some
+#: test failed or errored. 2 (interrupted), 3 (internal error), 4 (usage) and 5
+#: (nothing collected) leave the selection unmeasured.
+_PYTEST_COMPLETE = frozenset({0, 1})
+
+
+class NoVerdict(RuntimeError):
+    """A run whose report is not a verdict. ``collection`` holds, for an
+    unfinished run, each collection failure the report names (``{case:
+    error text}``), so a caller can tell an import of something the tree
+    lacks from any other breakage (``land_base.absent_on_base``)."""
+
+    def __init__(self, message: str, collection: dict | None = None):
+        super().__init__(message)
+        self.collection = dict(collection or {})
+
+
+def collection_errors(report) -> dict[str, str]:
+    """``{case: error text}`` for each COLLECTION failure in the report
+    (pytest writes one case per file it could not import, with the error
+    message ``collection failure``). Read through :func:`cases`' own checks
+    first; a report that is not readable answers ``{}``."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = _root(report)
+    except (RuntimeError, OSError, ET.ParseError):
+        return {}
+    out: dict[str, str] = {}
+    for tc in root.iter("testcase"):
+        err = tc.find("error")
+        if err is not None and err.get("message") == "collection failure":
+            out[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = (err.text or "")[:8000]
+    return out
+
+
+def report_verdict(got: dict[str, str], returncode, tests, *,
+                   tag: str = "run", report=None) -> dict[str, str]:
+    """``got`` when the report and pytest's exit code agree, else NoVerdict
+    (a ``RuntimeError``).
+
+    Three disagreements, each measured or shown possible on 2026-12-06:
+
+    * a NON-EMPTY selection with no case at all (``python_functions =
+      nope_*`` in a ``.pytest.ini``: pytest exits 5 and the report is empty,
+      and an empty report read as "nothing failed");
+    * an exit code other than 0 or 1 (interrupted, internal error, usage);
+      with ``report`` given, the error carries the report's collection
+      failures (:class:`NoVerdict`) -- they are still no verdict here;
+    * an exit code that contradicts the cases: 0 with a failing case, or 1
+      with none -- one of the two is not what happened.
+
+    A test module that rewrites the report from inside the same process
+    (pytest's own junitxml hooks) and keeps the exit code consistent is NOT
+    caught here; that needs a report written outside the run's process.
+    """
+    if tests and not got:
+        raise NoVerdict(f"{tag}: the report has no test case for a selection "
+                        f"of {len(list(tests))} (exit {returncode}); nothing "
+                        f"was measured")
+    if returncode is None:
+        return got
+    if returncode not in _PYTEST_COMPLETE:
+        raise NoVerdict(f"{tag}: pytest exited {returncode}, which is not a "
+                        f"finished run; its report is not a verdict",
+                        collection_errors(report) if report is not None else None)
+    failing = any(state == "fail" for state in got.values())
+    if failing != (returncode == 1):
+        raise NoVerdict(f"{tag}: pytest exited {returncode} but its report "
+                        f"lists {'a' if failing else 'no'} failing case; the two "
+                        f"disagree, so neither is a verdict")
+    return got

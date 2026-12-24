@@ -173,8 +173,11 @@ def test_settings_lists_it_with_the_other_tools():
     assert "_make_single_qm_tool_handler('mopac')" in source
     assert 'install_mopac_btn,\n                    install_micromamba_btn,' in source
     # And it appears in the status list, or it would be installable and
-    # invisible.
-    assert "'dftb+', 'mopac'}" in source
+    # invisible. The status list is drawn by the tab's tool-health section.
+    from delfin.dashboard import tool_health
+
+    status = open(tool_health.__file__, encoding='utf-8').read()
+    assert "'dftb+', 'mopac'}" in status
 
     from delfin import runtime_setup
 

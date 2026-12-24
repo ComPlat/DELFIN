@@ -174,7 +174,7 @@ def _expected_angle(nheavy):
     return {1: 120.0, 2: 118.0, 3: 120.0, 4: 109.5, 5: 90.0, 6: 90.0}.get(nheavy, 109.5)
 
 
-def whole_system_realism(syms, P, top=6, arom_rings=None):
+def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
     """Reference-free whole-molecule realism score (0 = ideal) + ranked anomalies."""
     n = len(syms)
     # precompute the full pairwise distance matrix ONCE (vectorised) and read D[i,j] in the loops
@@ -601,6 +601,9 @@ def whole_system_realism(syms, P, top=6, arom_rings=None):
             nH = sum(1 for k in range(n) if syms[k] == "H" and float(D[c, k]) < 1.3)
             if len(heavy) == 1 and nH >= 1:            # sigma sp3 carbon donor: one heavy sub + H(s)
                 x = heavy[0]
+                if nH == 1 and os.environ.get("WEDDELL2_FALSEALARM2", "0").strip() == "1" and \
+                        sum(1 for k in range(n) if k != c and _is_metal(syms[k]) and float(D[c, k]) <= 2.6) == 1:
+                    continue                           # M + X + H = three substituents: alkylidene / carbene, not sp3
                 # VERIFY sp3: the single heavy substituent must be a SINGLE bond.  A short C-X (multiple
                 # bond: a Ru-C=C vinylidene crystal, C-C 1.21A) is an sp vinylidene/alkynyl alpha-C, not sp3 -> its wide
                 # M-C-X (140-180deg) is correct, not a defect -- core FP audit 2026-07-15.
@@ -665,6 +668,8 @@ def whole_system_realism(syms, P, top=6, arom_rings=None):
             continue
         if any(sum(1 for k in nbr[a] if syms[k] == "H") >= 2 for a in _r):
             continue
+        if flat_ring_kinds is not None and tuple(sorted(syms[a] for a in _r)) not in flat_ring_kinds:
+            continue                                   # WEDDELL2_FALSEALARM2: the SMILES holds no flat ring of this kind
         _Q = P[_r]; _c = _Q.mean(0); _, _, _vv = np.linalg.svd(_Q - _c)
         _rms = float(np.sqrt(np.mean(np.dot(_Q - _c, _vv[2]) ** 2)))
         _pl_thr = 0.15 if _CORE_CHEM else 0.08   # chem mode: same 0.15 as the SMILES check (helicenes, cyclophanes)

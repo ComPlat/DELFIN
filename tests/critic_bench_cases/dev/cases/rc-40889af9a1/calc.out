@@ -1,0 +1,19 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+Program Version 6.1.1 - RELEASE
+                       -------------------
+                       SCF SETTINGS
+                       -------------------
+      SCF iter.  1: SUCCESS
+                       ------------------
+                       THERMOCHEMISTRY AT 298.15 K
+                       ------------------
+Temperature         ... 298.15 K
+Zero point energy               ...   0.02120238 Eh    13.30 kcal/mol
+Total thermal energy            ...  -76.29608778 Eh
+Total thermal energy -76.29608778 Eh
+Total Enthalpy                  ...  -76.29514357 Eh
+Final entropy term             ...    0.02144407 Eh    13.46 kcal/mol
+Final Gibbs free energy         ...  -76.31658764 Eh
+               *           SCF CONVERGED AFTER  14 CYCLES          *
+       FINAL SINGLE POINT ENERGY     -76.32012546321424
+****ORCA TERMINATED NORMALLY****

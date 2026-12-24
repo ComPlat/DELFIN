@@ -74,7 +74,7 @@ env | grep -E '^(MAKE_JOBS|MAKEFLAGS|CMAKE_BUILD_PARALLEL_LEVEL|UV_CONCURRENT_BU
 # itself -- here it is always there, so a wait on exists() alone fails every
 # run instead of one in twenty.
 ( sleep 0.3; nice ) > "$FAKE_STATE/install.nice"
-while [ ! -f "$FAKE_STATE/install.go" ]; do sleep 0.1; done
+while [ ! -s "$FAKE_STATE/install.go" ]; do sleep 0.1; done
 exit "$(cat "$FAKE_STATE/install.go")"
 """
 
@@ -136,8 +136,16 @@ class World:
             {"folder": "fe", "time": "1h"}]}))
 
     def install_ends(self, code: int) -> str:
-        """The stand-in installer ends with ``code``; the install's state then."""
-        (self.state / "install.go").write_text(str(code))
+        """The stand-in installer ends with ``code``; the install's state then.
+
+        Written to a temporary name and renamed: ``write_text`` truncates
+        first, so a reader that saw the empty file to exist and exited on its
+        empty content ended with bash's exit 2 -- the install read as failed
+        under load.
+        """
+        tmp = self.state / "install.go.tmp"
+        tmp.write_text(str(code))
+        tmp.replace(self.state / "install.go")
         conn = connection.connect("kcist")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:

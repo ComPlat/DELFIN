@@ -696,12 +696,15 @@ def check_ml_lengths(syms, P, smi, crystal_ref=None, report_cryst=_REPORT_CRYST,
             _ts, _tl = _tol_pair(b["kind"])
             tol = _tl if delta > 0 else _ts          # bidirectional: the crystal band is long-skewed
             source = "crystal"
+            band_lo = expected - _ts
+            band_hi = expected + _tl
             beyond = abs(delta) - tol
             report = abs(delta) > report_cryst
         else:
             mu, lo, hi, source = prior_band(b["metal"], b["donor"], b["kind"])
             expected = mu
             delta = build - mu
+            band_lo, band_hi = lo, hi
             if build < lo - _PRIOR_PAD:
                 beyond = (lo - _PRIOR_PAD) - build
             elif build > hi + _PRIOR_PAD:
@@ -739,7 +742,8 @@ def check_ml_lengths(syms, P, smi, crystal_ref=None, report_cryst=_REPORT_CRYST,
                        f"(delta {delta:+.2f}A, {source}) -- {what}"),
             "severity": round(sev, 2), "delta": round(delta, 3), "direction": direction,
             "source": source, "kind": b["kind"], "m": imap[mk], "l": imap[lk],
-            "build": round(build, 3), "expected": round(expected, 3)})
+            "build": round(build, 3), "expected": round(expected, 3),
+            "band_lo": round(band_lo, 3), "band_hi": round(band_hi, 3)})
     if _collapse_on():
         for mi, xi, ms, xs, d in _nonbonded_collapses(list(syms), P, imap, bonds, m):
             anoms.append({

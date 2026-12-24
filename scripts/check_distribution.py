@@ -126,6 +126,58 @@ def content_findings(members: list[Member]) -> list[str]:
     return out
 
 
+#: The declaration the project fixtures rely on: what the agent needs, and the
+#: two extras that carry the rest. Kept in step with pyproject.toml by
+#: tests/test_the_agent_starts_without_the_chemistry_stack.py, which reads the
+#: same file.
+CORE_REQUIRES = ("numpy", "psutil", "pyyaml", "anthropic", "openai",
+                 "cluster-tunnel")
+
+#: Never a plain requirement since 1.5.0: a bare install must not resolve them.
+NOT_CORE = ("rdkit", "openbabel-wheel", "stk", "voila", "jupyter-server",
+            "scipy", "mendeleev", "ase")
+
+
+def requirement_findings(text: str, where: str) -> list[str]:
+    """The dependency declaration a wheel or sdist publishes.
+
+    Read from METADATA (and PKG-INFO), because that is what pip sees when it
+    resolves an install -- a pyproject.toml in the sdist is not what pip reads
+    for a wheel. Three things are checked, and each fails on the configuration
+    that shipped a construction stack with every agent deployment:
+
+    * every CORE_REQUIRES name is a plain ``Requires-Dist`` (no ``extra ==``
+      marker), so a bare install still has an agent that starts;
+    * no NOT_CORE name is, so a bare install does not drag in the chemistry;
+    * ``Provides-Extra`` carries ``chem`` and ``full``, so both are installable
+      by the name the README gives.
+    """
+    from email.parser import HeaderParser as _HP
+
+    headers = _HP().parsestr(text)
+    plain: set[str] = set()
+    for line in headers.get_all("Requires-Dist") or []:
+        if "extra ==" in line:
+            continue
+        name = re.split(r"[\s<>=!~;\[(]", line.strip(), maxsplit=1)[0]
+        plain.add(name.lower().replace("_", "-"))
+    out = []
+    missing = [n for n in CORE_REQUIRES if n not in plain]
+    if missing:
+        out.append(f"{where}: no plain Requires-Dist for {missing}; a bare "
+                   "install would not have them")
+    leaked = sorted(plain & set(NOT_CORE))
+    if leaked:
+        out.append(f"{where}: Requires-Dist has {leaked} without an extra "
+                   "marker; a bare install must not resolve the chemistry stack")
+    extras = {v.strip().lower() for v in headers.get_all("Provides-Extra") or []}
+    for wanted in ("chem", "full"):
+        if wanted not in extras:
+            out.append(f"{where}: Provides-Extra has no {wanted!r} "
+                       f"(found {sorted(extras)})")
+    return out
+
+
 def metadata_findings(text: str, where: str) -> list[str]:
     """PEP 639 fields of a METADATA or PKG-INFO document."""
     headers = HeaderParser().parsestr(text)
@@ -163,8 +215,9 @@ def _wheel(path: Path) -> tuple[list[Member], list[str]]:
                                 "is missing")
         meta = f"{dist_info[0]}/METADATA"
         if meta in names:
-            findings += metadata_findings(
-                zf.read(meta).decode("utf-8"), f"{path.name}:{meta}")
+            text = zf.read(meta).decode("utf-8")
+            findings += metadata_findings(text, f"{path.name}:{meta}")
+            findings += requirement_findings(text, f"{path.name}:{meta}")
         else:
             findings.append(f"{path.name}: {meta} is missing")
     return members, findings
@@ -191,8 +244,9 @@ def _sdist(path: Path) -> tuple[list[Member], list[str]]:
         pkg_info = f"{roots[0]}/PKG-INFO"
         if pkg_info in names:
             fh = tf.extractfile(pkg_info)
-            findings += metadata_findings(
-                fh.read().decode("utf-8") if fh else "", f"{path.name}:PKG-INFO")
+            text = fh.read().decode("utf-8") if fh else ""
+            findings += metadata_findings(text, f"{path.name}:PKG-INFO")
+            findings += requirement_findings(text, f"{path.name}:PKG-INFO")
         else:
             findings.append(f"{path.name}: PKG-INFO is missing")
     # The sdist's own root prefix is not part of the package path.

@@ -127,10 +127,30 @@ def test_the_command_line_exits_one_on_a_finding(tmp_path, capsys):
     assert CDL.main([str(dirty)]) == 1
 
 
-def test_the_workflow_runs_the_check_on_a_plain_install():
+def test_the_workflow_runs_the_check_on_the_core_and_the_chemistry_stack():
     text = (REPO / ".github" / "workflows" / "packaging.yml").read_text()
     job = text[text.index("  dependency-licences:"):]
-    assert "pip install .\n" in job, "the check must see the core set, no extras"
+    job = job[:job.index("\n  reuse:")]
+    # Since 1.5.0 the chemistry stack is the [chem] extra; a plain `pip
+    # install .` would leave openbabel-wheel, rdkit and the rest unjudged.
+    # [full] = chem + agent + docs: the agent's own extras (formulas,
+    # schedula and odfpy among them) are judged too, not only the stack.
+    assert 'pip install ".[full]"\n' in job, "the check must see core + [full]"
+    extras = tomllib.loads((REPO / "pyproject.toml").read_text())[
+        "project"]["optional-dependencies"]
+
+    def names(reqs):
+        return {re.split(r"[<>=!~;\[ ]", r)[0].lower() for r in reqs}
+
+    full = names(extras["full"])
+    closure = set(full)
+    for r in extras["full"]:
+        m = re.match(r"delfin-complat\[([^\]]+)\]", r.replace(" ", ""))
+        for extra in (m.group(1).split(",") if m else []):
+            closure |= names(extras[extra])
+    assert {"rdkit", "openbabel-wheel", "formulas", "odfpy"} <= closure, closure
+    # ...and still not the [pdf] extra, whose PyMuPDF is AGPL.
+    assert not closure & {"pymupdf"}
     # pip-licenses at an exact version, through the CI constraints file.
     assert "pip install -c .github/ci/constraints-ci.txt pip-licenses" in job
     pins = (REPO / ".github" / "ci" / "constraints-ci.txt").read_text()

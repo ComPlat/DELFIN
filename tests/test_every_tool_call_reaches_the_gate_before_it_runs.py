@@ -614,11 +614,17 @@ def test_every_registered_tool_reaches_an_executor_from_the_entry():
     src = Path(A.__file__).read_text(encoding="utf-8")
     dispatch_src = src.split("def _dispatch", 1)[1].split(
         "def _execute_calc", 1)[0]
+    # The lab tools run through one registry branch in the entry, not one
+    # method each; a lab name counts only while that branch is there.
+    lab_branch = ("if name in _LAB_TOOL_NAMES:" in dispatch_src
+                  and "_lab_registry.execute(" in dispatch_src)
     unrunnable = []
     for name in sorted(registered_tools()):
         if name in META_TOOLS or name.startswith("mcp__"):
             continue
         if name in methods or f'"{name}"' in dispatch_src:
+            continue
+        if lab_branch and name in A._LAB_TOOL_NAMES:
             continue
         unrunnable.append(name)
     assert not unrunnable, (

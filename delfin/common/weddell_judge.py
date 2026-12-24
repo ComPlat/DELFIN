@@ -313,13 +313,18 @@ def compact_record(raw: Dict[str, Any], mode: str, symbols: Sequence[str] = (),
     findings = []
     for f in raw.get("findings") or []:
         atoms = [int(a) for a in (f.get("atoms") or []) if isinstance(a, int)]
-        findings.append({
+        rec = {
             "type": f.get("type"), "where": f.get("where"),
             "detail": f.get("detail"), "severity": f.get("severity"),
             "hard": bool(f.get("hard")), "atoms": atoms,
             "atom_names": [f"{names[a]}{a}" if 0 <= a < len(names) else str(a)
                            for a in atoms],
-        })
+        }
+        # w33 hook: the reader's explain/why, behind WEDDELL2_EXPLAIN (bench/explain).
+        from delfin.weddell.bench.explain import explain_enabled, explain_finding
+        if explain_enabled():
+            rec["explain"] = explain_finding(f, names)
+        findings.append(rec)
     findings.sort(key=lambda f: (not f["hard"], -float(f["severity"] or 0.0)))
     out: Dict[str, Any] = {
         "realism_score": raw.get("realism_score"),
@@ -1249,11 +1254,22 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
         return record
     if failed:
         record["notes"].append(f"{n_failed} of {len(chosen)} frames were not judged: {why}")
-    record["frames"] = [
-        dict({"index": k, "label": comment},
-             **({"error": failed[keys[k]]} if keys[k] in failed
-                else _limit_findings(readings[keys[k]], max_findings)))
-        for k, (comment, _rows) in enumerate(chosen)]
+    # w33 hook: the frame's why-summary, behind WEDDELL2_EXPLAIN (bench/explain).
+    from delfin.weddell.bench.explain import explain_enabled, why_summary
+    explain_on = explain_enabled()
+    record["frames"] = []
+    for k, (comment, rows) in enumerate(chosen):
+        if keys[k] in failed:
+            record["frames"].append({"index": k, "label": comment, "error": failed[keys[k]]})
+            continue
+        compact = _limit_findings(readings[keys[k]], max_findings)
+        if explain_on and "error" not in compact:
+            # E1: a frame the judge could not carry carries an 'error' key --
+            # no why-summary (the clean line would be a falsehood there).
+            compact = dict(compact)
+            compact["why"] = why_summary(compact.get("findings", []),
+                                         [r.split()[0] for r in rows])
+        record["frames"].append(dict({"index": k, "label": comment}, **compact))
     return record
 
 

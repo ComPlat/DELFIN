@@ -272,7 +272,8 @@ def _sha256_of(path: Path) -> str:
 
 
 def _last_geometry_xyz(path: Path, text: str) -> str:
-    """The last ``CARTESIAN COORDINATES`` block as XYZ text.
+    """The last ``CARTESIAN COORDINATES`` block as XYZ text: the optimised
+    geometry, not the input one an Opt+Freq output prints first.
 
     Read through the section index: ``orca_out_section`` takes the block
     from one region read, so the output is never scanned whole twice --
@@ -282,11 +283,11 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
         if _is_gzip(path):
             raise KeyError("the section index reads plain files only")
         lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
-                                max_lines=500)
+                                n=-1, max_lines=500)
     except (KeyError, IndexError, OSError):
         # the section index knows ORCA banners only; a synthetic fixture
         # (or an unindexed output) is read from the text already in hand.
-        at = text.find("CARTESIAN COORDINATES (ANGSTROEM)")
+        at = text.rfind("CARTESIAN COORDINATES (ANGSTROEM)")
         if at < 0:
             return ""
         lines = text[at:].splitlines()

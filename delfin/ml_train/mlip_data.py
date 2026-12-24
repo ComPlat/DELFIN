@@ -34,6 +34,7 @@ import numpy as np
 
 import delfin.orca_read as orca_read
 from delfin.common.units import HARTREE_TO_EV
+from delfin.ml_train.datasets import is_csd_derived
 
 # ---------------------------------------------------------------------------
 # units
@@ -81,14 +82,6 @@ FORBIDDEN_HOLD_OUT_COMPONENTS = frozenset(
      "stage1_v2.txt"}
 )
 
-_CSD_MARKERS = ("csd", "ccdc", "cambridge structural", "cambridge structural database")
-
-
-def _contains_any(text: str, markers: Sequence[str]) -> bool:
-    low = text.lower()
-    return any(marker in low for marker in markers)
-
-
 def check_source_licence(source: str, licence: str) -> None:
     """Refuse CSD/CCDC-derived or unknown licence.
 
@@ -98,7 +91,7 @@ def check_source_licence(source: str, licence: str) -> None:
     Structural Database or CCDC, or any licence not in
     :data:`ALLOWED_LICENCES`, raises :class:`LicenceError`.
     """
-    if _contains_any(str(source or ""), _CSD_MARKERS):
+    if is_csd_derived(source):
         raise LicenceError(
             f"source {source!r} is CSD/CCDC-derived; CSD data may not enter "
             "an MLIP dataset (licence)"
