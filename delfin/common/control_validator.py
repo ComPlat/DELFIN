@@ -1084,7 +1084,6 @@ def _as_freeze_cistrans(value: Any) -> str:
     return _as_yes_no(value)
 
 
-
 def _as_preopt_mode(value: Any) -> str:
     text = str(value or "none").strip().lower()
     if text == "[none|xtb|crest|goat]" or text == "[xtb|none|crest|goat]":

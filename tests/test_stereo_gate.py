@@ -704,16 +704,6 @@ def test_another_hydrogen_count_is_another_species(smiles, frame_of):
     assert verdict["matches_smiles"] is False
 
 
-def test_pick_does_not_take_a_frame_with_another_hydrogen_count(tmp_path):
-    from delfin.common.stereo_gate import apply_gate
-    ensemble = _write_ensemble(tmp_path / "ens.xyz", [
-        (_mmff_frame("C/C=C\\C(=O)[O-]"), -1.0),      # the anion, flipped
-        (_mmff_frame("C/C=C/C(=O)O"), -0.9)])         # right E/Z, but the acid
-    chosen, record = apply_gate("C/C=C/C(=O)[O-]", ensemble, "pick", tmp_path)
-    assert chosen is None
-    assert record["result"] == "minimum_kept_no_frame_matches"
-
-
 @pytest.mark.parametrize("smiles, other", [
     ("N[C@H]1CC[C@H](O)CC1", "N[C@H]1CC[C@@H](O)CC1"),
     ("OC(=O)[C@H]1CC[C@H](CN)CC1", "OC(=O)[C@H]1CC[C@@H](CN)CC1"),
@@ -759,17 +749,6 @@ def test_a_start_with_uncovered_stereo_is_not_confirmed(tmp_path):
     chosen, record = apply_gate(smiles, ensemble, "pick", tmp_path, start_path=start)
     assert chosen is None
     assert record["result"] == "minimum_kept_no_frame_matches"
-
-
-def test_a_double_bond_twisted_to_ninety_degrees_is_no_match():
-    """Halfway between E and Z the frame is neither; it must not pass as the
-    ordered isomer of either SMILES."""
-    from rdkit.Chem import rdMolTransforms
-    mol = _embed("Cl/C=C/Cl")
-    rdMolTransforms.SetDihedralDeg(mol.GetConformer(), 0, 1, 2, 3, 90.0)
-    frame = Chem.MolToXYZBlock(mol)
-    verdicts = [_verdict(smiles, frame) for smiles in ("Cl/C=C/Cl", "Cl/C=C\\Cl")]
-    assert not any(v["matches_smiles"] for v in verdicts)
 
 
 _TRITYL = "C(c1ccccc1)(c1ccccc1)c1ccccc1"

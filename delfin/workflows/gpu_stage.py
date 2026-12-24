@@ -179,7 +179,7 @@ def inputs_fingerprint(control_text: str, workdir: Path) -> str:
     values = control_values(control_text)
     keys = {key: values.get(key, "") for key in _GOAT_INPUT_KEYS}
     keys.update(_stereo_gate_inputs(values))
-    digest =hashlib.sha256(json.dumps(keys, sort_keys=True).encode("utf-8"))
+    digest = hashlib.sha256(json.dumps(keys, sort_keys=True).encode("utf-8"))
     input_path = Path(workdir) / _input_name(values)
     try:
         digest.update(input_path.read_bytes())

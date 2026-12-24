@@ -21,20 +21,29 @@ the reader the heavy atoms in SMILES order.
     that exchanges two stereo elements can read a correct frame as flipped.
     A frame matches when ONE mapping matches. The reader's answer depends
     on a mapping only through the stereo atoms and their neighbours, so the
-    mappings are reduced to those that differ there and all of them are
-    read. They come from the SMILES once (one mapping of the frame onto the
-    SMILES, then the symmetry of the SMILES), with equivalent end atoms
-    numbered first, so CF3 and tBu groups cost nothing. The symmetry search
-    is bounded (MAX_MAPPINGS); a frame without a match after a search that
-    reached the bound is undecidable, not flipped.
+    gate asks directly where the symmetry can put THOSE atoms and reads one
+    mapping per answer. That comes from the SMILES once (one mapping of the
+    frame onto the SMILES, then the symmetry of the SMILES). Symmetry that
+    moves no stereo atom -- CF3 and tBu groups, phenyl flips, equivalent
+    arms -- costs nothing. The number of placements is bounded
+    (MAX_MAPPINGS); a frame without a match after a search that reached
+    the bound is undecidable, not flipped.
   * No mapping, no verdict. When the bond graph of the frame is not the
-    bond graph of the SMILES (another species, a broken or stretched bond,
-    a metal-ligand bond the connectivity perception does not see) the frame
-    is undecidable. The file order is never used for a verdict: it was
-    measured to read a correct frame as flipped and a flipped one as
-    correct.
+    bond graph of the SMILES (another species, another hydrogen count on an
+    atom, a broken or stretched bond, a metal-ligand bond the connectivity
+    perception does not see) the frame is undecidable. The file order is
+    never used for a verdict: it was measured to read a correct frame as
+    flipped and a flipped one as correct.
   * A reader error (it could not build its 3D molecule, the stereo
     assignment failed) is undecidable as well.
+  * Stereo the reader does not cover is never a match. The reader reads
+    centres with a CIP label and double bonds. A SMILES may order more:
+    cis/trans on a ring (atoms with a chiral mark and no CIP label), or
+    marks that parse to no stereo at all (allenes, atropisomers). For such
+    a SMILES the gate answers "flipped" when the covered part is flipped
+    and "undecidable" otherwise. A declared double bond or centre whose
+    stereo cannot be read from the frame (a bond twisted halfway) is
+    undecidable too.
 
 Why not the judge's own structure mapping
 (weddell.detectors.find_ml_bond_length._structure_mapping): it starts with
@@ -63,7 +72,10 @@ from delfin.analysis_tools.pre_gxtb_sp_workflow.prescreen import (
     read_ensemble as _read_goat_ensemble,
     xyz_string as _goat_xyz_string,
 )
-from delfin.weddell.detectors.stereo_consistency import stereo_consistency_report
+from delfin.weddell.detectors.stereo_consistency import (
+    _xyz_to_rdkit_mol_with_coords,
+    stereo_consistency_report,
+)
 
 __all__ = ["gate_frames", "pick_matching_frame", "energy_of", "read_ensemble",
            "apply_gate", "frames_in_smiles_order"]
@@ -74,11 +86,14 @@ _ATOM_LINE_RE = re.compile(
     r"^\s*([A-Z][a-z]?)\s+(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s+"
     r"(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s+(-?\d+\.?\d*(?:[eE][-+]?\d+)?)\s*$")
 
-#: Bound of the symmetry search for one SMILES (done once, not per frame).
-#: Far above ordinary molecules: equivalent end atoms are numbered first, so
-#: two C(CF3)3 ends need 2 mappings. A frame that finds no match after a
-#: search that reached the bound is undecidable.
-MAX_MAPPINGS = 200_000
+#: Bound on the placements of the stereo-relevant atoms the symmetry of one
+#: SMILES is searched for (once per SMILES, not per frame). Ordinary
+#: molecules have one to a few. A frame that finds no match after a search
+#: that reached the bound is undecidable.
+MAX_MAPPINGS = 20_000
+
+#: Label offset of a pinned atom in the symmetry search (above any class).
+_PIN = 1_000_000
 
 
 def energy_of(frame) -> Optional[float]:
@@ -93,7 +108,12 @@ def energy_of(frame) -> Optional[float]:
 
 def _stereo_gate_heavy_graph(mol, hydrogens_of):
     """Element + hydrogen-count graph of the heavy atoms of *mol*, all bonds
-    single; returns (graph, heavy atom indices of mol in graph order)."""
+    single; returns (graph, heavy atom indices of mol in graph order).
+
+    The hydrogen count is stored as isotope label count + 1: a label of 0
+    would match any label in a substructure search, and an atom the SMILES
+    gives no hydrogen must not match one that carries one.
+    """
     from rdkit import Chem
 
     heavy = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() != 1]
@@ -103,7 +123,7 @@ def _stereo_gate_heavy_graph(mol, hydrogens_of):
         atom = mol.GetAtomWithIdx(idx)
         node = Chem.Atom(atom.GetAtomicNum())
         node.SetNoImplicit(True)
-        node.SetIsotope(int(hydrogens_of(atom)))
+        node.SetIsotope(int(hydrogens_of(atom)) + 1)
         graph.AddAtom(node)
     for bond in mol.GetBonds():
         a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
@@ -112,6 +132,31 @@ def _stereo_gate_heavy_graph(mol, hydrogens_of):
     out = graph.GetMol()
     out.UpdatePropertyCache(strict=False)
     return out, heavy
+
+
+@functools.lru_cache(maxsize=32)
+def _stereo_gate_declared(smiles: str):
+    """What the SMILES orders, in the reader's terms, or None for a SMILES
+    that cannot be read: (template, centres the reader covers, double bonds
+    the reader covers, atoms with a chiral mark the reader does not cover,
+    whether the text carries stereo marks that parse to no stereo)."""
+    from rdkit import Chem
+
+    template = Chem.MolFromSmiles(smiles)
+    if template is None:
+        return None
+    centres = tuple(idx for idx, _tag in
+                    Chem.FindMolChiralCenters(template, includeUnassigned=False))
+    bonds = tuple((b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+                  for b in template.GetBonds()
+                  if b.GetStereo() not in (Chem.BondStereo.STEREONONE,
+                                           Chem.BondStereo.STEREOANY))
+    uncovered = tuple(a.GetIdx() for a in template.GetAtoms()
+                      if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+                      and a.GetIdx() not in centres)
+    unread_marks = (not centres and not bonds and not uncovered
+                    and any(mark in smiles for mark in "@/\\"))
+    return template, centres, bonds, uncovered, unread_marks
 
 
 def _stereo_gate_relevant_atoms(template) -> List[int]:
@@ -139,49 +184,72 @@ def _stereo_gate_symmetry(smiles: str, max_mappings: int):
     None for a SMILES that cannot be read.
 
     The symmetry mappings are the ways the molecule maps onto itself, one
-    per distinct placement of the stereo-relevant atoms. Equivalent end
-    atoms on one parent (the fluorines of a CF3, the methyls of a tBu) are
-    numbered before the search when no verdict depends on them: any
-    symmetry is one that keeps their numbering followed by a permutation
-    among them, and that permutation moves no stereo-relevant atom. Two
-    C(CF3)3 ends then give 2 mappings to read instead of 3.4 million.
+    per distinct placement of the stereo-relevant atoms. They are found
+    from those atoms outward, not by listing every symmetry:
+
+      1. every atom gets its symmetry class (canonical rank, ties kept);
+      2. the relevant atoms, with the bonds among them, are searched in the
+         class-labelled molecule -- each hit is a placement the symmetry
+         might allow;
+      3. a placement counts when ONE full mapping of the molecule onto
+         itself has it (the relevant atoms pinned, one search each).
+
+    Symmetry that moves no relevant atom never enters: three trityl ethers
+    beside one double bond give one mapping, two C(CF3)3 ends two.
     """
     from rdkit import Chem
 
-    template = Chem.MolFromSmiles(smiles)
-    if template is None:
+    declared = _stereo_gate_declared(smiles)
+    if declared is None:
         return None
+    template = declared[0]
     wanted, wanted_heavy = _stereo_gate_heavy_graph(
         template, lambda a: a.GetTotalNumHs())
     position = {idx: k for k, idx in enumerate(wanted_heavy)}
     relevant = [position[i] for i in _stereo_gate_relevant_atoms(template)
                 if i in position]
-    relevant_set = set(relevant)
-    numbered = Chem.RWMol(wanted)
-    for atom in numbered.GetAtoms():
-        atom.SetIsotope(atom.GetIsotope() + 1)        # hydrogen count, never 0
-    for parent in wanted.GetAtoms():
-        siblings: dict = {}
-        for leaf in parent.GetNeighbors():
-            if leaf.GetDegree() == 1 and leaf.GetIdx() not in relevant_set:
-                siblings.setdefault((leaf.GetAtomicNum(), leaf.GetIsotope()),
-                                    []).append(leaf.GetIdx())
-        for group in siblings.values():
-            if len(group) > 1:
-                for rank, idx in enumerate(group, start=1):
-                    atom = numbered.GetAtomWithIdx(idx)
-                    atom.SetIsotope(atom.GetIsotope() + 1000 * rank)
-    numbered = numbered.GetMol()
-    numbered.UpdatePropertyCache(strict=False)
-    found = numbered.GetSubstructMatches(numbered, uniquify=False,
-                                         maxMatches=max_mappings)
-    symmetry, seen = [], set()
-    for mapping in found:
-        key = tuple(mapping[k] for k in relevant)
-        if key not in seen:
-            seen.add(key)
-            symmetry.append(mapping)
-    return wanted, tuple(symmetry), len(found) >= max_mappings
+    identity = tuple(range(wanted.GetNumAtoms()))
+    if not relevant:
+        return wanted, (identity,), False
+
+    ranks = list(Chem.CanonicalRankAtoms(wanted, breakTies=False))
+    classed = Chem.RWMol(wanted)
+    for atom in classed.GetAtoms():
+        atom.SetIsotope(1 + int(ranks[atom.GetIdx()]))
+    local = Chem.RWMol()
+    slot = {}
+    for k in relevant:
+        node = Chem.Atom(classed.GetAtomWithIdx(k).GetAtomicNum())
+        node.SetNoImplicit(True)
+        node.SetIsotope(classed.GetAtomWithIdx(k).GetIsotope())
+        slot[k] = local.AddAtom(node)
+    for bond in classed.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if a in slot and b in slot:
+            local.AddBond(slot[a], slot[b], Chem.BondType.SINGLE)
+    local = local.GetMol()
+    local.UpdatePropertyCache(strict=False)
+    whole = classed.GetMol()
+    whole.UpdatePropertyCache(strict=False)
+    placements = whole.GetSubstructMatches(local, uniquify=False,
+                                           maxMatches=max_mappings)
+
+    symmetry = []
+    for placement in placements:
+        if all(placement[slot[k]] == k for k in relevant):
+            symmetry.append(identity)
+            continue
+        pinned_from = Chem.RWMol(whole)
+        pinned_onto = Chem.RWMol(whole)
+        for n, k in enumerate(relevant):
+            pinned_from.GetAtomWithIdx(k).SetIsotope(_PIN + n)
+            pinned_onto.GetAtomWithIdx(placement[slot[k]]).SetIsotope(_PIN + n)
+        full = pinned_onto.GetMol().GetSubstructMatch(pinned_from.GetMol())
+        if full:
+            symmetry.append(tuple(full))
+    if identity not in symmetry:
+        symmetry.insert(0, identity)
+    return wanted, tuple(symmetry), len(placements) >= max_mappings
 
 
 def _stereo_gate_mapped_frames(xyz: str, smiles: str,
@@ -227,7 +295,7 @@ def frames_in_smiles_order(xyz: str, smiles: str,
                            max_mappings: int = MAX_MAPPINGS) -> List[str]:
     """*xyz* rewritten with its heavy atoms in the order of *smiles*.
 
-    One text per graph mapping that places the stereo atoms or their
+    One text per symmetry mapping that places the stereo atoms or their
     neighbours differently (mappings that only permute other atoms read the
     same); hydrogens follow the heavy atoms. Empty when the bond graph of
     the coordinates is not the bond graph of the SMILES or cannot be read.
@@ -241,44 +309,110 @@ def _stereo_gate_undecidable(detail: str, mapping: str = "none") -> dict:
             "atom_mapping": mapping, "detail": detail}
 
 
+def _stereo_gate_bonds_unread(text: str, smiles: str, bonds) -> int:
+    """How many declared double bonds have no stereo readable from *text*.
+
+    The reader lets such a bond pass (nothing contradicts the SMILES). For
+    the gate it is not a match: a bond twisted halfway is neither isomer.
+    Same construction as the reader's: its 3D molecule, stereo from 3D.
+    """
+    from rdkit import Chem
+
+    mol_3d, ok = _xyz_to_rdkit_mol_with_coords(text, smiles)
+    if not ok or mol_3d is None:
+        return len(bonds)
+    Chem.AssignStereochemistryFrom3D(mol_3d)
+    unread = 0
+    for begin, end in bonds:
+        bond = mol_3d.GetBondBetweenAtoms(begin, end)
+        if bond is None or bond.GetStereo() in (Chem.BondStereo.STEREONONE,
+                                                Chem.BondStereo.STEREOANY):
+            unread += 1
+    return unread
+
+
+def _stereo_gate_read_one(text: str, smiles: str, bonds) -> Tuple[str, dict]:
+    """One mapping read by the reader: ("match" | "flipped" | "unread", report).
+
+    flipped: at least one declared centre or bond has the other label.
+    unread: nothing contradicts the SMILES, but the reader failed or a
+    declared element has no label in the frame.
+    """
+    report = stereo_consistency_report(text, smiles)
+    if report.get("error") or report.get("ok") is None:
+        return "unread", report
+    opposite = ([c for c in report.get("mismatched_centers", [])
+                 if c.get("actual") != "none"]
+                + [b for b in report.get("mismatched_bonds", [])
+                   if b.get("actual") != "missing"])
+    if opposite:
+        return "flipped", report
+    if report.get("ok") is not True:
+        return "unread", report
+    if bonds and _stereo_gate_bonds_unread(text, smiles, bonds):
+        return "unread", report
+    return "match", report
+
+
 def _stereo_gate_frame_verdict(xyz: str, smiles: str) -> dict:
-    report = stereo_consistency_report(xyz, smiles)
-    if report.get("ok") is None:
-        return _stereo_gate_undecidable(str(report.get("error", "undecidable")))
-    declared = (int(report.get("n_declared_centers") or 0)
-                + int(report.get("n_declared_bond_stereos") or 0))
-    if not declared:
+    declared = _stereo_gate_declared(smiles)
+    if declared is None:
+        return _stereo_gate_undecidable("smiles parse failed")
+    _template, centres, bonds, uncovered, unread_marks = declared
+    if unread_marks:
+        return _stereo_gate_undecidable(
+            "the SMILES carries stereo marks that are not read as stereo "
+            "(allene, atropisomer or a mark without meaning): not covered")
+    if not centres and not bonds and not uncovered:
         # the SMILES orders no stereo: nothing can be flipped
         return {"matches_smiles": True, "undecidable": False,
                 "mismatched_bonds": [], "mismatched_centers": [],
                 "atom_mapping": "not_needed"}
+    not_covered = (f"{len(uncovered)} atom(s) with a chiral mark and no CIP "
+                   "label (cis/trans on a ring): not covered by the reader")
+    if not centres and not bonds:
+        return _stereo_gate_undecidable(not_covered)
     mapped, bound_reached = _stereo_gate_mapped_frames(xyz, smiles, MAX_MAPPINGS)
     if not mapped:
         return _stereo_gate_undecidable(
-            "no bond-graph mapping of the frame onto the SMILES "
-            "(another species, another connectivity, or a bond not read)")
+            "no bond-graph mapping of the frame onto the SMILES (another "
+            "species, another hydrogen count, another connectivity, or a "
+            "bond not read)")
     flipped = None
-    reader_error = None
+    unread = None
     for text in mapped:
-        report = stereo_consistency_report(text, smiles)
-        if report.get("error") or report.get("ok") is None:
-            reader_error = str(report.get("error", "undecidable"))
-            continue
-        if report.get("ok") is True:
+        state, report = _stereo_gate_read_one(text, smiles, bonds)
+        if state == "match":
+            if uncovered:
+                return _stereo_gate_undecidable(
+                    "the covered stereo matches; " + not_covered, "graph")
             return {"matches_smiles": True, "undecidable": False,
                     "mismatched_bonds": [], "mismatched_centers": [],
                     "atom_mapping": "graph"}
-        if flipped is None:
+        if state == "flipped" and flipped is None:
             flipped = report
-    if flipped is None:
-        return _stereo_gate_undecidable(reader_error or "undecidable", "graph")
+        if state == "unread" and unread is None:
+            unread = report
+    if unread is not None or flipped is None:
+        return _stereo_gate_undecidable(
+            str((unread or {}).get("error")
+                or "a declared centre or double bond has no stereo readable "
+                   "from the frame"), "graph")
     if bound_reached:
         return _stereo_gate_undecidable(
-            f"symmetry: no match among the first {MAX_MAPPINGS} mappings", "graph")
+            f"symmetry: no match among the first {MAX_MAPPINGS} placements", "graph")
     return {"matches_smiles": False, "undecidable": False,
             "mismatched_bonds": flipped.get("mismatched_bonds", []),
             "mismatched_centers": flipped.get("mismatched_centers", []),
             "atom_mapping": "graph"}
+
+
+def _stereo_gate_safe_verdict(xyz: str, smiles: str) -> dict:
+    """The verdict; a frame that makes it raise is undecidable."""
+    try:
+        return _stereo_gate_frame_verdict(xyz, smiles)
+    except Exception as exc:  # noqa: BLE001 - one bad frame ends nothing
+        return _stereo_gate_undecidable(f"{type(exc).__name__}: {exc}")
 
 
 def gate_frames(smiles: str, frames: Sequence[dict]) -> List[dict]:
@@ -291,12 +425,13 @@ def gate_frames(smiles: str, frames: Sequence[dict]) -> List[dict]:
     bond graph), ``none`` (no mapping) or ``not_needed`` (the SMILES orders
     no stereo).
     """
-    return [_stereo_gate_frame_verdict(frame.get("xyz", ""), smiles) for frame in frames]
+    return [_stereo_gate_safe_verdict(frame.get("xyz", ""), smiles) for frame in frames]
 
 
 def pick_matching_frame(smiles: str, frames: Sequence[dict],
                         verdicts: Optional[List[dict]] = None) -> Optional[int]:
-    """Lowest-energy frame whose stereo matches; None when none does."""
+    """First frame, in the given order, whose stereo matches; None when
+    none does."""
     if verdicts is None:
         verdicts = gate_frames(smiles, frames)
     for i, verdict in enumerate(verdicts):
@@ -337,6 +472,19 @@ def _stereo_gate_read_or_none(path) -> Tuple[List[dict], str]:
     return frames, ("" if frames else "no frame in the file")
 
 
+def _stereo_gate_atom_rows(xyz: str) -> List[List[str]]:
+    return [ln.split() for ln in str(xyz or "").splitlines() if _ATOM_LINE_RE.match(ln)]
+
+
+def _stereo_gate_pick_order(frames: Sequence[dict]) -> List[int]:
+    """Frame indices, lowest energy first when every frame has an energy
+    (ties keep the file order); the file order otherwise."""
+    energies = [energy_of(frame) for frame in frames]
+    if any(energy is None for energy in energies):
+        return list(range(len(frames)))
+    return sorted(range(len(frames)), key=lambda i: (energies[i], i))
+
+
 def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
                log_prefix: str = "stereo gate", minimum_path=None,
                start_path=None):
@@ -352,13 +500,14 @@ def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
                 warning is logged. ``stereo_gate.json`` records the verdict.
       pick   -> when the minimum is flipped, the lowest frame of the
                 ensemble that IS the ordered molecule (graph-mapped, same
-                connectivity, matching stereo) is written to
-                ``stereo_gate_chosen.xyz`` and returned. When no frame
-                qualifies, the start structure (*start_path*) is returned
-                as ``stereo_gate_start.xyz`` -- but only when its own
-                stereo was checked and is the ordered one; otherwise the
-                minimum stays and a loud warning says that no frame
-                matched.
+                connectivity and hydrogen counts, matching stereo) is
+                written to ``stereo_gate_chosen.xyz`` and returned. Lowest
+                by the energies in the file when every frame has one, else
+                by file order. When no frame qualifies, the start
+                structure (*start_path*) is returned as
+                ``stereo_gate_start.xyz`` -- but only when its own stereo
+                was checked and is the ordered one; otherwise the minimum
+                stays and a loud warning says that no frame matched.
 
     Why the unchecked start never replaces the result: the start is not
     optimised and nobody has looked at its stereo; putting it in place of a
@@ -367,9 +516,11 @@ def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
     ordered molecule, which is what pick is asked to deliver.
 
     An undecidable minimum (unreadable file, no graph mapping, reader
-    error, SMILES of another species) never changes the result.
+    error, SMILES of another species, stereo the reader does not cover)
+    never changes the result.
     Returns (path of the replacing structure or None, record), or None for
-    "off". The optimiser's own files are never written.
+    "off". The optimiser's own files are never written, and
+    ``stereo_gate.json`` is written in every other case.
     """
     if gate_mode == "off" or not smiles:
         return None
@@ -405,7 +556,7 @@ def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
     if not minimum_frames:
         verdict = _stereo_gate_undecidable(f"structure not readable ({minimum_error})")
     else:
-        verdict = gate_frames(smiles, minimum_frames[:1])[0]
+        verdict = _stereo_gate_safe_verdict(minimum_frames[0].get("xyz", ""), smiles)
         record["lowest_energy"] = energy_of(minimum_frames[0])
         if record["lowest_energy"] is None and frames:
             record["lowest_energy"] = energy_of(frames[0])
@@ -439,10 +590,14 @@ def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
         _store_gate_record()
         return None, record
 
-    # pick: the lowest frame that is the ordered molecule
-    first = 0 if minimum_path is not None else 1
-    for i in range(first, len(frames)):
-        if pick_matching_frame(smiles, frames[i:i + 1]) != 0:
+    # pick: the lowest frame that is the ordered molecule. The structure
+    # already judged (the minimum) is not read a second time.
+    judged = _stereo_gate_atom_rows(minimum_frames[0].get("xyz", ""))
+    for i in _stereo_gate_pick_order(frames):
+        if _stereo_gate_atom_rows(frames[i].get("xyz", "")) == judged:
+            continue
+        candidate = _stereo_gate_safe_verdict(frames[i].get("xyz", ""), smiles)
+        if candidate["undecidable"] or not candidate["matches_smiles"]:
             continue
         chosen_energy = energy_of(frames[i])
         if record["lowest_energy"] is not None and chosen_energy is not None:
@@ -468,7 +623,7 @@ def apply_gate(smiles: str, ensemble_path, gate_mode: str, work_dir,
             body = ""
         n_atoms = sum(1 for ln in body.splitlines() if _ATOM_LINE_RE.match(ln))
         start_xyz = f"{n_atoms}\nstereo gate: original start geometry\n" + body
-        start_verdict = gate_frames(smiles, [{"xyz": start_xyz}])[0] if n_atoms else None
+        start_verdict = _stereo_gate_safe_verdict(start_xyz, smiles) if n_atoms else None
         if (start_verdict and start_verdict["matches_smiles"]
                 and not start_verdict["undecidable"]):
             record["kept_original_start_structure"] = True
