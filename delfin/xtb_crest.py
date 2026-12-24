@@ -434,31 +434,33 @@ def _stereo_gated_result(config, work: Path, ensemble: Path, minimum: Path,
     """The structure a global-optimiser stage continues with.
 
     ``global_opt_stereo_gate`` off (the default, also when the key is
-    absent): *minimum*, nothing else is read or written. report: *minimum*,
-    with a warning and ``stereo_gate.json`` when its E/Z or R/S is not the
-    one the SMILES orders. pick: the lowest frame of *ensemble* that has the
-    ordered stereo; when none has it, the start structure the stage began
-    with (*start_path*, given a two-line xyz header so the copy-back strips
-    it again). The optimiser's own files are never rewritten.
+    absent or holds anything but report or pick): *minimum*, nothing else
+    is read or written. report: *minimum*; a warning when its E/Z or R/S is
+    not the one the SMILES orders, ``stereo_gate.json`` either way. pick:
+    when *minimum* is flipped, the lowest frame of *ensemble* that is the
+    ordered molecule, else the start structure (*start_path*) when its own
+    stereo is confirmed, else *minimum* with a loud warning
+    (delfin/common/stereo_gate.py: apply_gate). A result the gate cannot
+    judge -- the SMILES of another species, as a stability-constant
+    species run inherits it, an unreadable ensemble, no graph mapping --
+    stays *minimum*. The optimiser's own files are never rewritten, and no
+    gate failure ends the stage.
     """
     gate_mode = str((config or {}).get("global_opt_stereo_gate") or "off").strip().lower()
-    if gate_mode == "off":
+    if gate_mode not in ("report", "pick"):
         return minimum
-    from delfin.common.stereo_gate import apply_gate
     smiles = str((config or {}).get("SMILES") or "").strip()
-    gate_result = apply_gate(smiles, ensemble, gate_mode, work, label)
-    if gate_result is None:
+    try:
+        from delfin.common.stereo_gate import apply_gate
+        gate_result = apply_gate(smiles, ensemble, gate_mode, work, label,
+                                 minimum_path=minimum, start_path=start_path)
+    except Exception as exc:  # noqa: BLE001 - the gate never ends a stage
+        logging.warning("%s: stereo gate failed (%s); the minimum is used "
+                        "as today.", label, exc)
         return minimum
-    chosen_xyz, _record = gate_result
-    if chosen_xyz == "keep_original_start_structure":
-        body = start_path.read_text(encoding='utf-8')
-        n_atoms = sum(1 for ln in body.splitlines()
-                      if _XYZ_COORD_LINE_RE.match(ln))
-        kept = work / "stereo_gate_start.xyz"
-        kept.write_text(f"{n_atoms}\nstereo gate: original start geometry\n" + body,
-                        encoding='utf-8')
-        return kept
-    return chosen_xyz if chosen_xyz is not None else minimum
+    if gate_result is None or gate_result[0] is None:
+        return minimum
+    return gate_result[0]
 
 
 def _find_gxtb_for_goat():
@@ -503,7 +505,11 @@ def XTB_GOAT(multiplicity, charge, config):
     _goat_keyword = _as_global_opt_method(config.get("global_opt_method"))
     _method_token = _goat_keyword or config["xTB_method"]
     freeze = str(config.get("goat_freeze_cistrans") or "no").strip().lower()
-    freeze_block = "%goat\n  freezecistrans true\nend\n" if freeze == "yes" else ""
+    freeze_block = ""
+    if freeze == "yes":
+        # the one writer of a %goat block, the same text the MLIP path gets
+        from delfin.mlp_tools.orca_mlips import goat_block_text
+        freeze_block = goat_block_text({"freezecistrans": True}) + "\n"
     modify_file2(str(inp),
                  f"!{_method_token} GOAT \n{freeze_block}%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
                  "\n*\n")
