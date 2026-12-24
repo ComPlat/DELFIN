@@ -45,14 +45,23 @@ def toml(*path):
     return d
 
 def ctl(key):
-    """The value a new CONTROL.txt (``delfin --define``) carries for ``key``."""
+    """The value a new CONTROL.txt (``delfin --define``) means for ``key``.
+
+    The line of the shipped head when it writes one; otherwise the old head's
+    line, which stays the default every file reads for a key it does not write
+    (delfin.config.CONTROL_TEMPLATE = define.OLD_TEMPLATE).
+    """
     tree = ast.parse(text("delfin/define.py"))
     consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
               for t in n.targets if isinstance(t, ast.Name)
               and isinstance(n.value, ast.Constant)}
-    tmpl = consts["NEW_TEMPLATE" if consts.get("NEW_TEMPLATE_READY") else "TEMPLATE"]
-    m = re.search(r"^" + re.escape(key) + r"\s*=(.*)$", tmpl, re.M)
-    return m.group(1).strip() if m else None
+    heads = ([consts["NEW_TEMPLATE"], consts["TEMPLATE"]] if consts.get("NEW_TEMPLATE_READY")
+             else [consts["TEMPLATE"]])
+    for tmpl in heads:
+        m = re.search(r"^" + re.escape(key) + r"\s*=(.*)$", tmpl, re.M)
+        if m:
+            return m.group(1).strip()
+    return None
 
 def spec(key):
     """The default the CONTROL validator applies when ``key`` is absent."""
