@@ -74,7 +74,7 @@ def test_the_physical_count_is_not_smaller_than_the_chemistry_done():
     from delfin.agent.chemdarwin import arms
     from delfin.agent.chemdarwin.benchmark import run_arm
 
-    arms._QED_MEMO.clear()
+    arms.reset_descriptor_memo()
     calls = {"n": 0}
     real = QED.qed
 

@@ -184,8 +184,13 @@ def _walk_arm(seed: int, budget: int, redraw_cap: int = 8
     # matches neither shipped rule (no sp3 C-OH, no aromatic CH), so every
     # proposal failed at every RNG seed and the "walk" measured its four
     # seeds and stopped. A walk that cannot step from where it stands
-    # re-draws its position among the molecules it has measured, and stops
-    # only when none of them can take a step.
+    # re-draws its position among the molecules it has measured. A parent
+    # that fails redraw_cap draws is RETIRED, and the walk stops when every
+    # measured molecule has been retired. That is the rule, not a claim
+    # that no step exists: a retired parent could still be drawn into a
+    # successful crossover later, and clearing the retirements on every
+    # adoption instead was measured to walk into ever-larger biaryl chains
+    # and spend minutes per call, which no baseline here is worth.
     current = rng.choice(sorted(scored)) if scored else None
     stuck: set[str] = set()
     while not oracle.exhausted and current is not None:

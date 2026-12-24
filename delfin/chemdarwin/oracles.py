@@ -35,6 +35,7 @@ What the wrapper guarantees, in the terms the conformance tests check:
 
 from __future__ import annotations
 
+import hashlib
 import math
 from pathlib import Path
 
@@ -238,14 +239,26 @@ class XtbGapOracle:
 
 
 def _safe_name(key: str) -> str:
-    """A filesystem-safe stem for a canonical SMILES."""
+    """A filesystem-safe stem for a canonical SMILES.
+
+    Truncating at 80 characters made two long molecules share one stem --
+    and so one directory: C*81 and C*82 both became the same name, and the
+    second record written there replaced the first. A truncated stem
+    therefore carries a digest of the WHOLE key, which keeps the name
+    inside 80 characters and distinct per molecule. Short names (every
+    molecule of a normal run) are unchanged.
+    """
     out = []
     for char in key:
         if char.isalnum():
             out.append(char)
         else:
             out.append(f"_{ord(char):x}")
-    return "".join(out)[:80] or "molecule"
+    text = "".join(out)
+    if len(text) > 80:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+        text = f"{text[:69]}_{digest}"
+    return text or "molecule"
 
 
 def _xyz_block(mol) -> str:

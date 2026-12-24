@@ -104,7 +104,10 @@ def test_the_seed_a_winner_descends_from_is_not_a_different_molecule(
     record = {"seeds": ["C", "OCC"]}
     generations = [{"scored": [{"smiles": "CCN", "parents": ["CCO"]},
                                {"smiles": "CCO", "parents": []}]}]
-    assert _root_seed_smiles(record, generations, "CCN") == "OCC"
+    # Ethanol, written as the run recorded it: the answer feeds the
+    # coordinate lookup, which reads the directory the oracle wrote under
+    # the canonical name. Methane is the molecule this named before.
+    assert _root_seed_smiles(record, generations, "CCN") == "CCO"
     # And with no line back at all, from several declared seeds, it names
     # none rather than guessing the first.
     assert _root_seed_smiles(record, [], "c1ccccc1") == ""
@@ -164,19 +167,43 @@ def test_a_second_fresh_domain_does_the_same_descriptor_work_as_the_first():
     depended on run order.
     """
     pytest.importorskip("rdkit", reason="the descriptors are RDKit's")
+    from rdkit.Chem import QED
+
     from delfin.agent.chemdarwin import arms
 
     first = arms.MoleculeDomain()
     first.evaluate("CCO")
     first.evaluate("c1ccccc1")
-    second = arms.MoleculeDomain()
-    second.evaluate("CCO")
-    second.evaluate("c1ccccc1")
-    assert second.descriptor_computations == first.descriptor_computations
-    assert second.physical_evaluations == first.physical_evaluations
+
+    # QED is counted only while the SECOND domain works: the question is
+    # whether it does the chemistry itself or reads the first domain's
+    # memo. Comparing the two reported counts cannot answer it -- with one
+    # shared ledger both read the same number, which is how a no-op reset
+    # passed a count-against-count assertion.
+    calls = {"n": 0}
+    real = QED.qed
+
+    def counted(mol, *args, **kwargs):
+        calls["n"] += 1
+        return real(mol, *args, **kwargs)
+
+    QED.qed = counted
+    try:
+        second = arms.MoleculeDomain()
+        second.evaluate("CCO")
+        second.evaluate("c1ccccc1")
+    finally:
+        QED.qed = real
+
+    assert calls["n"] == 2, (
+        f"the second domain computed {calls['n']} descriptors for two "
+        f"molecules: it read the first domain's memo")
     assert second.descriptor_computations == 2, (
-        "the second domain must compute its own descriptors: "
-        f"{second.descriptor_computations}")
+        f"and must report them: {second.descriptor_computations}")
+    # And the first domain's own number does not move when the second is
+    # built and run: a shared counter made it drop to zero and then to one.
+    assert first.descriptor_computations == 2
+    assert second.physical_evaluations == first.physical_evaluations
 
 
 # ---------------------------------------------------------------------------
