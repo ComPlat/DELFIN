@@ -411,8 +411,18 @@ def test_submit_handler_passes_new_kinds_through():
     source = Path(tab.__file__).read_text(encoding="utf-8")
     assert "_submit_form.control_as_submitted(" in source
     field = "charge=0\nsolvent=water\nmethod=classic\n"
-    for kind in ("delfin", "co2", "fukui", "hyperpol_xtb", "tadf_xtb"):
+    for kind in ("delfin", "co2"):
         assert sf.control_as_submitted(kind, field) == field, kind
+    # A method= line does not make a short field a CONTROL of its own
+    # (is_a_control_of_its_own): the field is completed from the entry's
+    # template and its lines win.
+    for kind in ("fukui", "hyperpol_xtb", "tadf_xtb"):
+        sent = sf.control_as_submitted(kind, field)
+        assert sent != field, kind
+        lines = sent.splitlines()
+        for line in field.splitlines():
+            assert line in lines, (kind, line)
+        assert len(sent.splitlines()) > len(field.splitlines()), kind
     goat = sf.control_as_submitted("goat", field)
     assert "global_optimizer=GOAT" in goat and "calc_initial=no" in goat
     assert sf.control_as_submitted("goat", field, lambda: "charge=1\n") == \
