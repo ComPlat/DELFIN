@@ -799,6 +799,12 @@ def test_one_press_of_the_real_button_walks_climbs_and_draws_it_once():
     assert {len(one['frames'][0]) // 3 for one in frames} == {16}
 
     # And the box written once, at the end, with what was reached named in it.
+    # The press clears chain_run first and writes the box after it in the
+    # same callback, so the write may land a moment after the loop above.
+    end = time.time() + 10
+    while not written and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.2)                     # and nothing more after it
     assert len(written) == 1, len(written)
     assert written[0].splitlines()[1] == \
         'From a path, optimised to a transition state'

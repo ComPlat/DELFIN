@@ -644,7 +644,7 @@ class _InProcess:
     """xtb through its own library, which is where the speed is."""
 
     def __init__(self, numbers, bohr, method, charge, uhf, solvent, cores,
-                 etemp=None):
+                 etemp=None, accuracy=None):
         from xtb.interface import Calculator, Param
         from xtb.libxtb import VERBOSITY_MUTED
 
@@ -655,6 +655,8 @@ class _InProcess:
                                    np.asarray(bohr, dtype=float),
                                    charge=float(charge), uhf=int(uhf))
             self.calc.set_verbosity(VERBOSITY_MUTED)
+            if accuracy:
+                self.calc.set_accuracy(float(accuracy))
             # Fermi smearing, the same rescue the follow loop reaches for at
             # a closed frontier gap: a closed-shell SCC fails where the two
             # frontier orbitals meet -- exactly where a bond being pulled
@@ -704,7 +706,7 @@ class _InProcessTBLite(_InProcess):
     """
 
     def __init__(self, numbers, bohr, method, charge, uhf, solvent, cores,
-                 etemp=None):
+                 etemp=None, accuracy=None):
         from tblite.interface import Calculator
 
         self.threads = _Threads(cores)
@@ -714,6 +716,8 @@ class _InProcessTBLite(_InProcess):
                                    np.asarray(bohr, dtype=float),
                                    charge=float(charge), uhf=int(uhf))
             self.calc.set('verbosity', 0)
+            if accuracy:
+                self.calc.set('accuracy', float(accuracy))
             if etemp:
                 # tblite takes the electronic temperature as kT in Hartree.
                 self.calc.set('temperature', float(etemp) * _KELVIN_IN_HARTREE)
@@ -748,8 +752,9 @@ class _CommandLine:
     """
 
     def __init__(self, numbers, bohr, method, charge, uhf, solvent, cores,
-                 etemp=None):
+                 etemp=None, accuracy=None):
         self.binary = _gfn.find_xtb()
+        self.accuracy = accuracy
         self.symbols = [_SYMBOLS[int(z)] for z in numbers]
         self.method = method
         self.charge = int(charge)
@@ -781,6 +786,8 @@ class _CommandLine:
                  '--chrg', str(self.charge), '--uhf', str(self.uhf)]
         if self.etemp:
             order += ['--etemp', str(self.etemp)]
+        if self.accuracy:
+            order += ['--acc', str(self.accuracy)]
         if self.solvent:
             order += ['--alpb', str(self.solvent)]
         room = dict(os.environ)
@@ -834,28 +841,31 @@ def _read_turbomole_gradient(path: Path, count: int):
 
 
 def _make_gradients(numbers, bohr, method, charge, uhf, solvent, cores,
-                    etemp=None, tblite=True):
+                    etemp=None, tblite=True, accuracy=None):
     """A callable ``(bohr) -> (energy, gradient)`` in atomic units.
 
     In process where a library is there and the method is not GFN-FF (an
     in-process GFN-FF drops a topology file into the launch directory): xtb's
     own module first, then tblite for GFN2 and GFN1, then the command line.
     The one place this is decided -- the climb, the live hand and the
-    under-load check all take their gradients from here.
+    under-load check all take their gradients from here.  *accuracy* is xtb's
+    (smaller is tighter; None leaves each engine's default): interactive MD
+    asks for 0.1, where the energy drifts least per step for its cost.
     """
     method = str(method)
     if method != 'gfnff':
         if _xtb_python():
             return _InProcess(numbers, bohr, method, charge, uhf, solvent,
-                              cores, etemp=etemp)
+                              cores, etemp=etemp, accuracy=accuracy)
         if tblite and _tblite() and method in TBLITE_METHODS:
             try:
                 return _InProcessTBLite(numbers, bohr, method, charge, uhf,
-                                        solvent, cores, etemp=etemp)
+                                        solvent, cores, etemp=etemp,
+                                        accuracy=accuracy)
             except Exception:
                 pass                    # an unknown solvent, say: see above
     return _CommandLine(numbers, bohr, method, charge, uhf, solvent, cores,
-                        etemp=etemp)
+                        etemp=etemp, accuracy=accuracy)
 
 
 

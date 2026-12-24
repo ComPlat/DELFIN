@@ -45,10 +45,13 @@ from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
 from . import saddle_joins as _saddle_joins
-from . import editor_map_panel as _map_panel, editor_saddle_press as _press
+from . import editor_map_panel as _map_panel, editor_md as _md, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
 from . import editor_download as _editor_download, editor_text as _text
 from . import editor_modes as _modes, push_ts as _push_ts
+from .editor_optimise_limits import (  # noqa: F401  read by the build
+    _GFN_SETTLE_CYCLES, _GFN_SETTLE_ROUNDS, _GFN_SETTLE_STILL, _OPTIMISE_ROUNDS,
+    _OPTIMISE_STILL)
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -3139,7 +3142,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: the mode, and nothing else on the row -- the group fits on its line
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
-    submit_map = _map_panel.MapPanel()
+    submit_map, submit_md = _map_panel.MapPanel(), _md.MDPanel()
     submit_modes = _modes.ModesPanel()  # every mode + IR, after a Hessian
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
@@ -3394,7 +3397,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # nothing else: down to a minimum, down through a set, up to a
             # transition state.
             submit_optts_btn,
-            submit_relax_btn, submit_auto_btn,
+            submit_relax_btn, submit_auto_btn, submit_md.button,
             submit_climb_way, submit_climb_btn,
             submit_settle_btn,
             # The budget and Keep bonds belong to the hand, not to the method:
@@ -3457,7 +3460,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall, submit_map.panel, submit_modes.panel,
+            submit_gfn_wall, submit_map.panel, submit_modes.panel, submit_md.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -7760,43 +7763,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             if _frame_run_is_current(r) else None)
 
 
-    #: Letting go with Settle on.  More cycles than a follow step, because
-    #: nothing is being held any more and the structure should reach somewhere
-    #: it would stay rather than take one step towards it -- but still a bound,
-    #: because this happens on every release.
-    _GFN_SETTLE_CYCLES = 40
-
-    #: How many rounds before it gives up on converging.  Held values that
-    #: cannot all be met at once never converge -- measured on a propane with
-    #: two fixed distances and an angle fighting each other, not converged in
-    #: any round -- and a relaxation that will not end is a process per round
-    #: for as long as the switch is down, and a structure that visibly jitters.
-    #: How many xtb runs one press of Optimise may chain before it stops and
-    #: says so.
-    #:
-    #: A run is one xtb ``--opt`` and xtb's optimiser has a cycle limit of its
-    #: own: at the limit it hands back the geometry it reached and reports that
-    #: it did not converge.  That was taken as the end, so the switch went up
-    #: over a structure that was better than it had been and not at a minimum,
-    #: and the user pressed again -- which worked, because pressing again is a
-    #: new process from that geometry with a fresh cycle budget and a fresh
-    #: optimiser history.  Measured on a pulled-about propane under GFN-FF at
-    #: three cycles a run: three runs to converge, the largest shift falling
-    #: 0.253, 0.066, 0.002 A.  The pressing is done here now.
-    _OPTIMISE_ROUNDS = 12
-    #: A structure that has stopped improving is finished as far as this can
-    #: take it, whatever xtb says about convergence.  Same figure as a settle:
-    #: below this, another round is another process for nothing.
-    _OPTIMISE_STILL = 0.005
     #: How many of those in a row it takes to believe it.  One is not proof: a
     #: run that reached its cycle limit in a flat stretch moves almost nothing
     #: and its successor -- a new process, fresh budget, fresh optimiser
     #: history -- can still take a real step.  Two costs one xtb run at most.
     _OPTIMISE_STILL_ROUNDS = 2
-
-    _GFN_SETTLE_ROUNDS = 12
-    #: And a round that moved nothing has settled, whatever xtb calls it.
-    _GFN_SETTLE_STILL = 0.005
 
     # The same bound for the walk that goes the other way -- how many
     # gradients one climb may spend before it stops and says so -- lives in
@@ -19606,7 +19577,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             budget=submit_thermal_btn, price=submit_scan_energy,
             scan_offered=submit_scan_run_btn.layout.display != 'none',
             priced=_temperature.priced_by(state, _current_xyz()),
-            running=_temperature.running(state)))
+            running=_temperature.running(state), md_offered=submit_md.offered()))
 
     def _tell_the_page_the_hand():
         """Say what the hand is worth, whether or not anybody touched it.
@@ -20796,6 +20767,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     submit_hyb_dd.observe(on_submit_hyb_changed, names='value')
     submit_hyb_auto_btn.on_click(on_submit_hyb_auto)
     submit_poly_turn_btn.on_click(on_submit_poly_turn)
+    on_submit_cmd, on_submit_manip_sync = (submit_md.commands(on_submit_cmd),
+                                           submit_md.hand(on_submit_manip_sync))
     submit_cmd_sync.observe(on_submit_cmd, names='value')
     submit_draw_btn.observe(on_submit_draw_toggle, names='value')
     submit_element_dd.observe(on_submit_draw_choice, names='value')
@@ -20821,6 +20794,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         claim=_claim_the_frame_run, payload=_frame_payload, current=_frame_run_is_current,
         channel=submit_gfn_frame, stop=_stop_the_mode, start=lambda: (
             _ensure_manip_bootstrap(), schedule_ui_update(_install_gfn_frame_watcher)))
+    submit_md.wire(
+        state=state, xyz=_current_xyz, say=_set_mol_status, schedule=schedule_ui_update,
+        settings=submit_map.hooks['settings'], background=_start_background,
+        claim=_claim_the_frame_run, stream=_stream_frames, remember=_remember,
+        write=lambda text, run: _write_coords(text, drawn=True, run=run),
+        keep=submit_map.hooks['keep'], temperature=submit_temperature, shown=_show_the_temperature,
+        settle=lambda: submit_auto_btn.value and _arm_gfn_optimise(),
+        watch=(submit_ff_dd, coords_widget), hide=lambda: (
+            submit_optimize_btn, submit_optimize_all_btn, submit_optts_btn,
+            submit_climb_btn, submit_climb_way, submit_relax_btn, submit_settle_btn,
+            submit_hand_dd, submit_scan_run_btn, submit_map.button, submit_saddle_btn,
+            submit_path_from_btn, submit_draw_btn, submit_thermal_btn))
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)

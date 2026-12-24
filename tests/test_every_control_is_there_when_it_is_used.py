@@ -27,6 +27,7 @@ from test_the_viewer_remembers_what_you_did import _COMPLEX, _an_editor
 
 from delfin.dashboard import editor_map_panel as mp
 from delfin.dashboard import editor_marks as marks
+from delfin.dashboard import editor_md as md_panel
 from delfin.dashboard import editor_temperature as temperature
 from delfin.dashboard import gfn_optimize as gfn
 from delfin.dashboard import saddle
@@ -35,6 +36,12 @@ from delfin.dashboard import saddle_joins as joins
 
 def _shown(widget):
     return widget.layout.display != 'none'
+
+
+def _no_md(monkeypatch):
+    """MD not offered (it reads T whenever it is): the cases below are about
+    the other readers."""
+    monkeypatch.setattr(md_panel, 'can_run', lambda method, xyz: False)
 
 
 def _a_saddle_hessian(xyz, method, **kw):
@@ -56,6 +63,7 @@ def test_the_temperature_is_shown_once_what_is_it_has_read_it(
     press has run, its line names the temperature, and from then on the box
     is there to change it -- until the structure moves on."""
     pytest.importorskip('ipywidgets')
+    _no_md(monkeypatch)
     part, state, box = _an_editor(tmp_path)
     part.submit_ff_dd.value = 'gfn2'
     part.submit_hand_dd.value = 'move'          # a placing hand: no budget
@@ -95,6 +103,33 @@ def test_a_scan_priced_with_g_and_a_priced_saddle_read_the_temperature():
     assert temperature.readers(budget=_W(True), price=_W('E'),
                                scan_offered=False, priced=False) == [
         'the thermal budget']
+    assert temperature.readers(budget=hidden, price=_W('E'),
+                               scan_offered=False, priced=False,
+                               md_offered=True) == ['MD']
+
+
+def test_the_temperature_is_on_screen_while_md_is_offered(tmp_path, monkeypatch):
+    """MD starts at T, so T/K is there whenever the MD toggle is: offered,
+    shown; refused (a step over the limit), both gone."""
+    pytest.importorskip('ipywidgets')
+    from test_md_runs_in_the_editor import _Clock, _springs
+    from delfin.dashboard import climb
+    monkeypatch.setattr(climb, 'have_fast_gradients',
+                        lambda method='gfn2': str(method) in ('gfn2', 'gfn1'))
+    part, state, box = _an_editor(tmp_path)
+    part.submit_hand_dd.value = 'move'          # a placing hand: no budget
+    part.submit_shape_btn.layout.display = 'none'   # nothing else reads T
+    part.submit_ff_dd.value = 'gfn2'
+    md = part.submit_md
+    md.make_engine = _springs([])
+    md.refresh()
+    assert _shown(md.button) and _shown(part.submit_temperature)
+    assert 'MD' in (part.submit_temperature.tooltip or '')
+    md.clock = _Clock(0.18)                     # 60 ms a step: refused
+    md.button.value = True
+    assert not state.get('imd_run')
+    assert not _shown(md.button)
+    assert not _shown(part.submit_temperature), 'MD refused, nothing reads T'
 
 
 def test_the_band_leaves_the_temperature_on_screen_with_its_free_energy(
@@ -128,6 +163,7 @@ def test_the_temperature_stays_on_screen_while_the_chain_uses_it(
     pytest.importorskip('ipywidgets')
     import threading
 
+    _no_md(monkeypatch)
     part, state, _box = _after_a_push(tmp_path, crossed=False)
     part.submit_hand_dd.value = 'move'          # no budget
     part.submit_shape_btn.layout.display = 'none'   # nothing else reads T
