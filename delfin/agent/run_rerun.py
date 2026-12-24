@@ -138,7 +138,7 @@ def engine_version(text: str) -> str:
 
 def _executable(name: str = "orca") -> str:
     try:
-        from delfin.utils import find_tool_executable
+        from delfin.qm_runtime import find_tool_executable
         return str(find_tool_executable(name) or "")
     except Exception:                                   # noqa: BLE001
         return str(shutil.which(name) or "")
