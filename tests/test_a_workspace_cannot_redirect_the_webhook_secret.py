@@ -266,12 +266,19 @@ def test_a_workspace_the_user_trusted_is_honoured(sent, tmp_path):
     "[::ffff:10.0.0.1]",             # IPv4-mapped RFC1918
     "[ff02::1]",                     # multicast
     "[::]",                          # unspecified
+    "100.64.0.1",                    # shared address space (CGNAT)
+    "100.100.100.200",               # a cloud metadata endpoint in it
+    "[::ffff:100.100.100.200]",      # the same, IPv4-mapped
+    "[fec0::1]",                     # deprecated site-local
+    "[64:ff9b::7f00:1]",             # NAT64 of 127.0.0.1
+    "[64:ff9b::a9fe:a9fe]",          # NAT64 of 169.254.169.254
+    "224.0.0.1", "[ff0e::1]",        # multicast
     "v6-loopback.example",           # name with only an AAAA ::1
     "v6-linklocal.example",
     "v6-ula.example",
     "mixed.example",                 # one public, one private address
 ])
-def test_ipv6_internal_targets_are_blocked(sent, host):
+def test_internal_targets_are_blocked(sent, host):
     home, calls = sent
     result = _REAL_SEND({"x": 1}, override_url=f"https://{host}/hook")
     assert result.sent is False

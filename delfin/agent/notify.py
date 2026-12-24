@@ -13,9 +13,9 @@ Two pieces:
         Hard restrictions mirror web_tools._check_url:
 
           * https only
-          * every resolved address (IPv4 and IPv6) must be public:
-            no loopback, private/unique-local, link-local, reserved,
-            multicast or IPv4-mapped internal address
+          * every resolved address (IPv4 and IPv6) must be global
+            unicast (``ipaddress`` ``is_global``, not multicast), with
+            IPv4-mapped and NAT64 addresses judged as their IPv4 address
 
         ``url`` MUST be configured in ~/.delfin/settings.json under
         ``"remoteTrigger": {"url": "...", "secret": "..."}``. This
@@ -199,13 +199,28 @@ def notification_backend() -> dict:
             "detail": f"no desktop notifier for platform {plat!r}"}
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
 def _is_internal_address(addr: ipaddress.IPv4Address
                          | ipaddress.IPv6Address) -> bool:
+    """Anything but a globally routed unicast address.
+
+    ``is_global`` rather than a list of private ranges: it also excludes
+    shared address space (100.64.0.0/10, where some clouds put their
+    metadata service), documentation and benchmarking ranges. An IPv4
+    address carried inside IPv6 (mapped, or NAT64 well-known prefix) is
+    judged as the IPv4 address it reaches. Site-local fec0::/10 is
+    deprecated but still counted global by ``ipaddress``.
+    """
     mapped = getattr(addr, "ipv4_mapped", None)
     if mapped is not None:
         addr = mapped
-    return (addr.is_loopback or addr.is_private or addr.is_link_local
-            or addr.is_reserved or addr.is_multicast)
+    elif addr.version == 6 and addr in _NAT64:
+        addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    if addr.version == 6 and addr.is_site_local:
+        return True
+    return not addr.is_global or addr.is_multicast
 
 
 def _resolved_addresses(host: str) -> list[str]:
