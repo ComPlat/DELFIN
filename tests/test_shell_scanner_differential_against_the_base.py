@@ -43,6 +43,11 @@ _REASON_HOLDS = {
         reader == "irreversible" and ("&>f" in cmd or "&>> " in cmd)),
     "bare-redirect-target": lambda reader, cmd, new: (
         reader == "irreversible" and ">& " in cmd),
+    "comment": lambda reader, cmd, new: (
+        reader in ("auto_split", "gate_split", "irreversible")
+        and bool(re.search(r"(?:^|\s)#[^\n]*<<", cmd))),
+    "unreadable-segment": lambda reader, cmd, new: (
+        reader == "irreversible" and "$'" in cmd),
 }
 
 _GATE_RANK = {"allow": 0, "warn": 1, "refuse": 2}

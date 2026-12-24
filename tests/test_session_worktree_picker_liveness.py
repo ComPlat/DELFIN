@@ -78,6 +78,10 @@ def test_the_live_owner_still_hides_the_tree(tmp_path):
 
 
 def test_the_sidecar_records_the_owner_start_time(tmp_path):
+    # The tree exists as a linked checkout: the reader skips a record whose
+    # tree is gone (workspace_state._names_a_gone_tree).
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
     info = SimpleNamespace(path=tmp_path / "wt", repo_dir=tmp_path,
                            branch="session/x", base_ref="x", created_at=0.0)
     asm._write_worktree_sidecar(info)

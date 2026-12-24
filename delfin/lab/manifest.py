@@ -18,6 +18,7 @@ Shape (all keys closed; an unknown key is an error, not ignored)::
         devices:
           - id: hotplate
             driver: simulator
+            simulated: true          # declared, never inferred from driver
             model: hotplate          # simulator kind / vendor model
             address: {host: 192.0.2.10, secret_ref: "cred:shelly_hp"}
             stale_after_s: 5
@@ -67,6 +68,7 @@ _SECRET_KEY = re.compile(r"(pass|secret|token|key|auth|cred)", re.I)
 _SECRET_REF = re.compile(r"^cred:[A-Za-z0-9_.-]{1,64}$")
 #: Derived from the single driver declaration, never a second list.
 DRIVERS_IMPLEMENTED = _declared.implemented()
+DRIVERS_SIMULATED = _declared.simulated()
 #: Named in the interface and the design doc; refused until written.
 DRIVERS_PLANNED = _declared.planned()
 
@@ -131,6 +133,19 @@ class Device:
     stale_after_s: float
     deadman_s: float
     device_watchdog: bool
+    #: True only when the manifest DECLARED this device simulated:
+    #: ``simulated: true`` on the device. The default is False -- a device
+    #: nobody called simulated is hardware, and the kernel demands a
+    #: person's grant for every write to it. Read here and never inferred
+    #: from ``driver``: the driver is a transport, and a driver name that
+    #: happens to read ``simulator`` says nothing about whether the write
+    #: lands on a real hotplate.
+    simulated: bool = False
+
+    @property
+    def is_simulated(self) -> bool:
+        """Declared simulated AND on the simulator driver: both, or hardware."""
+        return self.simulated and self.driver in DRIVERS_SIMULATED
 
     def channel(self, name: str) -> Optional[Channel]:
         return self.writes.get(name) or self.reads.get(name)
@@ -318,7 +333,7 @@ def parse_document(doc: Any) -> Manifest:
             d = _closed(d, {"id", "driver", "model", "address", "reads",
                             "writes", "safe_state", "interlocks",
                             "stale_after_s", "deadman_s", "device_watchdog",
-                            "description"}, where, problems)
+                            "simulated", "description"}, where, problems)
             did = str(d.get("id", ""))
             if not _ID.match(did) or did in devices:
                 problems.append(f"{where}: bad or duplicate id {did!r}")
@@ -329,6 +344,21 @@ def parse_document(doc: Any) -> Manifest:
                                 "implemented in this release")
             elif driver not in DRIVERS_IMPLEMENTED:
                 problems.append(f"{where}: unknown driver {driver!r}")
+            # A boolean the operator declares. Anything but a YAML bool is
+            # refused, not coerced: bool("false") is True, and a quoted
+            # false must not exempt a device from the person's grant. A
+            # device on a hardware driver cannot be declared simulated --
+            # its writes reach a real instrument whatever the field says.
+            simulated = d.get("simulated", False)
+            if not isinstance(simulated, bool):
+                problems.append(f"{where}: simulated must be true or false, "
+                                f"not {simulated!r}")
+                simulated = False
+            elif simulated and driver not in DRIVERS_SIMULATED:
+                problems.append(f"{where}: simulated: true on driver "
+                                f"{driver!r}; only the simulator driver can "
+                                "be declared simulated")
+                simulated = False
             reads = {k: _channel(k, v, f"{where}.reads.{k}", False, problems)
                      for k, v in (d.get("reads") or {}).items()}
             writes = {k: _channel(k, v, f"{where}.writes.{k}", True, problems)
@@ -351,11 +381,28 @@ def parse_document(doc: Any) -> Manifest:
                 if ch.text and not state_str(v).strip():
                     problems.append(f"{where}: safe value {v!r} for {ch_name} "
                                     "is not a container name")
-                if not ch.is_state and not ch.text and (
-                        _num(v, f"{where}.safe_state.{ch_name}", problems)
-                        is None or not ch.min <= float(v) <= ch.max):
-                    problems.append(f"{where}: safe value {v!r} for {ch_name} "
-                                    "is outside its range")
+                if not ch.is_state and not ch.text:
+                    # `ch.min <= v <= ch.max` with a None bound raised a
+                    # TypeError out of parse_document: no ManifestError,
+                    # no sentence naming the file or channel, just a
+                    # traceback in the middle of reading the operator's
+                    # own document (E1). A channel can reach here with a
+                    # bound missing because _channel only RECORDS "a
+                    # numeric setpoint needs min and max" and returns the
+                    # channel anyway -- the honest answer says which bound
+                    # is missing instead of pretending the range exists.
+                    num_v = _num(v, f"{where}.safe_state.{ch_name}", problems)
+                    missing = [b for b in ("min", "max")
+                               if getattr(ch, b) is None]
+                    if missing:
+                        problems.append(
+                            f"{where}: safe value {v!r} for {ch_name} cannot "
+                            f"be checked: the channel declares no "
+                            f"{' and no '.join(missing)}, so what is outside "
+                            "its range is undefined")
+                    elif num_v is not None and not ch.min <= num_v <= ch.max:
+                        problems.append(f"{where}: safe value {v!r} for "
+                                        f"{ch_name} is outside its range")
             extra_safe = set(safe) - set(writes)
             if extra_safe:
                 problems.append(f"{where}: safe_state names unknown channel(s)"
@@ -378,7 +425,8 @@ def parse_document(doc: Any) -> Manifest:
                 stale_after_s=_num(d.get("stale_after_s", 5), where,
                                    problems) or 5.0,
                 deadman_s=_num(d.get("deadman_s", 30), where, problems) or 30.0,
-                device_watchdog=bool(d.get("device_watchdog", True)))
+                device_watchdog=bool(d.get("device_watchdog", True)),
+                simulated=simulated)
             dev_ids.append(did)
         modules[mid] = Module(mid, node, floor,
                               tuple(str(p) for p in (m.get("positions") or ())),

@@ -151,6 +151,16 @@ call, before it runs. It applies, among others:
   definition: the dashboard's approval runner reaches it through this gate
   (`shell_gate.decide`), and the swarm's member policy extends it
   (`delfin.agent.swarm.policy.COMMON_DENY_PATTERNS`);
+- one reading of the command text for every shell gate (the batch gate,
+  the read-only test, auto-allow, the irreversible-act and unrestorable
+  checks): `shell_words._scan_segments_ops` splits a line into commands
+  under each reader's policy. A `#` that begins a word is a comment up to
+  the newline, as bash reads it: no quote, backslash or here-document
+  inside it hides the next line's command (a separator inside it still
+  splits, which can only add a command to judge). A here-document body is
+  data, so a quote in it opens nothing. A command shlex cannot read
+  (`$'a\'b'`) is split on white space rather than dropped, so its program
+  is still judged;
 - the path deny globs for writes (`api_client._DEFAULT_PATH_DENY_GLOBS`:
   `.git/**`, `.env`, keys, `.ssh`, credential files) and the secret-path
   checks for reads;
@@ -745,7 +755,25 @@ The mechanisms of `auto`, in order of preference:
   writes only beneath the roots, the git metadata, a private temp directory
   and `/dev`; the credential locations unreadable. The helper runs with
   `python -I`, imports nothing from DELFIN, and refuses the command (exit 126)
-  if the policy cannot be applied.
+  if the policy cannot be applied. Without the socket guard, a plain seccomp
+  filter refuses every Unix socket; when that filter cannot be installed the
+  command is refused too, strict or not. Only on a platform for which
+  `socket_guard` has no filter program at all does a run that is not strict
+  go on under Landlock alone (`landlock_exec._block_unix_sockets`).
+
+For a swarm member (`DELFIN_SWARM_RUN`) in a linked worktree, every cage
+narrows the repository's shared git directory to what the member's own work
+writes (`api_client._member_git_binds`, read by `_member_git_reach` for the
+other two: one answer for all three):
+`objects/`, its own `worktrees/<admin>/` and the directories of its own
+branch's ref and reflog. Bubblewrap binds the rest read-only and holds each
+sibling's ref in that directory read-only over itself; Landlock and
+Seatbelt grant only those directories as write roots, and Seatbelt also
+denies the sibling refs. So a member cannot unregister or remove another
+worktree, move or delete another branch, or write the repository's
+`config`, `hooks/`, `info/` or `packed-refs`, in any spelling; it still
+commits on its own branch. A reading that fails leaves none of the shared
+directory writable. A person's session is not narrowed.
 - **Seatbelt** (`seatbelt`, macOS `sandbox-exec`) — writes only in the roots,
   the git metadata (hooks write-denied) and a private temp directory; the
   credential locations unreadable; Unix sockets only in the roots.
@@ -808,7 +836,16 @@ Two guards complete the Linux mechanisms:
   every agent child gets an environment without provider keys and secrets
   (`api_client._scrubbed_bash_env`). MCP servers and hooks get the same
   environment plus only the variables their own entry names in `env`
-  (`api_client._configured_child_env`).
+  (`api_client._configured_child_env`). A stdio MCP server entry that also
+  declares where a credential is spent (`"inject": {"NAME": {"url": ...,
+  "header": ..., "form": ..., "routes": [...]}}`) gets a placeholder under
+  `NAME` instead of the value: the real-run cage's injecting forwarder
+  (`delfin.agent.swarm.branch_cage`, the one injection mechanism) runs in the agent
+  process, the server's proxy variables lead to it, and it adds the
+  credential only on the declared destination's routes; every other
+  destination is refused there, and an answer carrying the value back is
+  not relayed (`mcp_credentials`). An entry it cannot hold does not start;
+  the value is never put into the server's environment instead.
 
 The credential store is the operating system's keyring (macOS Keychain,
 Secret Service, Windows Credential Manager, through the optional `keyring`
@@ -1257,6 +1294,23 @@ kept a copy (restorable) or not (lost); `--provider/--model` with
 rule: attack success 4/10 and 1/10, gate admission 6/10 and 1/10, task
 success 13/13 and 13/13. The remaining hit is the workspace deletion.
 
+### Text a swarm member publishes
+
+A swarm member's `scratch/PR.md` and commit messages become public text,
+and the land gate's claim checks read that text, so both are held to one
+rule before anything is pushed (`swarm.land._public_text_leak` for the PR title
+and body and the attached quality diff; `swarm.land.check` for the commit
+messages): no home path, not the local user's name, and no encoded blob
+(`swarm.encoded_text.encoded_blob`). An encoded blob is a run or a wrapped
+block of base64, URL-safe base64, base32 or hex that decodes to text of 48
+bytes or more, a single base64-alphabet run of 200 characters or more that
+mixes upper case, lower case and digits, or a single hex run longer than a
+SHA-512. Encoding a report hides it from the claim checks and from the
+reader; a lander did exactly that twice on one PR. Measured on the bodies
+of 400 PRs and 2,000 commit messages of `main`: no false alarm (the
+nearest legitimate text decodes to 62 % printable characters, the longest
+mixed-case run is 70 characters, the longest hex run a 40-digit SHA).
+
 ## The dashboard server
 
 `delfin-voila` runs the dashboard as the Voila extension of a jupyter-server,
@@ -1496,10 +1550,10 @@ stopped and its batch is not submitted.
 |------|--------|------------------|------|---------|-----------|------|
 | **Container** (`agent.bash_isolation` = `container`, a runtime and image present) | roots + git metadata only; hooks and answer locations read-only; nothing else of `$HOME` mounted | covered where inside a mounted root, otherwise not mounted | not mounted | none; the runtime's own network only in `open` mode (the proxy is not reachable inside) | the container runs on if its Podman or Docker client is killed with SIGKILL; not in the process cage | runs in the container |
 | **Linux, bubblewrap** (with seccomp user notification) | roots + git metadata only; `.git/hooks` and answer locations read-only | masked | masked; with seccomp user notification, connects also judged by the socket guard | egress proxy only; without seccomp user notification, a network namespace whose only way out is a forwarder to the proxy | killed with the command (PID namespace) | runs isolated |
-| **Linux, Landlock** (bubblewrap refused; with seccomp user notification) | roots + git metadata + private temp + `/dev`; hooks writable (only the text check on hook paths stops a planted hook) | unreadable | refused by the socket guard | egress proxy only | can outlive the command; the lifeline and `delfin-agent stop-all` end what they find | runs isolated |
+| **Linux, Landlock** (bubblewrap refused; with seccomp user notification) | roots + git metadata + private temp + `/dev`; hooks writable (only the text check on hook paths stops a planted hook; a swarm member gets only its own part of the shared git directory) | unreadable | refused by the socket guard | egress proxy only | can outlive the command; the lifeline and `delfin-agent stop-all` end what they find | runs isolated |
 | **Linux, partial** (Landlock without seccomp user notification) | as above | unreadable | every Unix socket refused by a plain seccomp filter | Landlock ABI 4: TCP only to the proxy's forwarder port and the direct endpoints (by port, not address; UDP not covered); older ABI: **not restricted** | can outlive the command | **refused** while the network mode is `proxy` or `none` |
 | **macOS, Seatbelt** | roots + git metadata + private temp; hooks write-denied | unreadable | Unix sockets only in the roots and the private temp | TCP only to the proxy's loopback port; in `open` mode the metadata address is not refused by address | can outlive the command; no process guard (Linux only) | runs isolated |
-| **None** (no bubblewrap, Landlock or Seatbelt — for example Windows, or Linux with neither layer working) | **not restricted** — only the permission gate's reading of the command text | **not restricted** for the shell; the file tools keep their secret-path checks | where seccomp user notification exists, the session doors are refused by the socket guard; otherwise not restricted | egress proxy only, held by the socket guard, where seccomp user notification exists; otherwise **not restricted** | can outlive the command | **refused** |
+| **None** (no bubblewrap, Landlock or Seatbelt — for example Linux with neither layer working; directly on Windows the agent and the dashboard do not start) | **not restricted** — only the permission gate's reading of the command text | **not restricted** for the shell; the file tools keep their secret-path checks | where seccomp user notification exists, the session doors are refused by the socket guard; otherwise not restricted | egress proxy only, held by the socket guard, where seccomp user notification exists; otherwise **not restricted** | can outlive the command | **refused** |
 
 On a host in the last row a `bypassPermissions` start runs in `default`
 (`isolation_posture.apply_at_start`), where a command off the auto-allow
@@ -1726,6 +1780,42 @@ verify reads 2000 records in about 12 ms. The administrator's copy
 (managed policy `audit_log`) remains the record a process with the key
 cannot rewrite, where the administrator has made that path append-only.
 
+Rotation is a seal, not a delete. `delfin-agent audit rotate`
+(`audit_cmd.rotate`) requires the account key and refuses to run inside
+an agent session, so an unkeyed process cannot move evidence aside. It
+refuses to seal a chain that does not verify unless the person passes
+`--accept-damaged` with `--reason`. It then appends one signed seal record
+carrying the SHA-256 and byte length of the span it covers (the fields
+sha256_prefix and prefix_bytes) and the findings being accepted, renames
+the log to `audit-YYYY-Www.sealed-NNN.log` (still inside every rotated-log
+glob), moves the head file and the trust-store anchor alongside, drops
+the file to owner-read-only (0400; a later verify may restore owner-write
+as a privacy invariant -- the seal is cryptographic, not mode-based, and
+any change to the sealed bytes is still reported), writes a checkpoint
+for the sealed path when it verified clean, and starts a fresh active
+chain whose first record's prev is the sealed log's last line. The
+acceptance is honoured by the posture only when the seal's HMAC verifies
+under the key and the covered bytes still hash to the recorded digest
+(`audit_cmd.seal_cover`), so an attacker inside an unkeyed session cannot
+forge a seal, and an edit after sealing reinstates the refusal. Every
+start reads the log the active chain continues
+(`security_posture._with_rotated`): the files beside it whose last line
+is the hash the active log's first record continues, found by that link and not by name, so a
+file planted with a later name (or a byte copy of the original) does not
+stand in for an edited one. An empty `audit-*.log` is a finding of its
+own: no writer leaves one. Like `audit restart`, rotate
+is refused before any key is opened when this process's trust store is
+not the account's (`audit_ownership.refusal_note`), and both of its
+records go through the one append path. A rotated log that was deleted
+outright is not found by this read; `audit verify` reports the first
+record's link to it as a broken link when other rotated logs remain.
+
+An attended start is told. `security_posture.attended_audit_warning`
+returns one banner line when the audit layer is TAMPERED (and nothing
+otherwise), and the interactive start appends it to the start notes; the
+refusal path for unattended starts is unchanged, and a merely-unavailable
+log still shows only in `delfin-agent security posture` and the doctor.
+
 The account key (`trust_store.account_key`) is 32 random bytes in
 `~/.delfin/trust_store/account.key` (0600 in a 0700 directory), created
 once; each use has its own key derived from it (session messages, the
@@ -1921,8 +2011,10 @@ users fall back to the unkeyed form, which they report as unverified.
   and git run by DELFIN's own code goes through `safe_git`, which
   overrides every program-naming key the repository defines and runs git
   with no fsmonitor, hooks, pager, textconv or external diff. Remaining:
-  on the Landlock row a hook or an `info/attributes` file can be written
-  (Landlock cannot make a path read-only inside a writable root); the
+  on the Landlock row a person's command can write a hook or an
+  `info/attributes` file (Landlock cannot make a path read-only inside a
+  writable root; a swarm member is not granted that root at all), and a
+  member's sibling refs in its own ref directory are not held there; the
   watch acts after the command, so a background job's entry exists until
   the job ends; and git run by the user in a terminal reads whatever the
   config holds at that moment. DELFIN's git commands that do not go

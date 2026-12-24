@@ -1648,6 +1648,10 @@ def _parse_args(argv):
 
 def main(argv=None):
     raw = list(argv) if argv is not None else sys.argv[1:]
+    from delfin import native_windows
+    if (native_windows.is_native()
+            and not {"-h", "--help", "--version"} & set(raw)):
+        return native_windows.refuse("The DELFIN dashboard")
     if raw and raw[0] in ("status", "stop"):
         return _server_command(raw[0], raw[1:])
     args = _parse_args(raw)
@@ -1710,7 +1714,9 @@ def main(argv=None):
     if not _voila_is_available():
         print(
             "Error: voila is not installed.\n"
-            f"Install it with:  {sys.executable} -m pip install voila",
+            f"Install it with:  {sys.executable} -m pip install voila\n"
+            "  (the dashboard's server ships with delfin-complat[chem] or "
+            "[full] since 1.5.0 -- a bare install is the agent only)",
             file=sys.stderr,
         )
         sys.exit(1)

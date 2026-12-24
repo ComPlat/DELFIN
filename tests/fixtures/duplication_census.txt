@@ -149,7 +149,7 @@ clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_rea
 clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
 clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
 clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
-clone-size	65	delfin/dashboard/tab_chemdarwin.py::check_forbidden_patterns|delfin/dashboard/tab_chemdarwin.py::check_protected_patterns
+clone-size	65	delfin/chemdarwin/morphing.py::check_forbidden_patterns|delfin/chemdarwin/morphing.py::check_protected_patterns
 clone-size	63	delfin/dashboard/structure_editor.py::build._structure_fingerprint|delfin/dashboard/tab_orca_builder.py::create_tab._input_structure_elements
 clone-size	62	delfin/agent/api_client.py::_DocToolExecutor._execute_history_get|delfin/agent/api_client.py::_DocToolExecutor._execute_history_search
 clone-size	61	delfin/reporting/delfin_collector.py::_extract_orca_input_job_text|delfin/reporting/delfin_collector.py::_extract_orca_output_job_text
@@ -159,6 +159,7 @@ clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_prev
 family	credential_read	delfin/agent/api_client.py::APIClient.__init__
 family	credential_read	delfin/agent/api_client.py::OpenAIClient.__init__
 family	credential_read	delfin/agent/api_client.py::create_client
+family	credential_read	delfin/agent/credential_read.py::read_credential
 family	credential_read	delfin/agent/credentials.py::adopt_from_environment
 family	credential_read	delfin/agent/credentials.py::held_secret_values
 family	credential_read	delfin/agent/credentials.py::load_credential
@@ -188,7 +189,6 @@ family	credential_read	delfin/agent/web_tools.py::_credential
 family	credential_read	delfin/agent/web_tools.py::_known_secret_values
 family	credential_read	delfin/cli_voila.py::_launch_token
 family	credential_read	delfin/cli_voila.py::main
-family	credential_read	delfin/dashboard/__init__.py::create_dashboard
 family	credential_read	delfin/dashboard/local_runner.py::_delfin_version_string
 family	credential_read	delfin/dashboard/tab_agent.py::create_tab._on_refresh_models
 family	credential_read	delfin/doctor.py::_stored_key
@@ -269,7 +269,7 @@ family	shell_segments	delfin/agent/sandbox.py::_split_pipeline
 family	shell_segments	delfin/agent/tool_output_hygiene.py::_segments
 family	shell_segments	delfin/hpc_io_check.py::_cd_dir_of_segment
 family	shell_segments	delfin/hpc_io_check.py::_gate_sbatch_segment
-fork	14	delfin/agent/api_client.py
+fork	11	delfin/agent/api_client.py
 fork	2	delfin/agent/backend_parity.py
 fork	1	delfin/agent/boundaries.py
 fork	1	delfin/agent/cli.py
