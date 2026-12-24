@@ -92,8 +92,10 @@ class MapPanel:
         self.close = widgets.Button(description='Hide the map', icon='times',
                                     layout=widgets.Layout(width='120px'))
         self.panel = widgets.VBox(
-            [widgets.HBox([self.caption, self.close]), self.grid],
-            layout=widgets.Layout(width='100%', display='none'))
+            [widgets.HBox([self.caption, self.close],
+                          layout=widgets.Layout(flex_flow='row wrap')), self.grid],
+            layout=widgets.Layout(width='100%', display='none',
+                                  flex_flow='column wrap'))
         self.cells: Dict[tuple, widgets.Button] = {}
         self.result: Optional[Dict[str, Any]] = None
         self.hooks: Dict[str, Any] = {}

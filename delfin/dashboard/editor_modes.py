@@ -88,10 +88,14 @@ class ModesPanel:
             layout=widgets.Layout(width='130px', height='30px'))
         self.plot = widgets.HTML()
         self.caption = widgets.HTML()
-        self.body = widgets.VBox([self.plot, self.caption])
+        # Every box in the toolbar may wrap (test_the_toolbar_stays_on_the_screen).
+        self.body = widgets.VBox([self.plot, self.caption],
+                                 layout=widgets.Layout(flex_flow='column wrap'))
         self.panel = widgets.VBox(
-            [widgets.HBox([self.dd, self.play, self.fold]), self.body],
-            layout=widgets.Layout(width='100%', display='none'))
+            [widgets.HBox([self.dd, self.play, self.fold],
+                          layout=widgets.Layout(flex_flow='row wrap')), self.body],
+            layout=widgets.Layout(width='100%', display='none',
+                                  flex_flow='column wrap'))
         self.record: Optional[Dict[str, Any]] = None
         self.run: Optional[int] = None
         self.hooks: Dict[str, Any] = {}
