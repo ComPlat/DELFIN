@@ -180,15 +180,36 @@ Merging stays with a person.
 
 ## A review verdict: the rework wave
 
-A review that answers REWORK starts its own wave. The review is written where
-the harness owns it, and the recipe reads it from there:
+A review that answers REWORK has its wave composed and STAGED -- by the minute
+tick, or by the verb below -- and nothing starts until a person approves the
+wave they read. The review is written where the harness owns it, and the
+recipe reads it from there:
 
 ```bash
 delfin-agent swarm wave review-record 1058 --verdict REWORK \
     --branch land/w163 --findings review.json
-delfin-agent swarm wave rework 1058 --dry-run   # compose it, start nothing
-delfin-agent swarm wave rework 1058             # compose and start it
+delfin-agent swarm wave rework 1058 --dry-run   # compose it, write nothing
+delfin-agent swarm wave rework 1058             # compose and STAGE it
+delfin-agent swarm wave approve 1058            # a person, at a terminal: it starts
 ```
+
+**Why a person and not the tick.** A rework wave is DELFIN reworking its own
+work, and starting one unattended is the self-requeue the operator rule
+forbids. `approve` writes the decision under the waves root's `.operator/`
+directory -- dot-prefixed, so no run name can reach it, and outside every
+member-writable tree -- 0600, bound to the staged
+`tasks.json` by sha256, and refuses without a terminal (there is no person
+behind a pipe or a service). A task file edited after the approval no longer
+matches its digest, so the approval is stale and the run is held again.
+`wave.start` itself refuses a staged run that is held, so no other caller --
+the MCP `wave_start`, a script, a resume -- can start it either.
+
+**A later stage on an approved wave is a re-composition.** `wave add` /
+`wave_add_tasks` append to a run's task list, which is what the approval
+digests. Appending to an already-approved wave would make that approval stale
+and hold every launch of it, which is why `wave.add_tasks` refuses an approved
+run and names the act: re-stage the wave and have its approval given again.
+A staged-but-unapproved run is still a draft and takes the append as before.
 
 The record is `<waves_root>/reviews/<pr>.json`, written 0600 through a
 temporary and renamed, validated by the reader. Its shape:
