@@ -202,6 +202,9 @@ def collect(*, since_s: float, events_root: Path | None = None,
                     "tool_calls", "rate_limited", "timeouts"):
             totals[key] += g[key]
         if g["cached_tokens"] is not None:
+            if totals["cached_tokens"] is None:
+                totals["cached_tokens"] = 0
+                totals["cached_reported"] = 0
             totals["cached_tokens"] += g["cached_tokens"]
             totals["cached_reported"] += g["cached_reported"]
         totals["child_cpu_s"] += g["child_cpu_s"]

@@ -107,7 +107,8 @@ def record_transient_error(client: Any, exc: BaseException,
 def usage_child_seconds() -> float | None:
     """CPU core-seconds (user+sys) of every child THIS process has waited.
 
-    ``os.times()``' ``cutime+cstime`` accumulates every child the process
+    ``os.times()``' ``children_user+children_system`` accumulates every
+    child the process
     ever waited on, and the kernel keeps that sum after the wait — which
     is where a reaped child's rusage lives: a later ``wait4`` answers
     ECHILD, so rusage-per-reap reaches nobody twice, and the accumulated
@@ -126,7 +127,7 @@ def usage_child_seconds() -> float | None:
     """
     try:
         t = os.times()
-        return round(float(t.cutime) + float(t.cstime), 3)
+        return round(float(t.children_user) + float(t.children_system), 3)
     except Exception:
         return None
 

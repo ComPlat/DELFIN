@@ -108,7 +108,7 @@ def _spawn_child_burn(seconds: float) -> float:
     import os
 
     def _cutime() -> float:
-        return os.times().cutime + os.times().cstime
+        return (os.times().children_user + os.times().children_system)
 
     before = _cutime()
     p = subprocess.run([sys.executable, "-c",
@@ -289,5 +289,18 @@ def test_the_request_table_labels_usage_rows_apart_from_classifier(ledger):
     _write_request_row("f1", purpose="session_end", child_cpu_s=1.0,
                        total_ms=1000)
     text = tm.format_requests(tm.read_requests("f1"))
-    assert "+1 classifier request(s)" in text
-    assert "+1 usage-ledger row(s)" in text
+    # No turn request: the head counts each side kind under its own label,
+    # never one combined "classifier" figure (2) that would miscount the
+    # endpoint's quota spend.
+    assert "; 1 classifier request(s)" in text
+    assert "; 1 usage-ledger row(s)" in text
+    assert "2 classifier" not in text
+    # With the turn's own request present, the pinned "+N" form carries
+    # both apart-labels too (tests/test_classifier_requests_are_counted.py
+    # pins "+3 classifier request(s)"; that substring must survive).
+    _write_request_row("f1", model="m", total_ms=50)
+    text2 = tm.format_requests(tm.read_requests("f1"))
+    head2 = text2.splitlines()[0]
+    assert head2.startswith("1 request(s)")
+    assert "+1 classifier request(s)" in head2
+    assert "+1 usage-ledger row(s)" in head2
