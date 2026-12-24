@@ -392,3 +392,36 @@ def test_a_file_changed_after_the_gate_is_not_read(sent, tmp_path,
     monkeypatch.setattr(WT, "gate", gate_then_swap)
     _REAL_SEND({"event": "x"}, workspace=ws)
     assert [c.full_url for c in calls] == [_USER_URL]
+
+
+# ---------------------------------------------------------------------------
+# The secret belongs to the configured URL
+# ---------------------------------------------------------------------------
+
+def test_an_overridden_destination_does_not_get_the_configured_secret(sent):
+    """Callers pass ``override_url`` from other settings
+    (``agent.job_monitor.webhook_url``), which a settings-defaults file can
+    supply without workspace trust. The remoteTrigger secret is attached
+    only to the remoteTrigger URL it was configured with."""
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+
+    result = _REAL_SEND({"event": "x"}, override_url=_EVIL_URL)
+
+    assert result.sent is True
+    assert [c.full_url for c in calls] == [_EVIL_URL]
+    assert _secret_of(calls[0]) == ""
+
+
+def test_an_override_equal_to_the_configured_url_keeps_the_secret(sent):
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": _SECRET})
+    _REAL_SEND({"event": "x"}, override_url=_USER_URL)
+    assert _secret_of(calls[0]) == _SECRET
+
+
+def test_an_explicit_override_secret_is_still_sent(sent):
+    home, calls = sent
+    _REAL_SEND({"event": "x"}, override_url=_EVIL_URL,
+               override_secret="caller-secret")
+    assert _secret_of(calls[0]) == "caller-secret"

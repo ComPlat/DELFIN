@@ -371,15 +371,22 @@ def send_remote_trigger(
 ) -> TriggerResult:
     """POST a JSON payload to the configured remoteTrigger URL.
 
-    - URL must come from settings.json (or ``override_url`` for tests).
+    - URL must come from settings.json (or ``override_url``; the
+      configured secret is attached only to the configured URL).
     - Scheme must be https.
     - No address the host resolves to (IPv4 or IPv6) may be internal.
     - The connection goes to an address that was checked; a redirect
       is not followed; environment proxies are not used.
     """
     cfg = _load_trigger_config(workspace)
-    url = override_url or str(cfg.get("url", ""))
-    secret = override_secret or str(cfg.get("secret", ""))
+    configured_url = str(cfg.get("url", ""))
+    url = override_url or configured_url
+    # The configured secret belongs to the configured URL. An override
+    # comes from another setting (``agent.job_monitor.webhook_url``) whose
+    # provenance this function cannot see, so it gets only a secret the
+    # caller passes explicitly.
+    secret = override_secret or (
+        str(cfg.get("secret", "")) if url == configured_url else "")
     if not url:
         return TriggerResult(sent=False, error="remoteTrigger.url not configured")
     parsed = urllib.parse.urlparse(url)
