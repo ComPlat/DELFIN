@@ -416,6 +416,40 @@ def declared_run(manifest: dict) -> dict:
     }
 
 
+def _signed_quantity(formula: str) -> tuple[bool, bool]:
+    """Whether *formula* is a signed quantity, and whether it is negated.
+
+    Returns ``(negated, judgeable)``. Judgeable means the formula is one
+    name with an optional run of signs and matching wrapping parentheses
+    around it -- "qed", "-qed", "-(-qed)", "(homo_lumo_gap_eV)". For
+    those the sign is the parity of the minus signs, so a folded double
+    negation is the quantity itself.
+
+    Anything else is NOT judged: "-(-qed)**2" opens a parenthesis that
+    does not wrap the whole expression, and reading its leading signs
+    called it the quantity itself -- maximising a non-negative QED
+    minimises that square, so the honest ``minimize`` was refused. The
+    check does not parse arithmetic, and a formula it cannot read as a
+    signed quantity gets no direction verdict rather than a wrong one.
+    """
+    text = str(formula).strip()
+    signs = 0
+    depth = 0
+    while text[:1] in ("-", "+", "("):
+        if text[0] == "-":
+            signs += 1
+        elif text[0] == "(":
+            depth += 1
+        text = text[1:].strip()
+    closes = 0
+    while text[-1:] == ")":
+        closes += 1
+        text = text[:-1].strip()
+    if closes != depth or not re.fullmatch(r"[A-Za-z0-9_.]+", text):
+        return (False, False)
+    return (signs % 2 == 1, True)
+
+
 def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
                    operators: Sequence[str] | None) -> list[str]:
     """Every way a command line contradicts its manifest, named by field.
@@ -430,15 +464,20 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     * ``chemical_domain.seed_structure`` -- must be among
       ``comparison.initial_candidates``, the molecules the run starts from.
     * ``objective.formula`` -- it must name the measurement the oracle
-      performs: every word of the oracle's name that is not also in
-      ``measurement.method_version`` has to appear in the formula itself,
-      not merely somewhere in the manifest. ``--oracle qed`` under a
-      formula of ``-homo_lumo_gap_ev`` is refused even when
+      performs. The LAST word of the oracle name is its quantity and has
+      to appear in the formula itself, not merely somewhere in the
+      manifest; the words before it name the method or the tool and may
+      appear in ``measurement.method_version`` instead, but in one of the
+      two they must appear. ``--oracle qed`` under a formula of
+      ``-homo_lumo_gap_ev`` is refused even when
       ``measurement.method_version`` says ``rdkit-2025.03/qed``, because
       the declared objective is then a different measurement from the one
       the run optimised; ``--oracle xtb_gap`` under method
       ``xtb-6.7.1/gfn2`` and formula ``homo_lumo_gap_eV`` is accepted,
-      because there ``xtb`` names the method and ``gap`` the quantity.
+      because there ``xtb`` names the method and ``gap`` the quantity --
+      while the same oracle under method ``gap-v1`` and formula
+      ``xtb_total_energy`` is refused, because nothing then declares the
+      gap.
     * The SIGN and the DIRECTION of that formula together -- the engine
       keeps the highest score the oracle returns, so the pair must read as
       "maximise the quantity as written": ``maximize`` on ``qed`` or
@@ -493,43 +532,49 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
     formula = str(objective.get("formula", ""))
     named = formula.lower()
     method = str(measurement.get("method_version", "")).lower()
-    # A word of the oracle name that names the METHOD is not required in
-    # the formula: --oracle xtb_gap under method_version "xtb-6.7.1/gfn2"
-    # and formula "homo_lumo_gap_eV" is an honest declaration, and
-    # requiring "xtb" in the formula refused it. The quantity words stay
-    # required, so a formula naming a different measurement still fails.
-    # When every word of the oracle name is a method word (--oracle qed
-    # under "rdkit-2025.03/qed"), nothing would be left to require, so the
-    # formula must then name the whole oracle: that is the case the
-    # previous round let through.
-    required = [w for w in words if w not in method] or words
-    missing = [w for w in required if w not in named]
+    # Which word has to appear WHERE: the LAST word of the oracle name is
+    # the quantity (xtb_gap -> gap, qed -> qed) and must appear in the
+    # formula, the field that declares what was optimised; the words
+    # before it name the method or the tool (xtb_gap -> xtb) and may
+    # appear in measurement.method_version instead, but in one of the two
+    # they must appear. Excusing every word the method version happens to
+    # contain was weaker than that: --oracle xtb_gap under method
+    # "gap-v1" excused "gap" and accepted a formula of
+    # "xtb_total_energy", a different measurement entirely.
+    quantity = words[-1] if words else ""
+    missing = [quantity] if quantity and quantity not in named else []
+    unaccounted = [w for w in words[:-1]
+                   if w not in named and w not in method]
     if missing:
         problems.append(
             f"objective.formula {objective.get('formula')!r} does not name "
             f"the measurement the run performed (--oracle {oracle}): "
             f"{', '.join(missing)} does not appear in it")
+    if unaccounted:
+        problems.append(
+            f"objective.formula {objective.get('formula')!r} and "
+            f"measurement.method_version "
+            f"{measurement.get('method_version')!r} together do not name "
+            f"--oracle {oracle}: {', '.join(unaccounted)} appears in "
+            f"neither")
     # Sign and direction have to agree with what the engine does: it keeps
     # the HIGHEST oracle score, so the manifest must read as "maximise the
     # quantity as written" -- either direction maximize on the plain
     # quantity, or direction minimize on its negation. "minimize qed" and
     # "maximize -qed" both declare the opposite of the run that was
     # performed, and both passed the name check before this.
-    # What this reads, exactly: the LEADING sign of the formula, with
-    # repeated minus signs and wrapping parentheses folded ("-(-qed)" is
-    # the quantity itself). It does NOT parse arithmetic, so a composite
-    # objective ("1-qed", "qed - 0.1*sa") has no machine-checked
-    # direction here -- stated rather than implied, because a reader of
-    # this check must know which declarations it can and cannot judge.
+    # What this reads, exactly: a SIGNED QUANTITY, nothing more -- an
+    # optional run of signs and wrapping parentheses around one name
+    # ("-qed", "-(-qed)", "(gap)"). Anything else is not judged at all:
+    # folding the leading signs of "-(-qed)**2" read it as the quantity
+    # itself and refused the honest "minimize", because maximising a
+    # non-negative QED minimises the negative square. A composite
+    # objective therefore has no machine-checked direction here, stated
+    # rather than implied, because a reader of this check must know which
+    # declarations it can and cannot judge.
     direction = str(objective.get("direction") or "").lower()
-    bare = formula.strip()
-    signs = 0
-    while bare[:1] in ("-", "(", " ", "+"):
-        if bare[0] == "-":
-            signs += 1
-        bare = bare[1:].strip()
-    negated = signs % 2 == 1
-    if not missing and direction in _DIRECTIONS:
+    negated, judgeable = _signed_quantity(formula)
+    if not missing and judgeable and direction in _DIRECTIONS:
         agrees = ((direction == "maximize" and not negated)
                   or (direction == "minimize" and negated))
         if not agrees:

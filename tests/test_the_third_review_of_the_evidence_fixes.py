@@ -204,6 +204,17 @@ def test_a_second_fresh_domain_does_the_same_descriptor_work_as_the_first():
     # built and run: a shared counter made it drop to zero and then to one.
     assert first.descriptor_computations == 2
     assert second.physical_evaluations == first.physical_evaluations
+    # And the ledgers are separate OBJECTS, not one that is emptied: the
+    # first domain measures another molecule while the second is alive,
+    # and only its own number moves. With one shared ledger the two
+    # numbers cannot come apart -- (2, 3) when the descriptor functions
+    # write to the domain built last, (3, 3) when a reset only clears a
+    # ledger both domains hold.
+    first.evaluate("CCCO")
+    assert (first.descriptor_computations,
+            second.descriptor_computations) == (3, 2), (
+        f"{first.descriptor_computations} and "
+        f"{second.descriptor_computations}: the domains share one ledger")
 
 
 # ---------------------------------------------------------------------------

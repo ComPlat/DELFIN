@@ -48,10 +48,13 @@ def test_a_method_word_in_the_oracle_name_is_not_required_in_the_formula():
     problems = run_mismatches(dishonest, rng_seed=5, oracle="xtb_gap",
                               operators=[])
     assert any("gap" in p for p in problems), problems
-    # And the case the previous round closed stays closed: every word of
-    # the oracle name is a method word here, so the formula must name it.
-    assert run_mismatches(_manifest("-homo_lumo_gap_ev"), rng_seed=5,
-                          oracle="qed", operators=[]) != []
+    # And the case the previous round closed stays closed: the quantity
+    # "qed" is also a method word here, and the formula must name it all
+    # the same. The direction AGREES with this formula (minimize on a
+    # negation), so only the name check can refuse it -- with maximize
+    # the direction check answered and the name rule was never tested.
+    assert run_mismatches(_manifest("-homo_lumo_gap_ev", "minimize"),
+                          rng_seed=5, oracle="qed", operators=[]) != []
 
 
 def test_a_double_negation_is_the_quantity_itself():
@@ -139,3 +142,22 @@ def test_each_elite_reports_its_own_generation():
         f"{bred} against {len(record['generations'])} generations")
     assert len(set(bred.values())) > 1, (
         f"every bred elite reports the same generation: {bred}")
+    # The index itself, not only its range: the elite must be among the
+    # molecules that generation scored, and among no earlier one. An
+    # index off by one reports a generation the molecule is not in.
+    def _scored(index: int) -> list:
+        generation = record["generations"][index]
+        return [str(s.get("smiles")) for s in generation.get("scored") or []]
+
+    for smiles, index in bred.items():
+        assert smiles in _scored(index), (
+            f"{smiles} reports generation {index}, which did not score it: "
+            f"{_scored(index)}")
+        earlier = [i for i in range(index) if smiles in _scored(i)]
+        assert not earlier, (
+            f"{smiles} was first scored in generation {earlier[0]}, not "
+            f"{index}")
+    # And a seed is None because no generation scored it.
+    for seed in ("CCO", "c1ccccc1"):
+        assert not [i for i in range(len(record["generations"]))
+                    if seed in _scored(i)], f"{seed} was bred after all"
