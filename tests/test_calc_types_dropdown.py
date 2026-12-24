@@ -189,16 +189,20 @@ def test_every_new_template_follows_the_approved_style():
     choice carries a real default (first entry = the value the run takes).
     Uses the NUMBERED_HEADING/_headings helper defined above."""
     from delfin import define
-    # the two small templates carry the approved new head: numbered headings
-    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE"):
+    # the small templates carry the approved new head: numbered headings --
+    # structure steps 1-3, the global optimisation as step 4 where the run
+    # has one (GOAT only), then the calculation
+    for name, steps in (("HYPERPOL_XTB_TEMPLATE", 4), ("TADF_XTB_TEMPLATE", 4),
+                        ("FUKUI_TEMPLATE", 4), ("GOAT_ONLY_TEMPLATE", 5)):
         text = getattr(define, name)
         headings = _headings(text)
-        assert len(headings) == 5, f"{name}: expected the numbered structure head, got {headings}"
+        assert len(headings) == steps, f"{name}: expected the numbered structure head, got {headings}"
+        assert [h.split(")")[0] for h in headings] == [str(i) for i in range(1, steps + 1)]
         for ln in headings:
             assert "=" not in ln, f"{name}: heading parses as a key: {ln!r}"
     # bracket choices: [a|b] always names a default first
-    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE",
-                 "CO2_COORDINATION_TEMPLATE"):
+    for name in ("HYPERPOL_XTB_TEMPLATE", "TADF_XTB_TEMPLATE", "FUKUI_TEMPLATE",
+                 "GOAT_ONLY_TEMPLATE", "CO2_COORDINATION_TEMPLATE"):
         text = getattr(define, name)
         for ln in text.splitlines():
             if "=" not in ln:
@@ -381,6 +385,11 @@ def test_submit_path_runs_the_right_phases_per_entry():
                 assert config["method"] == "none", (
                     f"{kind}: DFT chain must stay off, method={config['method']!r}")
                 assert config["hyperpol_xTB"] == "yes" or config["tadf_xTB"] == "yes"
+            elif kind == "goat":  # classic with nothing after the optimiser
+                assert config["method"] == "classic" and config["calc_initial"] == "no"
+                assert config["XTB_GOAT"] == "yes"
+            elif kind == "fukui":  # cli_fukui runs no method chain
+                assert config["method"] == "none"
             else:  # co2: the FULL OCCUPIER chain -- the CO2 setup reads
                   # OCCUPIER-only artifacts, so the submitted method must select
                   # the OCCUPIER chain

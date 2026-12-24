@@ -264,22 +264,27 @@ def _timer_that_fires_now(_delay, function):
 
 
 def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, monkeypatch):
-    # The workflow's method=[classic|manually|OCCUPIER] is left untouched: a
-    # bare global optimisation sets it, so VALIDATE passes -- and so must the line.
+    # The global optimisation shows its own template, whose method line is
+    # the one the run is sent with: VALIDATE passes once charge and solvent
+    # are answered -- and so must the line.
     from delfin.dashboard import tab_submit
     monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
     refs, _ctx = tab
     refs["coords_widget"].value = WATER_XYZ
     refs["calculation_widget"].value = "goat"
     field = refs["control_widget"].value
-    assert "method=[classic|manually|OCCUPIER]" in field
+    assert "method=classic" in field and "calc_initial=no" in field
     for key, value in (("charge", "0"), ("solvent", "water")):
         field = set_control_value(field, key, value)
     refs["control_widget"].value = field
     refs["handle_validate_control"](object())
     assert "CONTROL.txt looks valid." in _out(refs, capsys)
     assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
-    refs["calculation_widget"].value = "delfin"           # the workflow needs the method
+    # The workflow's method=[classic|manually|OCCUPIER] left unanswered: the
+    # workflow needs the method, the line says so.
+    refs["calculation_widget"].value = "delfin"
+    refs["control_widget"].value = set_control_value(
+        field, "method", "[classic|manually|OCCUPIER]")
     assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
 
 

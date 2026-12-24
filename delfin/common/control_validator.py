@@ -1053,6 +1053,18 @@ def _as_str(value: Any) -> str:
     return str(value)
 
 
+def _as_comma_text(value: Any) -> str:
+    """A comma-separated value as the text it was written as.
+
+    The parser splits ``a,b`` into a list; ``str()`` of that list is
+    ``"['a', 'b']"``, which the reader that splits on commas again cannot
+    use (hyperpol_xTB_wavelengths=1064,532 died in float("['1064'")).
+    """
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(item).strip() for item in value)
+    return _as_str(value)
+
+
 def _as_yes_no(value: Any) -> str:
     text = str(value or "no").strip().lower()
     return "yes" if text in {"yes", "true", "1", "on"} else "no"
@@ -2967,7 +2979,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              allowed="one of: std2, stda (default std2)"),
     FieldSpec("hyperpol_xTB_bfw", _as_yes_no, default="no",
              help="Bandwidth-filtered weights (-BFW) for the xTB response calculation."),
-    FieldSpec("hyperpol_xTB_wavelengths", _as_str, default="1064",
+    FieldSpec("hyperpol_xTB_wavelengths", _as_comma_text, default="1064",
              help="Wavelengths in nm for the frequency-dependent hyperpolarizability, comma-separated (1064,532); none or static for the static tensor only."),
     FieldSpec("hyperpol_xTB_energy_window", _as_non_negative_float, default=15.0,
              help="Energy window (eV) for the excited states the response engine includes."),

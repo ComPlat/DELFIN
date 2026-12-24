@@ -70,21 +70,25 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
 }
 
 #: The CONTROL each calculation kind starts from: the big template for the
-#: DELFIN workflow, the small ones for the independent blocks, and the full
-#: template with the CO2 block for CO2 coordination. Live values, so the
-#: NEW_TEMPLATE_READY switch selects the head each entry shows.
+#: DELFIN workflow, a small one holding only the keys its run reads for the
+#: global optimisation, Fukui and the two xTB runs, and the full template
+#: with the CO2 block for CO2 coordination. Live values, so the
+#: NEW_TEMPLATE_READY switch selects the head the CO2 entry shows.
 def calculation_templates() -> Dict[str, str]:
     from delfin.define import (
-        HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE)
+        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE,
+        TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE)
     return {
+        "goat": GOAT_ONLY_TEMPLATE,
+        "fukui": FUKUI_TEMPLATE,
         "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE,
         "tadf_xtb": TADF_XTB_TEMPLATE,
         "co2": CO2_COORDINATION_TEMPLATE,
     }
 
-#: The kinds of run, as the Calculation dropdown offers them.
-#: hyperpol_xTB, tadf_xTB and CO2 coordination are the independent and
-#: CO2 entries behind their own templates (delfin/define.py:
+#: The kinds of run, as the Calculation dropdown offers them. Every entry
+#: but the DELFIN workflow has its own template (calculation_templates;
+#: delfin/define.py: GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE,
 #: HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE).
 CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("DELFIN workflow (CONTROL.txt)", "delfin"),
