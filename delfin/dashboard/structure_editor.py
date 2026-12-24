@@ -47,7 +47,7 @@ from . import saddle as _saddle
 from . import saddle_joins as _saddle_joins
 from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
-from . import editor_download as _editor_download
+from . import editor_download as _editor_download, editor_text as _text
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -3770,57 +3770,30 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         lines = state.get('mol_status_lines') or ()
         spinner = _busy_now()
         # Both copies always say the same thing; which one is on screen is the
-        # overlay's business, not the caller's.
-        rendered = [html.escape(str(line)) for line in lines if line not in (None, '')]
-        # And what the page could not do with the frames, on the end of
-        # whatever the row is saying -- see :func:`_trajectory_fault` for why
-        # it is put on at the draw rather than written into the message.
-        fault = _trajectory_fault()
-        if fault:
-            escaped = html.escape(fault)
-            rendered = ([*rendered[:-1], f'{rendered[-1]} {escaped}']
-                        if rendered else [escaped])
+        # overlay's business, not the caller's.  One headline, the rest folded
+        # into a details section -- see :mod:`editor_text`.  And what the page
+        # could not do with the frames, on the end of the headline -- see
+        # :func:`_trajectory_fault` for why it is put on at the draw.
         spinner_html = (
             "<span class='delfin-busy' style='margin-right:6px; vertical-align:middle;' "
             "title='Working'></span>"
             if spinner else ''
         )
-        text_html = '<br>'.join(rendered)
-        if not spinner_html and not text_html:
+        rendered_html = _text.render(lines, spinner_html, _trajectory_fault() or '')
+        if not rendered_html:
             mol_status.value = ''
             mol_status_fs.value = ''
             return
-        if spinner_html and text_html:
-            first, *rest = rendered
-            body = spinner_html + first
-            if rest:
-                body += '<br>' + '<br>'.join(rest)
-        else:
-            body = spinner_html + text_html
-        rendered_html = (
-            "<div style='font-family: monospace; white-space: pre-wrap; "
-            "font-size: 13px; line-height: 1.35;'>"
-            f"{body}</div>"
-        )
         mol_status.value = rendered_html
-        # The fullscreen copy is there to report work -- a spinner, a
-        # trajectory, a result.  Asking for coordinates is not work, and in
-        # fullscreen there is a structure on screen to look at, so the prompt
-        # would be a permanent line saying nothing.
-        #
-        # The ring is not part of that: a prompt written while something is
-        # running would otherwise take the ring off the overlay and leave it
-        # in the inline line, and a spinner in one copy and none in the other
-        # is the same bug seen from one side.
+        # The fullscreen copy reports work -- a spinner, a trajectory, a
+        # result.  A prompt for coordinates is not work, but a ring that is
+        # running stays on both copies, or the two disagree.
         prompt = any('enter XYZ' in str(line) or 'Load a structure' in str(line)
                      for line in lines)
         if not prompt:
             mol_status_fs.value = rendered_html
         elif spinner_html:
-            mol_status_fs.value = (
-                "<div style='font-family: monospace; white-space: pre-wrap; "
-                "font-size: 13px; line-height: 1.35;'>"
-                f"{spinner_html}</div>")
+            mol_status_fs.value = _text.render((), spinner_html)
         else:
             mol_status_fs.value = ''
 
