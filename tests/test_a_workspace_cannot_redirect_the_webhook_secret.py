@@ -685,6 +685,12 @@ def registry_without_local_use(monkeypatch):
     "[64:ff9b:1:a9fe:a9:fe00::]",     # /48 embedding of the same
     "[64:ff9b:1:0:a9:fea9:fe00:0]",   # /64 embedding of the same
     "[64:ff9b:1::7f00:1]",            # /96 embedding of 127.0.0.1
+    # One internal embedding each, every other prefix length decoding to
+    # a public address: each length is needed on its own.
+    "[64:ff9b:1:c0a8:1:108:808:808]",   # /48 -> 192.168.1.1
+    "[64:ff9b:1:8c0:a8:101:808:808]",   # /56 -> 192.168.1.1
+    "[64:ff9b:1:808:a:0:108:808]",      # /64 -> 10.0.0.1
+    "[64:ff9b:1:808:8:808:a9fe:a9fe]",  # /96 -> 169.254.169.254
 ])
 def test_nat64_local_use_targets_are_judged_by_the_ipv4_inside(
         sent, registry_without_local_use, host):
