@@ -119,76 +119,114 @@ class _Call:
 
 
 class _FakeSock:
-    def __init__(self, call: _Call, response: bytes):
+    """A connected socket. Reads honour the socket timeout the way a real
+    one does: each wait is bounded by ``timeout`` and raises when the
+    server is slower than that; a shutdown wakes it at once. After
+    ``wrap_socket`` the plain socket is detached, as the real one is, so
+    shutting it down no longer reaches the connection."""
+
+    def __init__(self, call: _Call, response, timeout):
         self.call = call
         self.response = response
+        self.timeout = timeout
+        self.closed = threading.Event()
+        self.detached = False
 
     def setsockopt(self, *a):
         pass
 
-    def settimeout(self, *a):
-        pass
+    def settimeout(self, t):
+        self.timeout = t
+
+    def gettimeout(self):
+        return self.timeout
 
     def sendall(self, data):
         self.call.raw += bytes(data)
 
     def makefile(self, mode="rb", *a, **k):
-        if self.response is _SLOW:
-            return _SlowReader(self)
+        if self.response is _DRIP:
+            return _DripReader(self)
         return io.BytesIO(self.response)
 
     def shutdown(self, how=None):
+        if self.detached:
+            raise OSError(errno.EBADF, "Bad file descriptor")
         self.closed.set()
 
     def close(self):
-        self.closed.set()
+        if not self.detached:
+            self.closed.set()
 
-    @property
-    def closed(self):
-        ev = self.__dict__.get("_closed")
-        if ev is None:
-            ev = self.__dict__["_closed"] = threading.Event()
-        return ev
-
-
-# A server that accepts the request and sends its status line only after
-# _SLOW_AFTER seconds -- unless the socket is shut down first.
-_SLOW = object()
-_SLOW_AFTER = 1.5
+    def wait_for_peer(self, seconds: float) -> None:
+        """The peer answers after *seconds*."""
+        limit = seconds if self.timeout is None else min(seconds,
+                                                         self.timeout)
+        if self.closed.wait(limit):
+            raise OSError(errno.ECONNRESET, "shut down")
+        if self.timeout is not None and seconds > self.timeout:
+            raise TimeoutError("timed out")
 
 
-class _SlowReader(io.RawIOBase):
+class _FakeTLS(_FakeSock):
+    def __init__(self, raw: _FakeSock, stall: float):
+        super().__init__(raw.call, raw.response, raw.timeout)
+        self._stall = stall
+
+    def do_handshake(self):
+        if self._stall:
+            self.wait_for_peer(self._stall)
+
+
+# A server that answers one byte at a time, each byte well inside the
+# socket timeout, the whole status line and headers well past the
+# request's deadline: per-operation timeouts never fire on it.
+_DRIP = object()
+_DRIP_EACH = 0.02
+
+
+class _DripReader(io.RawIOBase):
     def __init__(self, sock):
         self._sock = sock
-        self._data = None
+        self._data = io.BytesIO(_OK)
 
     def readable(self):
         return True
 
+    def _one(self) -> bytes:
+        self._sock.wait_for_peer(_DRIP_EACH)
+        return self._data.read(1)
+
     def readinto(self, b):
-        if self._data is None:
-            if self._sock.closed.wait(_SLOW_AFTER):
-                raise OSError(errno.ECONNRESET, "shut down")
-            self._data = io.BytesIO(_OK)
-        n = self._data.readinto(b)
-        return n
+        c = self._one()
+        if not c:
+            return 0
+        b[0:1] = c
+        return 1
 
     def readline(self, size=-1):
-        if self._data is None:
-            if self._sock.closed.wait(_SLOW_AFTER):
-                raise OSError(errno.ECONNRESET, "shut down")
-            self._data = io.BytesIO(_OK)
-        return self._data.readline(size)
+        out = b""
+        while size < 0 or len(out) < size:
+            c = self._one()
+            if not c:
+                break
+            out += c
+            if c == b"\n":
+                break
+        return out
 
 
 class _Wire(tuple):
-    """``home, calls = sent`` plus ``sent.responses``."""
+    """``home, calls = sent`` plus the knobs of the fake network."""
 
-    def __new__(cls, pair, responses, unreachable=None, attempts=None):
+    def __new__(cls, pair):
         obj = super().__new__(cls, pair)
-        obj.responses = responses
-        obj.unreachable = unreachable if unreachable is not None else set()
-        obj.attempts = attempts if attempts is not None else []
+        obj.responses = []          # raw answers, 200 when empty
+        obj.unreachable = set()     # addresses that refuse at once
+        obj.silent = set()          # addresses that never answer
+        obj.attempts = []           # every address a connect went to
+        obj.connect_delay = 0.0     # seconds each successful connect takes
+        obj.handshake_stall = 0.0   # seconds the TLS peer takes to answer
         return obj
 
 
@@ -201,8 +239,7 @@ def sent(monkeypatch, tmp_path):
 
     Every connection resolves its address through the (fake) resolver,
     exactly as ``socket.create_connection`` does, and is recorded with the
-    address it really reached. ``responses`` is a queue of raw HTTP
-    answers; an empty queue answers 200.
+    address it really reached.
     """
     home = tmp_path / "home"
     (home / ".delfin").mkdir(parents=True)
@@ -215,28 +252,37 @@ def sent(monkeypatch, tmp_path):
     monkeypatch.setenv("HTTP_PROXY", "")
     WT.reset_announcements()
     calls: list[_Call] = []
-    responses: list[bytes] = []
-    unreachable: set[str] = set()
-    attempts: list[str] = []
+    wire = _Wire((home, calls))
 
     def fake_create_connection(address, timeout=None, source_address=None,
                                **kw):
         host, port = address[0], address[1]
-        info = socket.getaddrinfo(host, port)
-        attempts.append(info[0][4][0])
-        if info[0][4][0] in unreachable:
+        ip = socket.getaddrinfo(host, port)[0][4][0]
+        wire.attempts.append(ip)
+        if ip in wire.unreachable:
             raise OSError(errno.ENETUNREACH, "Network is unreachable")
-        call = _Call(info[0][4][0], port, host)
+        if ip in wire.silent:
+            time.sleep(min(timeout if timeout is not None else 5.0, 5.0))
+            raise TimeoutError("timed out")
+        if wire.connect_delay:
+            time.sleep(wire.connect_delay)
+        call = _Call(ip, port, host)
         calls.append(call)
-        return _FakeSock(call, responses.pop(0) if responses else _OK)
+        return _FakeSock(call, wire.responses.pop(0) if wire.responses
+                         else _OK, timeout)
 
-    def fake_wrap(self, sock, server_hostname=None, **kw):
+    def fake_wrap(self, sock, server_hostname=None,
+                  do_handshake_on_connect=True, **kw):
         sock.call.tls_name = server_hostname
-        return sock
+        tls = _FakeTLS(sock, wire.handshake_stall)
+        sock.detached = True
+        if do_handshake_on_connect:
+            tls.do_handshake()
+        return tls
 
     monkeypatch.setattr(socket, "create_connection", fake_create_connection)
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", fake_wrap)
-    return _Wire((home, calls), responses, unreachable, attempts)
+    return wire
 
 
 def _write_settings(root: Path, trigger: dict) -> None:
@@ -566,16 +612,17 @@ def test_a_slow_lookup_ends_at_the_deadline(sent, monkeypatch):
 
 
 def test_slow_response_headers_end_at_the_deadline(sent, monkeypatch):
-    """Per-operation socket timeouts restart with every byte; the request
-    as a whole still has one deadline."""
+    """Per-operation socket timeouts restart with every byte: a server
+    sending one byte every 20 ms never trips a 0.2 s socket timeout and
+    still takes over a second. The request as a whole has one deadline."""
     home, calls = sent
     monkeypatch.setattr(N, "_REMOTE_TIMEOUT_S", 0.2)
-    sent.responses.append(_SLOW)
+    sent.responses.append(_DRIP)
     t0 = time.monotonic()
     result = _REAL_SEND({"x": 1}, override_url="https://hooks.user.example/h")
     elapsed = time.monotonic() - t0
     assert result.sent is False
-    assert elapsed < 1.0, elapsed
+    assert elapsed < 0.6, elapsed
 
 
 def test_a_file_made_malformed_after_the_gate_leaves_the_user_config(
