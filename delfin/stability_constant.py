@@ -143,6 +143,12 @@ class ReactionSpeciesSpec:
     folder_name: str
     use_input_reference: bool = False
     source_token: str = ""
+    # Spin of the species.  None = OCCUPIER (or the main calculation) decides.
+    multiplicity: Optional[int] = None
+    broken_sym: str = ""          # "NA,NB" as in the OCCUPIER sequences, or ""
+    use_occupier: bool = False
+    spin_source: str = ""         # where the spin comes from, in words, for the report
+    spin_suffix: str = ""         # the options as normalised text, "" when none were given
 
 
 @dataclass
@@ -154,6 +160,7 @@ class ReactionParticipant:
     species_key: str
     label: str
     is_input: bool = False
+    spin_suffix: str = ""
 
 
 @dataclass
@@ -468,6 +475,189 @@ def _parse_reaction_term(term: str) -> Tuple[int, str]:
     return coeff, token
 
 
+REACTION_SPIN_EXAMPLE = "{[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}"
+REACTION_SPIN_SYNTAX_HINT = (
+    "Spin options follow the SMILES inside the braces, separated by '|': "
+    "m=<multiplicity> sets it by hand, occ=yes lets OCCUPIER find it (also without a metal), "
+    "occ=no switches OCCUPIER off, bs=NA,NB adds broken symmetry. "
+    "Without options a species with a metal gets OCCUPIER and one without is a singlet (m=1). "
+    "Example: {[O][O]|m=3} for triplet O2, or the whole reaction " + REACTION_SPIN_EXAMPLE
+)
+
+SPIN_SOURCE_INPUT = "main calculation ({input})"
+SPIN_SOURCE_OCCUPIER_DEFAULT = "OCCUPIER (default with a metal)"
+SPIN_SOURCE_OCCUPIER_ASKED = "OCCUPIER (asked for with occ=yes)"
+SPIN_SOURCE_DEFAULT_SINGLET = "default without a metal (m=1)"
+
+
+class ReactionSpinError(ValueError):
+    """A species' spin options cannot be run; the message carries the syntax."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(f"{message} {REACTION_SPIN_SYNTAX_HINT}")
+
+
+@dataclass
+class ReactionSpinOptions:
+    """What the user wrote after the SMILES of one species."""
+    multiplicity: Optional[int] = None
+    occupier: Optional[bool] = None
+    broken_sym: Optional[Tuple[int, int]] = None
+
+    @property
+    def given(self) -> bool:
+        return self.multiplicity is not None or self.occupier is not None or self.broken_sym is not None
+
+
+
+def split_reaction_species_token(token: str) -> Tuple[str, ReactionSpinOptions]:
+    """Split ``SMILES|m=3|occ=no|bs=1,1`` into the SMILES and its spin options."""
+    pieces = [piece.strip() for piece in str(token or "").split("|")]
+    species = pieces[0]
+    options = ReactionSpinOptions()
+    seen: Set[str] = set()
+    for piece in pieces[1:]:
+        name, sep, value = piece.partition("=")
+        name = name.strip().lower()
+        value = value.strip()
+        where = f"Species {{{token}}}"
+        if name in {"q", "charge"}:
+            raise ReactionSpinError(
+                f"{where}: the charge is not an option, it is the sum of the formal charges "
+                "written in the SMILES (e.g. [Fe+2], [O-])."
+            )
+        if name not in {"m", "occ", "bs"} or not sep:
+            raise ReactionSpinError(f"{where}: unknown option '{piece}'. Known options are m=, occ= and bs=.")
+        if name in seen:
+            raise ReactionSpinError(f"{where}: option '{name}=' is given twice.")
+        seen.add(name)
+        if name == "m":
+            if not re.fullmatch(r"[1-9]\d*", value):
+                raise ReactionSpinError(
+                    f"{where}: m='{value}' is not a multiplicity; m takes a whole number from 1 on "
+                    "(1 singlet, 2 doublet, 3 triplet, ...)."
+                )
+            options.multiplicity = int(value)
+        elif name == "occ":
+            if value.lower() not in {"yes", "no"}:
+                raise ReactionSpinError(f"{where}: occ='{value}' must be yes or no.")
+            options.occupier = value.lower() == "yes"
+        else:
+            match = re.fullmatch(r"(\d+)\s*,\s*(\d+)", value)
+            if not match:
+                raise ReactionSpinError(
+                    f"{where}: bs='{value}' is not two numbers NA,NB (unpaired electrons on site A and on site B)."
+                )
+            options.broken_sym = (int(match.group(1)), int(match.group(2)))
+    return species, options
+
+
+def _reaction_species_electron_count(smiles: str) -> Optional[int]:
+    """Electrons of the species as written, or None when the SMILES cannot be counted reliably."""
+    try:
+        from rdkit import Chem
+
+        mol = Chem.MolFromSmiles(_normalize_simple_species_smiles(smiles), sanitize=False)
+        if mol is None:
+            return None
+        mol.UpdatePropertyCache(strict=False)
+        Chem.SanitizeMol(mol)
+        total = 0
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() <= 0:
+                return None
+            total += atom.GetAtomicNum() + int(atom.GetTotalNumHs()) - atom.GetFormalCharge()
+        return total
+    except Exception:
+        return None
+
+
+def resolve_reaction_species_spin(
+    token: str,
+    smiles: str,
+    options: ReactionSpinOptions,
+    *,
+    has_metal: bool,
+) -> Tuple[Optional[int], str, bool, str]:
+    """Decide (multiplicity, broken_sym, use_occupier, spin_source) for one species.
+
+    Nothing is guessed: what cannot be run as written is refused with the way out.
+    """
+    where = f"Species {{{token}}}"
+    electrons = _reaction_species_electron_count(smiles)
+
+    if options.occupier is True:
+        if options.multiplicity is not None or options.broken_sym is not None:
+            raise ReactionSpinError(
+                f"{where}: occ=yes lets OCCUPIER choose multiplicity and broken symmetry, so m= and bs= "
+                "cannot be given with it. Keep either occ=yes or the values by hand."
+            )
+        return None, "", True, SPIN_SOURCE_OCCUPIER_ASKED
+
+    if options.multiplicity is None and options.broken_sym is None:
+        if has_metal:
+            if options.occupier is False:
+                raise ReactionSpinError(
+                    f"{where}: occ=no on a species with a metal needs the multiplicity by hand, "
+                    "e.g. |m=5|occ=no."
+                )
+            return None, "", True, SPIN_SOURCE_OCCUPIER_DEFAULT
+        if electrons is not None and electrons % 2 == 1:
+            raise ReactionSpinError(
+                f"{where} is a radical: it has an odd number of electrons ({electrons}) and cannot be the "
+                "singlet that a species without a metal is by default. Give m=2 (or m=4), or occ=yes."
+            )
+        return 1, "", False, SPIN_SOURCE_DEFAULT_SINGLET
+
+    multiplicity = options.multiplicity
+    broken_sym = ""
+    if options.broken_sym is not None:
+        n_a, n_b = options.broken_sym
+        if n_a < n_b:
+            raise ReactionSpinError(
+                f"{where}: bs={n_a},{n_b} -- site A carries the larger number, write bs={n_b},{n_a}."
+            )
+        bs_mult = n_a - n_b + 1
+        if multiplicity is None:
+            multiplicity = bs_mult
+        elif multiplicity != bs_mult:
+            raise ReactionSpinError(
+                f"{where}: bs={n_a},{n_b} is a multiplicity-{bs_mult} state (|NA-NB|+1), but m={multiplicity} "
+                f"is given. Write m={bs_mult} or leave m out."
+            )
+        if electrons is not None and (n_a + n_b) % 2 != electrons % 2:
+            parity = "even" if electrons % 2 == 0 else "odd"
+            raise ReactionSpinError(
+                f"{where}: bs={n_a},{n_b} has {n_a + n_b} unpaired electrons, impossible with an {parity} "
+                f"number of electrons ({electrons})."
+            )
+        if electrons is not None and n_a + n_b > electrons:
+            raise ReactionSpinError(
+                f"{where}: bs={n_a},{n_b} needs {n_a + n_b} unpaired electrons, the species has only {electrons}."
+            )
+        broken_sym = f"{n_a},{n_b}"
+
+    if electrons is not None:
+        if (multiplicity % 2 == 1) != (electrons % 2 == 0):
+            if electrons % 2 == 0:
+                raise ReactionSpinError(
+                    f"{where}: m={multiplicity} is impossible with an even number of electrons ({electrons}); "
+                    "an even count takes m=1, 3, 5, ..."
+                )
+            raise ReactionSpinError(
+                f"{where}: m={multiplicity} is impossible with an odd number of electrons ({electrons}); "
+                "an odd count takes m=2, 4, 6, ..."
+            )
+        if multiplicity - 1 > electrons:
+            raise ReactionSpinError(
+                f"{where}: m={multiplicity} needs {multiplicity - 1} unpaired electrons, the species has "
+                f"only {electrons} electron{'s' if electrons != 1 else ''}."
+            )
+
+    said = f"m={multiplicity}" + (f", bs={broken_sym}" if broken_sym else "")
+    return multiplicity, broken_sym, False, f"set by hand ({said})"
+
+
 def _make_reaction_species_label(token: str, *, fallback_index: int) -> str:
     text = str(token or "").strip()
     if text.lower() == "input":
@@ -600,21 +790,61 @@ def parse_stability_reaction(
 
     unique_species: Dict[str, ReactionSpeciesSpec] = {}
     species_order: List[str] = []
+    # canonical SMILES -> the tokens it was written as, apart by "with options" / "without"
+    written_as: Dict[str, Dict[bool, str]] = {}
 
     def _convert_participants(terms: List[str], side_name: str) -> List[ReactionParticipant]:
         participants: List[ReactionParticipant] = []
         for idx, term in enumerate(terms, start=1):
             coeff, token = _parse_reaction_term(term)
-            is_input = token.strip().lower() == "input"
-            smiles = input_smiles if is_input else _normalize_simple_species_smiles(token.strip())
+            species_text, spin_options = split_reaction_species_token(token)
+            is_input = species_text.lower() == "input"
+            if is_input and spin_options.given:
+                raise ReactionSpinError(
+                    f"Species {{{token}}}: {{input}} takes charge and spin from the main calculation "
+                    "(charge=, multiplicity or OCCUPIER of this CONTROL.txt) and carries no options. "
+                    "To compute the species in another spin state, write its SMILES out with the option."
+                )
+            if is_input and not input_smiles:
+                raise ValueError("stability_reaction uses {input}, but CONTROL.txt has no SMILES entry.")
+            smiles = input_smiles if is_input else _normalize_simple_species_smiles(species_text)
             if not smiles:
                 raise ValueError(f"{side_name} term '{term}' resolves to an empty SMILES.")
-            _reaction_species_mol(smiles, token=token)
-            species_key = input_key if (is_input and input_key) else _canonicalize_sc_smiles(smiles)
-            if input_key and species_key == input_key:
+            _reaction_species_mol(smiles, token=species_text)
+            species_has_metal = bool(contains_metal(smiles))
+            canonical = _canonicalize_sc_smiles(smiles)
+            if input_key and canonical == input_key and not spin_options.given:
+                # The main system written out without options is the main
+                # calculation, as before.  With options it is computed for itself.
                 is_input = True
+            if is_input:
+                multiplicity, broken_sym, use_occupier, spin_source = None, "", False, SPIN_SOURCE_INPUT
+            else:
+                multiplicity, broken_sym, use_occupier, spin_source = resolve_reaction_species_spin(
+                    token, smiles, spin_options, has_metal=species_has_metal,
+                )
+            # The options as they were understood, so that two spellings of
+            # the same state are one species.
+            spin_suffix = ""
+            if spin_options.given:
+                spin_suffix = "|occ=yes" if use_occupier else (
+                    f"|m={multiplicity}" + (f"|bs={broken_sym}" if broken_sym else "")
+                )
+            species_key = input_key if (is_input and input_key) else f"{canonical}{spin_suffix}"
+            if not is_input:
+                forms = written_as.setdefault(canonical, {})
+                forms.setdefault(bool(spin_suffix), token)
+                if len(forms) == 2:
+                    raise ReactionSpinError(
+                        f"Species {{{forms[False]}}} appears with and without spin options "
+                        f"({{{forms[True]}}}). Write the options at every occurrence, so that it is "
+                        "clear which state is meant."
+                    )
             if species_key not in unique_species:
-                label = _make_reaction_species_label("input" if is_input else token, fallback_index=len(unique_species) + 1)
+                label = _make_reaction_species_label(
+                    "input" if is_input else f"{species_text}{spin_suffix}",
+                    fallback_index=len(unique_species) + 1,
+                )
                 safe = re.sub(r"[^a-zA-Z0-9_]", "_", label).strip("_") or f"species_{len(unique_species) + 1:02d}"
                 folder_name = f"spec_{len(unique_species) + 1:02d}_{safe}"
                 unique_species[species_key] = ReactionSpeciesSpec(
@@ -622,14 +852,24 @@ def parse_stability_reaction(
                     smiles=smiles,
                     label=label,
                     charge=_species_charge_from_smiles(smiles),
-                    has_metal=bool(contains_metal(smiles)),
+                    has_metal=species_has_metal,
                     folder_name=folder_name,
                     use_input_reference=is_input,
                     source_token=token,
+                    multiplicity=multiplicity,
+                    broken_sym=broken_sym,
+                    use_occupier=use_occupier,
+                    spin_source=spin_source,
+                    spin_suffix=spin_suffix,
                 )
                 species_order.append(species_key)
             elif is_input:
-                unique_species[species_key].use_input_reference = True
+                # Written out first and referred to as {input} later: the
+                # main calculation's energy is used, so its spin is too.
+                known = unique_species[species_key]
+                known.use_input_reference = True
+                known.multiplicity, known.broken_sym = None, ""
+                known.use_occupier, known.spin_source = False, SPIN_SOURCE_INPUT
             participants.append(
                 ReactionParticipant(
                     coefficient=coeff,
@@ -638,6 +878,7 @@ def parse_stability_reaction(
                     species_key=species_key,
                     label=unique_species[species_key].label,
                     is_input=unique_species[species_key].use_input_reference,
+                    spin_suffix=spin_suffix,
                 )
             )
         return participants
@@ -648,7 +889,7 @@ def parse_stability_reaction(
     def _fmt_side(entries: List[ReactionParticipant]) -> str:
         parts = []
         for item in entries:
-            token = "{input}" if item.is_input else f"{{{item.smiles}}}"
+            token = "{input}" if item.is_input else f"{{{item.smiles}{item.spin_suffix}}}"
             parts.append(f"{item.coefficient}*{token}")
         return " + ".join(parts)
 
@@ -1496,8 +1737,18 @@ def build_stability_reaction_plan(
         job_id = f"sc_rxn_{spec.folder_name}"
         postprocess_dependencies.add(job_id)
 
-        if spec.has_metal:
-            def _work_metal(cores: int, _spec=spec, _dir=workdir) -> None:
+        if spec.use_occupier:
+            # The pre-optimisation before OCCUPIER runs on a first guess.  With
+            # a metal that guess stays the singlet it was; a species without a
+            # metal sent to OCCUPIER may be a radical, and then the lowest
+            # multiplicity its electron count allows is the only one that runs.
+            occ_extra: Dict[str, Any] = {}
+            if not spec.has_metal:
+                n_electrons = _reaction_species_electron_count(spec.smiles)
+                if n_electrons is not None and n_electrons % 2 == 1:
+                    occ_extra["preopt_multiplicity"] = 2
+
+            def _work_metal(cores: int, _spec=spec, _dir=workdir, _extra=occ_extra) -> None:
                 _run_metal_reaction_species(
                     workdir=_dir,
                     smiles=_spec.smiles,
@@ -1509,12 +1760,17 @@ def build_stability_reaction_plan(
                     solvent=solvent,
                     cores=cores,
                     cwd_lock=cwd_lock,
+                    **_extra,
                 )
 
             jobs.append(WorkflowJob(
                 job_id=job_id,
                 work=_work_metal,
-                description=f"SC reaction: metal species {_spec_label_for_desc(spec)}",
+                description=(
+                    f"SC reaction: metal species {_spec_label_for_desc(spec)}"
+                    if spec.has_metal
+                    else f"SC reaction: OCCUPIER species {_spec_label_for_desc(spec)}"
+                ),
                 dependencies=set(),
                 cores_min=max(1, min(total_cores, 2)),
                 cores_optimal=max(2, min(total_cores, total_cores // 2)),
@@ -1535,6 +1791,8 @@ def build_stability_reaction_plan(
                     solvent=solvent,
                     cores=cores,
                     cwd_lock=cwd_lock,
+                    multiplicity=_spec.multiplicity or 1,
+                    broken_sym=_spec.broken_sym,
                 )
 
             jobs.append(WorkflowJob(
@@ -1823,8 +2081,15 @@ def _run_closed_shell_species(
     solvent: str,
     cores: int,
     cwd_lock: threading.RLock,
+    multiplicity: int = 1,
+    broken_sym: str = "",
 ) -> None:
-    """Run OPT+FREQ for a closed-shell species (ligand or solvent)."""
+    """Run OPT+FREQ for a species of known spin.
+
+    The default is the closed-shell singlet of a ligand or solvent.  Reaction
+    mode passes the multiplicity (and broken symmetry ``NA,NB``) the user set
+    by hand; the name is kept for the callers that know it.
+    """
     from delfin.orca import run_orca
     from delfin.utils import search_transition_metals
     from delfin.smiles_converter import contains_metal
@@ -1841,15 +2106,20 @@ def _run_closed_shell_species(
 
     # SMILES → XYZ
     start_path = workdir / "start.txt"
+    has_metal = contains_metal(smiles)
     if not start_path.exists():
-        _convert_smiles_and_write(smiles, workdir, converter=sc_converter)
+        if has_metal:
+            # Only reachable with a multiplicity set by hand; the build gets
+            # the settings the OCCUPIER route would have given it.
+            _convert_smiles_and_write(smiles, workdir, converter=sc_converter, config=config)
+        else:
+            _convert_smiles_and_write(smiles, workdir, converter=sc_converter)
 
     # Preopt
     if sc_preopt:
-        _run_preopt(workdir, config, sc_preopt, charge, 1, solvent, pal_override=cores)
+        _run_preopt(workdir, config, sc_preopt, charge, multiplicity, solvent, pal_override=cores)
 
     # Detect metals in coordinates (for basis set selection)
-    has_metal = contains_metal(smiles)
     if has_metal:
         try:
             metals = search_transition_metals(str(start_path))
@@ -1858,7 +2128,7 @@ def _run_closed_shell_species(
     else:
         metals = []
 
-    # Build ORCA input (closed-shell, mult=1)
+    # Build ORCA input (closed-shell mult=1 unless the caller says otherwise)
     sc_config = dict(config)
     sc_config["PAL"] = cores
 
@@ -1867,10 +2137,10 @@ def _run_closed_shell_species(
         coord_file=start_path,
         output_file=inp_path,
         charge=charge,
-        multiplicity=1,
+        multiplicity=multiplicity,
         found_metals=metals,
         solvent=solvent,
-        broken_sym="",
+        broken_sym=f"%scf BrokenSym {broken_sym} end" if broken_sym else "",
         include_freq=True,
     )
 
@@ -1896,8 +2166,13 @@ def _run_metal_reaction_species(
     solvent: str,
     cores: int,
     cwd_lock: threading.RLock,
+    preopt_multiplicity: int = 1,
 ) -> None:
-    """Run OCCUPIER + ORCA OPT/FREQ for a metal-containing reaction species."""
+    """Run OCCUPIER + ORCA OPT/FREQ for a reaction species whose spin OCCUPIER finds.
+
+    That is every species with a metal unless the user set its multiplicity,
+    and any species the user marked with occ=yes.
+    """
     from delfin.copy_helpers import read_occupier_file
     from delfin.occupier import run_OCCUPIER
     from delfin.orca import run_orca
@@ -1917,7 +2192,7 @@ def _run_metal_reaction_species(
         _convert_smiles_and_write(smiles, workdir, converter=sc_converter, config=config)
 
     if sc_preopt:
-        _run_preopt(workdir, config, sc_preopt, charge, 1, solvent, pal_override=cores)
+        _run_preopt(workdir, config, sc_preopt, charge, preopt_multiplicity, solvent, pal_override=cores)
 
     occ_dir = workdir / "species_OCCUPIER"
     occ_dir.mkdir(parents=True, exist_ok=True)
@@ -2008,6 +2283,13 @@ def _compute_reaction_delta_g(
     return delta_g, delta_g_kcal, delta_g_kj, log_k
 
 
+def _reaction_report_bs(spec: ReactionSpeciesSpec, sp: SpeciesEnergy) -> str:
+    """The broken-symmetry label of a species for the report: NA,NB or none."""
+    text = spec.broken_sym or str(sp.occupier_bs or "")
+    match = re.search(r"(\d+)\s*,\s*(\d+)", text)
+    return f"{match.group(1)},{match.group(2)}" if match else "none"
+
+
 def _write_reaction_stability_report(
     report_path: Path,
     analysis: ReactionStabilityAnalysis,
@@ -2051,6 +2333,8 @@ def _write_reaction_stability_report(
         lines.append(f"    Folder:       {sp.folder}")
         lines.append(f"    Charge:       {sp.charge:+d}")
         lines.append(f"    Multiplicity: {sp.multiplicity}")
+        lines.append(f"    Broken sym:   {_reaction_report_bs(spec, sp)}")
+        lines.append(f"    Spin from:    {spec.spin_source or 'not recorded'}")
         lines.append(f"    E(el):        {sp.e_el:.10f} Eh" if sp.e_el is not None else "    E(el):        N/A")
         lines.append(f"    G(RRHO):      {sp.g_rrho:+.10f} Eh" if sp.g_rrho is not None else "    G(RRHO):      N/A")
         lines.append(f"    G(total):     {sp.g_total:.10f} Eh" if sp.g_total is not None else "    G(total):     N/A")
@@ -2131,7 +2415,7 @@ def _run_reaction_postprocessing(
         sp.label = spec.label
         sp.folder = f"{THERMODYNAMICS_DIRNAME}/{spec.folder_name}"
         sp.charge = spec.charge
-        if spec.has_metal:
+        if spec.use_occupier:
             occ_dir = sc_dir / spec.folder_name / "species_OCCUPIER"
             if occ_dir.is_dir() and (occ_dir / "OCCUPIER.txt").exists():
                 mult, bs, idx, _gbw = read_occupier_file(
@@ -2143,7 +2427,7 @@ def _run_reaction_postprocessing(
                     sp.occupier_bs = bs
                     sp.occupier_idx = idx
         else:
-            sp.multiplicity = 1
+            sp.multiplicity = spec.multiplicity or 1
         species_map[spec.key] = sp
 
     for sp in species_map.values():
