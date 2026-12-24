@@ -236,7 +236,11 @@ def test_a_control_of_its_own_still_passes_unchanged(calc):
         shown = sf.control_for_the_field(text)
         if calc == "thermodynamics":
             shown = set_control_value(shown, "thermodynamics", "yes")
-        assert sf.completed_for_the_run(calc, shown) == shown
+        sent = sf.completed_for_the_run(calc, shown)
+        if calc in sf.RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS:   # no line moves, missing keys come in
+            assert sent.startswith(shown.rstrip("\n"))
+        else:
+            assert sent == shown
 
 
 # ---------------------------------------------------------------------------

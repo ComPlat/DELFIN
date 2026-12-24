@@ -131,6 +131,21 @@ def is_a_control_of_its_own(calculation: str, field_text: str) -> bool:
     return 2 * len(named_beyond_the_field) >= len(left_to_the_template)
 
 
+#: The runs that read the CONTROL without template defaults: cli_fukui
+#: (parse_control_text, delfin/cli_fukui.py), so a key its CONTROL lacks is
+#: a key the run does not have, never the template's value.
+RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS: tuple[str, ...] = ("fukui",)
+
+
+def _new_head_only_keys() -> set:
+    """The keys NEW_TEMPLATE's head added to the old one (PRESET, SELECTION,
+    GUPPY: the funnel behind a SMILES build). read_control_file fills no
+    missing key with them (its defaults are OLD_TEMPLATE's), so an older
+    CONTROL runs without the funnel (#1456)."""
+    from delfin.define import NEW_TEMPLATE, OLD_TEMPLATE
+    return _keys_named_in(NEW_TEMPLATE) - _keys_named_in(OLD_TEMPLATE)
+
+
 def completed_for_the_run(calculation: str, field_text: str) -> str:
     """The CONTROL a job of *calculation* is sent with, from the field.
 
@@ -138,13 +153,31 @@ def completed_for_the_run(calculation: str, field_text: str) -> str:
     every line of the field written over it -- the field wins, and a key the
     template lacks is added at the end. A CONTROL of its own
     (is_a_control_of_its_own) is sent as it stands, as before the short
-    fields. The DELFIN workflow and CO2 entries show their whole template:
-    their field is sent as it stands too.
+    fields; for a run that reads no template defaults
+    (RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS) the keys it lacks are added at the
+    end, at the template's value, and no line of it changes. A text that
+    names none of the new head's funnel keys gets none of them. The DELFIN
+    workflow and CO2 entries show their whole template: their field is sent
+    as it stands too.
     """
     text = str(field_text or "")
-    if is_a_control_of_its_own(calculation, text):
+    template = job_templates().get(calculation)
+    if template is None:
         return text
-    completed = control_for_the_field(job_templates()[calculation])
+    named = _keys_named_in(text)
+    left_out = set() if named & _new_head_only_keys() else _new_head_only_keys()
+    pairs = [(key, value) for key, value in _KEY_VALUE_LINE.findall(control_for_the_field(template))
+             if key not in left_out]
+    if is_a_control_of_its_own(calculation, text):
+        if calculation not in RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS:
+            return text
+        for key, value in pairs:
+            if key not in named:
+                text = set_control_value(text, key, value)
+        return text
+    completed = control_for_the_field(template)
+    for key in left_out:
+        completed = _key_line(key).sub("", completed)
     for key, value in _KEY_VALUE_LINE.findall(text):
         completed = set_control_value(completed, key, value)
     return completed

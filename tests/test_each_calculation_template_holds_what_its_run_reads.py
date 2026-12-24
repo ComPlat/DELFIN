@@ -8,7 +8,8 @@ TADF_XTB_FIELD) the CONTROL field shows; at submit the field is completed
 from the template (submit_form.completed_for_the_run).  What is pinned here:
 
 * the field completed is the template, byte for byte, with the person's
-  answers -- a line the person adds wins, a full CONTROL is sent as it is;
+  answers -- a line the person adds wins, a full CONTROL is sent as it is
+  (for Fukui, which reads no template defaults, with the keys it lacks);
 * a job sent from the field writes the same ORCA / xTB inputs and
   asks SLURM for the same job as one sent from the CONTROL the entry
   started from before -- the big template for GOAT and Fukui, the shipped
@@ -217,10 +218,16 @@ def _full_controls(calc):
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_a_full_control_in_the_field_is_sent_as_it_stands(calc):
     """A CONTROL of its own (the big templates, the entry's whole template,
-    the shipped small texts) is sent as before (is_a_control_of_its_own)."""
+    the shipped small texts) is sent as before (is_a_control_of_its_own); for
+    Fukui, whose run reads no template defaults, no line of it changes and the
+    keys it lacks are added at the end."""
     for label, text in _full_controls(calc):
         shown = submit_form.control_for_the_field(text)
-        assert submit_form.completed_for_the_run(calc, shown) == shown, label
+        sent = submit_form.completed_for_the_run(calc, shown)
+        if calc in submit_form.RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS:
+            assert sent.startswith(shown.rstrip("\n")), label
+        else:
+            assert sent == shown, label
 
 
 def test_the_workflow_and_co2_fields_are_sent_as_they_stand():
