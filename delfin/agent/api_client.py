@@ -33210,7 +33210,28 @@ def _is_stream_unsupported_error(exc: Exception) -> bool:
 # A handful of API/stream failures are TRANSIENT — a shared-proxy hiccup, not a
 # bad request. On long KIT runs in a field report (vLLM behind an Open-WebUI proxy) a
 # single 503/timeout shouldn't kill the whole turn; it's worth a brief retry.
-_STREAM_RETRY_MAX = int(os.environ.get("DELFIN_STREAM_RETRY_MAX", "7") or 7)
+def _env_count(name: str, default: int) -> int:
+    """A non-negative integer from env ``name``, else ``default``.
+
+    Read at import: a value that is no count (``abc``, ``-1``) keeps the
+    default with a warning instead of failing the import of the agent."""
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        import logging
+        logging.getLogger(__name__).warning(
+            "%s=%r is not a non-negative integer; using %d",
+            name, raw, default)
+        return default
+    return value
+
+
+_STREAM_RETRY_MAX = _env_count("DELFIN_STREAM_RETRY_MAX", 7)
 
 
 #: The furthest a server's own Retry-After may park a round. Longer than
