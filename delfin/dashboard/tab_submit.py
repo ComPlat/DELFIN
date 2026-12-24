@@ -20,7 +20,6 @@ from IPython.display import clear_output
 from delfin.config import (
     parse_control_text,
     set_control_value,
-    validate_control_text,
 )
 # Import .input_processing on first use: see submit_form._input_processing.
 from .submit_form import _input_processing  # noqa: E402
@@ -1201,7 +1200,8 @@ def create_tab(ctx):
         """VALIDATE's report on *control_text* (submit_steps.validation_report);
         True when nothing blocks."""
         lines, nothing_blocks = _submit_steps.validation_report(
-            control_text, input_is_smiles=input_is_smiles, ok_line=ok_line)
+            control_text, input_is_smiles=input_is_smiles, ok_line=ok_line,
+            calculation=calculation_widget.value)
         for line in lines:
             print(line)
         return nothing_blocks
@@ -1521,12 +1521,9 @@ def create_tab(ctx):
         def _check():
             try:  # the text SUBMIT checks, so the line never says otherwise
                 smiles, text = _jobs_get_a_smiles(), _control_for_the_jobs()
-                errors = validate_control_text(text, converts_smiles=smiles)
-                notes = [_tool_install.missing_note(text, input_is_smiles=smiles)]
-                if smiles and not _submit_plan.value_of(control_widget.value, 'smiles_converter'):
-                    notes.append(_submit_plan.converter_note(text, build_method.value)
-                                 .strip('()') + ', written in at SUBMIT')
-                notes += _submit_steps.hints_for_the_check_line(text)
+                errors, notes = _submit_steps.check_line_parts(
+                    calculation_widget.value, text, input_is_smiles=smiles,
+                    field_text=control_widget.value, step2_method=build_method.value)
             except Exception as exc:  # noqa: BLE001 - the line says so, never a crash
                 errors, notes = [f'The check could not run: {exc}'], []
             _schedule_ui_update(_show_control_check, check_id, errors, notes)

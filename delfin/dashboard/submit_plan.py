@@ -162,6 +162,20 @@ def converter_note(control_text: str, step2_method: str) -> str:
     return f'(SMILES, built in the job with smiles_converter={converter})'
 
 
+def why_step2_and_the_line_differ(step2_method: str, control_text: str) -> str:
+    """Why step ② and the builder line name two builders, or ``""``.
+
+    A method without a job converter (UFF) writes nothing into the line and
+    builds only here; the line, the one builder of a SMILES the job builds,
+    keeps its own (a calculation switch moves neither, couple_builder).
+    """
+    line = value_of(control_text, "smiles_converter")
+    if converter_for(step2_method) or not line:
+        return ""
+    return (f"Step ② {step2_method} builds here only; a SMILES the job builds "
+            f"uses smiles_converter={line}")
+
+
 def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,
               box_text: str) -> str:
     """How the job gets its structure: BUILDS for a SMILES (Start SMILES,

@@ -427,18 +427,49 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
     return text
 
 
-def _with_the_stability_constant_on(control_text: str) -> str:
-    """*control_text* computing the stability constant: every line of
-    stability_constant or one of its aliases (thermodynamics=, read through
-    config._CONTROL_KEY_ALIASES) says yes, ``thermodynamics=yes`` where none
-    is there."""
+#: The switch each entry runs by, as (the key the run reads, the line the
+#: tab writes where none is there): the thermodynamics phase gates on
+#: stability_constant (thermodynamics= is its alias), the xTB screens on
+#: their own block switch. Like the GOAT rewrite, a CONTROL of its own in
+#: the entry runs the entry's calculation, never a plain workflow.
+SWITCH_OF_THE_ENTRY: dict[str, tuple[str, str]] = {
+    "thermodynamics": ("stability_constant", "thermodynamics"),
+    "hyperpol_xtb": ("hyperpol_xTB", "hyperpol_xTB"),
+    "tadf_xtb": ("tadf_xTB", "tadf_xTB"),
+}
+
+
+def _with_the_switch_on(control_text: str, read_as: str, written_as: str) -> str:
+    """*control_text* with every line the run reads as *read_as* (the key or
+    an alias, config._CONTROL_KEY_ALIASES) saying yes, ``written_as=yes``
+    where none is there."""
     from delfin.config import _canonicalize_control_key
     text = str(control_text or "")
     keys = {key for key in _keys_named_in(text)
-            if _canonicalize_control_key(key) == "stability_constant"} or {"thermodynamics"}
+            if _canonicalize_control_key(key) == read_as} or {written_as}
     for key in sorted(keys):
         text = set_control_value(text, key, "yes")
     return text
+
+
+def entry_problems(calculation: str, control_text: str) -> list[str]:
+    """What keeps the CONTROL SUBMIT sends (control_as_submitted) from
+    running as the entry: a thermodynamics run with method=none, where the
+    phase needs the complex's free energy from initial.out -- auto mode, or
+    a reaction naming {input} -- and only a method phase writes that file
+    (stability_constant._find_initial_output)."""
+    if calculation != "thermodynamics":
+        return []
+    from delfin.config import parse_control_text
+    config = parse_control_text(str(control_text or ""))
+    method = str(config.get("method") or "").strip().lower()
+    mode = str(config.get("stability_constant_mode") or "").strip().lower()
+    reaction = str(config.get("stability_reaction") or "")
+    if method not in ("", "none") or (mode == "reaction" and "{input}" not in reaction):
+        return []
+    return [f"Thermodynamics with method={method or 'none'}: the phase takes the complex's "
+            "free energy from initial.out (auto mode, or a reaction naming {input}), and only "
+            "a method phase writes it. Set method=classic, manually or OCCUPIER."]
 
 
 def control_as_submitted(calculation: str, field_text: str,
@@ -447,15 +478,15 @@ def control_as_submitted(calculation: str, field_text: str,
     input and the resources go in: the field completed (completed_for_the_run),
     a global optimisation only rewritten (only_global_optimisation; a site's
     only_GOAT.txt -- *site_goat_template()* -- as its base takes what the
-    person set in the field), and a thermodynamics run with the stability
-    constant on, whatever the CONTROL says. Every other entry is sent as
-    completed."""
+    person set in the field), and the thermodynamics and xTB entries with
+    their switch on, whatever the CONTROL says (SWITCH_OF_THE_ENTRY). Every
+    other entry is sent as completed."""
     text = completed_for_the_run(calculation, field_text)
     if calculation == "goat":
         site = site_goat_template()
         text = only_global_optimisation(field_text if site else text, site)
-    elif calculation == "thermodynamics":
-        text = _with_the_stability_constant_on(text)
+    elif calculation in SWITCH_OF_THE_ENTRY:
+        text = _with_the_switch_on(text, *SWITCH_OF_THE_ENTRY[calculation])
     return text
 
 

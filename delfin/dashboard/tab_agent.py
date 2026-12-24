@@ -5302,11 +5302,11 @@ def _submit_tab_control(refs, choice=None):
 
 
 def _submit_tab_control_report(refs) -> str:
-    """`/control validate`: VALIDATE's report, the one SUBMIT prints
-    (submit_steps.validation_report), on the CONTROL SUBMIT would send."""
+    """`/control validate`: SUBMIT's report (validation_report) on what it would send."""
     from delfin.dashboard.submit_steps import validation_report
     text, smiles = _submit_tab_control(refs)
-    return "\n".join(validation_report(text, input_is_smiles=smiles)[0])
+    return "\n".join(validation_report(text, input_is_smiles=smiles, calculation=getattr(
+        refs.get("calculation_widget"), "value", ""))[0])
 
 
 def _submit_tab_verdict(refs):

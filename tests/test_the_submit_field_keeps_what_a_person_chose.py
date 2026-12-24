@@ -320,7 +320,7 @@ def test_the_check_line_shows_the_hints_validate_showed(tab):
 
 
 def test_the_check_line_says_when_the_check_fails(tab, monkeypatch):
-    from delfin.dashboard import tab_submit
+    import delfin.config
     refs, ctx = tab
     refs["coords_widget"].value = WATER_XYZ
     refs["control_widget"].value = set_control_value(
@@ -329,7 +329,7 @@ def test_the_check_line_says_when_the_check_fails(tab, monkeypatch):
 
     def broken(*_args, **_kwargs):
         raise RuntimeError("the validator broke")
-    monkeypatch.setattr(tab_submit, "validate_control_text", broken)
+    monkeypatch.setattr(delfin.config, "validate_control_text", broken)
     refs["control_widget"].value = refs["control_widget"].value + "\nmaxiter=200\n"
     line = refs["control_check"].value
     assert "✓" not in line and "✗" in line and "the validator broke" in line, line

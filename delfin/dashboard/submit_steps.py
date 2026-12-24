@@ -208,17 +208,43 @@ def hints_for_the_check_line(control_text: str) -> list:
             for hint in hints]
 
 
-def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True):
+def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
+                     field_text: str, step2_method: str):
+    """What the line under the CONTROL says about *control_text*, the text
+    SUBMIT sends: (errors, notes). Errors are the validator's and the
+    entry's (submit_form.entry_problems); notes the tool SUBMIT installs
+    first, VALIDATE's hints, why step ② and the builder line differ, and the
+    builder SUBMIT writes into an open line of *field_text*."""
+    from delfin.config import validate_control_text
+
+    from . import submit_plan as _submit_plan
+    from . import tool_install as _tool_install
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+              + _submit_form.entry_problems(calculation, control_text))
+    notes = [_tool_install.missing_note(control_text, input_is_smiles=input_is_smiles),
+             *hints_for_the_check_line(control_text),
+             _submit_plan.why_step2_and_the_line_differ(step2_method, control_text)]
+    if input_is_smiles and not _submit_plan.value_of(field_text, "smiles_converter"):
+        notes.append(_submit_plan.converter_note(control_text, step2_method).strip("()")
+                     + ", written in at SUBMIT")
+    return errors, notes
+
+
+def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True,
+                      calculation: str = ""):
     """VALIDATE's report on *control_text*: its lines, and whether nothing blocks.
 
-    Errors block a submit; the hints (_hints_by_title) and the tools SUBMIT
-    installs first -- the same rule it installs by -- do not. The one
+    Errors -- the validator's and what keeps the text from running as
+    *calculation* (submit_form.entry_problems) -- block a submit; the hints
+    (_hints_by_title) and the tools SUBMIT installs first -- the same rule
+    it installs by -- do not. The one
     report: SUBMIT prints it, the agent's /control validate shows it.
     """
     from delfin.config import validate_control_text
 
     from . import tool_install as _tool_install
-    errors = validate_control_text(control_text, converts_smiles=input_is_smiles)
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+              + _submit_form.entry_problems(calculation, control_text))
     lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
              else ["CONTROL.txt looks valid."] if ok_line else [])
     for title, hints in _hints_by_title(control_text):
