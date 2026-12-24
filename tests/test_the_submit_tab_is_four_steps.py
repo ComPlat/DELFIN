@@ -350,6 +350,31 @@ def test_the_control_is_whole_for_the_workflow_and_one_line_for_the_others(tab):
     assert control.layout.display == "" and fold.row.layout.display == "none"
 
 
+def test_the_run_plan_names_the_builder_the_job_really_uses(tab):
+    # The rule of _control_for_the_jobs: only Start SMILES puts step ②'s
+    # converter into the job's CONTROL; a SMILES submitted as the Shown frame
+    # is built by the job with the CONTROL's own smiles_converter; a
+    # structure given as coordinates is computed as it is.
+    refs, _ctx = tab
+    plan, compute = refs["plan_row"], refs["compute"]
+    refs["control_widget"].value = set_control_value(
+        refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    refs["coords_widget"].value = "CCO"                    # Shown frame, a SMILES
+    assert "RXEMBED" in plan.sentence.value and "not step ②" in plan.sentence.value
+    compute.choose_option("smiles")
+    assert "AUTO (step ②)" in plan.sentence.value
+    refs["build_method"].value = "MANTA"
+    assert "MANTA (step ②)" in plan.sentence.value
+    refs["build_method"].value = "UFF"                     # no job converter
+    assert "RXEMBED" in plan.sentence.value
+    refs["coords_widget"].value = WATER_XYZ
+    compute.choose_option("shown")
+    assert "as it is" in plan.sentence.value
+    # Naming the builder wrote nothing: the converter line is the one set above.
+    assert [line for line in refs["control_widget"].value.splitlines()
+            if line.startswith("smiles_converter=")] == ["smiles_converter=RXEMBED"]
+
+
 def test_the_viewer_tools_appear_with_a_structure(tab):
     refs, _ctx = tab
     coords = refs["coords_widget"]

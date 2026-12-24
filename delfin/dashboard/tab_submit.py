@@ -1120,14 +1120,6 @@ def create_tab(ctx):
             smiles = str((state.get('converted_xyz_cache') or {}).get('smiles') or '').strip()
         return [(safe, raw, smiles or None)], ''
 
-    def _converter_note():
-        """Start SMILES: which converter the job builds with, or that none is set."""
-        converter = _submit_form.converter_for(build_method.value)
-        if converter:
-            return f'(SMILES, built in the job with smiles_converter={converter})'
-        return (f'(SMILES; {build_method.value} has no job converter, so the CONTROL '
-                f'keeps its own smiles_converter)')
-
     def _refresh_the_plan(change=None):
         """The line under the row: which jobs SUBMIT will create."""
         if _batch_is_the_input() or not coords_widget.value.strip():
@@ -1144,7 +1136,7 @@ def create_tab(ctx):
         note = ''
         isomers = state.get('isomers') or []
         if compute_choice.chosen == _submit_frames.SMILES:
-            note = _converter_note()
+            note = _submit_plan.converter_note(build_method.value)
         elif compute_choice.chosen == _submit_frames.SHOWN and len(isomers) > 1:
             note = (f'(frame {int(state.get("isomer_index", 0)) % len(isomers) + 1} '
                     f'of {len(isomers)})')
@@ -1548,8 +1540,13 @@ def create_tab(ctx):
                 + html.escape(', '.join(notes)) + '</span>')
 
     # -- ① the job name: a suggestion, never over a name of the user's --
-    _plan_row = _submit_plan.build_row(calculation_widget, control_widget,
-                                       build_method)
+    _plan_row = _submit_plan.build_row(
+        calculation_widget, control_widget, build_method,
+        route=lambda: _submit_plan.job_route(
+            _batch_is_the_input(), batch_has_smiles_entries, compute_choice.chosen,
+            build_method.value, coords_widget.value),
+        watch=(coords_widget, smiles_batch_widget, _editor.submit_input_mode,
+               *compute_choice.buttons.values()))
 
     def _suggest_name(change=None):
         if _batch_is_the_input():
@@ -1765,7 +1762,7 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         _step('①', 'Molecule'),
         job_name_widget,
-        _plan_row.row,  # the Run plan row: build / selection / GOAT toggles
+        _plan_row.row,  # the Run plan row: selection / GOAT toggles, one line
         # Ketcher's Update (or Fetch it) stands behind the switch it belongs to.
         widgets.HBox([widgets.HTML('<b>Input:</b>'),
                       _editor.submit_input_mode, submit_draw_update_btn],
@@ -1950,7 +1947,7 @@ def create_tab(ctx):
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,
-        'control_fold': _control_fold,
+        'control_fold': _control_fold, 'plan_row': _plan_row,
         'submit_view_panel': _editor.submit_view_panel,
         'xyz_copy_row': xyz_copy_row,
         # Everything the editor is made of, under the names it uses.

@@ -3,6 +3,9 @@
 The row exists ONLY for the DELFIN workflow entry of the Calculation
 dropdown; the untouched CONTROL text stays byte for byte what the tab
 started with; each toggle writes exactly its own keys and nothing else.
+The builder is not a toggle: it is step ②'s, and the one line names the
+builder the job really uses (step ② for Start SMILES, the CONTROL's
+smiles_converter for a SMILES the job gets otherwise).
 """
 import importlib
 import sys
@@ -42,17 +45,14 @@ def test_unknown_converter_is_custom():
     assert submit_plan.read_toggles(text)["build"] == "custom"
 
 
-def test_build_toggle_writes_only_smiles_converter():
-    text = submit_plan.apply_toggle(TEMPLATE, "build", "BEST")
-    assert "smiles_converter=BEST" in text
-    # exactly one line changed: everything else byte-identical
-    assert submit_plan.set_key(TEMPLATE, "smiles_converter", "BEST") == text
-    assert "global_optimizer=[none|GOAT|CREST]" in text   # untouched line
-    assert submit_plan.value_of(text, "method") == ""
-    # every other line stands byte for byte
-    old_lines = [l for l in TEMPLATE.splitlines() if not l.startswith("smiles_converter=")]
-    new_lines = [l for l in text.splitlines() if not l.startswith("smiles_converter=")]
-    assert old_lines == new_lines
+def test_the_row_never_writes_the_converter():
+    # The builder is step ②'s (user, 24.12.2026): the row has no build
+    # toggle, so smiles_converter is not one of its keys and apply_toggle
+    # knows no 'build'.
+    assert "smiles_converter" not in submit_plan.PLAN_KEYS
+    import pytest
+    with pytest.raises(ValueError):
+        submit_plan.apply_toggle(TEMPLATE, "build", "BEST")
 
 
 def test_selection_toggle_writes_preset_and_selection():
@@ -110,8 +110,9 @@ def test_goat_leaves_global_opt_method_alone():
 def test_unknown_values_show_custom_and_change_nothing():
     crest = submit_plan.set_key(TEMPLATE, "global_optimizer", "CREST")
     assert submit_plan.read_toggles(crest)["goat"] == "custom"
-    assert submit_plan.apply_toggle(crest, "build", "AUTO") == \
-        submit_plan.set_key(crest, "smiles_converter", "AUTO")
+    assert submit_plan.apply_toggle(crest, "selection", "FAST") == \
+        submit_plan.set_key(submit_plan.set_key(crest, "PRESET", "FAST"),
+                            "SELECTION", "WEDDELL")
 
 
 def test_untouched_default_is_byte_identical():
@@ -123,7 +124,7 @@ def test_sentence_each_combination():
     base = {"build": "AUTO", "selection": "STANDARD", "goat": "custom",
             "top_k": ""}
     sentence = submit_plan.plan_sentence(base)
-    assert "AUTO" in sentence and "WEDDELL" in sentence and "step 3" in sentence
+    assert "AUTO" in sentence and "WEDDELL" in sentence and "step ③" in sentence
     off = dict(base, selection="off")
     assert "no WEDDELL funnel" in submit_plan.plan_sentence(off)
     goat3 = dict(base, goat="on:3")
@@ -165,8 +166,7 @@ def test_row_visible_only_for_delfin_entry():
 def test_no_key_outside_the_four_toggles_is_written():
     # Diff by TEXT LINES, not parsed dicts: parse_control_text injects compat
     # defaults (config.py:359 adds XTB_GOAT=no), which would be a hidden state.
-    for toggle, value in (("build", "AUTO"), ("selection", "FAST"),
-                          ("goat", "on:1")):
+    for toggle, value in (("selection", "FAST"), ("goat", "on:1")):
         text = submit_plan.apply_toggle(TEMPLATE, toggle, value)
         changed = []
         for key in ("smiles_converter", "PRESET", "SELECTION",
@@ -184,8 +184,6 @@ def test_no_key_outside_the_four_toggles_is_written():
 
 # --- the widget row (build_row) -------------------------------------------
 
-import delfin.dashboard.submit_plan as _sp
-
 
 def _make_row(starting_text=None):
     import ipywidgets as widgets
@@ -198,22 +196,120 @@ def _make_row(starting_text=None):
     return build_row(calculation, control, widgets.Dropdown()), calculation, control
 
 
-def test_row_build_toggle_writes_key():
-    row, _calc, control = _make_row()
-    row.build_choice.value = 'BEST'
-    assert control.value.count('smiles_converter=BEST') == 1
+def test_row_has_no_build_dropdown():
+    # User, 24.12.2026: "Build: custom" beside "Builds with: AUTO" contradicted
+    # itself. The builder is step ②'s alone: no Build dropdown in the row.
+    import ipywidgets as widgets
+    row, _calc, _control = _make_row()
+    assert not hasattr(row, "build_choice")
+
+    def dropdowns(widget):
+        if isinstance(widget, widgets.Dropdown):
+            return [widget.description]
+        if isinstance(widget, widgets.Box):
+            return [d for child in widget.children for d in dropdowns(child)]
+        return []
+    assert dropdowns(row.row) == ['Selection:', 'GOAT:']
 
 
 def test_row_two_way_text_updates_toggles():
     row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'MANTA')
-    assert row.build_choice.value == 'MANTA'
+    control.value = submit_plan.set_key(
+        submit_plan.set_key(TEMPLATE, 'PRESET', 'THOROUGH'), 'SELECTION', 'WEDDELL')
+    assert row.selection_choice.value == 'THOROUGH'
 
 
 def test_row_custom_shown_for_unknown():
     row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'FOO')
-    assert row.build_choice.value == 'custom'
+    control.value = submit_plan.set_key(TEMPLATE, 'global_optimizer', 'CREST')
+    assert row.goat_choice.value == 'custom'
+
+
+def test_custom_reads_as_in_control():
+    # 'custom' was a word of the code: the dropdowns say "as in CONTROL",
+    # the value behind it stays 'custom'.
+    row, _calc, _control = _make_row(OLD_HEAD_LIKE)
+    assert row.selection_choice.value == 'custom'
+    assert row.selection_choice.label == 'as in CONTROL'
+    assert row.goat_choice.value == 'custom'
+    assert row.goat_choice.label == 'as in CONTROL'
+    assert 'custom' not in row.sentence.value
+
+
+def test_the_sentence_names_the_step2_builder_and_follows_it():
+    row, _calc, control = _make_row_with_method()
+    assert 'AUTO' in row.sentence.value
+    row.method.value = 'MANTA'
+    assert 'MANTA' in row.sentence.value and 'AUTO' not in row.sentence.value
+    assert control.value == TEMPLATE        # step ② never writes the CONTROL here
+
+
+def test_one_line_says_it_all():
+    # No second line repeating the builder: one sentence names builder,
+    # selection, GOAT, step ③'s calculation and its method.
+    row, _calc, control = _make_row_with_method()
+    assert not hasattr(row, "summary")
+    sentence = row.sentence.value
+    assert sentence.count('AUTO') == 1
+    assert 'step ③' in sentence and 'delfin' in sentence
+    assert 'method as in CONTROL' in sentence
+    control.value = submit_plan.set_key(TEMPLATE, 'method', 'OCCUPIER')
+    assert 'method OCCUPIER' in row.sentence.value
+
+
+def test_the_sentence_follows_the_calculation():
+    row, calc, _control = _make_row_with_method()
+    calc.value = 'goat'
+    calc.value = 'delfin'
+    assert 'step ③ (delfin' in row.sentence.value
+
+
+# --- which builder the run really uses -------------------------------------
+
+
+def test_control_builder_is_what_the_job_builds_with():
+    # smiles_converter set -> that one; unset with a PRESET -> the preset's
+    # fill (control_validator.preset_fills, AUTO); unset without -> NORMAL,
+    # the pipeline's default (pipeline._resolve_smiles_converter) = CONVERT.
+    bare = submit_plan.remove_key(submit_plan.remove_key(TEMPLATE, 'PRESET'),
+                                  'SELECTION')
+    assert submit_plan.control_builder(bare) == 'CONVERT'
+    assert submit_plan.control_builder(
+        submit_plan.set_key(bare, 'PRESET', 'STANDARD')) == 'AUTO'
+    assert submit_plan.control_builder(
+        submit_plan.set_key(bare, 'smiles_converter', 'MANTA')) == 'MANTA'
+    assert submit_plan.control_builder(
+        submit_plan.set_key(bare, 'smiles_converter', 'NORMAL')) == 'CONVERT'
+    assert submit_plan.control_builder(
+        submit_plan.set_key(bare, 'smiles_converter', 'GUPPY')) == 'MANTA'
+
+
+def test_run_builder_follows_the_submit_rule():
+    # tab_submit._control_for_the_jobs: Start SMILES writes step ②'s
+    # converter; a method without one (UFF) leaves the CONTROL's.
+    text = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'RXEMBED')
+    assert submit_plan.run_builder(submit_plan.JOB_STEP2, 'MANTA', text) == 'MANTA'
+    assert submit_plan.run_builder(submit_plan.JOB_STEP2, 'UFF', text) == 'RXEMBED'
+    assert submit_plan.run_builder(submit_plan.JOB_CONTROL, 'MANTA', text) == 'RXEMBED'
+    assert submit_plan.run_builder(submit_plan.NOT_YET, 'MANTA', text) == 'MANTA'
+
+
+def test_the_sentence_per_route():
+    toggles = {"build": "custom", "selection": "STANDARD", "goat": "custom",
+               "top_k": ""}
+    control = submit_plan.plan_sentence(toggles, route=submit_plan.JOB_CONTROL,
+                                        builder='CONVERT')
+    assert 'CONVERT' in control and "CONTROL's smiles_converter" in control
+    assert 'not step ②' in control
+    step2 = submit_plan.plan_sentence(toggles, route=submit_plan.JOB_STEP2,
+                                      builder='AUTO')
+    assert 'AUTO (step ②)' in step2 and 'in the job' in step2
+    # A structure given as coordinates is computed as it is: the job builds
+    # nothing, and the funnel (only inside the SMILES build) does not run.
+    given = submit_plan.plan_sentence(dict(toggles, goat='on'),
+                                      route=submit_plan.GIVEN, builder='AUTO')
+    assert 'AUTO' not in given and 'WEDDELL (STANDARD)' not in given
+    assert 'as it is' in given and 'GOAT' in given
 
 
 def test_row_default_is_byte_identical():
@@ -248,40 +344,31 @@ def _make_row_with_method():
     """A row wired like the tab does: build_method carries the step-② choice."""
     import ipywidgets as widgets
 
+    from delfin.dashboard.submit_form import BUILD_METHODS
     from delfin.dashboard.submit_plan import build_row
     control = widgets.Textarea(value=TEMPLATE)
     calculation = widgets.Dropdown(options=['delfin', 'goat', 'fukui'],
                                    value='delfin')
     method = widgets.Dropdown(
-        options=[(label, value) for label, value, _b, _c in
-                 _sp._build_methods_pairs()], value='AUTO')
-    return build_row(calculation, control, method, step3_row=None), calculation, control
+        options=[(label, value) for label, value, _b, _c in BUILD_METHODS],
+        value='AUTO')
+    row = build_row(calculation, control, method, step3_row=None)
+    row.method = method
+    return row, calculation, control
 
 
-def test_build_toggle_without_converter_writes_nothing():
-    # F1: UFF has no CONTROL converter (submit_form.py:356, None by design);
-    # the tab's own writer returns early (tab_submit.py:1497). The row must
-    # write NOTHING for it -- a listed option must not produce a CONTROL the
-    # validator rejects (normalize_smiles_converter_mode raises on 'UFF').
-    row, _calc, control = _make_row()
-    row.build_choice.value = 'UFF'
-    assert control.value == TEMPLATE  # nothing written: no converter, no line
+#: A CONTROL that chooses nothing: no PRESET/SELECTION, GOAT a choice list --
+#: the old head's state, whatever NEW_TEMPLATE_READY says.
+OLD_HEAD_LIKE = submit_plan.set_key(
+    submit_plan.remove_key(submit_plan.remove_key(TEMPLATE, "PRESET"), "SELECTION"),
+    "global_optimizer", "[none|GOAT|CREST]")
 
 
-def test_build_toggle_row_offers_converters_only():
-    # F1 fix direction: skip writes where converter_for is None, as the
-    # existing writer does -- the row's own apply_toggle mirrors the guard.
-    assert submit_plan.apply_toggle(TEMPLATE, 'build', 'UFF') == TEMPLATE
-    assert submit_plan.apply_toggle(TEMPLATE, 'build', 'AUTO') != TEMPLATE
-
-
-def test_legal_converter_value_reaches_the_right_option():
+def test_legal_converter_value_reads_as_its_builder():
     # F2: smiles_converter=NORMAL is a legal CONTROL value (CONVERT's
-    # converter); the toggle must show CONVERT, not raise TraitError on a
-    # value from the converter vocabulary.
-    row, _calc, control = _make_row()
-    control.value = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'NORMAL')
-    assert row.build_choice.value == 'CONVERT'
+    # converter); read as the builder it stands for.
+    text = submit_plan.set_key(TEMPLATE, 'smiles_converter', 'NORMAL')
+    assert submit_plan.read_toggles(text)["build"] == 'CONVERT'
 
 
 def test_top_k_in_text_is_read_but_never_written():
@@ -322,11 +409,11 @@ def test_sentence_custom_selection_does_not_claim_a_preset():
 
 
 def test_calculation_summary_and_jump_link_present():
-    # F5: part (d) -- a read-only calculation summary and a link that jumps
+    # F5: part (d) -- the calculation in the one line, and a link that jumps
     # to step ③.
     row, _calc, control = _make_row()
     assert row.step3_link is not None
-    assert 'method' in row.summary.value.lower()
+    assert 'method' in row.sentence.value.lower()
 
 
 def test_jump_link_target_is_the_calculation_widget():
@@ -362,3 +449,17 @@ def test_sentence_mentions_goat_with_the_funnel_off_or_custom():
         assert "GOAT" in submit_plan.plan_sentence(on)
         off = dict(on, goat="off")
         assert "no GOAT refinement" in submit_plan.plan_sentence(off)
+
+
+def test_job_route_is_the_submit_rule():
+    route = submit_plan.job_route
+    yes, no = (lambda: True), (lambda: False)
+    assert route(True, yes, "shown", "AUTO", "") == submit_plan.JOB_CONTROL   # batch SMILES
+    assert route(True, no, "shown", "AUTO", "") == submit_plan.GIVEN          # batch XYZ
+    assert route(False, no, "smiles", "AUTO", "CCO") == submit_plan.JOB_STEP2
+    assert route(False, no, "smiles", "UFF", "CCO") == submit_plan.JOB_CONTROL
+    assert route(False, no, "shown", "AUTO", "") == submit_plan.NOT_YET
+    assert route(False, no, "shown", "AUTO", "CCO") == submit_plan.JOB_CONTROL
+    xyz = "3\nwater\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n"
+    assert route(False, no, "shown", "AUTO", xyz) == submit_plan.GIVEN
+    assert route(False, no, "frames", "AUTO", xyz) == submit_plan.GIVEN

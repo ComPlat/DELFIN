@@ -7,38 +7,58 @@ CONTROL line in text form), the builders come from
 offers), "unset" is ``control_validator._unset_control_value`` (absent, empty
 or a ``[placeholder]``). No new CONTROL keys; no hidden state: the toggles are
 a function of the text in the CONTROL box, never of a private variable.
+
+The builder is not a toggle: it is chosen once, in step ②. The sentence
+names the builder the job really uses, by the rule the submit follows
+(``run_builder``).
 """
 from __future__ import annotations
 
 import html
 import types
-from typing import Dict
+from typing import Callable, Dict, Optional
 
 import ipywidgets as widgets
 
-from delfin.common.control_validator import _unset_control_value
+from delfin.common.control_validator import (
+    _unset_control_value, normalize_smiles_converter_mode, preset_fills)
 from delfin.config import parse_control_text, set_control_value
 from delfin.dashboard.constants import COMMON_STYLE
-from delfin.dashboard.submit_form import BUILD_METHODS, converter_for
+from delfin.dashboard.submit_form import BUILD_METHODS, _input_is_a_smiles, converter_for
+from delfin.dashboard.submit_frames import SHOWN, SMILES
 
-#: The keys the four toggles may write — the row touches nothing else.
-PLAN_KEYS = ("smiles_converter", "PRESET", "SELECTION", "SELECTION_TOP_K",
-             "global_optimizer")
+#: The keys the toggles may write — the row touches nothing else. The
+#: converter is not among them: the builder is step ②'s.
+PLAN_KEYS = ("PRESET", "SELECTION", "SELECTION_TOP_K", "global_optimizer")
 
 #: The Calculation dropdown value the row exists for (submit_form.CALCULATIONS).
 DELFIN_ENTRY = "delfin"
 
-#: The builders the row offers: what the tab already offers (step ②).
+#: The builders of step ②.
 BUILD_VALUES = [value for _label, value, _button, _converter in BUILD_METHODS]
 
-#: The CONTROL's ``smiles_converter`` value -> the builder the row shows:
+#: The CONTROL's ``smiles_converter`` value -> the builder it stands for:
 #: ``NORMAL`` is CONVERT's converter, ``AUTO`` its own builder, and a builder
 #: without a converter (UFF) never reaches the CONTROL (submit_form.py:352 —
-#: "None where none does"), so it is absent here and reads back as custom.
+#: "None where none does").
 _CONVERTER_TO_BUILD: Dict[str, str] = {
     converter_for(value): value for value in BUILD_VALUES
     if converter_for(value)
 }
+
+#: How the job gets its structure, which decides the builder it uses
+#: (tab_submit._control_for_the_jobs and normalize_input_file):
+#: NOT_YET     -- nothing in the box yet: step ②'s builder is the plan;
+#: JOB_STEP2   -- Start SMILES: the job's CONTROL gets step ②'s converter;
+#: JOB_CONTROL -- the job gets a SMILES some other way (the Shown frame
+#:                while the box holds a SMILES, a batch, or a step-② method
+#:                without a job converter): the CONTROL's own converter;
+#: GIVEN       -- the job gets coordinates: it builds nothing, and the
+#:                WEDDELL funnel (only inside the SMILES build) does not run.
+NOT_YET, JOB_STEP2, JOB_CONTROL, GIVEN = "not_yet", "job_step2", "job_control", "given"
+
+#: What the dropdowns show for 'custom': the CONTROL decides.
+_AS_IN_CONTROL = "as in CONTROL"
 
 #: The CSS class the jump link scrolls to: the Calculation dropdown of step ③
 #: (or the ``step3_row`` the tab passes), so the link jumps where step 3 lives.
@@ -81,19 +101,17 @@ def remove_key(control_text: str, key: str) -> str:
 
 
 def read_toggles(control_text: str) -> Dict[str, str]:
-    """What the four toggles show for *control_text* — 'custom' where the
-    text holds a value the toggle cannot express.
+    """What the toggles show for *control_text* — 'custom' (shown as
+    "as in CONTROL") where the text holds no value the toggle can express.
 
-    Reads only; never rewrites. The CONTROL holds the *converter* vocabulary
-    (``smiles_converter=NORMAL``, AUTO, BEST, MANTA, ...); the toggle shows
-    the *builder* it stands for (NORMAL is CONVERT), so a legal CONTROL value
-    reaches the right option instead of a value the dropdown must reject.
-    ``SELECTION_TOP_K`` stays raw — the sentence names the count the text
-    holds. On the shipped head (NEW_TEMPLATE_READY=False) the template carries
-    no PRESET/SELECTION keys at all, so the selection toggle starts
-    custom-and-willing: a first write appends the keys via
-    ``set_control_value``, and the byte-identical default is the row not
-    writing on show.
+    Reads only; never rewrites. ``build`` is the builder the CONTROL's own
+    ``smiles_converter`` names (NORMAL is CONVERT), 'custom' where it names
+    none; no toggle shows it — the builder is step ②'s. ``SELECTION_TOP_K``
+    stays raw — the sentence names the count the text holds. The selection
+    toggle shows the PRESET the text holds; a text without PRESET/SELECTION
+    keys (whichever template head the field started from) shows 'custom',
+    and a first move appends the keys via ``set_control_value``. Either way
+    the row writes nothing on show.
     """
     text = str(control_text or "")
     build = value_of(text, "smiles_converter")
@@ -122,11 +140,6 @@ def read_toggles(control_text: str) -> Dict[str, str]:
 def apply_toggle(control_text: str, toggle: str, value: str) -> str:
     """*control_text* with exactly one toggle's keys written.
 
-    ``build``  -> ``smiles_converter`` (the builder's converter); a builder
-                  without a converter writes NOTHING — the tab's own writer
-                  refuses the same way (``handle_build_in_job``,
-                  ``if not converter: return``), and the validator rejects a
-                  ``smiles_converter`` the converter vocabulary does not hold.
     ``selection`` -> ``PRESET`` and ``SELECTION``.
     ``goat``   -> ``global_optimizer`` ONLY. No CONTROL key means "GOAT on
                   the top k selected frames": ``SELECTION_TOP_K`` is the
@@ -139,11 +152,6 @@ def apply_toggle(control_text: str, toggle: str, value: str) -> str:
     The toggle's own keys only — every other line stands byte for byte.
     """
     text = str(control_text or "")
-    if toggle == "build":
-        converter = converter_for(value)
-        if not converter:
-            return text
-        return set_key(text, "smiles_converter", converter)
     if toggle == "selection":
         if value == "off":
             text = set_key(text, "PRESET", "")
@@ -171,80 +179,164 @@ def row_control_text(control_text: str) -> str:
     return str(control_text or "")
 
 
-def plan_sentence(toggles: Dict[str, str]) -> str:
-    """ONE plain sentence, plain words, no key names.
+def control_builder(control_text: str) -> str:
+    """The builder a job that gets a SMILES uses by the CONTROL alone.
 
-    e.g. "Builds with AUTO, keeps the best frames by WEDDELL (STANDARD),
-    refines the top isomer with GOAT, then runs the calculation of step 3."
-    A toggle on 'custom' never claims a choice the text does not hold: the
-    untouched CONTROL runs no funnel, so the sentence says the frames are
-    chosen as the CONTROL holds it instead of naming a preset.
+    The order the run itself follows: the ``smiles_converter`` the text sets;
+    unset, the PRESET's fill (``control_validator.preset_fills``, which the
+    validator applies before anything reads the key); unset without a PRESET,
+    NORMAL — the pipeline's default (``pipeline._resolve_smiles_converter``).
+    Named as the step-② builder it stands for (NORMAL is CONVERT); a value
+    the converter vocabulary does not hold is named as written.
     """
-    build = toggles.get("build", "custom")
+    text = str(control_text or "")
+    raw = value_of(text, "smiles_converter")
+    if not raw:
+        raw = str(preset_fills(parse(text)).get("smiles_converter") or "")
+    try:
+        mode = normalize_smiles_converter_mode(raw) or "NORMAL"
+    except ValueError:
+        return raw
+    return _CONVERTER_TO_BUILD.get(mode, mode)
+
+
+def run_builder(route: str, step2_method: str, control_text: str) -> str:
+    """The builder the run uses on *route* (see NOT_YET ... GIVEN).
+
+    Start SMILES writes step ②'s converter into the job's CONTROL
+    (tab_submit._control_for_the_jobs); a step-② method without one (UFF)
+    leaves the CONTROL's. Every other SMILES the job gets is built with the
+    CONTROL's own converter.
+    """
+    if route in (NOT_YET, GIVEN):
+        return str(step2_method or "")
+    if route == JOB_STEP2 and converter_for(step2_method):
+        return str(step2_method or "")
+    return control_builder(control_text)
+
+
+def converter_note(step2_method: str) -> str:
+    """Start SMILES: which converter the job builds with, or that none is set."""
+    converter = converter_for(step2_method)
+    if converter:
+        return f'(SMILES, built in the job with smiles_converter={converter})'
+    return (f'(SMILES; {step2_method} has no job converter, so the CONTROL '
+            f'keeps its own smiles_converter)')
+
+
+def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,
+              step2_method: str, box_text: str) -> str:
+    """How the job gets its structure — the rule of
+    tab_submit._control_for_the_jobs: only Start SMILES (*compute* SMILES)
+    carries step ②'s converter; any other SMILES (the Shown frame while the
+    box holds one, a batch line) is built by the job with the CONTROL's own;
+    coordinates are computed as they are.
+    """
+    if batch:
+        return JOB_CONTROL if batch_has_smiles() else GIVEN
+    if compute == SMILES:
+        return JOB_STEP2 if converter_for(step2_method) else JOB_CONTROL
+    raw = str(box_text or "").strip()
+    if not raw:
+        return NOT_YET
+    if compute == SHOWN and _input_is_a_smiles(raw):
+        return JOB_CONTROL
+    return GIVEN
+
+
+def plan_sentence(toggles: Dict[str, str], *, route: str = NOT_YET,
+                  builder: Optional[str] = None,
+                  calculation: str = DELFIN_ENTRY, method: str = "") -> str:
+    """ONE plain line, plain words, no key names: builder, selection, GOAT,
+    step ③'s calculation and its method.
+
+    e.g. "Builds with AUTO (step ②), keeps the best frames by WEDDELL
+    (STANDARD), refines the one frame it chose with GOAT, then runs step ③
+    (delfin, method OCCUPIER)."
+    A toggle on 'custom' never claims a choice the text does not hold: it
+    says "as in CONTROL" instead of naming a preset. *route* says how the
+    job gets its structure: on GIVEN it builds nothing and the funnel (only
+    inside the SMILES build) does not run, so the line names neither.
+    """
     selection = toggles.get("selection", "custom")
     goat = toggles.get("goat", "custom")
     if goat.startswith("on:"):        # the spelled value still means GOAT on
         goat = "on"
+    if builder is None:
+        build = toggles.get("build", "custom")
+        builder = build if build != "custom" else "the builder of step ②"
 
-    builder = build if build != "custom" else "the chosen builder"
+    if route == GIVEN:
+        start = "Computes the structure from step ② as it is (the job builds nothing)"
+        selection_part = ""
+        chose = "it"
+    else:
+        if route == JOB_STEP2:
+            start = "Builds the SMILES in the job with " + builder + " (step ②)"
+        elif route == JOB_CONTROL:
+            start = ("Builds the SMILES in the job with " + builder
+                     + " (the CONTROL's smiles_converter, not step ②)")
+        else:
+            start = "Builds with " + builder + " (step ②)"
+        if selection == "off":
+            selection_part = ", no WEDDELL funnel"
+        elif selection == "custom":
+            selection_part = ", chooses the frames as in CONTROL"
+        else:
+            selection_part = ", keeps the best frames by WEDDELL (" + selection + ")"
+        chose = "the one frame it chose"
     if goat == "on":
         # Truthful to today's code path: the selection writes start.txt and
         # global_optimizer=GOAT refines that ONE structure downstream
         # (the MANTA_REFINE_TOPK help, control_validator.py:2656).
-        goat_part = ", refines the one frame it chose with GOAT"
+        goat_part = ", refines " + chose + " with GOAT"
     elif goat == "off":
         goat_part = ", no GOAT refinement"
     else:
-        goat_part = ""
-    if selection == "off":
-        return ("Builds with " + builder + ", no WEDDELL funnel"
-                + goat_part + ", then runs the calculation of step 3.")
-    if selection == "custom":
-        return ("Builds with " + builder
-                + ", the frames are chosen as the CONTROL holds it"
-                + goat_part + ", then runs the calculation of step 3.")
-    return ("Builds with " + builder
-            + ", keeps the best frames by WEDDELL (" + selection + ")"
-            + goat_part + ", then runs the calculation of step 3.")
+        goat_part = ", GOAT as in CONTROL"
+    method_word = f"method {method}" if method else "method as in CONTROL"
+    return (start + selection_part + goat_part + ", then runs step ③ ("
+            + str(calculation) + ", " + method_word + ").")
 
 
 def build_row(calculation_widget, control_widget, build_method,
-              step3_row=None):
+              step3_row=None, route=None, watch=()):
     """The Run plan row under the molecule step, for the DELFIN workflow only.
 
     Toggles are a function of the CONTROL text: a user edit of the keys in
     the text updates the toggles (two-way), unknown or conflicting values
-    show the toggle as 'custom' and change nothing, and the row writes
+    show the toggle as "as in CONTROL" and change nothing, and the row writes
     NOTHING until the user moves one — the untouched CONTROL is byte for
     byte the text the tab started with (see tests/test_submit_plan_row.py).
 
     One move writes that toggle's keys only: the observers know which widget
     moved, so turning GOAT on never rewrites the funnel's own lines.
+
+    The builder is step ②'s (*build_method*); *route* is a callable that
+    says how the job gets its structure (NOT_YET when absent); the line is
+    said again when a widget in *watch* (the input, the Compute choice)
+    changes, and on ``refresh``.
     """
-    build_choice = widgets.Dropdown(
-        options=['custom'] + BUILD_VALUES,
-        description='Build:', style=COMMON_STYLE,
-        layout=widgets.Layout(width='330px'))
     selection_choice = widgets.Dropdown(
-        options=['custom', 'off', 'FAST', 'STANDARD', 'THOROUGH'],
+        options=[(_AS_IN_CONTROL, 'custom'), ('off', 'off'), ('FAST', 'FAST'),
+                 ('STANDARD', 'STANDARD'), ('THOROUGH', 'THOROUGH')],
         description='Selection:', style=COMMON_STYLE,
-        layout=widgets.Layout(width='160px'))
+        layout=widgets.Layout(width='200px'))
     goat_choice = widgets.Dropdown(
-        options=['custom', 'off', 'on'], description='GOAT:',
-        style=COMMON_STYLE, layout=widgets.Layout(width='120px'))
-    sentence = widgets.HTML(value='')
-    summary = widgets.HTML(value='', layout=widgets.Layout(width='100%'))
+        options=[(_AS_IN_CONTROL, 'custom'), ('off', 'off'), ('on', 'on')],
+        description='GOAT:', style=COMMON_STYLE,
+        layout=widgets.Layout(width='180px'))
+    sentence = widgets.HTML(value='', layout=widgets.Layout(width='100%'))
     step3_link = widgets.HTML(
         "<a href='#' onclick='var e=document.querySelector(\"."
         + _JUMP_CLASS + "\");"
         "if(e){e.scrollIntoView({behavior:\"smooth\",block:\"center\"});}"
         "return false;'>Jump to step ③ Calculation</a>")
     row = widgets.VBox([
-        widgets.HBox([build_choice, selection_choice, goat_choice],
+        widgets.HBox([selection_choice, goat_choice],
                      layout=widgets.Layout(gap='8px', align_items='center',
                                            flex_flow='row wrap')),
         sentence,
-        summary,
         step3_link,
     ], layout=widgets.Layout(width='100%'))
 
@@ -253,24 +345,21 @@ def build_row(calculation_widget, control_widget, build_method,
     # (a text holding SELECTION_TOP_K=10 must survive being read).
     state = {'syncing': False}
 
-    def _show_summary():
-        calculation = calculation_widget.value
-        method = value_of(control_widget.value, "method")
-        method_word = f"method {method}" if method else \
-            "method as the CONTROL holds it"
-        summary.value = html.escape(
-            "Builds with: " + str(build_method.value)
-            + " · Step ③ calculation: " + str(calculation)
-            + " · " + method_word)
+    def _show_sentence(change=None):
+        text = control_widget.value
+        how = route() if route is not None else NOT_YET
+        sentence.value = html.escape(plan_sentence(
+            read_toggles(text), route=how,
+            builder=run_builder(how, build_method.value, text) or None,
+            calculation=calculation_widget.value,
+            method=value_of(text, "method")))
 
     def _read_and_show(change=None):
         state['syncing'] = True
         toggles = read_toggles(control_widget.value)
-        build_choice.value = toggles['build']
         selection_choice.value = toggles['selection']
         goat_choice.value = toggles['goat']
-        sentence.value = html.escape(plan_sentence(toggles))
-        _show_summary()
+        _show_sentence()
         state['syncing'] = False
 
     def _write(change=None):
@@ -278,9 +367,7 @@ def build_row(calculation_widget, control_widget, build_method,
             return
         owner = getattr(change, 'owner', None)
         text = control_widget.value
-        if owner is build_choice and build_choice.value != 'custom':
-            text = apply_toggle(text, 'build', build_choice.value)
-        elif owner is selection_choice and selection_choice.value != 'custom':
+        if owner is selection_choice and selection_choice.value != 'custom':
             text = apply_toggle(text, 'selection', selection_choice.value)
         elif owner is goat_choice and goat_choice.value in ('on', 'off'):
             # GOAT alone: the optimizer only — no CONTROL key means "GOAT on
@@ -289,14 +376,16 @@ def build_row(calculation_widget, control_widget, build_method,
         control_widget.value = text
         _read_and_show()
 
-    for widget in (build_choice, selection_choice, goat_choice):
+    for widget in (selection_choice, goat_choice):
         widget.observe(_write, names='value')
     control_widget.observe(_read_and_show, names='value')
+    for widget in (build_method, *watch):
+        widget.observe(_show_sentence, names='value')
 
     def _on_calculation(change=None):
         row.layout.display = (
             '' if calculation_widget.value == DELFIN_ENTRY else 'none')
-        _show_summary()
+        _show_sentence()
 
     calculation_widget.observe(_on_calculation, names='value')
     # The row exists only for the DELFIN workflow entry of the Calculation
@@ -310,7 +399,5 @@ def build_row(calculation_widget, control_widget, build_method,
     _on_calculation()
 
     return types.SimpleNamespace(
-        row=row, build_choice=build_choice,
-        selection_choice=selection_choice, goat_choice=goat_choice,
-        sentence=sentence, summary=summary,
-        step3_link=step3_link)
+        row=row, selection_choice=selection_choice, goat_choice=goat_choice,
+        sentence=sentence, step3_link=step3_link, refresh=_show_sentence)
