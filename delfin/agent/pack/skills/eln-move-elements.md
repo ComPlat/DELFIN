@@ -1,7 +1,7 @@
 ---
 name: eln-move-elements
 description: Move or share elements between Chemotion ELN collections -- what DELFIN can and cannot do: the route gate allowlists no move or share write, so the honest answer and the person's own action, not an improvised call.
-domains: code
+domains: chemistry
 ---
 # ELN: elements between collections
 > A person wants a sample or reaction moved or shared between ELN collections: state what the product can actually do, and hand the move itself to the person.

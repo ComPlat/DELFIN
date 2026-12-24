@@ -37,7 +37,8 @@ _REQUIRED_CHECKS = {
         "generalist toolchains (node, cargo, go)",
         "reference environment (py3.12, numpy 2.2)",
     },
-    "codeql.yml": {"analyze (python)", "analyze (actions)"},
+    "codeql.yml": {"analyze (python)", "analyze (actions)",
+                   "analyze (javascript-typescript)"},
     "dependency-review.yml": {"dependency review"},
     "tui.yml": {"window and service"},
 }

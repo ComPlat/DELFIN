@@ -1182,6 +1182,35 @@ def _a_tab_built_in_a_test_is_closed_after_it():
 
 
 @pytest.fixture(autouse=True)
+def _a_pipeline_run_in_a_test_is_taken_down_after_it():
+    """What ``delfin.cli.main`` sets up for the process ends with the test.
+
+    A CONTROL run creates the global job manager, which replaces the SIGINT
+    and SIGTERM handlers and starts a watchdog thread, and attaches its
+    ``delfin_run.log`` to the root logger. In a run they end at exit; in the
+    suite they stayed. Measured 2026-12-22: the watchdog left by
+    test_a_control_reaches_every_module_it_switches_on.py polled with
+    time.sleep, test_a_session_rewinds_to_a_step_with_its_files.py replaces
+    time.sleep with a no-op, and the thread then called it about 500,000
+    times a second. The rewind file took 252-621 s in CI instead of 32 s,
+    and its shard reached the job limit. Looked up in sys.modules so a test
+    that never runs a pipeline pays nothing.
+    """
+    yield
+    import logging as _logging
+    import sys as _sys
+    manager = _sys.modules.get("delfin.workflows.scheduling.manager")
+    if manager is not None and manager.GlobalJobManager._instance is not None:
+        manager.GlobalJobManager.reset()
+    run_logs = _sys.modules.get("delfin.common.logging")
+    if run_logs is not None:
+        for path, handler in list(run_logs._FILE_HANDLERS.items()):
+            _logging.getLogger().removeHandler(handler)
+            handler.close()
+            del run_logs._FILE_HANDLERS[path]
+
+
+@pytest.fixture(autouse=True)
 def _recalc_wrappers_do_not_outlive_their_test():
     """The ORCA/xTB bindings recalc mode swaps are put back after each test.
 
@@ -2552,6 +2581,31 @@ def offered_tool_names(tools) -> list:
                 names.extend(w.strip().rstrip(".")
                              for w in line.split(",") if w.strip())
     return names
+
+
+@pytest.fixture(autouse=True)
+def _every_test_gets_its_own_runtime_dir(tmp_path_factory, monkeypatch):
+    """A private ``DELFIN_RUNTIME_DIR`` per test.
+
+    ``rundir.runtime_dir()`` resolves to ``$DELFIN_RUNTIME_DIR/delfin-<uid>``
+    or, when that variable is unset, ``/tmp/delfin-<uid>``.  The endpoint
+    gate keeps its adaptive state there (``endpoint_gates/<key>/state.json``),
+    shared by every DELFIN process of the user -- so a test that scripts a
+    429 without setting its own runtime dir wrote into the host's shared
+    state and leaked into whichever test ran later in the same CI shard
+    (issue #1323 failed that way).
+
+    A private empty directory cannot be shared: a test's 429 stays in its
+    own directory under pytest's base temp and is removed with it.
+    ``monkeypatch`` restores the variable after the test.
+
+    A sibling of the test's ``tmp_path``, not inside it: tests that list
+    their ``tmp_path`` (an atomic write leaves no temp file, a refused write
+    leaves nothing) would otherwise find this directory there.
+    """
+    runtime = tmp_path_factory.mktemp("runtime")
+    runtime.chmod(0o700)
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
 
 
 @pytest.fixture(autouse=True)
