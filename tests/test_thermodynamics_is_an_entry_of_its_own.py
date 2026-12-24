@@ -58,9 +58,11 @@ def _with_the_answers(text: str, answers=ANSWERS) -> str:
 
 def _workflow_with_thermodynamics() -> str:
     """The DELFIN workflow's field with thermodynamics switched on, classic,
-    the builder and PRESET the entry's field writes."""
+    the builder, PRESET and the build spin line the entry's field writes (the
+    new head has no multiplicity_global_opt line, so it comes last)."""
     text = submit_form.control_for_the_field(define.TEMPLATE)
     for key, value in (("method", "classic"), ("thermodynamics", "yes"),
+                       ("multiplicity_global_opt", ""),
                        ("smiles_converter", "AUTO"), ("PRESET", "STANDARD")):
         text = set_control_value(text, key, value)
     return text
@@ -86,7 +88,8 @@ def test_the_field_shows_only_what_a_person_decides():
     # the values are the big template's, untouched choice lists included
     for key in FIELD_KEYS - {"smiles_converter", "PRESET"}:
         line = re.search(rf"(?m)^{key}=.*$", field).group(0)
-        assert re.search(rf"(?m)^{re.escape(line)}$", define.TEMPLATE), line
+        assert re.search(rf"(?m)^{re.escape(line)}$", define.TEMPLATE) or \
+            re.search(rf"(?m)^{re.escape(line)}$", define._FIELD_HEAD), line
 
 
 def test_the_check_line_names_field_keys_only():
@@ -101,7 +104,8 @@ def test_the_job_template_is_the_workflows_thermodynamics_run():
     template = define.THERMODYNAMICS_TEMPLATE
     assert re.search(r"(?m)^thermodynamics=yes$", template)
     assert re.search(r"(?m)^method=classic$", template)
-    assert re.search(r"(?m)^calc_initial=yes$", template)
+    # calc_initial: yes where the head writes it, else the validator default yes
+    assert re.search(r"(?m)^calc_initial=yes$", template) or "calc_initial=" not in template
     assert re.search(r"(?m)^oxidation_steps=$", template)
     assert re.search(r"(?m)^reduction_steps=$", template)
     differ = [(a, b) for a, b in zip(define.TEMPLATE.splitlines(), template.splitlines()) if a != b]
