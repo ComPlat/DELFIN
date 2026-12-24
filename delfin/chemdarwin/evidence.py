@@ -93,6 +93,117 @@ def _statements(scored: bool, conformer_count: int, re_checked: bool,
             "experimentally_supported": experimental_s}
 
 
+def _write_cell(evidence_root: Path, work_root: Path, record: dict,
+                generations: list, oracle_calls: list, smiles: str,
+                score, provenance) -> tuple:
+    """Write one occupied cell's directory and return what it wrote.
+
+    The same record for the run's best candidate and for every other
+    elite on the map: the design document promises one directory per
+    occupied cell, and only the best one was written, so opening any
+    other cell's evidence failed on an archive run with several elites.
+
+    Returns (candidate.json path, the record written, its statements).
+    """
+    stem = _stem(smiles)
+    cell_dir = evidence_root / stem
+    cell_dir.mkdir(parents=True, exist_ok=True)
+
+    # Starting coordinates: the seed SMILES the run began from; final: the
+    # best candidate's geometry written by the oracle, copied here.
+    seed_smiles = _root_seed_smiles(record, generations, smiles)
+    start_path = _write_start_coordinates(cell_dir, seed_smiles, work_root)
+    geometry = _find_geometry(work_root, smiles)
+    final_path: Optional[Path] = None
+    if geometry is not None and Path(geometry).is_file():
+        final_path = cell_dir / "final.xyz"
+        shutil.copyfile(geometry, final_path)
+
+    # Every conformer outcome the oracle wrote for this molecule, not only
+    # the one that won. One embedded geometry is the floor; more only when
+    # the oracle recorded them.
+    conformer_paths = _copy_conformer_outcomes(cell_dir, work_root,
+                                               smiles)
+
+    raw_output = _find_raw_output(work_root, smiles)
+    raw_path: Optional[Path] = None
+    if raw_output is not None and Path(raw_output).is_file():
+        raw_path = cell_dir / "raw_output.txt"
+        shutil.copyfile(raw_output, raw_path)
+    else:
+        # No binary output file (the fake runner writes none): the raw
+        # measurement record is the oracle's own call record, copied so the
+        # raw material is in the evidence and resolves on every machine.
+        raw_calls = [c for c in oracle_calls
+                     if c.get("smiles") == smiles]
+        if raw_calls:
+            raw_path = cell_dir / "raw_output.json"
+            raw_path.write_text(json.dumps(raw_calls, indent=2,
+                                           sort_keys=True) + "\n",
+                                encoding="utf-8")
+
+    # The score's derivation: which oracle, which property, the value, and
+    # the call record that carries it -- so a reader can re-derive the
+    # number from the call rather than trusting the headline.
+    property_name = _property_name(record)
+
+    statements = _statements(
+        scored=score is not None,
+        conformer_count=len(conformer_paths),
+        re_checked=False,
+        experimental=False)
+
+    candidate_record = {
+        "schema_version": EVIDENCE_SCHEMA,
+        "identity": {
+            "canonical_smiles": smiles,
+            "seed_smiles": seed_smiles,
+            "provenance": list(provenance or []),
+        },
+        "lineage": {
+            "seed": record.get("seed"),
+            "rule": "seed" if not provenance else None,
+            "generation": len(generations),
+            "parents": _parents_from_generations(generations, smiles),
+        },
+        "coordinates": {
+            "start": _resolved(start_path, evidence_root),
+            "final": _resolved(final_path, evidence_root),
+        },
+        "conformer_outcomes": [_resolved(p, evidence_root)
+                               for p in conformer_paths],
+        "commands_and_settings": {
+            "oracle": record.get("oracle"),
+            "budget": record.get("budget"),
+            "budget_used": record.get("budget_used"),
+            "seed_setting": record.get("seed"),
+            "selector": record.get("selector"),
+            "operators": record.get("operators"),
+            "property_name": property_name,
+            "stopped": record.get("stopped"),
+        },
+        "policy_decision": _policy_decision(record, smiles),
+        "raw_output": _resolved(raw_path, evidence_root),
+        "resource_usage": {
+            "oracle_calls": len(oracle_calls),
+            "cache_hits": record.get("cache_hits"),
+            "budget_used": record.get("budget_used"),
+        },
+        "score_derivation": {
+            "value": score,
+            "property_name": property_name,
+            "oracle_calls": [c for c in oracle_calls
+                             if c.get("smiles") == smiles],
+        },
+        "statements": statements,
+    }
+    candidate_path = cell_dir / "candidate.json"
+    candidate_path.write_text(json.dumps(candidate_record, indent=2,
+                                         sort_keys=True) + "\n",
+                              encoding="utf-8")
+    return candidate_path, candidate_record, statements
+
+
 def write_evidence(record: dict, work_root: Path,
                     code_hash: Optional[str] = None) -> Path:
     """Write the evidence tree for a finished run, and the manifest.
@@ -132,102 +243,35 @@ def write_evidence(record: dict, work_root: Path,
     failures = record.get("failures") or []
 
     # -- the occupied cell: identity, lineage, coordinates, raw material --
+    (candidate_path, candidate_record,
+     statements) = _write_cell(evidence_root, work_root, record,
+                               generations, oracle_calls, best_smiles,
+                               best.get("score"),
+                               best.get("provenance"))
     stem = _stem(best_smiles)
-    cell_dir = evidence_root / stem
-    cell_dir.mkdir(parents=True, exist_ok=True)
-
-    # Starting coordinates: the seed SMILES the run began from; final: the
-    # best candidate's geometry written by the oracle, copied here.
     seed_smiles = _root_seed_smiles(record, generations, best_smiles)
-    start_path = _write_start_coordinates(cell_dir, seed_smiles, work_root)
-    geometry = _find_geometry(work_root, best_smiles)
-    final_path: Optional[Path] = None
-    if geometry is not None and Path(geometry).is_file():
-        final_path = cell_dir / "final.xyz"
-        shutil.copyfile(geometry, final_path)
 
-    # Every conformer outcome the oracle wrote for this molecule, not only
-    # the one that won. One embedded geometry is the floor; more only when
-    # the oracle recorded them.
-    conformer_paths = _copy_conformer_outcomes(cell_dir, work_root,
-                                               best_smiles)
-
-    raw_output = _find_raw_output(work_root, best_smiles)
-    raw_path: Optional[Path] = None
-    if raw_output is not None and Path(raw_output).is_file():
-        raw_path = cell_dir / "raw_output.txt"
-        shutil.copyfile(raw_output, raw_path)
-    else:
-        # No binary output file (the fake runner writes none): the raw
-        # measurement record is the oracle's own call record, copied so the
-        # raw material is in the evidence and resolves on every machine.
-        raw_calls = [c for c in oracle_calls
-                     if c.get("smiles") == best_smiles]
-        if raw_calls:
-            raw_path = cell_dir / "raw_output.json"
-            raw_path.write_text(json.dumps(raw_calls, indent=2,
-                                           sort_keys=True) + "\n",
-                                encoding="utf-8")
-
-    # The score's derivation: which oracle, which property, the value, and
-    # the call record that carries it -- so a reader can re-derive the
-    # number from the call rather than trusting the headline.
-    property_name = _property_name(record)
-
-    statements = _statements(
-        scored=best.get("score") is not None,
-        conformer_count=len(conformer_paths),
-        re_checked=False,
-        experimental=False)
-
-    candidate_record = {
-        "schema_version": EVIDENCE_SCHEMA,
-        "identity": {
-            "canonical_smiles": best_smiles,
-            "seed_smiles": seed_smiles,
-            "provenance": list(best.get("provenance") or []),
-        },
-        "lineage": {
-            "seed": record.get("seed"),
-            "rule": "seed" if not best.get("provenance") else None,
-            "generation": len(generations),
-            "parents": _parents_from_generations(generations, best_smiles),
-        },
-        "coordinates": {
-            "start": _resolved(start_path, evidence_root),
-            "final": _resolved(final_path, evidence_root),
-        },
-        "conformer_outcomes": [_resolved(p, evidence_root)
-                               for p in conformer_paths],
-        "commands_and_settings": {
-            "oracle": record.get("oracle"),
-            "budget": record.get("budget"),
-            "budget_used": record.get("budget_used"),
-            "seed_setting": record.get("seed"),
-            "selector": record.get("selector"),
-            "operators": record.get("operators"),
-            "property_name": property_name,
-            "stopped": record.get("stopped"),
-        },
-        "policy_decision": _policy_decision(record, best_smiles),
-        "raw_output": _resolved(raw_path, evidence_root),
-        "resource_usage": {
-            "oracle_calls": len(oracle_calls),
-            "cache_hits": record.get("cache_hits"),
-            "budget_used": record.get("budget_used"),
-        },
-        "score_derivation": {
-            "value": best.get("score"),
-            "property_name": property_name,
-            "oracle_calls": [c for c in oracle_calls
-                             if c.get("smiles") == best_smiles],
-        },
-        "statements": statements,
-    }
-    candidate_path = cell_dir / "candidate.json"
-    candidate_path.write_text(json.dumps(candidate_record, indent=2,
-                                         sort_keys=True) + "\n",
-                              encoding="utf-8")
+    # Every OTHER occupied cell of the map, each with the same record:
+    # the archive's elites are the result of an archive run, and a
+    # reader opening a cell that is not the best one found nothing.
+    cell_entries = {best_smiles: {"stem": stem,
+                                  "candidate_record": _resolved(
+                                      candidate_path, evidence_root)}}
+    for cell in ((record.get("archive") or {}).get("cells") or []):
+        elite = str(cell.get("elite_smiles") or "")
+        if not elite or elite in cell_entries:
+            continue
+        elite_path, _elite_record, _elite_statements = _write_cell(
+            evidence_root, work_root, record, generations, oracle_calls,
+            elite, cell.get("elite_score"),
+            cell.get("elite_provenance"))
+        key = cell.get("cell")
+        cell_entries[elite] = {
+            "stem": _stem(elite),
+            # One axis gives an int key, several a tuple: both are the
+            # map's own key for the cell, recorded as it stands.
+            "cell": (list(key) if isinstance(key, (list, tuple)) else key),
+            "candidate_record": _resolved(elite_path, evidence_root)}
 
     # Superseded elites: displaced from best, kept with the reason. The
     # generations' per-generation runner-ups and the failures list are the
@@ -240,9 +284,7 @@ def write_evidence(record: dict, work_root: Path,
         "identity": {"best_smiles": best_smiles,
                      "seed_setting": record.get("seed"),
                      "seed_smiles": seed_smiles},
-        "cells": {best_smiles: {"stem": stem,
-                                "candidate_record": _resolved(
-                                    candidate_path, evidence_root)}},
+        "cells": cell_entries,
         "code_hash": code_hash or None,
         "module_hash": _code_hashes(),
         "manifest_hash": None,  # filled below, over the finished bytes
@@ -326,7 +368,19 @@ def _root_seed_smiles(record: dict, generations: list,
     seed, or a record written before the lineage was kept), and to "" when
     the record declares none: a fabricated seed is worse than none.
     """
-    declared = [str(s) for s in (record.get("seeds") or [])]
+    # Canonical on both sides: the run records its population and parents
+    # canonically while record["seeds"] keeps what the caller typed, so
+    # comparing them raw never matched a seed that was written in another
+    # spelling. Measured: seeds ["C", "OCC"] and a winning ethanol recorded
+    # as "CCO" walked past its own seed and fell back to methane -- naming
+    # an unrelated molecule, and its coordinates, as the start of the line.
+    from .molecule import canonical
+    declared_raw = [str(s) for s in (record.get("seeds") or [])]
+    declared_by_canon = {}
+    for text in declared_raw:
+        key = canonical(text) or text
+        declared_by_canon.setdefault(key, text)
+    declared = set(declared_by_canon) | set(declared_raw)
     parents_of: Dict[str, List[str]] = {}
     for generation in generations:
         for scored in generation.get("scored") or []:
@@ -341,9 +395,17 @@ def _root_seed_smiles(record: dict, generations: list,
             continue
         seen.add(current)
         if current in declared:
-            return current
+            # The string the caller declared, whatever spelling the run
+            # recorded the molecule in.
+            return declared_by_canon.get(current, current)
         frontier.extend(parents_of.get(current) or [])
-    return declared[0] if declared else ""
+    # No line back to a declared seed. Naming the first declared seed is a
+    # guess, so it is only taken when there is exactly one: with several,
+    # the guess would be wrong more often than right, and the reader is
+    # better served by nothing.
+    if len(declared_raw) == 1:
+        return declared_raw[0]
+    return ""
 
 
 def _parents_from_generations(generations: list, best_smiles: str) -> List[str]:

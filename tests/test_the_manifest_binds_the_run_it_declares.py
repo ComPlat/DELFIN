@@ -53,7 +53,7 @@ def test_a_manifest_that_declares_another_measurement_refuses(tmp_path,
               manifest=_write(tmp_path, manifest))
     assert rc == 4
     err = capsys.readouterr().err
-    assert "measurement.method_version" in err
+    assert "objective.formula" in err
     assert "qed" in err
     assert not (tmp_path / "run" / "run.json").exists()
 

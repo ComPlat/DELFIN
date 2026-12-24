@@ -429,11 +429,18 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
       must be declared.
     * ``chemical_domain.seed_structure`` -- must be among
       ``comparison.initial_candidates``, the molecules the run starts from.
-    * ``measurement.method_version`` and ``objective.formula`` -- together
-      they must name the measurement the oracle performs: every word of the
-      oracle's name has to appear in one of them. ``--oracle qed`` under a
-      manifest declaring ``xtb-6.7.1/gfn2`` and ``-homo_lumo_gap_ev`` is
-      the case this refuses, and the case that was measured as admitted.
+    * ``objective.formula`` -- it must name the measurement the oracle
+      performs: every word of the oracle's name has to appear in the
+      formula itself, not merely somewhere in the manifest.
+      ``--oracle qed`` under a formula of ``-homo_lumo_gap_ev`` is
+      refused even when ``measurement.method_version`` says
+      ``rdkit-2025.03/qed``, because the declared objective is then a
+      different measurement from the one the run optimised.
+    * The SIGN and the DIRECTION of that formula together -- the engine
+      keeps the highest score the oracle returns, so the pair must read as
+      "maximise the quantity as written": ``maximize`` on ``qed`` or
+      ``minimize`` on ``-qed``. ``minimize`` on ``qed`` declares a run that
+      searched for the WORST molecule it measured.
 
     NOT checked, and deliberately not pretended: the prose declarations
     (pruning rule, aggregation rule, audit protocol) have no
@@ -471,17 +478,41 @@ def run_mismatches(manifest: dict, *, rng_seed: int, oracle: str,
                 f"chemical_domain.seed_structure {str(smiles)!r} is not among "
                 f"comparison.initial_candidates {starting}")
 
+    # The formula alone has to name the measured quantity. Reading the two
+    # fields as one string let a manifest name the oracle in
+    # measurement.method_version ("rdkit-2025.03/qed") while
+    # objective.formula declared a different measurement entirely
+    # ("-homo_lumo_gap_ev"): the words were all present somewhere, so the
+    # check passed and the record kept a declaration the run never
+    # followed. method_version may name the METHOD (xtb-6.7.1/gfn2 is a
+    # legitimate value for a gap oracle); the formula names the quantity.
     words = [w for w in re.split(r"[^a-z0-9]+", str(oracle).lower()) if w]
-    named = (f"{measurement.get('method_version', '')} "
-             f"{objective.get('formula', '')}").lower()
+    formula = str(objective.get("formula", ""))
+    named = formula.lower()
     missing = [w for w in words if w not in named]
     if missing:
         problems.append(
-            f"measurement.method_version "
-            f"{measurement.get('method_version')!r} and objective.formula "
-            f"{objective.get('formula')!r} do not name the measurement the "
-            f"run performed (--oracle {oracle}): "
-            f"{', '.join(missing)} appears in neither")
+            f"objective.formula {objective.get('formula')!r} does not name "
+            f"the measurement the run performed (--oracle {oracle}): "
+            f"{', '.join(missing)} does not appear in it")
+    # Sign and direction have to agree with what the engine does: it keeps
+    # the HIGHEST oracle score, so the manifest must read as "maximise the
+    # quantity as written" -- either direction maximize on the plain
+    # quantity, or direction minimize on its negation. "minimize qed" and
+    # "maximize -qed" both declare the opposite of the run that was
+    # performed, and both passed the name check before this.
+    direction = str(objective.get("direction") or "").lower()
+    negated = formula.strip().lstrip("(").strip().startswith("-")
+    if not missing and direction in _DIRECTIONS:
+        agrees = ((direction == "maximize" and not negated)
+                  or (direction == "minimize" and negated))
+        if not agrees:
+            problems.append(
+                f"objective.direction {direction!r} and objective.formula "
+                f"{formula!r} declare the opposite of the run: the engine "
+                f"keeps the HIGHEST score --oracle {oracle} returns, which "
+                f"is 'maximize' on the quantity or 'minimize' on its "
+                f"negation")
     return problems
 
 def _mismatch_message(digest: str, recorded, stored, live: dict) -> str:

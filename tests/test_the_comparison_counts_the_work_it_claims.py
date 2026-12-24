@@ -213,8 +213,8 @@ def test_the_demo_asks_the_halt_gate_about_the_run_it_just_did(
 
     asked = {}
 
-    def fake_gate(ei, rnd, spec_dir):
-        asked["spec_dir"] = spec_dir
+    def fake_gate(ei, rnd, ei_spec, rnd_spec):
+        asked["specs"] = (ei_spec, rnd_spec)
         asked["arms"] = (ei["strategy"], rnd["strategy"])
         return [{"finding": "unscorable_fraction", "arm": "ei"}]
 
@@ -225,6 +225,11 @@ def test_the_demo_asks_the_halt_gate_about_the_run_it_just_did(
     code = run_demo.main()
 
     assert asked["arms"] == ("ei", "random"), "both arms reach the gate"
+    # Each arm's OWN declaration reaches the gate: the demo handed it only
+    # the random folder, so an arm declaring a stricter limit was judged by
+    # the other arm's thresholds and could exceed its own and still pass.
+    assert asked["specs"] == (tmp_path / "campaign_ei",
+                              tmp_path / "campaign_random"), asked["specs"]
     assert code == 3, "a halt finding must not exit as a clean comparison"
     report = json.loads((tmp_path / "demo_result.json").read_text())
     assert report["halt_findings"], "the finding belongs in the report"
@@ -248,7 +253,7 @@ def test_control_a_clean_comparison_still_reports_its_verdict(
             "observations": {"A": {"value": 5.2}},
             "failure_table": {}})
     monkeypatch.setattr(run_demo, "comparison_halt_findings",
-                        lambda ei, rnd, spec_dir: [])
+                        lambda ei, rnd, ei_spec, rnd_spec: [])
     monkeypatch.setattr(sys, "argv", ["run_demo.py", str(tmp_path)])
 
     assert run_demo.main() == 0
