@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     lazily, after the failure is known not to have happened at import time,
     so this wrapper adds nothing to a healthy start.
     """
+    from . import native_windows
+    native_windows.printable_output()
     try:
         from .cli import main as _main
         return _main(argv)

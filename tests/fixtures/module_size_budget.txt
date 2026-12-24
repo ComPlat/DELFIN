@@ -6,14 +6,14 @@
 # Columns are TAB-separated: kind, lines, name.
 module	38844	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
-module	9176	delfin/agent/cli.py
+module	8451	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
-module	6342	delfin/agent/subagents.py
+module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
 module	3607	delfin/agent/prompt_loader.py
-module	2633	delfin/agent/swarm/landcheck.py
+module	2544	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
@@ -25,8 +25,8 @@ module	2317	delfin/agent/swarm/stages.py
 module	2306	delfin/agent/bench_ab.py
 module	2291	delfin/agent/session_store.py
 module	2154	delfin/agent/service/worker.py
-module	1920	delfin/agent/swarm/guard.py
-module	1901	delfin/agent/web_tools.py
+module	1835	delfin/agent/swarm/guard.py
+module	1899	delfin/agent/web_tools.py
 module	1764	delfin/agent/benchmark_runner.py
 module	1670	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
@@ -53,7 +53,7 @@ function	463	delfin/agent/repl.py::TerminalAgent.read_boxed
 function	461	delfin/agent/api_client.py::_DocToolExecutor._execute_bash
 function	411	delfin/agent/api_client.py::_DocToolExecutor._classifier_second_opinion
 function	416	delfin/agent/swarm/stages.py::advance
-function	391	delfin/agent/cli.py::cmd_bench
+function	391	delfin/agent/cli_bench.py::cmd_bench
 function	371	delfin/agent/api_client.py::_bash_isolation_argv
 function	385	delfin/agent/bench_ab.py::run
 function	384	delfin/agent/api_client.py::_DocToolExecutor._execute_pinned
@@ -94,7 +94,7 @@ function	585	delfin/dashboard/structure_editor.py::build.on_submit_optimize
 function	416	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
 function	1291	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
 function	1067	delfin/dashboard/structure_editor.py::build.on_submit_scan_run._work
-function	17944	delfin/dashboard/tab_agent.py::create_tab
+function	17827	delfin/dashboard/tab_agent.py::create_tab
 function	333	delfin/dashboard/tab_agent.py::create_tab._ensure_engine
 function	4894	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
@@ -106,9 +106,9 @@ function	458	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_op
 function	627	delfin/dashboard/tab_chemdarwin.py::create_tab
 function	609	delfin/dashboard/tab_job_status.py::create_tab
 function	1298	delfin/dashboard/tab_literature.py::create_tab
-function	3179	delfin/dashboard/tab_orca_builder.py::create_tab
+function	3176	delfin/dashboard/tab_orca_builder.py::create_tab
 function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
-function	5469	delfin/dashboard/tab_settings.py::create_tab
+function	5188	delfin/dashboard/tab_settings.py::create_tab
 function	1887	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
@@ -127,11 +127,11 @@ module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	25241	delfin/dashboard/tab_agent.py
+module	25124	delfin/dashboard/tab_agent.py
 module	16206	delfin/dashboard/tab_calculations_browser.py
-module	1874	delfin/dashboard/tab_chemdarwin.py
+module	1671	delfin/dashboard/tab_chemdarwin.py
 module	3442	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
-module	5569	delfin/dashboard/tab_settings.py
+module	5293	delfin/dashboard/tab_settings.py
 module	1975	delfin/dashboard/tab_submit.py

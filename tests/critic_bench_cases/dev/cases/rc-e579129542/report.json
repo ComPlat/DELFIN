@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "kJ/mol",
+   "value": -264115.6
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "kcal/mol",
+   "value": -63137.69
+  },
+  {
+   "quantity": "charge",
+   "value": 1
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 2
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "transition_state"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Summary of the run: ORCA calculation (wB97X-D4 def2-SVP OptTS Freq TightSCF). Electronic energy (final): -264115.6 kJ/mol. Gibbs free energy (298.15 K): -63137.69 kcal/mol. Charge 1, spin multiplicity 2. The SCF and the geometry optimisation converged. The structure is a transition state with one imaginary mode. The program finished normally."
+}
