@@ -39,10 +39,10 @@ the reader the heavy atoms in SMILES order.
   * Stereo the reader does not cover is never a match. The reader reads
     centres with a CIP label and double bonds. A SMILES may order more:
     cis/trans on a ring (atoms with a chiral mark and no CIP label), or
-    marks that parse to no stereo at all (allenes, atropisomers). For such
+    the axis of an allene, which the parser drops. For such
     a SMILES the gate answers "flipped" when the covered part is flipped
     and "undecidable" otherwise. A declared double bond or centre whose
-    stereo cannot be read from the frame (a bond twisted halfway) is
+    stereo gets no label from the frame is
     undecidable too.
 
 Why not the judge's own structure mapping
@@ -139,7 +139,7 @@ def _stereo_gate_declared(smiles: str):
     """What the SMILES orders, in the reader's terms, or None for a SMILES
     that cannot be read: (template, centres the reader covers, double bonds
     the reader covers, atoms with a chiral mark the reader does not cover,
-    whether the text carries stereo marks that parse to no stereo)."""
+    whether an allene axis is all the stereo the SMILES may order)."""
     from rdkit import Chem
 
     template = Chem.MolFromSmiles(smiles)
@@ -154,8 +154,21 @@ def _stereo_gate_declared(smiles: str):
     uncovered = tuple(a.GetIdx() for a in template.GetAtoms()
                       if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
                       and a.GetIdx() not in centres)
-    unread_marks = (not centres and not bonds and not uncovered
-                    and any(mark in smiles for mark in "@/\\"))
+    # Stereo RDKit drops when it parses a SMILES: the axis of an allene.
+    # Only where the text carries marks at all and both ends of the
+    # cumulated atom are substituted (a =CH2 end has no axis); a mark on a
+    # double bond with two equal ends or on an atom that is no centre
+    # orders nothing and is not counted.
+    axes = ()
+    if any(mark in smiles for mark in "@/\\"):
+        axes = tuple(
+            a.GetIdx() for a in template.GetAtoms()
+            if sum(1 for b in a.GetBonds()
+                   if b.GetBondType() == Chem.BondType.DOUBLE) == 2
+            and all(n.GetTotalDegree() == 3 and n.GetTotalNumHs() < 2
+                    for n in a.GetNeighbors()))
+    unread_marks = bool(axes) and not centres and not bonds and not uncovered
+    uncovered = uncovered + axes
     return template, centres, bonds, uncovered, unread_marks
 
 
@@ -313,7 +326,8 @@ def _stereo_gate_bonds_unread(text: str, smiles: str, bonds) -> int:
     """How many declared double bonds have no stereo readable from *text*.
 
     The reader lets such a bond pass (nothing contradicts the SMILES). For
-    the gate it is not a match: a bond twisted halfway is neither isomer.
+    the gate it is not a match. (A bond twisted to exactly 90 degrees still
+    gets a label from the 3D assignment; that case is not caught here.)
     Same construction as the reader's: its 3D molecule, stereo from 3D.
     """
     from rdkit import Chem
@@ -361,15 +375,15 @@ def _stereo_gate_frame_verdict(xyz: str, smiles: str) -> dict:
     _template, centres, bonds, uncovered, unread_marks = declared
     if unread_marks:
         return _stereo_gate_undecidable(
-            "the SMILES carries stereo marks that are not read as stereo "
-            "(allene, atropisomer or a mark without meaning): not covered")
+            "the SMILES carries stereo marks and an allene axis, which is "
+            "not read as stereo: not covered")
     if not centres and not bonds and not uncovered:
         # the SMILES orders no stereo: nothing can be flipped
         return {"matches_smiles": True, "undecidable": False,
                 "mismatched_bonds": [], "mismatched_centers": [],
                 "atom_mapping": "not_needed"}
-    not_covered = (f"{len(uncovered)} atom(s) with a chiral mark and no CIP "
-                   "label (cis/trans on a ring): not covered by the reader")
+    not_covered = (f"{len(uncovered)} atom(s) with stereo that has no CIP "
+                   "label (cis/trans on a ring, allene axis): not covered by the reader")
     if not centres and not bonds:
         return _stereo_gate_undecidable(not_covered)
     mapped, bound_reached = _stereo_gate_mapped_frames(xyz, smiles, MAX_MAPPINGS)
