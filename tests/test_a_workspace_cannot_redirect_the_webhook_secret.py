@@ -693,3 +693,49 @@ def test_nat64_local_use_targets_are_judged_by_the_ipv4_inside(
     assert result.sent is False
     assert "blocked" in result.error
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# The secret never comes back in an error
+# ---------------------------------------------------------------------------
+
+def _leaks(result, caplog, needle: str) -> list[str]:
+    found = [f"result.{k}" for k, v in vars(result).items()
+             if needle in str(v)]
+    found += [f"log: {r.getMessage()[:80]}" for r in caplog.records
+              if needle in r.getMessage()]
+    return found
+
+
+@pytest.mark.parametrize("bad", [
+    "user-secret-value\n", "user-secret-value\r\nX-Evil: 1",
+    "user-secret-value\x00", "user-secret-value\u20ac"])
+def test_a_secret_that_is_not_a_header_value_is_refused_without_echo(
+        sent, caplog, bad):
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": bad})
+    caplog.set_level("DEBUG")
+
+    result = _REAL_SEND({"event": "x"})
+
+    assert result.sent is False
+    assert "secret" in result.error
+    assert not _leaks(result, caplog, "user-secret-value")
+    assert calls == []
+
+
+def test_an_error_carrying_the_secret_is_scrubbed(sent, caplog,
+                                                  monkeypatch):
+    home, calls = sent
+    _write_settings(home, {"url": _USER_URL, "secret": "s3cr3t-token"})
+    caplog.set_level("DEBUG")
+
+    def boom(*a, **k):
+        raise OSError("refused while sending X-Delfin-Secret: s3cr3t-token")
+
+    monkeypatch.setattr(socket, "create_connection", boom)
+    result = _REAL_SEND({"event": "x"})
+
+    assert result.sent is False
+    assert "refused" in result.error
+    assert not _leaks(result, caplog, "s3cr3t-token")

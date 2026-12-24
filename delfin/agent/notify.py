@@ -513,6 +513,36 @@ def send_remote_trigger(
     # caller passes explicitly.
     secret = override_secret or (
         str(cfg.get("secret", "")) if url == configured_url else "")
+    if secret and not _is_header_value(secret):
+        # Named, never shown: the value is the credential.
+        return TriggerResult(
+            sent=False, error="remoteTrigger secret contains characters "
+                              "not allowed in an HTTP header value")
+    result = _send(url, secret, payload)
+    result.error = _scrub(result.error, secret)
+    return result
+
+
+def _is_header_value(value: str) -> bool:
+    """Visible ASCII, space and tab only: no line break that would end
+    the header (or start another), no NUL, nothing outside latin-1."""
+    return all(c in "\t " or "!" <= c <= "~" for c in value)
+
+
+def _scrub(text: str, secret: str) -> str:
+    """*text* with every spelling of *secret* an exception might carry
+    (as is, ``repr`` of the str, ``repr`` of its bytes) replaced."""
+    if not secret or not text:
+        return text
+    variants = {secret, repr(secret)[1:-1],
+                repr(secret.encode("utf-8", "backslashreplace"))[2:-1]}
+    for v in sorted(variants, key=len, reverse=True):
+        if v:
+            text = text.replace(v, "[secret]")
+    return text
+
+
+def _send(url: str, secret: str, payload: dict[str, Any]) -> TriggerResult:
     if not url:
         return TriggerResult(sent=False, error="remoteTrigger.url not configured")
     parsed = urllib.parse.urlparse(url)
