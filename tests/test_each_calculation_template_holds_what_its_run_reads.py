@@ -632,6 +632,12 @@ def _submitted_from_the_tab(refs, ctx, calc, job, field):
 
 @pytest.mark.parametrize("calc", sorted(SMALL))
 def test_the_tab_shows_the_short_field_and_sends_the_whole_template(tab, calc):
+    """The short field and the entry's whole template write the same
+    CONTROL.txt and make the same backend call. The CONTROL the entry
+    started from before (the big template, the shipped small text) is a
+    CONTROL of its own and goes out as it stands, so its CONTROL.txt is that
+    text; the backend call is the same, and what the run writes from it is
+    compared above (ORCA / xTB inputs, sbatch, the merged configuration)."""
     refs, ctx = tab
     refs["calculation_widget"].value = calc
     assert refs["control_widget"].value == _short_field(calc)
@@ -640,6 +646,12 @@ def test_the_tab_shows_the_short_field_and_sends_the_whole_template(tab, calc):
         refs, ctx, calc, "whole", submit_form.control_for_the_field(_small(calc)))
     assert sent == before.replace("NAME=whole", "NAME=short")
     assert call == before_call
+    for label, old in _before(calc).items():
+        old_field = re.sub(r"(?m)^method=\[.*\]$", "method=classic",
+                           submit_form.control_for_the_field(old))
+        _old_sent, old_call = _submitted_from_the_tab(
+            refs, ctx, calc, label.replace(" ", "_"), old_field)
+        assert old_call == call, label
     for key in _template_keys(_small(calc)) - {"input_file", "NAME", "SMILES"}:
         assert re.search(rf"(?m)^{key}=", sent), f"{calc}: {key} is not in the job's CONTROL"
 
