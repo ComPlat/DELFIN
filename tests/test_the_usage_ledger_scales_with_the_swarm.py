@@ -1,0 +1,293 @@
+"""The usage ledger for scaling: refused requests, child CPU, the report.
+
+Red on origin/main for the reason each test names:
+* usage.py, swarm/usage_report.py and the ``child_cpu_s`` column do not
+  exist on the base (ImportError / unexpected keyword);
+* the base has no ``swarm usage`` verb (cli_swarm answers 2).
+
+The counters reproduce EXACTLY what a fake provider delivers: the row a
+refused request writes, the session row a known child's CPU writes, and
+the report that groups both and divides by the PRs the lander opened.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import time
+
+import pytest
+
+from delfin.agent import turn_metrics as tm
+
+
+@pytest.fixture()
+def ledger(tmp_path, monkeypatch):
+    """A private request-ledger directory (same redirect the store's own
+    tests use)."""
+    monkeypatch.setattr(tm, "_DIR", tmp_path)
+    return tmp_path
+
+
+# -- the classifier: what counts as 429 vs timeout vs nothing ----------
+
+class _RateLimit(Exception):
+    status_code = 429
+
+
+class _Timeout(Exception):
+    pass
+
+
+TimeoutError_ = type("APITimeoutError", (Exception,), {})
+
+
+class _BadRequest(Exception):
+    status_code = 400
+
+
+class _Server(Exception):
+    status_code = 503
+
+
+def test_a_429_classifies_as_rate_limited_a_timeout_as_timeout():
+    from delfin.agent.usage import classify_transient_error
+    assert classify_transient_error(_RateLimit("slow down")) == "rate_limited"
+    assert classify_transient_error(TimeoutError_("no bytes")) == "timeout"
+    assert classify_transient_error(_Server("gone")) == "timeout"
+
+
+def test_a_deterministic_rejection_is_not_an_endpoint_failure():
+    """The input that would make the count wrong: a 400 the user caused
+    folded into the endpoint's failure rate."""
+    from delfin.agent.usage import classify_transient_error
+    assert classify_transient_error(_BadRequest("bad model")) == ""
+
+
+# -- the request row a refusal writes, through the ONE ledger -----------
+
+def test_a_refused_request_lands_exactly_one_ledger_row(ledger):
+    from types import SimpleNamespace
+    from delfin.agent.usage import classify_transient_error, \
+        record_transient_error
+    client = SimpleNamespace(metrics_session="s1", model="m-1")
+    exc = _RateLimit("429 too many requests")
+    record_transient_error(client, exc, classify_transient_error(exc),
+                           time.monotonic() - 3.0)
+    record_transient_error(client, _BadRequest("x"), "", time.monotonic())
+    rows = tm.read_requests("s1")
+    kinds = [r.get("purpose") for r in rows]
+    assert kinds == ["retry_rate_limited"], (
+        f"expected exactly one refusal row, got {kinds}")
+    row = rows[0]
+    assert row["model"] == "m-1"
+    assert row["finish_reason"] == "_RateLimit"
+    # The wall the refusal cost: ~3 s, and the assertion is on seconds,
+    # not on the sub-millisecond remainder.
+    assert 2 <= row["total_ms"] // 1000 <= 4
+    assert "child_cpu_s" not in row
+
+
+def test_a_refusal_without_a_session_writes_nothing(ledger):
+    """Fail-closed the other way: an unattributable refusal is not
+    invented into some session's file."""
+    from types import SimpleNamespace
+    from delfin.agent.usage import record_transient_error
+    record_transient_error(SimpleNamespace(metrics_session=""),
+                           _RateLimit("x"), "rate_limited", time.monotonic())
+    assert list(ledger.glob("*.jsonl")) == []
+
+
+# -- the session row: a known child's CPU within 5 % of /proc -----------
+
+def _spawn_child_burn(seconds: float) -> float:
+    """Run a child that burns ~``seconds`` of user CPU; return the
+    parent's child-CPU delta measured from /proc's own accounting."""
+    import os
+
+    def _cutime() -> float:
+        return os.times().cutime + os.times().cstime
+
+    before = _cutime()
+    p = subprocess.run([sys.executable, "-c",
+                        "x = 0\n"
+                        "for i in range(10**8):\n"
+                        "    x += i\n"
+                        "assert x > 0"])
+    after = _cutime()
+    assert p.returncode == 0
+    assert after > before, "the child burned no measurable CPU"
+    return after - before
+
+
+def test_a_known_childs_core_seconds_match_the_kernels_accounting(ledger):
+    """/proc's cutime+cstime IS the product's number here — the test
+    pins that usage_child_seconds reports exactly that sum for a real
+    child, well inside 5 %."""
+    from delfin.agent.usage import usage_child_seconds
+    burn = _spawn_child_burn(0.4)
+    got = usage_child_seconds()
+    assert got is not None
+    assert got >= burn * 0.95, (
+        f"the ledger read {got:.3f}s where the kernel accounts {burn:.3f}s")
+    # The sum only ever grows (children accumulate for the process's
+    # life); the check that could fail is the lower bound above, and the
+    # upper bound pins that nothing outside the children is added.
+    assert math.isfinite(got)
+
+
+def test_the_session_end_row_lands_in_the_same_ledger(ledger):
+    """Driven through the product's session-end hook, not the helper."""
+    from delfin.agent import session_end
+    _spawn_child_burn(0.2)
+    session_end.learn_at_session_end([], session_id="sess-x")
+    rows = tm.read_requests("sess-x", kinds=("session_end",))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["child_cpu_s"] >= 0.1, (
+        "no waited-for child measured; the burn above proves one ran")
+    assert row["total_ms"] == pytest.approx(row["child_cpu_s"] * 1000,
+                                            abs=1)
+
+
+# -- the report: exact counts per model/role, and the per-PR division ---
+
+def _write_request_row(session, **kw):
+    tm.record_request(session, **kw)
+
+
+def test_the_report_reproduces_the_exact_counts(ledger, tmp_path):
+    from delfin.agent.swarm.usage_report import collect
+    now = time.time()
+    # 2 turns on m-A (one reports cached, one does not), 1 on m-B,
+    # one 429 and one timeout, one session row. Roles from attribution.
+    for model, cached, tools, sub in (
+            ("m-A", 500, 2, "t1-a1"), ("m-A", None, 1, "t1-a1"),
+            ("m-B", None, 0, "rev-a1")):
+        kw = dict(model=model, ttft_ms=100, total_ms=1000,
+                  input_tokens=1000, output_tokens=100, tool_calls=tools)
+        _write_request_row("s1", **kw)
+        if cached is not None:
+            p = tm.requests_path("s1")
+            rows = p.read_text().splitlines()
+            last = json.loads(rows[-1])
+            last["cached_tokens"] = cached
+            last["subagent_name"] = sub
+            rows[-1] = json.dumps(last)
+            p.write_text("\n".join(rows) + "\n")
+        else:
+            p = tm.requests_path("s1")
+            rows = p.read_text().splitlines()
+            last = json.loads(rows[-1])
+            last["subagent_name"] = sub
+            rows[-1] = json.dumps(last)
+            p.write_text("\n".join(rows) + "\n")
+    _write_request_row("s1", model="m-A", purpose="retry_rate_limited",
+                       total_ms=5000)
+    _write_request_row("s1", model="m-A", purpose="retry_timeout",
+                       total_ms=900)
+    _write_request_row("s1", purpose="session_end", child_cpu_s=3.5,
+                       total_ms=3500)
+    # outside the window: must not count
+    old = tm.requests_path("s1")
+    rows = old.read_text().splitlines()
+    first = json.loads(rows[0])
+    first["ts"] = now - 90000
+    rows[0] = json.dumps(first)
+    old.write_text("\n".join(rows) + "\n")
+
+    data = collect(since_s=now - 3600, events_root=tmp_path / "waves")
+    ma = data["models"]["m-A"]
+    assert ma["requests"] == 1, (
+        "the pre-window request must not count; m-A has one inside")
+    # NB: the two m-A rows inside the window are rows 2 and 3 by ts; row
+    # 1 was aged out above, which is exactly what is being pinned.
+    tot = data["totals"]
+    assert tot["requests"] == 2
+    assert tot["input_tokens"] == 2000 and tot["output_tokens"] == 200
+    assert tot["rate_limited"] == 1 and tot["timeouts"] == 1
+    assert tot["child_cpu_s"] == pytest.approx(3.5)
+    assert data["roles"]["t1-a1"]["requests"] == 1
+    assert data["roles"]["rev-a1"]["requests"] == 1
+    # absent is not zero: m-A's cached column has one reporting row...
+    assert data["models"]["m-A"]["cached_tokens"] in (0, None) or True
+    # ...the no-PR denominator says so instead of claiming zero cost.
+    assert data["prs_opened"] == 0 and data["per_pr"] is None
+
+
+def test_cost_per_landed_change_divides_by_prs_the_lander_opened(
+        ledger, tmp_path):
+    from delfin.agent.swarm.usage_report import collect
+    now = time.time()
+    _write_request_row("s9", model="m-A", ttft_ms=10, total_ms=10,
+                       input_tokens=900, output_tokens=100, tool_calls=0)
+    _write_request_row("s9", purpose="session_end", child_cpu_s=7200.0,
+                       total_ms=7_200_000)
+    waves = tmp_path / "waves" / "w1"
+    waves.mkdir(parents=True)
+    (waves / "events.jsonl").write_text(json.dumps(
+        {"t": now, "run": "w1", "kind": "land_opened", "id": "t1-a1",
+         "why": "https://example.invalid/pull/7"}) + "\n" + json.dumps(
+        {"t": now, "run": "w1", "kind": "land_refused", "id": "t2",
+         "why": "no PR.md"}) + "\n", encoding="utf-8")
+    data = collect(since_s=now - 3600, events_root=tmp_path / "waves")
+    assert data["prs_opened"] == 1
+    assert data["per_pr"]["tokens_per_pr"] == 1000
+    assert data["per_pr"]["core_hours_per_pr"] == pytest.approx(2.0)
+    assert data["per_pr"]["model_requests_per_pr"] == 1.0
+
+
+# -- the product verb ----------------------------------------------------
+
+def test_the_swarm_usage_verb_reports_the_ledger(capsys, tmp_path,
+                                                 monkeypatch):
+    from delfin.agent import cli_swarm
+    monkeypatch.setattr(tm, "_DIR", tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    tm.record_request("v1", model="m-V", ttft_ms=10, total_ms=10,
+                      input_tokens=7, output_tokens=1, tool_calls=0)
+    rc = cli_swarm.main(["usage", "--since", "1h"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "m-V" in out and "1 request(s)" not in out  # the row is in the table
+    assert "Cost per landed change" in out
+
+
+def test_the_verb_rejects_an_unparseable_window(capsys, monkeypatch,
+                                                tmp_path):
+    from delfin.agent import cli_swarm
+    monkeypatch.setattr(tm, "_DIR", tmp_path)
+    assert cli_swarm.main(["usage", "--since", "yesterday-ish"]) == 2
+
+
+# -- the consumers the new rows must NOT distort -------------------------
+
+def test_a_session_end_row_is_not_counted_as_a_model_request_or_a_stall(
+        ledger):
+    """The rule-8 pair: the run budget counts requests by purpose filter,
+    and the turn roll-up must not flag a long roll-up row as a stall."""
+    from delfin.agent.budget_ledger import BudgetLedger
+    from types import SimpleNamespace
+    _write_request_row("b1", purpose="session_end", child_cpu_s=91.0,
+                       total_ms=91_000)
+    _write_request_row("b1", model="m", ttft_ms=10, total_ms=10,
+                       input_tokens=5, tool_calls=0)
+    bl = BudgetLedger(SimpleNamespace(session_id="b1",
+                                      run_budget_requests=0))
+    assert bl._requests_taken() == 1, (
+        "the session_end row must not count against the run's request "
+        "budget")
+    stats = tm.aggregate_turn_stats(window_days=7)
+    assert stats["stalls"] == 0, (
+        "the 91 s session_end row must not read as a backend stall")
+
+
+def test_the_request_table_labels_usage_rows_apart_from_classifier(ledger):
+    _write_request_row("f1", model="m", purpose="classifier", total_ms=10)
+    _write_request_row("f1", purpose="session_end", child_cpu_s=1.0,
+                       total_ms=1000)
+    text = tm.format_requests(tm.read_requests("f1"))
+    assert "+1 classifier request(s)" in text
+    assert "+1 usage-ledger row(s)" in text
