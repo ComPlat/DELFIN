@@ -86,7 +86,6 @@ clone-size	106	delfin/remote_archive.py::remote_mkdir|delfin/remote_archive.py::
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
 clone-size	104	delfin/cluster_bench/tool_workers/mace_convert.py::mace_donor_groups|delfin/common/external_builders.py::_mace_donor_groups
 clone-size	103	delfin/agent/bug_watcher.py::_default_engine_factory|delfin/agent/job_monitor.py::_default_engine_factory
-clone-size	102	delfin/agent/change_journal.py::_atomic_restore|delfin/agent/change_journal.py::_atomic_restore_bytes|delfin/agent/pending_changes.py::_atomic_write_workspace
 clone-size	102	delfin/dashboard/climb.py::pieces_in|delfin/dashboard/structure_editor.py::build._pieces_in
 clone-size	102	delfin/dashboard/tab_calculations_browser.py::create_tab._apply_table_preset_payload|delfin/dashboard/tab_remote_archive.py::create_tab._apply_table_preset_payload
 clone-size	102	delfin/esd_module.py::_populate_fluor_jobs.work|delfin/esd_module.py::_populate_phosp_jobs.work
@@ -137,7 +136,6 @@ clone-size	72	delfin/agent/service/transcript.py::ProtocolTranscript._reasoning_
 clone-size	71	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_parse_complex_mol|delfin/dashboard/tab_chemdarwin.py::_parse_complex_mol
 clone-size	70	delfin/agent/bug_report.py::upload_policy|delfin/agent/bug_watcher.py::send_policy
 clone-size	70	delfin/api.py::extract_loewdin_charges|delfin/api.py::extract_mulliken_charges
-clone-size	69	delfin/agent/change_journal.py::_atomic_write|delfin/agent/change_journal.py::_atomic_write_bytes|delfin/agent/memory_store.py::_atomic_write|delfin/agent/pending_changes.py::_atomic_write|delfin/agent/session_store.py::_atomic_write_text
 clone-size	69	delfin/agent/bug_report.py::resolve_archive_dir|delfin/dashboard/editor_journal.py::resolve_archive_dir
 clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/subreaper.py::_children
 clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
@@ -235,14 +233,7 @@ family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_drop
 family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_resume
 family	json_atomic_write	delfin/agent/swarm/wave.py::_save_state
 family	json_atomic_write	delfin/agent/trust_store.py::write_record
-family	json_atomic_write	delfin/dashboard/reaction_graph.py::save
-family	json_atomic_write	delfin/dashboard/session.py::refresh_record
-family	json_atomic_write	delfin/dashboard/session.py::write_record
 family	json_atomic_write	delfin/lab/store.py::_write_atomic
-family	json_atomic_write	delfin/messenger/store.py::_write
-family	json_atomic_write	delfin/remote/jobs.py::_pending_locked
-family	json_atomic_write	delfin/remote/watch.py::_save
-family	json_atomic_write	delfin/tools/chain_index.py::_rewrite
 family	quote_state_scanner	delfin/agent/api_client.py::_blank_quoted
 family	quote_state_scanner	delfin/agent/api_client.py::_quoted_text_spans
 family	quote_state_scanner	delfin/agent/api_client.py::_rewrite_segments_for_trailer

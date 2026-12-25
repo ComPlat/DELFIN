@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .change_journal import sha256_file, sha256_text
+from . import state_file as _state_file
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024     # per image; larger stages are refused
 MAX_PENDING_PER_SESSION = 200         # un-reviewed queue cap (stage refuses)
@@ -98,25 +99,14 @@ def _set_file_perms(path: Path) -> None:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (temp file + ``os.replace``).
+    """Write ``text`` to ``path`` atomically, through the one keeper
+    (``state_file.write_bytes_atomic``).
 
-    ``newline=""`` disables newline translation so images round-trip
-    byte-exact (same pattern as ``change_journal._atomic_write``)."""
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-        _set_file_perms(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    Encoding here is byte-exact, what the ``newline=""`` this replaced
+    guaranteed (same pattern as ``change_journal._atomic_write``).
+    ``chmod_after`` reproduces the best-effort 0600 on the destination."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode_best_effort=True, chmod_after=0o600)
 
 
 def _atomic_write_workspace(
@@ -124,30 +114,11 @@ def _atomic_write_workspace(
 ) -> None:
     """Atomically write a WORKSPACE file, preserving its current permission
     bits (an approved user file must not silently become 0600 like the
-    internal store files). New files get ``default_mode`` best-effort."""
-    import tempfile
-    mode: Optional[int] = None
-    try:
-        mode = os.stat(path).st_mode & 0o7777
-    except OSError:
-        pass
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".approve.tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        try:
-            os.chmod(tmp, mode if mode is not None else default_mode)
-        except OSError:
-            pass
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    internal store files). New files get ``default_mode`` best-effort --
+    the keeper's ``preserve_mode`` plus *mode* for that second case."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode=default_mode, preserve_mode=True,
+                                   mode_best_effort=True)
 
 
 def _read_journal(session_id: Any) -> list[dict]:
