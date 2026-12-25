@@ -62,6 +62,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from . import file_lock
+
 #: Default for ``agent.endpoint_max_concurrency``. Zero disables the gate.
 DEFAULT_MAX_CONCURRENCY = 16
 
@@ -220,37 +222,11 @@ def _write_state(dirpath: Path, state: dict) -> None:
         pass
 
 
-class _FileLock:
-    """A blocking flock with a deadline, for the state file."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-
-    def __enter__(self) -> "_FileLock":
-        import fcntl
-        self._fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = time.monotonic() + _STATE_LOCK_TIMEOUT_S
-        while True:
-            try:
-                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except OSError as exc:
-                if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN,
-                                     errno.EACCES):
-                    os.close(self._fd)
-                    raise
-                if time.monotonic() >= deadline:
-                    os.close(self._fd)
-                    raise TimeoutError(
-                        f"state lock busy: {self._path}") from None
-                time.sleep(0.02)
-
-    def __exit__(self, *exc) -> None:
-        import fcntl
-        try:
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
-        finally:
-            os.close(self._fd)
+def _FileLock(path: Path) -> file_lock.DeadlineLock:
+    """The state file's lock: :class:`file_lock.DeadlineLock` with this
+    module's deadline, read when the lock is taken (a test or a caller
+    that changes :data:`_STATE_LOCK_TIMEOUT_S` is honoured)."""
+    return file_lock.DeadlineLock(path, _STATE_LOCK_TIMEOUT_S)
 
 
 # ---------------------------------------------------------------------------

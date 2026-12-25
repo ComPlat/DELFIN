@@ -29,13 +29,13 @@ a request -- it fails open, like the endpoint gate itself.
 from __future__ import annotations
 
 import datetime
-import errno
 import json
-import os
 import re
 import time
 from pathlib import Path
 from typing import Optional
+
+from . import file_lock
 
 # The provider defaults the field cases measured: KIT, 2,000 requests per
 # day, reset 00:00 UTC. Settings (``agent.daily_quota``) override per
@@ -155,37 +155,11 @@ def _quota_day(now: float, hour: int, minute: int) -> str:
     return shifted.strftime("%Y-%m-%d")
 
 
-class _FileLock:
-    """A blocking flock with a deadline (same discipline as endpoint_gate's
-    state lock): the counter file is written by several processes."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-
-    def __enter__(self) -> "_FileLock":
-        import fcntl
-        self._fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = time.monotonic() + _STATE_LOCK_TIMEOUT_S
-        while True:
-            try:
-                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except OSError as exc:
-                if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN,
-                                     errno.EACCES):
-                    os.close(self._fd)
-                    raise
-                if time.monotonic() >= deadline:
-                    os.close(self._fd)
-                    raise TimeoutError(f"state lock busy: {self._path}") from None
-                time.sleep(0.02)
-
-    def __exit__(self, *exc) -> None:
-        import fcntl
-        try:
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
-        finally:
-            os.close(self._fd)
+def _FileLock(path: Path) -> file_lock.DeadlineLock:
+    """The counter file's lock (it is written by several processes):
+    :class:`file_lock.DeadlineLock` with this module's deadline, read
+    when the lock is taken."""
+    return file_lock.DeadlineLock(path, _STATE_LOCK_TIMEOUT_S)
 
 
 def _dir_for(key: str) -> Optional[Path]:
