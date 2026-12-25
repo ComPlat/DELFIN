@@ -172,6 +172,106 @@ def _occupier_results_fresh(control_path: Optional[Path], occ_dir: Path) -> bool
 # - _run_occ_workflows (replaced by inline scheduler calls with proper dependency handling)
 
 
+def occupier_stage_outcome(
+    *,
+    failed: Dict[str, str],
+    produced_energies: Dict[str, float],
+    folder_name: str,
+) -> Dict[str, object]:
+    """Classify an OCCUPIER stage's outcome from its FoB scheduler records.
+
+    ``failed`` maps job_id -> "ExceptionClass: message" exactly as the
+    scheduler's ``_mark_failed`` records them
+    (``_mark_failed`` in delfin/workflows/engine/classic.py); ``produced_energies`` maps
+    job_id -> parsed energy for the FoBs that finished.
+
+    A stage whose FoBs produced NO energy is a failed stage: the run must say
+    so and the CLI must exit non-zero (``run_occuper_phase`` returns False). A stage where
+    some FoBs failed but others produced energies stays a successful stage —
+    the choice of the best FoB is the spin selection and is not touched here.
+    """
+    return {
+        "failed": not produced_energies,
+        "failed_jobs": dict(failed),
+        "first_error": next(iter(failed.values()), None),
+    }
+
+
+def write_occupier_failure_line(
+    workspace: Path, folder_name: str, outcome: Dict[str, object]
+) -> None:
+    """Write the stage-failure line the run report carries (DELFIN.txt).
+
+    One line, naming the stage and the first error text, so the report of a
+    run whose ORCA jobs all failed no longer reads as a finished one.
+    """
+    first_error = outcome.get("first_error") or "ORCA execution error"
+    line = f"OCCUPIER stage {folder_name} failed: no FoB finished; first error: {first_error}"
+    logger.error(line)
+    target = Path(workspace) / "DELFIN.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def _occupier_stage_folder(job_id: str) -> Optional[str]:
+    """The OCCUPIER folder a scheduler job id belongs to.
+
+    Job ids are ``{stage_prefix}_fob_{idx}`` (``_create_occupier_fob_jobs`` in delfin/occupier_flat_extraction.py),
+    e.g. ``initial_fob_1`` -> ``initial_OCCUPIER``, ``ox_step_2_fob_3``
+    -> ``ox_step_2_OCCUPIER``. Non-FoB ids (post-processing) and the best
+    selector job ``{prefix}_fob_best``
+    do not carry a stage failure: a selector raising is not a FoB that ran,
+    and naming it as a failed FoB would misreport the stage.
+    """
+    if "_fob_" not in job_id:
+        return None
+    if job_id.endswith("_fob_best"):
+        return None
+    prefix = job_id.split("_fob_", 1)[0]
+    if not prefix:
+        return None
+    return f"{prefix}_OCCUPIER"
+
+
+def _report_occuper_stage_failures(
+    manager: Any, ctx: PipelineContext, config: Dict[str, Any]
+) -> bool:
+    """Classify every failed FoB of a finished OCCUPIER scheduler run and
+    write the report line for it.
+
+    Returns True when at least one stage ended with NO FoB that produced an
+    energy — the caller marks the phase failed so the CLI exits non-zero
+    (``main`` in delfin/cli.py). A stage whose selector still chose a FoB is
+    left as it was: no line is written and the choice of the best FoB (the
+    spin selection) is not touched.
+
+    The energies a FoB produced live in the runtime cache the flat FoB
+    builder keeps per folder (``_occ_results_runtime``, keyed by folder name
+    — delfin/workflows/engine/occupier.py).
+    """
+    runtime_cache = config.setdefault("_occ_results_runtime", {})
+    stage_failures: Dict[str, Dict[str, str]] = {}
+    for job_id, reason in manager.failed_jobs.items():
+        stage_folder = _occupier_stage_folder(job_id)
+        if stage_folder:
+            stage_failures.setdefault(stage_folder, {})[job_id] = reason
+
+    stage_failed = False
+    workspace = ctx.control_file_path.parent
+    for stage_folder, failures in stage_failures.items():
+        produced_energies = runtime_cache.get(stage_folder) or {}
+        outcome = occupier_stage_outcome(
+            failed=failures,
+            produced_energies=produced_energies,
+            folder_name=stage_folder,
+        )
+        if outcome["failed"]:
+            stage_failed = True
+            write_occupier_failure_line(workspace, stage_folder, outcome)
+    return stage_failed
+
+
 def run_occuper_phase(ctx: PipelineContext) -> bool:
     """Execute OCCUPIER-specific preparation and post-processing."""
 
@@ -274,6 +374,8 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 
                     if manager.failed_jobs:
                         logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
                 finally:
                     manager.shutdown()
 
@@ -309,6 +411,8 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 
                     if manager.failed_jobs:
                         logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
                 finally:
                     manager.shutdown()
 
@@ -410,6 +514,8 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 
                         if manager.failed_jobs:
                             logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                            if _report_occuper_stage_failures(manager, ctx, config):
+                                ctx.extra["occuper_stage_failed"] = True
                     finally:
                         manager.shutdown()
 
@@ -524,6 +630,14 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                 return False
     elif used_combined:
         logger.info("[pipeline] Skipping separate post-processing (already done in combined mode)")
+
+    if ctx.extra.get("occuper_stage_failed"):
+        # A stage ended with NO FoB that produced an energy: the run does not
+        # have a result. Returning False reaches the CLI's non-zero exit
+        # (``main`` in delfin/cli.py) and skips the stages that need the OCCUPIER
+        # result; the failure line is already in DELFIN.txt.
+        logger.error("OCCUPIER stage failed: no FoB finished; skipping dependent stages")
+        return False
 
     return True
 
