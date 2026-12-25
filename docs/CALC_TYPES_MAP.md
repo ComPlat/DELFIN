@@ -96,13 +96,24 @@ only that block plus `start.txt`, binaries stubbed (see the test file).
 
 - Phase reads: `delfin/cli.py:2318` (gate
   `stability_constant=yes`, forced `calc_initial=yes` at cli.py:2205) →
-  `delfin/stability_constant.py:1166 run_stability_constant_phase`.
+  `delfin/stability_constant.py:1407 run_stability_constant_phase`.
   (Gate line refreshed from 2317 after the sanitizer commit shifted the
   block; verified against the shipped cli.py source this wave.)
 - Needs the DFT chain? **Yes.** It runs initial-calculation + FREQ jobs;
   with `calc_initial=no` it forces the initial calculation (cli.py:2205),
   and it embeds into the OCCUPIER scheduler
   (`stability_constant_embedded_complete`, cli.py:2319).
+- Reaction mode (`thermodynamics_mode=reaction`): every species of
+  `thermodynamics_reaction` is its own job. The charge is read from the
+  formal charges of its SMILES; the spin is chosen per species inside the
+  braces (`resolve_reaction_species_spin` in `delfin/stability_constant.py`):
+  `{SMILES|m=3}` by hand, `{SMILES|occ=yes}` by an OCCUPIER run (folder
+  `species_OCCUPIER`, also without a metal), `{SMILES|m=1|bs=1,1}` with
+  broken symmetry. Without options: metal -> OCCUPIER, no metal -> m=1.
+  Example, high-spin complex + O2 >>> peroxo adduct:
+  `{[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}`.
+  A radical without an option, a multiplicity of the wrong parity, `m=`
+  with `occ=yes` and an unknown option stop the validator before the run.
 
 ## Summary table
 
@@ -115,7 +126,7 @@ only that block plus `start.txt`, binaries stubbed (see the test file).
 | TDDFT Settings | esd_input_generator.py + config.py:103 | yes (ESD inputs) | — |
 | deltaSCF Settings | esd_input_generator.py:862,1297 | yes (ESD inputs) | — |
 | CO2 coordination | cli.py:1061, 859, 1591 | yes — FULL OCCUPIER chain | CO2 block |
-| Thermodynamics | cli.py:2318 → stability_constant.py:1166 | yes (initial+FREQ) | calc_initial |
+| Thermodynamics | cli.py:2318 → stability_constant.py:1407 | yes (initial+FREQ) | calc_initial |
 
 Conclusion for STEP 2: hyperpol_xTB and tadf_xTB are the independent
 blocks (own dropdown entries + own small templates); CO2 gets its own
