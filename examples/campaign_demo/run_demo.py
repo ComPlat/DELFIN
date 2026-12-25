@@ -46,6 +46,63 @@ def _run_strategy(work_root: Path, strategy: str) -> dict:
     return summary
 
 
+def arm_failure_table(summary: dict):
+    """Re-read one arm's failure table from its run summary.
+
+    Revalidates the bookkeeping identity (requested = success + skipped
+    + failed + unlaunched) on the way in: a stored table that no longer
+    adds up raises instead of being trusted.
+    """
+    from delfin.agent.campaign_failures import table_from_dict
+    return table_from_dict(summary["failure_table"])
+
+
+def comparison_halt_findings(ei: dict, rnd: dict, ei_spec: Path,
+                             rnd_spec: Path) -> list:
+    """The stop-and-investigate gate's verdict for the two-arm demo.
+
+    Each strategy folder's CAMPAIGN.json declares its OWN thresholds
+    (``halt_thresholds``; operational, not scientific), so each arm is
+    checked against the limits it declared: reading one folder's block
+    and applying it to both arms let the arm with the stricter
+    declaration exceed its own limit and still pass, which is the one
+    thing a pre-declared gate exists to prevent.
+
+    The between-arm difference is a statement about the PAIR, so it is
+    checked once against the stricter of the two declarations — if one
+    arm lost far more candidates to infrastructure than the other, the
+    EI-vs-random verdict is not about the acquisition at all.
+    """
+    import json
+    from delfin.agent.campaign_failures import (
+        HaltThresholds, halt_findings)
+
+    def _declared(spec: Path) -> HaltThresholds:
+        return HaltThresholds.from_manifest(
+            json.loads((spec / "CAMPAIGN.json").read_text()).get(
+                "halt_thresholds"))
+
+    ei_limits = _declared(Path(ei_spec))
+    rnd_limits = _declared(Path(rnd_spec))
+    ei_table = arm_failure_table(ei)
+    rnd_table = arm_failure_table(rnd)
+    findings = list(halt_findings([ei_table], ei_limits))
+    findings += list(halt_findings([rnd_table], rnd_limits))
+    # The strictest declaration of the pair for the between-arm check: a
+    # smaller difference limit and a smaller population bar both mean
+    # "check more", and the pair is held to whichever arm asked for more.
+    strict = HaltThresholds(
+        max_unscorable_fraction=min(ei_limits.max_unscorable_fraction,
+                                    rnd_limits.max_unscorable_fraction),
+        max_arm_difference=min(ei_limits.max_arm_difference,
+                               rnd_limits.max_arm_difference),
+        min_population=min(ei_limits.min_population,
+                           rnd_limits.min_population))
+    findings += [f for f in halt_findings([ei_table, rnd_table], strict)
+                 if f.get("threshold") == "max_arm_difference"]
+    return findings
+
+
 def main() -> int:
     work_root = Path(sys.argv[1] if len(sys.argv) > 1
                      else Path(__file__).resolve().parent).resolve()
@@ -117,10 +174,25 @@ def main() -> int:
                            "indicative, not proof"),
         },
     }
+    # The stop-and-investigate gate, on the run that just happened. It was
+    # defined and only ever called from a test, so a real two-arm demo
+    # never asked whether its comparison was about the acquisition at all:
+    # an arm that lost most of its candidates to infrastructure would have
+    # been reported as a verdict. A finding does not rewrite the numbers --
+    # it says they must not be read as a comparison yet, and the exit code
+    # says so too.
+    findings = comparison_halt_findings(ei, rnd,
+                                        work_root / "campaign_ei",
+                                        work_root / "campaign_random")
+    report["halt_findings"] = findings
+    if findings:
+        report["verdict"] = ("halted for investigation: "
+                             + "; ".join(str(f.get("finding", f))
+                                         for f in findings))
     out = work_root / "demo_result.json"
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
-    return 0
+    return 3 if findings else 0
 
 
 if __name__ == "__main__":
