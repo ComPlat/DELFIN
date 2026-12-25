@@ -88,6 +88,7 @@ PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
+from . import gate_ratchet  # noqa: E402  (gate values only get stricter)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -139,6 +140,13 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
+    # What a member may claim and do (spec scope, roles, modes), how a bundle
+    # is reviewed and when a review blocks, what the swarm proposes, the recall
+    # bar, and the ratchet on their values (``gate_ratchet``): the code that
+    # reads a value is as much the gate as the value.
+    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/review_verdict.py",
+    "delfin/agent/swarm/compose.py", "delfin/agent/swarm/weakness.py",
+    "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/gate_ratchet.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``
@@ -425,9 +433,11 @@ def _gate_self_paths() -> tuple[str, ...]:
     is the only route a branch repairing the gate has. Read per branch
     instead. An empty list (or an explicit ``[]`` in the settings) means the
     refusal is off; a malformed value falls back to the default, because
-    "unreadable setting" must not read as "nothing protected".
+    "unreadable setting" must not read as "nothing protected". Read from the
+    person's own file only (``gate_ratchet.person_setting``): a shipped default
+    is code a branch can land, and must not be the off-switch.
     """
-    got = _swarm_settings().get("land_gate_self_paths")
+    got = gate_ratchet.person_setting("land_gate_self_paths")
     if got is None:
         return _GATE_SELF_PATHS
     if isinstance(got, str):
@@ -2482,6 +2492,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         return False, (f"changes {touched[0]}, which is part of the land gate or a "
                        "test that pins it (agent.swarm.land_gate_self_paths: a person "
                        "lands that, not a member branch)")
+    loosened = gate_ratchet.branch_refusal(git, wt, fork, _GATE_SELF_PATHS)
+    if loosened:  # beneath the file refusal: holds when a person switched that off
+        return False, loosened
     shrunk = _foundation_pin_shrunk(wt, base, files)
     if shrunk:
         return False, shrunk
