@@ -714,42 +714,10 @@ _DELFIN_ENV_BEFORE_TEST: dict[str, dict[str, str]] = {}
 # so the session can name them once instead of failing them one at a time.
 _DELFIN_ENV_LEAKS: list[tuple[str, str, str, str]] = []
 
-# The process environment as conftest found it: ``os._Environ``, whose writes
-# reach putenv and so every child started without an explicit ``env``.
-_PROCESS_ENVIRON = os.environ
-
 # Tests after which ``os.environ`` was another object (named once at the end).
+# delfin.opi_environ.reconnect puts the process environment back; OPI's
+# Runner.run is wrapped with it in the product, this catches anything else.
 _ENVIRON_REBOUND: list[str] = []
-
-
-def _reconnect_os_environ() -> bool:
-    """Put the process environment back behind ``os.environ``.
-
-    OPI 2.0.0 runs every ORCA binary (``orca_2json`` included, which an
-    ``Output`` parse starts) under a wrapper that ends by assigning
-    ``os.environ`` the copy it took on entry, a plain dict. From then on
-    ``monkeypatch.setenv`` writes into that dict only, and a child started
-    with ``env=None`` still sees the C environment -- the variable a later
-    test set never reaches it (the stand-in orca_plot of
-    test_orca_plot_is_driven_by_the_menu_of_the_installed_orca.py, after any
-    OPI reader test). The content the dict holds is what the code saw, so it
-    is copied into the real environment, which also drops the ORCA
-    PATH/LD_LIBRARY_PATH prefixes the wrapper left at the C level.
-    """
-    current = os.environ
-    if current is _PROCESS_ENVIRON:
-        return False
-    os.environ = _PROCESS_ENVIRON
-    try:
-        wanted = dict(current)
-    except Exception:  # noqa: BLE001 - not a mapping: keep the process env
-        return True
-    for key in [k for k in _PROCESS_ENVIRON if k not in wanted]:
-        del _PROCESS_ENVIRON[key]
-    for key, value in wanted.items():
-        if isinstance(key, str) and isinstance(value, str) and _PROCESS_ENVIRON.get(key) != value:
-            _PROCESS_ENVIRON[key] = value
-    return True
 
 
 def _delfin_env() -> dict:
@@ -839,10 +807,13 @@ def pytest_runtest_teardown(item, nextitem):
     import os
 
     # ---- os.environ itself -------------------------------------------
-    # Rebound to a plain dict (OPI's ORCA wrapper does this): every later
-    # setenv would stop reaching child processes. Reconnected first, so the
-    # DELFIN_* comparison below reads the environment children get.
-    if _reconnect_os_environ():
+    # Rebound to a plain dict (OPI's ORCA runner did this before delfin
+    # wrapped it, delfin/opi_environ.py), every later setenv would stop
+    # reaching child processes. Reconnected first, so the DELFIN_*
+    # comparison below reads the environment children get.
+    from delfin.opi_environ import reconnect
+
+    if reconnect():
         _ENVIRON_REBOUND.append(item.nodeid)
 
     # ---- DELFIN_* environment ----------------------------------------
@@ -2489,7 +2460,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "=", f"{len(_ENVIRON_REBOUND)} test(s) left os.environ rebound to another object")
         terminalreporter.write_line(
             "Reconnected to the process environment after each, so the run is "
-            "unaffected (OPI's ORCA wrapper restores os.environ as a dict):")
+            "unaffected; a dict in its place stops setenv reaching child processes:")
         for nodeid in _ENVIRON_REBOUND[:40]:
             terminalreporter.write_line(f"  {nodeid}")
     if not _DELFIN_ENV_LEAKS:
