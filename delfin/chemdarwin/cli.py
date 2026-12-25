@@ -1,4 +1,4 @@
-"""``delfin chemdarwin run`` / ``score`` — the package's CLI entry point.
+"""``delfin chemdarwin {run,space,describe,score}`` — the package's CLI entry point.
 
 Reached through ``delfin/cli.py``, which routes ``chemdarwin`` here after
 ``cli.main`` dispatches on the first argument. (Not ``delfin-agent``: that
@@ -18,12 +18,22 @@ the fields). ``score`` takes a reporting-archive directory and optional
 
 The record written here is the package's ``run.json`` — the same schema
 ``tests/test_chemdarwin_conformance.py`` checks.
+
+The second verb, ``space``, builds the mutation space around one or more seed
+MOLECULES instead of searching for a best one: every requested source applied
+to every molecule a strategy hands it, written as ``space.json`` with the
+rule and the parents behind each molecule (see
+``delfin/chemdarwin/space.py``). It scores nothing and builds no oracle, so a
+space costs RDKit time and no measurements. Note that its ``--seed`` is the
+seed MOLECULE while ``run``'s is the RNG seed; ``space`` spells the latter
+``--rng-seed``, and both help texts say so.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -40,6 +50,20 @@ from .campaign import (
 )
 from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
 from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
+from .space import (
+    MAX_MOLECULES_DEFAULT,
+    STRATEGIES,
+    build_space,
+    get_source,
+    get_strategy,
+    source_names,
+    space_record,
+)
+
+#: The molecules the run route starts from when no manifest declares its
+#: own. With --manifest, comparison.initial_candidates replaces these: the
+#: declaration drives the run rather than standing beside it.
+DEFAULT_RUN_SEEDS: tuple[str, ...] = ("CCO", "c1ccccc1", "CC(=O)O", "CCCO")
 
 #: The molecules the run route starts from when no manifest declares its
 #: own. With --manifest, comparison.initial_candidates replaces these: the
@@ -132,7 +156,81 @@ def build_parser() -> argparse.ArgumentParser:
                             "refuses")
     score.add_argument("--out", default=None,
                        help="optional path the scorecard JSON is written to")
+    space = sub.add_parser(
+        "space", help="build the mutation space around a seed molecule")
+    # This verb's --seed is the MOLECULE, not the RNG seed: a space is
+    # defined by what it grows from, and the run verb's --seed has no
+    # meaning here. The RNG seed is --rng-seed, and the help says so where
+    # a person reading one verb's help would otherwise carry the other's
+    # meaning across.
+    space.add_argument("--seed", action="append", required=True,
+                       metavar="SMILES",
+                       help="a seed MOLECULE as SMILES (repeatable); the "
+                            "RNG seed of this verb is --rng-seed")
+    space.add_argument("--source", action="append", required=True,
+                       metavar="NAME",
+                       help="a space source (repeatable). Available: "
+                            + ", ".join(source_names()))
+    space.add_argument("--strategy", default="exhaustive",
+                       choices=sorted(STRATEGIES),
+                       help="which molecules each round expands "
+                            "(default exhaustive)")
+    space.add_argument("--depth", type=int, default=1,
+                       help="how many rounds to grow; 1 is the seeds' "
+                            "immediate neighbourhood (default 1)")
+    space.add_argument("--max-molecules", type=int,
+                       default=MAX_MOLECULES_DEFAULT,
+                       help=f"hard cap on molecules; reaching it stops the "
+                            f"build and is recorded as the reason "
+                            f"(default {MAX_MOLECULES_DEFAULT})")
+    space.add_argument("--rng-seed", type=_seed_value, default=1,
+                       help="the RNG seed handed to every source "
+                            "(default 1)")
+    space.add_argument("--out", required=True,
+                       help="directory space.json is written to")
     return parser
+
+
+def _space_cli(args, parser: argparse.ArgumentParser) -> int:
+    """``delfin chemdarwin space``: build the space, write space.json.
+
+    Nothing is scored here and no oracle is built: a space costs RDKit time,
+    not evaluations, and keeping the two apart is what lets a person look at
+    what is reachable before deciding what is worth measuring.
+    """
+    try:
+        # Sorted and de-duplicated: a source named twice would be counted
+        # twice in the record, and the record is what the comparison between
+        # methods is read from.
+        sources = [get_source(name) for name in sorted(set(args.source))]
+        strategy = get_strategy(args.strategy)
+        space = build_space(args.seed, sources, strategy, depth=args.depth,
+                            max_molecules=args.max_molecules,
+                            rng=random.Random(args.rng_seed))
+    except (KeyError, ValueError) as exc:
+        # An unknown source or strategy, an unreadable seed, or a source
+        # that needs data it was not given: all argument mistakes, answered
+        # by the command line (exit 2) rather than by a traceback.
+        parser.error(exc.args[0] if exc.args else str(exc))
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    record = space_record(space, {
+        "seeds": list(space.seeds),
+        "sources": [s.name for s in sources],
+        "strategy": strategy.name,
+        "depth": args.depth,
+        "max_molecules": args.max_molecules,
+        "rng_seed": args.rng_seed,
+    })
+    path = out_dir / "space.json"
+    # Sorted keys and no timestamp, like the run record: the same definition
+    # twice is the same bytes.
+    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+    print(f"chemdarwin space written: {path} "
+          f"({record['counts']['molecules']} molecules, "
+          f"stopped: {record['stopped']})")
+    return 0
 
 
 def run_cli(argv: list[str]) -> int:
@@ -143,6 +241,8 @@ def run_cli(argv: list[str]) -> int:
         return _score_cli(parser, args)
     if args.subcommand == "describe":
         return _describe_cli(args)
+    if args.subcommand == "space":
+        return _space_cli(args, parser)
     # The manifest is loaded and validated BEFORE anything is created or
     # built: an incomplete or corrupt manifest refuses with exit 4 and
     # names every missing field, and the refusal leaves no directory and no
