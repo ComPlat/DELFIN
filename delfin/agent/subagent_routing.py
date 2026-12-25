@@ -22,8 +22,17 @@ is recognisable by. Nothing reads a file or calls a model.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from . import german as _de
+
+if TYPE_CHECKING:  # pragma: no cover
+    # Annotation-only: _cue_weights takes the registry the entry points
+    # that stayed behind pass it. The class stays where it is; importing
+    # it here would be the import-time cycle the ratchet refuses, and
+    # ``if TYPE_CHECKING`` never runs (delfin/agent/dev_map.py counts it
+    # deferred, subagents.py:148 is the same idiom).
+    from .subagents import SubagentPreset
 
 #: Where a cue ends: the first sentence end, em/en-dash clause or
 #: semicolon. A preset's ``description`` is written for the reader of
