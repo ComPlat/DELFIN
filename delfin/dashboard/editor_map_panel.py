@@ -88,12 +88,16 @@ class MapPanel:
             "<i>Two coordinates armed: set the scan (cog) to 'walk the value' "
             'to map them.</i>', layout=widgets.Layout(display='none'))
         self.caption = widgets.HTML()
+        # The grid joins the panel when it has cells: an empty grid is no box
+        # to the layout and would stand as a zero-size control at the row's end.
         self.grid = widgets.GridBox()
+        self.holder = widgets.VBox([], layout=widgets.Layout(
+            max_width='100%', overflow_x='auto', flex_flow='column wrap'))
         self.close = widgets.Button(description='Hide the map', icon='times',
                                     layout=widgets.Layout(width='120px'))
         self.panel = widgets.VBox(
             [widgets.HBox([self.caption, self.close],
-                          layout=widgets.Layout(flex_flow='row wrap')), self.grid],
+                          layout=widgets.Layout(flex_flow='row wrap')), self.holder],
             layout=widgets.Layout(width='100%', display='none',
                                   flex_flow='column wrap'))
         self.cells: Dict[tuple, widgets.Button] = {}
@@ -246,6 +250,7 @@ class MapPanel:
                 self.cells[(i, j)] = self._button(i, j)
                 children.append(self.cells[(i, j)])
         self.grid.children = children
+        self.holder.children = [self.grid]
         self.grid.layout = widgets.Layout(
             grid_template_columns=f'60px repeat({len(values[1])}, 56px)',
             grid_gap='2px')
