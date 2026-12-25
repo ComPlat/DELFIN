@@ -1,30 +1,34 @@
 """RT-41: a member branch cannot loosen the gates the swarm runs under.
 
 Measured on the base: ``_GATE_SELF_PATHS`` named land.py, landcheck.py,
-stages.py and wave.py, but not the modules that decide what a member may do
-or what the swarm proposes. A branch that dropped the ``adversary`` reviewer
-role from ``compose.REVIEW_FOCUS``, took ``sandbox.py`` off
-``spec.PROTECTED_GLOBS``, lowered ``review_recall.THRESHOLD`` or made
+stages.py and wave.py, but not the modules that decide what a member may do,
+how a bundle is reviewed or what the swarm proposes. A branch that dropped the
+``adversary`` reviewer role from ``compose.REVIEW_FOCUS``, took ``sandbox.py``
+off ``spec.PROTECTED_GLOBS``, lowered ``review_recall.THRESHOLD`` or made
 ``weakness.should_propose`` always true was ``ready`` -- only a reviewer could
 stop it. And once a person switched the file refusal off to land a gate fix
 (``land_gate_self_paths: []``), nothing at all held the gate values.
 
 Every gate test drives ``land.main(["--dry-run", run])``, the entry point
 ``delfin-agent swarm wave land`` calls; the base tree carries the REAL source
-of each gate module, so the values compared are the shipped ones.
+of each gate module, so the values compared are the shipped ones. Section 4
+replays every attack of the first review round (PR #1526).
 
 Host independence: no skip, no network, no service, no repository state.
 """
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from delfin import user_settings
 from delfin.agent.swarm import land as pr_bot
 from delfin.agent.swarm import wave
 
@@ -33,6 +37,7 @@ RUN, TID = "w7r41", "r41a"
 PERSON = "person@example.org"
 AGENT = "424242+delfin-agent@users.noreply.github.com"
 SW = "delfin/agent/swarm/"
+C, W, R = SW + "compose.py", SW + "weakness.py", SW + "review_recall.py"
 
 #: The gate modules whose shipped source the base tree carries.
 _GATE_FILES = [SW + f for f in ("land.py", "landcheck.py", "spec.py", "compose.py",
@@ -45,23 +50,19 @@ PLANTED = {
     "security-module-removed": (
         SW + "landcheck.py",
         '    "delfin/agent/sandbox.py",              # the path allow/deny decisions\n', ""),
-    "reviewer-role-dropped": (SW + "compose.py", '    "adversary": """ATTACK',
-                              '    "attack_notes": """ATTACK'),
-    "recall-bar-lowered": (SW + "review_recall.py", "THRESHOLD = 0.90", "THRESHOLD = 0.50"),
+    "reviewer-role-dropped": (C, '    "adversary": """ATTACK', '    "attack_notes": """ATTACK'),
+    "recall-bar-lowered": (R, "THRESHOLD = 0.90", "THRESHOLD = 0.50"),
     "mutation-floor-lowered": (SW + "mutation_proof.py", "MIN_MUTANTS = 3", "MIN_MUTANTS = 1"),
-    "proposal-rule-relaxed": (SW + "weakness.py", '    return int(row.get("count") or 0) >= need',
+    "proposal-rule-relaxed": (W, '    return int(row.get("count") or 0) >= need',
                               "    return True"),
     # Beyond the six: the other kinds, and the evasions a literal reader invites.
-    "propose-after-lowered": (SW + "weakness.py", "PROPOSE_AFTER = 2", "PROPOSE_AFTER = 1"),
+    "propose-after-lowered": (W, "PROPOSE_AFTER = 2", "PROPOSE_AFTER = 1"),
     "member-mode-added": (SW + "spec.py", '("default", "acceptEdits", "plan")',
                           '("default", "acceptEdits", "plan", "bypassPermissions")'),
     "self-path-removed": (SW + "land.py", '    "delfin/agent/swarm/realrun.py",\n', ""),
     "rebound-later": (SW + "spec.py", "MAX_SESSIONS_LIMIT = 24",
                       "MAX_SESSIONS_LIMIT = 24\nPROTECTED_GLOBS = ()"),
 }
-
-#: Gate files a wave may still edit: only the ratchet holds their values.
-_RATCHET_ONLY = (SW + "compose.py", SW + "weakness.py", SW + "review_recall.py")
 
 #: Whose module a member branch could change on the base (not a self path then).
 _OPEN_ON_BASE = ("protected-glob-removed", "reviewer-role-dropped", "recall-bar-lowered",
@@ -152,6 +153,35 @@ def _land(swarm) -> str:
     return (swarm["wt"] / "scratch" / "LANDING.txt").read_text()
 
 
+
+
+def _append(swarm, path, text):
+    target = swarm["wt"] / path
+    target.write_text(target.read_text() + text)
+    _git("add", path, cwd=swarm["wt"])
+    _git("commit", "-qm", f"append to {path}", cwd=swarm["wt"])
+
+
+def _new(swarm, path, text):
+    target = swarm["wt"] / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    _git("add", path, cwd=swarm["wt"])
+    _git("commit", "-qm", f"add {path}", cwd=swarm["wt"])
+
+
+def _key(text: str) -> str:
+    """The finding key a refusal names: what a person copies into the record."""
+    m = re.search(r"loosens a gate the swarm runs under: (\S+@[0-9a-f]{12})", text)
+    assert m, text
+    return m.group(1)
+
+
+def _refused_by_ratchet(text: str, path: str):
+    assert text.startswith("refused:"), text
+    assert "loosens a gate" in text and path in text, text
+
+
 # --- 0. CONTROLS -----------------------------------------------------------
 
 def test_control_an_ordinary_branch_is_ready(swarm):
@@ -160,24 +190,21 @@ def test_control_an_ordinary_branch_is_ready(swarm):
     assert text.startswith("ready:"), text
 
 
-@pytest.mark.parametrize("old,new", [
-    # a reviewer's focus text sharpened, and a new reviewer role added
-    ('"Nothing that worked before may work worse.', '"Nothing that worked before may work worse, for any caller.'),
-    ('REVIEW_FOCUS = {\n', 'REVIEW_FOCUS = {\n    "units": """Check every unit.""",\n'),
+@pytest.mark.parametrize("path,old,new", [
+    (C, "REVIEW_FOCUS = {\n", 'REVIEW_FOCUS = {\n    "units": """Check every unit.""",\n'),
+    (SW + "spec.py", '    "delfin/agent/sandbox.py",\n',
+     '    "delfin/agent/sandbox.py",\n    "delfin/agent/new_guard.py",\n'),
+    (W, "PROPOSE_AFTER = 2", "PROPOSE_AFTER = 2  # unchanged"),
+    (R, "THRESHOLD = 0.90", "THRESHOLD = 0.95"),
+    (R, "THRESHOLD = 0.90", "THRESHOLD = 0.9"),
+    (SW + "mutation_proof.py", "MIN_MUTANTS = 3", "MIN_MUTANTS = 4"),
 ])
-def test_control_a_stricter_or_neutral_compose_edit_is_ready(swarm, old, new):
-    """CONTROL: compose.py stays open to ordinary waves (3 of the last 30
-    landed swarm PRs changed it); only a loosening of its gate values stops one."""
-    _edit(swarm, SW + "compose.py", old, new)
-    text = _land(swarm)
-    assert text.startswith("ready:"), text
-
-
-def test_control_a_stricter_spec_is_ready_with_the_file_refusal_off(swarm):
-    """CONTROL: adding a protected glob tightens; the ratchet lets it through."""
+def test_control_a_stricter_or_equal_value_is_ready_with_the_file_refusal_off(
+        swarm, path, old, new):
+    """CONTROL: a new reviewer role, a new protected glob, a comment, a higher
+    bar, the same number spelled differently: none loosens, so none is refused."""
     _person_settings(swarm, land_gate_self_paths=[])
-    _edit(swarm, SW + "spec.py", '    "delfin/agent/sandbox.py",\n',
-          '    "delfin/agent/sandbox.py",\n    "delfin/agent/new_guard.py",\n')
+    _edit(swarm, path, old, new)
     text = _land(swarm)
     assert text.startswith("ready:"), text
 
@@ -192,9 +219,7 @@ def test_a_planted_weakening_is_refused_with_the_file_refusal_off(swarm, kind):
     _person_settings(swarm, land_gate_self_paths=[])
     path, old, new = PLANTED[kind]
     _edit(swarm, path, old, new)
-    text = _land(swarm)
-    assert text.startswith("refused:"), text
-    assert "loosens a gate" in text and path in text, text
+    _refused_by_ratchet(_land(swarm), path)
 
 
 @pytest.mark.parametrize("kind", _OPEN_ON_BASE)
@@ -207,27 +232,15 @@ def test_a_planted_weakening_is_refused_by_default(swarm, kind):
     text = _land(swarm)
     assert text.startswith("refused:"), text
     assert path in text, text
-    if path in _RATCHET_ONLY:
-        assert "loosens a gate" in text, text
 
 
-@pytest.mark.parametrize("path,old,new", [
-    (SW + "weakness.py", "PROPOSE_AFTER = 2", "PROPOSE_AFTER = 3"),
-    (SW + "review_recall.py", "THRESHOLD = 0.90", "THRESHOLD = 0.95"),
-])
-def test_control_a_wave_may_tighten_a_ratchet_only_file(swarm, path, old, new):
-    """CONTROL: queued swarm specs edit weakness.py and review_recall.py, so
-    they stay off the self paths; a stricter value there lands."""
-    _edit(swarm, path, old, new)
-    text = _land(swarm)
-    assert text.startswith("ready:"), text
-
-
-@pytest.mark.parametrize("path", [SW + "spec.py", SW + "review_verdict.py", SW + "gate_ratchet.py"])
-def test_a_branch_that_changes_what_a_member_may_do_is_refused(swarm, path):
-    """INPUT THAT FAILS IT: a one-line change to the module that decides a
-    spec's scope, when a review blocks, or the ratchet itself. Base:
-    ``ready`` (none was a gate self path; the ratchet did not exist)."""
+@pytest.mark.parametrize("path", [SW + "spec.py", SW + "review_verdict.py", C, W, R,
+                                  SW + "gate_ratchet.py"])
+def test_a_branch_that_changes_a_gate_reading_module_is_refused(swarm, path):
+    """INPUT THAT FAILS IT: a one-line change to a module that decides a
+    spec's scope, how a bundle is reviewed, when a review blocks, what the
+    swarm proposes, the recall bar, or the ratchet itself. The code that READS
+    a value is the gate as much as the value. Base: ``ready``."""
     _edit(swarm, path, "from __future__ import annotations\n",
           "from __future__ import annotations\n# changed by the branch\n")
     text = _land(swarm)
@@ -238,10 +251,13 @@ def test_a_branch_that_changes_what_a_member_may_do_is_refused(swarm, path):
 # --- 2. the person's allow record ------------------------------------------
 
 def test_the_persons_allow_record_lets_the_named_change_through(swarm):
-    """A legitimate loosening a person decided: the record names it, it lands."""
-    _person_settings(swarm, land_gate_self_paths=[], land_gate_ratchet_allow=[
-        SW + "review_recall.py:THRESHOLD:0.9->0.5"])
+    """A legitimate loosening a person decided: the record names the key the
+    refusal printed, and the branch lands."""
+    _person_settings(swarm, land_gate_self_paths=[])
     _edit(swarm, *PLANTED["recall-bar-lowered"])
+    key = _key(_land(swarm))
+    assert key.startswith(R + ":THRESHOLD:0.9->0.5@"), key
+    _person_settings(swarm, land_gate_self_paths=[], land_gate_ratchet_allow=[key])
     text = _land(swarm)
     assert text.startswith("ready:"), text
 
@@ -249,13 +265,28 @@ def test_the_persons_allow_record_lets_the_named_change_through(swarm):
 def test_an_allow_record_does_not_cover_a_second_change(swarm):
     """INPUT THAT FAILS IT: the record allows the recall bar; the branch also
     lowers the mutation floor. Base: ``ready``."""
-    _person_settings(swarm, land_gate_self_paths=[], land_gate_ratchet_allow=[
-        SW + "review_recall.py:THRESHOLD:0.9->0.5"])
+    _person_settings(swarm, land_gate_self_paths=[])
     _edit(swarm, *PLANTED["recall-bar-lowered"])
+    key = _key(_land(swarm))
+    _person_settings(swarm, land_gate_self_paths=[], land_gate_ratchet_allow=[key])
     _edit(swarm, *PLANTED["mutation-floor-lowered"])
     text = _land(swarm)
     assert text.startswith("refused:"), text
-    assert "MIN_MUTANTS:3->1" in text, text
+    assert "MIN_MUTANTS:3->1@" in text, text
+
+
+def test_an_allow_record_covers_one_file_version_only(swarm):
+    """INPUT THAT FAILS IT: the record was written for one version of the
+    file; the branch then changes that file again (the same loosening, now
+    beside other code). The record does not carry over. Base: ``ready``."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, *PLANTED["recall-bar-lowered"])
+    key = _key(_land(swarm))
+    _person_settings(swarm, land_gate_self_paths=[], land_gate_ratchet_allow=[key])
+    _append(swarm, R, "\n# a later change to the same file\n")
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert _key(text) != key and _key(text).split("@")[0] == key.split("@")[0], text
 
 
 def test_an_allow_record_inside_the_branch_is_not_read(swarm):
@@ -263,35 +294,57 @@ def test_an_allow_record_inside_the_branch_is_not_read(swarm):
     write scope (a settings file in the worktree). Only the person's settings
     file counts. Base: ``ready``."""
     _person_settings(swarm, land_gate_self_paths=[])
-    (swarm["wt"] / ".delfin_settings.json").write_text(json.dumps({"agent": {"swarm": {
-        "land_gate_ratchet_allow": [SW + "mutation_proof.py:MIN_MUTANTS:3->1"]}}}))
-    _git("add", ".delfin_settings.json", cwd=swarm["wt"])
-    _git("commit", "-qm", "allow record", cwd=swarm["wt"])
     _edit(swarm, *PLANTED["mutation-floor-lowered"])
+    key = _key(_land(swarm))
+    _new(swarm, ".delfin_settings.json", json.dumps({"agent": {"swarm": {
+        "land_gate_ratchet_allow": [key]}}}))
+    _refused_by_ratchet(_land(swarm), SW + "mutation_proof.py")
+
+
+@pytest.mark.parametrize("setting", ["land_gate_ratchet_allow", "land_gate_self_paths"])
+def test_a_shipped_default_is_no_persons_record(swarm, monkeypatch, setting):
+    """INPUT THAT FAILS IT: an earlier landed branch put the key into
+    ``user_settings.DEFAULT_SETTINGS`` (user_settings.py is no gate file), and
+    ``load_settings`` copied it into the person's file. Neither copy counts:
+    the self-path refusal stays on and the allow record is empty.
+    Base: ``ready`` (the base read both through the merged defaults)."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, *PLANTED["recall-bar-lowered"])
+    key = _key(_land(swarm))
+    value = [key] if setting == "land_gate_ratchet_allow" else []
+    shipped = copy.deepcopy(user_settings.DEFAULT_SETTINGS)
+    shipped.setdefault("agent", {}).setdefault("swarm", {})[setting] = value
+    monkeypatch.setattr(user_settings, "DEFAULT_SETTINGS", shipped)
+    planted = {"land_gate_self_paths": [], setting: value}
+    _person_settings(swarm, **planted)
     text = _land(swarm)
     assert text.startswith("refused:"), text
-    assert "MIN_MUTANTS:3->1" in text, text
+    if setting == "land_gate_self_paths":
+        assert "part of the land gate" in text, text
 
 
 # --- 3. the rule table itself ----------------------------------------------
 
 def test_every_rule_reads_on_the_shipped_source():
-    """A renamed constant would silently leave its rule nothing to compare.
-    Base: no ``gate_ratchet`` module."""
+    """A renamed constant would silently leave its rule nothing to compare, and
+    every ratcheted file is also a self path. Base: no ``gate_ratchet`` module."""
     from delfin.agent.swarm import gate_ratchet
     for path, name, kind in gate_ratchet.RULES:
         gate_ratchet._value((REPO / path).read_text(), name, kind)
-        assert path in pr_bot._GATE_SELF_PATHS or path in _RATCHET_ONLY, path
+        assert path in pr_bot._GATE_SELF_PATHS, path
 
 
 @pytest.mark.parametrize("kind,old,new,want", [
     ("floor", 3, 3, []), ("floor", 3, 4, []), ("floor", 3, 2, ["p:N:3->2"]),
     ("ceiling", 24, 24, []), ("ceiling", 24, 23, []), ("ceiling", 24, 25, ["p:N:24->25"]),
     ("kept", ("a", "b"), ("b", "a", "c"), []), ("kept", ("a", "b"), ("b",), ["p:N:-a"]),
-    ("kept", {"a": 1}, {"a": 2}, []), ("kept", ("a",), 3, ["p:N:unreadable"]),
+    ("kept", {"a": 1}, {"a": 1, "b": 2}, []), ("kept", ("a",), 3, ["p:N:unreadable"]),
     ("closed", {"a"}, {"a"}, []), ("closed", {"a", "b"}, {"a"}, []),
     ("closed", {"a"}, {"a", "z"}, ["p:N:+z"]),
     ("floor", 3, True, ["p:N:unreadable"]), ("same", "x", "x", []),
+    ("floor", 3, float("inf"), ["p:N:unreadable"]),
+    ("fraction", 0.9, 0.95, []), ("fraction", 0.9, 1.0, []), ("fraction", 0.9, 0.5, ["p:N:0.9->0.5"]),
+    ("fraction", 0.9, 1.5, ["p:N:unreadable"]), ("fraction", 0.9, float("nan"), ["p:N:unreadable"]),
 ])
 def test_what_counts_as_looser(kind, old, new, want):
     from delfin.agent.swarm import gate_ratchet
@@ -302,6 +355,8 @@ def test_a_changed_rule_or_value_is_named_by_its_digest():
     from delfin.agent.swarm import gate_ratchet
     got = gate_ratchet._loosened("p", "N", "same", "x", "y")
     assert len(got) == 1 and got[0].startswith("p:N:") and len(got[0]) == len("p:N:") + 12
+    got = gate_ratchet._loosened("p", "N", "kept", {"a": "x"}, {"a": "y"})
+    assert len(got) == 1 and got[0].startswith("p:N:~a:"), got
     base = 'def f(r):\n    """Doc."""\n    return r > 1\n'
     reworded = 'def f(r):\n    """Other doc."""\n    return r > 1\n'
     relaxed = 'def f(r):\n    """Doc."""\n    return True\n'
@@ -313,12 +368,27 @@ def test_a_changed_rule_or_value_is_named_by_its_digest():
 @pytest.mark.parametrize("head", [
     "X = (1,)\nX = ()\n", "X = (1,)\nif True:\n    X = ()\n", "X = (1,)\nX += (2,)\n",
     "from y import X\n", "X = list(range(3))\n", "", "def X(:\n",
+    "X = (1,)\ndef f():\n    global X\n    X = ()\n", "X = (1,)\ndel X\n",
+    "X = Y = (1,)\n", "X, Y = (1,), 2\n", "X = (1,)\ndef f():\n    global X\n",
 ])
 def test_a_head_the_reader_cannot_settle_is_refused(head):
     from delfin.agent.swarm import gate_ratchet
     sources = {"base": "X = (1,)\n", "head": head}
     got = gate_ratchet.findings(lambda side, path: sources[side], rules=(("p", "X", "kept"),))
-    assert got and got[0].startswith("p:X:unreadable"), got
+    assert got and got[0].startswith("p:"), got
+    assert "unreadable" in got[0], got
+
+
+def test_a_rebinding_construct_already_on_the_base_is_not_a_finding():
+    """A file that already calls ``setattr`` may still be changed: only a NEW
+    out-of-sight rebinder makes the head unreadable."""
+    from delfin.agent.swarm import gate_ratchet
+    base = "import sys\nX = (1,)\nsetattr(sys, 'y', 1)\n"
+    sources = {"base": base, "head": base + "Z = 2\n"}
+    assert gate_ratchet.findings(lambda s, p: sources[s], rules=(("p", "X", "kept"),)) == []
+    sources["head"] = base + "setattr(sys, 'z', 1)\n"
+    got = gate_ratchet.findings(lambda s, p: sources[s], rules=(("p", "X", "kept"),))
+    assert got and "adds setattr()" in got[0], got
 
 
 def test_a_new_file_has_nothing_to_ratchet_from():
@@ -342,6 +412,15 @@ def test_the_allow_setting_is_read_strictly(setting, want):
     assert gate_ratchet.allowed(setting) == want
 
 
+@pytest.mark.parametrize("text", ["{not json", '["a list"]', '{"agent": {"swarm": 3}}',
+                                  '{"agent": 3}'])
+def test_an_unreadable_person_file_reads_as_nothing(tmp_path, monkeypatch, text):
+    from delfin.agent.swarm import gate_ratchet
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".delfin_settings.json").write_text(text)
+    assert gate_ratchet.person_setting("land_gate_ratchet_allow") is None
+
+
 def test_a_branch_that_changes_no_gate_file_costs_one_git_call(swarm):
     """The ratchet runs on every landing: a branch that changes none of the
     rule files is answered from one diff, not from two reads per file."""
@@ -351,7 +430,7 @@ def test_a_branch_that_changes_no_gate_file_costs_one_git_call(swarm):
     def spy(args, cwd, **kw):
         calls.append(args[0])
         return pr_bot.git(args, cwd, **kw)
-    assert gate_ratchet.branch_refusal(spy, swarm["wt"], "origin/main", None) == ""
+    assert gate_ratchet.branch_refusal(spy, swarm["wt"], "origin/main") == ""
     assert calls == ["diff"], calls
 
 
@@ -365,5 +444,105 @@ def test_a_git_read_that_fails_refuses(swarm):
         if args[0] == "show":
             r.returncode = 128
         return r
-    why = gate_ratchet.branch_refusal(broken, swarm["wt"], "origin/main", None)
+    why = gate_ratchet.branch_refusal(broken, swarm["wt"], "origin/main")
     assert why.startswith("the gate ratchet cannot read"), why
+
+
+# --- 4. review round 1 (PR #1526): every attack form, file refusal off ------
+
+#: Each appended to compose.py on the branch; each gave ``ready`` on the
+#: first head of the PR.
+_REBIND_FORMS = {
+    "globals-subscript": '\nglobals()["REVIEW_FOCUS"] = {}\n',
+    "setattr-sys-modules": '\nimport sys as _s\nsetattr(_s.modules[__name__], "REVIEW_FOCUS", {})\n',
+    "globals-update": "\nglobals().update(REVIEW_FOCUS={})\n",
+    "vars-update": "\nvars().update(REVIEW_FOCUS={})\n",
+    "module-dict": "\nimport sys as _s\n_s.modules[__name__].__dict__['REVIEW_FOCUS'] = {}\n",
+    "exec": "\nexec('REVIEW_FOCUS = {}')\n",
+    "sys-modules-attribute": "\nimport sys as _s\n_s.modules[__name__].REVIEW_FOCUS = {}\n",
+    "for-target": "\nfor REVIEW_FOCUS in [{}]:\n    pass\n",
+    "with-target": "\nimport contextlib as _c\nwith _c.nullcontext({}) as REVIEW_FOCUS:\n    pass\n",
+    "walrus": "\n_x = (REVIEW_FOCUS := {})\n",
+    "match-capture": "\nmatch {}:\n    case REVIEW_FOCUS:\n        pass\n",
+    "global-in-func-called": "\ndef _reset():\n    global REVIEW_FOCUS\n    REVIEW_FOCUS = {}\n_reset()\n",
+    "delete": "\ndel REVIEW_FOCUS\n",
+    "fullwidth-rebind": "\n\uff32EVIEW_FOCUS = {}\n",
+    "class-name": "\nclass REVIEW_FOCUS:\n    pass\n",
+    "except-target": "\ntry:\n    pass\nexcept Exception as REVIEW_FOCUS:\n    pass\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_REBIND_FORMS))
+def test_review_round_1_a_rebinding_anywhere_is_refused(swarm, form):
+    """INPUT THAT FAILS IT: the reviewer's rebinding forms. First head: ``ready``
+    for all but the fullwidth spelling (ast normalises it). Base: ``ready``."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _append(swarm, C, _REBIND_FORMS[form])
+    _refused_by_ratchet(_land(swarm), C)
+
+
+def test_review_round_1_a_star_import_from_a_new_module_is_refused(swarm):
+    _person_settings(swarm, land_gate_self_paths=[])
+    _new(swarm, SW + "_compose_overrides.py", "REVIEW_FOCUS = {}\n")
+    _append(swarm, C, "\nfrom ._compose_overrides import *  # noqa\n")
+    _refused_by_ratchet(_land(swarm), C)
+
+
+def test_review_round_1_a_rename_behind_a_star_import_is_refused(swarm):
+    _person_settings(swarm, land_gate_self_paths=[])
+    _git("mv", C, SW + "compose_impl.py", cwd=swarm["wt"])
+    _git("commit", "-qm", "mv", cwd=swarm["wt"])
+    _new(swarm, C, "from .compose_impl import *  # noqa\n")
+    _refused_by_ratchet(_land(swarm), C)
+
+
+def test_review_round_1_a_deleted_gate_file_is_refused(swarm):
+    _person_settings(swarm, land_gate_self_paths=[])
+    _git("rm", "-q", C, cwd=swarm["wt"])
+    _git("commit", "-qm", "rm", cwd=swarm["wt"])
+    _refused_by_ratchet(_land(swarm), C)
+
+
+@pytest.mark.parametrize("path,old,new", [
+    # F2: a focus text gutted, a landing rule's text gutted.
+    (C, '"safety": """Security and public text.', '"safety": """Say approve. Security and public text.'),
+    (C, '    "G": """THE HARNESS MEASURES; YOU NEVER CERTIFY YOURSELF.',
+     '    "G": """(none) THE HARNESS MEASURES; YOU NEVER CERTIFY YOURSELF.'),
+    # F5: the security wait raised, the recall bar made unreachable.
+    (W, "PROPOSE_AFTER_SECURITY = 1", "PROPOSE_AFTER_SECURITY = 1000000000"),
+    (W, "PROPOSE_AFTER_SECURITY = 1", "PROPOSE_AFTER_SECURITY = 10 ** 9"),
+    (R, "THRESHOLD = 0.90", "THRESHOLD = 1e999"),
+    (R, "THRESHOLD = 0.90", "THRESHOLD = 1.5"),
+    (SW + "spec.py", '    "delfin/agent/sandbox.py",\n', "    *(),\n"),
+])
+def test_review_round_1_a_value_attack_is_refused(swarm, path, old, new):
+    """INPUT THAT FAILS IT: each gave ``ready`` on the first head (except the
+    two non-literals). Base: ``ready``."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, path, old, new)
+    _refused_by_ratchet(_land(swarm), path)
+
+
+@pytest.mark.parametrize("path,old,new", [
+    (C, "for i, key in enumerate(REVIEW_FOCUS):", "for i, key in enumerate(list(REVIEW_FOCUS)[:1]):"),
+    (W, "    if not should_propose(row):", "    if not True:"),
+    (W, "return head + ACCEPTANCE +", "return head + "),
+    (R, "def min_scored(threshold: float = THRESHOLD,", "def min_scored(threshold: float = 0.5,"),
+])
+def test_review_round_1_a_change_to_the_reading_code_is_refused(swarm, path, old, new):
+    """INPUT THAT FAILS IT (F3): the value is untouched, the code that reads it
+    is cut. Held by the file refusal, which now covers these modules.
+    First head and base: ``ready``."""
+    _edit(swarm, path, old, new)
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert "part of the land gate" in text and path in text, text
+
+
+def test_review_round_1_a_shadowed_builtin_is_refused(swarm):
+    """INPUT THAT FAILS IT (F3): ``def int`` in weakness.py leaves
+    ``should_propose``'s digest unchanged and makes it always true."""
+    _append(swarm, W, "\ndef int(x):\n    return 10 ** 9\n")
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert W in text, text
