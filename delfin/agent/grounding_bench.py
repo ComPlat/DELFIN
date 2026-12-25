@@ -379,15 +379,35 @@ def _print_seeded(rep: dict) -> None:
                  if row["misclassified"] else ""))
 
 
+def _safe_text(s: object, n: int = 120) -> str:
+    """One line, printable, bounded — for anything reaching the terminal.
+
+    The model label, file name and error text come from session files and
+    from OS errors; a recorded session is not trusted input to this
+    terminal. strip_ansi (tool_output_hygiene, the shipped scrubber)
+    removes ESC/OSC sequences; the printable filter kills every other
+    control char — a CR or LF inside a model label would otherwise forge
+    a table row at the operator's terminal.
+    """
+    from .tool_output_hygiene import strip_ansi
+
+    t = strip_ansi(str(s))
+    t = "".join(ch if ch.isprintable() else " " for ch in t)
+    return " ".join(t.split())[:n]
+
+
 def _print_live(rep: dict) -> None:
-    print(f"live sessions: {rep['n_sessions']} over {rep['population']}"
+    safe = _safe_text
+    print(f"live sessions: {rep['n_sessions']} over {safe(rep['population'], 300)}"
           + (f"  ({len(rep['skipped'])} skipped)" if rep["skipped"] else ""))
     for model, agg in sorted(rep["by_model"].items()):
         share = agg["flagged_share"]
-        print(f"  {model:<40} flagged {agg['flagged']:>4}/{agg['claims']:<5}"
+        print(f"  {safe(model):<40} flagged {agg['flagged']:>4}/{agg['claims']:<5}"
               f" = {share if share is None else f'{share:.3f}'}"
               f"  ({agg['sessions']} sessions, {agg['blind']} blind, "
               f"{agg['other_flags']} other flags)")
+    for s in rep["skipped"]:
+        print(f"  skipped {safe(s['session'], 80)}: {safe(s['reason'], 160)}")
 
 
 def configure_parser(p: argparse.ArgumentParser) -> None:
@@ -456,9 +476,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         # fixture, JSONDecodeError, OSError, an engine import that broke)
         # exits 2 and says why — it never prints a partial rate and never
         # returns 0. The guard's own scans swallow and stay quiet; a
-        # MEASUREMENT must not.
-        print(f"grounding bench failed: {type(exc).__name__}: {exc}",
-              file=sys.stderr)
+        # MEASUREMENT must not. The message is scrubbed: a JSON decode
+        # error quotes file content, and that content is not trusted
+        # input to this terminal either.
+        print(f"grounding bench failed: {type(exc).__name__}: "
+              f"{_safe_text(exc, 300)}", file=sys.stderr)
         return 2
     if args.json_out:
         Path(args.json_out).expanduser().write_text(
