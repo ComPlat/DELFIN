@@ -1026,7 +1026,7 @@ def _min_nonbonded_heavy(syms, P) -> float:
 #    affected systems falls from 0.0638 to 0.0512, so the appended frames are measurably
 #    cleaner while nothing in the stock is lost.  The reason the simulation above gave
 #    for 0.70 therefore holds under measurement, not only in the model.
-_IL_CLASH_FACTOR = float(os.environ.get("DELFIN_FFFREE_INTERLIG_PAIR_FACTOR", "0.70"))
+from delfin.manta._crystal_table_slots import _IL_CLASH_FACTOR  # noqa: E402  (variable, slot, 0.70)
 _IL_VDW = {"H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47, "P": 1.80,
            "S": 1.80, "Cl": 1.75, "Br": 1.85, "I": 1.98, "B": 1.92, "Si": 2.10,
            "Se": 1.90, "As": 1.85, "Te": 2.06}

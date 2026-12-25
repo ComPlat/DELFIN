@@ -41,6 +41,10 @@ KCAL_TO_KJ = 4.184
 HARTREE_TO_EV = 27.211386245988
 
 #: Bohr -> Angstrom.  CODATA 2018 (a_0 = 0.529 177 210 903 A).
+#: Cross-checked against ORCA 6.1.1's own units table (manual sec. 10.3:
+#: ``1 a0 = 0.5291772083 A``), which prints coarser, older display values;
+#: CODATA 2018 is the source of record, not a rival definition to split with
+#: the ORCA table.
 #: ORCA prints Cartesian displacements in bohr and geometries in Angstrom;
 #: this was open-coded in delfin/imag.py as well, and a viewer that displaces
 #: a geometry needs the two ends to agree.

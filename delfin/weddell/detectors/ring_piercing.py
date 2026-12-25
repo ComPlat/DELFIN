@@ -105,6 +105,12 @@ _RGN_FLOOR = {
     "dense":  0.990,
     "cage":   0.862,
 }
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_RGN_FLOOR = _ct_table("ring_piercing._RGN_FLOOR", _RGN_FLOOR,
+                       generator=None, source="CSD-legacy",
+                       what="rg_norm clean p0.1 floor per ring-class bucket")
 # ==================================================================================================
 
 

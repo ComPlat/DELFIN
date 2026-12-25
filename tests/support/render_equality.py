@@ -25,7 +25,9 @@ padding -- is compared unmodified, including the ``layout``/``style`` trait
 objects, which are held by id and so are walked too (comparing only
 ``children`` compared a REFERENCE to them, and a changed padding read as
 identical: measured, this helper's first silent pass). ``section`` narrows all
-this to one branch of the tree.
+this to one branch of the tree. Ids a page generates with ``uuid.uuid4`` are
+drawn from a seeded source in the probe, and each side renders under a
+freshly emptied HOME at one path, so two renders of the same tree are equal.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +49,12 @@ _PROBE = r'''
 import json, re, sys
 tree, module, factory, section, ctx_json, out = sys.argv[1:7]
 sys.path.insert(0, tree)
+# Ids a page draws at random (the agent tab's chat id) come from a seeded
+# source, before any module of the tree is imported: both sides then draw
+# the same ids in the same order, and every string is still compared as is.
+import random, uuid
+_IDS = random.Random(0)
+uuid.uuid4 = lambda: uuid.UUID(int=_IDS.getrandbits(128), version=4)
 from pathlib import Path
 REF = re.compile(r"^IPY_MODEL_([0-9a-f]{32})$")
 TRAITS = ("layout", "style")
@@ -182,15 +191,20 @@ def renders_identical(*, ref, tree, module="delfin.dashboard.tab_settings",
         ctx = _context(Path(tmp))
         shared = Path(tmp) / "cwd"
         shared.mkdir()
-        # One throwaway home for both sides, as for the cwd: the page shows
-        # live user state (the security panel verifies ~/.delfin/audit.log
-        # and prints its record count), and on a machine where other
-        # sessions write to the real home a record landing between the two
-        # renders made one tree render two pages.
+        # A fresh throwaway home for EACH side: the page shows live user
+        # state (the security panel verifies ~/.delfin/audit.log and prints
+        # its record count; the agent tab lists saved sessions), so neither
+        # the real home, where other sessions write between the two renders,
+        # nor what the first render wrote may reach the second. The SAME
+        # path, emptied between the sides: the page prints its home.
         home = Path(tmp) / "home"
-        (home / ".delfin").mkdir(parents=True)
+
+        def _fresh_home() -> Path:
+            shutil.rmtree(home, ignore_errors=True)
+            (home / ".delfin").mkdir(parents=True)
+            return home
         sides = {n: render(t, module=module, factory=factory, section=section,
-                           ctx=ctx, cwd=str(shared), home=home)
+                           ctx=ctx, cwd=str(shared), home=_fresh_home())
                  for n, t in ((ref, base), ("worktree", tree))}
         left, right = sides[ref], sides["worktree"]
         if digest is not None:
