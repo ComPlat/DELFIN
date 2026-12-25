@@ -174,11 +174,14 @@ def _resolve_fukui_config(
     workdir: Path,
     settings: Dict[str, str],
     geom_xyz_path: Optional[Path] = None,
+    explicit_basis: Optional[str] = None,
 ) -> Dict[str, object]:
     """Merge CLI-resolved settings with CONTROL.txt-style keys for the canonical builder.
 
     The returned dict is shaped to feed :func:`delfin.xyz_io._build_bang_line`
     and :class:`delfin.common.orca_blocks.OrcaInputBuilder` directly.
+    ``explicit_basis`` is the ``--basis`` the user gave; only it overrides
+    the main basis the classic policy picks (see :func:`_build_orca_input`).
     """
     raw = _maybe_load_control(workdir)
     merged: Dict[str, object] = {}
@@ -205,6 +208,8 @@ def _resolve_fukui_config(
 
     if geom_xyz_path is not None:
         merged["_fukui_geom_path"] = str(geom_xyz_path)
+    if explicit_basis:
+        merged["_fukui_explicit_basis"] = explicit_basis
     return merged
 
 
@@ -259,12 +264,12 @@ def _build_orca_input(
     from delfin.xyz_io import _build_bang_line, _implicit_token, attach_metal_basis
 
     solvent = str(config.get("solvent", "")).strip()
-    # The main basis is the Fukui setting (CLI --basis or CONTROL
-    # main_basisset); the metal basis follows the classic policy.
+    # Main and metal basis follow the classic policy (main_basisset_rel
+    # for 4d/5d/4f metals); only an explicit --basis replaces the main one.
     main, metal, rel_token, aux_jk = resolve_level_of_theory(
         found_metals,
         config,
-        config.get("main_basisset"),
+        config.get("_fukui_explicit_basis") or None,
     )
     implicit = _implicit_token(config, solvent)
 
@@ -380,6 +385,7 @@ def _prepare_geometry_via_pipeline(
     pre_opt: bool,
     config: Dict[str, object],
     settings: Dict[str, str],
+    explicit_basis: Optional[str] = None,
 ) -> Tuple[Path, str]:
     """Materialize the Fukui geometry by reusing DELFIN's canonical pipeline:
 
@@ -437,10 +443,11 @@ def _prepare_geometry_via_pipeline(
     from delfin.xyz_io import read_and_modify_file_1
 
     metals = list(search_transition_metals(str(geom_source)) or [])
-    # Same metal-basis policy as the single-points (metal_basisset, or
-    # metal_basisset_rel for 4d/5d metals), so pre-OPT and SPs agree.
+    # Same basis policy as the classic initial.inp and the single-points
+    # (main_basisset_rel / metal_basisset_rel for 4d/5d/4f metals), so
+    # pre-OPT and SPs agree; only an explicit --basis replaces the main one.
     main_basis, metal_basis, _rel, _aux = resolve_level_of_theory(
-        metals, config, config.get("main_basisset"),
+        metals, config, explicit_basis or None,
     )
     solvent = str(config.get("solvent", "")).strip()
     base_charge = _base_charge(config)
@@ -589,6 +596,7 @@ def _run_three_singlepoints(
     *,
     settings: Dict[str, str],
     request_cubes: bool = True,
+    explicit_basis: Optional[str] = None,
 ) -> Dict[str, Path]:
     """Build, submit, and verify the neutral / anion / cation SPs.
 
@@ -599,7 +607,9 @@ def _run_three_singlepoints(
     deterministic side-product of each SCF.
     """
     coords = _strip_xyz_header(geom_xyz.read_text(encoding="utf-8"))
-    config = _resolve_fukui_config(workdir, settings, geom_xyz_path=geom_xyz)
+    config = _resolve_fukui_config(
+        workdir, settings, geom_xyz_path=geom_xyz, explicit_basis=explicit_basis,
+    )
     found_metals = _detect_metals(geom_xyz)
     states = _resolve_fukui_states(config, coords)
 
@@ -747,7 +757,9 @@ Examples:
         help="Atomic-charge scheme (default: mulliken).",
     )
     parser.add_argument("--functional", default=None, help="ORCA functional (default: from CONTROL.txt or B3LYP).")
-    parser.add_argument("--basis", default=None, help="ORCA basis set (default: def2-SVP).")
+    parser.add_argument("--basis", default=None, help=(
+        "ORCA main basis set for all inputs (default: the classic choice from "
+        "CONTROL, main_basisset or main_basisset_rel for 4d/5d/4f metals)."))
     parser.add_argument("--dispersion", default=None, help="ORCA dispersion correction (default: D3BJ).")
     parser.add_argument("--solvation", default=None, help="Solvation model (CPCM/SMD) or empty for gas phase.")
     parser.add_argument("--solvent", default=None, help="Solvent name for the solvation model.")
@@ -896,14 +908,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     pre_opt = _resolve_pre_opt(args.input or str(workdir / "input.txt"), args.pre_opt)
     logger.info("pre-OPT: %s", pre_opt)
 
+    # Only a --basis the user typed overrides the classic main-basis policy;
+    # settings["basis"] (CONTROL main_basisset or the default) does not.
+    explicit_basis = args.basis or None
     geom_xyz, geometry_origin = _prepare_geometry_via_pipeline(
         workdir, pre_opt=pre_opt, config=config, settings=settings,
+        explicit_basis=explicit_basis,
     )
     fukui_geom = workdir / "fukui_geom.xyz"
     if geom_xyz != fukui_geom:
         fukui_geom.write_text(geom_xyz.read_text(encoding="utf-8"), encoding="utf-8")
 
-    outputs = _run_three_singlepoints(workdir, fukui_geom, settings=settings)
+    outputs = _run_three_singlepoints(
+        workdir, fukui_geom, settings=settings, explicit_basis=explicit_basis,
+    )
 
     symbols, q_neutral = fukui_lib.read_atoms_and_charges(outputs["neutral"], scheme=args.scheme)
     q_anion = fukui_lib.read_charges(outputs["anion"], scheme=args.scheme)
