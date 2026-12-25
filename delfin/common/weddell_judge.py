@@ -171,10 +171,12 @@ def best_config() -> str:
     four-coordinate d8/d10 centre against its d-electron count
     (``WEDDELL2_DCOUNT_POLY``), methyl groups read from the SMILES graph
     (``WEDDELL_METHYL_BY_GRAPH``) and the readings a chemist makes before calling
-    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and two switches that leave every crystal
+    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and three switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
-    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
-    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the per-coordinate
+    COD crystal likelihood (``WEDDELL2_COD_LIKELIHOOD``, the shipped COD table), a score that orders
+    SORT FRAMES and the funnel after the hard verdict and changes no verdict.
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``

@@ -153,9 +153,10 @@ def test_the_threshold_generator_writes_a_line_the_slot_reads(tmp_path):
     assert isinstance(line, float) and line > 0.0
 
 
-def test_the_switch_is_opt_in_not_in_the_best_judge():
-    """On, the score moves which frames the funnel hands to GUPPY, so a real run's start can
-    change; the best judge configuration leaves it off until that is decided on the evidence."""
+def test_the_best_judge_turns_the_switch_on_the_paper_judge_does_not():
+    """The best judge runs the score (measured better: part B 19 -> 25 of 297, no crystal newly
+    hard, no planted defect lost, the real-run starts unchanged, 4 of 8 GUPPY shortlists changed);
+    the paper's judge stays as it was."""
     from delfin.common import weddell_judge as wj
-    for config in ("best", "paper_2026"):
-        assert "WEDDELL2_COD_LIKELIHOOD" not in wj.config_env(config), config
+    assert wj.config_env("best").get("WEDDELL2_COD_LIKELIHOOD") == "1"
+    assert "WEDDELL2_COD_LIKELIHOOD" not in wj.config_env("paper_2026")
