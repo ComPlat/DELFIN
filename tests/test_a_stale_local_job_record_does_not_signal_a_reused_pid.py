@@ -551,10 +551,14 @@ def test_cancel_leaves_the_escalation_to_the_job_runner(backend, monkeypatch,
         data = {"jobs": [job]}
         monkeypatch.setattr(backend, "_load_jobs", lambda: data)
         monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
-        started = time.monotonic()
         ok, msg = backend.cancel_job(7110)
         assert ok is True and msg == "Job 7110 cancelled", msg
-        assert time.monotonic() - started < 1.5, "cancel waited under the lock"
+        # Cancel returned while the runner is still inside its own TERM
+        # grace (the child ignores TERM), and the backend lock is free:
+        # cancel neither waited for the job's end nor kept the lock.
+        assert wrapper.poll() is None, "cancel waited for the runner's end"
+        assert backend._lock.acquire(blocking=False), "cancel kept the lock"
+        backend._lock.release()
         assert _wait_gone(child, s=20.0), (
             "the calculation outlived its cancel: the runner was killed "
             "before its own escalation ran")
