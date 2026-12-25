@@ -1270,6 +1270,27 @@ def _reset_workspace_trust_caches():
 
 
 @pytest.fixture(autouse=True)
+def _a_test_stops_the_mcp_servers_it_started():
+    """MCP registries are cached per workspace for the life of the process
+    (``mcp_client._REGISTRIES``), each holding live ``delfin.tools.mcp_server``
+    and ``delfin.ops_server`` children. Every test that builds a real client
+    in its own tmp workspace added a pair that ran until pytest exited (36 in
+    one chunk of the suite, 62 under another long run). Registries created
+    during the test are stopped after it; ones that existed before are kept."""
+    from delfin.agent import mcp_client as _mcp
+    before = set(_mcp._REGISTRIES)
+    yield
+    for key in [k for k in list(_mcp._REGISTRIES) if k not in before]:
+        with _mcp._REGISTRY_LOCK:
+            registry = _mcp._REGISTRIES.pop(key, None)
+        if registry is not None:
+            try:
+                registry.shutdown()
+            except Exception:  # noqa: BLE001 - a stuck server must not fail the test
+                pass
+
+
+@pytest.fixture(autouse=True)
 def _no_host_settings_defaults(monkeypatch):
     """DELFIN_SETTINGS_DEFAULTS unset for every test.
 

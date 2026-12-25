@@ -258,13 +258,16 @@ def test_registry_resources_and_prompts(monkeypatch, tmp_path):
     _trust_workspace(tmp_path)
     reg = M.MCPRegistry()
     reg.load(workspace=tmp_path)
-    assert [r.uri for r in reg.discover_resources()] == \
-        ["file:///notes.md", "mem://state"]
-    assert [p.namespaced_name for p in reg.discover_prompts()] == \
-        ["mcp__remote__summarize"]
-    assert "hello" in reg.read_resource("remote", "file:///notes.md")
-    assert "Summarize this: X" in reg.get_prompt(
-        "mcp__remote__summarize", {"text": "X"})
+    try:
+        assert [r.uri for r in reg.discover_resources()] == \
+            ["file:///notes.md", "mem://state"]
+        assert [p.namespaced_name for p in reg.discover_prompts()] == \
+            ["mcp__remote__summarize"]
+        assert "hello" in reg.read_resource("remote", "file:///notes.md")
+        assert "Summarize this: X" in reg.get_prompt(
+            "mcp__remote__summarize", {"text": "X"})
+    finally:
+        reg.shutdown()  # discovery started the built-in servers as children
 
 
 def test_registry_loads_http_and_discovers(monkeypatch, tmp_path):
