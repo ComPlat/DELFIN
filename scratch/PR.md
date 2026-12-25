@@ -12,7 +12,7 @@ With the tracked scratch docs the full diff is 8 files, +2158/−410.
 
 | item | decision | commit | reason |
 |---|---|---|---|
-| (a) cluster map + tiling proof | committed `scratch/SPLITPLAN.md`, `scratch/EXISTING.md`, `scratch/tile_check.py` | `8e66b1748` | 19 clusters tile lines 1–3607 exactly; proof against origin/main text (`tiling: every line in exactly one cluster: True`) |
+| (a) cluster map + tiling proof | committed `scratch/SPLITPLAN.md`, `scratch/EXISTING.md`; proof script `scratch/tile_check.py` (on disk, untracked — see `21bef3045`) | `8e66b1748` | 19 clusters tile lines 1–3607 exactly; proof against origin/main text (`tiling: every line in exactly one cluster: True`) |
 | (b) best leaf C05 → new module | moved 19 top-level helpers (411 lines, 409 unit lines) to `delfin/agent/memory_selection.py` via the repo's `tools/split_extract.py` | `63e147eed` | largest leaf, no patched name, no back-edge; re-exported in `prompt_loader` |
 | ratchet row | `module 3607` → `module 3220` for `prompt_loader.py` | `63e147eed` | new module 426 lines < 1500, no row |
 | identity / patch-bite / prompt golden test | `tests/test_the_memory_recall_split_keeps_the_old_path_live.py` (18 tests: 7 original + 11 branch killers for the moved helpers) | `64e7b079e`, `1a42924e6`, `9293b2b82` | red on origin/main for the named reason; the 3 controls pass on both |
