@@ -164,3 +164,25 @@ def test_the_routing_names_are_not_in_all_and_stay_private():
     for name in MOVED:
         assert name.startswith("_")
         assert name not in SA.__all__
+
+
+#: Recorded answers of the moved functions on the unmutated tree (verified
+#: equal between origin/main and this branch by the behavioural probe in
+#: scratch/PR.md). A move that altered a constant, a suffix list, or a
+#: return would change one of these.
+def test_the_moved_functions_still_answer_with_their_recorded_values():
+    assert SA._CUE_LIMIT == 64
+    assert SA._stem("table") == "tabl"          # what the DE bridge depends on
+    assert SA._stem("pruefungen") == "pruef"    # the merge the scorer exists for
+    assert SA._stem("pruefung") == "pruef"
+    assert SA._stem("runs") == "run"            # the floor-on-the-result bug
+    assert SA._stem("run") == "run"
+    assert SA._stem("convergence") == "convergenc"
+    assert SA._cue("Use when the user asks to verify a claim in a report "
+                   "that names tests it did not run itself.") == (
+        "Use when the user asks to verify a claim in a report that names …")
+    assert SA._cue("Use for something. " + "x" * 80) == "Use for something."
+    assert SA._route_tokens("pruefe meine ORCA-Eingabedatei") == [
+        "pruef", "audit", "check", "test", "orca", "eingabedatei"]
+    assert SA._cue_tokens("ts-finder", "Use to find a transition state.") == {
+        "find", "stat", "transition", "ts", "use"}
