@@ -102,7 +102,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import gfn_optimize as _gfn
+from . import gfn_optimize as _gfn, saddle_orca as _which
 from . import solvents as _solvents
 
 #: The methods ORCA can drive that are fast enough for this to be a button.
@@ -130,7 +130,7 @@ SADDLE_METHODS = {
 }
 
 #: Which of those are ORCA's own xtb rather than a program of ours.
-_DRIVEN_BY_ORCAS_XTB = ('gfn2', 'gfn1', 'gfnff')
+_DRIVEN_BY_ORCAS_XTB = _which.DRIVEN_BY_ORCAS_XTB
 
 #: How often the optimiser computes the Hessian again rather than updating it.
 #:
@@ -533,6 +533,7 @@ def _stop(running: subprocess.Popen) -> None:
             pass
 
 
+@_which.tells_the_choice
 def optimise_to_saddle(xyz_text: str, method: str = 'gfn2', *,
                        charge: int = 0, uhf: int = 0,
                        solvent: Optional[str] = None,
@@ -610,7 +611,7 @@ def optimise_to_saddle(xyz_text: str, method: str = 'gfn2', *,
                                'build, so a saddle in a solvent is not '
                                'something it can look for. Search in the gas '
                                'phase, or choose GFN2-xTB.')}
-    binary = find_orca()
+    binary, xtb_env = _which.choose(key, find_orca)
     if binary is None:
         return {'ok': False,
                 'status': ('A transition-state optimisation needs ORCA, which '
@@ -680,11 +681,10 @@ def optimise_to_saddle(xyz_text: str, method: str = 'gfn2', *,
             'end\n'
             f'* xyzfile {int(charge)} {max(0, int(uhf)) + 1} in.xyz\n',
             encoding='utf-8')
-        environment = dict(os.environ)
         # The environment ORCA is started in -- where it lives, where its
         # mpirun lives, and the OpenMPI settings a one-task allocation
         # needs -- for the reasons :func:`_child_environment` writes down.
-        environment.update(_child_environment(binary, ranks))
+        environment = dict(_child_environment(binary, ranks), **xtb_env)
         if own_program is not None:
             # Where ORCA is to send its energy-and-gradient requests, and how
             # many threads whatever answers them may take.  The count is said
@@ -1237,6 +1237,7 @@ def _band_profile(output: str) -> Dict[str, Any]:
     return out
 
 
+@_which.tells_the_choice
 def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
                   charge: int = 0, uhf: int = 0,
                   solvent: Optional[str] = None,
@@ -1350,7 +1351,7 @@ def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
                                'build, so a band through a solvent is not '
                                'something it can relax. Run it in the gas '
                                'phase, or choose GFN2-xTB.')}
-    binary = find_orca()
+    binary, xtb_env = _which.choose(key, find_orca)
     if binary is None:
         return {'ok': False,
                 'status': ('A nudged elastic band needs ORCA, which was not '
@@ -1409,10 +1410,9 @@ def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
             + numerical
             + f'* xyzfile {int(charge)} {max(0, int(uhf)) + 1} in.xyz\n',
             encoding='utf-8')
-        environment = dict(os.environ)
         # The environment ORCA runs in, for the reasons
         # :func:`_child_environment` writes down.
-        environment.update(_child_environment(binary, ranks))
+        environment = dict(_child_environment(binary, ranks), **xtb_env)
         if own_program is not None:
             environment['EXTOPTEXE'] = str(own_program)
             environment['DELFIN_GXTB_CORES'] = str(_share(cores))
