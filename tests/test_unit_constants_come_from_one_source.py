@@ -308,7 +308,9 @@ def test_no_dashboard_module_open_codes_the_bohr_radius():
 #  to delete the xfail)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=True)
+# Not strict: the viewer PR (#1363) routes this constant; once both are on
+# main this marker goes and the assertion stands alone.
+@pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=False)
 def test_structure_editor_kcal_constant_is_the_units_object():
     """delfin/dashboard/structure_editor.py:118 (CLAIMED, ops/claims)."""
     se = importlib.import_module("delfin.dashboard.structure_editor")
