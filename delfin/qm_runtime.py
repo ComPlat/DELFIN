@@ -675,6 +675,38 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
     return ""
 
 
+_ORCA_VERSIONS: dict[str, Optional[tuple]] = {}
+
+
+def orca_version(orca_dir: str | Path | None = None) -> Optional[tuple]:
+    """The version of the ORCA DELFIN uses, e.g. ``(6, 1, 1)``; ``None``
+    when there is no ORCA or it does not say.
+
+    Input: an ORCA directory, default :func:`find_orca_dir`. ``orca -v``
+    prints the program header ("Program Version 6.1.1") and starts no
+    calculation; the answer is kept per directory for the process.
+    """
+    import re
+
+    directory = str(orca_dir) if orca_dir else find_orca_dir()
+    if not directory:
+        return None
+    if directory in _ORCA_VERSIONS:
+        return _ORCA_VERSIONS[directory]
+    version: Optional[tuple] = None
+    try:
+        proc = subprocess.run([str(Path(directory) / "orca"), "-v"],
+                              capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL, errors="replace")
+        m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", proc.stdout or "")
+        if m:
+            version = tuple(int(g) for g in m.groups())
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    _ORCA_VERSIONS[directory] = version
+    return version
+
+
 def check_tools(names: Optional[Sequence[str]] = None) -> list[tuple[str, Optional[ResolvedTool]]]:
     selected = list(names) if names else supported_qm_tools()
     results: list[tuple[str, Optional[ResolvedTool]]] = []
