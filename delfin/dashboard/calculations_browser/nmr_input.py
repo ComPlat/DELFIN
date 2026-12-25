@@ -4,10 +4,14 @@ Moved out of ``tab_calculations_browser``: the input text depends only on the
 coordinates and the panel's settings (cores, memory, CPCM solvent, charge and
 multiplicity), not on the tab, and so does the panel's widget set. The
 submit handler stays in the tab, which owns the selection, the backend and
-the status line it writes to. ``tab_calculations_browser`` re-exports
+the status line it writes to. Charge and multiplicity are filled from
+what the selected structure records (``species_charge_mult``).
+``tab_calculations_browser`` re-exports
 ``ORCA_CPCM_TOP10_SOLVENTS`` and ``build_calc_nmr_input``.
 """
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import ipywidgets as widgets
@@ -113,3 +117,64 @@ def build_calc_nmr_panel() -> SimpleNamespace:
                            solvent=solvent, charge=charge,
                            multiplicity=multiplicity, submit=submit_btn,
                            status=status, panel=panel)
+
+
+_CONTROL_CHARGE = re.compile(r"^\s*charge\s*=\s*([+-]?\d+)\s*$", re.M | re.I)
+_CONTROL_MULT = re.compile(r"^\s*multiplicity(?:_0)?\s*=\s*(\d+)\s*$", re.M | re.I)
+_COMMENT_CHARGE = re.compile(r"\b(?:charge|chrg|q)\s*[=:]\s*([+-]?\d+)\b", re.I)
+_COMMENT_MULT = re.compile(r"\b(?:multiplicity|mult|spin|uhf)\s*[=:]\s*(\d+)\b",
+                           re.I)
+
+
+def species_charge_mult(xyz_path) -> tuple:
+    """``(charge, multiplicity, source)`` recorded for the structure in
+    *xyz_path*: the CONTROL.txt beside it (``charge=``, ``multiplicity=``
+    or ``multiplicity_0=``), else the .xyz comment line (``charge=1
+    mult=2``). A value not found is None; *source* names where the found
+    ones came from ("" when none). ``uhf`` counts unpaired electrons
+    (xTB's convention), so it is turned into a multiplicity."""
+    path = Path(xyz_path)
+    control = path.parent / "CONTROL.txt"
+    try:
+        text = control.read_text(errors="replace") if control.is_file() else ""
+    except OSError:
+        text = ""
+    charge = _CONTROL_CHARGE.search(text)
+    mult = _CONTROL_MULT.search(text)
+    if charge or mult:
+        return (int(charge.group(1)) if charge else None,
+                int(mult.group(1)) if mult else None, "CONTROL.txt")
+    try:
+        with path.open(errors="replace") as handle:
+            handle.readline()
+            comment = handle.readline()
+    except OSError:
+        comment = ""
+    charge = _COMMENT_CHARGE.search(comment)
+    mult = _COMMENT_MULT.search(comment)
+    if not (charge or mult):
+        return None, None, ""
+    m = None
+    if mult:
+        m = int(mult.group(1))
+        if "uhf" in mult.group(0).lower():
+            m += 1
+    return (int(charge.group(1)) if charge else None, m or None,
+            "the .xyz comment line")
+
+
+def fill_species_fields(panel: SimpleNamespace, xyz_path) -> str:
+    """Set the panel's Charge and Mult from what *xyz_path* records and
+    return the status line that says where they came from, or that the
+    neutral singlet 0/1 is assumed."""
+    charge, mult, source = (species_charge_mult(xyz_path)
+                            if xyz_path is not None else (None, None, ""))
+    panel.charge.value = 0 if charge is None else max(-99, min(99, charge))
+    panel.multiplicity.value = 1 if mult is None else max(1, min(20, mult))
+    if source:
+        return ('<span style="color:#555;">Charge %d, multiplicity %d from %s; '
+                'check them before submitting.</span>'
+                % (panel.charge.value, panel.multiplicity.value, source))
+    return ('<span style="color:#b26a00;">No charge or multiplicity is recorded '
+            'for this structure: neutral singlet (0/1) assumed. Set them for '
+            'an ion or a radical.</span>')

@@ -160,8 +160,9 @@ class Daemon:
         self.sent, self.groups, self.invited = [], [], []
 
     async def send_chat(self, chat, text):
+        # As the daemon's /_send answers a delivered message: with its item.
         self.sent.append((chat, text))
-        return {"chatItems": []}
+        return {"chatItems": [{"chatItem": {"meta": {"itemId": str(len(self.sent))}}}]}
 
     async def create_group(self, title):
         self.groups.append(title)

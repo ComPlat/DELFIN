@@ -28,7 +28,8 @@ import tempfile
 from pathlib import Path
 
 from conftest import child_env
-from tests.support.render_equality import _context, _repo, render, renders_identical
+from tests.support.render_equality import (CALC_NMR_PANEL, _context, _repo, render,
+                                           renders_identical, without_subtree)
 
 REF = "origin/main"
 _DASHBOARD = Path(__file__).resolve().parents[1] / "delfin" / "dashboard"
@@ -147,16 +148,6 @@ def test_the_gibbs_profile_page_renders_identically():
 _SCOPE = re.compile(r"calc-scope-\d+")
 
 
-# The Calc NMR panel, which changed on purpose after this move (charge and
-# multiplicity fields); the browser builds no static viewer there.
-_CALC_NMR_PANEL = "/2:HBox/2:VBox/19:VBox"
-
-
-def _without_calc_nmr_panel(raw: str) -> list:
-    return [row for row in json.loads(raw)
-            if not row["path"].startswith(_CALC_NMR_PANEL)]
-
-
 def test_the_calculations_browser_renders_identically():
     """``calc_scope_id`` is built from ``id(state)``, a per-interpreter address,
     so it alone is normalised (as in the alignment move's render test). The
@@ -168,10 +159,10 @@ def test_the_calculations_browser_renders_identically():
         ctx = _context(Path(tmp))
         shared = Path(tmp) / "cwd"
         shared.mkdir()
-        sides = [_without_calc_nmr_panel(_SCOPE.sub(
+        sides = [without_subtree(_SCOPE.sub(
                     "calc-scope-<volatile>",
                     render(str(t), module="delfin.dashboard.tab_calculations_browser",
-                           factory="create_tab", ctx=ctx, cwd=str(shared))))
+                           factory="create_tab", ctx=ctx, cwd=str(shared))),
+                    CALC_NMR_PANEL)
                  for t in (base, Path.cwd())]
-    assert sides[0], "the page rendered no rows"
     assert sides[0] == sides[1]

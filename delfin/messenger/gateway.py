@@ -1303,13 +1303,13 @@ class Rooms:
             chat = await self.ensure_schedules_room()
         for run in runs:
             if run in wanted:
-                # The seq advances only for a run the gateway could send:
-                # paired() and _may_send() are the two routes on which send()
-                # returns [] without having sent anything, and marking the
-                # run then lost its notification for good.
-                if not self.paired() or not self._may_send(chat):
+                # The seq advances only for a run that was sent: send()
+                # returns [] when nothing went out (unpaired, chat not
+                # sendable, messenger switched off for the session, no chat
+                # item delivered), and marking the run then lost its
+                # notification for good. The next poll asks again.
+                if not await self.send(chat, self.run_text(run)):
                     return
-                await self.send(chat, self.run_text(run))
             store.set_schedule_seq(int(run['seq']), owner=owner)
 
     async def attention_news(self):

@@ -108,6 +108,24 @@ Path(out).write_text(json.dumps(
 class RenderMismatch(AssertionError):
     """Two renders of a section differ; ``str()`` names the differences."""
 
+# The calculations browser's Calc NMR panel. It gained Charge and Mult
+# fields after the browser's move tests were written, so a full-page
+# comparison with a ref before that change leaves this subtree out.
+CALC_NMR_PANEL = "/2:HBox/2:VBox/19:VBox"
+
+
+def without_subtree(raw: str, prefix: str) -> list:
+    """The rendered rows of *raw* (``render``'s JSON) outside the widget at
+    *prefix* and its descendants; everything else is compared as it is."""
+    rows = json.loads(raw)
+    kept = [r for r in rows
+            if r["path"] != prefix and not r["path"].startswith(prefix + "/")]
+    if len(kept) == len(rows):
+        raise AssertionError(f"{prefix} is not in the render: the excluded "
+                             "subtree moved, so the exclusion is stale")
+    return kept
+
+
 def _repo(repo=None) -> Path:
     """The repository the ref is read from: ``repo`` or the checkout above us."""
     return Path(repo or Path(__file__).resolve().parents[2])

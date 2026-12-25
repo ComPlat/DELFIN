@@ -1983,9 +1983,8 @@ def create_tab(ctx):
     ))
     # --- Calc NMR panel widgets (built in calculations_browser.nmr_input) ---
     _nmr = _nmr_input.build_calc_nmr_panel()
-    calc_nmr_pal, calc_nmr_maxcore, calc_nmr_time = _nmr.pal, _nmr.maxcore, _nmr.time
-    calc_nmr_solvent, calc_nmr_submit_btn = _nmr.solvent, _nmr.submit
     calc_nmr_charge, calc_nmr_multiplicity = _nmr.charge, _nmr.multiplicity
+    calc_nmr_submit_btn = _nmr.submit
     calc_nmr_status, calc_nmr_panel = _nmr.status, _nmr.panel
     # --- Calc CENSO/ANMR panel widgets ---
     calc_censo_nmr_pal = widgets.BoundedIntText(
@@ -4955,7 +4954,8 @@ def create_tab(ctx):
 
     def _calc_show_nmr_panel(show):
         if show:
-            calc_nmr_status.value = ''
+            calc_nmr_status.value = _nmr_input.fill_species_fields(
+                _nmr, _calc_selected_item_path())
             calc_nmr_panel.layout.display = 'block'
         else:
             calc_nmr_panel.layout.display = 'none'
@@ -5056,10 +5056,10 @@ def create_tab(ctx):
             )
             return
 
-        pal = max(1, int(calc_nmr_pal.value or 12))
-        maxcore = max(100, int(calc_nmr_maxcore.value or 3000))
-        time_limit = calc_nmr_time.value.strip() or '03:00:00'
-        solvent = str(calc_nmr_solvent.value or 'chloroform').strip() or 'chloroform'
+        pal = max(1, int(_nmr.pal.value or 12))
+        maxcore = max(100, int(_nmr.maxcore.value or 3000))
+        time_limit = _nmr.time.value.strip() or '03:00:00'
+        solvent = str(_nmr.solvent.value or 'chloroform').strip() or 'chloroform'
         charge = int(calc_nmr_charge.value or 0)
         multiplicity = max(1, int(calc_nmr_multiplicity.value or 1))
 

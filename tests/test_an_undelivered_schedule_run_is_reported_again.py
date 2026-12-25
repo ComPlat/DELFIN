@@ -119,3 +119,18 @@ def test_a_delivered_run_advances_the_sequence(rig):
     assert chat, "the schedules chat was never opened"
     assert any("lauf eins" in text for c, text in daemon.sent if c == chat)
     assert store.schedule_seq() == schedules.last_seq()
+
+
+def test_a_run_whose_send_delivered_nothing_is_asked_about_again(rig):
+    """send() can also return [] after reaching the daemon (no chat item
+    came back) or when the session switched the messenger off; the
+    sequence must stay before that run too."""
+    tmp_path, entry = rig
+    daemon = Daemon(deliver=True)
+    rooms, bridge = _report(tmp_path, entry, daemon)
+    daemon.deliver = False
+    schedules.record_run(entry, status="failed", text="lauf zwei")
+    asyncio.run(rooms.schedule_news())
+    assert any("lauf zwei" in text for _, text in daemon.sent)
+    assert store.schedule_seq() < schedules.last_seq(), (
+        "the sequence advanced past a run whose send returned no item")

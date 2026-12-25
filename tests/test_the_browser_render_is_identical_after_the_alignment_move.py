@@ -27,7 +27,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.render_equality import render, _context, _repo
+from tests.support.render_equality import (CALC_NMR_PANEL, render, _context, _repo,
+                                           without_subtree)
 
 REF = "origin/main"
 MODULE = "delfin.dashboard.tab_calculations_browser"
@@ -40,14 +41,16 @@ def _render_normalized(repo: Path, work: Path) -> str:
 
     ``_dom_classes`` carries ``calc-scope-<id(state)>``; the address is
     volatile per interpreter, so it is replaced by a stable token before
-    comparison. Nothing else is touched.
+    comparison. The Calc NMR panel, changed on purpose since the move, is
+    left out (``CALC_NMR_PANEL``); nothing else is touched.
     """
     ctx = _context(Path(work))
     shared = Path(work) / "cwd"
     shared.mkdir()
     raw = render(str(repo), module=MODULE, factory=FACTORY, ctx=ctx,
                  cwd=str(shared))
-    return SCOPE_RE.sub("calc-scope-<volatile>", raw)
+    return json.dumps(without_subtree(SCOPE_RE.sub("calc-scope-<volatile>", raw),
+                                      CALC_NMR_PANEL))
 
 
 def test_the_browser_page_renders_identically_after_the_alignment_move():
