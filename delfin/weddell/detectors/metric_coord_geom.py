@@ -43,6 +43,7 @@ from delfin.manta._bond_decollapse import _ideal_bond, _is_metal, _COV  # noqa: 
 # Tuning constants (CCDC-calibrated — see calibration report)
 # ---------------------------------------------------------------------------
 from delfin.manta import _elements as _EL  # noqa: E402  ONE M-D criterion (16.08.2026)
+from delfin.crystaltables import table
 # 1.65 was a COMPENSATION for the missing metal radius in bd._COV -- the module docstring
 # itself names the reason.  With real radii the factor drops to 1.30.  Default OFF.
 _MD_FACTOR = _EL.md_factor(1.65, "coord_geom")   # M-D detection: d < factor * ideal_bond(M,X)
@@ -64,7 +65,8 @@ _HAPTO_MIN = 2          # >=2 mutually-bonded donors => collapse to one site
 # COD-refit 2026-05-27: clean-COD rms p99.9=36.5 (35.0 gave 1.33% file-FP on n=1000);
 # 37.0 -> ~0 FP. Unphysical donor-collapse is backstopped by the dedicated donor-angle
 # guard, not by tightening this band (which would FP on legitimately strained crystals).
-TOL_DEG = 37.0
+TOL_DEG = table("coord_geom_tol_deg", default=37.0, source="COD",
+                what="polyhedron RMS angle tolerance, COD-refit 2026-05-27 (metric_coord_geom)")
 
 # Hemispheric-imbalance limit (CN>=4): |Σ unit(M->site)| / CN.  A balanced real
 # polyhedron is near 0; "all donors on one side" -> ~1.0.  On the valid CCDC set
@@ -75,7 +77,8 @@ TOL_DEG = 37.0
 # COD-CORPUS RECALIBRATION 2026-05-21: corpus imbalance p99=0.411,
 # p99.5=0.463, p99.9=0.570.  Old 0.35 (~p97) flagged piano-stool / one-sided
 # real geometries.  Set 0.50 (~p99.7) -> ~0.3% per-metal FP.
-IMBALANCE_TOL = 0.58   # COD-refit 2026-05-27: corpus imb p99.9=0.479-0.570; 0.50 still
+IMBALANCE_TOL = table("coord_geom_imbalance_tol", default=0.58, source="COD",
+                      what="hemispheric-imbalance limit, COD-refit 2026-05-27 (metric_coord_geom)")   # COD-refit 2026-05-27: corpus imb p99.9=0.479-0.570; 0.50 still
 #                        flagged ~1.3% (piano-stool / one-sided real geometries); 0.58 -> ~0 FP
 
 # Ideal L-M-L angle sets per coordination number.  Each polyhedron lists the

@@ -1211,7 +1211,7 @@ def _bad(r: dict, auto: dict) -> str:
     asked = _asked(r)
     if not live and not asked and not int(r.get("calls") or 0):
         return ""
-    if live and r["stalls"] >= max(2, live // 3):
+    if autoscale.stalls_are_bad(r["stalls"], live):
         return f"{r['stalls']} stall(s) over {live} live"
     if asked >= int(auto["min_calls"]) and r["rl_share"] > float(auto["rl_bad"]):
         return f"{r['rl_share']:.1%} of {asked} request(s) refused"

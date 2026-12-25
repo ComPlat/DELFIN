@@ -23,7 +23,7 @@ from delfin.config import (
     validate_control_text,
     get_esd_hints,
     get_occupier_hints,
-    get_orca_override_hints,
+    get_orca_override_hints, get_orca_name_hints,
 )
 # Import .input_processing on first use: see submit_form._input_processing.
 from .submit_form import _input_processing  # noqa: E402
@@ -1225,7 +1225,7 @@ def create_tab(ctx):
     def _print_validation(control_text, *, input_is_smiles, ok_line=True):
         """VALIDATE's report on *control_text*; True when nothing blocks.
 
-        Errors block a submit; ESD, override, OCCUPIER and tool notes do not.
+        Errors block a submit; ESD, override, OCCUPIER, ORCA name and tool notes do not.
         """
         errors = validate_control_text(control_text, converts_smiles=input_is_smiles)
         if errors:
@@ -1236,7 +1236,8 @@ def create_tab(ctx):
             print('CONTROL.txt looks valid.')
         for title, hints in (('ESD hints', get_esd_hints(control_text)),
                              ('ORCA override hints', get_orca_override_hints(control_text)),
-                             ('OCCUPIER sequence hints', get_occupier_hints(control_text))):
+                             ('OCCUPIER sequence hints', get_occupier_hints(control_text)),
+                             ('ORCA name hints', get_orca_name_hints(control_text))):
             if hints:
                 print(f'{title} (non-blocking):')
                 for h in hints:

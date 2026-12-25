@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Iterable, Sequence
 import re
 
+from delfin.common.units import BOHR_TO_ANGSTROM
+
 
 CENSO_NMR_SOLVENT_CHOICES: tuple[tuple[str, str], ...] = (
     ("chloroform", "chcl3"),
@@ -58,7 +60,7 @@ def normalize_anmr_solvent_name(solvent: str) -> str:
 def xyz_body_to_coord_text(xyz_body: str | Iterable[str]) -> str:
     """Convert XYZ atom lines to TURBOMOLE ``coord`` format."""
     lines = xyz_body.splitlines() if isinstance(xyz_body, str) else list(xyz_body)
-    bohr = 1.8897259886
+    bohr = 1.0 / BOHR_TO_ANGSTROM
     coord_lines: list[str] = []
     for line in lines:
         parts = str(line).split()

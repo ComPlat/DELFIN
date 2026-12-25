@@ -6244,7 +6244,7 @@ def coord_to_xyz(coord_text):
     """
     lines = coord_text.strip().split('\n')
     xyz_lines = []
-    bohr_to_ang = 0.529177249
+    from delfin.common.units import BOHR_TO_ANGSTROM as bohr_to_ang
     in_coord = False
     for line in lines:
         stripped = line.strip()
