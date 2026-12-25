@@ -122,7 +122,7 @@ module	4843	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
-module	7289	delfin/dashboard/molecule_viewer.py
+module	6843	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
