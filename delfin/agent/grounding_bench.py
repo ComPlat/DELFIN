@@ -243,58 +243,40 @@ def final_assistant_texts(messages: list[dict]) -> list[str]:
 def scan_session(eng_cls: Any, data: dict) -> dict:
     """Live-mode one-session row: flagged share of final-answer claims.
 
-    The turn's number pool comes from the session's recorded evidence when
-    it holds numbers; otherwise every tool row of the conversation is
-    replayed through the production recorder. A recorded result that
-    reached disk only as a head slice was already recorded truncated by
-    production, and the pool says None — the scan then runs blind exactly
-    as the guard would have, and the row's ``pool`` field says so.
+    The number pool is replayed from the conversation's tool rows — the
+    synthetic harness rows the engine stores results in — through the
+    production recorder. The session record persists the file/url ledgers
+    (engine ``_SESSION_FIELDS``) but no number pool, so the replay covers
+    the WHOLE session rather than the one turn the answer belongs to; that
+    makes this mode's rate an upper bound on missed-ness, and the row's
+    ``pool`` field says which basis was used.
     """
     from delfin.agent import verify_guard as vg
+    from delfin.agent.harness_rows import HARNESS_KEY
 
     messages = [m for m in (data.get("engine_messages") or [])
                 if isinstance(m, dict)]
     vg.reset_observed_numbers()
-    pool_source = "none"
-    ev = data.get("evidence") or {}
-    ev_nums = ev.get("observed_numbers") if isinstance(ev, dict) else None
-    if isinstance(ev_nums, list) and any(isinstance(x, (int, float))
-                                         for x in ev_nums):
-        pool_source = "evidence"
-        for x in ev_nums:
-            if isinstance(x, (int, float)):
-                vg.record_tool_numbers(str(x))
-    else:
-        for m in messages:
-            if m.get("role") == "user" and m.get("_harness"):
-                content = m.get("content")
-                if isinstance(content, str):
-                    vg.record_tool_numbers(content)
-        pool_source = "messages" if any(
-            m.get("role") == "user" and m.get("_harness")
-            for m in messages) else "none"
-    numbers = vg.observed_numbers()
+    tool_rows = [m for m in messages
+                 if m.get("role") == "user" and m.get(HARNESS_KEY)
+                 and isinstance(m.get("content"), str)]
+    for m in tool_rows:
+        vg.record_tool_numbers(m["content"])
+    ev = data.get("evidence") if isinstance(data.get("evidence"), dict) else {}
     eng = eng_cls.__new__(eng_cls)
-    eng._last_observed_files = set(ev.get("observed_files") or ()) \
-        if isinstance(ev, dict) else set()
-    eng._observed_ledger_available = bool(
-        ev.get("observed_ledger_available")) if isinstance(ev, dict) else False
-    eng._last_turn_tools = list(ev.get("session_tool_names") or []) \
-        if isinstance(ev, dict) else []
-    eng._last_observed_urls = set(ev.get("observed_urls") or ()) \
-        if isinstance(ev, dict) else set()
-    eng._observed_urls_available = bool(
-        ev.get("observed_urls_available")) if isinstance(ev, dict) else False
+    eng._last_observed_files = set(ev.get("observed_files") or ())
+    eng._observed_ledger_available = bool(ev.get("observed_ledger_available"))
+    eng._last_turn_tools = list(ev.get("session_tool_names") or [])
+    eng._last_observed_urls = set(ev.get("observed_urls") or ())
+    eng._observed_urls_available = bool(ev.get("observed_urls_available"))
     eng.messages = messages
     answers = final_assistant_texts(messages)
-    # The population (rule 9): every claim the guard CAN see in a final
-    # answer — quantity claims counted with the scanner's OWN scrubbing,
-    # hedging exclusion and unit patterns (verify_guard re-exports them;
-    # re-implementing them would make denominator and numerator disagree),
-    # plus every URL claim matched. Counting claims, not flags, keeps the
-    # share in [0, 1]: production caps each flag kind at 6, so
-    # flags-over-flags could exceed 1 while a third of the answer went
-    # uncounted.
+    # The population (rule 9): every unhedged quantity claim the scanner
+    # CAN see in a final answer, counted with the scanner's OWN scrubbing,
+    # hedge exclusion and unit patterns (verify_guard re-exports them;
+    # re-implementing them would make denominator and numerator disagree).
+    # Counting claims, not flags, keeps the share in [0, 1]: production
+    # caps each flag kind at 6, so flags-over-(fewer-)flags could exceed 1.
     from delfin.agent import verify_guard as vg3
 
     n_claims = n_flagged = n_other = 0
@@ -329,7 +311,10 @@ def scan_session(eng_cls: Any, data: dict) -> dict:
         "flagged": n_flagged,
         "flagged_share": (n_flagged / n_claims) if n_claims else None,
         "other_flags": n_other,
-        "pool": pool_source if numbers is not None else "blind (None)",
+        # Which basis the pool had: replayed tool rows, or none at all
+        # ("blind" — the guard could not compare any number, and the rate
+        # for this session says so instead of pretending to be 0).
+        "pool": "tool_rows" if tool_rows else "blind (no tool output)",
     }
 
 
@@ -452,7 +437,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     from delfin.agent.engine import AgentEngine
 
     out: dict[str, Any] = {}
-    rc = 0
     try:
         if args.seeded:
             items = load_seeded(Path(args.fixture) if args.fixture else None)
@@ -467,13 +451,19 @@ def main(argv: Optional[list[str]] = None) -> int:
             out["live"] = rep
             if not args.quiet:
                 _print_live(rep)
-    except (OSError, ValueError) as exc:
-        print(f"grounding bench failed: {exc}", file=sys.stderr)
+    except Exception as exc:
+        # Fail CLOSED: any instrument failure (unreadable or invalid
+        # fixture, JSONDecodeError, OSError, an engine import that broke)
+        # exits 2 and says why — it never prints a partial rate and never
+        # returns 0. The guard's own scans swallow and stay quiet; a
+        # MEASUREMENT must not.
+        print(f"grounding bench failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
         return 2
     if args.json_out:
         Path(args.json_out).expanduser().write_text(
             json.dumps(out, indent=1, default=str), encoding="utf-8")
-    return rc
+    return 0
 
 
 if __name__ == "__main__":
