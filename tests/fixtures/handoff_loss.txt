@@ -3,11 +3,14 @@
 # tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py.
 #
 # Column meaning (TAB-separated):
-#   class   handoff   lost_fixtures   n_fixtures
-# lost_fixtures = fixtures (of n_fixtures) that lost at least one item of
-# that class at that handoff, measured by delfin.agent.longhorizon.
-# handoff_replay.measure_population over the 12 constructed transcripts in
-# delfin/agent/longhorizon/fixtures.py.
+#   class   handoff   lost_fixtures   n_planted
+# lost_fixtures = fixtures that lost at least one item of that class at
+# that handoff, out of n_planted = the fixtures that PLANTED the class at
+# that handoff (the population the rate is taken over — a rate over
+# fixtures that never carried the item would understate a systematic loss:
+# open_item's honest share is 4/4 = 1.0, not 4/12). Measured by
+# delfin.agent.longhorizon.handoff_replay.measure_population over the
+# constructed transcripts in delfin/agent/longhorizon/fixtures.py.
 #
 # The numbers may only go DOWN. A later change that loses MORE fails; a
 # change that loses less must lower the row in the same commit (the house
@@ -24,36 +27,36 @@
 #                  past the 400/300-char extractive clips has no extractor.
 #   standing_note -- the 2200-char block ceiling skips the instruction and
 #                  denial sections once the store sections fill the block.
-decision	after_c1	0	12
-decision	after_resume	0	12
-decision	after_c2	0	12
-done_step	after_c1	0	12
-done_step	after_resume	0	12
-done_step	after_c2	0	12
-file_touched	after_c1	0	12
-file_touched	after_resume	0	12
-file_touched	after_c2	0	12
+decision	after_c1	0	9
+decision	after_resume	0	9
+decision	after_c2	0	9
+done_step	after_c1	0	2
+done_step	after_resume	0	2
+done_step	after_c2	0	2
+file_touched	after_c1	0	9
+file_touched	after_resume	0	9
+file_touched	after_c2	0	9
 goal	after_c1	0	12
 goal	after_resume	0	12
 goal	after_c2	0	12
-key_number	after_c1	4	12
-key_number	after_resume	4	12
-key_number	after_c2	4	12
-open_item	after_c1	4	12
-open_item	after_resume	4	12
-open_item	after_c2	4	12
-plan_step	after_c1	0	12
-plan_step	after_resume	0	12
-plan_step	after_c2	0	12
-recap_note	after_c1	0	12
-recap_note	after_resume	0	12
-recap_note	after_c2	0	12
-standing_note	after_c1	2	12
-standing_note	after_resume	2	12
-standing_note	after_c2	2	12
-success_criterion	after_c1	0	12
-success_criterion	after_resume	0	12
-success_criterion	after_c2	0	12
-test_result	after_c1	0	12
-test_result	after_resume	0	12
-test_result	after_c2	0	12
+key_number	after_c1	4	4
+key_number	after_resume	4	4
+key_number	after_c2	4	4
+open_item	after_c1	4	4
+open_item	after_resume	4	4
+open_item	after_c2	4	4
+plan_step	after_c1	0	7
+plan_step	after_resume	0	7
+plan_step	after_c2	0	7
+recap_note	after_c1	0	1
+recap_note	after_resume	0	1
+recap_note	after_c2	0	1
+standing_note	after_c1	2	2
+standing_note	after_resume	2	2
+standing_note	after_c2	2	2
+success_criterion	after_c1	0	7
+success_criterion	after_resume	0	7
+success_criterion	after_c2	0	7
+test_result	after_c1	0	1
+test_result	after_resume	0	1
+test_result	after_c2	0	1

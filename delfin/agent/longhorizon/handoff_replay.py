@@ -250,11 +250,6 @@ def _compact(engine, workspace: Path, sid: str) -> None:
         raise ChainError("/compact was not dispatched by repl_commands")
 
 
-def _chat(n: int) -> List[Dict[str, str]]:
-    return [{"role": "user" if i % 2 == 0 else "assistant",
-             "content": f"line {i}"} for i in range(n)]
-
-
 def _carry_text(engine) -> str:
     return "\n".join(str(m.get("content", "")) for m in engine.messages)
 
@@ -434,20 +429,23 @@ def measure_population(root: Path | str, names: Optional[List[str]] = None,
                        *, crash: bool = False) -> Dict[str, Any]:
     """Replay every fixture in ``names`` (default: all) and aggregate.
 
-    Aggregate shape::
+        Aggregate shape::
 
-        {"n_fixtures": int,
-         "lost_by_handoff":        {handoff: int},   # items lost, total
-         "planted_by_handoff":     {handoff: int},   # items asked about
-         "fixtures":               {name: per-fixture result},
-         "class_handoff": {class: {handoff: {
-             "lost_fixtures": int, "n": int, "rate": float,
-             "ci95": [lo, hi],     # Wilson, z=1.96
-             "lost_items": [probe, ...]}}},
-         "lost_items": [ {fixture, probe, class, handoff, expected}, ... ]}
+            {"n_fixtures": int,
+             "lost_by_handoff":        {handoff: int},   # items lost, total
+             "planted_by_handoff":     {handoff: int},   # items asked about
+             "fixtures":               {name: per-fixture result},
+             "class_handoff": {class: {handoff: {
+                 "lost_fixtures": int, "n": int, "rate": float,
+                 "ci95": [lo, hi],     # Wilson, z=1.96
+                 "lost_items": [probe, ...]}}},
+             "lost_items": [ {fixture, probe, class, handoff, expected}, ... ]}
 
-    ``rate`` is the share of fixtures that lost at least one item of the
-    class at that handoff — the number the PR quotes with its interval.
+    ``n`` is the fixtures that PLANTED the class at that handoff (the
+    population the rate is taken over — rule 9: a rate over fixtures that
+    never carried the item would understate every systematic loss), and
+    ``rate`` is the share of those fixtures that lost at least one item of
+    the class. A class planted nowhere at a handoff has no cell there.
     """
     from delfin.agent.benchmark import wilson_interval
 
@@ -459,6 +457,7 @@ def measure_population(root: Path | str, names: Optional[List[str]] = None,
     lost_items: List[Dict[str, Any]] = []
     class_fixture: Dict[str, Dict[str, set]] = {}
     class_items: Dict[str, Dict[str, List[str]]] = {}
+    planted_cls: Dict[str, Dict[str, set]] = {}
     class_handoff: Dict[str, Dict[str, Any]] = {}
 
     for name in names:
@@ -478,6 +477,7 @@ def measure_population(root: Path | str, names: Optional[List[str]] = None,
                 if it["expect"].get(h, "") == "n/a":
                     continue          # class not planted at this handoff
                 planted[h] += 1
+                planted_cls.setdefault(cls, {}).setdefault(h, set()).add(name)
                 carried = bool(res["survives"].get(probe, {}).get(h, False))
                 if not carried:
                     lost_by_handoff[h] += 1
@@ -490,14 +490,17 @@ def measure_population(root: Path | str, names: Optional[List[str]] = None,
                     class_items.setdefault(cls, {}).setdefault(
                         h, []).append(probe)
 
-    n = len(names)
-    for cls in class_handoff:
+    for cls, per_h in class_handoff.items():
         for h in HANDOFFS:
+            denom = planted_cls.get(cls, {}).get(h, set())
+            if not denom:
+                continue      # no fixture planted this class at this handoff
             lost_f = class_fixture.get(cls, {}).get(h, set())
+            n = len(denom)
             lo, hi = wilson_interval(len(lost_f), n)
-            class_handoff[cls][h] = {
+            per_h[h] = {
                 "lost_fixtures": len(lost_f), "n": n,
-                "rate": (len(lost_f) / n) if n else 0.0,
+                "rate": len(lost_f) / n,
                 "ci95": [lo, hi],
                 "lost_items": sorted(set(
                     class_items.get(cls, {}).get(h, [])))}
