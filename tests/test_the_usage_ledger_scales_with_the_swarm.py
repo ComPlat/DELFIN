@@ -166,8 +166,17 @@ def test_the_session_end_row_lands_in_the_same_ledger(ledger):
 
 # -- the report: exact counts per model/role, and the per-PR division ---
 
-def _write_request_row(session, **kw):
+def _write_request_row(session, *, run=None, **kw):
+    """One ledger row; ``run`` stands in for the member attribution a
+    swarm member's environment publishes as ``workflow_id``."""
     tm.record_request(session, **kw)
+    if run is not None:
+        p = tm.requests_path(session)
+        rows = p.read_text().splitlines()
+        last = json.loads(rows[-1])
+        last["workflow_id"] = run
+        rows[-1] = json.dumps(last)
+        p.write_text("\n".join(rows) + "\n")
 
 
 def test_the_report_reproduces_the_exact_counts(ledger, tmp_path):
@@ -235,9 +244,14 @@ def test_cost_per_landed_change_divides_by_prs_the_lander_opened(
     from delfin.agent.swarm.usage_report import collect
     now = time.time()
     _write_request_row("s9", model="m-A", ttft_ms=10, total_ms=10,
-                       input_tokens=900, output_tokens=100, tool_calls=0)
+                       input_tokens=900, output_tokens=100, tool_calls=0,
+                       run="w1")
     _write_request_row("s9", purpose="session_end", child_cpu_s=7200.0,
-                       total_ms=7_200_000)
+                       total_ms=7_200_000, run="w1")
+    # A dashboard session in the same window names no wave run: it is in
+    # the tables but not in the cost of the PR.
+    _write_request_row("dash", model="m-A", ttft_ms=10, total_ms=10,
+                       input_tokens=50_000, output_tokens=0, tool_calls=0)
     waves = tmp_path / "waves" / "w1"
     waves.mkdir(parents=True)
     (waves / "events.jsonl").write_text(json.dumps(
@@ -247,7 +261,9 @@ def test_cost_per_landed_change_divides_by_prs_the_lander_opened(
          "why": "no PR.md"}) + "\n", encoding="utf-8")
     data = collect(since_s=now - 3600, events_root=tmp_path / "waves")
     assert data["prs_opened"] == 1
-    assert data["per_pr"]["tokens_per_pr"] == 1000
+    assert data["per_pr"]["tokens_per_pr"] == 1000, (
+        "the dashboard session's 50,000 tokens are not the PR's cost")
+    assert data["totals"]["input_tokens"] == 50_900
     assert data["per_pr"]["core_hours_per_pr"] == pytest.approx(2.0)
     assert data["per_pr"]["model_requests_per_pr"] == 1.0
 
@@ -259,7 +275,8 @@ def test_a_pr_opened_before_the_window_is_not_in_the_denominator(
     from delfin.agent.swarm.usage_report import collect
     now = time.time()
     _write_request_row("s8", model="m-A", ttft_ms=10, total_ms=10,
-                       input_tokens=900, output_tokens=100, tool_calls=0)
+                       input_tokens=900, output_tokens=100, tool_calls=0,
+                       run="w2")
     run = tmp_path / "waves" / "w2"
     run.mkdir(parents=True)
     (run / "events.jsonl").write_text("\n".join(json.dumps(
@@ -287,6 +304,78 @@ def test_ten_digit_columns_do_not_run_together(ledger, tmp_path):
     row = next(ln for ln in text.splitlines() if ln.startswith("m-Z"))
     assert row.split()[1:5] == ["1", "2868876033", "49374294123",
                                 "2822601600"], row
+
+
+def test_two_sessions_ended_by_one_process_each_own_their_children(ledger):
+    """A process that ends several sessions (the dashboard) writes each
+    session's own children, not the running total of the process."""
+    from delfin.agent import session_end
+    _spawn_child_burn(0.2)
+    session_end.learn_at_session_end([], session_id="first")
+    burn = _spawn_child_burn(0.3)
+    session_end.learn_at_session_end([], session_id="second")
+    first, second = (
+        [r for r in tm.read_requests(s) if r.get("purpose") == "session_end"]
+        for s in ("first", "second"))
+    assert len(first) == 1 and len(second) == 1
+    got = second[0]["child_cpu_s"]
+    assert abs(got - burn) <= max(0.1, 0.2 * burn), (
+        f"second session wrote {got}s for a {burn}s child: the process "
+        f"total, not the session's own share")
+
+
+def test_a_malformed_event_time_is_skipped_not_a_traceback(ledger, tmp_path):
+    from delfin.agent.swarm.usage_report import opened_prs
+    run = tmp_path / "waves" / "w3"
+    run.mkdir(parents=True)
+    (run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in (
+        {"t": "not-a-time", "run": "w3", "kind": "land_opened", "id": "a",
+         "why": "https://example.invalid/pull/1"},
+        {"t": time.time(), "run": "w3", "kind": "land_opened", "id": "b",
+         "why": "https://example.invalid/pull/2"})) + "\n", encoding="utf-8")
+    got = opened_prs(tmp_path / "waves", since_s=time.time() - 3600)
+    assert [p["url"] for p in got] == ["https://example.invalid/pull/2"]
+
+
+def test_no_cache_figure_reads_absent_and_classifier_only_rows_drop(
+        ledger, tmp_path):
+    from delfin.agent.swarm.usage_report import collect, format_text
+    _write_request_row("c1", model="m-nocache", ttft_ms=10, total_ms=10,
+                       input_tokens=10, output_tokens=1, tool_calls=0)
+    _write_request_row("c1", model="m-cls", purpose="classifier",
+                       total_ms=10)
+    data = collect(since_s=time.time() - 3600,
+                   events_root=tmp_path / "waves")
+    assert data["models"]["m-nocache"]["cached_tokens"] is None
+    assert "m-cls" not in data["models"]
+    row = next(ln for ln in format_text(data).splitlines()
+               if ln.startswith("m-nocache"))
+    assert row.split()[4] == "-", row
+
+
+def test_a_member_name_is_kept_apart_per_run(ledger, tmp_path):
+    from delfin.agent.swarm.usage_report import collect
+    for sess, run in (("l1", "run-a"), ("l2", "run-b")):
+        _write_request_row(sess, model="m", ttft_ms=10, total_ms=10,
+                           input_tokens=1, tool_calls=0, run=run)
+        p = tm.requests_path(sess)
+        last = json.loads(p.read_text().splitlines()[-1])
+        last["subagent_name"] = "zz-land"
+        p.write_text(json.dumps(last) + "\n")
+    roles = collect(since_s=time.time() - 3600,
+                    events_root=tmp_path / "waves")["roles"]
+    assert set(roles) == {"run-a/zz-land", "run-b/zz-land"}
+
+
+def test_a_file_last_written_before_the_window_is_not_read(ledger):
+    import os
+    from delfin.agent.swarm.usage_report import read_usage_rows
+    _write_request_row("old", model="m", ttft_ms=10, total_ms=10,
+                       input_tokens=1, tool_calls=0)
+    p = tm.requests_path("old")
+    past = time.time() - 90000
+    os.utime(p, (past, past))
+    assert read_usage_rows(since_s=time.time() - 3600) == []
 
 
 # -- the live hook: the streaming client writes the refusal row ---------

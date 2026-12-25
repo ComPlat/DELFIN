@@ -70,6 +70,10 @@ def read_usage_rows(*, since_s: float,
         return out
     for fp in files:
         try:
+            # A file last written before the cutoff holds no row inside the
+            # window (rows are appended in time order): skip it unread.
+            if since_s and fp.stat().st_mtime < since_s:
+                continue
             lines = fp.read_text(encoding="utf-8").splitlines()
         except OSError:
             continue
@@ -125,12 +129,26 @@ def opened_prs(events_root: Path | None = None,
                 continue
             if not isinstance(ev, dict) or ev.get("kind") != "land_opened":
                 continue
-            if since_s and float(ev.get("t") or 0.0) < since_s:
+            try:
+                t = float(ev.get("t") or 0.0)
+            except (TypeError, ValueError):
+                continue                 # a malformed event is not a PR
+            if since_s and t < since_s:
                 continue
             out.append({"run": str(ev.get("run") or ""),
                         "member": str(ev.get("id") or ""),
                         "url": str(ev.get("why") or "")})
     return out
+
+
+def _run_names(events_root: Path | None) -> set[str]:
+    """The wave runs under the waves root: one directory per run."""
+    if events_root is None:
+        return set()
+    try:
+        return {p.name for p in Path(events_root).iterdir() if p.is_dir()}
+    except OSError:
+        return set()
 
 
 def _new_group() -> dict[str, Any]:
@@ -145,6 +163,11 @@ def collect(*, since_s: float, events_root: Path | None = None,
     """The window's usage, grouped by model and by role, plus the cost
     per landed change."""
     rows = read_usage_rows(since_s=since_s, requests_dir=requests_dir)
+    # The cost per PR divides only what wave runs spent: a dashboard or
+    # manager session has no workflow_id naming a run, and its tokens are
+    # not the cost of a PR the lander opened.
+    wave_runs = _run_names(events_root)
+    wave_group = _new_group()
     by_model: dict[str, dict] = {}
     by_role: dict[str, dict] = {}
 
@@ -173,7 +196,10 @@ def collect(*, since_s: float, events_root: Path | None = None,
         group["requests"] += 1
         group["input_tokens"] += _int(row, "input_tokens")
         group["output_tokens"] += _int(row, "output_tokens")
-        if row.get("cached_tokens") is not None:
+        # record_request stores 0 when the provider reported no cache
+        # figure, so only a positive figure counts as reported; a group
+        # without one shows "-", not a measured zero.
+        if _int(row, "cached_tokens") > 0:
             group["cached_tokens"] += _int(row, "cached_tokens")
             group["cached_reported"] += 1
         group["tool_calls"] += _int(row, "tool_calls")
@@ -186,8 +212,13 @@ def collect(*, since_s: float, events_root: Path | None = None,
             if val:
                 role = val
                 break
+        run = str(row.get("workflow_id") or "").strip()
+        if run and role != UNATTRIBUTED:
+            role = f"{run}/{role}"       # zz-land of 50 runs is 50 rows
         bump(by_model.setdefault(model, _new_group()), row)
         bump(by_role.setdefault(role, _new_group()), row)
+        if run and run in wave_runs:
+            bump(wave_group, row)
 
     def finish(g: dict) -> dict:
         g = dict(g)
@@ -196,8 +227,13 @@ def collect(*, since_s: float, events_root: Path | None = None,
             g["cached_tokens"] = None    # not recorded by any row: not 0
         return g
 
-    models = {k: finish(v) for k, v in by_model.items()}
-    roles = {k: finish(v) for k, v in by_role.items()}
+    def spent(g: dict) -> bool:
+        # A group of only classifier rows measured nothing this report shows.
+        return bool(g["requests"] or g["rate_limited"] or g["timeouts"]
+                    or g["child_cpu_rows"])
+
+    models = {k: finish(v) for k, v in by_model.items() if spent(v)}
+    roles = {k: finish(v) for k, v in by_role.items() if spent(v)}
     # The denominator covers the same window as the numerator: PRs opened
     # before the cutoff did not cost the tokens counted here.
     prs = (opened_prs(events_root, since_s=since_s)
@@ -221,13 +257,14 @@ def collect(*, since_s: float, events_root: Path | None = None,
                              - {""})
     per_pr = None
     if prs:
+        w = wave_group
         per_pr = {
+            "numerator": "rows whose workflow_id is a wave run",
             "tokens_per_pr": round(
-                (totals["input_tokens"] + totals["output_tokens"])
-                / len(prs)),
+                (w["input_tokens"] + w["output_tokens"]) / len(prs)),
             "core_hours_per_pr": round(
-                (totals["child_cpu_s"] / 3600.0) / len(prs), 4),
-            "model_requests_per_pr": round(totals["requests"] / len(prs), 1),
+                (w["child_cpu_s"] / 3600.0) / len(prs), 4),
+            "model_requests_per_pr": round(w["requests"] / len(prs), 1),
         }
     return {"window_since_s": since_s, "n_rows": len(rows),
             "models": models, "roles": roles, "totals": totals,
@@ -251,7 +288,8 @@ def format_text(data: dict) -> str:
         # Widths fit a day of a 100-member swarm (ten-digit token sums);
         # a wider figure still gets one leading space, so two columns
         # never run together into one number.
-        header = (f"{first_col:<26}{'req':>7}{'in_tok':>14}{'out_tok':>12}"
+        kw = min(60, max([26] + [len(k) + 1 for k in groups]))
+        header = (f"{first_col:<{kw}}{'req':>7}{'in_tok':>14}{'out_tok':>12}"
                   f"{'cached':>14}{'tools':>7}{'429':>5}{'t/o':>5}"
                   f"{'childCPU_s':>11}")
         lines.append(header)
@@ -264,13 +302,15 @@ def format_text(data: dict) -> str:
                       else str(g["cached_tokens"]))
             cpu = (f"{g['child_cpu_s']:.1f}" if g["child_cpu_rows"] else "-")
             lines.append(
-                f"{key[:26]:<26}{g['requests']:>7}{' ' + str(g['input_tokens']):>14}"
+                f"{key[:kw - 1]:<{kw}}{g['requests']:>7}"
+                f"{' ' + str(g['input_tokens']):>14}"
                 f"{' ' + str(g['output_tokens']):>12}{' ' + cached:>14}"
                 f"{g['tool_calls']:>7}"
                 f"{g['rate_limited']:>5}{g['timeouts']:>5}{cpu:>11}")
 
     table("Per model:", data["models"], "model")
-    table("Per role (member):", data["roles"], "role")
+    table("Per run/member (role when no run is named):", data["roles"],
+          "run/member")
     lines.append("")
     lines.append("429/timeouts are failed requests the round retried or "
                  "skipped; childCPU_s is the sessions' waited-for children "
@@ -279,7 +319,8 @@ def format_text(data: dict) -> str:
     if n_pr and data.get("per_pr"):
         p = data["per_pr"]
         lines.append(f"Cost per landed change ({n_pr} PR(s) OPENED by the "
-                     f"lander; merge is a person's act and not tracked):")
+                     f"lander; merge is a person's act and not tracked; "
+                     f"numerator: rows whose workflow_id is a wave run):")
         lines.append(f"  {p['tokens_per_pr']:,} tokens/PR · "
                      f"{p['core_hours_per_pr']:.4f} core-hours/PR · "
                      f"{p['model_requests_per_pr']} model requests/PR")

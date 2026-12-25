@@ -34,6 +34,7 @@ never break the turn or the session it describes.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any
 
@@ -149,6 +150,28 @@ def usage_child_seconds() -> float | None:
         return None
 
 
+#: The children total (core-seconds) at the previous session_end written by
+#: THIS process. ``os.times()`` accumulates over the process, and a process
+#: that ends several sessions (the dashboard: one per session switch) would
+#: otherwise write a running total into every row, which the report sums.
+_CHILD_BASELINE_S = 0.0
+_BASELINE_LOCK = threading.Lock()
+
+
+def _child_seconds_since_last_session_end() -> float | None:
+    """The increase of :func:`usage_child_seconds` since this process's
+    previous session_end (since process start for the first), and move the
+    baseline. None when the host cannot say."""
+    global _CHILD_BASELINE_S
+    cpu = usage_child_seconds()
+    if cpu is None:
+        return None
+    with _BASELINE_LOCK:
+        delta = max(0.0, cpu - _CHILD_BASELINE_S)
+        _CHILD_BASELINE_S = cpu
+    return round(delta, 3)
+
+
 def record_session_end(session_id: str) -> None:
     """Ledger the session's child-process core-seconds at its end.
 
@@ -160,10 +183,15 @@ def record_session_end(session_id: str) -> None:
     invisible to the run-budget request count and the request table.
     ``total_ms`` carries the core-seconds in milliseconds — the ledger's
     own unit for a wall time, reused rather than a new column spelled.
+
+    The figure is the increase since the previous session_end of the same
+    process, so two sessions ended by one process never count a child twice.
     """
     try:
-        cpu = usage_child_seconds()
-        if not session_id or cpu is None:
+        if not session_id:
+            return
+        cpu = _child_seconds_since_last_session_end()
+        if cpu is None:
             return
         from . import turn_metrics as _tm
         _tm.record_request(str(session_id), purpose=PURPOSE_SESSION_END,
