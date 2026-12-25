@@ -127,7 +127,7 @@ module	6843	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
-module	22712	delfin/dashboard/structure_editor.py
+module	22669	delfin/dashboard/structure_editor.py
 module	23563	delfin/dashboard/tab_agent.py
 module	15296	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py

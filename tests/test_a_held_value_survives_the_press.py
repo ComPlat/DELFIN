@@ -250,7 +250,9 @@ def test_the_line_reads_a_held_value_in_the_terms_of_the_engine_that_ran():
     force field fixes the atoms and has no force constant, so reading its
     result with xtb's sentence would claim one that no run has."""
     from delfin.dashboard import mopac_optimize as mopac
-    from delfin.dashboard.structure_editor import fixed_atoms_note
+
+    def fixed_atoms_note(held):
+        return mopac.freeze_note(held, 'the force field')
 
     fix = [{'kind': 'distance', 'atoms': [0, 2], 'value': 1.7, 'mode': 'fix'}]
     pull = [{'kind': 'distance', 'atoms': [0, 2], 'value': 1.7, 'mode': 'pull'}]

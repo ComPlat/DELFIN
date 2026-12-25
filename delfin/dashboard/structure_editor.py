@@ -375,49 +375,6 @@ def _is_editor_comment(line):
     return any(text.startswith(one) for one in _EDITOR_COMMENTS)
 
 
-def fixed_atoms_note(held):
-    """What a force field running here did with the held values, in its terms.
-
-    The counterpart of :func:`gfn_optimize.held_note` and
-    :func:`mopac_optimize.freeze_note`, and it reads the same shape MOPAC's
-    does, because the two engines can do the same one thing: RDKit's UFF takes
-    ``AddFixedPoint`` and Open Babel a list of fixed atoms, and neither has a
-    restraint.  So a fix is met by holding the atoms that name it still --
-    which is more than was asked, since those atoms also stop turning and
-    moving -- and a pull cannot be said at all.
-
-    Which of the two happened has to be said, because the alternative is what
-    this branch of Optimise did before it was handed anything: measured on
-    ethane with the bonding pinned, C0-H2 pulled out to 1.700 A and held
-    exactly came back from one press at 1.1104 A, under a status line reading
-    only "Optimised with UFF."  A held value that is silently given up makes
-    the result an answer to a question nobody asked.
-    """
-    said = []
-    if held['held']:
-        said.append(
-            f"{held['held']} held value(s) kept by fixing the "
-            f"{len(held['frozen'])} atom(s) they name, where they stand -- "
-            'the force field fixes atoms, not the value between them, so '
-            'those atoms also stop turning and moving')
-    if held.get('every_atom'):
-        # A small molecule runs out of atoms quickly: an angle held on a water
-        # names all three of them.  The press then cannot move anything, and
-        # saying "Optimised" over a geometry nothing happened to would be the
-        # same silence this function exists to end, one step further along.
-        said.append('and that is every atom in the structure, so there was '
-                    'nothing left to relax -- release one of them to let the '
-                    'rest of the molecule move')
-    if held['pulls']:
-        said.append(f"{held['pulls']} pull(s) not honoured -- an atom here is "
-                    'held or free, so there is no value to negotiate with; '
-                    'hold them as fix, or optimise under a GFN method')
-    if held['dropped']:
-        said.append(f"{len(held['dropped'])} held value(s) dropped -- they "
-                    'name atoms this structure does not have')
-    return (' ' + '; '.join(said) + '.') if said else ''
-
-
 #: Boltzmann, Planck and the gas constant, in the units this file speaks:
 #: kcal/mol for energies, kelvin for temperature, seconds for time.
 
@@ -10727,8 +10684,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         'held': 0, 'dropped': [], 'mixed': False,
                         'force': None})
                 else:
-                    said += fixed_atoms_note(kept or {
-                        'held': 0, 'pulls': 0, 'dropped': [], 'frozen': set()})
+                    said += _mopac.freeze_note(kept or {'held': 0, 'pulls': 0,
+                        'dropped': [], 'frozen': set()}, 'the force field')
                 aside = int(state.pop('held_set_aside', 0) or 0)
                 if aside:
                     # Said out loud rather than done quietly: a value held on
