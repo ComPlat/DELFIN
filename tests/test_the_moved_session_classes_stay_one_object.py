@@ -344,8 +344,13 @@ def test_a_timed_out_write_does_not_return_a_late_answer():
                                            pid=0))
         task = asyncio.ensure_future(
             session.request("session.prompt", timeout=0.4))
-        while not session._waiting:
+        for _ in range(400):                  # registered within 4 s, or fail
+            if session._waiting:
+                break
             await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the request never registered its waiter "
+                                 "(a dead task before the answer wait)")
         future = next(iter(session._waiting.values()))
         future.set_result({"late": True})     # answered while the write waits
         with pytest.raises(TimeoutError):
@@ -361,8 +366,13 @@ def test_an_untimed_request_waits_for_the_answer_and_returns_it():
         session = _session(SimpleNamespace(stdin=_NoopWriter(), returncode=None,
                                            pid=0))
         task = asyncio.ensure_future(session.request("session.status"))
-        while not session._waiting:
+        for _ in range(400):                  # registered within 4 s, or fail
+            if session._waiting:
+                break
             await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the request never registered its waiter "
+                                 "(a dead task before the answer wait)")
         future = next(iter(session._waiting.values()))
         future.set_result({"state": "idle"})
         return await asyncio.wait_for(task, 5.0)
