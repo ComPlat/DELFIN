@@ -451,8 +451,8 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     code never runs), *fork* the merge base with the base ref, *gate_paths*
     the gate's own files (``land._GATE_SELF_PATHS``), whose modules no other
     module of the branch may change. One diff call when the branch changes
-    no product module; a git read that fails refuses, it does not clear the
-    branch."""
+    no rule file and no product module; a git read that fails refuses, it
+    does not clear the branch."""
     diff = git(["diff", "--name-only", "--no-renames", "-z", fork, "HEAD"], wt)
     if diff.returncode != 0:
         return "the gate ratchet cannot read the branch's diff; a person lands it"
@@ -460,8 +460,6 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     # Every module of the product: delfin/ holds no test suite (tests/ does),
     # and a module named test_*.py there is product code (test_runner.py).
     product = sorted(p for p in changed if p.startswith("delfin/") and p.endswith(".py"))
-    if not product:
-        return ""
     gates = frozenset(p[:-3].replace("/", ".") for p in gate_paths
                       if p.startswith("delfin/") and p.endswith(".py"))
 

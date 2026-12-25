@@ -614,7 +614,8 @@ _REACH_FORMS = {
     "import-module": (SW + "helper_x.py",
                       "import importlib\nm = importlib.import_module('delfin.agent.swarm.compose')\n"),
     "in-a-default": (SW + "helper_x.py",
-                     "from . import compose\ndef f(x=setattr(compose, 'REVIEW_FOCUS', {})):\n    pass\n"),
+                     "from . import compose\ndef f(compose=setattr(compose, 'REVIEW_FOCUS', {})):\n"
+                     "    pass\n"),
     "in-a-function": (SW + "helper_x.py",
                       "from . import compose\ndef f():\n    compose.REVIEW_FOCUS['safety'] = 'x'\n"),
     "global-declared": (SW + "helper_x.py",
@@ -686,3 +687,22 @@ def test_control_an_ordinary_settings_change_is_ready(swarm):
           'DEFAULT_SETTINGS = {\n    "new_option": 1,\n')
     text = _land(swarm)
     assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("line", [
+    "from delfin.agent.swarm import compose as _me",
+    "from . import compose as _me",
+    "from .compose import REVIEW_FOCUS as _f",
+    "import delfin.agent.swarm.compose as _me",
+    "import importlib\n_me = importlib.import_module(__name__)",
+])
+def test_a_rule_file_that_imports_itself_is_unreadable(line):
+    """F1: the module object it gets is the one whose names the ratchet reads;
+    what it does with it (``getattr(_me, ...).clear()``) need not be a store
+    the scan sees."""
+    from delfin.agent.swarm import gate_ratchet
+    path = C
+    base = "X = (1,)\n"
+    sources = {"base": base, "head": base + line + "\n"}
+    got = gate_ratchet.findings(lambda s, p: sources[s], rules=((path, "X", "kept"),))
+    assert got and "imports itself" in got[0], got
