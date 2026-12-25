@@ -290,67 +290,139 @@ def _own_nodes(scope):
                      + (args.defaults + [d for d in args.kw_defaults if d] if args else []))
 
 
+def _const(expr):
+    """The string a constant expression is, or None."""
+    value = getattr(expr, "value", None) if isinstance(expr, ast.Constant) else None
+    return value if isinstance(value, str) else None
+
+
+def _absolute(path: str, name: str, package) -> str:
+    """The module ``import_module(name, package)`` loads from the file *path*."""
+    if not name.startswith("."):
+        return name
+    pkg = _const(package) or (path[:-3].replace("/", ".").rsplit(".", 1)[0]
+                              if getattr(package, "id", None) == "__package__" else "")
+    dots = len(name) - len(name.lstrip("."))
+    parts = pkg.split(".")[:len(pkg.split(".")) - (dots - 1)] if pkg else []
+    return ".".join(parts + ([name.lstrip(".")] if name.lstrip(".") else []))
+
+
 def reaches_into(tree, path: str, gates) -> list[str]:
     """Every change the module at *path* makes to a gate module from outside.
 
-    *gates* are dotted module names. Flagged: an attribute or item stored or
-    deleted on a gate module or on a name imported from one, a mutating method
-    called on one, ``setattr``/``delattr`` on one, and a gate module named by
-    string to ``sys.modules``/``import_module``/``__import__``. A name is read
-    per scope: a function's own local of the same name is not the import."""
+    *gates* are dotted module names. Every expression is resolved to the
+    dotted name it stands for: through imports (a package's too, so
+    ``swarm.compose`` and ``delfin.agent.swarm.compose`` are compose), through
+    names and ``self.``-style attributes assigned from one (``c2 = compose``,
+    ``for m in (compose,)``, ``with ... as m``), and through ``getattr``,
+    ``vars``, ``__dict__``, ``sys.modules`` and ``import_module`` (relative
+    names resolved). Flagged when the result is a gate module or inside one:
+    an attribute or item stored or deleted, a mutating method called,
+    ``setattr``/``delattr``/``setitem``/``delitem`` on it, and a gate module
+    loaded by string. A name is read per scope: a function's own local or
+    parameter of the same name is not the import unless declared ``global``.
+    """
     out: list[str] = []
+    attr_alias: dict = {}
 
-    def names_gate(expr) -> bool:
-        return isinstance(expr, ast.Constant) and expr.value in gates
+    def touches(dotted) -> bool:
+        return bool(dotted) and any(dotted == g or dotted.startswith((g + ".", g + "["))
+                                    for g in gates)
 
-    def visit(scope, names: set, plain: set) -> None:
+    def visit(scope, inherited: dict, emit: bool) -> None:
         own = list(_own_nodes(scope))
+        names = dict(inherited)
         if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             declared = {n for g in own if isinstance(g, ast.Global) for n in g.names}
             local = {n.id for n in own if isinstance(n, ast.Name)
                      and not isinstance(n.ctx, ast.Load)} | {
                      a.arg for a in ast.walk(scope.args) if isinstance(a, ast.arg)}
-            names, plain = names - (local - declared), plain - (local - declared)
-        names, plain = set(names), set(plain)
+            for name in local - declared:
+                names.pop(name, None)
         for node in own:
-            if isinstance(node, ast.ImportFrom):
-                full = _resolve(path, node.level, node.module)
-                names |= {a.asname or a.name for a in node.names
-                          if full in gates or f"{full}.{a.name}" in gates}
-            elif isinstance(node, ast.Import):
+            if isinstance(node, ast.Import):
                 for a in node.names:
-                    if a.name in gates:
-                        (names.add(a.asname) if a.asname else plain.add(a.name))
+                    names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom):
+                full = _resolve(path, node.level, node.module)
+                names.update({a.asname or a.name: f"{full}.{a.name}" for a in node.names
+                              if a.name != "*"})
 
-        def gated(expr) -> bool:
-            if isinstance(_root(expr), ast.Name) and _root(expr).id in names:
-                return True
-            parts = []
-            while isinstance(expr, ast.Attribute):
-                parts.append(expr.attr)
-                expr = expr.value
-            dotted = ".".join([getattr(expr, "id", "")] + parts[::-1])
-            return any(dotted == g or dotted.startswith(g + ".") for g in plain)
+        def resolve(e):
+            if isinstance(e, ast.Name):
+                return names.get(e.id)
+            if isinstance(e, ast.Attribute):
+                if ast.unparse(e) in attr_alias:
+                    return attr_alias[ast.unparse(e)]
+                r = resolve(e.value)
+                return f"{r}.{e.attr}" if r else None
+            if isinstance(e, ast.Subscript):
+                if getattr(e.value, "attr", "") == "modules" and _const(e.slice):
+                    return _const(e.slice)
+                r = resolve(e.value)
+                return f"{r}[]" if r else None
+            if isinstance(e, ast.Call) and e.args:
+                called, a = _called(e), e.args
+                if called == "getattr":
+                    r = resolve(a[0])
+                    return f"{r}.{_const(a[1]) if len(a) > 1 and _const(a[1]) else '?'}" if r else None
+                if called == "vars":
+                    r = resolve(a[0])
+                    return f"{r}.__dict__" if r else None
+                if called in _MODULE_GETTERS and _const(a[0]):
+                    pkg = a[1] if len(a) > 1 else next(
+                        (k.value for k in e.keywords if k.arg == "package"), None)
+                    return _absolute(path, _const(a[0]), pkg)
+                if (called == "get" and getattr(getattr(e.func, "value", None), "attr", "") == "modules"
+                        and _const(a[0])):
+                    return _const(a[0])
+            return None
+
+        for _ in range(3):          # aliases of aliases
+            for node in own:
+                pairs = []
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+                    pairs = [(t, node.value) for t in
+                             (node.targets if isinstance(node, ast.Assign) else [node.target])]
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    items = node.iter.elts if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) else []
+                    pairs = [(node.target, v) for v in items]
+                    if touches(resolve(node.iter)):
+                        names[getattr(node.target, "id", "")] = f"{resolve(node.iter)}[]"
+                elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                    pairs = [(node.optional_vars, node.context_expr)]
+                for target, value in pairs:
+                    r = resolve(value)
+                    if not touches(r) and not any(g.startswith(f"{r}.") for g in gates if r):
+                        continue
+                    if isinstance(target, ast.Name):
+                        names[target.id] = r
+                    elif isinstance(target, ast.Attribute):
+                        attr_alias[ast.unparse(target)] = r
         for node in own:
             if isinstance(node, _SCOPES):
-                visit(node, names, plain)
+                visit(node, names, emit)
                 continue
             if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
-                hit = gated(node.value)
+                base = resolve(node.value)  # the container stored into, never the alias itself
+                hit = touches(base) or (isinstance(node, ast.Attribute) and base is not None
+                                        and touches(f"{base}.{node.attr}"))
             elif isinstance(node, ast.Call):
                 called, args = _called(node), node.args
-                hit = ((called in ("setattr", "delattr") and args and gated(args[0]))
+                hit = ((called in ("setattr", "delattr", "setitem", "delitem") and args
+                        and (touches(resolve(args[0])) or touches(
+                            f"{resolve(args[0])}.{_const(args[1])}" if len(args) > 1
+                            and resolve(args[0]) and _const(args[1]) else None)))
                        or (called in _MUTATORS and isinstance(node.func, ast.Attribute)
-                           and gated(node.func.value))
-                       or (called in _MODULE_GETTERS | {"get"} and args and names_gate(args[0])))
+                           and touches(resolve(node.func.value)))
+                       or ((called in _MODULE_GETTERS or called == "get") and touches(resolve(node))))
             else:
-                hit = False
-            if (isinstance(node, ast.Subscript) and names_gate(node.slice)
-                    and getattr(node.value, "attr", "") == "modules"):
-                hit = True
-            if hit:
+                hit = isinstance(node, ast.Subscript) and getattr(node.value, "attr", "") == "modules" \
+                    and touches(resolve(node))
+            if hit and emit:
                 out.append(f"{path}:reach:{ast.unparse(node)[:60]}")
-    visit(tree, set(), set())
+    visit(tree, {}, False)          # first pass: the attribute aliases (self.m = compose)
+    visit(tree, {}, True)
     return out
 
 
@@ -444,6 +516,16 @@ def _new_reaches(show, path: str, gates) -> list[str]:
     return left
 
 
+def _setting_keys(source: str) -> int:
+    """How many string constants in *source* are exactly one of the two keys:
+    implicit concatenation is one constant to the parser, a comment none."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return 0                    # not importable: it ships no default
+    return sum(_const(n) in _SETTING_KEYS for n in ast.walk(tree) if isinstance(n, ast.Constant))
+
+
 def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     """Why the branch at ``HEAD`` of *wt* may not land, or ``""``.
 
@@ -482,7 +564,7 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
             found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
         if SETTINGS_PATH in changed:
             base, head = show("base", SETTINGS_PATH) or "", show("head", SETTINGS_PATH) or ""
-            if any(head.count(k) > base.count(k) for k in _SETTING_KEYS):
+            if _setting_keys(head) > _setting_keys(base):
                 found.append(f"{SETTINGS_PATH}:DEFAULT_SETTINGS:+land_gate key{_at(head)}")
     except RuntimeError as exc:
         return f"the gate ratchet cannot read {exc}; a person lands it"

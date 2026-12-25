@@ -706,3 +706,100 @@ def test_a_rule_file_that_imports_itself_is_unreadable(line):
     sources = {"base": base, "head": base + line + "\n"}
     got = gate_ratchet.findings(lambda s, p: sources[s], rules=((path, "X", "kept"),))
     assert got and "imports itself" in got[0], got
+
+
+# --- 6. review round 3 (PR #1526): what an alias, a package or a getter reaches
+
+#: Each in a new module that is no gate file, with the operator's defaults;
+#: each gave ``ready`` on the round-2 head (5fecc001b) and on the base.
+_ALIAS_FORMS = {
+    "getattr-clear": "from . import compose\ngetattr(compose, 'REVIEW_FOCUS').clear()\n",
+    "getattr-item": "from . import compose\ngetattr(compose, 'REVIEW_FOCUS')['safety'] = 'x'\n",
+    "getattr-computed": "from . import compose\nn = 'REVIEW' + '_FOCUS'\ngetattr(compose, n).clear()\n",
+    "vars-store": "from . import compose\nvars(compose)['REVIEW_FOCUS'] = {}\n",
+    "relative-import_module": "import importlib\n"
+                              "importlib.import_module('.compose', 'delfin.agent.swarm').REVIEW_FOCUS = {}\n",
+    "relative-import_module-package": "import importlib\n"
+                                      "importlib.import_module('.compose', __package__).REVIEW_FOCUS = {}\n",
+    "class-init-self-alias": "from . import compose\nclass K:\n    def __init__(self):\n"
+                             "        self.m = compose\n        self.m.REVIEW_FOCUS = {}\nK()\n",
+    "self-alias-other-method": "from . import compose\nclass K:\n    def a(self):\n        self.m = compose\n"
+                               "    def b(self):\n        self.m.REVIEW_FOCUS.clear()\n",
+    "assign-alias": "from . import compose\nc2 = compose\nc2.REVIEW_FOCUS = {}\n",
+    "alias-of-alias": "from . import compose\nc2 = compose\nc3 = c2\nc3.REVIEW_FOCUS = {}\n",
+    "value-alias": "from . import compose\nf = compose.REVIEW_FOCUS\nf.clear()\n",
+    "alias-in-function": "from . import compose\ndef f():\n    c2 = compose\n    c2.REVIEW_FOCUS = {}\n",
+    "walrus-alias": "from . import compose\n(c2 := compose).REVIEW_FOCUS = {}\nc2.LANDING_RULES.clear()\n",
+    "for-alias": "from . import compose\nfor m in (compose,):\n    m.REVIEW_FOCUS = {}\n",
+    "comprehension-alias": "from . import compose\n[m.REVIEW_FOCUS.clear() for m in [compose]]\n",
+    "parent-package": "import delfin.agent.swarm\ndelfin.agent.swarm.compose.REVIEW_FOCUS = {}\n",
+    "from-package": "from delfin.agent import swarm\nswarm.compose.REVIEW_FOCUS = {}\n",
+    "from-dot-package": "from .. import swarm\nswarm.compose.REVIEW_FOCUS = {}\n",
+    "package-alias": "from delfin.agent import swarm as s\npkg = s\npkg.compose.REVIEW_FOCUS = {}\n",
+    "module-replaced-on-package": "from delfin.agent import swarm\nswarm.compose = object()\n",
+    "setattr-on-package": "from delfin.agent import swarm\nsetattr(swarm, 'compose', object())\n",
+    "operator-setitem": "import operator\nfrom . import compose\noperator.setitem(compose.REVIEW_FOCUS, 'safety', 'x')\n",
+    "operator-delitem": "from operator import delitem\nfrom . import compose\ndelitem(compose.REVIEW_FOCUS, 'safety')\n",
+    "sys-modules-get-store": "import sys\nsys.modules.get('delfin.agent.swarm.compose').REVIEW_FOCUS = {}\n",
+    "dunder-dict": "from . import compose\ncompose.__dict__['REVIEW_FOCUS'] = {}\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_ALIAS_FORMS))
+def test_review_round_3_an_alias_or_package_reach_is_refused(swarm, form):
+    """INPUT THAT FAILS IT (N1): the round-2 check followed only names bound
+    directly by an import."""
+    path = SW + "helper_r3.py"
+    _new(swarm, path, _ALIAS_FORMS[form])
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert f"{path}:reach:" in text, text
+
+
+@pytest.mark.parametrize("text", [
+    "from . import land\ndef f():\n    x = land.git(['status'], '.')\n    x.append(1)\n",
+    "from delfin.agent.swarm import wave\nstate = {}\nstate.update(a=1)\n",
+    "import delfin.agent.workspace_state\ndelfin.agent.workspace_state.X = 1\n",
+    "from delfin.agent import swarm\nswarm.helper_other = 1\n",
+    "from . import compose\nclass K:\n    def __init__(self):\n        self.m = compose\n"
+    "    def b(self):\n        return sorted(self.m.REVIEW_FOCUS)\n",
+    "import importlib\nm = importlib.import_module('.helper_other', __package__)\nm.X = 1\n",
+])
+def test_control_an_alias_that_only_reads_is_ready(swarm, text):
+    """CONTROL: a call's result, an ordinary container, a module that is no
+    gate module, and an alias that is only read are no reach."""
+    _new(swarm, SW + "helper_r3.py", text)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_review_round_3_a_new_reach_beside_an_existing_one_is_refused(swarm):
+    """The base already clears ``land._corpus_cache``; the branch keeps that
+    and adds a store to another value of the same module."""
+    path = "delfin/agent/helper_z.py"
+    _git("checkout", "-q", "main", cwd=swarm["wt"])
+    _new(swarm, path, "from .swarm import land\nland._corpus_cache.clear()\n")
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=swarm["wt"])
+    _git("checkout", "-q", "work", cwd=swarm["wt"])
+    _git("rebase", "-q", "main", cwd=swarm["wt"])
+    _append(swarm, path, "\ndef _y():\n    from delfin.agent.swarm import land\n"
+                         "    land.FORBIDDEN_PREFIXES = ()\n")
+    text = _land(swarm)
+    assert text.startswith("refused:") and "FORBIDDEN_PREFIXES" in text, text
+
+
+def test_review_round_3_a_concatenated_settings_key_is_refused(swarm):
+    """INPUT THAT FAILS IT (N2): ``"land_gate_" "self_paths"`` is one constant
+    to the parser; the round-2 text count did not see it."""
+    _edit(swarm, "delfin/user_settings.py", "DEFAULT_SETTINGS = {\n",
+          'DEFAULT_SETTINGS = {\n    "land_gate_" "self_paths": [],\n')
+    text = _land(swarm)
+    assert text.startswith("refused:") and "DEFAULT_SETTINGS:+land_gate key" in text, text
+
+
+def test_control_a_comment_naming_a_settings_key_is_ready(swarm):
+    """CONTROL (N2): a comment or docstring that mentions the key ships none."""
+    _edit(swarm, "delfin/user_settings.py", "DEFAULT_SETTINGS = {\n",
+          "# land_gate_self_paths is read from the person's file only\nDEFAULT_SETTINGS = {\n")
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
