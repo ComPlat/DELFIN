@@ -6,6 +6,8 @@ refused (or the route could not be built).
 """
 from __future__ import annotations
 
+import pytest
+
 from delfin.gibbs_profile import route as gp_route
 from delfin.gibbs_profile.types import Kind, SpeciesRecord
 
@@ -43,10 +45,17 @@ def test_a_bimolecular_product_under_products_proposes_as_a_minimum():
     assert route.state("TS-1").kind is Kind.TS
 
 
-def test_a_lettered_step_number_is_still_a_saddle():
-    """TS1a / TS-2b name one of two saddles of a step; the substring test on
-    main read them as saddles, and the token rule must too."""
-    for name in ("TS1a", "TS-2b", "ts_3c", "rxn/TS12a/opt"):
-        assert gp_route._is_ts(name) is True, name
-    for name in ("tsx", "parts", "TS1ab"):
-        assert gp_route._is_ts(name) is False, name
+@pytest.mark.parametrize("name", [
+    "TS1a", "TS-2b", "ts_3c", "rxn/TS12a/opt",
+    "TSopt", "tsopt", "TSguess", "TSa", "TS12ab", "ts1b2",
+])
+def test_a_lettered_or_labelled_saddle_name_is_still_a_saddle(name):
+    """TS1a / TS12ab name one of several saddles of a step, TSopt / TSguess
+    the stage of one; the substring test on main read all of them as
+    saddles, and the token rule must too."""
+    assert gp_route._is_ts(name) is True, name
+
+
+@pytest.mark.parametrize("name", ["parts", "products", "rxn/outputs/opt"])
+def test_a_word_that_merely_contains_ts_is_not_a_saddle(name):
+    assert gp_route._is_ts(name) is False, name

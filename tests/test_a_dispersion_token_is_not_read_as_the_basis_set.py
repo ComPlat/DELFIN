@@ -103,6 +103,9 @@ def test_the_plain_method_basis_order_is_unchanged(tmp_path):
     ("! B3LYP PAL8 cc-pVTZ", "cc-pVTZ"),
     # The first basis-shaped word is the basis, not an auxiliary set after it.
     ("! B3LYP def2-TZVP def2/J RIJCOSX", "def2-TZVP"),
+    # An auxiliary set before the orbital basis is not the basis.
+    ("! B3LYP RIJCOSX def2/J def2-SVP", "def2-SVP"),
+    ("! RI-MP2 cc-pVTZ/C cc-pVTZ", "cc-pVTZ"),
     # A solvent whose name carries a digit is still solvation, not the basis.
     ("! R2SCAN-3c SMD(CH2Cl2) Opt", ""),
 ])

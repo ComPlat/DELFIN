@@ -145,8 +145,10 @@ def level_of_theory(text: str) -> Tuple[str, str, str]:
         # a dispersion correction, relativistic flag or solvent keyword in
         # second position (``! B3LYP D3BJ def2-SVP``, ``! B3LYP ZORA
         # def2-SVP D4``) must not be reported as the basis.
+        # An auxiliary set (``def2/J``, ``def2/JK``, ``cc-pVTZ/C``) is not
+        # the orbital basis, wherever it stands.
         if (word.upper() in _NOT_A_BASIS or _SOLV.match(word)
-                or _NUMBERED_KEYWORD.match(word)):
+                or _NUMBERED_KEYWORD.match(word) or "/" in word):
             continue
         if _BASIS_LIKE.search(word):
             basis = word

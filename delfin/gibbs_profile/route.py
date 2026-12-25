@@ -60,7 +60,8 @@ _DIGITS = re.compile(r"(\d+)")
 #: ``ts_1``, ``TS1a``, ``1_TS`` (bounded by non-alphanumerics), ``OptTS``, or the
 #: unambiguous prefixes ``saddle`` / ``transition``. See :func:`_is_ts`.
 _TS_SEGMENT = re.compile(
-    r"(?<![a-z0-9])(?:optts|ts)(?:[- _]?\d+[a-z]?)?(?![a-z0-9])"
+    r"(?<![a-z0-9])(?:optts|ts)(?:[- _]?(?:\d+[a-z]{0,2}\d*|(?:opt|guess)\d*"
+    r"|[a-z]{1,2}\d*))?(?![a-z0-9])"
     r"|(?<![a-z0-9])(?:saddle|transition)",
     re.IGNORECASE)
 
@@ -130,7 +131,8 @@ def _is_ts(key: str) -> bool:
     """True when a *whole token* of a key segment names a saddle.
 
     The name says ``TS``, ``Saddle`` or ``Transition`` as its own token, with
-    an optional step number: ``TS-2-E``, ``saddlepoint``, ``1_TS``. A bare
+    an optional step label: ``TS-2-E``, ``TS1a``, ``TS12ab``, ``TSopt``,
+    ``TSguess``, ``TSa``, ``saddlepoint``, ``1_TS``. A bare
     substring test matched ``products``, ``reactants``, ``outputs``,
     ``results`` and ``paths`` -- folders that hold ordinary minima -- and
     typed their state as a transition state, which ``route_problems`` then
