@@ -111,6 +111,26 @@ def unified_enabled() -> bool:
     That is intentional: the unification changes the verdict on lanthanoids,
     actinoids and the s-block simultaneously in many modules, and something like
     that is measured and not believed.
+
+    MEASURED 24.12.2026 (champion construction, the shipped best MANTA), NOT in
+    the best configuration:
+      * the reach is not Ln/An alone -- tests/test_manta_metal_unified_lanthanides.py
+        pins, per predicate, every element 1..103 whose verdict moves.  Two of the
+        "nine" modules named above (_fix_bridging_anion, _fix_wuxqak_sp3_c_linear)
+        are not behind this switch: they read ml_tables._METAL_SET, which carries
+        Ce..Lu and Ac..Pu already; only their import-error fallback has the hole.
+      * 232 golden SMILES without Ln/An: 166 byte-identical, 61 not proven (time
+        limit on both arms), 5 changed -- four Sb donors and one In.  In
+        decompose() _bond_decollapse._is_metal decides the metal count; with the
+        switch Sb is a donor, the complex is no longer "metalloid unclear" and is
+        enumerated (the frames of one changed from 2 to 53).
+      * 25 Ln/An complexes (textbook SMILES, no crystal set exists in the project):
+        5 time out on both arms, 16 of the 20 built are byte-identical (CN >= 8
+        leaves the FF-free path either way), 4 of CN 6-7 change: isomers built 18 -> 18
+        (one complete manifold became incomplete), frames with a hard finding
+        15 -> 19 (WEDDELL best; the isomer count needs the switch in the judge too,
+        the shipped judge counts no isomer on Nd/Dy/Tm/Yb).  Not better, so it
+        stays out of best_construction().
     """
     return os.environ.get("DELFIN_FFFREE_METAL_UNIFIED", "0") == "1"
 
