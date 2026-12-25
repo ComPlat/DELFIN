@@ -764,8 +764,6 @@ def test_review_round_3_an_alias_or_package_reach_is_refused(swarm, form):
     "from delfin.agent.swarm import wave\nstate = {}\nstate.update(a=1)\n",
     "import delfin.agent.workspace_state\ndelfin.agent.workspace_state.X = 1\n",
     "from delfin.agent import swarm\nswarm.helper_other = 1\n",
-    "from . import compose\nclass K:\n    def __init__(self):\n        self.m = compose\n"
-    "    def b(self):\n        return sorted(self.m.REVIEW_FOCUS)\n",
     "import importlib\nm = importlib.import_module('.helper_other', __package__)\nm.X = 1\n",
 ])
 def test_control_an_alias_that_only_reads_is_ready(swarm, text):
@@ -804,5 +802,101 @@ def test_control_a_comment_naming_a_settings_key_is_ready(swarm):
     """CONTROL (N2): a comment or docstring that mentions the key ships none."""
     _edit(swarm, "delfin/user_settings.py", "DEFAULT_SETTINGS = {\n",
           "# land_gate_self_paths is read from the person's file only\nDEFAULT_SETTINGS = {\n")
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+
+# --- 7. review round 4 (PR #1526): a gate module used as a value is a reach
+
+#: Each in a new module that is no gate file, with the operator's defaults;
+#: each gave ``ready`` on the round-3 head (47e183d9c) and on the base.
+_ESCAPE_FORMS = {
+    "tuple-unpack": "from . import compose\na, b = compose, 1\na.REVIEW_FOCUS = {}\n",
+    "starred": "from . import compose\n*a, = [compose]\na[0].REVIEW_FOCUS = {}\n",
+    "list-index": "from . import compose\na = [compose][0]\na.REVIEW_FOCUS = {}\n",
+    "global-alias-other-func": "from . import compose\ndef _s():\n    global m\n    m = compose\n_s()\n"
+                               "m.REVIEW_FOCUS = {}\n",
+    "class-attr-alias": "from . import compose\nclass K:\n    m = compose\nK.m.REVIEW_FOCUS = {}\n",
+    "dict-container": "from . import compose\nd = {'m': compose}\nd['m'].REVIEW_FOCUS = {}\n",
+    "partial-setattr": "import functools\nfrom . import compose\n"
+                       "functools.partial(setattr, compose)('REVIEW_FOCUS', {})\n",
+    "decorator-returns-module": "from . import compose\n@lambda f: compose\ndef m():\n    pass\n"
+                                "m.REVIEW_FOCUS = {}\n",
+    "lambda-return": "from . import compose\n(lambda: compose)().REVIEW_FOCUS = {}\n",
+    "function-return": "from . import compose\ndef g():\n    return compose\ng().REVIEW_FOCUS = {}\n",
+    "default-arg": "from . import compose\ndef f(m=compose):\n    m.REVIEW_FOCUS = {}\nf()\n",
+    "param-passing": "from . import compose\ndef f(m):\n    m.REVIEW_FOCUS = {}\nf(compose)\n",
+    "keyword-passing": "from . import compose\ndef f(m=None):\n    m.REVIEW_FOCUS = {}\nf(m=compose)\n",
+    "object-__setattr__": "from . import compose\nobject.__setattr__(compose, 'REVIEW_FOCUS', {})\n",
+    "type-__setattr__": "from . import compose\ntype(compose).__setattr__(compose, 'REVIEW_FOCUS', {})\n",
+    "ifexp-alias": "from . import compose\nm = compose if True else None\nm.REVIEW_FOCUS = {}\n",
+    "boolop-alias": "from . import compose\nm = None or compose\nm.REVIEW_FOCUS = {}\n",
+    "walrus-in-call": "from . import compose\nprint(m := compose)\nm.REVIEW_FOCUS = {}\n",
+    "package-attribute-as-value": "from delfin.agent import swarm\nm = [swarm.compose]\n",
+    "plain-alias-only-read": "from . import compose\nc2 = compose\nx = sorted(c2.REVIEW_FOCUS)\n",
+    "yield": "from . import compose\ndef g():\n    yield compose\n",
+    "from-import-value-clear": "from delfin.agent.swarm.compose import REVIEW_FOCUS as R\nR.clear()\n",
+    "getattr-default": "from . import compose\nx = getattr(object(), 'y', compose)\nx.REVIEW_FOCUS = {}\n",
+    "dict-attr-update": "from . import compose\ncompose.__dict__.update(REVIEW_FOCUS={})\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_ESCAPE_FORMS))
+def test_review_round_4_a_gate_module_used_as_a_value_is_refused(swarm, form):
+    """INPUT THAT FAILS IT (R4-1): the module leaves through a value the
+    check cannot follow; the use itself is refused, whatever happens next."""
+    path = SW + "helper_r4.py"
+    _new(swarm, path, _ESCAPE_FORMS[form])
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert f"{path}:reach:" in text, text
+
+
+@pytest.mark.parametrize("text", [
+    "exec('from delfin.agent.swarm import compose; compose.REVIEW_FOCUS = {}')\n",
+    "eval('1')\n",
+    "code = compile('x = 1', 'f', 'exec')\n",
+    "import builtins\nbuiltins.exec('x = 1')\n",
+])
+def test_review_round_4_a_new_exec_is_refused(swarm, text):
+    """INPUT THAT FAILS IT (R4-2): a string the check cannot read is run;
+    none of the last 30 merges added one."""
+    path = SW + "helper_r4.py"
+    _new(swarm, path, text)
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+@pytest.mark.parametrize("text", [
+    "from . import compose\nx = compose.REVIEW_FOCUS.get('safety')\n",
+    "from . import compose\nok = hasattr(compose, 'REVIEW_FOCUS')\n",
+    "import types\nfrom . import compose\nok = isinstance(compose, types.ModuleType)\n",
+    "from . import compose\nx = getattr(compose, 'REVIEW_FOCUS')\n",
+    "import re\nPATTERN = re.compile('a+')\n",
+    "from . import compose\ndef f(compose):\n    return [compose]\n",
+    "from delfin.agent import swarm\nm = [swarm]\n",
+    "try:\n    from . import compose\nexcept ImportError:\n    compose = None\n",
+])
+def test_control_a_gate_module_used_as_a_base_or_lookup_is_ready(swarm, text):
+    """CONTROL: an attribute read, ``hasattr``/``isinstance``/``getattr``, a
+    regular expression's ``compile``, a parameter of the same name, the
+    package itself as a value, and the name bound in a fallback import are
+    no reach."""
+    _new(swarm, SW + "helper_r4.py", text)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_an_escape_the_base_already_had_is_not_a_finding(swarm):
+    """CONTROL: cli_swarm.py passes ``land`` to a helper on main; a change
+    elsewhere in such a file is not refused for it."""
+    path = "delfin/agent/helper_w.py"
+    _git("checkout", "-q", "main", cwd=swarm["wt"])
+    _new(swarm, path, "from .swarm import land\ndef run(f):\n    return f(land)\n")
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=swarm["wt"])
+    _git("checkout", "-q", "work", cwd=swarm["wt"])
+    _git("rebase", "-q", "main", cwd=swarm["wt"])
+    _append(swarm, path, "\nX = 1\n")
     text = _land(swarm)
     assert text.startswith("ready:"), text

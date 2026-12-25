@@ -322,9 +322,28 @@ def reaches_into(tree, path: str, gates) -> list[str]:
     ``setattr``/``delattr``/``setitem``/``delitem`` on it, and a gate module
     loaded by string. A name is read per scope: a function's own local or
     parameter of the same name is not the import unless declared ``global``.
+
+    A gate module used as a VALUE is a reach too: an expression that resolves
+    exactly to one may stand only as the base of an attribute access or as the
+    first argument of ``getattr``/``hasattr``/``isinstance``. As a container
+    element, an assigned value, a default, a call argument, a branch of
+    ``if``/``else`` or ``or``/``and``, or a return value, it leaves where this
+    check can follow it. So does any new ``exec``/``eval``/``compile`` call.
     """
     out: list[str] = []
     attr_alias: dict = {}
+    parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+
+    def escapes(node, dotted) -> bool:
+        """Whether *node*, which resolves to *dotted*, is a gate module used as
+        a value rather than as the base of an attribute or a lookup."""
+        if dotted not in gates or not isinstance(getattr(node, "ctx", None), ast.Load):
+            return False
+        up = parent.get(node)
+        if isinstance(up, ast.Attribute) and up.value is node:
+            return False
+        return not (isinstance(up, ast.Call) and up.args and up.args[0] is node
+                    and _called(up) in ("getattr", "hasattr", "isinstance"))
 
     def touches(dotted) -> bool:
         return bool(dotted) and any(dotted == g or dotted.startswith(g + ".")
@@ -416,10 +435,15 @@ def reaches_into(tree, path: str, gates) -> list[str]:
                             and resolve(args[0]) and _const(args[1]) else None)))
                        or (called in _MUTATORS and isinstance(node.func, ast.Attribute)
                            and touches(resolve(node.func.value)))
-                       or ((called in _MODULE_GETTERS or called == "get") and touches(resolve(node))))
+                       or ((called in _MODULE_GETTERS or called == "get") and touches(resolve(node)))
+                       or (called in ("exec", "eval", "compile")
+                           and (isinstance(node.func, ast.Name)
+                                or resolve(getattr(node.func, "value", None)) == "builtins")))
             else:
                 hit = isinstance(node, ast.Subscript) and getattr(node.value, "attr", "") == "modules" \
                     and touches(resolve(node))
+            if isinstance(node, (ast.Name, ast.Attribute)) and escapes(node, resolve(node)):
+                hit, node = True, parent.get(node, node)    # name the use, not the bare name
             if hit and emit:
                 out.append(f"{path}:reach:{ast.unparse(node)[:60]}")
     visit(tree, {}, False)          # first pass: the attribute aliases (self.m = compose)
