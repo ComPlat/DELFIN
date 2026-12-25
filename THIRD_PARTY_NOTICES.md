@@ -209,6 +209,7 @@ their Corresponding Source or a written offer for it.
 | std2 | <https://github.com/grimme-lab/std2> | LGPL-3.0-or-later | `install_qm_tools.sh` (built from source) |
 | g-xTB | <https://github.com/grimme-lab/g-xtb> | GPL-3.0 | `install_qm_tools.sh` (release asset, checked against the release's `.sha256`) |
 | DFTB+ | <https://github.com/dftbplus/dftbplus> | LGPL-3.0-or-later | `install_qm_tools.sh` (conda-forge) |
+| tblite (Python package) | <https://github.com/tblite/tblite> | LGPL-3.0-or-later | `install_analysis_tools.sh` (PyPI wheel, into DELFIN's own environment; imported in process by `delfin/dashboard/climb.py`) |
 | MOPAC | <https://github.com/openmopac/mopac> | Apache-2.0 | `install_qm_tools.sh` (conda-forge) |
 | micromamba | <https://github.com/mamba-org/mamba> | BSD-3-Clause | the installers, when no conda is present |
 | Bun | <https://github.com/oven-sh/bun> | MIT; statically links JavaScriptCore/WebKit (LGPL-2.0) and further libraries listed in its `LICENSE.md` | `tui/scripts/install-bun.sh`, `delfin-agent tui` (version- and SHA-256-pinned) |
