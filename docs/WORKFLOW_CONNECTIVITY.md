@@ -192,7 +192,7 @@ would miss it, which is how two of these were once reported as unused.
 | `functional` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/generate_fact_tasks.py` (+56 more) |
 | `disp_corr` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+15 more) |
 | `ri_jkx` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+12 more) |
-| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/common/control_allowed_values.py` (+13 more) |
+| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+14 more) |
 | `aux_jk` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_allowed_values.py` (+4 more) |
 | `aux_jk_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/utils.py` |
 | `main_basisset` | own name | `delfin/agent/api_client.py`, `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+23 more) |

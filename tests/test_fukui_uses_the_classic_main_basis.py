@@ -15,6 +15,7 @@ the same CONTROL and coordinates.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from unittest import mock
 
@@ -77,11 +78,39 @@ O    1.210000   0.000000   0.000000
 H   -0.550000   0.940000   0.000000
 H   -0.550000  -0.940000   0.000000"""
 
-# symbol -> (coordinates, charge, multiplicity of the reference state)
+# [Eu(H2O)3]3+: a 4f metal, f6 septet.
+_EU = """\
+Eu   0.000000   0.000000   0.000000
+O    2.400000   0.000000   0.000000
+H    2.980000   0.770000   0.000000
+H    2.980000  -0.770000   0.000000
+O   -1.200000   2.078461   0.000000
+H   -2.156836   2.195563   0.000000
+H   -0.823164   2.966563   0.000000
+O   -1.200000  -2.078461   0.000000
+H   -0.823164  -2.966563   0.000000
+H   -2.156836  -2.195563   0.000000"""
+
+# [(NH3)Fe...Ru(NH3)]2+: a 3d and a 4d metal together (class 'mixed').
+_FE_RU = """\
+Fe   0.000000   0.000000   0.000000
+N   -2.000000   0.000000   0.000000
+H   -2.370000   0.470000   0.820000
+H   -2.370000   0.470000  -0.820000
+H   -2.370000  -0.950000   0.000000
+Ru   3.000000   0.000000   0.000000
+N    5.140000   0.000000   0.000000
+H    5.510000   0.470000   0.820000
+H    5.510000   0.470000  -0.820000
+H    5.510000  -0.950000   0.000000"""
+
+# name -> (coordinates, charge, multiplicity of the reference state)
 _SYSTEMS = {
     "Cu": (_CU, 2, 2),
     "Ru": (_RU, 2, 1),
     "Pt": (_PT, 0, 1),
+    "Eu": (_EU, 3, 7),
+    "FeRu": (_FE_RU, 2, 1),
 }
 
 _REL_KEYS = {
@@ -102,16 +131,18 @@ _REL_KEYS = {
 # What the classic initial.inp must carry, per (metal, relativity):
 # (relativity token, main basis, aux basis). Pins the expectation so the
 # comparison below cannot pass because both sides went wrong together.
+# A 3d-only system stays non-relativistic whatever CONTROL says; a 4d/5d/4f
+# metal (alone or next to a 3d one) takes the *_rel keys. With
+# relativity=none the classic policy still picks main_basisset_rel by metal
+# class (no relativity token): a pre-existing classic rule, matched here.
+_HEAVY_LEVEL = {
+    "ZORA": ("ZORA", "ZORA-def2-SVP", "SARC/J"),
+    "DKH": ("DKH", "DKH-def2-SVP", "SARC/J"),
+    "none": ("", "ZORA-def2-SVP", "SARC/J"),
+}
 _EXPECTED = {
-    ("Cu", "ZORA"): ("", "def2-SVP", "def2/J"),
-    ("Cu", "DKH"): ("", "def2-SVP", "def2/J"),
-    ("Cu", "none"): ("", "def2-SVP", "def2/J"),
-    ("Ru", "ZORA"): ("ZORA", "ZORA-def2-SVP", "SARC/J"),
-    ("Ru", "DKH"): ("DKH", "DKH-def2-SVP", "SARC/J"),
-    ("Ru", "none"): ("", "ZORA-def2-SVP", "SARC/J"),
-    ("Pt", "ZORA"): ("ZORA", "ZORA-def2-SVP", "SARC/J"),
-    ("Pt", "DKH"): ("DKH", "DKH-def2-SVP", "SARC/J"),
-    ("Pt", "none"): ("", "ZORA-def2-SVP", "SARC/J"),
+    (name, rel): ("", "def2-SVP", "def2/J") if name == "Cu" else _HEAVY_LEVEL[rel]
+    for name in _SYSTEMS for rel in _HEAVY_LEVEL
 }
 
 _STATES = ("neutral", "anion", "cation")
@@ -210,7 +241,7 @@ def _bang_level(bang: str) -> tuple:
 
 
 @pytest.mark.parametrize("rel", ["ZORA", "DKH", "none"])
-@pytest.mark.parametrize("metal", ["Cu", "Ru", "Pt"])
+@pytest.mark.parametrize("metal", ["Cu", "Ru", "Pt", "Eu", "FeRu"])
 def test_every_fukui_input_has_the_classic_level_of_theory(tmp_path, metal, rel):
     coords, charge, mult = _SYSTEMS[metal]
     control = _control(charge, mult, rel)
@@ -226,7 +257,7 @@ def test_every_fukui_input_has_the_classic_level_of_theory(tmp_path, metal, rel)
         assert _level_tokens(bang) == _level_tokens(classic), name
 
 
-@pytest.mark.parametrize("metal", ["Ru", "Pt"])
+@pytest.mark.parametrize("metal", ["Ru", "Pt", "Eu", "FeRu"])
 def test_explicit_basis_wins_over_the_classic_choice(tmp_path, metal):
     coords, charge, mult = _SYSTEMS[metal]
     control = _control(charge, mult, "ZORA")
@@ -285,3 +316,116 @@ def test_organic_inputs_are_byte_identical(tmp_path):
         assert inp.startswith(_ORGANIC_SP[name]), name
         assert "NewGTO" not in inp, name
         assert inp.split("* xyz", 1)[1].split("\n", 1)[1] == _FORMALDEHYDE + "\n*\n", name
+
+
+# ---------------------------------------------------------------------------
+# Provenance: fukui_result.json, the log and the dashboard panel name the
+# level of theory the inputs were actually written with.
+# ---------------------------------------------------------------------------
+
+def _result(workdir: Path) -> dict:
+    import json
+
+    return json.loads((workdir / "fukui_result.json").read_text(encoding="utf-8"))
+
+
+def _level_records(caplog) -> list:
+    return [r.getMessage() for r in caplog.records
+            if r.name == "delfin.cli_fukui" and r.getMessage().startswith("Fukui level of theory")]
+
+
+def test_result_records_the_resolved_level_of_theory(tmp_path, caplog):
+    from delfin.dashboard import molecule_viewer as mv
+
+    caplog.set_level(logging.INFO, logger="delfin.cli_fukui")
+    coords, charge, mult = _SYSTEMS["Ru"]
+    _run_main(tmp_path / "fukui", _control(charge, mult, "ZORA"), coords)
+    settings = _result(tmp_path / "fukui")["orca_settings"]
+    assert settings["basis"] == "ZORA-def2-SVP"
+    assert settings["relativity"] == "ZORA"
+    assert settings["aux_basis"] == "SARC/J"
+    assert settings["metal_basis"] == "SARC-ZORA-TZVP"
+    assert settings["metal_basis_on"] == "Ru"
+    assert settings["functional"] == "B3LYP"
+    # the log names the same level of theory
+    (line,) = _level_records(caplog)
+    assert "ZORA-def2-SVP" in line and "SARC-ZORA-TZVP on Ru" in line and "ZORA" in line
+    # the dashboard panel shows it
+    html = mv._build_fukui_table_html(_result(tmp_path / "fukui"))
+    for shown in ("basis=ZORA-def2-SVP", "relativity=ZORA", "aux_basis=SARC/J",
+                  "metal_basis=SARC-ZORA-TZVP", "metal_basis_on=Ru"):
+        assert shown in html, shown
+    assert "basis=def2-SVP" not in html
+
+
+def test_result_records_the_typed_basis(tmp_path):
+    coords, charge, mult = _SYSTEMS["Ru"]
+    _run_main(tmp_path / "fukui", _control(charge, mult, "ZORA"), coords,
+              ["--basis", "def2-TZVP"])
+    settings = _result(tmp_path / "fukui")["orca_settings"]
+    assert settings["basis"] == "def2-TZVP"
+    assert settings["relativity"] == "ZORA"
+    assert settings["metal_basis"] == "SARC-ZORA-TZVP"
+
+
+def test_organic_result_records_no_metal_basis(tmp_path):
+    from delfin.dashboard import molecule_viewer as mv
+
+    _run_main(tmp_path / "fukui", _control(0, 1, "ZORA"), _FORMALDEHYDE)
+    settings = _result(tmp_path / "fukui")["orca_settings"]
+    assert settings["basis"] == "def2-SVP"
+    assert settings["relativity"] == ""
+    assert settings["aux_basis"] == "def2/J"
+    assert settings["metal_basis"] == "" and settings["metal_basis_on"] == ""
+    html = mv._build_fukui_table_html(_result(tmp_path / "fukui"))
+    assert "metal_basis" not in html and "relativity=" not in html
+
+
+# ---------------------------------------------------------------------------
+# An explicit non-relativistic main basis next to a heavy metal is warned
+# about once; the behaviour does not change.
+# ---------------------------------------------------------------------------
+
+def _basis_warnings(caplog) -> list:
+    return [r.getMessage() for r in caplog.records
+            if r.name == "delfin.cli_fukui" and r.levelno == logging.WARNING
+            and "main basis" in r.getMessage()]
+
+
+def test_explicit_basis_on_a_heavy_metal_is_warned_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="delfin.cli_fukui")
+    coords, charge, mult = _SYSTEMS["Ru"]
+    _run_main(tmp_path / "fukui", _control(charge, mult, "ZORA"), coords,
+              ["--basis", "def2-TZVP"])
+    (msg,) = _basis_warnings(caplog)
+    assert "def2-TZVP" in msg and "ZORA-def2-SVP" in msg
+
+
+@pytest.mark.parametrize("metal,args", [("Ru", ()), ("Cu", ("--basis", "def2-TZVP"))])
+def test_no_basis_warning_without_explicit_heavy_mismatch(tmp_path, caplog, metal, args):
+    caplog.set_level(logging.INFO, logger="delfin.cli_fukui")
+    coords, charge, mult = _SYSTEMS[metal]
+    _run_main(tmp_path / "fukui", _control(charge, mult, "ZORA"), coords, list(args))
+    assert _basis_warnings(caplog) == []
+
+
+# ---------------------------------------------------------------------------
+# The dashboard path gives no --basis unless the user set one.
+# ---------------------------------------------------------------------------
+
+def test_dashboard_without_fukui_basis_passes_no_basis(monkeypatch, tmp_path):
+    from delfin.dashboard import local_runner
+
+    monkeypatch.setenv("DELFIN_PAL", "4")
+    monkeypatch.setenv("DELFIN_MAXCORE", "3000")
+    for key in ("DELFIN_FUKUI_INPUT", "DELFIN_FUKUI_SCHEME", "DELFIN_FUKUI_PRE_OPT",
+                "DELFIN_FUKUI_SKIP_CUBES", "DELFIN_FUKUI_FUNCTIONAL", "DELFIN_FUKUI_BASIS",
+                "DELFIN_FUKUI_DISPERSION", "DELFIN_FUKUI_SOLVATION", "DELFIN_FUKUI_SOLVENT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "input.txt").write_text(_RU + "\n", encoding="utf-8")
+    with mock.patch("delfin.cli_fukui.main", return_value=0) as fukui_main:
+        assert local_runner._run_mode("fukui") == 0
+    args = fukui_main.call_args[0][0]
+    assert "--basis" not in args
+    assert cli_fukui._build_parser().parse_args(args).basis is None

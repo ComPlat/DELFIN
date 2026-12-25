@@ -226,6 +226,77 @@ def _detect_metals(geom_xyz_path: Optional[Path]) -> List[str]:
     return list(search_transition_metals(str(geom_xyz_path)) or [])
 
 
+def _fukui_level_of_theory(
+    found_metals: List[str], config: Dict[str, object],
+) -> Tuple[str, Optional[str], str, str]:
+    """(main basis, metal basis, relativity token, aux basis) of the Fukui inputs.
+
+    Main and metal basis follow the classic policy
+    (:func:`delfin.utils.resolve_level_of_theory`: ``main_basisset_rel``
+    and ``metal_basisset_rel`` for 4d/5d/4f metals); only an explicit
+    ``--basis`` replaces the main one.
+    """
+    from delfin.utils import resolve_level_of_theory
+
+    return resolve_level_of_theory(
+        found_metals, config, config.get("_fukui_explicit_basis") or None,
+    )
+
+
+def _warn_if_explicit_basis_is_not_relativistic(
+    found_metals: List[str], config: Dict[str, object],
+) -> None:
+    """Warn once when --basis replaces the relativistic main basis of a heavy metal.
+
+    The explicit basis is still used; the warning only says that the
+    classic policy would have chosen a different (relativistic) one.
+    """
+    from delfin.utils import resolve_level_of_theory
+
+    explicit = config.get("_fukui_explicit_basis")
+    if not explicit:
+        return
+    classic_main, _metal, rel_token, _aux = resolve_level_of_theory(found_metals, config)
+    if rel_token and explicit != classic_main:
+        logger.warning(
+            "explicit --basis %s is used as the main basis next to %s under %s; "
+            "the classic policy would use the relativistic main basis %s",
+            explicit, ", ".join(sorted(set(found_metals))), rel_token, classic_main,
+        )
+
+
+def _recorded_level_of_theory(
+    found_metals: List[str], config: Dict[str, object], neutral_inp: Path,
+) -> Dict[str, str]:
+    """The level of theory the Fukui inputs were written with, for the result and log.
+
+    ``basis`` is the main basis actually used; ``metal_basis_on`` lists
+    the elements that carry the per-atom metal basis in ``neutral_inp``.
+    """
+    main, metal, rel_token, aux_jk = _fukui_level_of_theory(found_metals, config)
+    tagged: List[str] = []
+    for line in neutral_inp.read_text(encoding="utf-8").splitlines():
+        if "NewGTO" in line and line.split():
+            symbol = line.split()[0]
+            if symbol not in tagged:
+                tagged.append(symbol)
+    level = {
+        "basis": str(main or ""),
+        "relativity": str(rel_token or ""),
+        "aux_basis": str(aux_jk or ""),
+        "metal_basis": str(metal or "") if tagged else "",
+        "metal_basis_on": ",".join(tagged),
+    }
+    logger.info(
+        "Fukui level of theory: main basis %s, metal basis %s, relativity %s, aux basis %s",
+        level["basis"],
+        f"{level['metal_basis']} on {level['metal_basis_on']}" if tagged else "none",
+        level["relativity"] or "none",
+        level["aux_basis"] or "none",
+    )
+    return level
+
+
 def _build_orca_input(
     *,
     job_type: str,
@@ -260,17 +331,10 @@ def _build_orca_input(
     first sphere is reused, so all three states share it. Without a metal
     the geometry is written unchanged.
     """
-    from delfin.utils import resolve_level_of_theory
     from delfin.xyz_io import _build_bang_line, _implicit_token, attach_metal_basis
 
     solvent = str(config.get("solvent", "")).strip()
-    # Main and metal basis follow the classic policy (main_basisset_rel
-    # for 4d/5d/4f metals); only an explicit --basis replaces the main one.
-    main, metal, rel_token, aux_jk = resolve_level_of_theory(
-        found_metals,
-        config,
-        config.get("_fukui_explicit_basis") or None,
-    )
+    main, metal, rel_token, aux_jk = _fukui_level_of_theory(found_metals, config)
     implicit = _implicit_token(config, solvent)
 
     is_opt = job_type.upper() == "OPT"
@@ -621,6 +685,7 @@ def _run_three_singlepoints(
         "Fukui states (charge/mult): %s",
         ", ".join(f"{n}={c:+d}/{m}" for n, c, m in states),
     )
+    _warn_if_explicit_basis_is_not_relativistic(found_metals, config)
 
     outputs: Dict[str, Path] = {}
     for name, charge, mult in states:
@@ -894,7 +959,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "pal":         _resolve_setting(str(args.pal) if args.pal else None, control, "PAL", str(DEFAULT_PAL)),
         "maxcore":     _resolve_setting(str(args.maxcore) if args.maxcore else None, control, "maxcore", str(DEFAULT_MAXCORE)),
     }
-    logger.info("ORCA settings: %s", settings)
+    # Requested values; the basis actually used depends on the metals and is
+    # logged as "Fukui level of theory" once the inputs are written.
+    logger.info("requested ORCA settings: %s", settings)
     _seed_control_txt(workdir, settings)
 
     # Reload full + validated config now that CONTROL.txt is guaranteed to exist.
@@ -922,6 +989,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     outputs = _run_three_singlepoints(
         workdir, fukui_geom, settings=settings, explicit_basis=explicit_basis,
     )
+    # Record the level of theory the inputs were written with, not the
+    # requested basis: for a 4d/5d/4f metal the policy picks another one.
+    level = _recorded_level_of_theory(
+        _detect_metals(fukui_geom),
+        _resolve_fukui_config(workdir, settings, fukui_geom, explicit_basis=explicit_basis),
+        workdir / "neutral" / "neutral.inp",
+    )
+    orca_settings = {**settings, **level}
 
     symbols, q_neutral = fukui_lib.read_atoms_and_charges(outputs["neutral"], scheme=args.scheme)
     q_anion = fukui_lib.read_charges(outputs["anion"], scheme=args.scheme)
@@ -942,7 +1017,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         scheme=args.scheme,
         q_neutral=q_neutral, q_anion=q_anion, q_cation=q_cation,
         fukui=indices,
-        orca_settings=settings,
+        orca_settings=orca_settings,
         geometry_origin=geometry_origin,
         extra={"cubes": cubes_summary, "input": args.input},
     )
