@@ -117,10 +117,14 @@ def run_or_refuse(run: str) -> int | None:
 #: existing run (``start`` creates it). ``land`` names a LIST of them, and its
 #: handler reads ``<run>/state.json`` directly (land.py:4268): a named run
 #: that was never started crashed with a traceback (measured), so it refuses
-#: here first -- an empty list still means "every run".
+#: here first -- an empty list still means "every run". ``measure`` and
+#: ``gaming`` narrow their population to the runs named: a name that was
+#: never started answered an empty table with exit 0 (measured), so a typo
+#: read as a run with nothing to count.
 NEEDS_A_RUN = {
     "status", "stop", "review", "resume", "add", "priority", "watch",
     "land-test", "land-pcov", "land-check", "friction", "land",
+    "measure", "gaming",
 }
 
 

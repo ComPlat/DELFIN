@@ -116,6 +116,10 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     "wave approve": ("arguments",),
     # `swarm usage` reads the usage ledger and prints; no run name to misuse.
     "usage": ("arguments",),
+    # `wave measure` and `wave gaming` (main, after this branch's base) take
+    # a list of runs; a named run that was never started is refused.
+    "wave measure": _PRECOND,
+    "wave gaming": _PRECOND,
     "weakness scan": ("arguments",),
     "weakness list": ("arguments",),
     "weakness show": ("arguments",),
