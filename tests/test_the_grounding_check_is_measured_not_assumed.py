@@ -379,6 +379,22 @@ def test_a_forged_model_label_cannot_forge_a_table_row(tmp_path, capsys):
     assert "= 0.000" in row           # the share is the computed one, not 1.000
 
 
+def test_an_oversized_session_file_is_skipped_with_a_reason(tmp_path,
+                                                            monkeypatch):
+    """Q6: hostile/pathological input bounds. The skip path exists and
+    fires: a session above the cap is reported, never parsed.
+    """
+    gb = _gb()
+    monkeypatch.setattr(gb, "MAX_SESSION_BYTES", 200)
+    (tmp_path / "big.json").write_text(
+        json.dumps({"model": "m", "engine_messages": [{"x": "y" * 500}]}),
+        encoding="utf-8")
+    rep = gb.live_rate(tmp_path)
+    assert rep["n_sessions"] == 0
+    assert rep["skipped"][0]["session"] == "big.json"
+    assert "exceeds" in rep["skipped"][0]["reason"]
+
+
 # ---------------------------------------------------------------------------
 # Controls — these must pass on origin/main AND on the branch.
 # ---------------------------------------------------------------------------
