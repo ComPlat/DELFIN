@@ -44,7 +44,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 class StateFileUnreadable(OSError):
@@ -127,17 +127,28 @@ def quarantine(path: str | Path) -> Path | None:
     return None
 
 
-def read_json_for_write(path: str | Path, *,
-                        default: Any = None) -> tuple[Any, Path | None]:
+def read_json_for_write(path: str | Path, *, default: Any = None,
+                        valid: Callable[[Any], bool] | None = None,
+                        ) -> tuple[Any, Path | None]:
     """What to modify, and where a damaged file was moved to.
 
     One place decides what a writer does about a damaged file, so several
     writers of one store cannot drift apart on it.
+
+    *valid*, when given, says whether a parsed document has the shape the
+    writer stores. A document that parses but fails it (a list where an
+    object belongs, ``{"servers": []}``) is damage the parser cannot see:
+    building the next file from *default* would overwrite it just the
+    same, so it is moved aside like a file that does not parse. An absent
+    file is still not damage: there is nothing to move aside.
     """
     try:
-        return read_json(path, default=default, strict=True), None
+        data = read_json(path, default=default, strict=True)
     except StateFileUnreadable:
         return default, quarantine(path)
+    if valid is not None and not valid(data):
+        return default, quarantine(path)
+    return data, None
 
 
 def write_json_atomic(path: str | Path, data: Any, *,
