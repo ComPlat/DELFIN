@@ -202,13 +202,16 @@ def _metrics_file(base: Path, sid: str, rows) -> Path:
     return sess
 
 
-def test_budget_is_tokens_before_over_the_capped_window(tmp_path, capsys):
+def test_budget_is_tokens_before_over_the_capped_window(tmp_path, capsys,
+                                                         monkeypatch):
     """The window comes from context_window.capped_window, not a constant.
 
     A known static model (claude-sonnet-4-5 -> 200k) makes the ratio
-    exact; monkeypatching the cap proves the ratio reads the capped
-    window rather than the raw one.
+    exact; the real environment cap (DELFIN_CONTEXT_WINDOW_CAP, the
+    product's own switch) proves the ratio reads the CAPPED window and
+    not the raw one -- no monkeypatched helper.
     """
+    monkeypatch.delenv("DELFIN_CONTEXT_WINDOW_CAP", raising=False)
     from delfin.agent.context_window import capped_window
     window = capped_window(200_000)
     logs = _write_logs(tmp_path, [_record(
@@ -224,22 +227,31 @@ def test_budget_is_tokens_before_over_the_capped_window(tmp_path, capsys):
     assert data["budget"]["records"][0]["window"] == window
     assert data["budget"]["records"][0]["ratio"] == pytest.approx(0.5)
 
-    # The cap is the only thing that moves the ratio: cap the window to a
-    # quarter and the SAME tokens_before now reads 2.0, not 0.5.
-    monkeypatch_cap = window // 4
-    import delfin.agent.context_window as cw
-    monkeypatch = pytest.MonkeyPatch()
-    try:
-        monkeypatch.setattr(cw, "capped_window", lambda raw: min(raw, monkeypatch_cap))
-        import delfin.agent.compaction_report as cr
-        monkeypatch.setattr(cr, "_windows",
-                            lambda models: {m: min(200_000, monkeypatch_cap)
-                                            for m in models if m})
-        data2 = _report_json(capsys, "compaction", "report", "--logs",
-                             str(logs), "--sessions", str(sess), "--json")
-        assert data2["budget"]["records"][0]["ratio"] == pytest.approx(2.0)
-    finally:
-        monkeypatch.undo()
+    # The cap is the only thing that moves the ratio: with the window
+    # capped to a quarter, the SAME tokens_before now reads 2.0, not 0.5.
+    monkeypatch.setenv("DELFIN_CONTEXT_WINDOW_CAP", str(window // 4))
+    assert capped_window(200_000) == window // 4
+    data2 = _report_json(capsys, "compaction", "report", "--logs",
+                         str(logs), "--sessions", str(sess), "--json")
+    assert data2["budget"]["records"][0]["window"] == window // 4
+    assert data2["budget"]["records"][0]["ratio"] == pytest.approx(2.0)
+
+
+def test_a_compaction_without_tokens_before_has_no_ratio(tmp_path, capsys):
+    """None is unmeasured (ratio None), never a made-up 0.0."""
+    logs = _write_logs(tmp_path, [
+        {"ts": 1.0, "session": "s1", "kind": "summary",
+         "tokens_before": None, "lost": {}}])
+    sess = _metrics_file(tmp_path, "s1", [
+        {"ts": 1.0, "model": "claude-sonnet-4-5", "total_ms": 1000,
+         "output_chars": 1, "tool_calls": 0, "error": ""},
+    ])
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--sessions", str(sess), "--json")
+    rec = data["budget"]["records"][0]
+    assert rec["tokens_before"] is None
+    assert rec["ratio"] is None
+    assert data["budget"]["n_with_tokens_before"] == 0
 
 
 def test_compactions_per_task_hour_is_per_model_from_task_time(tmp_path,
