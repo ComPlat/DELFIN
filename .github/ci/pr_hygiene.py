@@ -23,8 +23,9 @@ Rules
       are not personal and pass.
 
 Listed, not refused
-    * Every ``person_side`` mark the pull request adds to ``tests/`` (a
-      decorator, a ``pytestmark``, a new user of ``tests/tui_service.py``):
+    * Every line the pull request adds to ``tests/`` that names
+      ``person_side`` (the mark in any spelling, the skip, its module, the
+      agent-service harness ``tests/tui_service.py``):
       such a test is skipped where an agent's shell runs the suite, so the
       review should see each one (tests/_person_side.py; the count is
       pinned in tests/fixtures/person_side_count.txt).
@@ -77,10 +78,12 @@ def problems(commits: list[tuple[str, str]], body: str) -> list[str]:
     return out
 
 
-#: An added line that makes a test person_side.
-PERSON_SIDE_LINE = re.compile(
-    r"^\+(?!\+\+)(\s*(?:@pytest\.mark\.person_side\b|pytestmark\b.*\bperson_side\b"
-    r"|from (?:tests\.)?tui_service import|import (?:tests\.)?tui_service\b).*)$")
+#: A line that makes a test person_side however it is spelled (the mark,
+#: an alias of it, a call of the skip, an import of tests/_person_side.py,
+#: the agent-service harness); identical to ``NAMES_RE`` there.
+PERSON_SIDE_NAMES = (r"mark\.person_side\b|skip_if_an_agent_started_the_suite"
+                     r"|\b_person_side\b|tui_service")
+PERSON_SIDE_LINE = re.compile(r"^\+(?!\+\+)(.*(?:" + PERSON_SIDE_NAMES + r").*)$")
 
 
 def person_side_added(diff: str) -> list[str]:

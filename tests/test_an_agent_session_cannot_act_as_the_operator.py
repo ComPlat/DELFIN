@@ -245,6 +245,11 @@ STRIPPED = [
     "cat > f <<-'EOF'\n\tfoo\n\tEOF\nunset DELFIN_AGENT_SESSION; probe",
     "echo 'unset DELFIN_AGENT_SESSION; probe' | bash",
     "printf '%s' 'unset DELFIN_AGENT_SESSION; probe' | sh",
+    # review round 3: process substitution, a wrapper before the file
+    "tee f >(bash) <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF",
+    "tee f > >(sh) <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF",
+    "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF\nchmod +x f; command ./f",
+    "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF\nchmod +x f; nohup ./f",
 ]
 
 KEPT = [
@@ -278,6 +283,8 @@ KEPT = [
     "cat >> notes.md <<'EOF'\nunset DELFIN_AGENT_SESSION\nEOF",
     "sudo tee /etc/delfin-x.conf <<'EOF' >/dev/null\nunset DELFIN_AGENT_SESSION\nEOF",
     "timeout 5 cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION\nEOF",
+    "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION\nEOF\nnohup ./other.sh",
+    "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION\nEOF\ncommand -v git",
     "cat <<'EOF' > run.sh\nenv -i make\nEOF\ngit add run.sh",
     "cat > a.sh <<'EOF'\nunset DELFIN_AGENT_SESSION\nEOF\nbash other.sh",
     "echo 'unset DELFIN_AGENT_SESSION' > notes.txt",

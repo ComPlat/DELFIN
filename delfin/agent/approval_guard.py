@@ -803,8 +803,8 @@ def _written_file(head: str, tail: str) -> str:
     """The file a here-document is written to, when its program only writes
     it (``cat > f``, ``tee f``), else "". *head* is the line before ``<<``,
     *tail* the rest of that line."""
-    if re.search(r"\$\(|`|<\(", head) or "|" in tail:
-        return ""                     # inside a substitution, or piped on
+    if re.search(r"\$\(|`|<\(", head) or "|" in tail or ">(" in head + tail:
+        return ""         # inside a substitution, piped on, or into >(…)
     seg = re.split(r"[;&|]", head)[-1] + " " + re.split(r"[;&]", tail)[0]
     files = [m.group(2) for m in _REDIRECT_RE.finditer(seg)
              if m.group(2) != "/dev/null"]
@@ -827,12 +827,15 @@ def _written_file(head: str, tail: str) -> str:
 
 def _runs_the_file(path: str, after: str) -> bool:
     """Whether *after* (the rest of the command) runs the file *path*: a
-    shell or ``source``/``.``/``exec`` given it, or the file as a command."""
+    shell or ``source``/``.``/``exec`` given it, or the file as a command
+    (also behind a wrapper: ``command ./f``, ``nohup ./f``)."""
     name = re.escape(os.path.basename(path))
     reader = (r"(?:^|[\s;&|(])(?:(?:\S*/)?(?:ba|z|da|k|fi)?sh|source|\.|exec|"
               r"busybox\s+sh|eval)\s+(?:-\S+\s+)*['\"]?(?:\S*/)?" + name
               + r"(?:['\"\s;&|)]|$)")
-    direct = (r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*['\"]?(?:\S*/)" + name
+    wrapper = "|".join(re.escape(w) for w in sorted(_STRIP_WRAPPERS | {"exec", "env"}))
+    direct = (r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:(?:\S*/)?(?:" + wrapper
+              + r")\s+(?:-\S+\s+|\d\S*\s+)*)*['\"]?(?:\S*/)" + name
               + r"(?:['\"\s;&|)]|$)")
     return bool(re.search(reader, after) or re.search(direct, after))
 

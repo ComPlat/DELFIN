@@ -37,11 +37,32 @@ def test_the_person_side_count_is_the_pinned_one():
         f"{PINNED.relative_to(TESTS.parent)} in the same change")
 
 
-def test_the_census_sees_a_decorator_a_module_mark_and_a_service(tmp_path):
-    (tmp_path / "test_a.py").write_text(
-        "import pytest\n\n@pytest.mark.person_side\ndef test_x():\n    pass\n")
-    (tmp_path / "test_b.py").write_text(
-        "import pytest\npytestmark = [pytest.mark.person_side]\n")
-    (tmp_path / "test_c.py").write_text("from tests.tui_service import X\n")
-    (tmp_path / "test_d.py").write_text('"""mentions person_side only."""\n')
-    assert _person_side.census(tmp_path) == {"markers": 2, "service_files": 1}
+FIVE_SPELLINGS = {
+    "test_a.py": "from pytest import mark\n\n@mark.person_side\ndef test_x():\n    pass\n",
+    "test_b.py": "import pytest\nps = pytest.mark.person_side\n\n@ps\ndef test_x():\n    pass\n",
+    "test_c.py": "import _person_side\n\ndef test_x():\n"
+                 "    _person_side.skip_if_an_agent_started_the_suite()\n",
+    "test_d.py": "import pytest\n\n@pytest.mark.parametrize('v', [pytest.param("
+                 "1, marks=pytest.mark.person_side)])\ndef test_x(v):\n    pass\n",
+    "test_e.py": "import importlib\nS = importlib.import_module('tui_service')\n",
+}
+
+
+def test_the_census_sees_every_spelling(tmp_path):
+    for name, text in FIVE_SPELLINGS.items():
+        (tmp_path / name).write_text(text)
+    (tmp_path / "test_f.py").write_text('"""mentions person_side only."""\n')
+    assert _person_side.census(tmp_path) == {"lines": 6, "files": 5}
+
+
+def test_pr_hygiene_names_the_same_lines():
+    import importlib.util
+    script = TESTS.parent / ".github" / "ci" / "pr_hygiene.py"
+    spec = importlib.util.spec_from_file_location("pr_hygiene", script)
+    hygiene = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hygiene)
+    assert hygiene.PERSON_SIDE_NAMES == _person_side.NAMES_RE
+    diff = "+++ b/tests/test_x.py\n" + "".join(
+        f"+{line}\n" for text in FIVE_SPELLINGS.values()
+        for line in text.splitlines())
+    assert len(hygiene.person_side_added(diff)) == 6

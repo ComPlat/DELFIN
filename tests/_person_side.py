@@ -79,24 +79,29 @@ def install(config) -> None:
         config.pluginmanager.register(_Plugin(), "delfin-person-side")
 
 
-#: A test marked person_side, or a file that runs its own agent service.
-DECORATOR_RE = r"^\s*(?:@pytest\.mark\.person_side\b|pytestmark\b.*\bperson_side\b)"
-SERVICE_RE = (r"^\s*(?:from (?:tests\.)?tui_service import"
-              r"|import (?:tests\.)?tui_service\b)")
+#: A line that makes a test person_side, however it is spelled: the mark
+#: (``@pytest.mark.person_side``, ``from pytest import mark`` +
+#: ``@mark.person_side``, an alias, ``pytest.param(..., marks=…)``), a call of
+#: the skip, an import of this module, or the agent-service harness.
+#: Kept identical to ``PERSON_SIDE_NAMES`` in .github/ci/pr_hygiene.py (a
+#: test compares them; CI's hygiene step sees only .github/ci).
+NAMES_RE = (r"mark\.person_side\b|skip_if_an_agent_started_the_suite"
+            r"|\b_person_side\b|tui_service")
 
 
 def census(tests_dir) -> dict:
-    """How many tests are person_side: ``markers`` (decorator or
-    ``pytestmark`` lines) and ``service_files`` (files that start a private
-    agent service through tests/tui_service.py). Pinned in
+    """How many places make a test person_side: ``lines`` naming it
+    (:data:`NAMES_RE`) and the ``files`` that hold them, over every test
+    file but this module and the harness. Pinned in
     tests/fixtures/person_side_count.txt."""
     import re
     from pathlib import Path
-    counts = {"markers": 0, "service_files": 0}
+    counts = {"lines": 0, "files": 0}
     for path in sorted(Path(tests_dir).rglob("*.py")):
         if path.name in ("_person_side.py", "tui_service.py"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        counts["markers"] += len(re.findall(DECORATOR_RE, text, re.M))
-        counts["service_files"] += bool(re.search(SERVICE_RE, text, re.M))
+        n = len(re.findall(r"^.*(?:" + NAMES_RE + r").*$", text, re.M))
+        counts["lines"] += n
+        counts["files"] += bool(n)
     return counts
