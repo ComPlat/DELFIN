@@ -49,6 +49,18 @@ _MAX_BUDGET_ROWS = 1000
 UNKNOWN_MODEL = "(unknown)"
 
 
+def _label(value: Any) -> str:
+    """A model name from a record as ONE safe line for a table cell.
+
+    Reuses ``session_health._one_line``, which strips terminal control
+    characters (ESC, CR/LF, U+2028/U+2029) and caps the length: a model
+    string comes from a session file and must not inject a second line or
+    an escape sequence into the terminal the table is printed on.
+    """
+    from .session_health import _one_line
+    return _one_line(value) or UNKNOWN_MODEL
+
+
 # ---------------------------------------------------------------------------
 # reading the records by path (bounded, fail closed)
 # ---------------------------------------------------------------------------
@@ -239,10 +251,11 @@ def _collect_sessions(sessions_dir: str | Path) -> dict:
         model = _session_model_quick(rows) or _saved_model(sessions, sid) \
             or _event_model(events, sid)
         session_models[sid] = model
-        label = model or UNKNOWN_MODEL
+        label = _label(model)
         found_turn = False
         for r in rows:
-            m = str(r.get("model") or "").strip() or label
+            raw_model = str(r.get("model") or "").strip()
+            m = _label(raw_model) if raw_model else label
             turns.append((m or UNKNOWN_MODEL, _is_context_overflow(r.get("error"))))
             sources["turn_metrics_rows"] += 1
             found_turn = True
@@ -258,7 +271,7 @@ def _collect_sessions(sessions_dir: str | Path) -> dict:
     for sid in sorted(set(sessions) - set(metrics)):
         model = _saved_model(sessions, sid) or _event_model(events, sid)
         session_models[sid] = model
-        label = model or UNKNOWN_MODEL
+        label = _label(model)
         if sid in events:
             ev_turns = _event_turns(events[sid])
             if ev_turns:
@@ -271,7 +284,7 @@ def _collect_sessions(sessions_dir: str | Path) -> dict:
     for sid in sorted(set(events) - set(metrics) - set(sessions)):
         model = _event_model(events, sid)
         session_models[sid] = model
-        label = model or UNKNOWN_MODEL
+        label = _label(model)
         for err in _event_turns(events[sid]):
             turns.append((label, _is_context_overflow(err)))
             sources["event_turn_ended"] += 1
@@ -440,7 +453,7 @@ def collect(logs: str | Path, sessions: str | Path | None = None) -> dict:
     for rec in records:
         sid = str(rec.get("session") or "")
         model = session_models.get(sid, "") if sessions else ""
-        label = model or UNKNOWN_MODEL
+        label = _label(model)
         pm = _pm(label)
         pm["compactions"] += 1
         tb = rec.get("tokens_before")
