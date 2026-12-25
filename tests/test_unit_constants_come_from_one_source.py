@@ -4,7 +4,7 @@
 audit 2026-12-20 finding 14 counted the forks left in the dashboard:
 ``energy_labels.py`` held ``627.509474``, ``helpers.py`` held its own
 ``0.529177210903`` literal, and ``molecule_viewer.py`` held ``0.529177249`` --
-a value matching NEITHER CODATA 2018 (a_0 = 0.529177210903 A, units.py:47) NOR
+a value matching NEITHER CODATA 2018 (a_0 = 0.529177210903 A, units.py:51) NOR
 ORCA 6.1.1's printed table (manual sec. 10.3, ``1 a0 = 0.5291772083 A``),
 wrong in the 8th significant digit.
 
@@ -124,7 +124,7 @@ def test_coord_to_xyz_converts_with_the_codata_bohr_radius():
     CODATA in the 6th decimal the printed coordinate carries.
 
     ``coord_to_xyz`` is the product path the dashboard tabs call when a user
-    opens a TURBOMOLE ``coord`` file (tab_calculations_browser.py:13120,
+    opens a TURBOMOLE ``coord`` file (tab_calculations_browser.py:12251,
     tab_remote_archive.py:1979, tab_turbomole_builder.py:359).
     """
     from delfin.dashboard.molecule_viewer import coord_to_xyz
@@ -170,7 +170,7 @@ def test_coord_to_xyz_still_loads_and_runs_by_path_with_no_package():
 
 def test_the_comment_label_kcal_is_the_codata_conversion_of_the_energy():
     """``format_xyz_comment_label`` is the frame label the calculations
-    browser renders (tab_calculations_browser.py:58). Its kcal number must be
+    browser renders (tab_calculations_browser.py:7271). Its kcal number must be
     the shared factor's product, to the last printed digit -- a re-introduced
     coarse copy (627.5095) moves the 2-decimal number here.
     """
@@ -221,8 +221,8 @@ WATER_PBE0_KCAL_BEFORE = "-47947.43"
 
 def test_the_archived_water_label_did_not_move_display_digits():
     """Workflows must give identical results: on the archived water PBE0 run
-    the fork's shift is 4.8e-6 kcal/mol -- 45 million times below the last
-    displayed digit. This test drives the REAL label with the archived energy
+    the fork's shift is 4.8e-6 kcal/mol -- about 2,000 times below the last
+    displayed digit (0.01 kcal/mol). This test drives the REAL label with the archived energy
     and requires the same printed number the base printed, so a migration
     that silently moved a displayed value cannot pass.
     """
@@ -294,7 +294,7 @@ def test_no_dashboard_module_open_codes_the_bohr_radius():
 
 @pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=True)
 def test_structure_editor_kcal_constant_is_the_units_object():
-    """delfin/dashboard/structure_editor.py:116 (CLAIMED, ops/claims)."""
+    """delfin/dashboard/structure_editor.py:118 (CLAIMED, ops/claims)."""
     se = importlib.import_module("delfin.dashboard.structure_editor")
     assert se._HARTREE_TO_KCAL is units.HARTREE_TO_KCAL_MOL
 
