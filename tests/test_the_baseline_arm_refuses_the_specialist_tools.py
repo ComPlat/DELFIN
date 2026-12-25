@@ -330,6 +330,27 @@ def test_a_client_that_raises_on_narrow_is_refused_not_run_unenforced():
         f("m", "api", "kit", "dashboard")
 
 
+def test_a_client_with_no_narrow_surface_at_all_is_refused_with_the_enforce_reason():
+    # Kills the drop_raise mutant at bench_arms.py:131. A client with NO
+    # narrow_tool_surface attribute at all takes the not-callable gate:
+    # getattr yields None, `not callable(None)` is true, and the refusal is
+    # the "cannot enforce" one. Under the mutant the raise is dropped, None
+    # falls into the apply-catch at 137-140, and the refusal names the WRONG
+    # reason ("would not take the session deny list", wrapping a TypeError)
+    # — so this assertion pins the message, not just the exception type: the
+    # mutant changes the text, and an exception-type-only check would pass
+    # under it. Input that would make it fail: any client lacking the
+    # attribute (a bare object), whose refusal must say "cannot enforce".
+    class _BareClient:  # no narrow_tool_surface, no enforced_tool_surface
+        pass
+
+    f = ba.engine_factory_for("baseline", _factory(_BareClient()))
+    with pytest.raises(ba.ArmRefused) as e:
+        f("m", "api", "kit", "dashboard")
+    assert "cannot enforce" in str(e.value), str(e.value)
+    assert "would not take" not in str(e.value), str(e.value)
+
+
 def test_an_unmeasured_attempt_is_not_counted_in_the_arms_rate(tmp_path, capsys):
     # A run that never reached the model carries no information; counting it
     # as a failure turns an endpoint outage into a regression — the same
