@@ -274,16 +274,33 @@ def order_by_realism(frames: Sequence[Dict[str, Any]]) -> List[int]:
     """The frame indices, most realistic first.
 
     Frames the judge could not read go last; then fewer hard findings first,
-    then the lower score, then the order they were built in.
+    then the lower score, then the order they were built in. When the judge
+    that read the frames had ``WEDDELL2_COD_LIKELIHOOD=1`` (the frames carry
+    ``cod_coord_score``: the surprise beyond the calibrated p99.9 line, 0 for
+    a frame within it), that likelihood comes between the hard findings and
+    the score; a frame without a value counts as 0, so without a table the
+    order is today's. The order follows the readings, not this process's
+    environment: it is the order of the configuration the judge ran with.
     """
+    value = _codlik_order_value(frames)
+
     def key(k: int):
         frame = frames[k]
         score = _score(frame)
-        return (bool(frame.get("error")) or score is None,
-                int(frame.get("n_hard") or 0),
-                score if score is not None else float("inf"),
-                k)
+        head = (bool(frame.get("error")) or score is None, int(frame.get("n_hard") or 0))
+        if value is not None:
+            head += (value(frame.get("cod_coord_score")),)
+        return head + (score if score is not None else float("inf"), k)
     return sorted(range(len(frames)), key=key)
+
+
+def _codlik_order_value(frames: Sequence[Dict[str, Any]]):
+    """The likelihood's sort number when the judge scored the frames with it (a frame carries
+    ``cod_coord_score``: the judge ran with WEDDELL2_COD_LIKELIHOOD=1), else None (today's order)."""
+    if not any(isinstance(f, dict) and "cod_coord_score" in f for f in frames):
+        return None
+    from delfin.weddell.detectors.cod_coord_likelihood import order_value
+    return order_value
 
 
 def reorder(result: Dict[str, Any], order: Sequence[int]) -> Dict[str, Any]:

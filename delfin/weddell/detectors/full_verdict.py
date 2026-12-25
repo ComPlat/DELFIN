@@ -1950,6 +1950,14 @@ _DCOUNT_POLY_ENTRY = ("dcount_polyhedron", adapt_dcount_polyhedron, "hard",
 if os.environ.get("WEDDELL2_DCOUNT_POLY", "0").strip() == "1":
     _REGISTRY.append(_DCOUNT_POLY_ENTRY)    # registered only when switched on: off = the registry is unchanged
 
+# WEDDELL2: the COD coordinate likelihood (cod_coord_likelihood) -- a gated note per coordinate
+# beyond the calibrated p99.9 line and the frame's cod_coord_score; never n_hard.  Registered
+# (and the module imported) only when WEDDELL2_COD_LIKELIHOOD=1: off = the registry is unchanged.
+_CODLIK = None
+if os.environ.get("WEDDELL2_COD_LIKELIHOOD", "0").strip() == "1":
+    from delfin.weddell.detectors import cod_coord_likelihood as _CODLIK
+    _REGISTRY.append(_CODLIK.REGISTRY_ENTRY)
+
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
     "find_ligand_collapse": "false-positive: 139 anomalies on 32/60 clean (1.20A heavy cut flags "
@@ -2233,15 +2241,28 @@ def _run_full_battery(syms, P, smiles, include_core):
         per_det[key] = len(res)
     tier_of = {k: t for k, _, t, _, _ in _REGISTRY}
     tier_of["core"] = "core"
-    merged = _dedup(findings)
+    if _CODLIK is not None:
+        # the likelihood's notes stay out of _dedup: a note never merges into, renames or
+        # re-sources a finding of another detector (each note is its own entry, never hard)
+        notes = [f for f in findings if f.get("source") == "cod_coord_likelihood"]
+        findings = [f for f in findings if f.get("source") != "cod_coord_likelihood"]
+        merged = _dedup(findings) + [
+            {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+             "severity": float(f.get("severity", 1.0)), "atoms": _norm_atoms(f.get("atoms")),
+             "sources": [f["source"]], "types": [f["type"]]} for f in notes]
+    else:
+        merged = _dedup(findings)
     n_hard = 0
     for m in merged:
         tiers = {tier_of.get(s, "gated") for s in m["sources"]}
         if tiers & {"hard", "topology", "core"}:
             n_hard += 1
         m["hard"] = bool(tiers & {"hard", "topology", "core"})
-    return {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
-            "findings": merged, "per_detector": per_det}
+    out = {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
+           "findings": merged, "per_detector": per_det}
+    if _CODLIK is not None:                  # the switch is on: the likelihood as a score
+        out["cod_coord_score"] = _CODLIK.verdict_score(syms, P)
+    return out
 
 
 if __name__ == "__main__":

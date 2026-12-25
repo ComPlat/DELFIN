@@ -349,6 +349,8 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
             "hard_types": sorted({str(f.get("type")) for f in reading.get("findings") or []
                                   if f.get("hard")}),
         }
+        if "cod_coord_score" in reading:     # only with WEDDELL2_COD_LIKELIHOOD=1 (full_verdict)
+            cand.judge["cod_coord_score"] = reading["cod_coord_score"]
     if record.get("error"):
         error = str(record["error"])
         notes.append("WEDDELL judge: " + (error if error.startswith("no frame was judged")
@@ -378,7 +380,13 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     finding first, then the crystal frequency of the frame's arrangement under
     *pattern* (R2, when a table is given), then clean before not judged, then
     the tool preference (MANTA2 first among equals), then the tool's own
-    emitted order.  A broken frame has no arrangement."""
+    emitted order.  A broken frame has no arrangement.  When the judge that
+    read the frames had ``WEDDELL2_COD_LIKELIHOOD=1`` (its readings carry
+    ``judge["cod_coord_score"]``), the frame's COD coordinate likelihood (the
+    surprise beyond the calibrated p99.9 line; none read counts as 0) comes
+    after clean and before the tool preference: a sort position, never a hard
+    finding.  The order follows the readings, not this process's environment,
+    so it is the order of the configuration the judge ran with."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
     class _Freq:
@@ -391,11 +399,18 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
                 return 0
 
     freq = _Freq() if table is not None else RankingTable()
+    value = None
+    if any(cand.has_reading and "cod_coord_score" in cand.judge for cand in candidates):
+        from delfin.weddell.detectors.cod_coord_likelihood import order_value as value
     keys = {}
     for cand in candidates:
         arrangement = None if cand.broken else cand.arrangement
-        keys[cand.index] = order_key(freq, pattern or "", arrangement, cand.cleanliness() == 0,
-                                     (cand.tool_rank, cand.emitted, cand.index), hard=cand.hard)
+        key = order_key(freq, pattern or "", arrangement, cand.cleanliness() == 0,
+                        (cand.tool_rank, cand.emitted, cand.index), hard=cand.hard)
+        if value is not None:
+            score = value(cand.judge.get("cod_coord_score")) if cand.has_reading else 0.0
+            key = key[:3] + (score,) + key[3:]
+        keys[cand.index] = key
         cand.crystal_frequency = float(-keys[cand.index][1])
     return sorted(candidates, key=lambda c: keys[c.index])
 
