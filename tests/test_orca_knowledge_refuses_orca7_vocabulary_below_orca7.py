@@ -39,6 +39,15 @@ def test_the_catalog_says_which_parser_it_was_measured_on():
     assert catalog["blocks_orca_parser_rejected"]
 
 
+@pytest.mark.parametrize("word", ["SURFF", "COSMO", "CFLOAT", "UCFLOAT"])
+def test_a_keyword_611_reads_but_refuses_in_its_input_check_is_refused(orca, word):
+    """ORCA 6.1.1's keyword parser takes these; its input check then aborts
+    before any SCF ("SURFF is not yet available with ORCA 6.1", "COSMO is
+    not supported from Orca 4.0 on", "FLOAT NOT SUPPORTED")."""
+    orca((6, 1, 1))
+    assert not ok.known_keyword(word)
+
+
 @pytest.mark.parametrize("version, known", [((6, 1, 1), False), ((7, 0, 0), True),
                                             (None, False)])
 def test_an_orca7_keyword_is_known_only_to_orca7(orca, version, known):
