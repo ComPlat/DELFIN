@@ -60,6 +60,8 @@ def test_safe_bash_is_allowed(perms, cmd):
 @pytest.mark.parametrize("path", [
     "delfin/agent/api_client.py",
     "delfin/agent/engine.py",
+    "delfin/agent/engine_parts/answer_caveats.py",
+    "delfin/agent/engine_parts/turn_evidence.py",
     "delfin/dashboard/tab_agent.py",
     "delfin/agent/kit_confirm.py",
     # The rest of the permission/sandbox layer + persisted config that
