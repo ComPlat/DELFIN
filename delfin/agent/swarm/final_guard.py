@@ -20,6 +20,7 @@ drift.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import claim_gate, gitrefs, wave
@@ -31,6 +32,132 @@ from . import claim_gate, gitrefs, wave
 #: commits did deliver something measurable and close as today (the dirty
 #: hold owns uncommitted work).
 ENDED_WITHOUT_ANSWER = ("error", "budget", "timeout")
+
+#: The engine's own words when its per-turn OUTPUT backstop stops a turn
+#: (``api_client``: "This turn generated an unusually large amount of output
+#: and was stopped as a safety backstop"). The result line folds that stop
+#: to ``stop_reason`` 'budget', the same word as the run's own allowance, so
+#: the notice is the one place the two can be told apart. A swarm member's
+#: session is ONE turn, so this per-turn ceiling is a per-session ceiling
+#: that does not scale with the run's time. Measured over the 7 days to
+#: 2026-12-24: 131 of 313 undelivered holds ended on it, every one on a
+#: reasoning model (its reasoning counts as output), at a median 40% of the
+#: arm's time allowance -- the run's time was not used up. Pinned against
+#: the engine's text by
+#: tests/test_a_member_stopped_by_the_output_ceiling_is_resumed_once.py.
+OUTPUT_CEILING_NOTICE = "generated an unusually large amount of output"
+
+#: The marker of the one resume an output-ceiling ending gets. Not a hold:
+#: a later ending that still left nothing is held as undelivered as before.
+CEILING_RESUMED = "ceiling_resumed"
+
+_CEILING_NOTE = (
+    "Your session was stopped by the output ceiling of one turn (your "
+    "reasoning counts toward it) after {calls} tool call(s), and your branch "
+    "has no commit: as things stand nothing of your work survives. Your run "
+    "time is not used up. Your earlier tool calls may not be in your history "
+    "any more, so do not start the reading over: run `git status` and "
+    "`git log --oneline -3`, then write the smallest step of your task that "
+    "works, add its files by name and commit it now. Continue in small steps "
+    "and commit after each one. If your task asks for a report rather than "
+    "code, write that report now.")
+
+
+#: The run-name prefix of the read-only explorer runs: the fallback when a
+#: task does not say ``report_only`` itself (the ops scripts know these runs
+#: by the same prefix).
+REPORT_ONLY_PREFIX = "x-"
+
+
+def is_report_only(run: str, task: dict | None) -> bool:
+    """Whether a member's deliverable is a report, not a commit.
+
+    The task's own ``report_only`` field decides when it is there (a bool,
+    or the strings 'true'/'false' a hand-written tasks.json carries); a task
+    without it falls back to the run name (``x-`` runs are the read-only
+    explorers). One answer for the whole swarm package: a caller that needs
+    to tell a report-only member apart asks here, not its own copy of the
+    prefix. Measured: 151 of the 313 undelivered holds of the 7 days to
+    2026-12-24 were explorers, which end with zero commits by design."""
+    flag = (task or {}).get("report_only")
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, str) and flag.strip().lower() in ("true", "false"):
+        return flag.strip().lower() == "true"
+    return str(run).startswith(REPORT_ONLY_PREFIX)
+
+
+def ended_on_output_ceiling(log: Path) -> bool:
+    """Whether the LAST session in member log ``log`` was stopped by the
+    engine's per-turn output backstop. Only the notices between the last
+    result line and the one before it count: a log carries every session of
+    the member, and an earlier session's stop says nothing about this one."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    in_last = False
+    for line in reversed(lines):
+        if line.startswith('{"type": "result"'):
+            if in_last:
+                return False
+            in_last = True
+        elif in_last and line.startswith('{"type": "notice"'):
+            try:
+                text = str(json.loads(line).get("text") or "")
+            except ValueError:
+                continue
+            if OUTPUT_CEILING_NOTICE in text:
+                return True
+    return False
+
+
+def ceiling_resume(run: str, tid: str, res: dict, log: Path,
+                   task: dict | None = None) -> dict | None:
+    """Resume ONCE a member whose 'budget' ending was the output ceiling,
+    not its run's allowance, and that left no commit; None otherwise.
+
+    The same one-resume-then-hold shape as the dirty and claim paths: the
+    first such ending is resumed with a note that names the stop and asks
+    for a commit now (marker ``<tid>.ceiling_resumed``, event
+    ``ceiling_resume``); a later ending finds the marker and the caller
+    holds it as undelivered, as it held every such ending before.
+
+    Why a resume and not the hold: over the same 7 days, an arm resumed
+    after a zero-commit output-ceiling ending committed in its next session
+    in 14 of 21 measured cases; of the 71 arms held instead, 1 was resumed
+    by a person and 3 carry a commit today.
+
+    A report-only member (:func:`is_report_only`) is never resumed here: its
+    deliverable is not a commit, so a resume asking for one is spent for
+    nothing (43 of the 153 ceiling endings of those 7 days were explorers).
+    """
+    if is_report_only(run, task):
+        return None
+    d = wave.run_dir(run)
+    if (d / f"{tid}.{CEILING_RESUMED}").exists() or not ended_on_output_ceiling(log):
+        return None
+    calls = len(res.get("tool_calls") or [])
+    note = _CEILING_NOTE.format(calls=calls)
+    (d / f"{tid}.{CEILING_RESUMED}").write_text(note + "\n")
+    wave.record(run, "ceiling_resume", tid, tool_calls=calls)
+    from . import stages  # lazy: stages imports this module
+    try:
+        got = wave.resume(run, tid, note, wait_max_s=stages._stage_wait_s())
+    except wave.WaitTimeout:
+        # The note never reached the member: undo the marker so the next
+        # pass asks again instead of holding on an ask nobody made.
+        (d / f"{tid}.{CEILING_RESUMED}").unlink(missing_ok=True)
+        raise
+    if isinstance(got, dict) and not got.get("resumed"):
+        # Queued for room (or declined): the marker stays, as on the claim
+        # path, so the queue's single-entry rule holds and a declined resume
+        # is held at the next ending instead of asked for every tick.
+        return {"id": tid, "did": "ceiling resume queued",
+                "why": str(got.get("why") or "")}
+    return {"id": tid, "did": "resumed: output ceiling",
+            "why": f"ended budget on the output ceiling after {calls} tool "
+                   "call(s) with no commit on its branch"}
 
 
 def branch_commits(run: str, task: dict, a: dict) -> int | None:
@@ -110,6 +237,11 @@ def final_guard(run: str, tid: str) -> dict | None:
     if stop in ENDED_WITHOUT_ANSWER:
         if not (stop != "error" and (branch_commits(run, a.get("task") or {}, a) or 0) > 0):
             if not wave.never_started(Path(a["log"])):
+                if stop == "budget":
+                    resumed = ceiling_resume(run, tid, res, Path(a["log"]),
+                                             a.get("task") or {})
+                    if resumed:
+                        return resumed
                 err = str(res.get("error") or "")[:160]
                 why = (f"ended {stop}" + (f" ({err})" if err else "")
                        + (" with no commit on its branch" if stop != "error" else "")
