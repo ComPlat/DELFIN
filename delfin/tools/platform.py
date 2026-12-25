@@ -397,16 +397,24 @@ def save_application(app: Any, *, directory: Optional[str | Path] = None) -> str
     """
     import json
 
+    from delfin.common.paths import contained_path
     from delfin.tools._application import (Application, _user_application_dirs,
                                            register_application)
 
     if isinstance(app, dict):
         app = Application.from_dict(app)
-    register_application(app)
-
     target = Path(directory) if directory else _user_application_dirs()[0]
+    # The name becomes a file name: a '/', a '..' or an absolute name would
+    # write outside the applications directory, and a symlink planted there
+    # would redirect the write. Refused before anything is registered.
+    name = app.name if isinstance(app.name, str) else ""
+    path = contained_path(target, f"{name}.json") if name else None
+    if path is None or "/" in name or "\\" in name or name.startswith("."):
+        raise ValueError(
+            f"refused application name {app.name!r}: it must be a plain file "
+            f"name that stays inside the applications directory {target}")
+    register_application(app)
     target.mkdir(parents=True, exist_ok=True)
-    path = target / f"{app.name}.json"
     path.write_text(json.dumps(app.to_dict(), indent=2, default=str), encoding="utf-8")
     return str(path)
 
