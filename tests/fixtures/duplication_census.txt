@@ -223,7 +223,6 @@ family	json_atomic_write	delfin/agent/attention.py::_write_events
 family	json_atomic_write	delfin/agent/change_requests.py::_write
 family	json_atomic_write	delfin/agent/honeytoken.py::_jsonl_write
 family	json_atomic_write	delfin/agent/job_monitor.py::save_watched
-family	json_atomic_write	delfin/agent/kit_settings.py::_atomic_write_json
 family	json_atomic_write	delfin/agent/session_pause.py::pause
 family	json_atomic_write	delfin/agent/skill_share.py::export_bundle
 family	json_atomic_write	delfin/agent/stop_all.py::request

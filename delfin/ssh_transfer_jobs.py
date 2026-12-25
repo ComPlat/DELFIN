@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+from delfin.agent.state_file import write_json_atomic
 from delfin.user_settings import normalize_ssh_transfer_settings
 
 JOBS_DIR_NAME = ".delfin_transfer_jobs"
@@ -299,10 +300,18 @@ def _normalize_remote_job_source(relative_path):
 
 
 def _write_json_atomic(path, payload):
-    path = Path(path)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    tmp_path.replace(path)
+    """Write a job/status file through the one atomic JSON writer.
+
+    ``state_file.write_json_atomic`` owns the temp-file-then-rename: this
+    used the fixed ``<name>.tmp`` sibling (created under the umask with no
+    chmod, so a job file holding host and user landed world-readable on a
+    default umask, and two writers of one job shared the temp name).
+    ``indent=2``, ``sort_keys`` and ``ensure_ascii`` are exactly what this
+    writer produced before; it never ended the file with a newline, so
+    *newline* stays off.
+    """
+    write_json_atomic(path, payload, ensure_ascii=True, indent=2,
+                      sort_keys=True)
 
 
 def _read_json(path):
