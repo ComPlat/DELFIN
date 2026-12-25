@@ -52,9 +52,9 @@ from delfin.common import units
 ROOT = Path(__file__).resolve().parents[1]
 
 #: CODATA 2018 Bohr radius in Angstrom, written out, not imported from the
-#: module under test. Source: CODATA 2018 (exact under the 2019 SI, like the
-#: Hartree); cross-checked against ORCA 6.1.1 manual sec. 10.3, which prints
-#: 0.5291772083 for display.
+#: module under test. Source: CODATA 2018, 0.529 177 210 903(80) x 1e-10 m --
+#: a measured constant with a standard uncertainty, not fixed by the 2019 SI;
+#: ORCA 6.1.1 manual sec. 10.3 prints the CODATA 1998 0.5291772083 for display.
 CODATA_BOHR_ANGSTROM = 0.529177210903
 
 #: The Bohr forks still open in the CLAIMED viewer files, and who owns them.
@@ -151,7 +151,7 @@ def test_coord_to_xyz_does_not_take_an_older_codata_bohr_radius():
     and 529.177208 with the 1998 value, so a fork back to either fails
     here. The 2014 value (0.52917721067) differs by 4.4e-10 relative and
     prints the same digits at any plausible coordinate; that one is held
-    by the identity pins and the literal scan, not by printed output.
+    by test_coord_to_xyz_reads_the_units_object_at_call_time below.
     """
     from delfin.dashboard.molecule_viewer import coord_to_xyz
 
@@ -372,3 +372,88 @@ def test_a_pasted_geometry_previews_back_as_pasted():
     moved = [(a[1:4], b) for a, b in zip(atoms, back)
              if b != [f"{float(v):.6f}" for v in a[1:4]]]
     assert not moved, f"{len(moved)} atoms preview elsewhere: {moved[:3]}"
+
+
+def test_coord_to_xyz_reads_the_units_object_at_call_time(monkeypatch):
+    """No printed digit separates CODATA 2014 from 2018, so the pin is on
+    the source: with ``units.BOHR_TO_ANGSTROM`` set to 1.0 the converter
+    must print the bohr value unchanged. Any literal in coord_to_xyz --
+    0.52917721067 included -- ignores the patch and fails here."""
+    from delfin.dashboard.molecule_viewer import coord_to_xyz
+
+    monkeypatch.setattr(units, "BOHR_TO_ANGSTROM", 1.0)
+    xyz = coord_to_xyz("$coord\n 12.5 -3.25 0.0 c\n$end\n")
+    assert xyz.splitlines()[2].split()[1:] == ["12.500000", "-3.250000",
+                                              "0.000000"], xyz
+
+
+# ---------------------------------------------------------------------------
+# every DELFIN coord writer uses the one bohr scale
+# (RED on the base: ensemble_nmr.xyz_body_to_coord_text and the TURBOMOLE
+#  adapter multiplied by 1.8897259886 = 1 / 0.529177249)
+# ---------------------------------------------------------------------------
+
+WEDDELL_FIXTURES = [ROOT / "tests" / "fixtures" / "weddell_cod" / name
+                    for name in ("1501781.xyz", "4070168.xyz")]
+
+
+def _atoms(path: Path) -> list[list[str]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [ln.split() for ln in lines[2:2 + int(lines[0])]]
+
+
+def test_the_coord_writers_hold_the_units_object():
+    """Identity, as for the dashboard constants: a re-typed literal with
+    the same value is the defect."""
+    from delfin import ensemble_nmr
+    from delfin.dashboard import tab_turbomole_builder
+    from delfin.tools.adapters import turbomole
+
+    for module in (ensemble_nmr, tab_turbomole_builder, turbomole):
+        assert module.BOHR_TO_ANGSTROM is units.BOHR_TO_ANGSTROM, module
+
+
+def test_the_nmr_workflow_coord_previews_back_as_written():
+    """``xyz_body_to_coord_text`` writes the coord of the dashboard's
+    TURBOMOLE/NMR workflows (browser_workflows.py); the calculations
+    browser reads it back with ``coord_to_xyz``. Over the two COD
+    geometries (381 coordinates) every one must return to the source
+    value at 6 decimals, as on the base, where both ends used 0.529177249.
+    """
+    from delfin.dashboard.molecule_viewer import coord_to_xyz
+    from delfin.ensemble_nmr import xyz_body_to_coord_text
+
+    moved, total = [], 0
+    for path in WEDDELL_FIXTURES:
+        atoms = _atoms(path)
+        coord = xyz_body_to_coord_text([" ".join(a) for a in atoms])
+        back = [ln.split()[1:] for ln in coord_to_xyz(coord).splitlines()[2:]]
+        assert len(back) == len(atoms), path
+        for a, b in zip(atoms, back):
+            for src, got in zip(a[1:4], b):
+                total += 1
+                if got != f"{float(src):.6f}":
+                    moved.append((path.name, a[0], src, got))
+    assert total == 381
+    assert not moved, f"{len(moved)}/{total} coordinates moved: {moved[:3]}"
+
+
+def test_the_adapter_fallback_coord_round_trips(tmp_path, monkeypatch):
+    """The TURBOMOLE adapter's own writer (``_setup_coord`` without x2t)
+    and reader (``_coord_to_xyz``) use the one factor: every coordinate of
+    a COD geometry comes back to the source value at 8 decimals, and the
+    written values are the Angstrom values over the units.py a_0."""
+    from delfin.tools.adapters import turbomole
+
+    monkeypatch.setattr(turbomole.shutil, "which", lambda _name: None)
+    src = WEDDELL_FIXTURES[0]
+    atoms = _atoms(src)
+    work = tmp_path / "tm"
+    work.mkdir()
+    coord = turbomole._setup_coord(src, work).read_text().splitlines()[1:-1]
+    to_bohr = 1.0 / units.BOHR_TO_ANGSTROM
+    assert [ln.split()[:3] for ln in coord] == [
+        [f"{float(v) * to_bohr:.14f}" for v in a[1:4]] for a in atoms]
+    out = turbomole._coord_to_xyz(work).read_text().splitlines()[2:]
+    assert [ln.split()[1:] for ln in out] == [
+        [f"{float(v):.8f}" for v in a[1:4]] for a in atoms]
