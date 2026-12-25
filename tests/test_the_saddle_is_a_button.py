@@ -691,7 +691,13 @@ def test_the_chain_is_one_press_and_the_same_press_stops_it():
     assert "_remember('the path and the climb')" in source
     # And two climbs never draw into one viewer.
     assert "if state.get('path_run') or state.get('chain_run'):" in source
-    assert "if state.get('path_run') or state.get('saddle_run'):" in source
+    # The chain's own guard is the one every new press shares: any job on
+    # the structure, the climbs above among them.
+    chain = source.split('def _path_then_orca(ends):', 1)[1].split(
+        '\n    def ', 1)[0]
+    assert 'if _press.busy(state):' in chain
+    from delfin.dashboard import editor_saddle_press as press
+    assert press.busy({'saddle_run': True}) and press.busy({'path_run': True})
 
 
 def _an_editor(text):
@@ -799,9 +805,12 @@ def test_one_press_of_the_real_button_walks_climbs_and_draws_it_once():
     assert len(gfn.atom_lines(written[0])) == 16
     # Which Undo takes back whole: two structures went in and one came out,
     # and halfway back is not a place anyone asked for.
+    # Marking each end is an action of its own (Undo takes a mark back), so
+    # the two marks are the steps before it -- and the chain is still one.
     history = state.get('history') or []
-    assert len(history) == 1, history
-    assert history[-1].get('what') == 'the path and the climb', history[-1]
+    assert [one.get('what') for one in history] == [
+        'marking the beginning', 'marking the end',
+        'the path and the climb'], history
 
 
 def test_a_run_that_did_not_converge_is_still_told_what_it_reached():

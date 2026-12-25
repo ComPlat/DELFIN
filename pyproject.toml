@@ -340,6 +340,7 @@ mlp-materials = [
 ]
 analysis = [
     "morfeus-ml",
+    "tblite",
     "cclib",
     "nglview",
     "plotly",

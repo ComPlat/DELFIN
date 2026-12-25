@@ -108,6 +108,11 @@ TOOLS: Tuple[Tool, ...] = (
          aliases=("morfeus-ml",)),
     Tool("nglview", "analysis", "nglview", switch="INSTALL_NGLVIEW", modules=("nglview",)),
     Tool("packmol", "analysis", "Packmol", switch="INSTALL_PACKMOL"),
+    # GFN2/GFN1 energies and gradients in process (PyPI wheels for every
+    # current Python); the viewer's live hand, the coordinate drive and the
+    # pull under load take their gradients from it where xtb's own Python
+    # module is missing.  The climb keeps xtb's own program.
+    Tool("tblite", "analysis", "tblite", switch="INSTALL_TBLITE", modules=("tblite",)),
     Tool("multiwfn", "analysis", "Multiwfn", switch="INSTALL_MULTIWFN", licensed=True),
     # Machine-learning potentials: install_mlp_tools.sh.
     Tool("ani2x", "mlp", "TorchANI", switch="INSTALL_ANI2X", modules=("torchani",),

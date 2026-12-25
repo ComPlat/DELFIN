@@ -34,6 +34,8 @@ from pathlib import Path
 import ipywidgets as widgets
 
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL
+
 from . import climb as _climb
 from . import editor_journal as _journal_mod
 from . import gfn_optimize as _gfn
@@ -42,6 +44,11 @@ from . import ketcher_panel as _ketcher_panel
 from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
 from . import mopac_optimize as _mopac
 from . import saddle as _saddle
+from . import saddle_joins as _saddle_joins
+from . import editor_map_panel as _map_panel, editor_saddle_press as _press
+from . import editor_marks as _marks, editor_temperature as _temperature
+from . import editor_download as _editor_download, editor_text as _text
+from . import editor_modes as _modes, push_ts as _push_ts
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -115,7 +122,7 @@ _LABEL_REPAINT_INTERVAL = 0.25
 #: toFixed(6).  Two structures that differed only in that were two different
 #: histories, and reading which was which off the decimal count is not
 #: something a user should have to do.
-_HARTREE_TO_KCAL = 627.5094740631
+_HARTREE_TO_KCAL = HARTREE_TO_KCAL_MOL
 
 #: The scratch directory holding one molecule's GFN-FF bonding. Named
 #: here because two places need the same string: the one that makes the
@@ -353,6 +360,7 @@ _EDITOR_COMMENTS = (
     'optimised to a transition state',
     'estimated transition state, from the path',
     'followed down the mode',
+    'the marked ',
     'the lowest structure of this search',
     'delfin drag-end',
     'delfin drag-follow',
@@ -1160,7 +1168,7 @@ class Editor:
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
                 'weddell_stop_button',
                 'weddell_smiles', 'weddell_output',
-                'convert_smiles_button',
+                'convert_smiles_button', 'xyz_download_btn',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
@@ -1171,6 +1179,31 @@ class Editor:
                 'open_drawing')
         return {name: value for name, value in self.__dict__.items()
                 if name.startswith(('submit_', 'manta_')) or name in keep}
+
+
+# The frame arithmetic lives at module level so the size budget carries
+# it once; the closures that call it keep working by name.
+def _frame_as_xyz(source, walked, shown, comment):
+    """One frame of a walked path, as a structure, or ``None``.
+
+    *shown* is the page's count of the frames it has drawn, so the frame
+    the picture is standing on is the one before it.  The arithmetic is
+    here and nowhere else: it was written out three times -- the
+    optimisation's Stop, the optimisation cut off by a hand, and now the
+    climb -- and three copies of an off-by-one is three chances to hand
+    back a geometry nobody was looking at.
+    """
+    walked = list(walked or [])
+    if not isinstance(shown, int) or not (0 < shown <= len(walked)):
+        return None
+    symbols = [line.split()[0] for line in _gfn.atom_lines(source or '')]
+    frame = walked[shown - 1]
+    if not symbols or len(symbols) * 3 != len(frame):
+        return None
+    return xyz_document(
+        [xyz_line(symbols[i], frame[3 * i], frame[3 * i + 1],
+                  frame[3 * i + 2]) for i in range(len(symbols))],
+        comment)
 
 
 def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
@@ -1555,7 +1588,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         disabled=True,
     )
     submit_load_btn = widgets.ToggleButton(
-        value=False, description='Pull', icon='location-arrow',
+        value=False, description='Arrows', icon='location-arrow',
         tooltip=(
             'Hang a force on an atom and leave it there. Drag from an atom '
             'to aim it; the right button takes one off again.\n\n'
@@ -1970,10 +2003,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: what enforces that.  See :func:`_pull_force`.
     submit_pull_slider = widgets.FloatSlider(
         value=0.4, min=0.0, max=3.0, step=0.05,
-        description='Pull', continuous_update=False,
+        description='Grip', continuous_update=False,
         readout=True, readout_format='.2f',
-        tooltip=('The hardest dragging may pull, as a share of a bond. 0.4 is '
-                 'about what room temperature allows: it turns a molecule '
+        tooltip=('Grip: the hardest a drag may pull, as a share of a bond. '
+                 '0.4 is about what room temperature allows: it turns a molecule '
                  'into its own conformers and cannot break a bond. 1.0 is as '
                  'strong as the bond; 3.0 takes anything apart; 0 places the '
                  'atom outright. What is actually pulling is set by the '
@@ -2135,9 +2168,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         button_style='info',
         tooltip=(
             'While Dynamik Opt is on: when you let go of an atom, carry on -- '
-            'down to a minimum, or up to a transition state while Climb to TS '
-            'is down. Switch off to have it stop where your drag left it, so '
-            'you can move something else first.'
+            'down to a minimum, or up to a transition state while the walk '
+            'box reads "walks uphill". Switch off to have it stop where '
+            'your drag left it, so you can move something else first.'
         ),
         layout=widgets.Layout(width='78px', height='30px'),
         disabled=True,
@@ -2178,7 +2211,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         disabled=True,
     )
     submit_hold_mode = widgets.Dropdown(
-        options=[('pull', 'pull'), ('fix', 'fix')], value='pull',
+        options=[('restrain', 'pull'), ('fix', 'fix')], value='pull',
+        tooltip=('restrain: a spring holds the value and the structure '
+                 'settles at a compromise; fix: the value is met exactly.'),
         layout=widgets.Layout(width='78px'),
         disabled=True,
     )
@@ -2385,13 +2420,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: in cyclohexene at 1.53 (-64.1).  Nothing said which bonds to form.
     submit_scan_how = widgets.Dropdown(
         options=[('push with a force', 'push'), ('walk the value', 'hold'),
-                 ('pull along the arrows', 'load')],
+                 ('ramp the arrows', 'load')],
         value='push',
         tooltip=(
             'Walk: the coordinate is told what to be at every step. Push: an '
             'artificial force between the atoms, ramped up until the reaction '
             'happens -- the structure decides where it goes, so the path is '
-            'found rather than assumed.'
+            'found rather than assumed. Ramp the arrows: the arrows hung with '
+            'Arrows pull harder step by step.'
         ),
         layout=widgets.Layout(width='150px', display='none'),
         disabled=True,
@@ -2513,6 +2549,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         layout=widgets.Layout(width='170px', height='30px'),
         disabled=True,
     )
+    submit_mark_show_btn = _marks.show_button()
     #: Where the search starts from.
     #:
     #: There were three buttons here and they were not three tools.  ``To the
@@ -3081,6 +3118,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: the mode, and nothing else on the row -- the group fits on its line
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
+    submit_map = _map_panel.MapPanel()
+    submit_modes = _modes.ModesPanel()  # every mode + IR, after a Hessian
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
          submit_internal_btn, submit_hold_btn, submit_hold_mode,
@@ -3095,7 +3134,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
          submit_scan_dd, submit_scan_del,
          submit_scan_gear, submit_scan_whole, submit_scan_how,
          submit_scan_energy, submit_scan_back,
-         submit_scan_run_btn, submit_scan_price_btn],
+         submit_scan_run_btn, submit_scan_price_btn, submit_map.button,
+         submit_map.hint],
         layout=widgets.Layout(
             gap='6px', align_items='center', flex_flow='row wrap',
             flex='0 1 auto', min_width='0', overflow='visible',
@@ -3359,7 +3399,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # the fullscreen overlay. Put after the internal group instead it
             # is 34 px taller at 1280 in the overlay; put inside it, taller
             # again at three widths.
-            submit_path_from_btn, submit_saddle_from,
+            submit_path_from_btn, submit_mark_show_btn, submit_saddle_from,
             submit_saddle_how, submit_saddle_btn, submit_shape_btn,
             # The other question, which is not the same one: this converges a
             # guess and takes no pair.
@@ -3396,7 +3436,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall,
+            submit_gfn_wall, submit_map.panel, submit_modes.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -3732,57 +3772,30 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         lines = state.get('mol_status_lines') or ()
         spinner = _busy_now()
         # Both copies always say the same thing; which one is on screen is the
-        # overlay's business, not the caller's.
-        rendered = [html.escape(str(line)) for line in lines if line not in (None, '')]
-        # And what the page could not do with the frames, on the end of
-        # whatever the row is saying -- see :func:`_trajectory_fault` for why
-        # it is put on at the draw rather than written into the message.
-        fault = _trajectory_fault()
-        if fault:
-            escaped = html.escape(fault)
-            rendered = ([*rendered[:-1], f'{rendered[-1]} {escaped}']
-                        if rendered else [escaped])
+        # overlay's business, not the caller's.  One headline, the rest folded
+        # into a details section -- see :mod:`editor_text`.  And what the page
+        # could not do with the frames, on the end of the headline -- see
+        # :func:`_trajectory_fault` for why it is put on at the draw.
         spinner_html = (
             "<span class='delfin-busy' style='margin-right:6px; vertical-align:middle;' "
             "title='Working'></span>"
             if spinner else ''
         )
-        text_html = '<br>'.join(rendered)
-        if not spinner_html and not text_html:
+        rendered_html = _text.render(lines, spinner_html, _trajectory_fault() or '')
+        if not rendered_html:
             mol_status.value = ''
             mol_status_fs.value = ''
             return
-        if spinner_html and text_html:
-            first, *rest = rendered
-            body = spinner_html + first
-            if rest:
-                body += '<br>' + '<br>'.join(rest)
-        else:
-            body = spinner_html + text_html
-        rendered_html = (
-            "<div style='font-family: monospace; white-space: pre-wrap; "
-            "font-size: 13px; line-height: 1.35;'>"
-            f"{body}</div>"
-        )
         mol_status.value = rendered_html
-        # The fullscreen copy is there to report work -- a spinner, a
-        # trajectory, a result.  Asking for coordinates is not work, and in
-        # fullscreen there is a structure on screen to look at, so the prompt
-        # would be a permanent line saying nothing.
-        #
-        # The ring is not part of that: a prompt written while something is
-        # running would otherwise take the ring off the overlay and leave it
-        # in the inline line, and a spinner in one copy and none in the other
-        # is the same bug seen from one side.
+        # The fullscreen copy reports work -- a spinner, a trajectory, a
+        # result.  A prompt for coordinates is not work, but a ring that is
+        # running stays on both copies, or the two disagree.
         prompt = any('enter XYZ' in str(line) or 'Load a structure' in str(line)
                      for line in lines)
         if not prompt:
             mol_status_fs.value = rendered_html
         elif spinner_html:
-            mol_status_fs.value = (
-                "<div style='font-family: monospace; white-space: pre-wrap; "
-                "font-size: 13px; line-height: 1.35;'>"
-                f"{spinner_html}</div>")
+            mol_status_fs.value = _text.render((), spinner_html)
         else:
             mol_status_fs.value = ''
 
@@ -5796,6 +5809,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return None
         return max(0.5, share * _gfn.A_BOND_HOLDS)
 
+    #: The live hand's learnt curvature, one per editor (climb.SteerMemory).
+    steer_memory = _climb.SteerMemory()
+
     def _live_force():
         """How hard the live hand may pull, in Hartree/Bohr for the steered step.
 
@@ -7209,9 +7225,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                 state['topology_stuck'] = shift
                         if refused >= 3 and pull is None:
                             said = (f'{said} Three steps running -- the hand '
-                                    f'is set to move the atom, which is '
-                                    f'asking for a place that breaks a bond. '
-                                    f'Pull instead, or turn Keep bonds off.')
+                                    f'is set to move the atom, onto a place '
+                                    f'that breaks a bond. Pull with a force '
+                                    f'instead, or turn Keep bonds off.')
                     else:
                         state['topology_refused'] = 0
                         state.pop('topology_stuck', None)
@@ -7560,7 +7576,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return _climb.steer(
                 start, current, holding, method=method, charge=charge,
                 uhf=uhf, solvent=wet, cores=cores, etemp=etemp,
-                max_force=pull_cap, should_stop=_gone)
+                max_force=pull_cap, should_stop=_gone, memory=steer_memory)
 
         out = _steer(warmth)
         # A gradient that will not run at a closed gap is the same failure
@@ -9281,6 +9297,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     on_frames=_push, topology=perceived, timeout=None,
                     solvent=wet, solvation_model=model,
                     should_stop=_settle_stopped,
+                    level=_gfn.OPTIMISE_LEVEL,
                 )
                 if outcome.get('uhf') is not None:
                     state['gfn_scanned_uhf'] = int(outcome['uhf'])
@@ -9297,6 +9314,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     constraints=constraints, on_frames=_push, solvent=wet,
                     solvation_model=model,
                     topology=perceived, should_stop=_settle_stopped,
+                    level=_gfn.OPTIMISE_LEVEL,
                 )
 
             def _done():
@@ -9699,27 +9717,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             f'{json.dumps(submit_scope_id)});'
         )
 
-    def _frame_as_xyz(source, walked, shown, comment):
-        """One frame of a walked path, as a structure, or ``None``.
-
-        *shown* is the page's count of the frames it has drawn, so the frame
-        the picture is standing on is the one before it.  The arithmetic is
-        here and nowhere else: it was written out three times -- the
-        optimisation's Stop, the optimisation cut off by a hand, and now the
-        climb -- and three copies of an off-by-one is three chances to hand
-        back a geometry nobody was looking at.
-        """
-        walked = list(walked or [])
-        if not isinstance(shown, int) or not (0 < shown <= len(walked)):
-            return None
-        symbols = [line.split()[0] for line in _gfn.atom_lines(source or '')]
-        frame = walked[shown - 1]
-        if not symbols or len(symbols) * 3 != len(frame):
-            return None
-        return xyz_document(
-            [xyz_line(symbols[i], frame[3 * i], frame[3 * i + 1],
-                      frame[3 * i + 2]) for i in range(len(symbols))],
-            comment)
 
     def _the_picture_stopped_here(run_id, source, walked, comment,
                                   *, undo_step=False):
@@ -9913,8 +9910,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 button.value = False
         _set_mol_status(note or (
             'Stopped where your change left it. '
-            + ('Climb to TS is still down, so turning Auto on will climb from '
-               'wherever you leave it.' if climbing else
+            + ('The walk box still reads "walks uphill", so turning Auto on '
+               'will climb from wherever you leave it.' if climbing else
                'Move what else you want to, then press Optimize to go down '
                'to a minimum.')))
 
@@ -9941,8 +9938,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # It is not left armed behind the climb -- armed, it would come
             # back the moment the climb ended and undo what it had just found.
             _stand_down_after_interrupt(
-                'The climb has this release. Switch Climb to TS off to go '
-                'down to a minimum instead.')
+                'The climb has this release. Set the walk box to "walks '
+                'downhill" to go down to a minimum instead.')
             return
         if not submit_auto_btn.value:
             # Auto is off, so nothing carries on by itself. The guard is here
@@ -10283,7 +10280,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # it, not one of the frames along the way.  A round that carries the
         # same press on does not take a second one: Undo after it should reach
         # the geometry the user pressed on, not the round before last.
-        if not carrying_on:
+        if not carrying_on and not state.get('optimise_from_release'):
             _remember('an optimisation')
 
         token = object()
@@ -10394,13 +10391,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             xyz, method, charge=charge, should_stop=_stopped,
                             timeout=None, on_frames=_push_frames,
                             constraints=held, topology=perceived, solvent=wet,
-                            solvation_model=model)
+                            solvation_model=model, level=_gfn.OPTIMISE_LEVEL)
                     elif gfn:
                         outcome = _gfn.optimize_with_gfn(
                             xyz, method, charge=charge, uhf=uhf,
                             should_stop=_stopped, timeout=None,
                             constraints=held, topology=perceived, solvent=wet,
-                            solvation_model=model,
+                            solvation_model=model, level=_gfn.OPTIMISE_LEVEL,
                             on_frames=_push_frames if position == 0 else None)
                     else:
                         # The held values, in the only terms a force field
@@ -11608,6 +11605,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         that action.
         """
         return {
+            **_marks.kept(state),     # marking is an action, so Undo takes it
             'bond_edits': dict(state.get('bond_edits') or {}),
             'hand_bonds': dict(state.get('hand_bonds') or {}),
             # The arrows hung on atoms.  They are drawn on the structure, they
@@ -11637,6 +11635,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # By reference: the pair is two geometries that never change once
             # written, so every entry after a scan shares the one tuple.
             'scan_ends': state.get('scan_ends'),
+            'scan_push': state.get('scan_push'),       # its band, with it
             # The box that names them goes back with them, or Undo restores
             # the pair and leaves the press meaning something else.
             'saddle_start': str(submit_saddle_from.value or 'here'),
@@ -11778,7 +11777,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # undoes everything since, and the earliest is what the user would
             # look for. Overwriting the name here lost "the structure as it
             # was loaded" the first time anything happened at all.
-            pass
+            named = str(last.get('what') or '')
+            if (same and not carrying_on and len(history) > 1
+                    and str(what) not in named.split(' and ')):
+                last['what'] = f'{named} and {what}'
         else:
             history.append(entry)
         # The first entry is the structure as it arrived and is never dropped:
@@ -11821,7 +11823,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # and the interrupted run would write that frame over the structure
         # being put back.
         _forget_the_shown_frame()
-        running = (state.get('optimize_run') is not None
+        running = (_press.stop_the_presses(state)
+                   or state.get('optimize_run') is not None
                    or state.get('climb_run') is not None)
         scanning = bool(state.get('scan_run'))
         if scanning:
@@ -11906,6 +11909,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # goes, so a start that this method cannot run from is left alone
         # instead of being forced.
         state['scan_ends'] = entry.get('scan_ends')
+        state['scan_push'] = entry.get('scan_push')
+        _marks.put_back(state, entry)
         state['saddle_start_wish'] = entry.get('saddle_start') or 'here'
         # And the walk that made them, with the picture of it and whether the
         # points are still this structure's -- see :func:`_structure_marks`.
@@ -12672,30 +12677,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         """
         return _value_in(_current_xyz() or '', entry)
 
-    def _value_in(xyz, entry):
-        """The same, read off a geometry the caller names.
-
-        A push has to read its coordinate back from what the last force
-        actually did, and that geometry is in the middle of a run rather than
-        in the box.
-        """
-        here = _gfn.coordinates_of(xyz or '')
-        atoms = [int(i) for i in (entry.get('atoms') or ())]
-        if not atoms or any(i < 0 or 3 * i + 2 >= len(here) for i in atoms):
-            return None
-        at = [(here[3 * i], here[3 * i + 1], here[3 * i + 2]) for i in atoms]
-        if entry.get('kind') == 'distance' and len(at) == 2:
-            return math.dist(at[0], at[1])
-        if entry.get('kind') == 'angle' and len(at) == 3:
-            first = [a - b for a, b in zip(at[0], at[1])]
-            second = [a - b for a, b in zip(at[2], at[1])]
-            one = math.sqrt(sum(v * v for v in first)) or 1.0
-            two = math.sqrt(sum(v * v for v in second)) or 1.0
-            cosine = sum(a * b for a, b in zip(first, second)) / (one * two)
-            return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
-        if entry.get('kind') == 'dihedral' and len(at) == 4:
-            return _gfn._dihedral(at, 0, 1, 2, 3)
-        return None
+    # The same, read off a geometry the caller names (a push reads its
+    # coordinate back from mid-run geometries); one copy, in push_ts.
+    _value_in = _push_ts._value_in
 
     def _scan_legs():
         return list(state.get('scan_legs') or [])
@@ -12821,7 +12805,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         turning = any(str(one.get('kind')) != 'distance' for one in legs)
         offered = ([('walk the value', 'hold')] if turning else
                    [('push with a force', 'push'), ('walk the value', 'hold'),
-                    ('pull along the arrows', 'load')])
+                    ('ramp the arrows', 'load')])
         if [v for _label, v in submit_scan_how.options] != [
                 v for _label, v in offered]:
             state['scan_how_quiet'] = True
@@ -12840,6 +12824,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         showing_price = '' if _reprice_is_possible() else 'none'
         submit_scan_price_btn.layout.display = showing_price
         submit_scan_price_btn.disabled = not showing_price == ''
+        _show_the_temperature()
+        submit_map.refresh()
         # Kept in step for anything that still reads it -- the dropdown is off
         # the row, not out of the editor.
         options = [(_describe_leg(leg), str(n)) for n, leg in enumerate(legs)]
@@ -13222,7 +13208,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         method = str(submit_ff_dd.value)
         if not loads:
             _set_mol_status(
-                'Draw an arrow first: press Pull and drag from an atom.')
+                'Draw an arrow first: press Arrows and drag from an atom.')
             return
         if not xyz:
             _set_mol_status('There is no structure to pull on.')
@@ -13601,39 +13587,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _the_scan_press_says(True)
         label = _server_label(method)
 
-        def _push_target(here, leg):
-            """Where a push holds its target: this far ahead of the atoms.
-
-            Moved up with the structure at every step, so what the molecule
-            feels is a force of ``k * reach`` and not a spring that pulls
-            harder the further it has to go.  Which is what makes the ramp a
-            ramp of forces, and what a force means the same thing at every
-            point of the path.
-            """
-            now = _value_in(here, leg)
-            if now is None:
-                return None
-            kind = str(leg.get('kind') or 'distance')
-            way = -1.0 if float(leg['to']) < float(leg['from']) else 1.0
-            # A reach in the coordinate's own units.
-            #
-            # It was an Angstrom whatever the coordinate was, so a push on an
-            # angle or a torsion held its target one *degree* ahead where a
-            # reach is a hundred and eight of them -- see
-            # :data:`gfn_optimize.PUSH_REACH_DEGREES`, which existed and was
-            # not used here.  A push that asks for a hundredth of what it
-            # means to ask for does not refuse; it ramps a force against a
-            # target the structure is already at and nothing happens, which is
-            # what a user meets as "only walk the value works on an angle".
-            # The drag has converted since it was written; this had not.
-            reach = (_gfn.PUSH_REACH if kind == 'distance'
-                     else _gfn.PUSH_REACH_DEGREES)
-            target = now + way * reach
-            # And the floor is a distance's.  A bond cannot be asked for at or
-            # below zero; an angle of 0.2 degrees is not a floor, it is a
-            # different structure, and a torsion is periodic and has no floor
-            # at all.
-            return max(0.2, target) if kind == 'distance' else target
+        # Where a push holds its target: one reach ahead, in the coordinate's
+        # own units, the floor a distance's alone -- see push_ts._push_target.
+        _push_target = _push_ts._push_target
 
         # What the temperature will pay for, read once before the walk starts.
         #
@@ -14377,8 +14333,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # pressed is cheaper than pressing it.
                 state['scan_became'] = _where_the_bonding_changed(path)
                 if not pushing:
-                    fell = _gfn.where_a_walk_jumped(
-                        [one[1] for one in path])
+                    fell = _gfn.where_a_walk_jumped([one[1] for one in path])
                     if fell is not None:
                         step = int(fell['step'])
                         fell['at'] = path[step][0]
@@ -14572,6 +14527,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # finder given the same structure twice has nothing to walk.
                 if began_at and path and came_to and came_to != began_at:
                     state['scan_ends'] = (began_at, came_to)
+                    _press.note_push(state, began_at, came_to, pushing and legs)
                 # The walk is reported whole; what is handed back is not.
                 #
                 # A path that climbs past the ceiling is exactly the answer a
@@ -15145,6 +15101,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'Builder.')
             return
         state['shape_run'] = True
+        _show_the_temperature()
         label = _server_label(method)
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
@@ -15173,6 +15130,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if not found.get('ok'):
                     _set_mol_status(str(found.get('status')
                                         or 'The Hessian did not run.'))
+                    _show_the_temperature()
                     return
                 _remember_charges(found)
                 _repaint_labels()
@@ -15196,7 +15154,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 else:
                     lines.extend(_said_modes(
                         found.get('imaginary'), 'The structure as it stands'))
+                    lines.extend(_a_saddle_is_here(
+                        xyz, found.get('imaginary'), 'What is it?'))
                 lines.extend(_said_thermochemistry(found.get('thermo')))
+                _temperature.note_priced(state, xyz, found.get('thermo'),
+                                         'the free energy of What is it?')
                 # And whether the method is still able to answer at all.
                 # Before the bonds, because it is what decides whether their
                 # orders may be read as evidence at all.
@@ -15205,8 +15167,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     lines.append(depth)
                 lines.extend(_lowest_bond_orders_said(
                     found.get('bonds'), xyz, found.get('gap')))
+                lines.extend(submit_modes.offer(xyz, found))
                 lines.append(cost)
                 _set_mol_status(*lines)
+                _show_the_temperature()
 
             schedule_ui_update(_done)
 
@@ -15306,6 +15270,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if how == 'neb':
             _band_between(ends)
             return
+        if how == 'pushband':
+            _band_between(ends, pushed=state.get('scan_push'))
+            return
         _walk_the_path(ends, then_climb=(how == 'hand'))
 
     def _climb_from_here():
@@ -15344,6 +15311,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['saddle_run'] = True
         state['saddle_stop'] = False
+        generation = state.get('gfn_generation')
         # The picture belongs to this climb and to nothing else.  A number the
         # page has not seen yet, so whatever was queued from before cannot
         # play out over it.
@@ -15408,13 +15376,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # whole cost and none of the result.  A press that is running
                 # too long is the user's to end, and Stop is beside it.
                 timeout=None,
-                on_frame=_watch,
-                should_stop=lambda: bool(state.get('saddle_stop')))
+                on_frame=_watch, should_stop=_press.stop_of(state, 'saddle'))
+            ends = _press.named_ends(found, method, charge=charge, uhf=uhf,
+                                     solvent=wet, should_stop=_press.stop_of(
+                                         state, 'saddle')) if found.get('ok') else None
 
             def _done():
                 state['saddle_run'] = False
                 state['saddle_stop'] = False
                 _name_the_saddle_press()
+                lines, kept = _press.unless_undone(state, generation, [], 1)
+                if not kept:        # Undo stopped it: what it reached is not kept
+                    return _set_mol_status(*lines)
                 rows = [line for line in (found.get('xyz') or '').splitlines()[2:]
                         if line.strip()]
                 if not found.get('ok'):
@@ -15427,7 +15400,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     return
                 said = _saddle.verdict(found.get('imaginary'),
                                        'What it reached')
-                lines = [found['status'], *said['lines']]
+                head, named = _press.ends_said(found['status'], found, ends)
+                lines = [head, *said['lines'], *named]
                 if rows:
                     _remember('the saddle search')
                     # Named in the box by what it is rather than by what was
@@ -15551,21 +15525,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_saddle_btn.icon = 'route' if walking else 'mountain'
         ways = list(submit_saddle_how.options)
         starts = list(submit_saddle_from.options)
-        # Where there is nothing to decide, the press carries the answer
-        # instead of the box: a list of one is not a choice and is not shown,
-        # which is right, and which left this press saying neither where it
-        # starts nor how it gets there.  The rule is about *choices*; the
-        # single entry was also the explanation.
         if len(ways) == 1 and not walking:
             submit_saddle_btn.description = (
                 f'To the saddle ({ways[0][0].replace("through ", "")})')
+        if str(submit_saddle_how.value) == 'pushband':
+            submit_saddle_btn.description = 'Band to the saddle'
         where = (starts[0][0] if len(starts) == 1
                  else 'wherever the box beside this says')
         submit_saddle_btn.tooltip = (
             'Search between two ends for the transition state between them, '
             f'from {where}. Says whether what it reached is one.')
+        _show_the_temperature()     # a press that read T has ended
 
-    def _note_the_saddle(xyz, shape, first_order=None):
+    def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search'):
         """Write down that this structure has modes going the wrong way.
 
         Said by whichever search found it -- the press, the chain, the climb --
@@ -15629,9 +15601,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # listed as what it is and carries no number, rather than
             # borrowing one that is about something else.
             if order == 1:
-                _keep_a_point(xyz, None, 'transition state',
-                              'a saddle search')
+                _keep_a_point(xyz, None, 'transition state', by)
         _refresh_saddle_controls()
+
+    def _a_saddle_is_here(xyz, shape, by):
+        """Note a saddle the way the three searches do, for the routes that
+        reach one otherwise ("What is it?", the band); the lines naming its
+        mode presses, which are then on screen."""
+        first = _saddle.verdict(shape, '', advise=False)['first_order']
+        _note_the_saddle(xyz, shape, first_order=first, by=by)
+        return _the_mode_is_offered(shape)
 
     def _the_mode_is_offered(shape):
         """Say out loud that there is now something to do with this mode.
@@ -15836,6 +15815,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         holds the frame to return to.
         """
         run = state.pop('mode_showing', None)
+        submit_modes.stopped()
         submit_mode_btn.description = 'Show the mode'
         submit_mode_btn.button_style = ''
         if run is None:
@@ -16127,6 +16107,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # it is not what to run first.
                     if chosen.lower() in _saddle.SADDLE_METHODS:
                         out.append(('through NEB-TS', 'neb'))
+                    if chosen.lower() in _saddle.SADDLE_METHODS and _press.pushed_to(
+                            state, start == 'scan' and _scan_ends_here()):
+                        out.append(('band from where the push landed', 'pushband'))
                     if chosen.lower() in _climb.CLIMB_METHODS:
                         out.append(('by hand', 'hand'))
                     if _gfn.is_gfn_method(chosen):
@@ -16204,6 +16187,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if state.get('path_from') and state.get('path_to')
                 else 'Mark the end' if state.get('path_from')
                 else 'Mark the beginning')
+            _marks.refresh(submit_mark_show_btn, state, _current_xyz(),
+                           _gfn.is_gfn_method(chosen))
+            _show_the_temperature()
             # And what there is to do with a saddle, which exists exactly when
             # a search has found one and the box still holds it.  Not "when a
             # transition state was found": a structure with two modes going
@@ -16232,6 +16218,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # And whether there is a walk to step through, which comes and
             # goes with the structure exactly as the two ends do.
             _refresh_the_walk_points()
+            submit_modes.refresh()  # the modes leave with their structure
             # And the two structures a Follow it down reached, which belong
             # to the saddle on screen rather than to the molecule.
             _refresh_the_down_ends()
@@ -17372,7 +17359,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
         def _work():
             began = time.time()
-            got = None
+            got = ends = None
             rows = []
             steps, seconds = 0, 0.0
             # Whether the switch ended this, which is a different ending from
@@ -17470,17 +17457,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 schedule_ui_update(_set_mol_status, sentence, spinner=True)
 
             try:
-                got = _climb.reach_the_reaction(
-                    xyz, method, held=held, charge=charge, uhf=uhf,
-                    solvent=wet, aimed_from=aimed_from,
-                    max_steps=_climb.CLIMB_CEILING,
-                    on_frame=_drew, on_path=_walked, on_route=_route,
-                    should_stop=_stopped,
-                    # No clock on the last rung, for the reason the press
-                    # next door has none: it is stoppable, and a run cut off
-                    # a cycle from the answer costs the whole run and returns
-                    # nothing.
-                    fallback_timeout=None)
+                # A release that lands on another minimum: a band, first.
+                got = _press.band_or_climb(
+                    state, aimed_from, xyz, method, charge=charge, uhf=uhf,
+                    solvent=wet, on_path=_walked, should_stop=_stopped,
+                    on_stage=_route, climb=lambda: _climb.reach_the_reaction(
+                        xyz, method, held=held, charge=charge, uhf=uhf,
+                        solvent=wet, aimed_from=aimed_from,
+                        max_steps=_climb.CLIMB_CEILING,
+                        on_frame=_drew, on_path=_walked, on_route=_route,
+                        should_stop=_stopped,
+                        # No clock on the last rung: it is stoppable.
+                        fallback_timeout=None))
                 cut_by_a_hand = state.get('climb_cut') is token
                 if cut_by_a_hand or _stopped():
                     # Nothing to name.  A climb a hand cut off is about a
@@ -17503,6 +17491,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     rows = [line for line in
                             str(got.get('xyz') or '').splitlines()[2:]
                             if line.strip()]
+                    ends = _press.named_ends(
+                        got, method, start=aimed_from, held=held,
+                        charge=charge, uhf=uhf, solvent=wet, on_stage=_route,
+                        should_stop=_stopped)
             except Exception as trouble:            # noqa: BLE001
                 got, rows = None, []
                 steps, seconds = 0, time.time() - began
@@ -17536,8 +17528,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _the_picture_stopped_here(
                         run, xyz, walked, 'stopped at the frame on screen')
                     said = (f'The climb stopped at the frame you were looking '
-                            f'at, {steps} step(s) in ({seconds:.1f} s). Press '
-                            f'Climb to TS again to carry on from there.')
+                            f'at, {steps} step(s) in ({seconds:.1f} s). Set the '
+                            f'walk box to "walks uphill" again to carry on '
+                            f'from there.')
                     state['gfn_last_status'] = said
                     # Unless something else is now speaking for itself.
                     #
@@ -17608,26 +17601,20 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # on one structure, and the wrong one is always the one that
                 # is easier to reach.
                 said = str(got.get('status') or '')
+                # Which two structures the saddle joins, stepped down off the
+                # page's thread; a success they contradict is not called one.
+                said, named = _press.ends_said(said, got, ends, aimed_from,
+                                               held)
                 lines = walked_said + [said]
-                if held is None:
-                    # The module has already said that nothing named the
-                    # contact; what it cannot say is how to name one, because
-                    # that is the editor's own gesture.  Said whether or not
-                    # this press reached something: with no pair the other two
-                    # searches are never tried at all, so it is the difference
-                    # between one search and three either way.
-                    lines.append(
-                        'Tap the atom you are aiming at before you drag '
-                        'another one at it, and the climb can check what it '
-                        'reaches against that contact -- and try two more '
-                        'searches when the first one misses.')
+                lines.extend(named + _press.climb_advice(held))
                 if rows and not holding:
                     lines.extend(_the_mode_is_offered(got.get('imaginary')))
                 lines.append(
                     'You moved the structure while it was finishing, so what '
                     'you made is what is in the box.' if holding else
-                    'Drag an atom to point it at another one, or switch Climb '
-                    'to TS off to go back down to minima. Undo takes the '
+                    'Drag an atom to point it at another one, or set the walk '
+                    'box to "walks downhill" to go back down to minima. Undo '
+                    'takes the '
                     'whole climb back; refine it with OPTTS in the ORCA '
                     'Builder at a level worth quoting.')
                 # The climb's own headline, not the walk's, because this is
@@ -17642,64 +17629,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                           guards={'climb_run': None})
 
     def on_submit_path_from(_button=None):
-        """Mark what is on screen as where a path starts.
+        """Mark what is on screen as the next end of a path, as one Undo
+        step -- see :func:`editor_marks.press`."""
+        _marks.press(state, _current_xyz(), remember=_remember,
+                     refresh=_refresh_saddle_controls, say=_set_mol_status,
+                     same_molecule=_same_molecule)
 
-        The other end is whatever is on screen when the press is made, so the
-        two are marked one at a time and nothing has to hold two structures at
-        once.  Marking is what puts "from the end you marked" in the box
-        beside the press, which is where the pair is then chosen.
-        """
-        xyz = _current_xyz()
-        if not xyz:
-            return
-        # Three states and one press, in the order the gesture is made:
-        # nothing, a beginning, both -- and the third press empties them so a
-        # new pair can be marked without hunting for a way to undo the old
-        # one.
-        if state.get('path_from') and state.get('path_to'):
-            state.pop('path_from', None)
-            state.pop('path_to', None)
-            _refresh_saddle_controls()
-            _set_mol_status('Marks cleared. Mark a beginning to start again.')
-            return
-        atoms = len(_gfn.atom_lines(xyz))
-        if not state.get('path_from'):
-            state['path_from'] = xyz
-            _refresh_saddle_controls()
-            _set_mol_status(
-                f'Beginning marked ({atoms} atoms). Build or load the other '
-                'structure and mark it as the end.')
-            return
-        if xyz.strip() == str(state['path_from']).strip():
-            _set_mol_status('That is the structure the beginning was marked '
-                            'on. Build or load the other end first.')
-            return
-        if not _same_molecule(state['path_from'], xyz):
-            _set_mol_status(
-                f'The beginning is a different molecule from this one '
-                f'({len(_gfn.atom_lines(state["path_from"]))} atoms against '
-                f'{atoms}). A path between two ends matches them row by row.')
-            return
-        state['path_to'] = xyz
-        # And the start moves onto the marks, the way it moves onto a scan's
-        # two ends when one finishes.
-        #
-        # A pair completed by hand is the strongest statement there is about
-        # what the user wants searched -- they marked it, one end at a time --
-        # and it has to win over a pair that was left standing there by
-        # something else.  Without this, marking a beginning and an end after
-        # a scan put "marked" in the list and left the box on "the scan's two
-        # ends", so the press went on searching between the scan's, and the
-        # sentence below promised the opposite.  Reported exactly so: a scan,
-        # then To the saddle, then two marks -- "it simply took the ends from
-        # the scan".
-        #
-        # Through the wish, like the scan's own move: a start this method
-        # cannot run from is left alone rather than forced.
-        state['saddle_start_wish'] = 'marked'
-        _refresh_saddle_controls()
-        _set_mol_status(f'End marked ({atoms} atoms). The saddle press now '
-                        'searches between the two.')
+    def _show_the_mark(_button=None):
+        """Load the marked structure not on screen, as one Undo step."""
+        _marks.show(state, _current_xyz(), remember=_remember,
+                    write=lambda rows, said: _write_coords(
+                        xyz_document(rows, said)),
+                    say=_set_mol_status, refresh=_refresh_saddle_controls)
 
     def _path_then_orca(ends):
         """Two structures in, a converged saddle out, at one press.
@@ -17727,7 +17668,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         estimate" asks for outright, and the two arrive at the same place:
         what the walk found is kept and said.
         """
-        if state.get('path_run') or state.get('saddle_run'):
+        if _press.busy(state):
             _set_mol_status('Something is already running on this structure; '
                             'let it finish or stop it first.')
             return
@@ -17740,6 +17681,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['chain_run'] = True
         state['chain_stop'] = False
+        _show_the_temperature()
+        generation = state.get('gfn_generation')
         # The picture belongs to this run and to nothing else: a number the
         # page has not seen yet, so whatever was queued from before cannot
         # play out over it.
@@ -17803,23 +17746,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 should_stop=lambda: bool(state.get('chain_stop')),
                 on_stage=lambda said: schedule_ui_update(
                     _set_mol_status, said, spinner=True))
+            joins, warm = _press.joins_and_barrier(
+                found, ends, method, kelvin=submit_temperature.value,
+                charge=charge, uhf=uhf, solvent=wet, solvation_model=model,
+                should_stop=_press.stop_of(state, 'chain'))
 
             def _done():
                 state['chain_run'] = False
                 state['chain_stop'] = False
                 _name_the_saddle_press()
-                lines = []
-                if found.get('barrier') is not None:
-                    near = found.get('rmsd')
-                    lines.append(
-                        f'{label} walked a path in '
-                        f'{found["path_seconds"]:.1f} s \u00b7 '
-                        f'{found["barrier"]:.1f} kcal/mol forward'
-                        + (f', {found["back"]:.1f} back'
-                           if found.get('back') is not None else '')
-                        + ('' if near is None else
-                           f' \u00b7 {near:.2f} A RMSD from what it aimed '
-                           f'at'))
+                lines, kept = _press.unless_undone(state, generation, [], 1)
+                if not kept:
+                    return _set_mol_status(*lines)
+                lines.extend(_press.walked_lines(found, label))
                 # What is shown is what the climb reached, or -- if it never
                 # got that far -- the estimate the walk left, which is still
                 # an answer and is named as the one it is.
@@ -17839,6 +17778,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 lines.append(f'{found["status"]} '
                              f'{found["seconds"]:.1f} s for the pair.')
                 lines.extend(said['lines'])
+                lines.extend(_saddle_joins.lines_for(joins, said['first_order']))
+                lines.extend(warm)
                 if rows:
                     # One step for the whole chain, which Undo takes back
                     # whole: two structures went in and one came out, and
@@ -17846,6 +17787,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _remember('the path and the climb')
                     kept = xyz_document(
                         rows, f'From a path, optimised to {said["name"]}')
+                    _temperature.note_priced(state, kept, warm)
                     _write_coords(kept)
                     _note_the_saddle(
                         kept, found.get('imaginary'),
@@ -17863,7 +17805,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_background(_work, 'The walk and the climb after it',
                           guards={'chain_run': False})
 
-    def _band_between(ends):
+    def _band_between(ends, pushed=None):
         """A nudged elastic band between the two ends, and the climb off it.
 
         The arbiter.  Everything else this press does is fast, and fast is
@@ -17888,9 +17830,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         ORCA writes every band it accepts and then every step of the climb,
         both with energies, and the same frame channel the climb uses plays
         them.  The same press stops it and keeps what it had.
+
+        *pushed* is a push scan that crossed (:func:`_press.crossed_push`):
+        then the band runs from the push's start to where it landed,
+        minimised, without pushing again (:func:`_press.band_after_push`),
+        and the status names the product that landing is.
         """
-        if state.get('path_run') or state.get('saddle_run') or state.get(
-                'chain_run'):
+        if _press.busy(state):
             _set_mol_status('Something is already running on this structure; '
                             'let it finish or stop it first.')
             return
@@ -17903,8 +17849,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['band_run'] = True
         state['band_stop'] = False
+        _show_the_temperature()
+        generation = state.get('gfn_generation')
         state['band_frame_run'] = int(state.get('gfn_run', 0)) + 1
         state['gfn_run'] = state['band_frame_run']
+        before = dict(_structure_marks(), coords=coords_widget.value)
         _note_the_run(state['band_frame_run'], 'band')
         _ensure_manip_bootstrap()
         schedule_ui_update(_install_gfn_frame_watcher)
@@ -17912,7 +17861,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_saddle_btn.icon = 'stop'
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
-        wet = str(submit_gfn_solvent.value or '') or None
+        wet, model = str(submit_gfn_solvent.value or '') or None, _solv_model()
         label = _server_label(method)
         # How long to say it will be is a question about the machine and not
         # about the method: the images are computed at once, so the same
@@ -17921,86 +17870,63 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # and does not promise a time it cannot know.
         _set_mol_status(
             f'{label}: relaxing a band of {_saddle.NEB_IMAGES} images between '
-            'the two ends, then climbing from the highest of them. This is '
-            'the thorough route rather than the quick one; the press stops '
-            'it.', spinner=True)
+            + ('the start and where the push landed' if pushed else
+               'the two ends') + ', then climbing from the highest of them. '
+            'This is the thorough route rather than the quick one; the press '
+            'stops it.', spinner=True)
 
         def _work():
-            sent = [0]
-
-            def _watch(walked, energies):
-                """The band while it relaxes, then the climb, as they arrive.
-
-                Down the frame channel and not into the box, for the reason
-                every other watcher here gives: a write to the box rebuilds
-                the viewer, and a band is a hundred and seventy frames.
-                """
-                if state.get('gfn_run') != state.get('band_frame_run'):
-                    return
-                for n in range(sent[0], len(walked)):
-                    schedule_ui_update(
-                        lambda text=json.dumps({
-                            'run': state.get('band_frame_run'),
-                            'from': n,
-                            'follow': 1,
-                            'frames': [[round(float(v), 4)
-                                        for v in walked[n]]],
-                        }): setattr(submit_gfn_frame, 'value', text))
-                sent[0] = len(walked)
-                schedule_ui_update(
-                    _set_mol_status,
-                    f'The band is relaxing: {len(walked)} images accepted so '
-                    'far.', spinner=True)
-
-            found = _saddle.neb_to_saddle(
-                ends[0], ends[1], method, charge=charge, uhf=uhf,
-                solvent=wet, on_frame=_watch,
-                # No clock.  This is the press that is meant to run for
-                # minutes -- eight images relaxed onto the way at once, 716 s
-                # under g-xTB on the sixteen-atom Diels-Alder against 39 for
-                # the methods ORCA drives itself -- and it is the one whose
-                # answer is being checked against a faster one.  Stopping it
-                # early would leave exactly the doubt it exists to settle.
-                timeout=None,
-                should_stop=lambda: bool(state.get('band_stop')),
-                on_stage=lambda said: schedule_ui_update(
-                    _set_mol_status, said, spinner=True))
+            _watch = _press.frame_watch(
+                state, 'band_frame_run', schedule_ui_update, submit_gfn_frame,
+                _set_mol_status,
+                lambda n: f'The band is relaxing: {n} images accepted so far.')
+            stage = (lambda said: schedule_ui_update(
+                _set_mol_status, said, spinner=True))
+            halt = lambda: bool(state.get('band_stop'))   # noqa: E731
+            marks, landed, joins = ends, [], None
+            if pushed:
+                found, joins, product = _press.band_after_push(
+                    ends[0], ends[1], method, charge=charge, uhf=uhf,
+                    solvent=wet, on_frame=_watch, on_stage=stage,
+                    should_stop=halt, solvation_model=model)
+                marks = (ends[0], product or ends[1])
+                landed = _press.landing_lines(ends[0], product, pushed)
+            else:
+                found = _saddle.neb_to_saddle(
+                    ends[0], ends[1], method, charge=charge, uhf=uhf,
+                    solvent=wet, on_frame=_watch,
+                    # No clock.  This is the press that is meant to run
+                    # for minutes -- eight images relaxed onto the way at
+                    # once, 716 s under g-xTB on the sixteen-atom
+                    # Diels-Alder against 39 for the methods ORCA drives
+                    # itself -- and it is the one whose answer is being
+                    # checked against a faster one.  Stopping it early
+                    # would leave exactly the doubt it exists to settle.
+                    timeout=None, should_stop=halt, on_stage=stage)
+            joins, warm = _press.joins_and_barrier(
+                found, marks, method, kelvin=submit_temperature.value,
+                check=not pushed, joins=joins, charge=charge, uhf=uhf,
+                solvent=wet, solvation_model=model, should_stop=halt)
 
             def _done():
                 state['band_run'] = False
                 state['band_stop'] = False
                 _name_the_saddle_press()
-                lines = []
-                text = found.get('xyz') or ''
-                rows = [line for line in text.splitlines()[2:] if line.strip()]
-                if not found.get('ok'):
-                    lines.append(str(found.get('status')
-                                     or 'The band did not run.'))
-                    if rows:
-                        _remember('the band')
-                        _write_coords(xyz_document(
-                            rows, 'Where the band got to'))
-                    _set_mol_status(*lines)
-                    return
-                said = _saddle.verdict(found.get('imaginary'),
-                                       'What it reached')
-                lines.append(found['status'])
-                if found.get('reaction') is not None:
-                    lines[-1] += (f' The two ends are '
-                                  f'{found["reaction"]:+.1f} kcal/mol apart '
-                                  'along it.')
-                lines.extend(said['lines'])
-                if rows:
-                    # One step for the whole band, which Undo takes back
-                    # whole: two structures went in and one came out.
+                # One step for the whole band, which Undo takes back whole:
+                # two structures went in and one came out.
+                lines, kept = _press.unless_undone(
+                    state, generation, *_press.band_outcome(found, joins, landed,
+                                                            warm),
+                    edited=coords_widget.value != before['coords'])
+                if kept:
                     _remember('the band')
-                    _write_coords(xyz_document(
-                        rows, f'From a band, optimised to {said["name"]}'))
-                    lines.append('It is in the box; Undo takes it back.')
-                    if said['first_order']:
-                        lines.append(
-                            'Refine it with OPTTS in the ORCA Builder at a '
-                            'level worth quoting.')
+                    _press.as_it_stood(state, before)
+                    _write_coords(xyz_document(*kept))
+                    if found.get('ok'):
+                        band = xyz_document(*kept)
+                        _temperature.note_priced(state, band, warm)
+                        lines += _a_saddle_is_here(
+                            band, found.get('imaginary'), 'the band')
                 _set_mol_status(*lines)
 
             schedule_ui_update(_done)
@@ -18034,6 +17960,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if state.get('path_run') or state.get('chain_run'):
             return
         state['path_run'] = True
+        _show_the_temperature()
         # The press keeps its name through this half.  A walk is one call to
         # xtb and cannot be interrupted part way, so a "Stop" on it would be a
         # button that does nothing -- what says the walk is running is the
@@ -18783,7 +18710,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # moves the structure -- and it armed the relaxation that moves it
         # without leaving anywhere to come back to.
         _remember(f'holding {_describe_constraint(entry)} as '
-                  f'{submit_hold_mode.value}')
+                  f'{submit_hold_mode.label}')
         held = list(state.get('constraints') or [])
         held[position] = dict(entry, mode=submit_hold_mode.value)
         state['constraints'] = held
@@ -19292,6 +19219,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # -- it stands above the viewer.
             _THERMAL_QUANTITY_SHORT)
 
+    def on_submit_thermal_question(change):
+        """Say at once that a moved charge/mult/solvent voids the zero."""
+        if change.get('name') != 'value' or not _thermal_live():
+            return
+        if state.get('thermal_e0') is None:
+            return
+        note = _thermal_note(None)
+        if note:
+            _set_mol_status(note[0].upper() + note[1:] + '.')
+
     def on_submit_sens_changed(change):
         if change.get('name') != 'value':
             return
@@ -19631,15 +19568,24 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # placing hand takes it away.
         shown = bool(xtb and _hand_is_a_force())
         submit_thermal_btn.layout.display = '' if shown else 'none'
-        for widget in (submit_temperature, submit_thermal_relax,
-                       submit_thermal_anchor_btn):
+        for widget in (submit_thermal_relax, submit_thermal_anchor_btn):
             widget.layout.display = ('' if (shown and submit_thermal_btn.value)
                                      else 'none')
+        _show_the_temperature()
         # And the page hears it, which is what the paragraph above promises.
         _tell_the_page_the_hand()
         # And whether the lines follow the distances, for the same reason: a
         # switch that starts on has to be said once before it is true.
         _tell_the_page_the_bonds()
+
+    def _show_the_temperature():
+        """T/K on screen whenever something on screen reads it, and only
+        then -- one box for all of them; see :mod:`editor_temperature`."""
+        _temperature.show(submit_temperature, _temperature.readers(
+            budget=submit_thermal_btn, price=submit_scan_energy,
+            scan_offered=submit_scan_run_btn.layout.display != 'none',
+            priced=_temperature.priced_by(state, _current_xyz()),
+            running=_temperature.running(state)))
 
     def _tell_the_page_the_hand():
         """Say what the hand is worth, whether or not anybody touched it.
@@ -20047,6 +19993,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # answer -- see _refresh_label_what and submit_shape_btn.
         _refresh_label_what()
         submit_shape_btn.layout.display = '' if xtb else 'none'
+        _show_the_temperature()
         # An anchor and a set of charges belong to the method that measured
         # them. The budget already guards its own anchor that way; the charges
         # are simply dropped, because a label is drawn without anything
@@ -20164,6 +20111,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                            submit_scan_price_btn, submit_load_dd,
                            submit_load_del):
                 widget.layout.display = 'none'
+            submit_map.refresh()        # its press goes with the scan row
             if _scan_legs():
                 _set_mol_status(
                     f'{_server_label(submit_ff_dd.value)} cannot walk a scan '
@@ -20667,33 +20615,33 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 schedule_ui_update(_enable_live_forcefield)
             return
 
-        if pulling and lit and int(state.get('gfn_follow_steps') or 0):
-            # A wall is switched on and is not holding, and something has been
-            # answering.  What has answered owns the box.
+        live = released and _hand_is_live() and state.get('gfn_follow')
+        if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):
+            # A wall is switched on and is not holding, or the live hand is
+            # letting go, and something has been answering.  What has answered
+            # owns the box.
             #
             # The branch above decides *which* geometry a standing wall keeps.
-            # This is the narrower case underneath it: a wall the user has
-            # switched on and that is not in force.  The page's payload is
+            # This is the narrower case underneath it: the page's payload is
             # where the cursor was and nothing priced it, and the release is
             # the one message that carries it with no answer on its way to
             # overwrite it -- so one frame undid every relaxed answer the drag
-            # had made, under a lit button.
+            # had made, under a lit button.  Measured on an ethane with the
+            # budget lit and out of force (GFN2 -> GFN-FF after Set): the box
+            # held answers all through the drag -- asked x=-0.744, held -1.076
+            # -- and at the release -0.206, the wish to the digit.
             #
-            # Measured on an ethane with the budget lit and the engine moved
-            # from GFN2 to GFN-FF after Set, which takes the anchor out of
-            # force and leaves the switch on: through the whole drag the box
-            # held answers -- the hand asked x=-0.744 and the box held -1.076,
-            # asked -0.306 and held -0.606 -- and at the release it held
-            # -0.206, the wish to the digit.
-            #
-            # Narrow on purpose, and each half was measured.  With no wall
-            # switched on at all the release is *meant* to leave the structure
-            # where the hand put it, and the next grab carries on from there;
-            # refusing it there put the second grab back 0.29 A behind the
-            # first.  Under a placing hand the answer is laid back onto the
-            # cursor, so the box has to follow the hand or the drag does
-            # nothing.  And a follow that has answered nothing is the one case
-            # where the page's geometry is all there is.
+            # The live hand's spring holds the atom short of the cursor: 0.74
+            # A on a butane at the default hand, where the page's model had a
+            # C-C of 2.17 A against the answer's 1.56 and the next grab tore
+            # it (viewer bench, drag2).  Its answer is drawn as well as kept.
+            if live:
+                _keep_this_geometry(state['thermal_was'], 'Where the hand let go')
+            # Narrow otherwise, and each half was measured.  With no wall on,
+            # the pull's release is *meant* to leave the structure where the
+            # hand put it (refused, the next grab started 0.29 A behind), and
+            # a placing hand's box follows the cursor.  A follow that has
+            # answered nothing is the one case where the page's model is all.
             if state.pop('poly_recheck', False):
                 schedule_ui_update(_enable_live_forcefield)
             return
@@ -20784,7 +20732,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     submit_scan_whole.observe(on_submit_scan_whole, names='value')
     submit_scan_back.observe(on_submit_scan_back, names='value')
     submit_scan_how.observe(on_submit_scan_how, names='value')
+    submit_scan_energy.observe(lambda _c: _show_the_temperature(), 'value')
     submit_path_from_btn.on_click(on_submit_path_from)
+    submit_mark_show_btn.on_click(_show_the_mark)
     submit_saddle_btn.on_click(on_submit_saddle)
     submit_optts_btn.on_click(on_submit_optts)
     submit_shape_btn.on_click(on_submit_shape)
@@ -20830,10 +20780,26 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     submit_element_dd.observe(on_submit_draw_choice, names='value')
     submit_hold_btn.on_click(on_submit_hold)
     submit_gfn_charge.observe(on_submit_gfn_charge, names='value')
+    for _box in (submit_gfn_charge, submit_gfn_mult, submit_gfn_solvent):
+        _box.observe(on_submit_thermal_question, names='value')
     submit_scan_add_btn.on_click(on_submit_scan)
     submit_scan_del.on_click(on_submit_scan_del)
     submit_scan_run_btn.on_click(on_submit_scan_run)
     submit_scan_price_btn.on_click(on_submit_scan_price)
+    submit_map.wire(
+        state=state, legs=_scan_legs, xyz=_current_xyz, say=_set_mol_status,
+        how=lambda: str(submit_scan_how.value), schedule=schedule_ui_update,
+        settings=lambda: (str(submit_ff_dd.value), int(submit_gfn_charge.value or 0),
+                          _gfn_uhf_now(), str(submit_gfn_solvent.value or '') or None),
+        background=_start_background, model=_solv_model,
+        keep=lambda rows, what, said: (
+            _remember(what), _write_coords(xyz_document(rows, said))))
+    submit_modes.wire(
+        state=state, xyz=_current_xyz, say=_set_mol_status, schedule=schedule_ui_update,
+        settings=lambda: (submit_map.hooks['settings'](), _solv_model()),
+        claim=_claim_the_frame_run, payload=_frame_payload, current=_frame_run_is_current,
+        channel=submit_gfn_frame, stop=_stop_the_mode, start=lambda: (
+            _ensure_manip_bootstrap(), schedule_ui_update(_install_gfn_frame_watcher)))
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)
@@ -21064,6 +21030,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         layout=widgets.Layout(width='150px'), disabled=True,
     )
     xyz_copy_status = widgets.HTML(value='', layout=widgets.Layout(margin='0 0 0 6px'))
+    xyz_download_btn = _editor_download.download_button(
+        xyz_copy_btn, lambda: state['current_xyz_for_copy'].get('content'),
+        ctx.run_js, xyz_copy_status)
 
     isomer_prev_btn = widgets.Button(
         description='\u25c0', button_style='info',

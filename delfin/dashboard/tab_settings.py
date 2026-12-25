@@ -2656,7 +2656,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 'nmrplot':  ('', '', ''),
                 'morfeus':  ('morfeus-ml', 'morfeus-ml', ''),
                 'cclib':    ('cclib', 'cclib', ''),
-                'nglview':  ('nglview', 'nglview', ''),
+                'nglview':  ('nglview', 'nglview', ''), 'tblite': ('tblite', 'tblite', ''),
                 'Packmol':  ('', '', 'packmol'),             # conda only
                 'xtb-python': ('', '', 'xtb-python'),        # conda only
             }
