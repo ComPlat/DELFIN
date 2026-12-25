@@ -160,11 +160,23 @@ def test_the_session_error_memory_survives():
 # ---------------------------------------------------------------------------
 
 def _engine_source_tree() -> ast.ClassDef:
-    source = pathlib.Path(inspect.getfile(AgentEngine)).read_text(
-        encoding="utf-8")
-    tree = ast.parse(source)
-    return next(n for n in tree.body
-                if isinstance(n, ast.ClassDef) and n.name == "AgentEngine")
+    """The AgentEngine class body together with the bodies of every class it
+    inherits from (the engine_parts mixins): an attribute a mixin method
+    assigns is the engine's attribute all the same."""
+    classes = []
+    for klass in AgentEngine.__mro__:
+        if klass is object:
+            continue
+        source = pathlib.Path(inspect.getfile(klass)).read_text(
+            encoding="utf-8")
+        tree = ast.parse(source)
+        classes.append(next(n for n in tree.body
+                            if isinstance(n, ast.ClassDef)
+                            and n.name == klass.__name__))
+    merged = classes[0]
+    for extra in classes[1:]:
+        merged.body.extend(extra.body)
+    return merged
 
 
 def _assigned_attributes(node: ast.AST) -> set[str]:

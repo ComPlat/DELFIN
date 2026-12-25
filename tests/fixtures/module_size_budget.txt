@@ -5,7 +5,7 @@
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
 module	38540	delfin/agent/api_client.py
-module	10571	delfin/agent/engine.py
+module	9270	delfin/agent/engine.py
 module	8392	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
 module	5746	delfin/agent/subagents.py
