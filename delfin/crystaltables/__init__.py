@@ -224,7 +224,7 @@ SLOTS: List[TableSlot] = [
               generator={"cod": "delfin/weddell/tools/calibration/cshm_bands.py --sample 15000 --seed 0", "csd": None}),
     # --- table variables no slot carried yet: slot only, no behaviour change ---
     TableSlot("manta", "+DELFIN_FFREE_TORSION_L1", "DELFIN_FFREE_TORSION_L1", None,
-                                "L1 reference lengths by path (_energy_terms.py:1013)",
+                                "L1 reference lengths by path (_energy_terms.py:1010)",
               kind="file", merge_key="pair", generator=None),
     TableSlot("manta", "+DELFIN_FFFREE_LIGAND_SWING_CSHM", "DELFIN_FFFREE_LIGAND_SWING_CSHM", None,
                                 "ligand swing CShM threshold scalar (joint_declash.py:374)",

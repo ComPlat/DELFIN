@@ -10,7 +10,7 @@ this list, so they know every embedded slot without importing a detector.
 EMBEDDED_MODULES = (
     'delfin.fffree.aromatic_bond_targets',
     'delfin.manta.assemble_donor_plane',
-    'delfin.manta.converter_backend',
+    'delfin.manta._crystal_table_slots',
     'delfin.manta.cod_ideals',
     'delfin.weddell.detectors.metric_angles',
     'delfin.weddell.detectors.metric_coord_geom',
@@ -48,7 +48,6 @@ EMBEDDED_MODULES = (
     'delfin.weddell.detectors.ring_piercing',
     'delfin.manta._mirror_enum',
     'delfin.manta.pre_uff_snap',
-    'delfin.manta._energy_terms',
 )
 
 #: ``(name, source label)`` of every embedded constant those modules register.
