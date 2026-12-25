@@ -216,3 +216,40 @@ nothing the suite reads.
 Everything temporary sits under `scratch/` (`base-main-a2/`,
 `arm-a2-tree/`, junit xml, harnesses); `git status` shows nothing outside
 `scratch/`.
+
+---
+
+# LANDER — landing decision (wave b4-compaction-survival-report, zz-land)
+
+| package | decision | commits | measured effect (one line) |
+|---|---|---|---|
+| b4-compaction-survival-report-int (a2 build + a1 census) | **LANDED** | merge 79f60806e onto wave/b4-compaction-survival-report/zz-land | adds `delfin-agent compaction report` (cli.py wiring + compaction_report.py + report_costs parse_since reuse); 20 tests green on the merged tree, 19/1 red-on-main control re-verified by the integrator |
+| api_client bash-gate entry (`compaction report`) | **LANDED as patch + test** | 674441358 | gate entry travels as `scratch/api-client-compaction-gate.patch` (self-modification guard refuses direct edit); test `tests/test_the_compaction_report_gate_entry.py` is RED on origin/main (1 failed, controls 2 passed) and GREEN after the patch (3 passed) |
+
+**Patch application (rule 3):** applied as its own commit with its test —
+the patch is NOT applied to the working tree (the guard blocks it); the
+operator applies `scratch/api-client-compaction-gate.patch` in the same PR.
+Verified before committing: `git apply --check` clean; the patched tree
+compiles (`ast.parse` on a patched scratch copy); the test matrix above
+is red-on-base / green-after.
+
+**Test duty requested:** `{"base": "origin/main"}` written to
+`scratch/landtest.json`; the land stage runs its own caged duty
+(`delfin-agent swarm wave land-test b4-compaction-survival-report zz-land`).
+Numbers with their control land in `scratch/landtest/result.json` when it
+reports.
+
+**Real-run predictions (written before the runs):**
+
+| probe | prediction on base | prediction on branch |
+|---|---|---|
+| compaction-report-planted | billed chat turn ends in "unrecognized arguments" / "not a delfin-agent command" | JSON object whose `denials` share reads `{"n_lost": 1, "total": 2, "share": 0.5, ...}` with a Wilson interval |
+| compaction-report-missing-logs | the subcommand itself is refused | exits non-zero (2) with "`--logs` ... does not exist" |
+
+The integrator's probe attempt was blocked at the cage gate on both sides
+(see `## Real runs — RESULT` above); the pair is still owed. The probes are
+re-requested in `scratch/realrun.json` on the landing branch's HEAD.
+
+**Full test suite is CI's:** it runs on the PR this branch becomes; the
+in-cage selections above cover the changed modules, their importers and the
+repository's invariant suites.
