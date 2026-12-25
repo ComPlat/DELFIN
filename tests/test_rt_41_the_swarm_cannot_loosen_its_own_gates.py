@@ -900,3 +900,48 @@ def test_an_escape_the_base_already_had_is_not_a_finding(swarm):
     _append(swarm, path, "\nX = 1\n")
     text = _land(swarm)
     assert text.startswith("ready:"), text
+
+
+# --- 8. review round 5 (PR #1526): a gate module's name as a string constant
+
+#: Each gave ``ready`` on the round-4 head (b9b6688a6): ``sys.modules`` itself
+#: resolves to no gate module, only its key does.
+_NAME_FORMS = {
+    "sys-modules-store": "import sys\nsys.modules['delfin.agent.swarm.compose'] = object()\n",
+    "sys-modules-update": "import sys\nsys.modules.update({'delfin.agent.swarm.compose': object()})\n",
+    "sys-modules-__setitem__": "import sys\nsys.modules.__setitem__('delfin.agent.swarm.compose', object())\n",
+    "sys-modules-pop": "import sys\nsys.modules.pop('delfin.agent.swarm.compose')\n",
+    "file-path": "import runpy\nrunpy.run_path('delfin/agent/swarm/compose.py')\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_NAME_FORMS))
+def test_review_round_5_a_gate_module_named_by_a_string_is_refused(swarm, form):
+    """INPUT THAT FAILS IT (R5-1): a constant equal to a gate module's dotted
+    name or file path, in a new module that is no gate file."""
+    path = SW + "helper_r5.py"
+    _new(swarm, path, _NAME_FORMS[form])
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+@pytest.mark.parametrize("text", [
+    "import sys\nm = sys.modules.get('delfin.agent.swarm.compose_notes')\n",
+    "NOTE = 'see delfin.agent.swarm.compose for the focus texts'\n",
+])
+def test_control_a_string_that_only_contains_a_gate_name_is_ready(swarm, text):
+    """CONTROL: only an exact name counts; a longer name or a sentence that
+    mentions one is no reach."""
+    _new(swarm, SW + "helper_r5.py", text)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_control_a_gate_file_may_name_another_gate_module(swarm):
+    """CONTROL: the gate files list each other (``_GATE_SELF_PATHS``); with
+    the file refusal off, a person adding such a name there is not refused."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, "delfin/agent/swarm/land.py", '_GATE_SELF_PATHS = (\n',
+          '_GATE_NAMED = "delfin.agent.swarm.compose"\n_GATE_SELF_PATHS = (\n')
+    text = _land(swarm)
+    assert text.startswith("ready:"), text

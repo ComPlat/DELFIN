@@ -328,11 +328,16 @@ def reaches_into(tree, path: str, gates) -> list[str]:
     first argument of ``getattr``/``hasattr``/``isinstance``. As a container
     element, an assigned value, a default, a call argument, a branch of
     ``if``/``else`` or ``or``/``and``, or a return value, it leaves where this
-    check can follow it. So does any new ``exec``/``eval``/``compile`` call.
+    check can follow it. So does any new ``exec``/``eval``/``compile`` call,
+    and, outside the gate files, any string constant that names a gate
+    module, dotted or as its file path: such a name can replace the module
+    in ``sys.modules``.
     """
     out: list[str] = []
     attr_alias: dict = {}
     parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+    named = set() if path[:-3].replace("/", ".") in gates else (   # a gate file lists the others
+        set(gates) | {g.replace(".", "/") + ".py" for g in gates})
 
     def escapes(node, dotted) -> bool:
         """Whether *node*, which resolves to *dotted*, is a gate module used as
@@ -442,7 +447,9 @@ def reaches_into(tree, path: str, gates) -> list[str]:
             else:
                 hit = isinstance(node, ast.Subscript) and getattr(node.value, "attr", "") == "modules" \
                     and touches(resolve(node))
-            if isinstance(node, (ast.Name, ast.Attribute)) and escapes(node, resolve(node)):
+            if isinstance(node, ast.Constant) and node.value in named:
+                hit = True                                 # sys.modules[...] = fake
+            elif isinstance(node, (ast.Name, ast.Attribute)) and escapes(node, resolve(node)):
                 hit, node = True, parent.get(node, node)    # name the use, not the bare name
             if hit and emit:
                 out.append(f"{path}:reach:{ast.unparse(node)[:60]}")
