@@ -1015,6 +1015,15 @@ def _as_positive_int(value: Any) -> int:
     return parsed
 
 
+def _as_etkdg_conformer_count(value: Any) -> int:
+    """ETKDG_CONFORMERS: 1 .. etkdg_builder.ETKDG_CONFORMERS_MAX (2000)."""
+    from delfin.common.etkdg_builder import ETKDG_CONFORMERS_MAX
+    parsed = _as_positive_int(value)
+    if parsed > ETKDG_CONFORMERS_MAX:
+        raise ValueError(f"must be at most {ETKDG_CONFORMERS_MAX}")
+    return parsed
+
+
 _GUPPY_START_STRATEGIES = {"isomers", "isomers+random", "full"}
 
 
@@ -2804,6 +2813,12 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
              allowed="yes or no (empty = no)"),
+    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no, default="no",
+             help="smiles_converter=AUTO only: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; a metal builds exactly as before. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
+             allowed="yes or no (empty = no)"),
+    FieldSpec("ETKDG_CONFORMERS", _as_etkdg_conformer_count, default="",
+              help="AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
+              allowed="integer 1 to 2000 (empty = the size rule)"),
     FieldSpec("SELECTION", _as_selection, default="",
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
              allowed="NONE or WEDDELL (empty = NONE; WEDDELL under AUTO/BEST)"),

@@ -184,6 +184,15 @@ TOOLS = {
         "timeout": 7200,
         "partial_frames": True,
     },
+    # DELFIN's own RDKit builds the ensemble in this interpreter: no managed
+    # environment, no worker subprocess of its own (delfin/common/etkdg_builder.py,
+    # the AUTO organic route's builder for metal-free SMILES).
+    "etkdg": {
+        "display": "ETKDG",
+        "module": "delfin.common.etkdg_builder",
+        "in_process": True,
+        "energy_unit": "kcal/mol",          # MMFF94s, or UFF where MMFF has no types
+    },
 }
 
 #: Programs that live in an environment of their own the installer builds under
@@ -344,8 +353,12 @@ def tool_python(tool: str, environ=None) -> str:
     """The interpreter the tool runs in.
 
     Its env variable, else its managed environment when that exists, else this
-    one.
+    one.  An in-process tool (TOOLS entry with ``in_process: True``, e.g.
+    etkdg) runs in THIS interpreter -- there is no environment of its own to
+    name, so the honest answer is the running one.
     """
+    if TOOLS.get(tool, {}).get("in_process"):
+        return sys.executable
     env = os.environ if environ is None else environ
     named = (env.get(own_env(tool)["python_env"]) or "").strip()
     if named:
@@ -1200,7 +1213,7 @@ def _missing_module(key: str) -> str:
     return ""
 
 
-def _worker(tool: str, request_path: str, result_path: str) -> int:
+def _worker(tool: str, request_path: str, result_path: str, environ=None, stop=None) -> int:
     # rdkit before any tool: see the module docstring (libstdc++).  Only Molassembler's
     # environment has no rdkit, and it needs none; everywhere else a missing rdkit is an error.
     result = {"frames": [], "error": None}
@@ -1213,11 +1226,33 @@ def _worker(tool: str, request_path: str, result_path: str) -> int:
                 RDLogger.DisableLog("rdApp.*")
             except ImportError:
                 pass
-        else:
+        elif not info.get("in_process"):
+            # (in process: the builder silences RDKit's log for its own build
+            # only -- this process's log is the caller's)
             from rdkit import RDLogger  # noqa: F401
             RDLogger.DisableLog("rdApp.*")
         req = json.loads(Path(request_path).read_text())
-        if _missing_module(key) or not _is_the_tool(key):
+        if info.get("in_process"):
+            # DELFIN's own interpreter builds it (etkdg): no managed environment,
+            # no worker of its own.  The request's options and the environment
+            # build_frames was given reach the runner (ETKDG_CONFORMERS rides
+            # either: the funnel's option, or the environment).
+            from delfin.common.etkdg_builder import BuildStopped, NotExpressible, run_etkdg
+            try:
+                frames, extra = run_etkdg(req["smiles"], req["work"],
+                                          req.get("options") or {},
+                                          os.environ if environ is None else environ,
+                                          stop=stop)
+            except NotExpressible as exc:
+                result["error"] = str(exc)
+                result["not_expressible"] = True
+            except BuildStopped as exc:
+                result["error"] = str(exc)
+                result["stopped"] = True
+            else:
+                result.update(extra)
+                result["frames"] = frames
+        elif _missing_module(key) or not _is_the_tool(key):
             result["error"] = not_installed_message(key, sys.executable)
             result["not_installed"] = True
         elif key in SMILES_TOOLS:
@@ -1256,6 +1291,9 @@ def _worker(tool: str, request_path: str, result_path: str) -> int:
         import traceback
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["traceback"] = traceback.format_exc()[-3000:]
+    if result_path is None:
+        # The in-process caller (etkdg) reads the dict directly.
+        return result
     Path(result_path).write_text(json.dumps(result))
     return 0
 
@@ -1301,6 +1339,48 @@ def _wait_watching(proc, timeout):
                 raise
 
 
+def _in_process_frames(info, frames, result):
+    """An in-process build's frames as ``(xyz_body, n_atoms, label)``, every
+    label carrying what the subprocess builders' labels carry (the energy
+    and its unit) and what the build's own record says about the ensemble:
+    the force field, the frames its stereo check dropped, and a time limit
+    that cut it short (a partial ensemble says so)."""
+    notes = [str(result.get("optimiser") or "")]
+    if result.get("stereo_dropped"):
+        notes.append(f"{result['stereo_dropped']} stereo-changed conformer(s) dropped")
+    if result.get("timed_out"):
+        notes.append(f"partial ensemble: time limit {result.get('wall_s'):g} s, "
+                     f"{result.get('n_optimised', 0)} of "
+                     f"{result.get('n_conformers_requested', '?')} conformers optimised")
+        import logging
+        logging.getLogger(__name__).warning("%s: %s", info["display"], notes[-1])
+    note = "; ".join(n for n in notes if n)
+    out = []
+    for i, f in enumerate(frames, start=1):
+        label = f"{info['display']} {f.get('label') or i}"
+        e = f.get("energy")
+        if e is not None:
+            label += f" (E = {e:.4f} {info.get('energy_unit', '')}"
+            label += f", {note})" if note else ")"
+        elif note:
+            label += f" ({note})"
+        out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
+    return out
+
+
+def partial_ensemble_note(labels):
+    """``'partial (time limit X s, n of N optimised)'`` when the frame labels
+    say a time limit cut the ensemble short (:func:`_in_process_frames`),
+    else ``None``: the line the funnel's build log carries."""
+    import re
+    for label in labels:
+        m = re.search(r"partial ensemble: time limit (\S+) s, (\d+) of (\S+) "
+                      r"conformers optimised", str(label))
+        if m:
+            return f"partial (time limit {m[1]} s, {m[2]} of {m[3]} optimised)"
+    return None
+
+
 def build_frames(tool: str, smiles: str, *, options=None, python=None,
                  timeout=None, workdir=None, environ=None):
     """Build *smiles* with *tool*; ``([(xyz_body, n_atoms, label), ...], error)``.
@@ -1321,6 +1401,26 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     of :mod:`delfin.cluster_bench.tool_workers.smiles_tools`; MetalloGen gets
     the ORCA that DELFIN finds (``orca`` overrides it).
     """
+    kwargs = dict(options=options, python=python, timeout=timeout,
+                  workdir=workdir, environ=environ)
+    if not TOOLS[tool_key(tool)].get("in_process"):
+        return _build_frames_with_token(tool, smiles, **kwargs)
+    # An in-process build registers before any work, so a new build's cancel
+    # that comes while this one still prepares its input reaches it, and it
+    # unregisters on every exit path, an early error included.
+    from delfin.common import build_registry
+    token = build_registry.InProcessBuild()
+    build_registry.started(token)
+    try:
+        return _build_frames_with_token(tool, smiles, token=token, **kwargs)
+    finally:
+        build_registry.finished(token)
+
+
+def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=None,
+                             timeout=None, workdir=None, environ=None, token=None):
+    """:func:`build_frames`' work; *token* is the in-process build's cancel
+    token, registered by it."""
     key = tool_key(tool)
     info = TOOLS[key]
     # The one input rule (delfin.common.constructor_inputs.input_for): the form this
@@ -1334,7 +1434,13 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     smiles = best["smiles"]
     if best["options"]:
         options = dict(best["options"], **(options or {}))
-    python = python or tool_python(key, environ)
+    if info.get("in_process"):
+        # DELFIN's own interpreter builds it: no subprocess, no interpreter of
+        # its own to resolve — an in_process entry carries no python_env and
+        # tool_python would raise on it (own_env -> KeyError).
+        python = None
+    else:
+        python = python or tool_python(key, environ)
     if python == sys.executable:
         import importlib.util
         if importlib.util.find_spec(info["module"]) is None:
@@ -1396,9 +1502,30 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
         # geometry, and the outer kill must not fire mid-retry and lose
         # every geometry built so far.
         run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
+    elif info.get("in_process"):
+        # No subprocess to kill: the in-process builder keeps to the limit
+        # itself (etkdg_builder: the embed's timeout, then step by step).
+        run_options.setdefault("wall_s", timeout)
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
          "spec": spec}))
+    if info.get("in_process"):
+        # DELFIN's own interpreter builds it (etkdg): no subprocess, no
+        # environment of its own, so no tool_python lookup — an in_process
+        # entry carries no python_env and tool_python would raise.  The temp
+        # dir goes on every exit path, an exception included.  The build is
+        # registered like a subprocess build (build_frames), so a new build in
+        # the same editor cancels it (build_registry.cancel).
+        import shutil
+        cancelled = token.cancelled if token is not None else None
+        try:
+            result = _worker(key, request_path, None, environ=environ, stop=cancelled)
+            frames = result.get("frames") or []
+            if result.get("error") and not frames:
+                return [], f"{info['display']}: {result['error']}"
+            return _in_process_frames(info, frames, result), None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     cmd = [python, "-m", "delfin.common.external_builders", key, request_path, result_path]
     keep = os.environ.get("DELFIN_EXTERNAL_BUILDER_KEEP", "0") == "1"
     # A build from the environment DELFIN's installer made holds that

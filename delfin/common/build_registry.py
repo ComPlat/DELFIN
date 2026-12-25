@@ -47,6 +47,24 @@ def finished(proc) -> None:
             procs.discard(proc)
 
 
+class InProcessBuild:
+    """A build that runs in this process (ETKDG): it registers like a build
+    process, and :func:`cancel` sets its flag instead of killing a process
+    group; the build asks :meth:`cancelled` between its steps."""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+
+    def poll(self):
+        return 0 if self._stop.is_set() else None
+
+    def cancel_in_process(self) -> None:
+        self._stop.set()
+
+    def cancelled(self) -> bool:
+        return self._stop.is_set()
+
+
 def cancel(owner: str) -> int:
     """End every build *owner* still has running; the number ended."""
     from delfin.common.manta_build import kill_process_group
@@ -56,6 +74,9 @@ def cancel(owner: str) -> int:
     ended = 0
     for proc in procs:
         if proc.poll() is None:
-            kill_process_group(proc)
+            if isinstance(proc, InProcessBuild):
+                proc.cancel_in_process()
+            else:
+                kill_process_group(proc)
             ended += 1
     return ended

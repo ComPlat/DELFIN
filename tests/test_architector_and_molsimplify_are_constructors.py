@@ -89,6 +89,17 @@ def _needs(tool):
                     f"{needed} importable there (set {eb.TOOLS[tool]['python_env']})")
 
 
+#: etkdg is the AUTO organic route's builder: it builds a metal-free SMILES
+#: and refuses a metal complex (NotExpressible, naming the rule).  Its build
+#: legs build this organic molecule instead of the complexes, and its legs on
+#: the complexes check the refusal.
+ORGANIC = "CC(=O)Oc1ccccc1C(=O)O"     # aspirin
+
+
+def _organic_only(tool):
+    return tool == "etkdg"
+
+
 # -- the split, which needs no tool ------------------------------------------
 
 def test_the_split_reads_cn_and_oxidation_state_from_the_smiles():
@@ -146,6 +157,11 @@ def test_every_frame_has_the_formula_of_the_smiles(tool, smiles):
     pytest.importorskip("ipywidgets")
     from delfin.dashboard import structure_editor as se
 
+    if _organic_only(tool):
+        refused = se._run_external_build(smiles, tool)
+        assert refused["isomers"] == [], refused
+        assert refused["error"] and "metal" in refused["error"].lower(), refused
+        smiles = ORGANIC
     result = se._run_external_build(smiles, tool)
     assert result["error"] is None, result["error"]
     frames = result["isomers"]
@@ -192,17 +208,17 @@ def _wait_until_the_build_is_over(state, budget=1800):
     time.sleep(0.3)
 
 
-def _press_in_tab(tab, tool, tmp_path):
+def _press_in_tab(tab, tool, tmp_path, smiles=CISPLATIN):
     """Type the SMILES where the tab takes one and press the tool's button."""
     from delfin.dashboard import tab_orca_builder, tab_submit
 
     ctx = _a_dashboard_context(tmp_path)
     if tab == "submit":
         _widget, refs = tab_submit.create_tab(ctx)
-        refs["coords_widget"].value = CISPLATIN
+        refs["coords_widget"].value = smiles
     else:
         _widget, refs = tab_orca_builder.create_tab(ctx)
-        refs["orca_coords"].value = CISPLATIN
+        refs["orca_coords"].value = smiles
     button = refs.get(f"{tool}_button")
     assert button is not None, f"the {tab} tab hands out no {tool}_button"
     button.click()
@@ -258,9 +274,10 @@ def test_a_failed_build_lands_nothing(tab, tool, tmp_path, monkeypatch):
 def test_the_real_button_builds_in_both_tabs(tab, tool, tmp_path):
     _needs(tool)
     pytest.importorskip("ipywidgets")
-    state = _press_in_tab(tab, tool, tmp_path)
+    smiles = ORGANIC if _organic_only(tool) else CISPLATIN
+    state = _press_in_tab(tab, tool, tmp_path, smiles)
     landed = _what_landed(tab, state)
     assert landed, "no frame landed"
-    want = _formula_of_smiles(CISPLATIN)
+    want = _formula_of_smiles(smiles)
     for xyz in landed:
         assert _formula_of_xyz(xyz) == want
