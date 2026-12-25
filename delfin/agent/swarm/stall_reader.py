@@ -44,7 +44,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
-                "held", "claims_resumed", "claims_unsupported",
+                "held", "claims_resumed", "claims_unsupported", "ceiling_resumed",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen", "proof_held")
 
