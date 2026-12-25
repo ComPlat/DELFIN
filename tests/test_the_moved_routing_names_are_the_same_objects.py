@@ -38,6 +38,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 from delfin.agent import subagent_routing as SR
 from delfin.agent import subagents as SA
 
@@ -53,7 +55,7 @@ MOVED = [
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_the_new_module_imports_alone_in_a_fresh_interpreter():
+def test_the_new_module_imports_alone_in_a_fresh_interpreter(tmp_path):
     """The leaf claim, measured: importing subagent_routing in a fresh
     interpreter does NOT import subagents.
 
@@ -64,6 +66,14 @@ def test_the_new_module_imports_alone_in_a_fresh_interpreter():
     sys.path through PYTHONPATH (never ``python -I``: isolation would pick
     an installed copy, not this tree), and the child prints the file it
     imported so the evidence names the measured tree.
+
+    The child's environment comes from the suite's ``child_env``
+    (tests/conftest.py: private HOME + DELFIN_SCRATCH_STATE, credentials
+    dropped) merged with this tree's PYTHONPATH: a ``sys.executable -c``
+    child resolves its ``~/.delfin`` sinks at import time against the
+    environment it inherits, and
+    ``test_every_delfin_child_start_passes_child_env`` holds the guard on
+    the merged tree.
     """
     code = (
         "import sys\n"
@@ -71,8 +81,7 @@ def test_the_new_module_imports_alone_in_a_fresh_interpreter():
         "print(SR.__file__)\n"
         "print(any(m == 'delfin.agent.subagents' for m in sys.modules))\n"
     )
-    import os
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env = {**child_env(tmp_path), "PYTHONPATH": str(ROOT)}
     res = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
                          capture_output=True, text=True, timeout=180, env=env)
     assert res.returncode == 0, res.stderr[-2000:]
