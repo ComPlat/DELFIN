@@ -1,4 +1,4 @@
-"""A stored pgid is ended in one place: ask the owner, then ``end_group``.
+"""A stored pgid is signalled only after asking the identity owner.
 
 ``LocalJobBackend.cancel_job`` on origin/main (3d5d8a2c6) read
 ``job['pgid']`` out of ``jobs.json`` and called ``os.killpg(pgid,
@@ -7,8 +7,9 @@ as a number; after a reboot it can belong to an unrelated process group
 of the same user, and the blind signal ended that group. The fix routes
 every such signal through the owners: ``proc_identity.not_the_process``
 first (is the number still the job the record names — the same guard
-``swarm/wave.py`` runs before stopping a member), then
-``contained_run.end_group`` (the SIGTERM-then-SIGKILL ladder).
+``swarm/wave.py`` runs before stopping a member), and only then the
+SIGTERM to the group (``contained_run.end_group`` is the other owner the
+walk accepts).
 
 This file walks ``delfin/`` with ``ast`` and fails when a *copy* of that
 mechanism — signalling a process group read out of a stored record,

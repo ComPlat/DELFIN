@@ -236,6 +236,16 @@ class LocalJobBackend(JobBackend):
         except ValueError:
             return None
 
+    @staticmethod
+    def _carries_job_id(pid, job_id) -> bool:
+        """Whether process *pid* runs with ``DELFIN_JOB_ID=<job_id>`` in its
+        environment. False when that cannot be read."""
+        try:
+            env = Path(f'/proc/{int(pid)}/environ').read_bytes()
+        except (OSError, ValueError):
+            return False
+        return f'DELFIN_JOB_ID={job_id}'.encode() in env.split(b'\0')
+
     def _update_job_status(self, job, process_table=None):
         if job['status'] not in ('RUNNING',):
             return job
@@ -664,15 +674,23 @@ class LocalJobBackend(JobBackend):
                     # number may belong to an unrelated process of this
                     # user, and killpg would end its work instead.
                     from delfin.agent import proc_identity
-                    from delfin.agent.contained_run import end_group
                     doubt = proc_identity.not_the_process(
                         pid, str(job.get('proc_start') or ''),
                         started=self._record_epoch(job))
+                    try:
+                        own_pgid = int(pgid) if pgid else 0
+                    except (TypeError, ValueError):
+                        own_pgid = 0
+                    if own_pgid == os.getpgrp():
+                        own_pgid = 0              # never the dashboard's own group
                     if not doubt:
+                        # SIGTERM only, as before: the wrapper's local_runner
+                        # forwards it to the job's own session and escalates
+                        # to SIGKILL after its own grace. A KILL here would
+                        # end the runner mid-handler and orphan that child.
                         try:
-                            if pgid:
-                                os.killpg(pgid, 0)   # gone: 'already finished'
-                                end_group(pgid)
+                            if own_pgid > 1:
+                                os.killpg(own_pgid, signal.SIGTERM)
                             elif pid:
                                 os.kill(pid, signal.SIGTERM)
                             job['status'] = 'CANCELLED'
@@ -684,20 +702,23 @@ class LocalJobBackend(JobBackend):
                             return True, f'Job {job_id} already finished, marked cancelled'
                         except Exception as e:
                             return False, f'Error cancelling job {job_id}: {e}'
-                    # The number is doubtful. Its group is still ended when
-                    # a process inside that very group runs under the job
-                    # directory -- two witnesses that do not share a doubt.
-                    # Nothing else is signalled: a process whose only link
-                    # is the directory (a person's shell or editor in the
-                    # calc folder) is not the job's to end.
-                    try:
-                        own_pgid = int(pgid) if pgid else 0
-                    except (TypeError, ValueError):
-                        own_pgid = 0
-                    if own_pgid and any(
-                            holder_pgid == own_pgid for _holder, holder_pgid
+                    # The number is doubtful. Its group still gets the
+                    # SIGTERM when a process inside that very group runs
+                    # under the job directory AND carries this job's
+                    # DELFIN_JOB_ID (set by _start_job, inherited by the
+                    # whole job) -- witnesses a reused number does not
+                    # bring. Nothing else is signalled: a process whose
+                    # only link is the directory (a person's shell or
+                    # editor in the calc folder) is not the job's to end.
+                    if own_pgid > 1 and any(
+                            holder_pgid == own_pgid
+                            and self._carries_job_id(holder, job_id)
+                            for holder, holder_pgid
                             in self._job_process_evidence(job)):
-                        end_group(own_pgid)
+                        try:
+                            os.killpg(own_pgid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
                         job['status'] = 'CANCELLED'
                         self._save_jobs(data)
                         return True, f'Job {job_id} cancelled'

@@ -17,8 +17,8 @@ alone:
 The fix records ``proc_identity.process_start`` beside pid/pgid at launch,
 asks ``proc_identity.not_the_process`` (the signal-grade check the owner's
 own docstring assigns to acts that cannot be taken back) before status or
-cancel believes the record, and ends a genuinely-owned group through
-``contained_run.end_group`` — the SIGTERM-then-SIGKILL owner. The
+cancel believes the record, and sends a genuinely-owned group SIGTERM, as
+main did; the job's local_runner forwards it and escalates on its own. The
 precedent for exactly this guard already runs in ``swarm/wave.py`` (:2007,
 member stop).
 
@@ -48,8 +48,10 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -413,8 +415,8 @@ def test_a_doubted_record_still_ends_its_group_when_the_job_runs_in_it(
         backend, monkeypatch, tmp_path):
     """The wrapper (the group's leader) is gone, so no number can vouch for
     the record -- but a process of that very group still runs in the job
-    directory. Two witnesses that do not share a doubt: the group is ended,
-    as main ended it.
+    directory with this job's DELFIN_JOB_ID. Witnesses a reused number does
+    not bring: the group gets its SIGTERM, as main sent it.
     """
     job_dir = tmp_path / "calc_job"
     job_dir.mkdir()
@@ -423,6 +425,7 @@ def test_a_doubted_record_still_ends_its_group_when_the_job_runs_in_it(
         ["bash", "-c", f"(exec sleep 60) & echo $! > '{child_pid_file}'; "
                        "while :; do sleep 0.5; done"],
         cwd=str(job_dir), start_new_session=True,
+        env=dict(os.environ, DELFIN_JOB_ID="7104"),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 5
     while not child_pid_file.exists() and time.monotonic() < deadline:
@@ -499,58 +502,99 @@ def test_a_doubted_record_never_signals_a_process_that_only_sits_in_its_folder(
 # contained_run.end_group's ladder is what a job that ignores TERM runs into.
 # ---------------------------------------------------------------------------
 
-def test_cancel_ends_a_group_that_ignores_sigterm(backend, monkeypatch):
-    """A vouched cancel goes through contained_run.end_group: a process
-    that ignores SIGTERM is SIGKILLed after the grace, not left running.
+_RUNNER = """
+import signal, sys
+from delfin.dashboard import local_runner as lr
+signal.signal(signal.SIGTERM, lr._handle_termination)
+child = ("import signal, time, os, sys; "
+         "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+         "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)")
+lr._run_command([sys.executable, "-c", child, sys.argv[1]])
+"""
 
-    Red on origin/main: cancel sent one bare SIGTERM and stopped there,
-    so a term-ignoring group leader of a cancelled job ran on. The trap
-    must sit on the GROUP LEADER itself (the loop) — 'trap; sleep 60'
-    would only trap bash while the group's sleep still dies on the
-    group-SIGTERM, and a bare killpg would pass the test for the wrong
-    reason. The leader marks the file only AFTER the trap is installed:
-    cancelling a bash that has not executed its trap yet races the test
-    into a default-TERM death and proves nothing either way.
+
+def test_cancel_leaves_the_escalation_to_the_job_runner(backend, monkeypatch,
+                                                        tmp_path):
+    """The job wrapper is ``local_runner``; it starts the real calculation
+    in a session of its own and, on SIGTERM, forwards it there and
+    escalates to SIGKILL after its own grace (10 s). Cancel must send the
+    wrapper's group SIGTERM and nothing harsher: a SIGKILL two seconds
+    later ended the runner mid-handler and left a calculation that ignores
+    TERM running while the job read CANCELLED. Cancel also returns at
+    once, without waiting under the backend's lock.
     """
-    ready = backend._root / "trap_installed"
-    monkeypatch.setattr(
-        backend, "_build_launch_command",
-        lambda timeout_secs:
-            ["bash", "-c", f'trap "" TERM; touch {ready}; while :; '
-                           'do sleep 0.1; done'])
-    job = {"job_id": 7106, "job_dir": str(backend._root),
-           "name": "stubborn", "mode": "delfin", "time_limit": "0:05:00"}
-    assert backend._start_job(job, {}) is True
-    data = {"jobs": [job]}
-    monkeypatch.setattr(backend, "_load_jobs", lambda: data)
-    monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    child_file = tmp_path / "child.pid"
+    from conftest import child_env
+    env = child_env(tmp_path)              # a private HOME for the runner
+    env["DELFIN_JOB_ID"] = "7110"
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(__file__).resolve().parents[1])]
+        + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
+    wrapper = subprocess.Popen([sys.executable, "-c", _RUNNER, str(child_file)],
+                               cwd=str(job_dir), start_new_session=True,
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    child = None
     try:
-        deadline = time.monotonic() + 10
-        while not ready.exists() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 30
+        while not child_file.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert ready.exists(), \
-            "the leader never got as far as installing its trap"
-
-        ok, msg = backend.cancel_job(7106)
-        assert ok is True and msg == "Job 7106 cancelled"
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and proc_identity.alive(
-                job["pid"], job.get("proc_start") or ""):
-            time.sleep(0.1)
-        assert not proc_identity.alive(
-            job["pid"], job.get("proc_start") or ""), \
-            "a SIGTERM-ignoring job survived its cancel: no KILL ladder"
+        assert child_file.exists(), "fixture: the runner never started its child"
+        child = int(child_file.read_text().strip())
+        job = {"job_id": 7110, "status": "RUNNING", "pid": wrapper.pid,
+               "pgid": os.getpgid(wrapper.pid),
+               "proc_start": proc_identity.process_start(wrapper.pid),
+               "start_time": datetime.now().isoformat(),
+               "job_dir": str(job_dir), "pal": 1, "maxcore": 100}
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+        started = time.monotonic()
+        ok, msg = backend.cancel_job(7110)
+        assert ok is True and msg == "Job 7110 cancelled", msg
+        assert time.monotonic() - started < 1.5, "cancel waited under the lock"
+        assert _wait_gone(child, s=20.0), (
+            "the calculation outlived its cancel: the runner was killed "
+            "before its own escalation ran")
     finally:
-        # The trap-holding loop is immortal by design; if the assertion
-        # above failed (origin/main: no KILL ladder) the group is ours
-        # to end here, never to leave running behind a red test.
-        from delfin.agent.contained_run import end_group
-        if job.get("pgid"):
-            end_group(job["pgid"])
-        try:
-            os.waitpid(job["pid"], 0)
-        except ChildProcessError:
-            pass
+        if child is not None:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        _reap(wrapper)
+
+
+def test_a_reused_pgid_in_the_job_folder_is_not_signalled_without_the_job_id(
+        backend, monkeypatch, tmp_path):
+    """After a reboot a person's shell gets the job's old number as its pid
+    and pgid, and sits in the job folder. Number and folder both point at
+    it, but it does not carry the job's DELFIN_JOB_ID: no signal.
+    Red on the previous head: the group was ended.
+    """
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    shell = subprocess.Popen(["sleep", "60"], cwd=str(job_dir),
+                             start_new_session=True,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        job = {"job_id": 7111, "status": "RUNNING", "pid": shell.pid,
+               "pgid": shell.pid, "proc_start": "1",
+               "start_time": (datetime.now() - timedelta(days=3)).isoformat(),
+               "job_dir": str(job_dir), "pal": 1, "maxcore": 100}
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+        ok, msg = backend.cancel_job(7111)
+        assert ok is True and job["status"] == "CANCELLED", msg
+        assert "without a signal" in msg, msg
+        time.sleep(0.5)
+        assert _alive(shell), "a stranger holding the reused number was signalled"
+    finally:
+        _reap(shell)
 
 
 def test_pending_cancel_and_not_found_keep_their_results(backend, monkeypatch, tmp_path):
