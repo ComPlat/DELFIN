@@ -584,8 +584,6 @@ _RUNNERS = frozenset({"find", "flock", "strace", "ltrace", "watch",
                       "firejail", "git"})
 #: Of those, the ones that also take the command as one text argument.
 _TEXT_RUNNERS = frozenset({"watch", "parallel", "script", "flock"})
-#: Shells: a here-document they read is a command.
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 #: The programs this rule reads, besides the wrappers.
 _STRIP_PROGRAMS = _STRIP_WRAPPERS | {"env", "unset", "export", "declare",
                                      "typeset", "local", "readonly", "exec",
@@ -763,13 +761,19 @@ def _words_remove_marker(words: list) -> str:
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 _HERE_STRING_RE = re.compile(
     r"(?:^|[\s;&|(])(?:\S*/)?(?:ba|z|da|k)?sh\s+<<<\s*(['\"])(.*?)\1", re.S)
-_PIPE_TO_SHELL_RE = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b")
+_ECHO_TO_SHELL_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:echo|printf)\s+([^|]*)\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b")
+_QUOTED_RE = re.compile(r"(['\"])(.*?)\1", re.S)
 
 
 def _without_file_heredocs(cmd: str) -> str:
-    """*cmd* without the bodies of here-documents that no shell reads:
-    ``cat > run.sh <<'EOF' … EOF`` writes a file, it runs nothing. A body a
-    shell reads (``bash <<EOF``, ``cat <<EOF | sh``) stays."""
+    """*cmd* without the bodies of here-documents that are only written to a
+    file: ``cat > run.sh <<'EOF' … EOF`` (``cat``, behind the usual wrappers,
+    redirected to a file; or ``tee FILE``) runs nothing. Every other body
+    stays: whatever else reads it (a shell, ``source``, ``.``, ``eval``,
+    ``busybox``, ``fish``, ``xargs``, a command substitution) may run it, and
+    so does a written file that the same command runs afterwards
+    (``; bash run.sh``, ``&& . ./run.sh``, ``./run.sh``)."""
     lines = (cmd or "").split("\n")
     out, i = [], 0
     while i < len(lines):
@@ -782,15 +786,55 @@ def _without_file_heredocs(cmd: str) -> str:
         j = i + 1
         while j < len(lines) and lines[j].strip() != m.group(2):
             j += 1
-        head = re.split(r"[;&|]", line[:m.start()])[-1]
-        words = [w for w in _split_words(head) if not _ASSIGN_WORD_RE.match(w)]
-        program = os.path.basename(words[0]) if words else ""
-        if program in _SHELLS or _PIPE_TO_SHELL_RE.search(line[m.end():]):
-            out.extend(lines[i + 1:j + 1])
-        else:
+        after = line[m.end():] + "\n" + "\n".join(lines[j + 1:])
+        target = _written_file(line[:m.start()], line[m.end():])
+        if target and not _runs_the_file(target, after):
             out.extend(lines[j:j + 1])            # the delimiter line only
+        else:
+            out.extend(lines[i + 1:j + 1])
         i = j + 1
     return "\n".join(out)
+
+
+_REDIRECT_RE = re.compile(r"(?<![<\d&])\d?>>?\s*(['\"]?)([^\s;&|'\"<>]+)\1")
+
+
+def _written_file(head: str, tail: str) -> str:
+    """The file a here-document is written to, when its program only writes
+    it (``cat > f``, ``tee f``), else "". *head* is the line before ``<<``,
+    *tail* the rest of that line."""
+    if re.search(r"\$\(|`|<\(", head) or "|" in tail:
+        return ""                     # inside a substitution, or piped on
+    seg = re.split(r"[;&|]", head)[-1] + " " + re.split(r"[;&]", tail)[0]
+    files = [m.group(2) for m in _REDIRECT_RE.finditer(seg)
+             if m.group(2) != "/dev/null"]
+    words = [w for w in _split_words(_REDIRECT_RE.sub(" ", seg))
+             if not _ASSIGN_WORD_RE.match(w)]
+    k = 0
+    while k < len(words) and (os.path.basename(words[k]) in _STRIP_WRAPPERS
+                              or words[k] in ("exec", "env")
+                              or words[k].startswith("-")
+                              or re.match(r"^\d+(?:\.\d+)?[smhd]?$", words[k])):
+        k += 1
+    program = os.path.basename(words[k]) if k < len(words) else ""
+    args = [w for w in words[k + 1:] if not w.startswith("-")]
+    if program == "cat" and files and not args:
+        return files[-1]
+    if program == "tee" and args:
+        return args[0]
+    return ""
+
+
+def _runs_the_file(path: str, after: str) -> bool:
+    """Whether *after* (the rest of the command) runs the file *path*: a
+    shell or ``source``/``.``/``exec`` given it, or the file as a command."""
+    name = re.escape(os.path.basename(path))
+    reader = (r"(?:^|[\s;&|(])(?:(?:\S*/)?(?:ba|z|da|k|fi)?sh|source|\.|exec|"
+              r"busybox\s+sh|eval)\s+(?:-\S+\s+)*['\"]?(?:\S*/)?" + name
+              + r"(?:['\"\s;&|)]|$)")
+    direct = (r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*['\"]?(?:\S*/)" + name
+              + r"(?:['\"\s;&|)]|$)")
+    return bool(re.search(reader, after) or re.search(direct, after))
 
 
 def _runner_removal(base: str, rest: list) -> str:
@@ -860,7 +904,9 @@ def marker_removal(cmd: str) -> Optional[str]:
     """
     from .shell_words import _GH_SEGMENT_SPLIT_RE, _with_shell_bodies
     text = _with_shell_bodies(_without_file_heredocs(_ansi_c_decoded(cmd)))
-    for here in _HERE_STRING_RE.finditer(text):
+    piped = [q for e in _ECHO_TO_SHELL_RE.finditer(text)
+             for q in _QUOTED_RE.finditer(e.group(1))]  # echo '…' | bash
+    for here in (*_HERE_STRING_RE.finditer(text), *piped):
         found = marker_removal(here.group(2))
         if found:
             return found

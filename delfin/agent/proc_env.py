@@ -27,12 +27,16 @@ def ppid_of(pid: int) -> int:
         except (OSError, ValueError, subprocess.SubprocessError):
             return 0
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
     except OSError:
         return 0
-    # The command name is in parentheses and may contain spaces.
+    # Bytes, not text: the command name (in parentheses, may hold spaces and
+    # ")") is cut to 15 bytes by the kernel, which can split a multibyte
+    # character, and a process may name itself with any bytes (PR_SET_NAME).
+    # The fields after the LAST ")" are ASCII. Anything unparsable is
+    # unreadable, like a missing file: 0.
     try:
-        return int(stat.rsplit(")", 1)[1].split()[1])
+        return int(stat.rsplit(b")", 1)[1].split()[1])
     except (IndexError, ValueError):
         return 0
 

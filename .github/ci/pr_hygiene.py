@@ -22,6 +22,13 @@ Rules
       ``runner`` (the CI runner) and ``delfin`` (the Pi's service account) --
       are not personal and pass.
 
+Listed, not refused
+    * Every ``person_side`` mark the pull request adds to ``tests/`` (a
+      decorator, a ``pytestmark``, a new user of ``tests/tui_service.py``):
+      such a test is skipped where an agent's shell runs the suite, so the
+      review should see each one (tests/_person_side.py; the count is
+      pinned in tests/fixtures/person_side_count.txt).
+
 The repository's files are checked for personal data by
 ``tests/test_no_personal_data_is_committed.py``; this is the same rule for
 the text that is not a file. A held credential's VALUE is not checked here:
@@ -70,6 +77,39 @@ def problems(commits: list[tuple[str, str]], body: str) -> list[str]:
     return out
 
 
+#: An added line that makes a test person_side.
+PERSON_SIDE_LINE = re.compile(
+    r"^\+(?!\+\+)(\s*(?:@pytest\.mark\.person_side\b|pytestmark\b.*\bperson_side\b"
+    r"|from (?:tests\.)?tui_service import|import (?:tests\.)?tui_service\b).*)$")
+
+
+def person_side_added(diff: str) -> list[str]:
+    """``file: line`` for each line of a unified diff that makes a test
+    person_side. Only test files count (tests/, not the marker's own module)."""
+    out: list[str] = []
+    path = ""
+    for line in (diff or "").splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        if not path.startswith("tests/") or path in (
+                "tests/_person_side.py", "tests/tui_service.py"):
+            continue
+        m = PERSON_SIDE_LINE.match(line)
+        if m:
+            out.append(f"{path}: {m.group(1).strip()}")
+    return out
+
+
+def diff_of(rev_range: str) -> str:
+    """The pull request's change (from the merge base) to ``tests/``; empty
+    when git cannot tell (the listing informs, it decides nothing)."""
+    base, _, head = rev_range.partition("..")
+    return subprocess.run(
+        ["git", "diff", "-U0", f"{base}...{head}", "--", "tests"],
+        capture_output=True, text=True).stdout
+
+
 def commits_in(rev_range: str) -> list[tuple[str, str]]:
     """``(sha, full message)`` for every commit in ``rev_range``."""
     raw = subprocess.run(
@@ -94,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if not found:
         print("pull request hygiene: no Agent: trailer, no personal path")
+    for line in person_side_added(diff_of(args.range)):
+        print(f"note: adds a person_side test (skipped in agent shells): {line}")
     return 1 if found else 0
 
 

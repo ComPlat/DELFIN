@@ -268,6 +268,62 @@ def test_a_reader_that_fails_is_not_the_person(walk, monkeypatch):
     assert G.peer_started_marked(5000, b"")
 
 
+def _answer_under_a_parent_named(tmp_path, name: str) -> str:
+    """``inside_agent_session()`` of a Python child whose parent is a
+    /bin/sh started under *name* (a link, so the kernel's command name is
+    *name* cut to 15 bytes), nothing marked anywhere."""
+    link = tmp_path / name
+    link.symlink_to("/bin/sh")
+    env = _env(tmp_path, agent_shell=False)
+    code = ("from delfin.agent.approval_guard import inside_agent_session;"
+            "print(inside_agent_session())")
+    out = subprocess.run(
+        [str(link), "-c", '"$@"; exit $?', "sh", sys.executable, "-c", code],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+    return out.stdout.strip() or out.stderr[-500:]
+
+
+@pytest.mark.person_side
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the 15-byte command name is Linux's /proc")
+def test_a_parent_whose_name_is_cut_inside_a_character_is_still_the_person(
+        tmp_path):
+    """14 ASCII bytes and an ``ö``: the kernel keeps 15 bytes, half of the
+    ``ö``. Read as text that raised, and the walk answered True: a person
+    locked out by a program's name. Measured True before this was fixed."""
+    name = "x" * 14 + "\u00f6"
+    assert Path(f"/proc/self/stat").exists()
+    assert _answer_under_a_parent_named(tmp_path, name) == "False"
+
+
+@pytest.mark.person_side
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the 15-byte command name is Linux's /proc")
+def test_a_parent_whose_name_is_cut_on_a_character_boundary_is_the_person(
+        tmp_path):
+    """The control: 13 ASCII bytes and an ``ö`` are exactly 15 bytes."""
+    assert _answer_under_a_parent_named(tmp_path, "x" * 13 + "\u00f6") == "False"
+
+
+def test_a_command_name_with_any_bytes_gives_the_parent(tmp_path, monkeypatch):
+    from delfin.agent import proc_env
+    stats = {7: b"7 (ab) c\xc3) S 42 7 7 0 -1",
+             8: b"8 (\xff\xfe) S 43 8 8 0 -1",
+             9: b"garbage"}
+
+    class FakePath:
+        def __init__(self, path):
+            self.pid = int(str(path).split("/")[2])
+
+        def read_bytes(self):
+            return stats[self.pid]
+    monkeypatch.setattr(proc_env, "Path", FakePath)
+    monkeypatch.setattr(proc_env, "LINUX", True)
+    assert proc_env.ppid_of(7) == 42
+    assert proc_env.ppid_of(8) == 43
+    assert proc_env.ppid_of(9) == 0
+
+
 def test_the_service_peer_check_reads_the_peers_parents(walk, monkeypatch):
     """A peer that started again without the marker (``os.execve``, a suite
     restarting itself) still has the agent's shell above it."""
@@ -287,6 +343,25 @@ def test_the_supervisor_asks_the_peer_walk():
     from delfin.agent.service import supervisor
     src = inspect.getsource(supervisor.Supervisor._from_an_agent)
     assert "peer_started_marked(pid, environ, _ppid, _environ_of)" in src
+
+
+def test_only_a_file_writer_drops_a_here_document():
+    """The gate's here-document rule (pinned on whole commands in
+    tests/test_an_agent_session_cannot_act_as_the_operator.py): which program
+    before ``<<`` writes a file and nothing else."""
+    w = G._written_file
+    assert w("cat > run.sh ", "") == "run.sh"
+    assert w("sudo -E cat >> f ", "") == "f"
+    assert w("timeout 5 tee notes.md ", " >/dev/null") == "notes.md"
+    assert w("cat ", " > f") == "f"
+    assert w("cat ", "") == ""                     # to stdout: read
+    assert w("cat other.txt > f ", "") == ""       # cat of another file
+    assert w("cat > /dev/null ", "") == ""
+    assert w("tee f ", " | bash") == ""            # piped on
+    assert w('eval "$(cat ', "") == ""             # a substitution
+    assert w("bash ", "") == "" and w("source /dev/stdin ", "") == ""
+    assert G._runs_the_file("f", "; bash f") and G._runs_the_file("f", "\n. ./f")
+    assert not G._runs_the_file("f", "\ngit add f")
 
 
 # -- the cage --------------------------------------------------------------------------

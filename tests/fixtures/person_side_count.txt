@@ -1,0 +1,8 @@
+# How many tests are person_side (tests/_person_side.py): skipped where an
+# agent's shell started the suite. Read by
+# tests/test_the_person_side_tests_are_counted.py. Exact, both ways: a PR
+# that marks a test person_side, or starts a private agent service in a new
+# file, changes this file in the same diff, where a reviewer sees it.
+# Columns are TAB-separated: what, count.
+markers	22
+service_files	40
