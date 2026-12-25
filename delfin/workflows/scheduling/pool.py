@@ -1004,16 +1004,17 @@ class DynamicCorePool:
         # Hard kill (force=True): SIGTERM → wait → SIGKILL (forceful after grace period)
         if not cancelled:
             try:
-                roots: List[Path] = []
-                if job.working_dir is not None:
-                    roots.append(Path(job.working_dir).resolve())
-                else:
-                    # Fallback to current working directory if no job-specific path is available
-                    roots.append(Path.cwd())
-                    logger.warning(
-                        "Job %s missing working_dir; falling back to current directory for termination scope",
+                if job.working_dir is None:
+                    # Without a job-owned directory the kill scope cannot be
+                    # bounded to this job: the current directory is shared by
+                    # sibling jobs, and every ORCA group under it would be hit.
+                    logger.error(
+                        "Job %s has no working_dir; refusing to signal ORCA processes "
+                        "because the kill scope cannot be limited to this job",
                         job_id,
                     )
+                    return
+                roots: List[Path] = [Path(job.working_dir).resolve()]
 
                 procs = _collect_orca_processes(roots)
                 if not procs:
