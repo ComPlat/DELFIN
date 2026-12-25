@@ -543,13 +543,19 @@ def _job_in_opi(
         inp.add_arbitrary_string(f'%moinp "{moinp}"')
     for text in arbitrary:
         inp.add_arbitrary_string(text)
+    opi_blocks = []
     for blk in blocks:
         if blk is None:
             continue
         if hasattr(blk, "aftercoord"):  # an OPI Block
-            inp.add_blocks(blk)
+            opi_blocks.append(blk)
         else:  # an ArbitraryString (or anything else rendered verbatim)
             inp.add_arbitrary_string(str(blk))
+    # One BlockBasis per metal (_new_basis_block): add_blocks writes them
+    # all; Input.add_blocks keeps one (OPI 2 the first, OPI 3 the last).
+    from delfin.opi_compat import add_blocks
+
+    add_blocks(inp, opi_blocks)
     if xyzfile is not None:
         ch, mp, name = xyzfile
         inp.add_arbitrary_string(f"* xyzfile {ch} {mp} {name}")
