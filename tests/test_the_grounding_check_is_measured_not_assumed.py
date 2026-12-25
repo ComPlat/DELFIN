@@ -395,6 +395,19 @@ def test_an_oversized_session_file_is_skipped_with_a_reason(tmp_path,
     assert "exceeds" in rep["skipped"][0]["reason"]
 
 
+def test_the_committed_fixture_sessions_reproduce_the_readme_rates():
+    """tests/fixtures/grounding_sessions/README.md states what the live
+    run over it must show; this pins the README to the instrument so the
+    two cannot drift (the operator's smoke target before a real store).
+    """
+    gb = _gb()
+    rep = gb.live_rate(REPO / "tests" / "fixtures" / "grounding_sessions")
+    assert rep["n_sessions"] == 6 and not rep["skipped"]
+    assert rep["by_model"]["modelAlpha"]["claims"] == 5
+    assert rep["by_model"]["modelAlpha"]["flagged"] == 0
+    assert rep["by_model"]["modelBeta"]["flagged_share"] == 1.0
+
+
 # ---------------------------------------------------------------------------
 # Controls — these must pass on origin/main AND on the branch.
 # ---------------------------------------------------------------------------
