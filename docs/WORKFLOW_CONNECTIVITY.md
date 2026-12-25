@@ -92,7 +92,7 @@ would miss it, which is how two of these were once reported as unused.
 | `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+36 more) |
 | `NAME` | own name | `delfin/agent/hooks.py`, `delfin/agent/workflow_builder.py`, `delfin/chemdarwin/cli.py`, `delfin/cli.py` (+8 more) |
 | `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+20 more) |
-| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+115 more) |
+| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+116 more) |
 | `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+17 more) |
 | `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+67 more) |
 | `PRESET` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/pipeline.py` |
@@ -111,7 +111,7 @@ would miss it, which is how two of these were once reported as unused.
 | `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
 | `E_ref` | own name | `delfin/agent/pack/benchmark/accept/w20_or2_04_redox_potential.py`, `delfin/analysis/results_overview.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
-| `multiplicity_0` | own name | `delfin/agent/calc_policy.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+11 more) |
+| `multiplicity_0` | own name | `delfin/agent/calc_policy.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+12 more) |
 | `BrokenSym_0` | own name | `delfin/cli_imag.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` (+1 more) |
 | `multiplicity_ox1` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` |
 | `BrokenSym_ox1` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` |

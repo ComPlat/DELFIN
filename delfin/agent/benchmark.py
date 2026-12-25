@@ -1868,8 +1868,8 @@ _TRANSPORT_FAILURE_MARKERS: tuple[str, ...] = (
     "temporarily unavailable", "resource_exhausted",
     "rate limit",
     "too many requests", *(c + n for c in ("status ", "status code ", "status=",
-    "error code: ", "http ", "http/1.1 ", "http/2 ") for n in ("429", "502",
-    "503", "504")),
+    "error code: ", "http ", "http/1.1 ", "http/2 ", "httperror: ", "returned ",
+    "(") for n in ("429", "502", "503", "504")),
     "authentication", "unauthorized", "invalid api key", "engine init failed",
 )
 

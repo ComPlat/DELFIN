@@ -121,16 +121,54 @@ def test_a_delivered_run_advances_the_sequence(rig):
     assert store.schedule_seq() == schedules.last_seq()
 
 
-def test_a_run_whose_send_delivered_nothing_is_asked_about_again(rig):
-    """send() can also return [] after reaching the daemon (no chat item
-    came back) or when the session switched the messenger off; the
-    sequence must stay before that run too."""
+def test_a_send_the_daemon_took_counts_as_delivered(rig):
+    """send() reached the daemon without raising but no item id came back
+    (an unexpected reply shape): that is a delivered message. The run is
+    sent once and the sequence moves past it, so it is neither repeated
+    every poll nor holding back the runs after it."""
     tmp_path, entry = rig
     daemon = Daemon(deliver=True)
     rooms, bridge = _report(tmp_path, entry, daemon)
     daemon.deliver = False
     schedules.record_run(entry, status="failed", text="lauf zwei")
     asyncio.run(rooms.schedule_news())
+    asyncio.run(rooms.schedule_news())
+    assert sum("lauf zwei" in text for _, text in daemon.sent) == 1
+    assert store.schedule_seq() == schedules.last_seq()
+
+
+def test_a_refused_run_is_offered_three_times_then_passed_over(rig, monkeypatch, capsys):
+    """A run refused before sending (chat not sendable) is held for at most
+    three polls, then the sequence moves past it with a log line, so the
+    runs after it are not held back for good."""
+    tmp_path, entry = rig
+    daemon = Daemon(deliver=True)
+    rooms, bridge = _report(tmp_path, entry, daemon)
+    daemon.sent.clear()
+    monkeypatch.setattr(rooms, "_may_send", lambda chat: False)
+    schedules.record_run(entry, status="failed", text="lauf zwei")
+    for _ in range(3):
+        asyncio.run(rooms.schedule_news())
+        assert store.schedule_seq() < schedules.last_seq()
+    asyncio.run(rooms.schedule_news())
+    assert store.schedule_seq() == schedules.last_seq()
+    assert daemon.sent == []
+    assert "not sendable after 3 polls, passed over" in capsys.readouterr().err
+
+
+def test_a_refusal_that_clears_still_delivers_the_run(rig, monkeypatch):
+    tmp_path, entry = rig
+    daemon = Daemon(deliver=True)
+    rooms, bridge = _report(tmp_path, entry, daemon)
+    daemon.sent.clear()
+    sendable = {"now": False}
+    real_may_send = rooms._may_send
+    monkeypatch.setattr(rooms, "_may_send",
+                        lambda chat: sendable["now"] and real_may_send(chat))
+    schedules.record_run(entry, status="failed", text="lauf zwei")
+    asyncio.run(rooms.schedule_news())
+    assert store.schedule_seq() < schedules.last_seq()
+    sendable["now"] = True
+    asyncio.run(rooms.schedule_news())
     assert any("lauf zwei" in text for _, text in daemon.sent)
-    assert store.schedule_seq() < schedules.last_seq(), (
-        "the sequence advanced past a run whose send returned no item")
+    assert store.schedule_seq() == schedules.last_seq()

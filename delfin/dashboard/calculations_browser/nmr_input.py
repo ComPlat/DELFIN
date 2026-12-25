@@ -119,62 +119,110 @@ def build_calc_nmr_panel() -> SimpleNamespace:
                            status=status, panel=panel)
 
 
-_CONTROL_CHARGE = re.compile(r"^\s*charge\s*=\s*([+-]?\d+)\s*$", re.M | re.I)
-_CONTROL_MULT = re.compile(r"^\s*multiplicity(?:_0)?\s*=\s*(\d+)\s*$", re.M | re.I)
-_COMMENT_CHARGE = re.compile(r"\b(?:charge|chrg|q)\s*[=:]\s*([+-]?\d+)\b", re.I)
-_COMMENT_MULT = re.compile(r"\b(?:multiplicity|mult|spin|uhf)\s*[=:]\s*(\d+)\b",
-                           re.I)
+# A number ends where neither a digit nor a decimal point follows, so a
+# partial charge "q=0.3" or a spin "spin=0.5" is not read as an integer.
+_INT = r"([+-]?\d+)(?![.\d])"
+_COMMENT_CHARGE = re.compile(r"\b(?:charge|chrg|q)\s*[=:]\s*" + _INT, re.I)
+_COMMENT_MULT = re.compile(
+    r"\b(?:multiplicity|mult|spin|uhf)\s*[=:]\s*" + _INT, re.I)
+# The structures a DELFIN folder's CONTROL.txt describes: the starting
+# species, and the k-th oxidised / reduced one.
+_INITIAL_NAMES = frozenset({"initial", "initial_opt", "input", "start"})
+_STEP = re.compile(r"^(ox|red)_step_(\d+)$", re.I)
 
 
-def species_charge_mult(xyz_path) -> tuple:
-    """``(charge, multiplicity, source)`` recorded for the structure in
-    *xyz_path*: the CONTROL.txt beside it (``charge=``, ``multiplicity=``
-    or ``multiplicity_0=``), else the .xyz comment line (``charge=1
-    mult=2``). A value not found is None; *source* names where the found
-    ones came from ("" when none). ``uhf`` counts unpaired electrons
-    (xTB's convention), so it is turned into a multiplicity."""
-    path = Path(xyz_path)
-    control = path.parent / "CONTROL.txt"
+def _control_value(text: str, key: str):
+    match = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*" + _INT + r"\s*$",
+                      text, re.M | re.I)
+    return int(match.group(1)) if match else None
+
+
+def _from_control(xyz: Path) -> tuple:
+    """``(charge, multiplicity, charge_source, mult_source)`` that the
+    CONTROL.txt beside *xyz* states for that structure, or Nones when the
+    file name does not say which species of the workflow it is."""
+    name = xyz.stem.lower()
+    step = _STEP.match(name)
+    if name not in _INITIAL_NAMES and not step:
+        return None, None, "", ""
+    control = xyz.parent / "CONTROL.txt"
     try:
         text = control.read_text(errors="replace") if control.is_file() else ""
     except OSError:
         text = ""
-    charge = _CONTROL_CHARGE.search(text)
-    mult = _CONTROL_MULT.search(text)
-    if charge or mult:
-        return (int(charge.group(1)) if charge else None,
-                int(mult.group(1)) if mult else None, "CONTROL.txt")
+    if not text:
+        return None, None, "", ""
+    base = _control_value(text, "charge")
+    if step:
+        kind, k = step.group(1).lower(), int(step.group(2))
+        charge = None if base is None else base + (k if kind == "ox" else -k)
+        mult_key = f"multiplicity_{kind}{k}"
+        mult = _control_value(text, mult_key)
+        charge_src = (f"CONTROL.txt, charge {'+' if kind == 'ox' else '-'}{k}"
+                      if charge is not None else "")
+    else:
+        charge = base
+        mult_key = "multiplicity_0"
+        mult = _control_value(text, mult_key)
+        if mult is None:
+            mult_key = "multiplicity"
+            mult = _control_value(text, mult_key)
+        charge_src = "CONTROL.txt" if charge is not None else ""
+    return (charge, mult, charge_src,
+            f"CONTROL.txt, {mult_key}" if mult is not None else "")
+
+
+def species_charge_mult(xyz_path) -> tuple:
+    """``(charge, multiplicity, charge_source, mult_source)`` recorded for
+    the structure in *xyz_path*. The .xyz's own comment line comes first
+    (``charge=1 mult=2``; ``uhf`` counts unpaired electrons, xTB's
+    convention, and is turned into a multiplicity). A field it does not
+    state is taken from the CONTROL.txt beside it, but only for a
+    structure whose name says which species it is: the starting one
+    (initial, input, start) or the k-th oxidation / reduction step
+    (ox_step_k, red_step_k: the charge shifted by k, multiplicity_oxk /
+    multiplicity_redk). A value not found is None with source ""."""
+    path = Path(xyz_path)
     try:
         with path.open(errors="replace") as handle:
             handle.readline()
             comment = handle.readline()
     except OSError:
         comment = ""
-    charge = _COMMENT_CHARGE.search(comment)
-    mult = _COMMENT_MULT.search(comment)
-    if not (charge or mult):
-        return None, None, ""
-    m = None
-    if mult:
-        m = int(mult.group(1))
-        if "uhf" in mult.group(0).lower():
-            m += 1
-    return (int(charge.group(1)) if charge else None, m or None,
-            "the .xyz comment line")
+    charge = mult = None
+    charge_src = mult_src = ""
+    found = _COMMENT_CHARGE.search(comment)
+    if found:
+        charge, charge_src = int(found.group(1)), "the .xyz comment line"
+    found = _COMMENT_MULT.search(comment)
+    if found:
+        value = int(found.group(1)) + (1 if "uhf" in found.group(0).lower() else 0)
+        if value >= 1:
+            mult, mult_src = value, "the .xyz comment line"
+    if charge is None or mult is None:
+        c_charge, c_mult, c_charge_src, c_mult_src = _from_control(path)
+        if charge is None and c_charge is not None:
+            charge, charge_src = c_charge, c_charge_src
+        if mult is None and c_mult is not None:
+            mult, mult_src = c_mult, c_mult_src
+    return charge, mult, charge_src, mult_src
 
 
 def fill_species_fields(panel: SimpleNamespace, xyz_path) -> str:
     """Set the panel's Charge and Mult from what *xyz_path* records and
-    return the status line that says where they came from, or that the
-    neutral singlet 0/1 is assumed."""
-    charge, mult, source = (species_charge_mult(xyz_path)
-                            if xyz_path is not None else (None, None, ""))
+    return the status line that names each field's source, or says that it
+    is assumed (charge 0, multiplicity 1)."""
+    charge, mult, charge_src, mult_src = (
+        species_charge_mult(xyz_path) if xyz_path is not None
+        else (None, None, "", ""))
     panel.charge.value = 0 if charge is None else max(-99, min(99, charge))
     panel.multiplicity.value = 1 if mult is None else max(1, min(20, mult))
-    if source:
-        return ('<span style="color:#555;">Charge %d, multiplicity %d from %s; '
-                'check them before submitting.</span>'
-                % (panel.charge.value, panel.multiplicity.value, source))
-    return ('<span style="color:#b26a00;">No charge or multiplicity is recorded '
-            'for this structure: neutral singlet (0/1) assumed. Set them for '
-            'an ion or a radical.</span>')
+    parts = ["charge %d (%s)" % (panel.charge.value,
+                                 "from " + charge_src if charge_src else "assumed"),
+             "multiplicity %d (%s)" % (panel.multiplicity.value,
+                                       "from " + mult_src if mult_src else "assumed")]
+    text = "Species: " + ", ".join(parts) + "."
+    if charge_src and mult_src:
+        return '<span style="color:#555;">%s Check them before submitting.</span>' % text
+    return ('<span style="color:#b26a00;">%s Set the assumed values for an ion '
+            'or a radical.</span>' % text)

@@ -193,34 +193,72 @@ def test_a_multi_frame_trajectory_is_refused_before_submit(refs):
     assert 'frame' in found.lower(), found
 
 def test_the_species_recorded_beside_the_structure_fills_the_fields(refs):
-    """A cation radical recorded in the folder's CONTROL.txt is offered as
-    such when the panel opens, and that species reaches the input."""
+    """The starting structure of a folder whose CONTROL.txt records a cation
+    radical is offered as such when the panel opens, each field naming its
+    source, and that species reaches the input."""
     widget, refs, backend, calc = refs
     (calc / 'CONTROL.txt').write_text('charge=1\nmultiplicity_0=2\n', encoding='utf-8')
+    (calc / 'initial.xyz').write_text(WATER, encoding='utf-8')
     refs['calc_list_directory']()
-    _select(refs, 'water.xyz')
+    _select(refs, 'initial.xyz')
     _open_nmr_panel(refs)
     row = _nmr_widgets(widget)
     assert (row['Charge'].value, row['Mult'].value) == (1, 2), _status_text(widget)
-    assert 'CONTROL.txt' in refs['calc_nmr_status'].value
+    status = refs['calc_nmr_status'].value
+    assert 'charge 1 (from CONTROL.txt)' in status, status
+    assert 'multiplicity 2 (from CONTROL.txt, multiplicity_0)' in status, status
     row['Submit'].click()
     job_dir, inp_file, _kwargs = backend.submitted[0]
     assert '* xyz 1 2' in (Path(job_dir) / inp_file).read_text(encoding='utf-8')
 
 
-def test_an_unrecorded_species_says_the_neutral_singlet_is_assumed(refs):
-    widget, refs, _backend, _calc = refs
-    _select(refs, 'water.xyz')
+def test_a_step_structure_beside_the_control_keeps_its_own_species(refs):
+    """ox_step_1.xyz states its own charge and multiplicity; the folder's
+    CONTROL.txt (the neutral starting species) must not override them."""
+    widget, refs, _backend, calc = refs
+    (calc / 'CONTROL.txt').write_text('charge=0\nmultiplicity_0=\n', encoding='utf-8')
+    (calc / 'ox_step_1.xyz').write_text(
+        WATER.replace('water', 'ox step 1 charge=1 mult=2'), encoding='utf-8')
+    refs['calc_list_directory']()
+    _select(refs, 'ox_step_1.xyz')
+    _open_nmr_panel(refs)
+    row = _nmr_widgets(widget)
+    assert (row['Charge'].value, row['Mult'].value) == (1, 2)
+    assert refs['calc_nmr_status'].value.count('from the .xyz comment line') == 2
+
+
+def test_an_unrecorded_species_says_both_values_are_assumed(refs):
+    widget, refs, _backend, calc = refs
+    (calc / 'CONTROL.txt').write_text('charge=2\nmultiplicity_0=3\n', encoding='utf-8')
+    _select(refs, 'water.xyz')   # not a structure the CONTROL describes
     _open_nmr_panel(refs)
     row = _nmr_widgets(widget)
     assert (row['Charge'].value, row['Mult'].value) == (0, 1)
-    assert 'neutral singlet (0/1) assumed' in refs['calc_nmr_status'].value
+    status = refs['calc_nmr_status'].value
+    assert 'charge 0 (assumed)' in status and 'multiplicity 1 (assumed)' in status
+
+
+@pytest.mark.parametrize('stem, control, expected', [
+    ('ox_step_2', 'charge=+1\nmultiplicity_ox2=2\n',
+     (3, 2, 'CONTROL.txt, charge +2', 'CONTROL.txt, multiplicity_ox2')),
+    ('red_step_1', 'charge=0\nmultiplicity_red1=\n',
+     (-1, None, 'CONTROL.txt, charge -1', '')),
+    ('start', 'charge=-1\nmultiplicity=1\n',
+     (-1, 1, 'CONTROL.txt', 'CONTROL.txt, multiplicity')),
+])
+def test_the_control_gives_the_species_of_the_named_step(tmp_path, stem, control, expected):
+    from delfin.dashboard.calculations_browser.nmr_input import species_charge_mult
+    (tmp_path / 'CONTROL.txt').write_text(control, encoding='utf-8')
+    xyz = tmp_path / f'{stem}.xyz'
+    xyz.write_text('1\n\nH 0 0 0\n', encoding='utf-8')
+    assert species_charge_mult(xyz) == expected
 
 
 @pytest.mark.parametrize('comment, expected', [
     ('anion charge=-1 mult=2', (-1, 2)),
     ('xtb opt chrg: 2 uhf: 1', (2, 2)),
     ('energy -76.4', (None, None)),
+    ('partial q=0.3 spin=0.5', (None, None)),
 ])
 def test_the_xyz_comment_line_carries_the_species(tmp_path, comment, expected):
     from delfin.dashboard.calculations_browser.nmr_input import species_charge_mult

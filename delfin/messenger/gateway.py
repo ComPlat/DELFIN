@@ -285,6 +285,10 @@ def person_name(person: str) -> str:
     return display(person) or t('account owner')
 
 
+#: Polls a schedule run is offered again after a refusal before sending.
+_SCHEDULE_REOFFERS = 3
+
+
 class Rooms:
     def __init__(self, daemon, bridge=None):
         self.daemon = daemon
@@ -295,6 +299,8 @@ class Rooms:
         self.owner = store.paired_contact()
         self._rate = {}
         self._shown = {}
+        #: schedule run seq -> polls it was refused before sending.
+        self._schedule_reoffers: dict = {}
         self._setup = asyncio.Lock()
         #: person -> the ids of their sessions enabled for the messenger.
         self._active_by_person: dict[str, set] = {}
@@ -1303,13 +1309,24 @@ class Rooms:
             chat = await self.ensure_schedules_room()
         for run in runs:
             if run in wanted:
-                # The seq advances only for a run that was sent: send()
-                # returns [] when nothing went out (unpaired, chat not
-                # sendable, messenger switched off for the session, no chat
-                # item delivered), and marking the run then lost its
-                # notification for good. The next poll asks again.
-                if not await self.send(chat, self.run_text(run)):
-                    return
+                # A run the gateway refused before sending (unpaired, chat
+                # not sendable) is offered again on the next poll, at most
+                # _SCHEDULE_REOFFERS times, then passed over with a log
+                # line: marking it at once lost the notification, and
+                # holding it forever would hold back every later run. A
+                # send that reached the daemon without raising counts as
+                # delivered, whatever item ids came back.
+                if not self.paired() or not self._may_send(chat):
+                    tries = self._schedule_reoffers.get(run['seq'], 0) + 1
+                    self._schedule_reoffers[run['seq']] = tries
+                    if tries <= _SCHEDULE_REOFFERS:
+                        return
+                    eventlog.emit('out', 'schedule', room=chat, result='dropped:unsendable')
+                    print(f"[gateway] schedule run {run['seq']}: not sendable after "
+                          f"{_SCHEDULE_REOFFERS} polls, passed over", file=sys.stderr, flush=True)
+                else:
+                    await self.send(chat, self.run_text(run))
+                self._schedule_reoffers.pop(run['seq'], None)
             store.set_schedule_seq(int(run['seq']), owner=owner)
 
     async def attention_news(self):

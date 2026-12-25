@@ -187,6 +187,9 @@ def test_d3_real_transport_failure_is_still_unmeasured():
     "HTTP/1.1 503 from upstream",
     "429 RESOURCE_EXHAUSTED: quota for the project",
     "request failed: status=503",
+    "urllib.error.HTTPError: 503",
+    "the proxy answered (503) Service temporarily down",
+    "upstream returned 504",
 ])
 def test_d3_an_sdk_status_line_without_a_phrase_is_still_unmeasured(error):
     """A provider SDK writes "Error code: <status> - <body>" and api_client
