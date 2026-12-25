@@ -277,7 +277,7 @@ def test_two_clean_intervals_raise_the_size_and_the_waiting_member_starts(swarm)
     not a number in a file."""
 
     auto = _autoscale()
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
     out = wave.start("up1", [_task("a", "sleep:60"), _task("b", "sleep:60")],
                      str(swarm["repo"]), parallel=1, wait=False)
     assert out["started"] == ["a"]           # one place: the run's parallel
@@ -371,7 +371,7 @@ def test_a_crash_is_not_a_stall(swarm):
     code."""
 
     auto = _autoscale()
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
     swarm["members"](tids=tuple(f"m{i}" for i in range(8)))
     swarm["seed"](8, clean=2)
     swarm["turn"](member_="m0", total_ms=900, ttft_ms=None,
@@ -405,7 +405,7 @@ def test_the_provider_cap_bounds_the_size_even_when_the_evidence_is_clean(swarm)
     ceiling is the smallest of ``max``, the caps and the key count."""
 
     auto = _autoscale()
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100, "per_key": 8},
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100, "per_key": 8},
                       provider_caps={"p1": 3}, key_pool={"p1": ["K1", "K2"]})
     swarm["members"](tids=("a", "b", "c"), key="K1")
     swarm["seed"](3, clean=8)
@@ -441,7 +441,7 @@ def test_the_allowance_is_not_raised_before_the_swarm_uses_the_one_it_has(swarm)
     stays one until the queue behind it occupies the places."""
 
     auto = _autoscale()
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
     swarm["members"]("r1", ("a",))
     swarm["seed"](8, clean=7)
     swarm["turn"]()
