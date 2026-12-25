@@ -12,7 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 submit_plan = importlib.import_module("delfin.dashboard.submit_plan")
 
-from delfin.define import TEMPLATE  # the shipped head (NEW_TEMPLATE_READY=False)
+from delfin import define
+# The shipped head (NEW_TEMPLATE_READY=True since 23.12.2026: the new head with
+# PRESET=STANDARD) and the head shipped before it; the row must read both.
+from delfin.define import TEMPLATE, OLD_TEMPLATE
 
 
 def _template_without(key: str) -> str:
@@ -26,15 +29,39 @@ def test_module_exists():
     assert hasattr(submit_plan, "plan_sentence")
 
 
-def test_read_toggles_on_the_shipped_template():
-    toggles = submit_plan.read_toggles(TEMPLATE)
-    # The shipped head (NEW_TEMPLATE_READY=False) carries NO PRESET/SELECTION
-    # keys and a placeholder for global_optimizer and smiles_converter: every
-    # toggle starts custom — nothing is chosen, nothing is written on show.
+def test_read_toggles_on_the_old_template():
+    toggles = submit_plan.read_toggles(OLD_TEMPLATE)
+    # The head shipped before 23.12.2026 carries NO PRESET/SELECTION keys and
+    # a placeholder for global_optimizer and smiles_converter: every toggle
+    # starts custom — nothing is chosen, nothing is written on show.
+    assert "PRESET=" not in OLD_TEMPLATE
     assert toggles["build"] == "custom"
     assert toggles["selection"] == "custom"
     assert toggles["goat"] == "custom"
     assert toggles["top_k"] == ""
+
+
+def test_read_toggles_on_the_shipped_template():
+    # The shipped head is the new one: it writes PRESET=STANDARD and leaves
+    # SELECTION as its choice list, so the selection toggle shows the preset
+    # the run will take; smiles_converter and global_optimizer are still
+    # choice lists the user has not answered, so those toggles stay custom.
+    assert define.NEW_TEMPLATE_READY is True
+    assert TEMPLATE == define.NEW_TEMPLATE
+    assert submit_plan.value_of(TEMPLATE, "PRESET") == "STANDARD"
+    toggles = submit_plan.read_toggles(TEMPLATE)
+    assert toggles["build"] == "custom"
+    assert toggles["selection"] == "STANDARD"
+    assert toggles["goat"] == "custom"
+    assert toggles["top_k"] == ""
+
+
+def test_showing_either_head_writes_nothing():
+    # Reading the toggles never rewrites the text, whichever head the tab
+    # starts from.
+    for head in (OLD_TEMPLATE, TEMPLATE):
+        row, _calc, control = _make_row(head)
+        assert control.value == head
 
 
 def test_unknown_converter_is_custom():
@@ -315,10 +342,19 @@ def test_one_toggle_move_writes_only_that_toggle():
 
 
 def test_sentence_custom_selection_does_not_claim_a_preset():
-    # F4: the untouched text runs no funnel; the sentence must not promise
-    # WEDDELL (STANDARD) while the toggle reads custom.
-    row, _calc, control = _make_row()
+    # F4: an untouched old-head text runs no funnel; the sentence must not
+    # promise WEDDELL (STANDARD) while the toggle reads custom.
+    row, _calc, control = _make_row(OLD_TEMPLATE)
+    assert row.selection_choice.value == 'custom'
     assert 'WEDDELL' not in row.sentence.value
+
+
+def test_sentence_names_the_preset_the_shipped_head_runs():
+    # The other half of F4: the untouched shipped head DOES run the funnel
+    # (PRESET=STANDARD), so the sentence names it -- toggle and sentence agree.
+    row, _calc, control = _make_row()
+    assert row.selection_choice.value == 'STANDARD'
+    assert 'WEDDELL (STANDARD)' in row.sentence.value
 
 
 def test_calculation_summary_and_jump_link_present():

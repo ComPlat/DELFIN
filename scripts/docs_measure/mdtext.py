@@ -14,8 +14,7 @@ from dataclasses import dataclass
 
 _FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
-_CLAIM_OPEN_RE = re.compile(r"<!--\s*claim:[\w.\-]+\s*-->")
-_CLAIM_CLOSE_RE = re.compile(r"<!--\s*/claim\s*-->")
+_CLAIM_MARK_RE = re.compile(r"<!--\s*(?:claim:([\w.\-]+)|(/claim))\s*-->")
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
 
@@ -25,31 +24,82 @@ class Line:
     no: int          # 1-based line number
     text: str
     fenced: bool     # inside a fenced block, fence lines included
-    claim: bool      # inside a generated <!-- claim:ID --> block
 
 
 def lines(text: str) -> list[Line]:
-    """Every line with its fence and claim-block state."""
+    """Every line with its fence state."""
     out: list[Line] = []
     fence = ""
-    claim = False
     for i, raw in enumerate(text.splitlines(), 1):
         m = _FENCE_RE.match(raw)
         if fence:
-            out.append(Line(i, raw, True, claim))
+            out.append(Line(i, raw, True))
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
                 fence = ""
             continue
         if m:
             fence = m.group(1)
-            out.append(Line(i, raw, True, claim))
+            out.append(Line(i, raw, True))
             continue
-        if _CLAIM_OPEN_RE.search(raw):
-            claim = True
-        out.append(Line(i, raw, False, claim))
-        if _CLAIM_CLOSE_RE.search(raw):
-            claim = False
+        out.append(Line(i, raw, False))
     return out
+
+
+@dataclass(frozen=True)
+class ClaimRegion:
+    id: str
+    start: int       # offset of the opening marker
+    body: int        # offset of the first character after it
+    end: int         # offset of the closing marker
+    stop: int        # offset after the closing marker
+    line: int        # 1-based line of the opening marker
+
+
+def claim_regions(text: str) -> tuple[list[ClaimRegion], list[str]]:
+    """The ``<!-- claim:ID -->`` ... ``<!-- /claim -->`` regions of a Markdown
+    or HTML text, and the marker problems (unclosed, nested, stray close).
+
+    The one reader of the claim markers: the claims ledger renders into these
+    regions and the claim scanner leaves them out, so both see the same
+    boundaries. A region may open and close inside one line (a sentence of a
+    paragraph, a table cell) or span lines.
+    """
+    regions: list[ClaimRegion] = []
+    problems: list[str] = []
+    open_: "re.Match[str] | None" = None
+    for m in _CLAIM_MARK_RE.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        if m.group(1):
+            if open_ is not None:
+                problems.append(f"line {line}: claim:{m.group(1)} opens inside "
+                                f"the unclosed claim:{open_.group(1)}")
+                continue
+            open_ = m
+            continue
+        if open_ is None:
+            problems.append(f"line {line}: <!-- /claim --> closes nothing")
+            continue
+        regions.append(ClaimRegion(open_.group(1), open_.start(), open_.end(),
+                                   m.start(), m.end(),
+                                   text.count("\n", 0, open_.start()) + 1))
+        open_ = None
+    if open_ is not None:
+        problems.append(f"line {text.count(chr(10), 0, open_.start()) + 1}: "
+                        f"claim:{open_.group(1)} is never closed")
+    return regions, problems
+
+
+def unclaimed(text: str) -> str:
+    """``text`` with every closed claim region, markers included, blanked to
+    spaces; line breaks stay, so every line keeps its number."""
+    regions, _ = claim_regions(text)
+    out, pos = [], 0
+    for r in regions:
+        out.append(text[pos:r.start])
+        out.append(re.sub(r"[^\n]", " ", text[r.start:r.stop]))
+        pos = r.stop
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def github_slug(title: str) -> str:
@@ -129,11 +179,11 @@ def code_spans(text: str) -> list[str]:
 
 
 def prose(text: str) -> list[tuple[int, str]]:
-    """``(line, text)`` of the prose: not fenced, not in a claim block, HTML
+    """``(line, text)`` of the prose: not fenced, not in a claim region, HTML
     comments removed, heading lines kept out (a heading states no fact)."""
     out: list[tuple[int, str]] = []
-    for ln in lines(text):
-        if ln.fenced or ln.claim or _HEADING_RE.match(ln.text):
+    for ln in lines(unclaimed(text)):
+        if ln.fenced or _HEADING_RE.match(ln.text):
             continue
         t = _COMMENT_RE.sub("", ln.text).strip()
         if t:

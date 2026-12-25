@@ -2933,6 +2933,13 @@ def _start_interactive_session(args: argparse.Namespace, report,
     from .run_limits import apply_unattended
     start_notes += tuple(apply_unattended(
         engine, unattended=bool(getattr(args, "unattended", False))))
+    # A tampered audit chain refuses a headless start; an attended one runs
+    # (the person is right there) but must not start in silence over edited
+    # evidence. One line, in the banner, from the same layer/verify path.
+    from .security_posture import attended_audit_warning
+    warning = attended_audit_warning()
+    if warning:
+        start_notes += (warning,)
     # The endpoint gate's slot reservation (endpoint_gate) needs to know
     # whether this process serves a person: an attended session -- every
     # path through here that is not --unattended -- is interactive, so
@@ -4893,61 +4900,15 @@ def _doctor_repair(results: list) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    """``delfin-agent audit verify``: 0 when every log checked is intact,
-    1 when one is not, 2 without a subcommand. Reads only.
+    """``delfin-agent audit verify|last|rotate``.
 
-    ``audit last [N]`` shows the newest N records (default 20) through
-    audit_log.read_last_n — the one reader (_scan) verified them, so
-    what is shown and what 'audit verify' would report on are the same
-    bytes. Records print as compact one-liners; a tampered log is said
-    so BEFORE the records, because a list read under a false premise is
-    worse than no list.
+    The implementation lives with the audit family in
+    ``delfin/agent/audit_cmd.py`` (extracted 2026-12-14 so the command could
+    grow `rotate` without growing this module). ``verify`` and ``last`` read
+    only; ``rotate`` is the person's seal-and-restart command.
     """
-    from . import audit_log as _al
-    action = str(getattr(args, "audit_action", "") or "")
-    if action == "last":
-        log = str(getattr(args, "log", "") or "")
-        path = Path(log).expanduser() if log else None
-        try:
-            n = int(getattr(args, "count", 0) or 20)
-        except (TypeError, ValueError):
-            n = 20
-        records = _al.read_last_n(n, log_path=path)
-        # The verdict on the SAME bytes the records came from: the
-        # report's ok flag is what 'audit verify' would print for this
-        # log. A not-intact log must not present its records as trusted.
-        report = _al.verify(path) if path else None
-        if report is not None and not report.get("ok", True):
-            print("WARNING: this log is NOT intact -- the records below "
-                  "are not necessarily what was recorded. Run "
-                  "`delfin-agent audit verify` for the lines that do "
-                  "not check out.")
-        elif report is None:
-            print("(verdict on the default log: run `delfin-agent audit "
-                  "verify` for the full check)")
-        if not records:
-            print("no audit records found")
-            return 0
-        for rec in records:
-            ts = str(rec.get("ts", "") or "")[:19]
-            tool = str(rec.get("tool", "?") or "?")
-            decision = str(rec.get("decision", "") or "")
-            target = str(rec.get("path", "") or rec.get("command", "")
-                         or "")
-            sid = str(rec.get("session_id", "") or "")[:12]
-            print(f"{ts}  {tool:<14} {decision:<8} {sid:<12} {target[:70]}")
-        return 0
-    if action != "verify":
-        print("usage: delfin-agent audit verify|last|restart",
-              file=sys.stderr)
-        return 2
-    log = str(getattr(args, "log", "") or "")
-    reports = [_al.verify(Path(log).expanduser())] if log else _al.verify_all()
-    if getattr(args, "json", False):
-        print(json.dumps(reports, indent=2))
-    else:
-        print(_al.format_verify(reports))
-    return 0 if all(r["ok"] for r in reports) else 1
+    from .audit_cmd import run
+    return run(args)
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -7197,30 +7158,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "is not a terminal")
     doctor.set_defaults(func=cmd_doctor)
 
-    # audit verify -- the audit log's hash chain (audit_log.verify)
-    audit_p = sub.add_parser("audit", help="Check the audit log for edited, "
-                             "removed or cut-off records")
-    audit_sub = audit_p.add_subparsers(dest="audit_action")
-    audit_verify = audit_sub.add_parser("verify", help="Verify the hash chain "
-        "of the audit log and its rotated weeks; exit 1 when one is not intact")
-    audit_verify.add_argument("--log", default="",
-                              help="One log file (default: ~/.delfin/"
-                                   "audit.log and every rotated week)")
-    audit_verify.add_argument("--json", action="store_true",
-                              help="Emit the reports as JSON")
-    # audit last [N] -- the newest N records through read_last_n (the one
-    # reader); the verdict on those bytes first, so a tampered log is named.
-    audit_last = audit_sub.add_parser(
-        "last", help="Show the newest audit records (default 20; the "
-                     "log's integrity verdict is printed first)")
-    audit_last.add_argument("count", nargs="?", default=20,
-                            help="How many records (default 20)")
-    audit_last.add_argument("--log", default="",
-                            help="One log file (default: ~/.delfin/audit.log)")
-    audit_p.set_defaults(func=cmd_audit)
-    from .audit_restart import add_arguments as _restart_arguments
-    _restart_arguments(audit_sub.add_parser("restart", help=(  # a person's act
-        "A person restarts the audit hash chain after a known break")))
+    # audit verify|last|rotate|restart -- the audit log's hash chain; the
+    # parser and the command live with the audit family (audit_cmd).
+    from .audit_cmd import add_audit_parser
+    add_audit_parser(sub, handler=cmd_audit)
 
     # capabilities / gate explain -- the boundary, read before a session
     # starts. Both read only; see delfin/agent/boundaries.py.

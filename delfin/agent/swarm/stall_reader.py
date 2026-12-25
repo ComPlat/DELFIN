@@ -44,7 +44,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
-                "claims_resumed", "claims_unsupported",
+                "held", "claims_resumed", "claims_unsupported", "ceiling_resumed",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen", "proof_held")
 
@@ -108,8 +108,8 @@ def _held_by_its_stage(stream: list[tuple[str, str]], tid: str) -> str:
         if kind in _STAGE_HOLD_EVENTS:
             return (f"its stage held it ({kind}) and nothing started it again: a "
                     "person decides")
-        if kind == _RESUME_EVENT:
-            return ""                       # the stage started it again after that
+        if kind == _RESUME_EVENT or kind == "land_selfcheck_released":
+            return ""                       # the stage started it again (or ended the hold)
     return ""
 
 
@@ -153,6 +153,10 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
         # with no commit. ``final_guard`` owns it; a person or the
         # mass-failure alarm decides whether it goes on.
         return "held as undelivered"
+    if "held" in marks:
+        # The land stage's own hold (``<tid>.held``, land_hold): a held lander
+        # waits on a person, and its hold is a step the stage stopped at.
+        return "held on its self-check"
     if "no_deliverable" in marks or "empty_resumed" in marks:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:

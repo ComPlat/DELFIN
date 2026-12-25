@@ -122,11 +122,25 @@ def test_each_value_is_under_its_own_header(tmp_path, monkeypatch,
     assert set(anchors) <= picture_cols, (header, anchors)
 
 
-def test_the_selector_offers_every_stage_delfin_writes(tmp_path):
-    panel, _calc_dir = _panel(tmp_path)
+def test_the_stage_columns_are_the_stages_the_selector_offers(tmp_path, monkeypatch):
+    # The export columns and the "Show stages" selector must answer from
+    # ONE discovery: a stage column the selector cannot gate, or a stage
+    # offered with no column behind it, means the export lies about the
+    # run. Red on the base: there the selector keeps its static tuple
+    # while the columns already discover from the run, so the two disagree.
+    panel, _calc = _panel(tmp_path)
+    scan = getattr(panel, "_scan_thread", None)
+    if scan is not None:
+        scan.join(10)
     assert tuple(panel._stage_select.options) == (
-        "initial", "ox_step_1", "ox_step_2", "ox_step_3",
-        "red_step_1", "red_step_2", "red_step_3")
+        "initial", "ox_step_2", "red_step_1", "red_step_2"), (
+        "the selector does not offer what this run holds")
+    ws = _sheet(panel, False, False, False, monkeypatch)
+    header = [c.value for c in ws[1]]
+    stage_cols = [h for h in header if str(h).startswith("SMILES ")]
+    assert stage_cols == ["SMILES " + s
+                          for s in panel._stage_select.options
+                          if s != "initial"], (stage_cols, header)
 
 
 def test_the_stage_columns_follow_delfins_stage_order(tmp_path):

@@ -237,19 +237,46 @@ class RuleSetMorphingOperator:
         assert isinstance(rng, _random.Random), \
             "the run's RNG must be passed to the operator"
         seed = parents[0]
-        partners = tuple(p.smiles for p in parents[1:self.arity])
-        rule_lines = morphing.parse_rules(self.rules)
-        partners_map = {line: partners for line in rule_lines}
+        partner_parents = parents[1:self.arity]
+        partners = tuple(p.smiles for p in partner_parents)
         try:
+            # parse_rules inside the try: a rule set that is empty or holds
+            # only labels raised straight out of apply() while a malformed
+            # reaction became a recorded failure, so one configuration
+            # mistake aborted the whole run and the other did not.
+            rule_lines = morphing.parse_rules(self.rules)
+            partners_map = {line: partners for line in rule_lines}
             result = morphing.apply_rules(
                 seed.smiles, self.rules, iterations=self.iterations,
                 keep_rings=self.keep_rings, partners=partners_map,
-                max_products=self.max_products)
+                max_products=self.max_products,
+                # The GA scores the molecules it is handed, so the strings
+                # it builds candidates from must BE those molecules:
+                # stereochemistry and isotopes kept, a multi-template
+                # product set kept whole (and then judged by the
+                # fragmentation guard), and the pattern filters read
+                # against the seed so they hold across rounds.
+                isomeric=True, join_products=True,
+                filters_from_seed=True)
         except ValueError as exc:
             raw = sum(getattr(exc, "counters", {}).values())
             return OperatorOutcome(raw=raw,
                                    reason=f"{self.name}: {exc}")
         parent_smiles = {_canonical_parent(p) for p in parents[:self.arity]}
+        # Which parent a partner SMILES belongs to, so a child inherits the
+        # history of the molecules that MADE it. Before this every survivor
+        # carried all three parents' provenance, including partners that
+        # took no part in its rule: a one-reactant mutation of ethanol
+        # claimed a benzene and a propane ancestor.
+        # First instance wins, matching the product deduplication, which
+        # keeps the first route to a molecule: two parents that ARE the
+        # same molecule cannot be told apart by what the engine reports
+        # (it reports SMILES), so a last-one-wins map handed a product of
+        # the first instance the second instance's history.
+        by_partner: dict[str, Candidate] = {}
+        for parent in partner_parents:
+            by_partner.setdefault(canonical(parent.smiles) or parent.smiles,
+                                  parent)
         seen: set[str] = set()
         kept: list[Candidate] = []
         for smiles, _mol in result.products:
@@ -257,11 +284,22 @@ class RuleSetMorphingOperator:
             if canon is None or canon in seen or canon in parent_smiles:
                 continue
             seen.add(canon)
+            _rule, used = result.origins.get(smiles, ("", ()))
+            contributors = [seed]
+            for partner_smiles in used:
+                parent = by_partner.get(canonical(partner_smiles)
+                                        or partner_smiles)
+                if parent is not None:
+                    contributors.append(parent)
             kept.append(Candidate(
                 smiles=canon,
                 provenance=tuple(
-                    part for parent in parents[:self.arity]
+                    part for parent in contributors
                     for part in parent.provenance) + (self.name,)))
+        # Every raw product the engine made: the survivors plus every
+        # reason one did not survive. Summing survivors and five of the
+        # eight counters reported raw=1 for a proposal that ran 72 product
+        # sets, which went straight into the record's children_proposed.
         raw = len(result.products) + sum(result.counters.values())
         if not kept:
             return OperatorOutcome(

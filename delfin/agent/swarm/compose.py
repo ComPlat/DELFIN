@@ -528,7 +528,7 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
                                  "a review of a model's work by its own family is not independent")
 
     def m(spec: dict) -> dict:
-        return {k: spec[k] for k in ("provider", "model") if spec.get(k)}
+        return {k: spec[k] for k in ("provider", "model", "effort") if spec.get(k)}
 
     tasks: list[dict] = []
     finals: list[str] = []

@@ -154,3 +154,41 @@ def test_the_delegation_is_what_the_tab_runs(tree):
     tree_moved = (tree / TAB).read_text(encoding="utf-8")
     assert "_morph.apply_rules" in tree_moved, "the tree's tab does not delegate"
     assert "from ..chemdarwin import morphing as _morph" in tree_moved
+
+
+def test_the_tab_really_calls_the_lifted_engine():
+    """Delegation proven by EXECUTION, not by a substring in the source.
+
+    The text checks above (and the ones in
+    test_morphing_engine_is_one_function_the_ga_drives.py) would all pass if
+    the tab kept its own loop and merely carried an unused import and a
+    call-shaped line in a helper nobody runs. This one spies on
+    delfin.chemdarwin.morphing.apply_rules and asserts the tab's own
+    function went through it with the arguments it was given.
+    """
+    pytest.importorskip("rdkit", reason="the engine is RDKit's")
+    from delfin.chemdarwin import morphing
+    from delfin.dashboard import tab_chemdarwin as live_tab
+
+    calls = []
+    real = morphing.apply_rules
+
+    def spy(seed_smiles, rxn_smarts, **kwargs):
+        calls.append((seed_smiles, rxn_smarts, kwargs))
+        return real(seed_smiles, rxn_smarts, **kwargs)
+
+    morphing.apply_rules = spy
+    try:
+        products = live_tab.apply_custom_reaction_iter(
+            "CCc1ccc(O)cc1", "[cH:1]>>[c:1]Cl", iterations=1,
+            keep_rings=False)
+    finally:
+        morphing.apply_rules = real
+
+    assert calls, (
+        "apply_custom_reaction_iter did not reach "
+        "delfin.chemdarwin.morphing.apply_rules: the tab is running a loop "
+        "of its own")
+    assert calls[0][0] == "CCc1ccc(O)cc1"
+    assert calls[0][1] == "[cH:1]>>[c:1]Cl"
+    assert products, "the delegated call produced nothing"

@@ -293,17 +293,23 @@ def test_growth_slope_ignores_costs_below_the_floor(monkeypatch):
 def test_growth_slope_convicts_a_catastrophic_pattern():
     """The slope instrument convicts a pattern that really backtracks.
 
-    ``(a|aa)+$`` is catastrophic backtracking on ``a``*n + ``b``: the best of
-    three runs already costs >= 100 ms at n=28 and the exponent is far above
-    the linear bound. Without this, "the alternations passed" and "the slope
-    instrument cannot fail" read the same.
+    ``(a|aa)+$`` is catastrophic backtracking on ``a``*n + ``b``: its cost
+    grows by the golden ratio per character, so the exponent over three
+    lengths is far above the linear bound. The largest length is grown until
+    the best of three runs costs >= 100 ms on THIS host: a fixed n=28 cost
+    82 ms on a fast runner and failed the length guard, not the instrument.
+    Without this, "the alternations passed" and "the slope instrument cannot
+    fail" read the same.
     """
     rx = re.compile(r"(a|aa)+$")
-    texts = ["a" * n + "b" for n in (24, 26, 28)]
+    n = 24
+    while n < 40 and C.best_seconds(rx.search, "a" * n + "b") < 0.1:
+        n += 1
+    texts = ["a" * k + "b" for k in (n - 4, n - 2, n)]
     slope, points = C.growth_slope(rx.search, texts)
     assert points[-1][1] >= 0.1, (
         f"the catastrophic reference cost only {points[-1][1] * 1e3:.1f} ms "
-        f"at n=28; the largest length is too short to prove anything")
+        f"at n={n}; the largest length is too short to prove anything")
     assert slope is not None and slope >= C.LINEAR_SLOPE_MAX, (
         f"the slope instrument did not convict (a|aa)+$: slope {slope} over "
         f"{[round(t, 4) for _n, t in points]}")

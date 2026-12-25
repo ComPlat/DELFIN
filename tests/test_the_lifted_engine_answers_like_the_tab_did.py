@@ -103,6 +103,38 @@ CASES = [
 ]
 
 
+
+#: Where the lifted engine deliberately answers DIFFERENTLY, and why.
+#: Before the lift the engine counted five of its eight rejection reasons,
+#: so a call whose products were ALL dropped by the ring filter or all
+#: failed sanitisation raised "Reaction SMARTS produced no products." -- a
+#: false statement to the person at the dashboard, who had produced
+#: products and watched them be filtered. Those reasons are counted now and
+#: the message names them. The difference is pinned here, case by case, so
+#: this file still fails on any change that is NOT one of these.
+INTENDED_DIFFERENCES = {
+    ("C1CCCCC1", "[CH2:1]>>[CH:1]=O", (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 6 unsanitisable."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]c1ccccc1",
+     (("max_growth_factor", 2.0),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]C1CC1", (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("CCc1ccc(O)cc1", "[OH:1]>>[O:1]c1ccccc1",
+     (("keep_rings", True), ("max_growth_factor", 4.0))):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 1 by ring count."),
+    ("C1CCCCC1",
+     "[CH2:1]1[CH2:2][CH2:3][CH2:4][CH2:5][CH2:6]1"
+     ">>[cH:1]1[cH:2][cH:3][cH:4][cH:5][cH:6]1",
+     (("keep_rings", True),)):
+        ("Reaction SMARTS produced no products.",
+         "All products were filtered: 12 by ring count."),
+}
+
 def _require_engine():
     """Fail with the reason, rather than letting the import break collection."""
     if morphing is None:
@@ -151,6 +183,18 @@ def test_the_lifted_engine_answers_as_the_tab_engine_did(seed, rules, kwargs):
     _require_engine()
     before = _answer(_engine_before_the_lift(), seed, rules, **kwargs)
     after = _answer(morphing.apply_rules, seed, rules, **kwargs)
+    intended = INTENDED_DIFFERENCES.get(
+        (seed, rules, tuple(sorted(kwargs.items()))))
+    if intended is not None:
+        was, now = intended
+        assert before == ("raised", "ValueError", was), (
+            f"the pre-lift engine no longer answers {was!r} for {seed!r} "
+            f"with {kwargs!r}: it answers {before}")
+        assert after == ("raised", "ValueError", now), (
+            f"the lifted engine was expected to answer {now!r} for "
+            f"{seed!r} with {kwargs!r} -- the counted rejection reason -- "
+            f"but answers {after}")
+        return
     assert before == after, (
         f"the lifted engine answers differently for {seed!r} with {kwargs!r}:\n"
         f"  before the lift: {before}\n  after the lift:  {after}")
@@ -194,6 +238,44 @@ def test_the_debug_text_a_person_reads_is_unchanged():
                                        keep_rings=False, debug=True)
     assert after_out.getvalue() == before_out.getvalue(), (
         "the dashboard's [DEBUG] output changed with the lift")
+
+
+def _printed(call) -> str:
+    """The stdout a call produces; an exception is part of the path."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            call()
+        except Exception:
+            pass
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("seed,rules,kwargs", CASES,
+                         ids=[f"{i}-{c[0][:14]}" for i, c in enumerate(CASES)])
+def test_the_counters_a_person_reads_match_case_by_case(seed, rules, kwargs):
+    """The COUNTERS, every case: the products were compared case by case
+    above and the printed counters for one case only, so a lift that
+    miscounted a rejection in any other path stayed invisible. The tab
+    prints its [DEBUG] block from the engine's counters dict, so comparing
+    that text compares the counters themselves.
+
+    The three reasons the lifted engine counts in addition (ring count,
+    failed sanitisation, duplicates) are not in this block: the pre-lift
+    engine never counted them, so there is nothing here to compare them
+    with. They are measured in
+    ``test_the_morphing_engine_hands_back_what_it_made.py``.
+    """
+    _require_engine()
+    marked = {**kwargs, "debug": True}
+    before = _printed(
+        lambda: _engine_before_the_lift()(seed, rules, **marked))
+    after = _printed(
+        lambda: tab.apply_custom_reaction_iter(seed, rules, **marked))
+    assert after == before, (
+        f"the counters a person reads changed for {seed!r} with "
+        f"{kwargs!r}:\n  before the lift:\n{before}\n  after the lift:\n"
+        f"{after}")
 
 
 def test_the_engine_prints_nothing_of_its_own():

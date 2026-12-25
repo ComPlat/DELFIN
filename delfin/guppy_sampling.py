@@ -1989,6 +1989,30 @@ def _carried_spins(
             for m in carried]
 
 
+def orca_missing_for_optimise(optimise: Optional[str], method: Optional[str]) -> Optional[str]:
+    """Why the frame optimisation cannot run here, or None when it can.
+
+    ``run_funnel`` optimises every frame through ORCA
+    (``_execute_single_sampling_run``: ``!<method> OPT`` and ``run_orca``)
+    unless ``optimise`` is ``none`` or the method is ``gxtb``, which runs its
+    own program.  Without ORCA each of those runs fails on its own and the
+    funnel ends with "ranked nothing"; asked before anything is built, the
+    answer names the program and where DELFIN looked for it.  The lookup is
+    the one ``run_orca`` uses (``qm_runtime.find_tool_executable``).
+    """
+    if str(optimise or "xtb").strip().lower() == "none":
+        return None
+    if str(method or "").strip().lower() == "gxtb":
+        return None
+    from delfin.qm_runtime import find_tool_executable, where_tool_is_looked_for
+    if find_tool_executable("orca"):
+        return None
+    return (f"MANTA_OPT={str(optimise or 'xtb').strip().lower()} optimises every frame with "
+            f"{method} through ORCA, and no ORCA was found. Looked in: "
+            + "; ".join(where_tool_is_looked_for("orca"))
+            + ". Set DELFIN_ORCA_BINARY to the orca program, or set MANTA_OPT=none.")
+
+
 def run_funnel(
     start_geometries: List[StartGeometry],
     *,

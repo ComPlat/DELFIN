@@ -351,6 +351,7 @@ _MARK_TABLE = {
     "start_failed": "held as start-failed",
     "endpoint_failed": "held as endpoint-failed",
     "undelivered": "held as undelivered",    # final_guard's hold; a person decides
+    "held": "held on its self-check",   # land_hold's hold; a person decides
     "landtest_asked": "",              # the self-check it asked for is owed
     "landtest_running": "",            # its self-check is in flight
     "landtest_done": "",               # the findings are still to be read

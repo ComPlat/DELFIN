@@ -35722,6 +35722,11 @@ class OpenAIClient(_BaseClient):
                     _eff_setting, _caps, self._provider)
                 if _eff:
                     kwargs["reasoning_effort"] = _eff
+                else:  # a server with only an on/off switch (model_profiles)
+                    from .model_profiles import thinking_off_body as _toff
+                    _off = _toff(self.model, _eff_setting)
+                    if _off:
+                        kwargs.setdefault("extra_body", {}).update(_off)
 
             # A stable opaque route key for a model whose profile asks for
             # one (model_profiles.session_affinity / session_route_key):

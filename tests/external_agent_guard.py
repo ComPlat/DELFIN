@@ -19,7 +19,9 @@ Output, installed once per session by ``tests/conftest.py``:
   whose real path is a host agent CLI or lies in its install directory
   (``~/.local/share/<cli>/versions``, an npm package directory). A shell
   that resolves the bare name finds a tripwire script first on PATH
-  instead; the script logs its argv and exits 127.
+  instead; the script logs its argv and exits 127. The hooks themselves
+  live in ``tests/spawn_hooks.py``, shared with the install guard; this
+  guard registers one check there.
 * Network. ``socket.socket.connect``/``connect_ex`` refuse an AF_INET or
   AF_INET6 destination that is not loopback. AF_UNIX is not touched.
   The proxy variables (``HTTP_PROXY``, ``HTTPS_PROXY``, ``ALL_PROXY``,
@@ -60,9 +62,10 @@ import os
 import shutil
 import socket
 import stat
-import subprocess
 import tempfile
 import threading
+
+import spawn_hooks
 
 #: Program names of external agent CLIs.
 AGENT_CLI_NAMES = ("claude", "codex")
@@ -90,6 +93,8 @@ STRIPPED_PREFIXES = ("CLAUDE", "CODEX", "ANTHROPIC_", "OPENAI_", "KIT_",
                      "NO_PROXY")
 
 MARKER = "fake_agent_cli"
+#: the name this guard's check carries in tests/spawn_hooks.py
+SPAWN_CHECK = "external_agent"
 
 
 class ExternalAgentTripwire(PermissionError):
@@ -249,23 +254,15 @@ def _refuse_program(argv, executable=None, env=None) -> None:
                 f"test tripwire: spawning the external agent CLI {candidate!r}")
 
 
-def _execute_child(self, args, executable, *rest, **kw):
-    # positional order (3.11-3.13): ..., cwd, env, ...; env is rest[4]
-    env = rest[4] if len(rest) > 4 else kw.get("env")
-    shell = rest[7] if len(rest) > 7 else kw.get("shell", False)
-    if not shell:
-        _refuse_program(args, executable, env)
-    return _STATE["originals"]["_execute_child"](self, args, executable, *rest, **kw)
-
-
-def _wrap_exec(key):
-    original = _STATE["originals"][key]
-
-    def wrapper(path, args, *rest, **kw):
-        _refuse_program([path] + list(args or [])[1:])
-        return original(path, args, *rest, **kw)
-    wrapper.__name__ = getattr(original, "__name__", key)
-    return wrapper
+def _spawn_check(spawn) -> None:
+    """The spawn check registered with tests/spawn_hooks.py. A shell
+    string (``shell=True``, ``os.system``) is left to the tripwire script
+    first on PATH, which the shell resolves the bare name to."""
+    if spawn.via == "popen":
+        if not spawn.shell:
+            _refuse_program(spawn.args, spawn.executable, spawn.env)
+    elif spawn.via != "system":
+        _refuse_program(spawn.args)
 
 
 def _is_loopback(host) -> bool:
@@ -346,18 +343,13 @@ def install(is_credential) -> None:
 
     o = _STATE["originals"]
     o["which"] = shutil.which
-    o["_execute_child"] = subprocess.Popen._execute_child
     o["connect"] = socket.socket.connect
     o["connect_ex"] = socket.socket.connect_ex
     o["getaddrinfo"] = socket.getaddrinfo
     shutil.which = _which
-    subprocess.Popen._execute_child = _execute_child
+    spawn_hooks.add(SPAWN_CHECK, _spawn_check)
     socket.socket.connect = _connect
     socket.socket.connect_ex = _connect_ex
-    for key in ("execv", "execve", "posix_spawn", "posix_spawnp"):
-        if hasattr(os, key):
-            o[key] = getattr(os, key)
-            setattr(os, key, _wrap_exec(key))
     _STATE["installed"] = True
 
 
@@ -366,13 +358,10 @@ def uninstall() -> None:
         return
     o = _STATE["originals"]
     shutil.which = o.pop("which")
-    subprocess.Popen._execute_child = o.pop("_execute_child")
+    spawn_hooks.remove(SPAWN_CHECK)
     socket.socket.connect = o.pop("connect")
     socket.socket.connect_ex = o.pop("connect_ex")
     o.pop("getaddrinfo", None)
-    for key in ("execv", "execve", "posix_spawn", "posix_spawnp"):
-        if key in o:
-            setattr(os, key, o.pop(key))
     saved = _STATE["saved_env"]
     os.environ["PATH"] = saved.pop("PATH", os.environ.get("PATH", ""))
     os.environ.update(saved)

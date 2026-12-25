@@ -87,6 +87,7 @@ ROOT = _root()
 PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
+from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -456,7 +457,8 @@ def _public_text_leak(text: str) -> str:
         return "it carries a home path"
     if HOME.name and HOME.name in text:
         return "it carries the local user's name"
-    return ""
+    blob = encoded_blob(text)
+    return f"it carries {blob}" if blob else ""
 
 
 def sh(args, cwd=None, timeout=1800):
@@ -1405,7 +1407,6 @@ def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str =
     from . import landcheck
     return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout,
                          resolved=resolved)
-
 
 
 def signers_refusal(wt: Path, base: str) -> str:
@@ -2408,8 +2409,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     if dirty:
         return False, "uncommitted changes: " + ", ".join(l[3:] for l in dirty[:5])
     msgs = git(["log", "--format=%an <%ae>%n%B", f"{base}..HEAD"], wt).stdout
-    if HOME_PATH.search(msgs):
-        return False, "a commit message carries a home path"
+    why = "a home path" if HOME_PATH.search(msgs) else encoded_blob(msgs)
+    if why:
+        return False, f"a commit message carries {why}"
     why = credential_refusal(wt, base)
     if why:
         return False, why
@@ -4335,17 +4337,15 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 except OSError as exc:
                     done("refused", f"scratch/PR.md cannot be written ({exc})")
                     continue
-            # The title is the first line WITH CONTENT, which is what the stage
-            # read before the block existed (it ``.strip()``ed the file first).
-            # No guard is needed for a file with no content line: ``check``
-            # already refused it above, through ``proof_refusal``, for carrying
-            # no decision table. Measured on the port: an all-blank PR.md is
-            # refused with "no proof table" before this line is reached.
+            # The title is the first line WITH CONTENT (the stage ``.strip()``s
+            # the file first). An all-blank PR.md never gets here: ``check``
+            # refused it above, through ``proof_refusal`` (measured: "no proof
+            # table").
             lines = combined.strip().splitlines()
             title, body = lines[0].lstrip("# ").strip(), "\n".join(lines[1:]).strip()
-            # The PR text is public too: a home path or user name in it is refused.
-            if HOME_PATH.search(title + "\n" + body) or HOME.name in (title + body):
-                done("refused", "PR.md carries a home path or user name; rewrite it")
+            # The PR text is public too: one rule, ``_public_text_leak``.
+            if leak := _public_text_leak(title + "\n" + body):
+                done("refused", f"PR.md: {leak}; rewrite it")
                 continue
             if re.search(r"\bWIP\b|budget ran out", title, re.I):
                 done("refused", "PR.md title says the work is unfinished")

@@ -693,7 +693,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered", "proof_held")
+                "undelivered", "proof_held", "held")
 
 
 def _resume_queue_path() -> Path:
@@ -1149,10 +1149,9 @@ def member_argv(run: str, task: dict, *, session: str = "", cfg: dict | None = N
            "--isolate", "--max-run-seconds", str(int(task.get("seconds", cfg["seconds"]))),
            "--max-run-turns", str(int(task.get("turns", cfg["turns"]))),
            "--output-format", "stream-json"]
-    if task.get("provider"):
-        cmd += ["--provider", str(task["provider"])]
-    if task.get("model"):
-        cmd += ["--model", str(task["model"])]
+    for k in ("provider", "model", "effort"):  # effort: a known level only
+        if task.get(k) and (k != "effort" or task[k] in ("low", "medium", "high", "xhigh")):
+            cmd += [f"--{k}", str(task[k])]
     if session:
         cmd += ["--session", session]
     # Read-only folders outside the worktree (a language environment the

@@ -15,7 +15,7 @@
 
 **DELFIN is operated by AI agents.** They configure and submit calculations, monitor them, interpret the outputs, and modify DELFIN's own code where a workflow has to be extended. Work that stands on its own is delegated to subagents running in parallel, each with its own tools and permissions.
 
-Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)). Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.
+Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). <!-- claim:agent.shell-isolation-by-host -->The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)).<!-- /claim --> Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). <!-- claim:agent.principles-first -->Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.<!-- /claim -->
 
 > 🧬 organic chemistry · 🧲 transition-metal complexes · 💡 photoactive materials · 🔋 redox systems · 🔬 spectroscopy · ⚛ excited-state dynamics
 
@@ -400,7 +400,7 @@ A structure with an imaginary frequency is not a minimum, and rate constants com
 
 ### ML potentials and the calculator factory
 
-34 computational backends behind one interface, each returning a standard ASE `Calculator`:
+<!-- claim:calculators.backends -->34 computational backends behind one interface, each returning a standard ASE `Calculator`:<!-- /claim -->
 
 ```python
 from delfin.calculators import create_calculator
@@ -414,7 +414,7 @@ atoms.calc = calc
 energy = atoms.get_potential_energy()
 ```
 
-All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`). These calculators and the non-ORCA engines are used through the step and pipeline system (`delfin-step`, `delfin-pipeline`); the `CONTROL.txt` workflow itself runs on ORCA.
+All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. <!-- claim:calculators.ml-potential-weights -->Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`).<!-- /claim --> These calculators and the non-ORCA engines are used through the step and pipeline system (`delfin-step`, `delfin-pipeline`); the `CONTROL.txt` workflow itself runs on ORCA.
 
 ### Crystal structure generation (Genarris)
 
@@ -436,7 +436,7 @@ Automated CO₂ placement around metal centres with relaxed distance scans (1.6�
 | **NMR** | `delfin_NMR output.out` | ¹H NMR spectrum plot and report from an ORCA NMR output |
 | **AFP** | `delfin --afp` | Absorption/fluorescence/phosphorescence combined plot |
 
-The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.
+<!-- claim:reports.end-of-run -->The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.<!-- /claim -->
 
 ---
 
@@ -598,7 +598,7 @@ A mode decides which role prompt and which surface the agent gets:
 
 ### Works with any tool-capable model
 
-The agent is provider-agnostic. A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.
+The agent is provider-agnostic. <!-- claim:agent.model-without-tools-refused -->A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.<!-- /claim -->
 
 | Provider | Primary backend | Notes |
 |----------|------------------|-------|
@@ -608,7 +608,7 @@ The agent is provider-agnostic. A model that cannot call tools is refused with a
 | **Helmholtz Blablador** | API via `BLABLADOR_API_KEY` | Helmholtz-hosted open-weights models, OpenAI-compatible; same measured default as KIT |
 | **Ollama / vLLM / LM Studio** (local & open source) | OpenAI-compatible endpoint via `OLLAMA_HOST` (default `http://localhost:11434`) | **no API key, runs offline.** Any pulled model, e.g. `ollama pull qwen2.5-coder`. Tool-capable models (`qwen2.5-coder`, `qwen3-coder`, `llama3.3`) are the ones to pick. |
 
-A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. Weak or small models automatically get a slimmer prompt and a reduced tool surface.
+A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. <!-- claim:agent.weak-model-slim -->Weak or small models automatically get a slimmer prompt and a reduced tool surface.<!-- /claim -->
 
 Available providers are auto-detected from environment variables and PATH. DELFIN treats each LLM the way it treats ORCA, xTB or CREST: a dependency that you install and authenticate yourself. DELFIN bundles no LLM and redistributes none; it calls each provider's official API, OpenAI-compatible endpoint or CLI binary. Hosted usage runs under your own account and billing; local models run on your own hardware at no per-token cost.
 
@@ -700,7 +700,7 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 ### Memory and sessions
 
 - **Persistent memory**: facts and preferences survive across sessions and are recalled by relevance (`/remember`, `/memories`, `/forget`). Memory is scoped by domain, so a preference recorded while coding does not surface in an office session.
-- **Project instructions**: a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.
+- **Project instructions**: <!-- claim:agent.project-instructions -->a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.<!-- /claim -->
 - **Long sessions**: token-aware compaction keeps long conversations coherent; `/compact` and `/context` expose the state.
 - **Agent workspace**: `~/agent_workspace/` for uploaded reference files.
 - **Cost tracking**: per-session token usage and cost in real time (local models are free).
@@ -1215,7 +1215,7 @@ The concept DOI [10.5281/zenodo.17208144](https://doi.org/10.5281/zenodo.1720814
 
 This project is licensed under the GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later).
 
-The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist. The texts are also published at <https://www.gnu.org/licenses/>.
+The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). <!-- claim:licence.texts-in-every-wheel -->Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist.<!-- /claim --> The texts are also published at <https://www.gnu.org/licenses/>.
 
 Non-binding citation request:
 If you use this software in research, please cite the associated paper (see [CITATION.cff](./CITATION.cff)).

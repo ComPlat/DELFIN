@@ -15,7 +15,7 @@ Current state, as GitHub enforces it:
 | Ruleset | Holds | Bypass |
 |---|---|---|
 | `main-hard-limits` | `main` cannot be deleted or force-pushed | none |
-| `main-required-checks` | the required checks below, on a branch that contains the current `main`; CodeQL code scanning | none |
+| `main-required-checks` | the ten required checks below (the branch need not contain the current `main`, see below); CodeQL code scanning | none |
 | `protect-main` | a pull request, approved by a code owner (`.github/CODEOWNERS`) after its last push, with every review thread resolved | repository admins |
 | `protect-release-tags` | `refs/tags/v*` cannot be moved or deleted | repository admins |
 
@@ -28,20 +28,34 @@ logged procedure below rather than a flag on a merge command.
 
 ## The required checks
 
-`strict_required_status_checks_policy` is on: a pull request is mergeable
-only when its branch contains the current `main`, so the combination that
-lands is the combination that was tested. Two pull requests that pass
-separately can fail together; this happened on 2026-10-15 (#273 and #274,
-each green against an older `main`, together broke a test on `main`).
+`main-required-checks` requires ten checks, listed below, and its
+`strict_required_status_checks_policy` is off (as read from the ruleset,
+last changed on 2026-12-17): a pull request is mergeable when its own checks
+passed, also if its branch does not contain the current `main`.
+
+It was on until then, and the reason it was on still holds: two pull
+requests that pass separately can fail together (2026-10-15, #273 and #274,
+each green against an older `main`, together broke a test on `main`). It was
+turned off because with strict on every merge made every other open pull
+request stale, and each one then needed a fresh run of the whole suite on the
+shared runners before it could land: landing became one pull request per
+full CI run. Pull requests are now landed in batches by the maintainers'
+merge train, which merges the ready pull requests into one batch branch,
+waits for CI on that combination, and stops when `main` turns red.
+
+Known limit: that combination check lives in the merge train, not in the
+ruleset. A pull request merged outside the train lands without a run of the
+combination; the first run that sees it is the CI run on `main` after the
+merge.
 
 | Check | Workflow | What it establishes |
 |---|---|---|
-| `tests (py3.11)` | ci.yml | the fast suite on the interpreter production runs |
+| `tests (py3.11)` | ci.yml | the fast suite on the interpreter production runs; a test that needs a working cage fails there instead of skipping (`DELFIN_EXPECT_ISOLATION`) |
 | `lint (ruff)` | ci.yml | no undefined name, shadowed definition or unreachable branch |
 | `container isolation (docker, podman)` | ci.yml | the agent's container backends hold their boundary |
 | `generalist toolchains (node, cargo, go)` | ci.yml | the agent's test runners for other languages run inside the cage |
 | `reference environment (py3.12, numpy 2.2)` | ci.yml | the code runs on the newer stack users install |
-| `analyze (python)`, `analyze (actions)`, `analyze (javascript-typescript)` | codeql.yml | static analysis of the code, the workflows and the terminal window |
+| `analyze (python)`, `analyze (actions)`, `analyze (javascript-typescript)` | codeql.yml | static analysis of the code, the workflows and the terminal window (tui/src) |
 | `dependency review` | dependency-review.yml | no dependency with a high-severity advisory is added |
 | `window and service` | tui.yml | the terminal window and the agent service it talks to |
 
@@ -96,9 +110,14 @@ job, whether the window tests apply; a job skipped by its `if:` condition
 counts as passed.
 
 `tests/test_the_gate_can_still_say_it_passed.py` holds the list above against
-the workflows: renaming a job renames its check and silently drops the
-requirement, and that test fails first. Changing the list means changing the
-ruleset and that test together.
+the workflows and against this document: renaming a job renames its check and
+silently drops the requirement, and that test fails first; so does a row
+added to or missing from the table, or a change of the strict policy stated
+here. Changing the list means changing the ruleset, this document and that
+test together. The live list, to compare with the table:
+
+    gh api repos/ComPlat/DELFIN/rulesets/25188885 \
+      --jq '.rules[] | select(.type == "required_status_checks") | .parameters'
 
 ## Emergency procedure (break-glass)
 

@@ -270,7 +270,14 @@ jobs:
         # inherits them. --shard-select names the selection the step above
         # wrote; where there is none (every event but a pull request, or no
         # usable selection) the plugin runs the full suite.
+        #
+        # DELFIN_EXPECT_ISOLATION: this runner promises a working cage, so a
+        # test marked requires_a_working_sandbox (tests/conftest.py) FAILS
+        # here when a caged command is refused, instead of skipping with the
+        # required check green. On the runner as it is, every such test runs;
+        # an image that loses bubblewrap or user namespaces turns this red.
         env:
+          DELFIN_EXPECT_ISOLATION: "1"
           PYTHONPATH: ${{ github.workspace }}/.github/ci
           PYTEST_ADDOPTS: >-
             -p shard_plugin --shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -621,6 +628,18 @@ jobs:
             --select F821,F811,F601,F402,F823 \
             --output-format github
 
+      - name: The documents say what the claims ledger says
+        # docs/claims/claims.yaml is the one hand-edited place for a marked
+        # claim in README, manual and website; `--check` fails on a region
+        # edited by hand, a claim without its region and evidence that does
+        # not resolve. A step here, not a job of its own: it needs only
+        # pyyaml and seconds, this job also runs on a draft, and a job
+        # would take one more of the runners the organisation shares. The
+        # suite runs the same command (tests/test_the_claims_ledger_*).
+        run: |
+          pip install -c .github/ci/constraints-ci.txt pyyaml
+          python scripts/claims.py --check
+
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --
     # which parts of 344,000 lines no test reaches -- does not change
@@ -673,7 +692,11 @@ jobs:
           pip install -e ".[full,dev]" "numpy<2"
 
       - name: Measure coverage over this shard of the fast suite
+        # DELFIN_EXPECT_ISOLATION as in test-shard: the same runner image,
+        # so a cage test that cannot run fails here too instead of turning
+        # into an unmeasured skip.
         env:
+          DELFIN_EXPECT_ISOLATION: "1"
           PYTHONPATH: ${{ github.workspace }}/.github/ci
           PYTEST_ADDOPTS: >-
             -p shard_plugin --shard=${{ matrix.shard }}/${{ strategy.job-total }}

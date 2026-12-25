@@ -872,6 +872,12 @@ def _tab():
             self.init_js_parts.append(script)
 
     body, refs = cd.create_tab(Ctx())
+    # The tab ships the curated rules as the boxes' default text; the flow
+    # under test starts from a blank sheet a user fills, so the harness
+    # clears what the tab pre-filled and every test below measures the
+    # drawing flow, not the shipped defaults.
+    for key in ('custom_smarts', 'custom_forbidden', 'custom_protected'):
+        refs[key].value = ''
     return refs, refs['drawing']
 
 

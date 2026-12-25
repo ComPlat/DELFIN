@@ -39,6 +39,7 @@ __all__ = [
     "register_operator",
     "register_oracle",
     "register_selector",
+    "unregister_operator",
 ]
 
 OPERATORS: dict[str, type] = {}
@@ -66,6 +67,19 @@ def register_operator(cls: type[T]) -> type[T]:
     """Class decorator: make *cls* an operator under its ``name``."""
     _register(OPERATORS, "operator", cls)
     return cls
+
+
+def unregister_operator(name: str) -> bool:
+    """Remove an operator again; True when there was one to remove.
+
+    The registry is process-global, which is what makes a run record
+    unambiguous -- and what makes a registration that was meant for ONE
+    run outlive it. A caller that registered rules for a run (the
+    ``--rules`` flag, a test) takes them out again with this; nothing
+    here removes an operator the package itself shipped unless the caller
+    names it.
+    """
+    return OPERATORS.pop(name, None) is not None
 
 
 def register_oracle(cls: type[T]) -> type[T]:
