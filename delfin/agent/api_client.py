@@ -32907,12 +32907,6 @@ def _is_stream_unsupported_error(exc: Exception) -> bool:
         or "'async for' requires" in s
 
 
-# A handful of API/stream failures are TRANSIENT — a shared-proxy hiccup, not a
-# bad request. On long KIT runs in a field report (vLLM behind an Open-WebUI proxy) a
-# single 503/timeout shouldn't kill the whole turn; it's worth a brief retry.
-_STREAM_RETRY_MAX = int(os.environ.get("DELFIN_STREAM_RETRY_MAX", "7") or 7)
-
-
 #: The furthest a server's own Retry-After may park a round. Longer than
 #: this and the header is not a hint any more: a turn that sleeps for half
 #: an hour on a header nobody checked is indistinguishable from a hang, and
@@ -32935,7 +32929,12 @@ from .transport_retry import (
     _MODEL_UNAVAILABLE_PHRASES as _MODEL_UNAVAILABLE_PHRASES,
     _CONTEXT_LENGTH_HINTS as _CONTEXT_LENGTH_HINTS,
     _is_context_length_error as _is_context_length_error,
+    _env_count as _env_count,
 )
+# A handful of API/stream failures are TRANSIENT — a shared-proxy hiccup, not a
+# bad request. On long KIT runs in a field report (vLLM behind an Open-WebUI proxy) a
+# single 503/timeout shouldn't kill the whole turn; it's worth a brief retry.
+_STREAM_RETRY_MAX = _env_count("DELFIN_STREAM_RETRY_MAX", 7)
 
 
 #: Below this a Retry-After is treated as "immediately, but not instantly":
@@ -38183,7 +38182,7 @@ def _persisted_start_mode(persisted) -> str:
 
     Input: the loaded ``kit_settings`` record (or None). Output: the
     persisted ``default_mode`` when it is ``plan``/``default``/
-    ``acceptEdits``, else ``default``.
+    ``diff_approval``/``acceptEdits``, else ``default``.
 
     A persisted ``bypassPermissions`` is NOT inherited here, the same rule
     the CLI doors apply (``launch_guard.resolve_posture``,
@@ -38196,7 +38195,8 @@ def _persisted_start_mode(persisted) -> str:
     argument (which the doors pass only after their ``--unattended``
     check), so no legitimate path loses it. Never raises."""
     mode = getattr(persisted, "default_mode", "") if persisted is not None else ""
-    return mode if mode in {"plan", "default", "acceptEdits"} else "default"
+    from .managed_policy import MODES
+    return mode if mode in MODES and mode != "bypassPermissions" else "default"
 
 
 def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
