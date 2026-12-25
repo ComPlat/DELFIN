@@ -395,3 +395,27 @@ def test_the_table_names_the_three_sections(tmp_path, capsys):
     assert "(a)" in out and "(b)" in out and "(c)" in out
     assert "denials" in out
     assert "Wilson" in out
+
+
+# ---------------------------------------------------------------------------
+# control: the two scorers this report reuses pass on base AND branch
+# ---------------------------------------------------------------------------
+
+def test_control_the_reused_scorers_produce_the_record_shape():
+    """Passes on origin/main and on the branch.
+
+    The report does not re-score: it pools what these two writers record.
+    This pins the shape the pooling reads, so a change there is caught even
+    when the report itself is unchanged.
+    """
+    from delfin.agent.compaction_log import compare_loss, LOSS_CATEGORIES
+    from delfin.agent.compaction_quality import category_names, quality_report
+
+    out = compare_loss(["[Command results]\n$ pytest -q FAILED: 1 failed\n"])
+    assert set(out) == set(LOSS_CATEGORIES)
+    assert out["tests"]["total"] >= 1
+
+    q = quality_report([{"role": "user",
+                         "content": "we decided to use PBE0 for the geometry"}])
+    assert set(q) == set(category_names())
+    assert all({"kept", "lost"} <= set(v) for v in q.values())
