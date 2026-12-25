@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from delfin.config import _CONTROL_KEY_ALIASES, parse_control_text
 from delfin.common.control_validator import CONTROL_FIELD_SPECS
+from delfin.orca_read import coord_header_text
 
 KNOWN_KEYS: frozenset = frozenset(
     set(f.name for f in CONTROL_FIELD_SPECS) | set(_CONTROL_KEY_ALIASES)
@@ -56,9 +57,6 @@ _XYZ_SYMBOL_RE = re.compile(r"^[A-Za-z]{1,3}$")
 _NORMAL_RE = re.compile(r"ORCA TERMINATED NORMALLY", re.IGNORECASE)
 _ERROR_RE = re.compile(r"ORCA finished by error termination|ABORTING THE RUN",
                        re.IGNORECASE)
-# ORCA records charge and multiplicity in the input line "* xyz … charge mult".
-_CHARGE_MULT_RE = re.compile(
-    r"^\s*\*\s+xyz\b.*?(-?\d+)\s+(\d+)\s*$", re.MULTILINE)
 
 
 # ---------------------------------------------------------------------------
@@ -214,15 +212,20 @@ def system(run_dir: str) -> Dict[str, Any]:
 
 
 def _charge_multiplicity_from_orca(d: Path) -> Tuple[Optional[int], Optional[int]]:
-    """Charge/multiplicity from the '* xyz ... charge mult' line of an ORCA input."""
+    """Charge/multiplicity from the '* xyz ... charge mult' header of an ORCA input.
+
+    The header itself is read by :func:`delfin.orca_read.coord_header_text`,
+    so every spelling ORCA accepts (``*xyz``, ``* xyzfile c m geom.xyz``, a
+    trailing comment, any case) answers here.
+    """
     for name in ("input.inp", "initial.inp"):
         p = d / name
         if not p.is_file() or p.stat().st_size > MAX_FILE_SIZE:
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
-        m = _CHARGE_MULT_RE.search(text)
-        if m:
-            return int(m.group(1)), int(m.group(2))
+        header = coord_header_text(text)
+        if header:
+            return header
     return None, None
 
 

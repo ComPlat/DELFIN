@@ -129,38 +129,18 @@ def parse_nmr_orca(output_file: Path, tms_ref: float = TMS_SHIELDING_1H) -> NMRR
 # ---------------------------------------------------------------------------
 
 def _parse_coordinates(lines: List[str]) -> List[Atom]:
-    """Parse the first CARTESIAN COORDINATES (ANGSTROEM) block."""
-    atoms: List[Atom] = []
-    in_block = False
-    idx = 0
-    for line in lines:
-        if "CARTESIAN COORDINATES (ANGSTROEM)" in line:
-            in_block = True
-            atoms.clear()
-            idx = 0
-            continue
-        if in_block:
-            if line.startswith("---"):
-                continue
-            stripped = line.strip()
-            if not stripped:
-                if atoms:
-                    break  # end of block
-                continue
-            parts = stripped.split()
-            if len(parts) == 4:
-                try:
-                    atoms.append(Atom(
-                        index=idx,
-                        element=parts[0],
-                        x=float(parts[1]),
-                        y=float(parts[2]),
-                        z=float(parts[3]),
-                    ))
-                    idx += 1
-                except ValueError:
-                    pass
-    return atoms
+    """Atoms of the last CARTESIAN COORDINATES (ANGSTROEM) block.
+
+    The block is parsed by the ONE block parser in
+    :mod:`delfin.tools.geometry_edit`; an optimisation prints one block per
+    cycle and the last is the geometry the shieldings were computed on.
+    """
+    from delfin.tools.geometry_edit import last_geometry_rows
+    return [
+        Atom(index=idx, element=sym, x=x, y=y, z=z)
+        for idx, (sym, x, y, z, _line)
+        in enumerate(last_geometry_rows("\n".join(lines)))
+    ]
 
 
 _SHIELDING_RE = re.compile(

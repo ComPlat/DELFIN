@@ -789,6 +789,73 @@ def constraints_block(g: Geom) -> str:
 
 _CARTESIAN_HEADER = "CARTESIAN COORDINATES (ANGSTROEM)"
 
+
+def _cartesian_blocks(
+    text: str,
+) -> List[List[Tuple[str, float, float, float, int]]]:
+    """Every ``CARTESIAN COORDINATES (ANGSTROEM)`` block of an ORCA output.
+
+    One list per block, each row ``(symbol, x, y, z, line)`` with the
+    1-based line of the atom row in ``text``. This is the ONE parse of the
+    block: ``trajectory_xyz`` (every frame) and ``last_geometry_rows`` (the
+    optimised structure) both read through it, and so do the callers that
+    only need the last geometry -- claim checking, composition, NMR.
+    """
+    blocks: List[List[Tuple[str, float, float, float, int]]] = []
+    scan_from = 0
+    line_at_scan = 1  # 1-based line of ``scan_from`` in ``text``
+    while True:
+        at = text.find(_CARTESIAN_HEADER, scan_from)
+        if at == -1:
+            break
+        line_at_scan += text.count("\n", scan_from, at)
+        nxt = text.find(_CARTESIAN_HEADER, at + len(_CARTESIAN_HEADER))
+        end = nxt if nxt >= 0 else len(text)
+        lines = text[at:end].splitlines()[1:]  # skip the header row itself
+        rows: List[Tuple[str, float, float, float, int]] = []
+        for offset, line in enumerate(lines, start=1):
+            cells = line.split()
+            if len(cells) != 4:
+                if rows:  # preamble lines (dashes, "0 1") are skipped;
+                    break  # once atoms started, a short line ends the block
+                continue
+            try:
+                x, y, z = (float(c) for c in cells[1:4])
+            except ValueError:
+                break
+            sym = _elem_from_label(cells[0])
+            rows.append((sym, x, y, z, line_at_scan + offset))
+        if not rows:
+            break
+        blocks.append(rows)
+        if nxt == -1:
+            break
+        line_at_scan += text.count("\n", at, nxt)
+        scan_from = nxt
+    return blocks
+
+
+def last_geometry_rows(text: str) -> List[Tuple[str, float, float, float, int]]:
+    """Atoms of the LAST ``CARTESIAN COORDINATES (ANGSTROEM)`` block.
+
+    Rows are ``(symbol, x, y, z, line)`` with the 1-based line of the atom
+    row in ``text``; ``[]`` when the text holds no coordinate block. It
+    never raises -- an output without geometry is a legitimate answer.
+
+    An optimisation prints one block per cycle and the FIRST is the input
+    geometry the run started from; the optimised structure is the last one.
+    Only the last block is parsed: a long optimisation prints hundreds.
+    """
+    at = text.rfind(_CARTESIAN_HEADER)
+    if at < 0:
+        return []
+    blocks = _cartesian_blocks(text[at:])
+    if not blocks:
+        return []
+    before = text.count("\n", 0, at)
+    return [(sym, x, y, z, line + before) for sym, x, y, z, line in blocks[0]]
+
+
 def trajectory_xyz(orca_out: str) -> str:
     """Every ``CARTESIAN COORDINATES (ANGSTROEM)`` block of an ORCA
     output as one multi-frame xyz (count line, comment line, atoms),
@@ -802,27 +869,11 @@ def trajectory_xyz(orca_out: str) -> str:
     with open(orca_out, "r", errors="ignore") as fh:
         text = fh.read()
     frames: List[str] = []
-    at = text.find(_CARTESIAN_HEADER)
-    while at >= 0:
-        lines = text[at:].splitlines()[1:]  # skip the header row itself
-        atoms: List[str] = []
-        for line in lines:
-            cells = line.split()
-            if len(cells) != 4:
-                if atoms:  # preamble lines (dashes, "0 1") are skipped;
-                    break  # once atoms started, a short line ends the block
-                continue
-            try:
-                x, y, z = (float(c) for c in cells[1:4])
-            except ValueError:
-                break
-            sym = _elem_from_label(cells[0])
-            atoms.append(f"{sym} {x:.8f} {y:.8f} {z:.8f}")
-        if not atoms:
-            break
+    for rows in _cartesian_blocks(text):
+        atoms = [f"{sym} {x:.8f} {y:.8f} {z:.8f}"
+                 for sym, x, y, z, _line in rows]
         frames.append(f"{len(atoms)}\nframe {len(frames) + 1}\n"
                       + "\n".join(atoms))
-        at = text.find(_CARTESIAN_HEADER, at + len(_CARTESIAN_HEADER))
     if not frames:
         raise GeometryError(
             f"no CARTESIAN COORDINATES (ANGSTROEM) blocks in {orca_out}"

@@ -320,14 +320,12 @@ def _run_orca_job(inp_path: Path, out_path: Path) -> bool:
 def _extract_optimized_xyz(out_path: Path) -> Optional[str]:
     """Locate the ``<base>.xyz`` file ORCA writes after a successful OPT.
 
-    ORCA writes the final optimized geometry to ``<base>.xyz`` in the
-    same directory as the input file.
+    The beside-xyz read is :func:`delfin.orca_read._beside_xyz_text`, the
+    ONE reader for it: the file's text, or ``None`` when it is missing or
+    cannot be read.
     """
-    base = out_path.with_suffix("")
-    candidate = base.with_suffix(".xyz")
-    if candidate.exists():
-        return candidate.read_text(encoding="utf-8")
-    return None
+    from delfin.orca_read import _beside_xyz_text
+    return _beside_xyz_text(out_path)
 
 
 def _run_orca_plot_density(gbw_path: Path, out_cube: Path) -> bool:

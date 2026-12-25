@@ -45,7 +45,7 @@ except ImportError as _exc:
 
     def contains_metal(_smiles: str) -> bool:  # type: ignore[no-redef]
         return False
-from delfin.xyz_io import _load_covalent_radii, _COVALENT_RADII_FALLBACK
+from delfin.xyz_io import _covalent_radii_table
 
 if RDKIT_AVAILABLE:
     from rdkit import Chem
@@ -765,7 +765,7 @@ def _compute_uphill_atoms(
     if not atoms:
         return []
 
-    radii = _load_covalent_radii("pyykko2009") or _COVALENT_RADII_FALLBACK
+    radii = _covalent_radii_table("pyykko2009")
 
     def _rcov(sym: str) -> float:
         return float(radii.get(sym, 1.20))

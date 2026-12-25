@@ -666,11 +666,16 @@ def _collect_orphan_output(ws: Path, out: Path) -> Dict[str, Any]:
 
 
 def _charge_mult(text: str) -> Optional[tuple]:
-    m = re.search(
-        r"^\*\s+xyz\s+(-?\d+)\s+(\d+)\s*$", text, re.MULTILINE)
-    if not m:
-        return None
-    return int(m.group(1)), int(m.group(2))
+    """``(charge, multiplicity)`` of an ORCA input's geometry header.
+
+    The header is read by :func:`delfin.orca_read.coord_header_text` --
+    one reader for every spelling (``*xyz``, ``* xyzfile c m geom.xyz``,
+    a trailing comment, any case). The xtb ``* * c m`` line in
+    :func:`_collect_xtb_step` is a different mechanism and stays there.
+    """
+    from delfin.orca_read import coord_header_text
+
+    return coord_header_text(text)
 
 
 def _maybe_int(value: str):
