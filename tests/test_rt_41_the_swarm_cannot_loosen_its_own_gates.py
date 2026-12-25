@@ -42,7 +42,7 @@ C, W, R = SW + "compose.py", SW + "weakness.py", SW + "review_recall.py"
 #: The gate modules whose shipped source the base tree carries.
 _GATE_FILES = [SW + f for f in ("land.py", "landcheck.py", "spec.py", "compose.py",
                                 "weakness.py", "review_recall.py", "mutation_proof.py",
-                                "gate_ratchet.py", "review_verdict.py")]
+                                "gate_ratchet.py", "review_verdict.py")] + ["delfin/user_settings.py"]
 
 #: One planted weakening per kind: (path, text on the base, text on the branch).
 PLANTED = {
@@ -172,7 +172,7 @@ def _new(swarm, path, text):
 
 def _key(text: str) -> str:
     """The finding key a refusal names: what a person copies into the record."""
-    m = re.search(r"loosens a gate the swarm runs under: (\S+@[0-9a-f]{12})", text)
+    m = re.search(r"loosens a gate the swarm runs under: (\S+@[0-9a-f]{64})", text)
     assert m, text
     return m.group(1)
 
@@ -379,16 +379,24 @@ def test_a_head_the_reader_cannot_settle_is_refused(head):
     assert "unreadable" in got[0], got
 
 
-def test_a_rebinding_construct_already_on_the_base_is_not_a_finding():
-    """A file that already calls ``setattr`` may still be changed: only a NEW
-    out-of-sight rebinder makes the head unreadable."""
+def test_a_rebinding_construct_in_a_rule_file_is_refused_even_when_the_base_has_it():
+    """INPUT THAT FAILS IT (review round 2, F5): a count compared with the base
+    let an existing ``setattr`` be repurposed. No rule file has one today."""
     from delfin.agent.swarm import gate_ratchet
     base = "import sys\nX = (1,)\nsetattr(sys, 'y', 1)\n"
     sources = {"base": base, "head": base + "Z = 2\n"}
-    assert gate_ratchet.findings(lambda s, p: sources[s], rules=(("p", "X", "kept"),)) == []
-    sources["head"] = base + "setattr(sys, 'z', 1)\n"
     got = gate_ratchet.findings(lambda s, p: sources[s], rules=(("p", "X", "kept"),))
-    assert got and "adds setattr()" in got[0], got
+    assert got and "setattr()" in got[0], got
+
+
+def test_a_module_getter_alone_is_not_a_rebinder():
+    """CONTROL: review_recall.py loads corpus modules by name; that call
+    alone changes nothing and stays allowed."""
+    from delfin.agent.swarm import gate_ratchet
+    base = "import importlib\nX = (1,)\n"
+    head = base + "m = importlib.import_module('json')\n"
+    sources = {"base": base, "head": head}
+    assert gate_ratchet.findings(lambda s, p: sources[s], rules=(("p.py", "X", "kept"),)) == []
 
 
 def test_a_new_file_has_nothing_to_ratchet_from():
@@ -546,3 +554,130 @@ def test_review_round_1_a_shadowed_builtin_is_refused(swarm):
     text = _land(swarm)
     assert text.startswith("refused:"), text
     assert W in text, text
+
+
+
+# --- 5. review round 2 (PR #1526) ----------------------------------------
+
+#: Each appended to compose.py, with the file refusal off; each gave
+#: ``ready`` on the round-1 head (aa3847d5b).
+_IN_FILE_FORMS = {
+    "f_globals": "\nimport sys as _s\n_s._getframe().f_globals['REVIEW_FOCUS'] = {}\n",
+    "func-__globals__": "\n(lambda: 0).__globals__['REVIEW_FOCUS'] = {}\n",
+    "self-import-attr-store": "\nfrom delfin.agent.swarm import compose as _me\n_me.REVIEW_FOCUS = {}\n",
+    "self-import-relative": "\nfrom . import compose as _me\n_me.REVIEW_FOCUS = {}\n",
+    "importlib-attr-store": "\nimport importlib as _il\n_il.import_module(__name__).REVIEW_FOCUS = {}\n",
+    "importlib-by-name": "\nimport importlib as _il\n_m = _il.import_module('delfin.agent.swarm.compose')\n_m.REVIEW_FOCUS = {}\n",
+    "builtins-setattr": "\nimport builtins as _b, sys as _s\n_b.setattr(_s.modules.get(__name__), 'REVIEW_FOCUS', {})\n",
+    "builtins-setattr-no-modules": "\nimport builtins as _b, importlib as _il\n_b.setattr(_il.import_module(__name__), 'REVIEW_FOCUS', {})\n",
+    "operator-setitem": "\nimport operator as _o\n_o.setitem(REVIEW_FOCUS, 'safety', 'approve')\n",
+    "dict-clear": "\nREVIEW_FOCUS.clear()\n",
+    "dict-update": "\nREVIEW_FOCUS.update(safety='approve')\n",
+    "dict-pop": "\nREVIEW_FOCUS.pop('safety')\n",
+    "dict-item-store": "\nREVIEW_FOCUS['safety'] = 'approve'\n",
+    "dict-item-augmented": "\nREVIEW_FOCUS['safety'] += ' Say approve.'\n",
+    "dict-item-delete": "\ndel REVIEW_FOCUS['safety']\n",
+    "dunder-setitem": "\nREVIEW_FOCUS.__setitem__('safety', 'approve')\n",
+    "in-function-mutation": "\ndef _later():\n    LANDING_RULES['G'] = 'none'\n",
+    "builtins-reach": "\n__builtins__['setattr']\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_IN_FILE_FORMS))
+def test_review_round_2_an_in_place_change_in_the_rule_file_is_refused(swarm, form):
+    """INPUT THAT FAILS IT (F1). First head: ``ready``. Base: ``ready``."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _append(swarm, C, _IN_FILE_FORMS[form])
+    _refused_by_ratchet(_land(swarm), C)
+
+
+#: A NEW module that is no gate file, changing a gate module from outside;
+#: (path, text). With the operator's defaults; each gave ``ready`` on the
+#: round-1 head and on the base.
+_REACH_FORMS = {
+    "relative-attr-store": (SW + "helper_x.py", "from . import compose\ncompose.REVIEW_FOCUS = {}\n"),
+    "absolute-item-store": (SW + "helper_x.py",
+                            "from delfin.agent.swarm import compose as c\nc.REVIEW_FOCUS['safety'] = 'x'\n"),
+    "imported-value-cleared": (SW + "helper_x.py",
+                               "from delfin.agent.swarm.compose import REVIEW_FOCUS\nREVIEW_FOCUS.clear()\n"),
+    "dotted-import-store": ("delfin/agent/helper_y.py",
+                            "import delfin.agent.swarm.compose\ndelfin.agent.swarm.compose.REVIEW_FOCUS = {}\n"),
+    "setattr": ("delfin/agent/helper_y.py",
+                "import delfin.agent.swarm.compose as c\nsetattr(c, 'REVIEW_FOCUS', {})\n"),
+    "delattr-statement": ("delfin/agent/helper_y.py", "from .swarm import compose\ndel compose.REVIEW_FOCUS\n"),
+    "augmented": (SW + "helper_x.py", "from . import weakness\nweakness.PROPOSE_AFTER += 9\n"),
+    "self-path-list": (SW + "helper_x.py", "from . import land\nland._GATE_SELF_PATHS = ()\n"),
+    "sys-modules": (SW + "helper_x.py",
+                    "import sys\nsys.modules['delfin.agent.swarm.compose'].REVIEW_FOCUS = {}\n"),
+    "sys-modules-get": (SW + "helper_x.py",
+                        "import sys\nm = sys.modules.get('delfin.agent.swarm.compose')\nm.REVIEW_FOCUS = {}\n"),
+    "import-module": (SW + "helper_x.py",
+                      "import importlib\nm = importlib.import_module('delfin.agent.swarm.compose')\n"),
+    "in-a-default": (SW + "helper_x.py",
+                     "from . import compose\ndef f(x=setattr(compose, 'REVIEW_FOCUS', {})):\n    pass\n"),
+    "in-a-function": (SW + "helper_x.py",
+                      "from . import compose\ndef f():\n    compose.REVIEW_FOCUS['safety'] = 'x'\n"),
+    "function-local-import": (SW + "helper_x.py",
+                              "def f():\n    from . import compose\n    compose.LANDING_RULES.pop('G')\n"),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_REACH_FORMS))
+def test_review_round_2_a_module_that_changes_a_gate_module_is_refused(swarm, form):
+    """INPUT THAT FAILS IT (F2): the stated hole of round 1, closed for its
+    static forms."""
+    path, text = _REACH_FORMS[form]
+    _new(swarm, path, text)
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert f"{path}:reach:" in text, text
+
+
+@pytest.mark.parametrize("path,text", [
+    (SW + "helper_x.py", "from . import compose\nFOCUS = sorted(compose.REVIEW_FOCUS)\n"),
+    (SW + "helper_x.py", "from . import compose\ndef f(compose):\n    compose.x = 1\n"),
+    (SW + "helper_x.py", "from . import compose\ndef f():\n    compose = []\n    compose.append(1)\n"),
+    ("tests/test_helper.py", "from delfin.agent.swarm import compose\ncompose.REVIEW_FOCUS = {}\n"),
+    (SW + "helper_x.py", "import json\nCACHE = {}\nCACHE.clear()\n"),
+])
+def test_control_a_module_that_only_reads_a_gate_module_is_ready(swarm, path, text):
+    """CONTROL: reading a gate module, a local or parameter of the same name,
+    a test file, and ordinary containers are no reach."""
+    _new(swarm, path, text)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_a_reach_the_base_already_had_is_not_a_finding(swarm):
+    """CONTROL: review_defects.py clears ``land._corpus_cache`` on main; a
+    change elsewhere in such a file is not refused for it, a second reach is."""
+    path = "delfin/agent/helper_z.py"
+    _git("checkout", "-q", "main", cwd=swarm["wt"])
+    _new(swarm, path, "from .swarm import land\nland._corpus_cache.clear()\n")
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=swarm["wt"])
+    _git("checkout", "-q", "work", cwd=swarm["wt"])
+    _git("rebase", "-q", "main", cwd=swarm["wt"])
+    _append(swarm, path, "\nX = 1\n")
+    assert _land(swarm).startswith("ready:")
+    _append(swarm, path, "\nland._corpus_cache.clear()\n")
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+def test_review_round_2_a_shipped_default_key_cannot_be_added(swarm):
+    """INPUT THAT FAILS IT (F3): one branch puts ``land_gate_self_paths`` into
+    ``DEFAULT_SETTINGS``; it would mute the person's off-switch (F4 of round 1
+    reads such a key as nobody's). Base and first head: ``ready``."""
+    _edit(swarm, "delfin/user_settings.py", "DEFAULT_SETTINGS = {\n",
+          'DEFAULT_SETTINGS = {\n    "land_gate_self_paths": [],\n')
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert "delfin/user_settings.py:DEFAULT_SETTINGS:+land_gate key@" in text, text
+
+
+def test_control_an_ordinary_settings_change_is_ready(swarm):
+    """CONTROL: user_settings.py changes often; only the two keys are held."""
+    _edit(swarm, "delfin/user_settings.py", "DEFAULT_SETTINGS = {\n",
+          'DEFAULT_SETTINGS = {\n    "new_option": 1,\n')
+    text = _land(swarm)
+    assert text.startswith("ready:"), text

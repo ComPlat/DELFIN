@@ -2492,7 +2492,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         return False, (f"changes {touched[0]}, which is part of the land gate or a "
                        "test that pins it (agent.swarm.land_gate_self_paths: a person "
                        "lands that, not a member branch)")
-    loosened = gate_ratchet.branch_refusal(git, wt, fork)
+    loosened = gate_ratchet.branch_refusal(git, wt, fork, _GATE_SELF_PATHS)
     if loosened:  # beneath the file refusal: holds when a person switched that off
         return False, loosened
     shrunk = _foundation_pin_shrunk(wt, base, files)
