@@ -711,11 +711,11 @@ def format_requests(entries: list[dict], *, limit: int = 40) -> str:
             if e.get("ttft_ms") is not None and int(e["ttft_ms"]) >= _COLD_TTFT_MS]
     waited = sum(_int(e, "ttft_ms") for e in entries)
     rows = [
-          f"{len(entries)} request(s)  cached={_pct(total_cached, total_in)} of "
-          f"{total_in} input tokens  cold={len(cold)}  "
-          f"waited for first token={waited / 1000:.0f}s"
-          + (f"  +{n_cls} classifier request(s)" if n_cls else "")
-          + (f"  +{n_ledger} usage-ledger row(s)" if n_ledger else "")
+        f"{len(entries)} request(s)  cached={_pct(total_cached, total_in)} of "
+        f"{total_in} input tokens  cold={len(cold)}  "
+        f"waited for first token={waited / 1000:.0f}s"
+        + (f"  +{n_cls} classifier request(s)" if n_cls else "")
+        + (f"  +{n_ledger} usage-ledger row(s)" if n_ledger else "")
     ]
     shown = entries[-limit:]
     for idx, e in enumerate(shown):

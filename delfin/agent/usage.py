@@ -104,6 +104,23 @@ def record_transient_error(client: Any, exc: BaseException,
         pass
 
 
+def record_stream_refusal(client: Any, exc: BaseException,
+                          round_started_mono: float) -> None:
+    """The streaming client's one call when the endpoint refuses a request.
+
+    Classifies and ledgers in one step, so the call site in
+    ``OpenAIClient.stream_message`` stays a single line. It runs when the
+    failure ARRIVES, before any retry sleep or give-up, so a member killed
+    mid-wait still owes its 429s. Never raises: the provider's error must
+    survive the recorder.
+    """
+    try:
+        record_transient_error(client, exc, classify_transient_error(exc),
+                               round_started_mono)
+    except Exception:
+        pass
+
+
 def usage_child_seconds() -> float | None:
     """CPU core-seconds (user+sys) of every child THIS process has waited.
 

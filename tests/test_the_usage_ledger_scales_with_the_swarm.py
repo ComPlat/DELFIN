@@ -223,8 +223,9 @@ def test_the_report_reproduces_the_exact_counts(ledger, tmp_path):
     assert tot["child_cpu_s"] == pytest.approx(3.5)
     assert data["roles"]["t1-a1"]["requests"] == 1
     assert data["roles"]["rev-a1"]["requests"] == 1
-    # absent is not zero: m-A's cached column has one reporting row...
-    assert data["models"]["m-A"]["cached_tokens"] in (0, None) or True
+    # One session wrote every row: counted once, not once per model.
+    assert tot["sessions"] == 1
+    assert data["models"]["m-A"]["sessions"] == 1
     # ...the no-PR denominator says so instead of claiming zero cost.
     assert data["prs_opened"] == 0 and data["per_pr"] is None
 
@@ -251,13 +252,93 @@ def test_cost_per_landed_change_divides_by_prs_the_lander_opened(
     assert data["per_pr"]["model_requests_per_pr"] == 1.0
 
 
+def test_a_pr_opened_before_the_window_is_not_in_the_denominator(
+        ledger, tmp_path):
+    """Numerator and denominator cover one window: the tokens counted
+    since the cutoff are not divided by a PR the lander opened earlier."""
+    from delfin.agent.swarm.usage_report import collect
+    now = time.time()
+    _write_request_row("s8", model="m-A", ttft_ms=10, total_ms=10,
+                       input_tokens=900, output_tokens=100, tool_calls=0)
+    run = tmp_path / "waves" / "w2"
+    run.mkdir(parents=True)
+    (run / "events.jsonl").write_text("\n".join(json.dumps(
+        {"t": t, "run": "w2", "kind": "land_opened", "id": tid,
+         "why": f"https://example.invalid/pull/{n}"})
+        for n, (t, tid) in enumerate(((now - 90000, "old"),
+                                      (now, "new")))) + "\n",
+        encoding="utf-8")
+    data = collect(since_s=now - 3600, events_root=tmp_path / "waves")
+    assert data["prs_opened"] == 1
+    assert data["pr_urls"] == ["https://example.invalid/pull/1"]
+    assert data["per_pr"]["tokens_per_pr"] == 1000
+
+
+def test_ten_digit_columns_do_not_run_together(ledger, tmp_path):
+    """A day of a large swarm sums to ten-digit token counts; the table
+    must still read as one figure per column."""
+    from delfin.agent.swarm.usage_report import collect, format_text
+    _write_request_row("big", model="m-Z", ttft_ms=10, total_ms=10,
+                       input_tokens=2_868_876_033,
+                       cached_tokens=2_822_601_600,
+                       output_tokens=49_374_294_123, tool_calls=1)
+    text = format_text(collect(since_s=time.time() - 3600,
+                               events_root=tmp_path / "waves"))
+    row = next(ln for ln in text.splitlines() if ln.startswith("m-Z"))
+    assert row.split()[1:5] == ["1", "2868876033", "49374294123",
+                                "2822601600"], row
+
+
+# -- the live hook: the streaming client writes the refusal row ---------
+
+def test_the_streaming_client_ledgers_a_refused_request(ledger, monkeypatch,
+                                                         tmp_path):
+    """Driven through OpenAIClient.stream_message with a faked create():
+    one timeout, then an answer. The refusal row is written by the
+    product's own except branch, not by the test."""
+    from tests.test_transient_retry import (APITimeoutError, _FakeRegistry,
+                                            _final_text)
+    from delfin.agent import mcp_client as M
+    from delfin.agent import model_capabilities as mc
+    import delfin.agent.api_client as A
+    caps = mc.ModelCapabilities(model="m", provider="ollama",
+                                context_window=200_000, supports_tools=True)
+    monkeypatch.setattr(mc, "resolve", lambda *a, **k: caps)
+    monkeypatch.setattr(M, "get_registry", lambda *a, **k: _FakeRegistry())
+    monkeypatch.setattr(A.time, "sleep", lambda *a, **k: None)
+    client = A.create_client(backend="api", provider="ollama",
+                             model="qwen2.5-coder:7b", cwd=str(tmp_path))
+    client.metrics_session = "live-1"
+    calls = {"n": 0}
+
+    def _create(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise APITimeoutError("upstream timed out")
+        return _final_text("done")
+
+    client.client.chat.completions.create = _create
+    list(client.stream_message("sys", [{"role": "user", "content": "go"}],
+                               max_tokens=100))
+    assert calls["n"] == 2
+    rows = tm.read_requests("live-1")
+    kinds = [r.get("purpose") for r in rows if r.get("purpose")]
+    assert kinds == ["retry_timeout"], kinds
+    assert [r["finish_reason"] for r in rows
+            if r.get("purpose")] == ["APITimeoutError"]
+
+
 # -- the product verb ----------------------------------------------------
 
 def test_the_swarm_usage_verb_reports_the_ledger(capsys, tmp_path,
                                                  monkeypatch):
     from delfin.agent import cli_swarm
+    from delfin.agent.swarm import wave
     monkeypatch.setattr(tm, "_DIR", tmp_path / "state")
     (tmp_path / "state").mkdir()
+    # The waves root is the test's own: no reader of the host's runs.
+    (tmp_path / "waves").mkdir()
+    monkeypatch.setattr(wave, "root", lambda: tmp_path / "waves")
     tm.record_request("v1", model="m-V", ttft_ms=10, total_ms=10,
                       input_tokens=7, output_tokens=1, tool_calls=0)
     rc = cli_swarm.main(["usage", "--since", "1h"])

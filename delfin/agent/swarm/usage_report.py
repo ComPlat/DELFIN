@@ -86,6 +86,9 @@ def read_usage_rows(*, since_s: float,
             t = _ts(row)
             if t and t < since_s:
                 continue
+            # The ledger row carries no session column: the file is the
+            # session (turn_metrics.requests_path).
+            row["_session"] = fp.name[:-len(".requests.jsonl")]
             out.append(row)
     out.sort(key=_ts)
     return out
@@ -147,6 +150,9 @@ def collect(*, since_s: float, events_root: Path | None = None,
 
     def bump(group: dict, row: dict) -> None:
         purpose = str(row.get("purpose") or "")
+        sid = str(row.get("_session") or "")
+        if sid:
+            group["sessions"].add(sid)
         if purpose in RETRY_KINDS:
             if purpose == "retry_rate_limited":
                 group["rate_limited"] += 1
@@ -171,9 +177,6 @@ def collect(*, since_s: float, events_root: Path | None = None,
             group["cached_tokens"] += _int(row, "cached_tokens")
             group["cached_reported"] += 1
         group["tool_calls"] += _int(row, "tool_calls")
-        sid = str(row.get("session_id") or "") or None
-        if sid:
-            group["sessions"].add(sid)
 
     for row in rows:
         model = str(row.get("model") or "") or "(unknown)"
@@ -195,7 +198,10 @@ def collect(*, since_s: float, events_root: Path | None = None,
 
     models = {k: finish(v) for k, v in by_model.items()}
     roles = {k: finish(v) for k, v in by_role.items()}
-    prs = opened_prs(events_root) if events_root is not None else []
+    # The denominator covers the same window as the numerator: PRs opened
+    # before the cutoff did not cost the tokens counted here.
+    prs = (opened_prs(events_root, since_s=since_s)
+           if events_root is not None else [])
     totals = finish(_new_group())
     for g in list(models.values()):
         for key in ("requests", "input_tokens", "output_tokens",
@@ -209,7 +215,10 @@ def collect(*, since_s: float, events_root: Path | None = None,
             totals["cached_reported"] += g["cached_reported"]
         totals["child_cpu_s"] += g["child_cpu_s"]
         totals["child_cpu_rows"] += g["child_cpu_rows"]
-        totals["sessions"] += g["sessions"]
+    # Distinct sessions over the window, not a sum over models: a session
+    # that used two models is one session.
+    totals["sessions"] = len({str(r.get("_session") or "") for r in rows}
+                             - {""})
     per_pr = None
     if prs:
         per_pr = {
@@ -239,8 +248,11 @@ def format_text(data: dict) -> str:
     def table(title: str, groups: dict, first_col: str) -> None:
         lines.append("")
         lines.append(title)
-        header = (f"{first_col:<26}{'req':>6}{'in_tok':>11}{'out_tok':>10}"
-                  f"{'cached':>9}{'tools':>7}{'429':>5}{'t/o':>5}"
+        # Widths fit a day of a 100-member swarm (ten-digit token sums);
+        # a wider figure still gets one leading space, so two columns
+        # never run together into one number.
+        header = (f"{first_col:<26}{'req':>7}{'in_tok':>14}{'out_tok':>12}"
+                  f"{'cached':>14}{'tools':>7}{'429':>5}{'t/o':>5}"
                   f"{'childCPU_s':>11}")
         lines.append(header)
         lines.append("-" * len(header))
@@ -252,8 +264,9 @@ def format_text(data: dict) -> str:
                       else str(g["cached_tokens"]))
             cpu = (f"{g['child_cpu_s']:.1f}" if g["child_cpu_rows"] else "-")
             lines.append(
-                f"{key[:26]:<26}{g['requests']:>6}{g['input_tokens']:>11}"
-                f"{g['output_tokens']:>10}{cached:>9}{g['tool_calls']:>7}"
+                f"{key[:26]:<26}{g['requests']:>7}{' ' + str(g['input_tokens']):>14}"
+                f"{' ' + str(g['output_tokens']):>12}{' ' + cached:>14}"
+                f"{g['tool_calls']:>7}"
                 f"{g['rate_limited']:>5}{g['timeouts']:>5}{cpu:>11}")
 
     table("Per model:", data["models"], "model")

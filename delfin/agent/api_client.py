@@ -33,7 +33,7 @@ from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
 from . import result_fence as _result_fence
-from . import safe_git
+from . import safe_git, usage as _usage
 # The shell deny list: one leaf module, read by every shell entry point.
 from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
@@ -35673,16 +35673,16 @@ class OpenAIClient(_BaseClient):
                     _gslot.first_byte_s = _round_ttft - _round_t0
             except Exception as _stream_exc:
                 if self._stop_was_requested():
-                    # The transport was cut on purpose (signal_stop): the
-                    # error is the stop arriving, not the provider failing,
-                    # and a retry would queue the request the user just
-                    # ended all over again.
+                    # The transport was cut on purpose (signal_stop): the error is the
+                    # stop arriving, not the provider failing, and a retry would queue
+                    # the request the user just ended all over again.
                     yield StreamEvent(type="notice", text=(
                         "\n⏹️ Stopped while waiting for the endpoint. "
                         "Nothing was produced; send a message to continue.\n"))
                     yield self._closing_delta(
                         _total_in, _total_out, _total_cached, "stopped")
                     return
+                _usage.record_stream_refusal(self, _stream_exc, _round_t0)
                 _quota = _quota_429_reset(str(_stream_exc), now=time.time())
                 if _quota is not None:
                     # A KIT hourly token-quota 429: the key is spent until
