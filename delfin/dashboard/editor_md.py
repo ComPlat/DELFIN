@@ -32,6 +32,7 @@ steps and never times them; the clock only paces frames to the screen.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -170,6 +171,8 @@ class MDPanel:
         self.friction.observe(lambda c: self._ask('friction',
                                                   float(c['new'])),
                               names='value')
+        self.grip.observe(lambda _c: self.running() and self._page_hand(True),
+                          names='value')
 
     def wire(self, **hooks: Any) -> None:
         """What MD acts on: *state*, *xyz*, *settings* (method, charge, uhf,
@@ -178,7 +181,8 @@ class MDPanel:
         box, drawn), *keep* (rows, what, said: a mark into the box as its own
         step), *settle* (after Stop), *pull* (the cap, Hartree/Bohr),
         *temperature* (the editor's T box, linked), *grip* (the editor's Grip
-        slider, linked), *shown* (called when the
+        slider, linked), *page_js* and *scope* (run a script on the page, for
+        the page's half of the hand), *shown* (called when the
         toggle comes or goes, so T/K follows it), *watch* (widgets whose
         change re-asks whether MD is possible), *hide* (the presses that leave
         the row while it runs)."""
@@ -327,6 +331,7 @@ class MDPanel:
         state['imd_run'], state['imd_stop'] = True, False
         self.run_id = h['claim']()
         self._set_button(True)
+        self._page_hand(True)
         self._hide(True)
         self.refresh()
         h['say'](f'MD at {self.kelvin.value:g} K, one step '
@@ -430,6 +435,7 @@ class MDPanel:
         h = self.hooks
         state = h['state']
         state['imd_run'], state['imd_stop'] = False, False
+        self._page_hand(False)
         self._set_button(False)
         self._hide(False)
         run = self.session
@@ -508,6 +514,24 @@ class MDPanel:
                 self.hooks['say'](NO_GRIP)
         run.ask('move', cursor)
 
+    def _page_hand(self, on: bool) -> None:
+        """Tell the page whether a drag is MD's hand: while it is, the page
+        draws the held atom where the dynamics has it (the frames) and the
+        cursor as a ghost on a dashed line to it; off (Stop) removes both."""
+        run_js, scope = self.hooks.get('page_js'), self.hooks.get('scope')
+        if run_js is None or scope is None:
+            return
+        api = 'window.__delfinSubmitManip'
+        run_js(f'if({api}&&{api}.setMdHand){api}.setMdHand('
+               f'{json.dumps(scope)},{"true" if on else "false"},'
+               f'{float(self.grip.value or 0.0)});')
+
+    def escape(self) -> None:
+        """Escape while MD runs: the hand is off at once, everything removed."""
+        if self.session is not None and self.held:
+            self.session.ask('escape')
+        self.held = []
+
     def let_go(self) -> None:
         """Mouse up while MD runs: the drive goes, the hand coasts off."""
         if self.held and self.session is not None:
@@ -525,6 +549,8 @@ class MDPanel:
                 return handler(change)
             if verb == 'gfnfree':
                 self.let_go()
+            elif verb == 'mdescape':
+                self.escape()
             elif verb not in ('gfngrab', 'grabbed', 'drivewheel'):
                 self.hooks['say']('Not while MD runs: press Stop first.')
             return None

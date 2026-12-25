@@ -4412,6 +4412,26 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         return state.pullShare;
     }
 
+    // MD's hand: the drag is a wish, the atom is drawn where the dynamics has
+    // it, the wish is the ghost on its dashed line.  Off takes it all away.
+    function setMdHand(scopeKey, on, share) {
+        var state = getState(scopeKey);
+        if (on) {
+            if (!state.mdHand) state.mdWas = [state.pullShare, state.pullMost];
+            state.mdHand = true; state.pullMost = 0;
+            state.pullShare = Math.max(0.01, Math.min(3, parseFloat(share) || 0));
+            return true;
+        }
+        if (!state.mdHand) return false;
+        var was = state.mdWas || [DEFAULT_PULL_SHARE, 0];
+        state.mdHand = false; state.pullShare = was[0]; state.pullMost = was[1];
+        state.ffPull = null; state.ffFading = null; state.drag = null;
+        drawPull(scopeKey);
+        var viewer = getViewer(scopeKey);
+        if (viewer) { try { viewer.render(); } catch (e) {} }
+        return true;
+    }
+
     // Whether the drive hand is the one in use.  While it is, the wheel ramps
     // the picked coordinate rather than zooming -- see the wheel handler.  The
     // kernel says so through this, the way it says the pull's strength through
@@ -5787,6 +5807,16 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         on(window, 'keydown', function(e) {
             if (e.key === 'Shift') { propagateShift(true); }
             var key = e.key || '';
+            if (key === 'Escape') {
+                // Escape lets go of MD's hand at once (the kernel's escape).
+                var md = window._submitManipStateByScope || {};
+                Object.keys(md).forEach(function(k) {
+                    if (!md[k] || !md[k].mdHand || !md[k].ffPull) return;
+                    md[k].ffPull = null; md[k].ffFading = null; md[k].drag = null;
+                    drawPull(k);
+                    pushCommandToPython(k, 'mdescape', 'hand');
+                });
+            }
             if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'Z') && !e.shiftKey) {
                 // Ctrl-Z belongs to whatever the user is typing in. Taking it
                 // globally meant that undoing a typo in the coordinate box
@@ -5983,6 +6013,7 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         setDragSensitivity: setDragSensitivity,
         setLiveHand: setLiveHand,
         setPullStrength: setPullStrength,
+        setMdHand: setMdHand,
         setDriveMode: setDriveMode,
         setFixedInternals: setFixedInternals,
         exchangeLigands: exchangeLigands,

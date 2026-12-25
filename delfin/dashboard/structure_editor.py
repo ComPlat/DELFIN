@@ -20800,7 +20800,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         claim=_claim_the_frame_run, stream=_stream_frames, remember=_remember,
         write=lambda text, run: _write_coords(text, drawn=True, run=run),
         keep=submit_map.hooks['keep'], temperature=submit_temperature, shown=_show_the_temperature,
-        grip=submit_pull_slider,
+        grip=submit_pull_slider, page_js=_run_manip_js, scope=submit_scope_id,
         settle=lambda: submit_auto_btn.value and _arm_gfn_optimise(),
         watch=(submit_ff_dd, coords_widget), hide=lambda: (
             submit_optimize_btn, submit_optimize_all_btn, submit_optts_btn,

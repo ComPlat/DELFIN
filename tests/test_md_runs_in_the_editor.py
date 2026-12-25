@@ -364,3 +364,59 @@ def test_check_step_needs_two_different_frames(editor):
     md.check.button.click()
     assert not md.check.records and not state.get('imdcheck_run')
     assert 'two different frames' in part.mol_status.value.split('<details')[0]
+
+
+def test_the_held_atom_is_drawn_where_the_log_has_it_and_escape_lets_go(editor):
+    """During a drag the frame the page draws carries the held atom at the
+    session's logged position (in the hand's frame); the page is told the
+    drag is MD's hand (atom drawn from the frames, cursor a ghost) and told
+    again at Stop that it is not; Escape takes the hand off."""
+    from delfin.dashboard import imd, imd_hand
+    part, state, box, calls = editor
+    md = part.submit_md
+    told, drawn = [], []
+    md.hooks['page_js'] = told.append
+    stream = md.hooks['stream']
+
+    def watch(run_id, path, follow=False):
+        run = md.session
+        if run.hand is not None and run.view is not None:
+            R, origin, w = run.view
+            drawn.append((run.step, np.array(path[-1]).reshape(-1, 3),
+                          R.copy(), origin.copy(), w.copy(),
+                          run.hand['ref'].copy(), list(run.hand['held'])))
+        return stream(run_id, path, follow=follow)
+    md.hooks['stream'] = watch
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    assert any('setMdHand(' in one and ',true,' in one for one in told)
+    _command(part, 'gfngrab', '10')
+    moved = np.array(json.loads(part.submit_gfn_frame.value)['frames'][-1]
+                     ).reshape(-1, 3)
+    for _ in range(6):
+        moved[10] += (0.0, 0.0, 0.15)
+        _drag(part, moved)
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+    assert _wait(lambda: len(drawn) >= 5)
+    run = md.session
+    for step, frame, R, origin, w, ref, held in list(drawn):
+        x = run.records[step - 1]['x']
+        R2, centroid, _kappa = imd_hand.fit(x, w, ref)
+        assert np.abs(R - R2).max() < 1e-12
+        logged = ((x - centroid) @ R2 + origin) * imd.BOHR
+        for i in held:
+            assert np.abs(frame[i] - logged[i]).max() <= 5.1e-5
+        # And it is not the cursor: the held atom lags behind the drag.
+    cursor = moved[10]
+    assert np.linalg.norm(drawn[-1][1][10] - cursor) > 1e-3
+    # Escape: the hand is off at once and says why.
+    _command(part, 'mdescape', 'hand')
+    assert _wait(lambda: md.session.hand is None)
+    gone = [e for one in md.session.records for e in one['events']
+            if e['kind'] == 'stop']
+    assert gone and gone[-1]['reason'] == 'escape'
+    told.clear()
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    assert any('setMdHand(' in one and ',false,' in one for one in told)
