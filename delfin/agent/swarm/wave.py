@@ -1590,6 +1590,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
         if not queue:
+            host_room.clear_held(run)          # a drained queue waits on nothing
             break
         running = [a for a in st["agents"].values() if member_alive(a)]
         launched = False
@@ -1599,9 +1600,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # read once before the loop would hold this start to the old number
         # until it gave up (review 2026-12-03).
         max_live = autoscale.live_cap(cfg)
-        # Ask the host once per pass, keeping the refusal sentence: a queue
-        # held here used to show in ``status`` as "queued" with empty marks
-        # while "load 707 on 384 cores" sat unread (2026-12-19 log).
+        # Once per pass, keeping the sentence for ``status`` (2026-12-19 log).
         room_ok, room_why = _room(cfg)
         # A queued resume holds a claim on the next free place OF ITS
         # PROVIDER: a fresh start of a queued task on that provider does not
@@ -1686,6 +1685,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                                    asked=move[0], started_on=move[1])
                         record(run, "started", pick["id"])
                         launched = True
+                if launched:      # the queue no longer waits on the host
+                    host_room.clear_held(run)
         if not wait:
             if not launched:
                 # Nothing started: the roster gate says WHICH task it refused
