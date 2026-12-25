@@ -431,3 +431,45 @@ def test_control_the_reused_scorers_produce_the_record_shape():
                          "content": "we decided to use PBE0 for the geometry"}])
     assert set(q) == set(category_names())
     assert all({"kept", "lost"} <= set(v) for v in q.values())
+
+
+# ---------------------------------------------------------------------------
+# the report reads what the REAL writer produces, not only hand-built rows
+# ---------------------------------------------------------------------------
+
+def test_a_record_written_by_record_compaction_is_read_by_the_report(
+        tmp_path, capsys, monkeypatch):
+    """Drives compaction_log.record_compaction into a tmp state root.
+
+    The planted-loss fixture above hand-builds the record dicts; this case
+    takes the record the product's own writer emits (compare_loss and
+    quality_report run inside record_compaction) and shows the report
+    reads the same pooled numbers out of it.
+    """
+    from delfin.agent import compaction_log as cl
+    state = tmp_path / "state"
+    monkeypatch.setattr(cl, "_LOG_DIR", state / "compaction_log")
+    line = cl.record_compaction(
+        "s1", kind="summary", tokens_before=90_000, tokens_after=20_000,
+        messages_compacted=6,
+        compacted_texts=[
+            "[Command results]\n$ pytest -q\ntests/a.py FAILED: "
+            "AssertionError\n1 failed\n",
+            "[Command results]\n$ cat a.py\nFile a.py edited\n",
+        ],
+        state_block="## Goals\n- ship\n", summary_text="summary here")
+    assert line, "record_compaction wrote nothing"
+    rec = json.loads(line)
+    planted_tests = rec["lost"]["tests"]["total"]
+    planted_tests_lost = rec["lost"]["tests"]["n_lost"]
+    assert planted_tests >= 1 and planted_tests_lost >= 1, rec["lost"]
+
+    logs = state / "compaction_log"
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--json")
+    m = data["loss"]["machine"]
+    assert m["tests"]["total"] == planted_tests
+    assert m["tests"]["n_lost"] == planted_tests_lost
+    assert m["tests"]["share"] == pytest.approx(
+        planted_tests_lost / planted_tests)
+    assert data["logs"]["records"] == 1
