@@ -159,8 +159,13 @@ def h_add_tasks(run: str, tasks: list) -> str:
 
 
 def h_watch(runs: list, timeout_s: float = 600, cursors: dict | None = None) -> str:
-    return _answer(wave.watch, list(runs or wave.runs()), timeout_s=min(float(timeout_s), 3600),
-                   cursors=cursors or {})
+    def watch():
+        for run in runs or ():           # an empty list means every run
+            run_gate.require_started(run)
+        return wave.watch(list(runs or wave.runs()),
+                          timeout_s=min(float(timeout_s), 3600),
+                          cursors=cursors or {})
+    return _answer(watch)
 
 
 def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
@@ -179,6 +184,7 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
     a second reason.
     """
     def resume():
+        run_gate.require_started(run)
         answer = wave.resume(run, member, note, fresh=fresh, wait_for_room=False,
                              after_stop=after_stop, ignore_caps=ignore_caps)
         if resume_refusal.is_refusal(answer):
@@ -214,6 +220,7 @@ def h_review(run: str, member: str) -> str:
     """What a member produced: its write-up, its commits and diff size
     against its base, how its last session ended, its real runs."""
     def review():
+        run_gate.require_started(run)
         st = wave.load_state(run)
         a = st["agents"].get(member)
         if a is None:
@@ -251,6 +258,7 @@ def h_log(run: str, member: str, tail: int = 80) -> str:
     """The member's recent steps: tool calls, notices, refusals and its
     text, newest last (redacted)."""
     def log():
+        run_gate.require_started(run)
         a = wave.load_state(run)["agents"].get(member)
         if a is None:
             raise wave.WaveError(f"{run}/{member} was never started")
@@ -289,7 +297,11 @@ def h_log(run: str, member: str, tail: int = 80) -> str:
 
 
 def h_friction(runs: list | None = None, top: int = 30) -> str:
-    return _answer(friction.report, list(runs) if runs else None, top=int(top))
+    def report():
+        for run in runs or ():           # an empty list means every run
+            run_gate.require_started(run)
+        return friction.report(list(runs) if runs else None, top=int(top))
+    return _answer(report)
 
 
 def h_capacity() -> str:

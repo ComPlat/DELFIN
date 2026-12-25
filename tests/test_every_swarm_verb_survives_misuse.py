@@ -499,6 +499,24 @@ def test_the_mcp_tools_refuse_a_run_that_was_never_started(tmp_path):
     assert after == before, "a refused MCP call created state"
 
 
+def test_the_mcp_readers_of_one_run_leave_no_stray_run_directory(tmp_path):
+    """review, log, resume, watch and friction on a run never started:
+    refused with the same reason, and no ``<root>/nosuch`` with lock or
+    cursor files left behind (measured before the gate: .state.lock,
+    .observe.lock and .observed.json)."""
+    from delfin.agent.swarm import mcp_server as MS
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        answers = {"review": MS.h_review("nosuch", "m"),
+                   "log": MS.h_log("nosuch", "m"),
+                   "resume": MS.h_resume("nosuch", "m"),
+                   "watch": MS.h_watch(["nosuch"], timeout_s=1),
+                   "friction": MS.h_friction(["nosuch"])}
+        stray = (rig.waves / "nosuch").exists()
+    for name, out in answers.items():
+        assert "no run 'nosuch'" in json.loads(out).get("error", ""), (name, out)
+    assert not stray, "a refused MCP reader created the run's directory"
+
+
 def test_the_mcp_add_refuses_a_closed_run_and_takes_a_finished_one(tmp_path):
     from delfin.agent.swarm import mcp_server as MS
     task = [{"id": "late", "brief": "more", "base": "main"}]

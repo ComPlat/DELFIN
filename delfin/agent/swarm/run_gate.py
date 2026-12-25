@@ -1,10 +1,14 @@
 """Whether a wave verb may act on the run it names: one rule, both doors.
 
-The CLI (``delfin-agent swarm wave ...``) and the MCP tools (``wave_status``,
-``wave_add_tasks``, ...) reach the same ``mcp_server.h_*`` handlers, and the
-CLI's boundary (``cli_swarm_guard``) asks the same two questions before a
-handler takes the run's state lock. Both ask them HERE, so the two doors
-cannot answer one misuse differently.
+The MCP handlers that name a run -- ``h_status``, ``h_stop``,
+``h_priority``, ``h_add_tasks``, ``h_watch``, ``h_friction``, ``h_review``,
+``h_log`` and ``h_resume`` -- ask these questions before they read state, and
+the CLI reaches the same handlers. The CLI's boundary (``cli_swarm_guard``)
+asks them as well before a handler takes the run's state lock, for its verbs
+that do not go through an ``h_*`` handler (``land``, ``land-test``,
+``land-check``, ``land-pcov``). A library caller of ``swarm.wave`` is not
+gated: ``wave.load_state`` keeps reading a missing state as an empty run for
+the recovery paths that need it.
 
 Kept out of ``wave.py``, which sits at its size ceiling; ``wave.run_dir``
 and ``wave.land_closed`` stay the one source of the id grammar and of the
