@@ -226,3 +226,31 @@ def test_the_golden_really_exercises_the_moved_collapse(tmp_path):
     assert "the store holds an older note on this subject" in rendered
     assert "feedback_test-repeats-old.md" in rendered
     assert "run the tests twice before you believe a timing." not in rendered
+
+
+def test_a_partial_match_note_survives_the_relevance_floor(tmp_path):
+    """Control (green on both trees): the moved constant's value is what keeps
+    a note scoring ~0.4 of the best one.  Floor 0.1 keeps it; a floor pushed
+    near 1.0 drops it.  Kills the mutant that swaps the constant."""
+    from delfin.agent import prompt_loader as pl
+
+    mem = tmp_path / "memory"
+    mem.mkdir()
+    (mem / "MEMORY.md").write_text(
+        "# Project Memory\n\n- [A](a.md)\n- [B](b.md)\n- [C](c.md)\n",
+        encoding="utf-8")
+    (mem / "a.md").write_text(
+        "configure the virtualenv for the quantum package with these exact "
+        "dependencies", encoding="utf-8")
+    (mem / "b.md").write_text(
+        "virtualenv quantum package notes from last week", encoding="utf-8")
+    (mem / "c.md").write_text(
+        "cooking recipe for bread with flour and water", encoding="utf-8")
+    out = pl.PromptLoader(tmp_path)._load_external_memory_context(
+        memory_root=mem,
+        task_text="how do I configure the virtualenv for the quantum package")
+    assert pl._RELATIVE_RELEVANCE_FLOOR == 0.1
+    assert "notes from last week" in out, (
+        "the partial-match note was dropped; the relevance floor no longer "
+        "admits what the ranking kept")
+    assert "bread" not in out
