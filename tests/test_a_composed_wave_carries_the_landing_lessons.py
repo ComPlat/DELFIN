@@ -269,3 +269,17 @@ def test_the_composed_shape_is_still_the_shape_every_wave_had():
     with pytest.raises(Exception, match="not independent"):
         compose.compose("w", list(_PK), arms=[_M["ds"]], integrator=_M["ds"],
                         lander=_M["ds"], reviewer=_M["ds"], fixer=_M["ds"])
+
+
+def test_a_same_family_alias_reviewer_is_refused_with_no_endpoint_to_ask(monkeypatch):
+    """Compose refuses on the table family alone. alias-large and alias-code
+    are both qwen; with no endpoint vouching (the landing check's "unknown"),
+    the pair must still be refused -- a missing listing never admits one."""
+    from delfin.agent.swarm import roster
+    monkeypatch.setattr(roster, "endpoint_for", lambda provider: "", raising=False)
+    monkeypatch.setattr(roster, "_listing", lambda provider, fetched: [], raising=False)
+    large = {"provider": "blablador", "model": "alias-large"}
+    code = {"provider": "blablador", "model": "alias-code"}
+    with pytest.raises(compose.wave.WaveError, match="lander's family"):
+        compose.compose("w1", list(_PK), arms=[_M["ds"]], integrator=_M["ds"],
+                        lander=large, reviewer=code, fixer=_M["ds"], base="origin/main")
