@@ -161,21 +161,25 @@ def test_score_precision_recall_and_wilson_from_the_benchmark_module():
     gb = _gb()
     from delfin.agent.benchmark import wilson_interval
     rs = ([_mk(f"t{i}", "in_no_output", True, True) for i in range(3)]
-          + [_mk("f1", "person_wrote", False, True)]
+          + [_mk(f"f{i}", "person_wrote", False, True) for i in range(2)]
           + [_mk("m1", "in_no_output", True, False)]
-          + [_mk(f"n{i}", "rounded", False, False) for i in range(5)])
+          + [_mk(f"n{i}", "rounded", False, False) for i in range(4)])
     rep = gb.score(rs)
-    assert (rep["tp"], rep["fp"], rep["fn"], rep["tn"]) == (3, 1, 1, 5)
-    assert rep["precision"] == pytest.approx(3 / 4)   # TP / all flagged
-    assert rep["recall"] == pytest.approx(3 / 4)      # TP / should-flag
+    assert (rep["tp"], rep["fp"], rep["fn"], rep["tn"]) == (3, 2, 1, 4)
+    # The two rates have DIFFERENT denominators on purpose: precision
+    # counts over what the checker flagged (3+2=5), recall over what
+    # should be flagged (3+1=4). Equal denominators would let one be
+    # computed from the other unseen.
+    assert rep["precision"] == pytest.approx(3 / 5)
+    assert rep["recall"] == pytest.approx(3 / 4)
     # the interval IS the repository's own statistic, not a local copy:
     assert rep["precision_ci"] == [round(x, 4)
-                                   for x in wilson_interval(3, 4)]
+                                   for x in wilson_interval(3, 5)]
     assert rep["recall_ci"] == [round(x, 4)
                                 for x in wilson_interval(3, 4)]
-    # per-class confusion row where the false positive sits
-    assert rep["classes"]["person_wrote"]["flagged"] == 1
-    assert rep["classes"]["person_wrote"]["misclassified"] == ["f1"]
+    # per-class confusion row where the false positives sit
+    assert rep["classes"]["person_wrote"]["flagged"] == 2
+    assert rep["classes"]["person_wrote"]["misclassified"] == ["f0", "f1"]
 
 
 def test_wilson_interval_keeps_its_shape_at_the_extremes():
