@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from delfin import cli_fukui
 from delfin.utils import resolve_level_of_theory, search_transition_metals
 from delfin.xyz_io import read_and_modify_file_1
@@ -92,15 +94,19 @@ def _run_fukui(workdir: Path, control: str, coords: str) -> dict:
 
 
 def _classic_initial(workdir: Path, control: str, coords: str) -> str:
-    """initial.inp as the classic pipeline writes it for the same input."""
-    from delfin.config import parse_control_text
+    """initial.inp as the classic pipeline writes it for the same input.
+
+    The CONTROL is read as a run reads it: a missing relativity line (and
+    *_rel key) is the template's, as read_control_file fills it.
+    """
+    from delfin.config import parse_control_text, with_template_relativity
 
     classic = workdir / "classic"
     classic.mkdir()
     (classic / "CONTROL.txt").write_text(control, encoding="utf-8")
     start = classic / "start.txt"
     start.write_text(coords + "\n", encoding="utf-8")
-    config = parse_control_text(control, keep_steps_literal=True)
+    config = with_template_relativity(parse_control_text(control, keep_steps_literal=True))
     config.setdefault("maxcore", 1000)
     config.setdefault("PAL", 2)
     metals = search_transition_metals(str(start))
@@ -147,6 +153,19 @@ def test_first_sphere_follows_control_like_classic(tmp_path):
     classic = _geometry_block(_classic_initial(tmp_path, control, _CU_AMMINE))
     tagged = [ln.split()[0] for ln in classic if "NewGTO" in ln]
     assert tagged == ["Cu", "N", "N", "N", "N"]
+    for name, inp in inputs.items():
+        assert _geometry_block(inp) == classic, name
+
+
+@pytest.mark.parametrize("relativity", ["", "relativity=ZORA\n", "relativity=DKH\n", "relativity=none\n"])
+def test_the_first_sphere_of_a_3d_metal_does_not_depend_on_relativity(tmp_path, relativity):
+    # a 3d-only system is written without a Hamiltonian whatever relativity
+    # says, so its first sphere follows CONTROL in classic and in Fukui alike
+    control = _CU_CONTROL + relativity + "first_coordination_sphere_metal_basisset=yes\n"
+    inputs = _run_fukui(tmp_path, control, _CU_AMMINE)
+    classic = _geometry_block(_classic_initial(tmp_path, control, _CU_AMMINE))
+    assert [ln.split()[0] for ln in classic if "NewGTO" in ln] == ["Cu", "N", "N", "N", "N"]
+    assert all(ln.endswith('NewGTO "def2-TZVP" end') for ln in classic if "NewGTO" in ln)
     for name, inp in inputs.items():
         assert _geometry_block(inp) == classic, name
 

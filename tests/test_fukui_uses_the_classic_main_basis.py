@@ -132,13 +132,24 @@ _REL_KEYS = {
 # (relativity token, main basis, aux basis). Pins the expectation so the
 # comparison below cannot pass because both sides went wrong together.
 # A 3d-only system stays non-relativistic whatever CONTROL says; a 4d/5d/4f
-# metal (alone or next to a 3d one) takes the *_rel keys. With
-# relativity=none the classic policy still picks main_basisset_rel by metal
-# class (no relativity token): a pre-existing classic rule, matched here.
+# metal (alone or next to a 3d one) takes the *_rel keys under ZORA/DKH.
+# With relativity=none it takes main_basisset, metal_basisset and aux_jk,
+# with the def2-ECP on its atom line (utils.relativity_none_uses_def2_ecp).
 _HEAVY_LEVEL = {
     "ZORA": ("ZORA", "ZORA-def2-SVP", "SARC/J"),
     "DKH": ("DKH", "DKH-def2-SVP", "SARC/J"),
-    "none": ("", "ZORA-def2-SVP", "SARC/J"),
+    "none": ("", "def2-SVP", "def2/J"),
+}
+
+# The tag each metal's atom line carries under relativity=none: def2-TZVP,
+# and the def2-ECP only on a metal that has one (Ru, Pt, Eu; not Fe or Cu).
+_ECP = 'NewGTO "def2-TZVP" end   NewECP "def2-ECP" end'
+_NONE_METAL_TAGS = {
+    "Cu": {"Cu": 'NewGTO "def2-TZVP" end'},
+    "Ru": {"Ru": _ECP},
+    "Pt": {"Pt": _ECP},
+    "Eu": {"Eu": _ECP},
+    "FeRu": {"Fe": 'NewGTO "def2-TZVP" end', "Ru": _ECP},
 }
 _EXPECTED = {
     (name, rel): ("", "def2-SVP", "def2/J") if name == "Cu" else _HEAVY_LEVEL[rel]
@@ -248,13 +259,47 @@ def test_every_fukui_input_has_the_classic_level_of_theory(tmp_path, metal, rel)
     classic = _bang(_classic_initial(tmp_path / "classic", control, coords))
     assert _bang_level(classic) == _EXPECTED[(metal, rel)]
 
+    classic_tags = _atom_tags(_classic_initial(tmp_path / "classic_tags", control, coords))
+    if rel == "none":
+        assert {el: tag for el, tag in classic_tags if tag} == _NONE_METAL_TAGS[metal]
+
     inputs = _run_main(tmp_path / "fukui", control, coords)
     # the pre-OPT is an initial.inp: the whole bang line is the classic one
     assert _bang(inputs["pre-OPT"]) == classic
+    for name in ("pre-OPT", *_STATES):
+        # every atom carries the classic per-atom basis, def2-ECP included
+        assert _atom_tags(inputs[name]) == classic_tags, name
     for name in _STATES:
         bang = _bang(inputs[name])
         assert _bang_level(bang) == _EXPECTED[(metal, rel)], name
         assert _level_tokens(bang) == _level_tokens(classic), name
+
+
+def _atom_tags(inp_text: str) -> list:
+    """(element, per-atom basis tag) of every atom line of the geometry."""
+    lines = inp_text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("* xyz"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "*")
+    return [(ln.split()[0], ("NewGTO" + ln.split("NewGTO", 1)[1]).strip() if "NewGTO" in ln else "")
+            for ln in lines[start + 1:end]]
+
+
+def test_fukui_under_none_on_pd_writes_def2_with_the_ecp_and_the_note(tmp_path, caplog):
+    from delfin import utils
+
+    utils._RELATIVITY_NOTES_LOGGED.clear()
+    caplog.set_level(logging.INFO)
+    pd = _RU.replace("Ru ", "Pd ")
+    inputs = _run_main(tmp_path / "fukui", _control(2, 1, "none"), pd)
+    for name, inp in inputs.items():
+        assert _bang_level(_bang(inp)) == ("", "def2-SVP", "def2/J"), name
+        assert _atom_tags(inp)[0] == ("Pd", _ECP), name
+        assert "ZORA" not in inp and "SARC" not in inp, name
+    notes = [r.getMessage() for r in caplog.records if "relativity=none" in r.getMessage()]
+    assert any("def2-ECP" in n and "Pd" in n for n in notes), notes
+    settings = _result(tmp_path / "fukui")["orca_settings"]
+    assert (settings["basis"], settings["metal_basis"], settings["relativity"]) == \
+        ("def2-SVP", "def2-TZVP", "")
 
 
 @pytest.mark.parametrize("metal", ["Ru", "Pt", "Eu", "FeRu"])
