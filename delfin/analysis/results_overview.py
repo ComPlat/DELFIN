@@ -2407,30 +2407,24 @@ def _parse_orca_inp_xyz(path: str):
 def orca_inp_charge(path: str) -> Optional[int]:
     """The charge declared by an ORCA input's ``* xyz <charge> <mult>``.
 
-    ``None`` when the file has no such block or the token does not parse as
-    a whole integer. This is the KNOWN charge of the structure -- the number
-    the calculation was actually run at -- and it is what the structure
-    export must use. Guessing the charge from a SMILES ("the spelling with
-    the fewest brackets") is a different number whenever the complex is not
-    neutral, and it silently changes the molecule.
+    ``None`` when the file has no such block. This is the KNOWN charge of the
+    structure -- the number the calculation was actually run at -- and it is
+    what the structure export must use. Guessing the charge from a SMILES
+    ("the spelling with the fewest brackets") is a different number whenever
+    the complex is not neutral, and it silently changes the molecule.
+
+    The header itself is read by :func:`delfin.orca_read.coord_header_text`,
+    so ``*xyz`` and ``* xyzfile c m geom.xyz`` answer here like ``* xyz c m``.
     """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+            text = fh.read()
     except OSError:
         return None
-    for line in lines:
-        stripped = line.strip()
-        if not (stripped.startswith("*") and "xyz" in stripped):
-            continue
-        for tok in stripped.split()[1:]:
-            if tok.lower() in ("xyz", "xyzfile"):
-                continue
-            try:
-                return int(tok)
-            except ValueError:
-                return None
-    return None
+    from delfin.orca_read import coord_header_text
+
+    header = coord_header_text(text)
+    return header[0] if header else None
 
 
 def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
