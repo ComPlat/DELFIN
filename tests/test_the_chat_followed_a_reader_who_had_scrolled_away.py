@@ -33,6 +33,12 @@ def _module_source() -> str:
     return _TAB_AGENT.read_text(encoding="utf-8")
 
 
+def _page_source() -> str:
+    """The tab module and its stylesheet module (agent_tab/style.py), as text."""
+    return _module_source() + (_TAB_AGENT.parent / "agent_tab" / "style.py"
+                               ).read_text(encoding="utf-8")
+
+
 def _chat_scroll_js() -> str:
     """The startup script the agent tab hands the browser.
 
@@ -98,7 +104,7 @@ def test_no_render_path_forces_the_scroll():
 
 
 def test_the_jump_control_is_emitted():
-    src = _module_source()
+    src = _page_source()
     assert 'class="delfin-chat-jump"' in src, (
         "the chat is rendered without a way back to the newest output")
     assert "window.__delfinChatToBottom(this)" in src, (
@@ -531,7 +537,7 @@ def test_the_scrollport_is_the_element_that_survives_an_update():
     assertions in this file passed both before and after the fix. The
     distinguishing property is WHICH element scrolls, and that is here.
     """
-    src = _module_source()
+    src = _page_source()
 
     host = src[src.index(".delfin-agent-chat-host {"):]
     host = host[:host.index("}")]

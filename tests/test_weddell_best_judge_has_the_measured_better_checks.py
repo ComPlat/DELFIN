@@ -1,11 +1,12 @@
 """The best WEDDELL judge is the paper's judge plus the checks measured better since.
 
 ``best_2026_12`` (delfin/weddell/configs/best_2026_12.env) is ``paper_2026`` and
-exactly four switches more: the d-electron count against the CN4 polyhedron
+exactly five switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
-(``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do not
-depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+(``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do not
+depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``) and the readings a chemist
+makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``).
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
 tool run it.  The two checks measured NOT better stay out of it.  The package
 defaults stay off: an unconfigured run is the paper's judge.
@@ -18,7 +19,8 @@ import os
 from delfin.common import weddell_judge as wj
 
 _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
-          "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1"}
+          "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
+          "WEDDELL2_FALSEALARM2": "1"}
 
 
 def test_best_config_names_best_2026_12():
@@ -27,7 +29,7 @@ def test_best_config_names_best_2026_12():
     assert "best_2026_12" in wj.CONFIGS
 
 
-def test_best_2026_12_is_paper_2026_plus_exactly_the_four_measured_switches():
+def test_best_2026_12_is_paper_2026_plus_exactly_the_five_measured_switches():
     paper = wj.config_env("paper_2026")
     best = wj.config_env("best_2026_12")
     assert best == {**paper, **_ADDED}
@@ -53,6 +55,8 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
         import delfin.manta._bond_decollapse as bd
         assert not bd._bond_graph_memo_on()
         assert os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") != "1"
+        from delfin.weddell.detectors import falsealarm2 as FA2
+        assert not FA2.fa2_on()
     finally:
         importlib.reload(FV)
 
