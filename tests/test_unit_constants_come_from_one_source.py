@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -308,9 +309,16 @@ def test_no_dashboard_module_open_codes_the_bohr_radius():
 #  to delete the xfail)
 # ---------------------------------------------------------------------------
 
-# Not strict: the viewer PR (#1363) routes this constant; once both are on
-# main this marker goes and the assertion stands alone.
-@pytest.mark.xfail(reason=VIEWER_HANDOFF, strict=False)
+# The viewer PR (#1363) routes this constant. The marker applies only while
+# structure_editor.py still writes its own value, so it stays strict on both
+# sides of that merge; once the routing is on main the marker can go.
+_SE_ROUTED = re.search(
+    r"^_HARTREE_TO_KCAL\s*=\s*(?:units\.)?HARTREE_TO_KCAL_MOL\b",
+    (ROOT / "delfin" / "dashboard" / "structure_editor.py").read_text(encoding="utf-8"),
+    re.MULTILINE) is not None
+
+
+@pytest.mark.xfail(not _SE_ROUTED, reason=VIEWER_HANDOFF, strict=True)
 def test_structure_editor_kcal_constant_is_the_units_object():
     """delfin/dashboard/structure_editor.py:118 (CLAIMED, ops/claims)."""
     se = importlib.import_module("delfin.dashboard.structure_editor")
