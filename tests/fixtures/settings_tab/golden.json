@@ -1,0 +1,5211 @@
+{
+ "configured": {
+  "controls": {
+   "_ros_enabled": {
+    "disabled": false,
+    "display": "",
+    "label": "Approve these command forms by rule",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[gh_version]": {
+    "disabled": false,
+    "display": "",
+    "label": "gh --version / gh version",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_apply_check]": {
+    "disabled": false,
+    "display": "",
+    "label": "git apply --check <path>",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_hash_object]": {
+    "disabled": false,
+    "display": "",
+    "label": "git hash-object <path>",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_switch_pr]": {
+    "disabled": false,
+    "display": "",
+    "label": "git switch -c pr/<name> origin/main",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "agent_backend_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Backend:",
+    "options": [
+     "CLI - Anthropic CLI (uses your subscription, no key needed)",
+     "API - Anthropic API (pay-per-token, needs key)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "agent_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save Agent Settings",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "agentopt_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save agent extras",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "analysis_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "archive_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/archive",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "automem_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Auto-memory enabled (one small LLM call per session)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "automem_maxfacts_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Max facts",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "automem_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model for distillation (empty = cheap tier)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "backend_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto",
+     "Local",
+     "SLURM"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "bug_archive_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "local path (empty = ~/.delfin/agent_bugs)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "bug_upload_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Bug upload",
+    "options": [
+     "ask for each report (default)",
+     "never upload",
+     "always upload, also unattended"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "calc_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/calc",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "check_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Check tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "Run each tool on a molecule whose answer is known, and say which ones answered correctly",
+    "type": "Button"
+   },
+   "classifier_broad_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Also judge auto-allowed commands and auto-accepted edits in every mode (one model round trip per action)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "classifier_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Action classifier enabled (model-based second opinion)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "classifier_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model (default kit.deepseek-v4-flash)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "classifier_rules_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "One per line, e.g.:\nnever allow: git push origin main\nalways allow: git push origin my-topic-branch",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "csp_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "csp_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional csp_tools root override",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "detect_local_resources_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Detect local resources",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "detected_orca_dropdown": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH",
+     "ORCA 6.1.1 [System]",
+     "ORCA 6.0.1 [System]",
+     "ORCA (orca) [External, configured]"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "diag_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Run diagnosis",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "Read-only: reports what is missing and what would fix it",
+    "type": "Button"
+   },
+   "evalloop_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Eval loop enabled (LLM-free analysis pass)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "evalloop_window_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Window",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "full_install_bwunicluster_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Full install",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "global_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "global_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "host_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Host or IP",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "host_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Host or IP",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "install_analysis_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install analysis_tools",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_crest_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "crest",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_csp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install csp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_dftbplus_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "dftb+",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_gxtb_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "g-xtb",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_micromamba_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install micromamba",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_mlp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install mlp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_mopac_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "mopac",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_std2_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "std2",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_stda_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "xtb4stda",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_xtb_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "xtb",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "jobmon_diag_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Auto-diagnose failures (costs tokens)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "jobmon_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Job monitoring enabled",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "jobmon_interval_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Interval (s)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "jobmon_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model for diagnosis (empty = agent default)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "jobmon_provider_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Provider",
+    "options": [
+     "Agent default",
+     "KIT Toolbox",
+     "Anthropic",
+     "OpenAI",
+     "Helmholtz Blablador",
+     "Ollama"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "jobmon_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save monitoring",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "jobmon_webhook_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "https://… (optional: Slack/Teams/Telegram Webhook)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "key_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Store key",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "key_name": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "KIT_TOOLBOX_API_KEY",
+     "OPENAI_API_KEY",
+     "ANTHROPIC_API_KEY",
+     "BLABLADOR_API_KEY",
+     "CHEMOTION_API_TOKEN"
+    ],
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "key_value": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the key (not shown, not stored in history)",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "local_live_cpu_target_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedFloatText"
+   },
+   "local_live_load_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow live-load queue bypass",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "local_live_min_ram_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_max_cores_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_max_ram_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional local ORCA override",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "local_oversubscribe_factor_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedFloatText"
+   },
+   "local_oversubscribe_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow local queue oversubscription (cores/RAM)",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "max_action_rounds_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Action rounds",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "max_tool_rounds_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Tool rounds",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "memory_key_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Memory key",
+    "options": [
+     "this checkout (default)",
+     "this repository (all clones)"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "mlp_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "mlp_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional mlp_tools root override",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "office_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/office",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "path_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Remote target folder",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "path_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Remote target folder",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "pip_install_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "pip install -e .",
+    "placeholder": "",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "pip_install_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "port_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "prepare_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Prepare qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "qm_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "qm_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional qm_tools root override",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "rebuild_venv_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Rebuild .venv",
+    "placeholder": "",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_ai_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh AI status",
+    "placeholder": "",
+    "section": "Tool Installation > AI/ML Tools (Foundation Models, Generative, Retrosynthesis, ADMET)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_analysis_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh status",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_csp_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh CSP status",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_mlp_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh MLP status",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_qm_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh QM status",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "reload_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Reload",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "remote_archive_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Enabled",
+    "placeholder": "",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "repair_all_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Repair all tools",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "Check every installed tool and put right what does not work",
+    "type": "Button"
+   },
+   "repair_apply_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Apply this fix",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "repair_pick": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "run the diagnosis first"
+    ],
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "repair_show_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "What would it do?",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "repair_tools_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Repair",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "Put right what the check found, one tool at a time",
+    "type": "Button"
+   },
+   "role_model_dropdowns[builder_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[critic_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[dashboard_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[reviewer_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[runtime_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[session_manager]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[solo_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[test_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "save_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Save Settings",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "scan_orca_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan ORCA",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "setup_bwunicluster_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Setup cluster",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "show_sensitive_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Show Values",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "ToggleButton"
+   },
+   "slurm_mem_headroom_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Headroom",
+    "placeholder": "",
+    "section": "Scheduling (SLURM memory headroom)",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "slurm_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional SLURM ORCA override",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "slurm_profile_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional site profile label",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "slurm_templates_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional submit template directory",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "subagent_calls_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Tool calls",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "subagent_tokens_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Out tokens",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "subagent_wall_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Wall s",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "tool_binary_inputs[anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[c2anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[censo]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[crest]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[dftb+]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[gaussian]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[nmrplot]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[std2]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[turbomole]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[xtb4stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[xtb]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_detected_dropdowns[anmr]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[c2anmr]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[censo]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[crest]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[dftb+]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[gaussian]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[nmrplot]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[std2]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[stda]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[turbomole]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[xtb4stda]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[xtb]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH",
+     "xTB (xtb) [External, configured]"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_install_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > AI/ML Tools (Foundation Models, Generative, Retrosynthesis, ADMET)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "tool_scan_buttons[anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[c2anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[censo]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[crest]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[dftb+]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[gaussian]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[nmrplot]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[std2]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[turbomole]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[xtb4stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[xtb]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_all_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update all tools",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "Fetch every installed tool again: QM programs, analysis, ML and AI packages, Ketcher",
+    "type": "Button"
+   },
+   "update_analysis_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update analysis_tools",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_csp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update csp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_mlp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update mlp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "user_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Remote user",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "user_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Remote user",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "validate_runtime_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Validate Setup",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "viewer_ambient_occlusion_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Additional depth shading (ambient occlusion)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_atom_scale_slider": {
+    "disabled": true,
+    "display": "",
+    "label": "Atom size (× vdW)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "viewer_bond_radius_slider": {
+    "disabled": false,
+    "display": "",
+    "label": "Bond radius (Å)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "viewer_depth_fog_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Fade background atoms (depth fog)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Enable 3D viewer",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_multiple_bonds_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Show multiple bonds (MOL/SDF with bond order only)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_quality_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "Quality:",
+    "options": [
+     "Low (older PCs, softer image)",
+     "Medium (antialiasing)",
+     "High (maximum detail)"
+    ],
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "viewer_representation_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "Model:",
+    "options": [
+     "Ball-and-stick",
+     "Stick",
+     "Space-filling spheres",
+     "Wireframe"
+    ],
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Claude Code access|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Claude Code access|Checkbox|Allow Claude Code to use my DELFIN agent#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow Claude Code to use my DELFIN agent",
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Claude Code access|Dropdown|At most#1": {
+    "disabled": false,
+    "display": "",
+    "label": "At most",
+    "options": [
+     "Plan only (reads, proposes, changes nothing)",
+     "Ask before changes (default)",
+     "Edit files in the working folder without asking",
+     "Ask nothing inside the working folder (agent box only)"
+    ],
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Claude Code access|Text|Working folder#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Working folder",
+    "placeholder": "​",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~DELFIN Agent|Button|Add#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Add",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Check this host#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Check this host",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Forget everything#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Forget everything",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Forget this#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Forget this",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Refresh#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Dropdown|Entry:#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Entry:",
+    "options": [],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~DELFIN Agent|Text|#1": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "e.g. I am a computational chemist",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Button|Test connection#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Test connection",
+    "placeholder": "",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Text|ELN address#1": {
+    "disabled": false,
+    "display": "",
+    "label": "ELN address",
+    "placeholder": "https://eln.example.org (copied from the browser is fine)",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~Tool Installation > Tools: versions and updates|Button|Check for newer releases#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Check for newer releases",
+    "placeholder": "",
+    "section": "Tool Installation > Tools: versions and updates",
+    "shown": true,
+    "tooltip": "Asks PyPI; reports only, installs nothing",
+    "type": "Button"
+   },
+   "~Tool Installation > Tools: versions and updates|Button|Update all#1": {
+    "disabled": true,
+    "display": "",
+    "label": "Update all",
+    "placeholder": "",
+    "section": "Tool Installation > Tools: versions and updates",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Brave key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Brave key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Google engine ID#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Google engine ID",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Google key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Google key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Tavily key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Tavily key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Test search#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Test search",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Checkbox|Deeper search: the engine's deeper mode, and Europe PMC and arXiv beside it (slower)#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Deeper search: the engine's deeper mode, and Europe PMC and arXiv beside it (slower)",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Web search|Checkbox|Keyless metasearch (DDGS: Bing, Brave, DuckDuckGo, Mojeek, Wikipedia)#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Keyless metasearch (DDGS: Bing, Brave, DuckDuckGo, Mojeek, Wikipedia)",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Web search|Dropdown|Search engine#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Search engine",
+    "options": [
+     "Automatic (first one set up)",
+     "Tavily (free key)",
+     "Brave Search (key)",
+     "SearXNG (own instance)",
+     "DDGS (no key, optional package)",
+     "Google Custom Search (ends 2027-01-01)",
+     "DELFIN's own reader only"
+    ],
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Web search|Password|#1": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Tavily key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#2": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Brave key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#3": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Google key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#4": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Google engine ID (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Text|SearXNG#1": {
+    "disabled": false,
+    "display": "",
+    "label": "SearXNG",
+    "placeholder": "https://searx.example.org",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   }
+  },
+  "dirty": {
+   "_ros_enabled": false,
+   "_ros_shape_checks[gh_version]": false,
+   "_ros_shape_checks[git_apply_check]": false,
+   "_ros_shape_checks[git_hash_object]": false,
+   "_ros_shape_checks[git_switch_pr]": false,
+   "agent_backend_input": false,
+   "archive_path_input": true,
+   "automem_enabled_toggle": true,
+   "automem_maxfacts_input": true,
+   "automem_model_input": true,
+   "backend_dropdown": true,
+   "bug_archive_input": true,
+   "bug_upload_input": true,
+   "calc_path_input": true,
+   "classifier_broad_toggle": false,
+   "classifier_enabled_toggle": false,
+   "classifier_model_input": false,
+   "classifier_rules_input": false,
+   "csp_tools_root_input": true,
+   "evalloop_enabled_toggle": true,
+   "evalloop_window_input": true,
+   "global_orca_input": {
+    "enabled": true,
+    "observer_raised": "TraitError"
+   },
+   "host_hidden": true,
+   "host_visible": true,
+   "jobmon_diag_toggle": true,
+   "jobmon_enabled_toggle": true,
+   "jobmon_interval_input": true,
+   "jobmon_model_input": true,
+   "jobmon_provider_input": true,
+   "jobmon_webhook_input": true,
+   "local_live_cpu_target_input": true,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": true,
+   "local_max_cores_input": true,
+   "local_max_ram_input": true,
+   "local_orca_input": true,
+   "local_oversubscribe_factor_input": true,
+   "local_oversubscribe_toggle": true,
+   "max_action_rounds_input": false,
+   "max_tool_rounds_input": false,
+   "memory_key_input": false,
+   "mlp_tools_root_input": true,
+   "office_path_input": true,
+   "path_hidden": true,
+   "path_visible": true,
+   "port_input": true,
+   "qm_tools_root_input": true,
+   "remote_archive_toggle": true,
+   "role_model_dropdowns[builder_agent]": false,
+   "role_model_dropdowns[critic_agent]": false,
+   "role_model_dropdowns[dashboard_agent]": false,
+   "role_model_dropdowns[reviewer_agent]": false,
+   "role_model_dropdowns[runtime_agent]": false,
+   "role_model_dropdowns[session_manager]": false,
+   "role_model_dropdowns[solo_agent]": false,
+   "role_model_dropdowns[test_agent]": false,
+   "slurm_mem_headroom_input": true,
+   "slurm_orca_input": true,
+   "slurm_profile_input": true,
+   "slurm_templates_input": true,
+   "subagent_calls_input": false,
+   "subagent_tokens_input": false,
+   "subagent_wall_input": false,
+   "tool_binary_inputs[anmr]": true,
+   "tool_binary_inputs[c2anmr]": true,
+   "tool_binary_inputs[censo]": true,
+   "tool_binary_inputs[crest]": true,
+   "tool_binary_inputs[dftb+]": true,
+   "tool_binary_inputs[gaussian]": true,
+   "tool_binary_inputs[nmrplot]": true,
+   "tool_binary_inputs[std2]": true,
+   "tool_binary_inputs[stda]": true,
+   "tool_binary_inputs[turbomole]": true,
+   "tool_binary_inputs[xtb4stda]": true,
+   "tool_binary_inputs[xtb]": {
+    "enabled": true,
+    "observer_raised": "TraitError"
+   },
+   "user_hidden": true,
+   "user_visible": true,
+   "viewer_ambient_occlusion_toggle": true,
+   "viewer_atom_scale_slider": true,
+   "viewer_bond_radius_slider": true,
+   "viewer_depth_fog_toggle": true,
+   "viewer_enabled_toggle": true,
+   "viewer_multiple_bonds_toggle": true,
+   "viewer_quality_dropdown": true,
+   "viewer_representation_dropdown": true
+  },
+  "load": {
+   "_ros_enabled": true,
+   "_ros_shape_checks[gh_version]": true,
+   "_ros_shape_checks[git_apply_check]": true,
+   "_ros_shape_checks[git_hash_object]": true,
+   "_ros_shape_checks[git_switch_pr]": true,
+   "agent_backend_input": "api",
+   "archive_path_input": "$TMP/seed/archive",
+   "automem_enabled_toggle": false,
+   "automem_maxfacts_input": 7,
+   "automem_model_input": "",
+   "backend_dropdown": "local",
+   "bug_archive_input": "",
+   "bug_upload_input": "ask",
+   "calc_path_input": "$TMP/seed/calc",
+   "classifier_broad_toggle": true,
+   "classifier_enabled_toggle": true,
+   "classifier_model_input": "",
+   "classifier_rules_input": "never allow: rm -rf /",
+   "csp_tools_root_input": "",
+   "evalloop_enabled_toggle": false,
+   "evalloop_window_input": 300,
+   "global_orca_input": "$TMP/seed/orca",
+   "host_hidden": "archive.example.org",
+   "host_visible": "",
+   "jobmon_diag_toggle": true,
+   "jobmon_enabled_toggle": true,
+   "jobmon_interval_input": 1200,
+   "jobmon_model_input": "kit.glm-5.3",
+   "jobmon_provider_input": "kit",
+   "jobmon_webhook_input": "",
+   "local_live_cpu_target_input": 0.8,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": 20000,
+   "local_max_cores_input": 12,
+   "local_max_ram_input": 48000,
+   "local_orca_input": "",
+   "local_oversubscribe_factor_input": 1.5,
+   "local_oversubscribe_toggle": true,
+   "max_action_rounds_input": 30,
+   "max_tool_rounds_input": 60,
+   "memory_key_input": "repo",
+   "mlp_tools_root_input": "",
+   "office_path_input": "$TMP/seed/office",
+   "path_hidden": "/data/archive",
+   "path_visible": "",
+   "port_input": 2222,
+   "qm_tools_root_input": "$TMP/seed/qm_tools",
+   "remote_archive_toggle": true,
+   "role_model_dropdowns[builder_agent]": "auto",
+   "role_model_dropdowns[critic_agent]": "opus",
+   "role_model_dropdowns[dashboard_agent]": "auto",
+   "role_model_dropdowns[reviewer_agent]": "auto",
+   "role_model_dropdowns[runtime_agent]": "auto",
+   "role_model_dropdowns[session_manager]": "auto",
+   "role_model_dropdowns[solo_agent]": "auto",
+   "role_model_dropdowns[test_agent]": "auto",
+   "slurm_mem_headroom_input": 0.85,
+   "slurm_orca_input": "",
+   "slurm_profile_input": "seed-site",
+   "slurm_templates_input": "",
+   "subagent_calls_input": 120,
+   "subagent_tokens_input": 16000,
+   "subagent_wall_input": 3600,
+   "tool_binary_inputs[anmr]": "",
+   "tool_binary_inputs[c2anmr]": "",
+   "tool_binary_inputs[censo]": "",
+   "tool_binary_inputs[crest]": "",
+   "tool_binary_inputs[dftb+]": "",
+   "tool_binary_inputs[gaussian]": "",
+   "tool_binary_inputs[nmrplot]": "",
+   "tool_binary_inputs[std2]": "",
+   "tool_binary_inputs[stda]": "",
+   "tool_binary_inputs[turbomole]": "",
+   "tool_binary_inputs[xtb4stda]": "",
+   "tool_binary_inputs[xtb]": "$TMP/seed/bin/xtb",
+   "user_hidden": "chem",
+   "user_visible": "",
+   "viewer_ambient_occlusion_toggle": false,
+   "viewer_atom_scale_slider": 0.4,
+   "viewer_bond_radius_slider": 0.11,
+   "viewer_depth_fog_toggle": true,
+   "viewer_enabled_toggle": true,
+   "viewer_multiple_bonds_toggle": true,
+   "viewer_quality_dropdown": "medium",
+   "viewer_representation_dropdown": "stick"
+  },
+  "save_enabled_after_load": false,
+  "saves": {
+   "agent_save_btn/sentinel": {
+    "changed": {
+     "agent.backend": "cli",
+     "agent.read_only_shapes.enabled": false,
+     "agent.read_only_shapes.enabled_shapes": [],
+     "agent.role_models.builder_agent": "haiku",
+     "agent.role_models.critic_agent": "haiku",
+     "agent.role_models.dashboard_agent": "haiku",
+     "agent.role_models.reviewer_agent": "haiku",
+     "agent.role_models.runtime_agent": "haiku",
+     "agent.role_models.session_manager": "haiku",
+     "agent.role_models.solo_agent": "haiku",
+     "agent.role_models.test_agent": "haiku"
+    }
+   },
+   "agent_save_btn/untouched": {
+    "changed": {
+     "agent.read_only_shapes.enabled": true,
+     "agent.read_only_shapes.enabled_shapes": [
+      "git_apply_check",
+      "git_hash_object",
+      "git_switch_pr",
+      "gh_version"
+     ]
+    }
+   },
+   "agentopt_save_btn/sentinel": {
+    "changed": {
+     "agent.auto_memory.enabled": true,
+     "agent.auto_memory.max_facts": 8,
+     "agent.auto_memory.model": "sentinel-automem-model",
+     "agent.classifier.enabled": false,
+     "agent.classifier.model": "sentinel-classifier-model",
+     "agent.classifier.scope": "unattended",
+     "agent.classifier.user_rules": [
+      "never allow: sentinel",
+      "always allow: sentinel-ok"
+     ],
+     "agent.eval_loop.enabled": true,
+     "agent.eval_loop.window": 310,
+     "agent.max_action_rounds": 35,
+     "agent.max_tool_rounds": 70,
+     "agent.memory_key": "path",
+     "agent.subagents.max_output_tokens": 17000,
+     "agent.subagents.max_tool_calls": 125,
+     "agent.subagents.max_wall_s": 3630
+    }
+   },
+   "agentopt_save_btn/untouched": {
+    "changed": {
+     "agent.classifier.model": ""
+    }
+   },
+   "jobmon_save_btn/sentinel": {
+    "changed": {
+     "agent.job_monitor.auto_diagnose": false,
+     "agent.job_monitor.enabled": false,
+     "agent.job_monitor.interval_s": 1260,
+     "agent.job_monitor.model": "sentinel-jobmon-model",
+     "agent.job_monitor.provider": "ollama",
+     "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel"
+    }
+   },
+   "jobmon_save_btn/untouched": {
+    "changed": {}
+   },
+   "prepare_qm_tools_btn/sentinel": {
+    "changed": {
+     "runtime.backend": "slurm",
+     "runtime.csp_tools_root": "$TMP/sentinel/csp_tools_root_input",
+     "runtime.local.allow_live_load_bypass": false,
+     "runtime.local.allow_oversubscribe": false,
+     "runtime.local.live_cpu_target_factor": 0.85,
+     "runtime.local.live_min_free_ram_mb": 21000,
+     "runtime.local.max_cores": 13,
+     "runtime.local.max_ram_mb": 49000,
+     "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
+     "runtime.local.oversubscribe_factor": 1.6,
+     "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
+     "runtime.orca_base": "",
+     "runtime.qm_tools_root": "$TMP/staged/qm_tools",
+     "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
+     "runtime.slurm.partitions": "",
+     "runtime.slurm.profile": "sentinel-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
+    },
+    "removed": [
+     "runtime.tool_binaries.xtb"
+    ]
+   },
+   "prepare_qm_tools_btn/untouched": {
+    "changed": {
+     "runtime.qm_tools_root": "$TMP/staged/qm_tools",
+     "runtime.slurm.partitions": ""
+    }
+   },
+   "save_btn/sentinel": {
+    "changed": {
+     "agent.auto_memory.enabled": true,
+     "agent.auto_memory.max_facts": 8,
+     "agent.auto_memory.model": "sentinel-automem-model",
+     "agent.bug_archive_dir": "$TMP/sentinel/bug_archive_input",
+     "agent.bug_upload": "always",
+     "agent.eval_loop.enabled": true,
+     "agent.eval_loop.window": 310,
+     "agent.job_monitor.auto_diagnose": false,
+     "agent.job_monitor.enabled": false,
+     "agent.job_monitor.interval_s": 1260,
+     "agent.job_monitor.model": "sentinel-jobmon-model",
+     "agent.job_monitor.provider": "ollama",
+     "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel",
+     "agent.max_action_rounds": 35,
+     "agent.memory_key": "path",
+     "agent.subagents.max_output_tokens": 17000,
+     "agent.subagents.max_tool_calls": 125,
+     "agent.subagents.max_wall_s": 3630,
+     "features.remote_archive_enabled": false,
+     "paths.archive_dir": "$TMP/sentinel/archive_path_input",
+     "paths.calculations_dir": "$TMP/sentinel/calc_path_input",
+     "paths.office_dir": "$TMP/sentinel/office_path_input",
+     "runtime.backend": "slurm",
+     "runtime.csp_tools_root": "$TMP/sentinel/csp_tools_root_input",
+     "runtime.local.allow_live_load_bypass": false,
+     "runtime.local.allow_oversubscribe": false,
+     "runtime.local.live_cpu_target_factor": 0.85,
+     "runtime.local.live_min_free_ram_mb": 21000,
+     "runtime.local.max_cores": 13,
+     "runtime.local.max_ram_mb": 49000,
+     "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
+     "runtime.local.oversubscribe_factor": 1.6,
+     "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
+     "runtime.orca_base": "",
+     "runtime.qm_tools_root": "$TMP/sentinel/qm_tools_root_input",
+     "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
+     "runtime.slurm.partitions": "",
+     "runtime.slurm.profile": "sentinel-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
+     "scheduling.slurm_mem_headroom": 0.86,
+     "transfer.host": "sentinel.example.org",
+     "transfer.port": 2223,
+     "transfer.remote_path": "/remote/sentinel",
+     "transfer.user": "sentineluser",
+     "ui.viewer.ambient_occlusion": true,
+     "ui.viewer.atom_scale": 0.41,
+     "ui.viewer.bond_radius": 0.12,
+     "ui.viewer.depth_fog": false,
+     "ui.viewer.enabled": false,
+     "ui.viewer.multiple_bonds": false,
+     "ui.viewer.quality": "high",
+     "ui.viewer.representation": "line"
+    },
+    "removed": [
+     "runtime.mlp.gres",
+     "runtime.mlp.time_limit",
+     "runtime.tool_binaries.xtb"
+    ]
+   },
+   "save_btn/untouched": {
+    "changed": {
+     "runtime.slurm.partitions": ""
+    },
+    "removed": [
+     "runtime.mlp.gres",
+     "runtime.mlp.time_limit"
+    ]
+   },
+   "setup_bwunicluster_btn/sentinel": {
+    "changed": {
+     "paths.archive_dir": "$TMP/sentinel/archive_path_input",
+     "paths.calculations_dir": "$TMP/sentinel/calc_path_input",
+     "runtime.backend": "slurm",
+     "runtime.local.allow_live_load_bypass": false,
+     "runtime.local.allow_oversubscribe": false,
+     "runtime.local.live_cpu_target_factor": 0.95,
+     "runtime.local.live_min_free_ram_mb": 64000,
+     "runtime.local.max_cores": 8,
+     "runtime.local.max_ram_mb": 32000,
+     "runtime.local.oversubscribe_factor": 1.0,
+     "runtime.orca_base": "",
+     "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
+     "runtime.slurm.partitions": "",
+     "runtime.slurm.profile": "cluster-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
+    },
+    "removed": [
+     "runtime.mlp.gres",
+     "runtime.mlp.time_limit",
+     "runtime.tool_binaries.xtb"
+    ]
+   },
+   "setup_bwunicluster_btn/untouched": {
+    "changed": {
+     "runtime.backend": "slurm",
+     "runtime.local.allow_live_load_bypass": false,
+     "runtime.local.allow_oversubscribe": false,
+     "runtime.local.live_cpu_target_factor": 0.95,
+     "runtime.local.live_min_free_ram_mb": 64000,
+     "runtime.local.max_cores": 8,
+     "runtime.local.max_ram_mb": 32000,
+     "runtime.local.oversubscribe_factor": 1.0,
+     "runtime.orca_base": "",
+     "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
+     "runtime.slurm.partitions": "",
+     "runtime.slurm.profile": "cluster-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates"
+    },
+    "removed": [
+     "runtime.mlp.gres",
+     "runtime.mlp.time_limit"
+    ]
+   }
+  },
+  "sentinels": {
+   "_ros_enabled": false,
+   "_ros_shape_checks[gh_version]": false,
+   "_ros_shape_checks[git_apply_check]": false,
+   "_ros_shape_checks[git_hash_object]": false,
+   "_ros_shape_checks[git_switch_pr]": false,
+   "agent_backend_input": "cli",
+   "archive_path_input": "$TMP/sentinel/archive_path_input",
+   "automem_enabled_toggle": true,
+   "automem_maxfacts_input": 8,
+   "automem_model_input": "sentinel-automem-model",
+   "backend_dropdown": "slurm",
+   "bug_archive_input": "$TMP/sentinel/bug_archive_input",
+   "bug_upload_input": "always",
+   "calc_path_input": "$TMP/sentinel/calc_path_input",
+   "classifier_broad_toggle": false,
+   "classifier_enabled_toggle": false,
+   "classifier_model_input": "sentinel-classifier-model",
+   "classifier_rules_input": "never allow: sentinel\nalways allow: sentinel-ok",
+   "csp_tools_root_input": "$TMP/sentinel/csp_tools_root_input",
+   "evalloop_enabled_toggle": true,
+   "evalloop_window_input": 310,
+   "global_orca_input": {
+    "observer_raised": "TraitError",
+    "value": ""
+   },
+   "host_hidden": "sentinel.example.org",
+   "host_visible": "sentinel.example.org",
+   "jobmon_diag_toggle": false,
+   "jobmon_enabled_toggle": false,
+   "jobmon_interval_input": 1260,
+   "jobmon_model_input": "sentinel-jobmon-model",
+   "jobmon_provider_input": "ollama",
+   "jobmon_webhook_input": "https://hooks.example.invalid/sentinel",
+   "local_live_cpu_target_input": 0.85,
+   "local_live_load_toggle": false,
+   "local_live_min_ram_input": 21000,
+   "local_max_cores_input": 13,
+   "local_max_ram_input": 49000,
+   "local_orca_input": "$TMP/sentinel/local_orca_input",
+   "local_oversubscribe_factor_input": 1.6,
+   "local_oversubscribe_toggle": false,
+   "max_action_rounds_input": 35,
+   "max_tool_rounds_input": 70,
+   "memory_key_input": "path",
+   "mlp_tools_root_input": "$TMP/sentinel/mlp_tools_root_input",
+   "office_path_input": "$TMP/sentinel/office_path_input",
+   "path_hidden": "/remote/sentinel",
+   "path_visible": "/remote/sentinel",
+   "port_input": 2223,
+   "qm_tools_root_input": "$TMP/sentinel/qm_tools_root_input",
+   "remote_archive_toggle": false,
+   "role_model_dropdowns[builder_agent]": "haiku",
+   "role_model_dropdowns[critic_agent]": "haiku",
+   "role_model_dropdowns[dashboard_agent]": "haiku",
+   "role_model_dropdowns[reviewer_agent]": "haiku",
+   "role_model_dropdowns[runtime_agent]": "haiku",
+   "role_model_dropdowns[session_manager]": "haiku",
+   "role_model_dropdowns[solo_agent]": "haiku",
+   "role_model_dropdowns[test_agent]": "haiku",
+   "slurm_mem_headroom_input": 0.86,
+   "slurm_orca_input": "$TMP/sentinel/slurm_orca_input",
+   "slurm_profile_input": "sentinel-profile",
+   "slurm_templates_input": "$TMP/sentinel/slurm_templates_input",
+   "subagent_calls_input": 125,
+   "subagent_tokens_input": 17000,
+   "subagent_wall_input": 3630,
+   "tool_binary_inputs[anmr]": "$TMP/sentinel/tool_binary_inputs_anmr",
+   "tool_binary_inputs[c2anmr]": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+   "tool_binary_inputs[censo]": "$TMP/sentinel/tool_binary_inputs_censo",
+   "tool_binary_inputs[crest]": "$TMP/sentinel/tool_binary_inputs_crest",
+   "tool_binary_inputs[dftb+]": "$TMP/sentinel/tool_binary_inputs_dftb+",
+   "tool_binary_inputs[gaussian]": "$TMP/sentinel/tool_binary_inputs_gaussian",
+   "tool_binary_inputs[nmrplot]": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+   "tool_binary_inputs[std2]": "$TMP/sentinel/tool_binary_inputs_std2",
+   "tool_binary_inputs[stda]": "$TMP/sentinel/tool_binary_inputs_stda",
+   "tool_binary_inputs[turbomole]": "$TMP/sentinel/tool_binary_inputs_turbomole",
+   "tool_binary_inputs[xtb4stda]": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
+   "tool_binary_inputs[xtb]": {
+    "observer_raised": "TraitError",
+    "value": ""
+   },
+   "user_hidden": "sentineluser",
+   "user_visible": "sentineluser",
+   "viewer_ambient_occlusion_toggle": true,
+   "viewer_atom_scale_slider": 0.41,
+   "viewer_bond_radius_slider": 0.12,
+   "viewer_depth_fog_toggle": false,
+   "viewer_enabled_toggle": false,
+   "viewer_multiple_bonds_toggle": false,
+   "viewer_quality_dropdown": "high",
+   "viewer_representation_dropdown": "line"
+  }
+ },
+ "empty": {
+  "controls": {
+   "_ros_enabled": {
+    "disabled": false,
+    "display": "",
+    "label": "Approve these command forms by rule",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[gh_version]": {
+    "disabled": false,
+    "display": "",
+    "label": "gh --version / gh version",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_apply_check]": {
+    "disabled": false,
+    "display": "",
+    "label": "git apply --check <path>",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_hash_object]": {
+    "disabled": false,
+    "display": "",
+    "label": "git hash-object <path>",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "_ros_shape_checks[git_switch_pr]": {
+    "disabled": false,
+    "display": "",
+    "label": "git switch -c pr/<name> origin/main",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "agent_backend_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Backend:",
+    "options": [
+     "CLI - Anthropic CLI (uses your subscription, no key needed)",
+     "API - Anthropic API (pay-per-token, needs key)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "agent_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save Agent Settings",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "agentopt_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save agent extras",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "analysis_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "archive_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/archive",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "automem_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Auto-memory enabled (one small LLM call per session)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "automem_maxfacts_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Max facts",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "automem_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model for distillation (empty = cheap tier)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "backend_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto",
+     "Local",
+     "SLURM"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "bug_archive_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "local path (empty = ~/.delfin/agent_bugs)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "bug_upload_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Bug upload",
+    "options": [
+     "ask for each report (default)",
+     "never upload",
+     "always upload, also unattended"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "calc_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/calc",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "check_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Check tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "Run each tool on a molecule whose answer is known, and say which ones answered correctly",
+    "type": "Button"
+   },
+   "classifier_broad_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Also judge auto-allowed commands and auto-accepted edits in every mode (one model round trip per action)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "classifier_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Action classifier enabled (model-based second opinion)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "classifier_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model (default kit.deepseek-v4-flash)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "classifier_rules_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "One per line, e.g.:\nnever allow: git push origin main\nalways allow: git push origin my-topic-branch",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "csp_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "csp_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional csp_tools root override",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "detect_local_resources_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Detect local resources",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "detected_orca_dropdown": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH",
+     "ORCA 6.1.1 [System]",
+     "ORCA 6.0.1 [System]"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "diag_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Run diagnosis",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "Read-only: reports what is missing and what would fix it",
+    "type": "Button"
+   },
+   "evalloop_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Eval loop enabled (LLM-free analysis pass)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "evalloop_window_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Window",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "full_install_bwunicluster_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Full install",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "global_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "global_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "host_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Host or IP",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "host_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Host or IP",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "install_analysis_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install analysis_tools",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_crest_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "crest",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_csp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install csp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_dftbplus_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "dftb+",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_gxtb_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "g-xtb",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_micromamba_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install micromamba",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_mlp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install mlp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_mopac_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "mopac",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Install qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_std2_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "std2",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_stda_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "xtb4stda",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "install_xtb_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "xtb",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "jobmon_diag_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Auto-diagnose failures (costs tokens)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "jobmon_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Job monitoring enabled",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "jobmon_interval_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Interval (s)",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "jobmon_model_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Model for diagnosis (empty = agent default)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Combobox"
+   },
+   "jobmon_provider_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Provider",
+    "options": [
+     "Agent default",
+     "KIT Toolbox",
+     "Anthropic",
+     "OpenAI",
+     "Helmholtz Blablador",
+     "Ollama"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "jobmon_save_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Save monitoring",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "jobmon_webhook_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "https://… (optional: Slack/Teams/Telegram Webhook)",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "key_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Store key",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "key_name": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "KIT_TOOLBOX_API_KEY",
+     "OPENAI_API_KEY",
+     "ANTHROPIC_API_KEY",
+     "BLABLADOR_API_KEY",
+     "CHEMOTION_API_TOKEN"
+    ],
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "key_value": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the key (not shown, not stored in history)",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "local_live_cpu_target_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedFloatText"
+   },
+   "local_live_load_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow live-load queue bypass",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "local_live_min_ram_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_max_cores_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_max_ram_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "local_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional local ORCA override",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "local_oversubscribe_factor_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedFloatText"
+   },
+   "local_oversubscribe_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow local queue oversubscription (cores/RAM)",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "max_action_rounds_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Action rounds",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "max_tool_rounds_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Tool rounds",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "memory_key_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Memory key",
+    "options": [
+     "this checkout (default)",
+     "this repository (all clones)"
+    ],
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "mlp_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "mlp_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional mlp_tools root override",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "office_path_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "$TMP/home/office",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "path_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Remote target folder",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "path_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Remote target folder",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "pip_install_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "pip install -e .",
+    "placeholder": "",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "pip_install_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "port_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "prepare_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Prepare qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "qm_tools_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "qm_tools_root_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional qm_tools root override",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "rebuild_venv_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Rebuild .venv",
+    "placeholder": "",
+    "section": "Developer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_ai_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh AI status",
+    "placeholder": "",
+    "section": "Tool Installation > AI/ML Tools (Foundation Models, Generative, Retrosynthesis, ADMET)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_analysis_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh status",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_csp_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh CSP status",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_mlp_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh MLP status",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "refresh_qm_status_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh QM status",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "reload_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Reload",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "remote_archive_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Enabled",
+    "placeholder": "",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "repair_all_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Repair all tools",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "Check every installed tool and put right what does not work",
+    "type": "Button"
+   },
+   "repair_apply_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Apply this fix",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "repair_pick": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "run the diagnosis first"
+    ],
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "repair_show_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "What would it do?",
+    "placeholder": "",
+    "section": "Diagnosis & API key",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "repair_tools_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Repair",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "Put right what the check found, one tool at a time",
+    "type": "Button"
+   },
+   "role_model_dropdowns[builder_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[critic_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[dashboard_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[reviewer_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[runtime_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[session_manager]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[solo_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "role_model_dropdowns[test_agent]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto (use default)",
+     "Opus (powerful)",
+     "Sonnet (balanced)",
+     "Haiku (fast/cheap)"
+    ],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "save_btn": {
+    "disabled": true,
+    "display": "",
+    "label": "Save Settings",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "scan_orca_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan ORCA",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "setup_bwunicluster_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Setup cluster",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "show_sensitive_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Show Values",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "ToggleButton"
+   },
+   "slurm_mem_headroom_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Headroom",
+    "placeholder": "",
+    "section": "Scheduling (SLURM memory headroom)",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "slurm_orca_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional SLURM ORCA override",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "slurm_profile_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional site profile label",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "slurm_templates_input": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Optional submit template directory",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "subagent_calls_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Tool calls",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "subagent_tokens_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Out tokens",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "subagent_wall_input": {
+    "disabled": false,
+    "display": "",
+    "label": "Wall s",
+    "placeholder": "",
+    "section": "Workspace Paths",
+    "shown": true,
+    "tooltip": "",
+    "type": "BoundedIntText"
+   },
+   "tool_binary_inputs[anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[c2anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[censo]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[crest]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[dftb+]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[gaussian]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[nmrplot]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[std2]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[turbomole]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[xtb4stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_binary_inputs[xtb]": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "Prefer PATH / auto-detect",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "tool_detected_dropdowns[anmr]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[c2anmr]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[censo]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[crest]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[dftb+]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[gaussian]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[nmrplot]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[std2]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[stda]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[turbomole]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[xtb4stda]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_detected_dropdowns[xtb]": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "options": [
+     "Auto-detect / PATH"
+    ],
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "tool_install_log": {
+    "disabled": true,
+    "display": "",
+    "label": "",
+    "placeholder": "​",
+    "section": "Tool Installation > AI/ML Tools (Foundation Models, Generative, Retrosynthesis, ADMET)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Textarea"
+   },
+   "tool_scan_buttons[anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[c2anmr]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[censo]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[crest]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[dftb+]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[gaussian]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[nmrplot]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[std2]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[turbomole]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[xtb4stda]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "tool_scan_buttons[xtb]": {
+    "disabled": false,
+    "display": "",
+    "label": "Scan",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_all_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update all tools",
+    "placeholder": "",
+    "section": "Runtime Backend",
+    "shown": true,
+    "tooltip": "Fetch every installed tool again: QM programs, analysis, ML and AI packages, Ketcher",
+    "type": "Button"
+   },
+   "update_analysis_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update analysis_tools",
+    "placeholder": "",
+    "section": "Tool Installation > Analysis Tools (Multiwfn, CENSO, ANMR, morfeus, cclib, nglview, Packmol)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_csp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update csp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > CSP Tools (Crystal Structure Prediction)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_mlp_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update mlp_tools",
+    "placeholder": "",
+    "section": "Tool Installation > MLP Tools (Machine Learning Potentials)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "update_qm_tools_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Update qm_tools",
+    "placeholder": "",
+    "section": "Tool Installation > QM Tools (xtb, g-xTB, crest, MOPAC, dftb+, stda, std2)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "user_hidden": {
+    "disabled": false,
+    "display": "inline-flex",
+    "label": "",
+    "placeholder": "Remote user",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "user_visible": {
+    "disabled": false,
+    "display": "none",
+    "label": "",
+    "placeholder": "Remote user",
+    "section": "SSH Transfer & Remote Archive",
+    "shown": false,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "validate_runtime_btn": {
+    "disabled": false,
+    "display": "",
+    "label": "Validate Setup",
+    "placeholder": "",
+    "section": "",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "viewer_ambient_occlusion_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Additional depth shading (ambient occlusion)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_atom_scale_slider": {
+    "disabled": false,
+    "display": "",
+    "label": "Atom size (× vdW)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "viewer_bond_radius_slider": {
+    "disabled": false,
+    "display": "",
+    "label": "Bond radius (Å)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "FloatSlider"
+   },
+   "viewer_depth_fog_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Fade background atoms (depth fog)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_enabled_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Enable 3D viewer",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_multiple_bonds_toggle": {
+    "disabled": false,
+    "display": "",
+    "label": "Show multiple bonds (MOL/SDF with bond order only)",
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "viewer_quality_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "Quality:",
+    "options": [
+     "Low (older PCs, softer image)",
+     "Medium (antialiasing)",
+     "High (maximum detail)"
+    ],
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "viewer_representation_dropdown": {
+    "disabled": false,
+    "display": "",
+    "label": "Model:",
+    "options": [
+     "Ball-and-stick",
+     "Stick",
+     "Space-filling spheres",
+     "Wireframe"
+    ],
+    "placeholder": "",
+    "section": "3D Viewer",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Claude Code access|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Claude Code access|Checkbox|Allow Claude Code to use my DELFIN agent#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Allow Claude Code to use my DELFIN agent",
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Claude Code access|Dropdown|At most#1": {
+    "disabled": false,
+    "display": "",
+    "label": "At most",
+    "options": [
+     "Plan only (reads, proposes, changes nothing)",
+     "Ask before changes (default)",
+     "Edit files in the working folder without asking",
+     "Ask nothing inside the working folder (agent box only)"
+    ],
+    "placeholder": "",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Claude Code access|Text|Working folder#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Working folder",
+    "placeholder": "​",
+    "section": "Claude Code access",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~DELFIN Agent|Button|Add#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Add",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Check this host#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Check this host",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Forget everything#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Forget everything",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Forget this#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Forget this",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Button|Refresh#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Refresh",
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~DELFIN Agent|Dropdown|Entry:#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Entry:",
+    "options": [],
+    "placeholder": "",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~DELFIN Agent|Text|#1": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "e.g. I am a computational chemist",
+    "section": "DELFIN Agent",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Button|Test connection#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Test connection",
+    "placeholder": "",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Electronic Lab Notebook (Chemotion)|Text|ELN address#1": {
+    "disabled": false,
+    "display": "",
+    "label": "ELN address",
+    "placeholder": "https://eln.example.org (copied from the browser is fine)",
+    "section": "Electronic Lab Notebook (Chemotion)",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   },
+   "~Tool Installation > Tools: versions and updates|Button|Check for newer releases#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Check for newer releases",
+    "placeholder": "",
+    "section": "Tool Installation > Tools: versions and updates",
+    "shown": true,
+    "tooltip": "Asks PyPI; reports only, installs nothing",
+    "type": "Button"
+   },
+   "~Tool Installation > Tools: versions and updates|Button|Update all#1": {
+    "disabled": true,
+    "display": "",
+    "label": "Update all",
+    "placeholder": "",
+    "section": "Tool Installation > Tools: versions and updates",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Save#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Save",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Brave key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Brave key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Google engine ID#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Google engine ID",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Google key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Google key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Store Tavily key#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Store Tavily key",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Button|Test search#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Test search",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Button"
+   },
+   "~Web search|Checkbox|Deeper search: the engine's deeper mode, and Europe PMC and arXiv beside it (slower)#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Deeper search: the engine's deeper mode, and Europe PMC and arXiv beside it (slower)",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Web search|Checkbox|Keyless metasearch (DDGS: Bing, Brave, DuckDuckGo, Mojeek, Wikipedia)#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Keyless metasearch (DDGS: Bing, Brave, DuckDuckGo, Mojeek, Wikipedia)",
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Checkbox"
+   },
+   "~Web search|Dropdown|Search engine#1": {
+    "disabled": false,
+    "display": "",
+    "label": "Search engine",
+    "options": [
+     "Automatic (first one set up)",
+     "Tavily (free key)",
+     "Brave Search (key)",
+     "SearXNG (own instance)",
+     "DDGS (no key, optional package)",
+     "Google Custom Search (ends 2027-01-01)",
+     "DELFIN's own reader only"
+    ],
+    "placeholder": "",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Dropdown"
+   },
+   "~Web search|Password|#1": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Tavily key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#2": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Brave key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#3": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Google key (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Password|#4": {
+    "disabled": false,
+    "display": "",
+    "label": "",
+    "placeholder": "paste the Google engine ID (not shown)",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Password"
+   },
+   "~Web search|Text|SearXNG#1": {
+    "disabled": false,
+    "display": "",
+    "label": "SearXNG",
+    "placeholder": "https://searx.example.org",
+    "section": "Web search",
+    "shown": true,
+    "tooltip": "",
+    "type": "Text"
+   }
+  },
+  "dirty": {
+   "_ros_enabled": false,
+   "_ros_shape_checks[gh_version]": false,
+   "_ros_shape_checks[git_apply_check]": false,
+   "_ros_shape_checks[git_hash_object]": false,
+   "_ros_shape_checks[git_switch_pr]": false,
+   "agent_backend_input": false,
+   "archive_path_input": true,
+   "automem_enabled_toggle": true,
+   "automem_maxfacts_input": true,
+   "automem_model_input": true,
+   "backend_dropdown": true,
+   "bug_archive_input": true,
+   "bug_upload_input": true,
+   "calc_path_input": true,
+   "classifier_broad_toggle": false,
+   "classifier_enabled_toggle": false,
+   "classifier_model_input": false,
+   "classifier_rules_input": false,
+   "csp_tools_root_input": true,
+   "evalloop_enabled_toggle": true,
+   "evalloop_window_input": true,
+   "global_orca_input": true,
+   "host_hidden": true,
+   "host_visible": true,
+   "jobmon_diag_toggle": true,
+   "jobmon_enabled_toggle": true,
+   "jobmon_interval_input": true,
+   "jobmon_model_input": true,
+   "jobmon_provider_input": true,
+   "jobmon_webhook_input": true,
+   "local_live_cpu_target_input": true,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": true,
+   "local_max_cores_input": true,
+   "local_max_ram_input": true,
+   "local_orca_input": true,
+   "local_oversubscribe_factor_input": true,
+   "local_oversubscribe_toggle": true,
+   "max_action_rounds_input": false,
+   "max_tool_rounds_input": false,
+   "memory_key_input": false,
+   "mlp_tools_root_input": true,
+   "office_path_input": true,
+   "path_hidden": true,
+   "path_visible": true,
+   "port_input": true,
+   "qm_tools_root_input": true,
+   "remote_archive_toggle": true,
+   "role_model_dropdowns[builder_agent]": false,
+   "role_model_dropdowns[critic_agent]": false,
+   "role_model_dropdowns[dashboard_agent]": false,
+   "role_model_dropdowns[reviewer_agent]": false,
+   "role_model_dropdowns[runtime_agent]": false,
+   "role_model_dropdowns[session_manager]": false,
+   "role_model_dropdowns[solo_agent]": false,
+   "role_model_dropdowns[test_agent]": false,
+   "slurm_mem_headroom_input": true,
+   "slurm_orca_input": true,
+   "slurm_profile_input": true,
+   "slurm_templates_input": true,
+   "subagent_calls_input": false,
+   "subagent_tokens_input": false,
+   "subagent_wall_input": false,
+   "tool_binary_inputs[anmr]": true,
+   "tool_binary_inputs[c2anmr]": true,
+   "tool_binary_inputs[censo]": true,
+   "tool_binary_inputs[crest]": true,
+   "tool_binary_inputs[dftb+]": true,
+   "tool_binary_inputs[gaussian]": true,
+   "tool_binary_inputs[nmrplot]": true,
+   "tool_binary_inputs[std2]": true,
+   "tool_binary_inputs[stda]": true,
+   "tool_binary_inputs[turbomole]": true,
+   "tool_binary_inputs[xtb4stda]": true,
+   "tool_binary_inputs[xtb]": true,
+   "user_hidden": true,
+   "user_visible": true,
+   "viewer_ambient_occlusion_toggle": true,
+   "viewer_atom_scale_slider": true,
+   "viewer_bond_radius_slider": true,
+   "viewer_depth_fog_toggle": true,
+   "viewer_enabled_toggle": true,
+   "viewer_multiple_bonds_toggle": true,
+   "viewer_quality_dropdown": true,
+   "viewer_representation_dropdown": true
+  },
+  "load": {
+   "_ros_enabled": true,
+   "_ros_shape_checks[gh_version]": true,
+   "_ros_shape_checks[git_apply_check]": true,
+   "_ros_shape_checks[git_hash_object]": true,
+   "_ros_shape_checks[git_switch_pr]": true,
+   "agent_backend_input": "cli",
+   "archive_path_input": "",
+   "automem_enabled_toggle": true,
+   "automem_maxfacts_input": 5,
+   "automem_model_input": "",
+   "backend_dropdown": "auto",
+   "bug_archive_input": "",
+   "bug_upload_input": "ask",
+   "calc_path_input": "",
+   "classifier_broad_toggle": false,
+   "classifier_enabled_toggle": true,
+   "classifier_model_input": "",
+   "classifier_rules_input": "",
+   "csp_tools_root_input": "",
+   "evalloop_enabled_toggle": true,
+   "evalloop_window_input": 200,
+   "global_orca_input": "",
+   "host_hidden": "",
+   "host_visible": "",
+   "jobmon_diag_toggle": true,
+   "jobmon_enabled_toggle": false,
+   "jobmon_interval_input": 600,
+   "jobmon_model_input": "",
+   "jobmon_provider_input": "",
+   "jobmon_webhook_input": "",
+   "local_live_cpu_target_input": 0.95,
+   "local_live_load_toggle": false,
+   "local_live_min_ram_input": 64000,
+   "local_max_cores_input": 8,
+   "local_max_ram_input": 32000,
+   "local_orca_input": "",
+   "local_oversubscribe_factor_input": 1.0,
+   "local_oversubscribe_toggle": false,
+   "max_action_rounds_input": 40,
+   "max_tool_rounds_input": -1,
+   "memory_key_input": "path",
+   "mlp_tools_root_input": "",
+   "office_path_input": "",
+   "path_hidden": "",
+   "path_visible": "",
+   "port_input": 22,
+   "qm_tools_root_input": "",
+   "remote_archive_toggle": false,
+   "role_model_dropdowns[builder_agent]": "auto",
+   "role_model_dropdowns[critic_agent]": "auto",
+   "role_model_dropdowns[dashboard_agent]": "auto",
+   "role_model_dropdowns[reviewer_agent]": "auto",
+   "role_model_dropdowns[runtime_agent]": "auto",
+   "role_model_dropdowns[session_manager]": "auto",
+   "role_model_dropdowns[solo_agent]": "auto",
+   "role_model_dropdowns[test_agent]": "auto",
+   "slurm_mem_headroom_input": 0.9,
+   "slurm_orca_input": "",
+   "slurm_profile_input": "",
+   "slurm_templates_input": "",
+   "subagent_calls_input": 120,
+   "subagent_tokens_input": 16000,
+   "subagent_wall_input": 3600,
+   "tool_binary_inputs[anmr]": "",
+   "tool_binary_inputs[c2anmr]": "",
+   "tool_binary_inputs[censo]": "",
+   "tool_binary_inputs[crest]": "",
+   "tool_binary_inputs[dftb+]": "",
+   "tool_binary_inputs[gaussian]": "",
+   "tool_binary_inputs[nmrplot]": "",
+   "tool_binary_inputs[std2]": "",
+   "tool_binary_inputs[stda]": "",
+   "tool_binary_inputs[turbomole]": "",
+   "tool_binary_inputs[xtb4stda]": "",
+   "tool_binary_inputs[xtb]": "",
+   "user_hidden": "",
+   "user_visible": "",
+   "viewer_ambient_occlusion_toggle": false,
+   "viewer_atom_scale_slider": 0.28,
+   "viewer_bond_radius_slider": 0.11,
+   "viewer_depth_fog_toggle": true,
+   "viewer_enabled_toggle": true,
+   "viewer_multiple_bonds_toggle": true,
+   "viewer_quality_dropdown": "high",
+   "viewer_representation_dropdown": "ball_and_stick"
+  },
+  "save_enabled_after_load": false,
+  "saves": {
+   "agent_save_btn/sentinel": {
+    "changed": {
+     "agent.backend": "api",
+     "agent.read_only_shapes.enabled": false,
+     "agent.read_only_shapes.enabled_shapes": [],
+     "agent.role_models.builder_agent": "haiku",
+     "agent.role_models.critic_agent": "haiku",
+     "agent.role_models.dashboard_agent": "haiku",
+     "agent.role_models.reviewer_agent": "haiku",
+     "agent.role_models.runtime_agent": "haiku",
+     "agent.role_models.session_manager": "haiku",
+     "agent.role_models.solo_agent": "haiku",
+     "agent.role_models.test_agent": "haiku",
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "agent_save_btn/untouched": {
+    "changed": {
+     "agent.read_only_shapes.enabled": true,
+     "agent.read_only_shapes.enabled_shapes": [
+      "git_apply_check",
+      "git_hash_object",
+      "git_switch_pr",
+      "gh_version"
+     ],
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "agentopt_save_btn/sentinel": {
+    "changed": {
+     "agent.auto_memory.enabled": false,
+     "agent.auto_memory.max_facts": 6,
+     "agent.auto_memory.model": "sentinel-automem-model",
+     "agent.classifier.enabled": false,
+     "agent.classifier.model": "sentinel-classifier-model",
+     "agent.classifier.scope": "all",
+     "agent.classifier.user_rules": [
+      "never allow: sentinel",
+      "always allow: sentinel-ok"
+     ],
+     "agent.eval_loop.enabled": false,
+     "agent.eval_loop.window": 210,
+     "agent.max_action_rounds": 45,
+     "agent.max_tool_rounds": 9,
+     "agent.memory_key": "repo",
+     "agent.subagents.max_output_tokens": 17000,
+     "agent.subagents.max_tool_calls": 125,
+     "agent.subagents.max_wall_s": 3630,
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "agentopt_save_btn/untouched": {
+    "changed": {
+     "agent.classifier.enabled": true,
+     "agent.classifier.model": "",
+     "agent.classifier.scope": "unattended",
+     "agent.classifier.user_rules": [],
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "jobmon_save_btn/sentinel": {
+    "changed": {
+     "agent.job_monitor.auto_diagnose": false,
+     "agent.job_monitor.enabled": true,
+     "agent.job_monitor.interval_s": 660,
+     "agent.job_monitor.model": "sentinel-jobmon-model",
+     "agent.job_monitor.provider": "ollama",
+     "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel",
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "jobmon_save_btn/untouched": {
+    "changed": {
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "prepare_qm_tools_btn/sentinel": {
+    "changed": {
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": "",
+     "runtime.backend": "slurm",
+     "runtime.csp_tools_root": "$TMP/sentinel/csp_tools_root_input",
+     "runtime.local.allow_live_load_bypass": true,
+     "runtime.local.allow_oversubscribe": true,
+     "runtime.local.live_cpu_target_factor": 1.0,
+     "runtime.local.live_min_free_ram_mb": 65000,
+     "runtime.local.max_cores": 9,
+     "runtime.local.max_ram_mb": 33000,
+     "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
+     "runtime.local.oversubscribe_factor": 1.1,
+     "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
+     "runtime.orca_base": "$TMP/sentinel/global_orca_input",
+     "runtime.qm_tools_root": "$TMP/staged/qm_tools",
+     "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
+     "runtime.slurm.profile": "sentinel-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
+    }
+   },
+   "prepare_qm_tools_btn/untouched": {
+    "changed": {
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": "",
+     "runtime.qm_tools_root": "$TMP/staged/qm_tools"
+    }
+   },
+   "save_btn/sentinel": {
+    "changed": {
+     "agent.auto_memory.enabled": false,
+     "agent.auto_memory.max_facts": 6,
+     "agent.auto_memory.model": "sentinel-automem-model",
+     "agent.bug_archive_dir": "$TMP/sentinel/bug_archive_input",
+     "agent.bug_upload": "always",
+     "agent.eval_loop.enabled": false,
+     "agent.eval_loop.window": 210,
+     "agent.job_monitor.auto_diagnose": false,
+     "agent.job_monitor.enabled": true,
+     "agent.job_monitor.interval_s": 660,
+     "agent.job_monitor.model": "sentinel-jobmon-model",
+     "agent.job_monitor.provider": "ollama",
+     "agent.job_monitor.webhook_url": "https://hooks.example.invalid/sentinel",
+     "agent.max_action_rounds": 45,
+     "agent.memory_key": "repo",
+     "agent.subagents.max_output_tokens": 17000,
+     "agent.subagents.max_tool_calls": 125,
+     "agent.subagents.max_wall_s": 3630,
+     "features.remote_archive_enabled": true,
+     "paths.archive_dir": "$TMP/sentinel/archive_path_input",
+     "paths.calculations_dir": "$TMP/sentinel/calc_path_input",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": "$TMP/sentinel/office_path_input",
+     "runtime.backend": "slurm",
+     "runtime.csp_tools_root": "$TMP/sentinel/csp_tools_root_input",
+     "runtime.local.allow_live_load_bypass": true,
+     "runtime.local.allow_oversubscribe": true,
+     "runtime.local.live_cpu_target_factor": 1.0,
+     "runtime.local.live_min_free_ram_mb": 65000,
+     "runtime.local.max_cores": 9,
+     "runtime.local.max_ram_mb": 33000,
+     "runtime.local.orca_base": "$TMP/sentinel/local_orca_input",
+     "runtime.local.oversubscribe_factor": 1.1,
+     "runtime.mlp_tools_root": "$TMP/sentinel/mlp_tools_root_input",
+     "runtime.orca_base": "$TMP/sentinel/global_orca_input",
+     "runtime.qm_tools_root": "$TMP/sentinel/qm_tools_root_input",
+     "runtime.slurm.orca_base": "$TMP/sentinel/slurm_orca_input",
+     "runtime.slurm.profile": "sentinel-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/sentinel/slurm_templates_input",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
+     "scheduling.slurm_mem_headroom": 0.91,
+     "transfer.host": "sentinel.example.org",
+     "transfer.port": 23,
+     "transfer.remote_path": "/remote/sentinel",
+     "transfer.user": "sentineluser",
+     "ui.viewer.ambient_occlusion": true,
+     "ui.viewer.atom_scale": 0.29,
+     "ui.viewer.bond_radius": 0.12,
+     "ui.viewer.depth_fog": false,
+     "ui.viewer.enabled": false,
+     "ui.viewer.multiple_bonds": false,
+     "ui.viewer.quality": "medium",
+     "ui.viewer.representation": "line"
+    }
+   },
+   "save_btn/untouched": {
+    "changed": {
+     "paths.archive_dir": "",
+     "paths.calculations_dir": "",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": ""
+    }
+   },
+   "setup_bwunicluster_btn/sentinel": {
+    "changed": {
+     "paths.archive_dir": "$TMP/sentinel/archive_path_input",
+     "paths.calculations_dir": "$TMP/sentinel/calc_path_input",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": "",
+     "runtime.backend": "slurm",
+     "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
+     "runtime.slurm.profile": "cluster-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates",
+     "runtime.tool_binaries.anmr": "$TMP/sentinel/tool_binary_inputs_anmr",
+     "runtime.tool_binaries.c2anmr": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+     "runtime.tool_binaries.censo": "$TMP/sentinel/tool_binary_inputs_censo",
+     "runtime.tool_binaries.crest": "$TMP/sentinel/tool_binary_inputs_crest",
+     "runtime.tool_binaries.dftb+": "$TMP/sentinel/tool_binary_inputs_dftb+",
+     "runtime.tool_binaries.gaussian": "$TMP/sentinel/tool_binary_inputs_gaussian",
+     "runtime.tool_binaries.nmrplot": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+     "runtime.tool_binaries.std2": "$TMP/sentinel/tool_binary_inputs_std2",
+     "runtime.tool_binaries.stda": "$TMP/sentinel/tool_binary_inputs_stda",
+     "runtime.tool_binaries.turbomole": "$TMP/sentinel/tool_binary_inputs_turbomole",
+     "runtime.tool_binaries.xtb": "$TMP/sentinel/tool_binary_inputs_xtb",
+     "runtime.tool_binaries.xtb4stda": "$TMP/sentinel/tool_binary_inputs_xtb4stda"
+    }
+   },
+   "setup_bwunicluster_btn/untouched": {
+    "changed": {
+     "paths.archive_dir": "$TMP/home/archive",
+     "paths.calculations_dir": "$TMP/home/calc",
+     "paths.fixtures_dir": "",
+     "paths.office_dir": "",
+     "runtime.backend": "slurm",
+     "runtime.qm_tools_root": "$TMP/cluster/qm_tools",
+     "runtime.slurm.profile": "cluster-profile",
+     "runtime.slurm.submit_templates_dir": "$TMP/cluster/templates"
+    }
+   }
+  },
+  "sentinels": {
+   "_ros_enabled": false,
+   "_ros_shape_checks[gh_version]": false,
+   "_ros_shape_checks[git_apply_check]": false,
+   "_ros_shape_checks[git_hash_object]": false,
+   "_ros_shape_checks[git_switch_pr]": false,
+   "agent_backend_input": "api",
+   "archive_path_input": "$TMP/sentinel/archive_path_input",
+   "automem_enabled_toggle": false,
+   "automem_maxfacts_input": 6,
+   "automem_model_input": "sentinel-automem-model",
+   "backend_dropdown": "slurm",
+   "bug_archive_input": "$TMP/sentinel/bug_archive_input",
+   "bug_upload_input": "always",
+   "calc_path_input": "$TMP/sentinel/calc_path_input",
+   "classifier_broad_toggle": true,
+   "classifier_enabled_toggle": false,
+   "classifier_model_input": "sentinel-classifier-model",
+   "classifier_rules_input": "never allow: sentinel\nalways allow: sentinel-ok",
+   "csp_tools_root_input": "$TMP/sentinel/csp_tools_root_input",
+   "evalloop_enabled_toggle": false,
+   "evalloop_window_input": 210,
+   "global_orca_input": "$TMP/sentinel/global_orca_input",
+   "host_hidden": "sentinel.example.org",
+   "host_visible": "sentinel.example.org",
+   "jobmon_diag_toggle": false,
+   "jobmon_enabled_toggle": true,
+   "jobmon_interval_input": 660,
+   "jobmon_model_input": "sentinel-jobmon-model",
+   "jobmon_provider_input": "ollama",
+   "jobmon_webhook_input": "https://hooks.example.invalid/sentinel",
+   "local_live_cpu_target_input": 1.0,
+   "local_live_load_toggle": true,
+   "local_live_min_ram_input": 65000,
+   "local_max_cores_input": 9,
+   "local_max_ram_input": 33000,
+   "local_orca_input": "$TMP/sentinel/local_orca_input",
+   "local_oversubscribe_factor_input": 1.1,
+   "local_oversubscribe_toggle": true,
+   "max_action_rounds_input": 45,
+   "max_tool_rounds_input": 9,
+   "memory_key_input": "repo",
+   "mlp_tools_root_input": "$TMP/sentinel/mlp_tools_root_input",
+   "office_path_input": "$TMP/sentinel/office_path_input",
+   "path_hidden": "/remote/sentinel",
+   "path_visible": "/remote/sentinel",
+   "port_input": 23,
+   "qm_tools_root_input": "$TMP/sentinel/qm_tools_root_input",
+   "remote_archive_toggle": true,
+   "role_model_dropdowns[builder_agent]": "haiku",
+   "role_model_dropdowns[critic_agent]": "haiku",
+   "role_model_dropdowns[dashboard_agent]": "haiku",
+   "role_model_dropdowns[reviewer_agent]": "haiku",
+   "role_model_dropdowns[runtime_agent]": "haiku",
+   "role_model_dropdowns[session_manager]": "haiku",
+   "role_model_dropdowns[solo_agent]": "haiku",
+   "role_model_dropdowns[test_agent]": "haiku",
+   "slurm_mem_headroom_input": 0.91,
+   "slurm_orca_input": "$TMP/sentinel/slurm_orca_input",
+   "slurm_profile_input": "sentinel-profile",
+   "slurm_templates_input": "$TMP/sentinel/slurm_templates_input",
+   "subagent_calls_input": 125,
+   "subagent_tokens_input": 17000,
+   "subagent_wall_input": 3630,
+   "tool_binary_inputs[anmr]": "$TMP/sentinel/tool_binary_inputs_anmr",
+   "tool_binary_inputs[c2anmr]": "$TMP/sentinel/tool_binary_inputs_c2anmr",
+   "tool_binary_inputs[censo]": "$TMP/sentinel/tool_binary_inputs_censo",
+   "tool_binary_inputs[crest]": "$TMP/sentinel/tool_binary_inputs_crest",
+   "tool_binary_inputs[dftb+]": "$TMP/sentinel/tool_binary_inputs_dftb+",
+   "tool_binary_inputs[gaussian]": "$TMP/sentinel/tool_binary_inputs_gaussian",
+   "tool_binary_inputs[nmrplot]": "$TMP/sentinel/tool_binary_inputs_nmrplot",
+   "tool_binary_inputs[std2]": "$TMP/sentinel/tool_binary_inputs_std2",
+   "tool_binary_inputs[stda]": "$TMP/sentinel/tool_binary_inputs_stda",
+   "tool_binary_inputs[turbomole]": "$TMP/sentinel/tool_binary_inputs_turbomole",
+   "tool_binary_inputs[xtb4stda]": "$TMP/sentinel/tool_binary_inputs_xtb4stda",
+   "tool_binary_inputs[xtb]": "$TMP/sentinel/tool_binary_inputs_xtb",
+   "user_hidden": "sentineluser",
+   "user_visible": "sentineluser",
+   "viewer_ambient_occlusion_toggle": true,
+   "viewer_atom_scale_slider": 0.29,
+   "viewer_bond_radius_slider": 0.12,
+   "viewer_depth_fog_toggle": false,
+   "viewer_enabled_toggle": false,
+   "viewer_multiple_bonds_toggle": false,
+   "viewer_quality_dropdown": "medium",
+   "viewer_representation_dropdown": "line"
+  }
+ }
+}
