@@ -311,3 +311,30 @@ def test_frozenset_and_annotated_values_read():
 def test_the_allow_setting_is_read_strictly(setting, want):
     from delfin.agent.swarm import gate_ratchet
     assert gate_ratchet.allowed(setting) == want
+
+
+def test_a_branch_that_changes_no_gate_file_costs_one_git_call(swarm):
+    """The ratchet runs on every landing: a branch that changes none of the
+    rule files is answered from one diff, not from two reads per file."""
+    from delfin.agent.swarm import gate_ratchet
+    calls = []
+
+    def spy(args, cwd, **kw):
+        calls.append(args[0])
+        return pr_bot.git(args, cwd, **kw)
+    assert gate_ratchet.branch_refusal(spy, swarm["wt"], "origin/main", None) == ""
+    assert calls == ["diff"], calls
+
+
+def test_a_git_read_that_fails_refuses(swarm):
+    """A read the gate cannot make is not a clean answer."""
+    from delfin.agent.swarm import gate_ratchet
+    _edit(swarm, *PLANTED["recall-bar-lowered"])
+
+    def broken(args, cwd, **kw):
+        r = pr_bot.git(args, cwd, **kw)
+        if args[0] == "show":
+            r.returncode = 128
+        return r
+    why = gate_ratchet.branch_refusal(broken, swarm["wt"], "origin/main", None)
+    assert why.startswith("the gate ratchet cannot read"), why
