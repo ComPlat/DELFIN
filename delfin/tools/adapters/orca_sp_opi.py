@@ -185,8 +185,8 @@ def _build_opi_input(
         rewritten or dropped.
         """
         target = str(keyword).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         return str(keyword)
 
@@ -194,7 +194,7 @@ def _build_opi_input(
     from opi.input import Input
     from opi.input.blocks.block_scf import BlockScf
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.dft import Dft
     from opi.input.simple_keywords.dispersion_correction import (  # noqa: E501
@@ -267,11 +267,11 @@ def read_orca_output(work_dir: Path, base_name: str) -> OrcaSpResult:
     ``scf_converged()`` both return true; a failed run keeps them ``None`` and
     instead fills :attr:`failure_lines` from the ``.out`` text.
     """
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     out_path = work_dir / f"{base_name}.out"
     try:
-        out = Output(basename=base_name, working_dir=work_dir)
+        out = output_reader(base_name, work_dir)
         out.parse()
     except Exception as exc:  # OPI could not read the run at all
         return OrcaSpResult(

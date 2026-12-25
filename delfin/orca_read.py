@@ -69,8 +69,9 @@ SHADOW_TOL = 1e-6
 #: Geometry shadow-check tolerance, Angstrom (see _geometries_agree).
 GEOMETRY_SHADOW_TOL = 1e-6
 
-#: Minimum ORCA version OPI supports (its own contract).
-_MIN_ORCA_VERSION = (6, 1, 1)
+#: Minimum ORCA version whose output DELFIN hands to OPI (OPI 2's own
+#: contract; OPI 3 asks for ORCA 7 and is told to skip its check).
+from delfin.opi_compat import MIN_ORCA_VERSION as _MIN_ORCA_VERSION  # noqa: E402
 
 _VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 
@@ -272,6 +273,8 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     """
     from opi.output.core import Output
 
+    from delfin.opi_compat import json_only
+
     result: dict = {}
     try:
         out = Output(base_name, working_dir=work_dir, version_check=False)
@@ -281,7 +284,7 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
 
     def get(getter_name, kind=float):
         try:
-            v = getattr(out, getter_name)()
+            v = json_only(getattr(out, getter_name))
         except Exception:
             return None
         return None if v is None else kind(v)
@@ -299,7 +302,7 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
 
     result["geometry"] = None
     try:
-        structure = out.get_structure()
+        structure = json_only(out.get_structure)
         if structure is not None and structure.atoms:
             result["geometry"] = [
                 (a.element, float(a.coordinates.x), float(a.coordinates.y),
@@ -794,10 +797,17 @@ def _geometries_agree(text_geom, opi_geom) -> bool:
 
 
 def _opi_s2_deviation(s2) -> Optional[float]:
-    """OPI's (expected, ideal) tuple as DELFIN's deviation value."""
+    """OPI's (expected, ideal) tuple as DELFIN's deviation value.
+
+    OPI 2 answers ``None`` when the run has no S**2; OPI 3 answers
+    ``(None, None)`` (measured on a closed-shell HF-3c run, ORCA 6.1.1,
+    where the property-only parse leaves it without the HF type).
+    """
     if not s2:
         return None
     expected, ideal = s2
+    if expected is None or ideal is None:
+        return None
     return float(expected) - float(ideal)
 
 

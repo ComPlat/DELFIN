@@ -197,7 +197,7 @@ def check_orca() -> CheckResult:
 
 #: The OPI version every DELFIN installation carries (the ``orca`` extra
 #: pins the same; tests/test_opi_is_the_same_everywhere.py).
-OPI_VERSION = "2.0.0"
+OPI_VERSION = "3.0.0"
 
 
 def check_opi() -> CheckResult:

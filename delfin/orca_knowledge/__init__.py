@@ -118,8 +118,11 @@ def _keywords() -> tuple[set[str], set[str], set[str], dict[str, set[str]]]:
     if _CATALOG is None:
         _CATALOG = _catalog()
     # OPI's catalog, and the words ORCA's own parser accepted (the catalog
-    # does not list every keyword ORCA knows: FIC-NEVPT2, RI-NEVPT2, ...).
+    # does not list every keyword ORCA knows: FIC-NEVPT2, RI-NEVPT2, ...),
+    # minus the words OPI lists that ORCA's parser of orca_parser_version
+    # refused (OPI 3 lists ORCA 7's keywords; DELFIN runs ORCA 6.1.1).
     kws = {k.lower() for k in [*_CATALOG.get("keywords", []), *_CATALOG.get("orca_parser", [])]}
+    kws -= {k.lower() for k in _CATALOG.get("orca_parser_rejected", [])}
     solvents = {s.lower().replace(" ", "") for s in _CATALOG.get("solvents", [])}
     aliases = {k.lower() for k in (_CATALOG.get("aliases") or {})}
     # Block names -> option names. "blocks" is what OPI's typed models
@@ -416,15 +419,12 @@ def keywords_from_opi() -> list[str]:
     """Every simple-input keyword the installed OPI knows, sorted."""
     import inspect
     import opi.input.simple_keywords as sk
-    from opi.input.simple_keywords import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     found = set()
     for name in dir(sk):
         obj = getattr(sk, name)
         if inspect.isclass(obj):
-            for attr in dir(obj):
-                value = getattr(obj, attr)
-                if isinstance(value, SimpleKeyword):
-                    found.add(str(value))
+            found.update(str(value) for value in keyword_members(obj))
     return sorted(found)
 
 
@@ -442,7 +442,8 @@ def blocks_from_opi() -> dict[str, list[str]]:
     """
     import inspect
     import opi.input.blocks as blocks_mod
-    from opi.input.blocks import Block
+    from delfin.opi_compat import block_base
+    Block = block_base()
     out: dict[str, set[str]] = {}
     for name, obj in vars(blocks_mod).items():
         if not inspect.isclass(obj) or not issubclass(obj, Block) or obj is Block:

@@ -131,7 +131,7 @@ def test_delfin_and_opi_agree_on_the_synthetic_run(tmp_path):
     out.write_text(SUCCESSFUL_FREQ_RUN)
 
     delfin_modes = {m.mode_number: m for m in parse_ir_spectrum(out)}
-    opi = Output(basename=out.stem, working_dir=tmp_path)
+    opi = Output(basename=out.stem, working_dir=tmp_path, version_check=False)
     opi_modes = opi.get_ir()
 
     assert opi_modes, "OPI must read the synthetic IR block"
@@ -169,6 +169,6 @@ def test_not_converged_run_reports_no_ir_to_either_reader(tmp_path):
         # still holds.
         return
 
-    opi = Output(basename=out.stem, working_dir=tmp_path)
+    opi = Output(basename=out.stem, working_dir=tmp_path, version_check=False)
     assert opi.scf_converged() is False
     assert opi.get_ir() is None

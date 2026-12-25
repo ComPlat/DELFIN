@@ -229,7 +229,7 @@ def _import_opi():
         from opi.input.blocks.block_scf import BlockScf
         from opi.input.blocks.block_geom import BlockGeom
         from opi.input.blocks.block_basis import BlockBasis, NewBasis
-        from opi.input.simple_keywords.base import SimpleKeyword
+        from delfin.opi_compat import make_keyword
         from opi.input.blocks.util import NumList
         from opi.input.structures import Atom, Structure
     except ImportError as exc:  # pragma: no cover - environment guard
@@ -246,7 +246,7 @@ def _import_opi():
         "BlockGeom": BlockGeom,
         "BlockBasis": BlockBasis,
         "NewBasis": NewBasis,
-        "SimpleKeyword": SimpleKeyword,
+        "make_keyword": make_keyword,
         "NumList": NumList,
         "Atom": Atom,
         "Structure": Structure,
@@ -258,7 +258,7 @@ def _import_opi():
 # ---------------------------------------------------------------------------
 
 def _kw(opi, name: str):
-    return opi["SimpleKeyword"](str(name))
+    return opi["make_keyword"](name)
 
 
 def _new_basis_block(opi, metals: Sequence[str],

@@ -54,7 +54,7 @@ def _opi(out_dir: Path, name: str) -> "Output":
     if work.exists():
         shutil.rmtree(work)
     shutil.copytree(_fixture(name), work)
-    out = Output(basename=name, working_dir=work)
+    out = Output(basename=name, working_dir=work, version_check=False)
     # The fixtures carry the committed <name>.json and <name>.property.json,
     # so parse() reads them and never invokes orca_2json (CI has no ORCA).
     out.parse()

@@ -73,9 +73,11 @@ def structured(json_path: Path) -> dict | None:
     except Exception:
         return None
 
+    from delfin.opi_compat import json_only
+
     def value(getter, kind=float):
         try:
-            v = getter()
+            v = json_only(getter)
         except Exception:
             return None
         return None if v is None else kind(v)
