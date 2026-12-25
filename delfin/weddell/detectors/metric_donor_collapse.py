@@ -20,11 +20,13 @@ import numpy as np
 import sys
 import os
 
-import delfin.manta._bond_decollapse as bd  # noqa: E402
+import delfin.manta._bond_decollapse as bd
+from delfin.crystaltables import table  # noqa: E402
 
 # COD-calibrated: real inter-fragment cis donors sit >~70°; set the floor well below
 # (a true collapse drives the angle toward 0–30°).  Calibrated on clean COD (FP→0).
-DONOR_COLLAPSE_FLOOR_DEG = 50.0
+DONOR_COLLAPSE_FLOOR_DEG = table("donor_collapse_floor_deg", default=50.0, source="COD",
+                                 what="inter-fragment cis donor collapse floor, COD-calibrated (metric_donor_collapse)")
 from delfin.manta import _elements as _EL  # noqa: E402  ONE M-D criterion (16.08.2026)
 # 1.45 was a COMPENSATION for the missing metal radius in bd._COV (15 elements, no
 # metal -> every metal 0.90 A).  Where the compensation tears, the donor disappears:

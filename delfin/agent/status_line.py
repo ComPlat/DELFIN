@@ -33,8 +33,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import contained_run as _contained
+
 
 _DEFAULT_TEMPLATE = "{tokens} tokens | mode={mode} | branch={branch}"
+
+#: Seconds a configured statusLine ``command`` may run when its spec gives
+#: no ``timeout_s``. The line is re-rendered on every status refresh
+#: (repl._update_status, the dashboard footer), so this stays short.
+_DEFAULT_TIMEOUT_S = 3.0
 
 
 def _read_json(path: Path) -> dict:
@@ -175,10 +182,19 @@ def render_status_line(ctx: StatusContext) -> str:
         cmd = spec["command"]
         try:
             payload = json.dumps(ctx.to_payload(), default=str)
-            proc = subprocess.run(
-                cmd, shell=True, input=payload,
-                capture_output=True, text=True,
-                timeout=float(spec.get("timeout_s", 3.0)),
+            # The launch goes through contained_run.run_shell -- the one
+            # owner of shell execution (2026-12-24). The old call,
+            # subprocess.run(cmd, shell=True, timeout=…), killed only the
+            # /bin/sh child: a statusLine command that backgrounds work
+            # (… & sleep) left its children running on EVERY status
+            # refresh, forever. The owner ends the command's whole
+            # process group when its time is up, gives it stdin only
+            # through the payload, and runs it in a session of its own.
+            # Environment is inherited unchanged, as before.
+            timeout = float(spec.get("timeout_s", _DEFAULT_TIMEOUT_S))
+            proc = _contained.run_shell(
+                cmd, input=payload,
+                timeout=timeout,
                 cwd=str(ctx.workspace) if ctx.workspace else None,
             )
             return (proc.stdout or "").strip()[:240]
