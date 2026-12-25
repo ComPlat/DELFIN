@@ -1245,3 +1245,21 @@ def shift_control_charge(control_text: str, charge_delta: int) -> Tuple[str, Opt
     if not found:
         lines.insert(0, f"charge={new}\n")
     return "".join(lines), old, new
+
+
+# At the end of the module: other files cite line numbers of this one.
+def get_orca_name_hints(control_text: str) -> List[str]:
+    """Non-blocking notes on CONTROL values: names ORCA 6.1 would not know, values a reader misreads.
+
+    What validate_control_config logs at a run's start
+    (control_validator.control_value_notes), for the Submit tab and the
+    agent, which validate the text without starting a run.
+    """
+    from delfin.common.control_validator import control_value_notes
+
+    try:
+        config = parse_control_text(control_text)
+        _apply_guppy_legacy(config)
+        return control_value_notes(config)
+    except Exception:
+        return []
