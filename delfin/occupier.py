@@ -294,48 +294,14 @@ def _wait_for_geometry_source(
     return candidate
 
 
-# Covalent radii cache
-COVALENT_RADII_CACHE: Dict[str, Optional[Dict[str, float]]] = {}
-
-COVALENT_RADII_FALLBACK = {
-    "H": 0.31, "He": 0.28,
-    "Li": 1.28, "Be": 0.96, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Ne": 0.58,
-    "Na": 1.66, "Mg": 1.41, "Al": 1.21, "Si": 1.11, "P": 1.07, "S": 1.05, "Cl": 1.02, "Ar": 1.06,
-    "K": 2.03, "Ca": 1.76, "Sc": 1.70, "Ti": 1.60, "V": 1.53, "Cr": 1.39, "Mn": 1.39,
-    "Fe": 1.25, "Co": 1.26, "Ni": 1.21, "Cu": 1.38, "Zn": 1.31,
-    "Ga": 1.22, "Ge": 1.20, "As": 1.19, "Se": 1.20, "Br": 1.20, "Kr": 1.16,
-    "Rb": 2.20, "Sr": 1.95, "Y": 1.90, "Zr": 1.75, "Nb": 1.64, "Mo": 1.54, "Ru": 1.46, "Rh": 1.42, "Pd": 1.39,
-    "Ag": 1.45, "Cd": 1.44, "In": 1.42, "Sn": 1.39, "Sb": 1.39, "Te": 1.38, "I": 1.39, "Xe": 1.40,
-}
-
-
-def load_covalent_radii(source="pyykko2009"):
-    """Load single-bond covalent radii (Å) for H–Og using 'mendeleev'."""
-    key = str(source).lower()
-    if key in COVALENT_RADII_CACHE:
-        return COVALENT_RADII_CACHE[key]
-    try:
-        from mendeleev import element
-    except Exception:
-        COVALENT_RADII_CACHE[key] = None
-        return None
-
-    attr = {"pyykko2009": "covalent_radius_pyykko", "cordero2008": "covalent_radius_cordero"}.get(
-        key, "covalent_radius_pyykko"
-    )
-    radii = {}
-    for Z in range(1, 119):
-        el = element(Z)
-        r = getattr(el, attr, None)
-        if r is None:
-            alt = "covalent_radius_cordero" if attr == "covalent_radius_pyykko" else "covalent_radius_pyykko"
-            r = getattr(el, alt, None)
-        if r is not None:
-            radii[el.symbol] = float(r) / 100.0
-        else:
-            logger.warning("Missing covalent radius for %s (Z=%d); will use fallback.", el.symbol, Z)
-    COVALENT_RADII_CACHE[key] = radii
-    return radii
+# Covalent radii: the mendeleev loader, its cache and the built-in table of
+# the first-sphere writers live in delfin/xyz_io.py. These names were byte
+# copies of them (twice: here and nested in run_OCCUPIER); they are now
+# aliases, so OCCUPIER draws its sphere with the same table and shares one
+# loader cache with every other caller.
+from .xyz_io import _COVALENT_RADII_FALLBACK as COVALENT_RADII_FALLBACK
+from .xyz_io import _RADII_CACHE as COVALENT_RADII_CACHE  # noqa: F401  (old public name)
+from .xyz_io import _load_covalent_radii as load_covalent_radii
 
 
 def _elem_from_label(label: str) -> str:
@@ -824,54 +790,8 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
         """Return coordinate lines without stray markers or empty rows."""
         return normalize_xyz_body(lines)
 
-    # --------- covalent radii (all elements via mendeleev, with fallback) ---------
-
-    def load_covalent_radii(source="pyykko2009"):
-        """
-        Load single-bond covalent radii (Å) for H–Og using 'mendeleev'.
-        Returns None if the package is unavailable; a small fallback map is used then.
-        """
-        key = str(source).lower()
-        if key in COVALENT_RADII_CACHE:
-            return COVALENT_RADII_CACHE[key]
-        try:
-            from mendeleev import element
-        except Exception as e:
-            #logger.warning("Could not import 'mendeleev' (%s). Falling back to internal radii.", e)
-            COVALENT_RADII_CACHE[key] = None
-            return None
-
-        attr = {"pyykko2009": "covalent_radius_pyykko", "cordero2008": "covalent_radius_cordero"}.get(
-            key, "covalent_radius_pyykko"
-        )
-        radii = {}
-        for Z in range(1, 119):
-            el = element(Z)
-            r = getattr(el, attr, None)
-            if r is None:
-                alt = "covalent_radius_cordero" if attr == "covalent_radius_pyykko" else "covalent_radius_pyykko"
-                r = getattr(el, alt, None)
-            if r is not None:
-                # mendeleev reports radii in pm → convert to Å for downstream distance checks
-                radii[el.symbol] = float(r) / 100.0
-            else:
-                logger.warning("Missing covalent radius for %s (Z=%d); will use fallback.", el.symbol, Z)
-        COVALENT_RADII_CACHE[key] = radii
-        return radii
-
-    COVALENT_RADII_FALLBACK = {
-        "H": 0.31, "He": 0.28,
-        "Li": 1.28, "Be": 0.96, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Ne": 0.58,
-        "Na": 1.66, "Mg": 1.41, "Al": 1.21, "Si": 1.11, "P": 1.07, "S": 1.05, "Cl": 1.02, "Ar": 1.06,
-        "K": 2.03, "Ca": 1.76, "Sc": 1.70, "Ti": 1.60, "V": 1.53, "Cr": 1.39, "Mn": 1.39,
-        "Fe": 1.25, "Co": 1.26, "Ni": 1.21, "Cu": 1.38, "Zn": 1.31,
-        "Ga": 1.22, "Ge": 1.20, "As": 1.19, "Se": 1.20, "Br": 1.20, "Kr": 1.16,
-        "Rb": 2.20, "Sr": 1.95, "Y": 1.90, "Zr": 1.75, "Nb": 1.64, "Mo": 1.54, "Ru": 1.46, "Rh": 1.42, "Pd": 1.39,
-        "Ag": 1.45, "Cd": 1.44, "In": 1.42, "Sn": 1.39, "Sb": 1.39, "Te": 1.38, "I": 1.39, "Xe": 1.40,
-    }
-
-    COVALENT_RADII_CACHE: Dict[str, Optional[Dict[str, float]]] = {}
-
+    # Covalent radii: load_covalent_radii and COVALENT_RADII_FALLBACK below
+    # are the module-level aliases of delfin.xyz_io's loader and table.
 
     def _elem_from_label(label: str) -> str:
         """Extract the chemical symbol from 'Fe(1)' or 'Fe'."""
