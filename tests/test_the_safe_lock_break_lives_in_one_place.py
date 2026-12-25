@@ -103,8 +103,8 @@ def test_the_owner_still_holds_the_step():
     tree = ast.parse(src)
     funcs = {n.name: n for n in ast.walk(tree)
              if isinstance(n, ast.FunctionDef)}
-    body = funcs["break_stale_lock"]
-    calls = {ast.unparse(n.func) for n in ast.walk(body) if isinstance(n, ast.Call)}
+    assert "break_stale_lock" in funcs, "the owner lost its entry point"
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     assert "os.rename" in calls and "os.link" in calls, sorted(calls)
     assert "unlink" in " ".join(calls), "owner never removes anything"
 

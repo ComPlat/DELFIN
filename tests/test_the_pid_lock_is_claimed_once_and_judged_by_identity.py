@@ -539,3 +539,122 @@ def test_acquire_fails_closed_when_every_claim_loses(tmp_path):
     finally:
         monkey._claim_lock_file = old
     assert not pp.exists()          # no lock was written by a loser
+
+
+# ---------------------------------------------------------------------------
+# A corrupt or crafted pid file never makes a reader raise
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("content", [
+    b"\xff\xfe12",                              # not UTF-8
+    "\u00b2".encode(),                          # a digit int() refuses
+    b'{"pid": 1e400}',                          # inf
+    b'{"pid": 99999999999999999999999}',        # beyond any pid
+    b'{"pid": 4194305}',                        # just past pid_max (2**22)
+    b'{"pid": -5}',
+    b"",
+], ids=["non-utf8", "superscript", "inf", "huge", "past-pid-max",
+        "negative", "empty"])
+def test_a_corrupt_pid_file_reads_as_stale_everywhere(tmp_path, content):
+    """Every reader degrades as main did: the daemon starts on the lock,
+    status says not running, release and the recorded pid do not raise.
+    Red on the previous head: UnicodeDecodeError, ValueError and
+    OverflowError escaped acquire, status and release."""
+    from delfin.agent import scheduler_daemon as sd
+    pp = tmp_path / "job_monitor.pid"
+    pp.write_bytes(content)
+    assert jm.monitor_status(pp)["running"] is False
+    assert sd.daemon_status(pp, cron_path=tmp_path / "cron.json")["running"] is False
+    assert PL.pid_lock_pid(pp) == 0
+    jm.release_pid_lock(pp)                    # not ours: left alone
+    assert pp.read_bytes() == content
+    assert jm.acquire_pid_lock(pp) is True
+    assert json.loads(pp.read_text(encoding="utf-8"))["pid"] == os.getpid()
+    jm.release_pid_lock(pp)
+
+
+def test_a_breaker_that_judged_an_old_record_leaves_the_new_owner_alone(
+        tmp_path, monkeypatch):
+    """B judged a stale record; A broke it and claimed first. When B then
+    breaks, A's record must stay at its path, and a third starter C must
+    find the lock held -- not an empty path left by B's rename.
+
+    Red on the previous head: B renamed A's record aside, C claimed in
+    the gap, the put-back failed and A's record was deleted."""
+    from delfin.agent import lock_break
+    from delfin.agent import session_store as _ss
+    pp = tmp_path / "d.pid"
+    pp.write_text(json.dumps({"pid": _dead_pid(), "proc_start": "1",
+                              "host": socket.gethostname(),
+                              "ts": time.time()}), encoding="utf-8")
+    judged_by_b = pp.read_text(encoding="utf-8")
+    assert jm.acquire_pid_lock(pp) is True      # A
+    a_record = pp.read_text(encoding="utf-8")
+    real_link = os.link
+    c_won = []
+
+    def link_with_c_in_the_gap(src, dst, *a, **k):
+        if str(dst) == str(pp) and ".broken-" in str(src) and not c_won:
+            c_won.append(_ss._claim_lock_file(pp, '{"pid": 1, "who": "C"}'))
+        return real_link(src, dst, *a, **k)
+
+    monkeypatch.setattr(lock_break.os, "link", link_with_c_in_the_gap)
+    outcome = lock_break.break_stale_lock(pp, judged_by_b,
+                                          lambda text, _path: text)
+    monkeypatch.setattr(lock_break.os, "link", real_link)
+    assert outcome == "reclaimed", outcome
+    assert c_won in ([], [False]), "C claimed the path B emptied"
+    assert pp.read_text(encoding="utf-8") == a_record, "A's lock was lost"
+    jm.release_pid_lock(pp)
+
+
+def test_breakers_take_turns_so_a_checked_record_cannot_change_under_one(
+        tmp_path, monkeypatch):
+    """B has checked the stale record and is about to move it. A, a second
+    starter, arrives in exactly that moment. Without turns A breaks and
+    claims first, B then moves A's fresh record aside, a third starter C
+    claims the emptied path, and A and C both own the lock. With turns A
+    waits for B's turn and finds the lock B is breaking still there.
+
+    Red on the head before the turns: A and C both owned the lock.
+    """
+    from delfin.agent import lock_break
+    from delfin.agent import session_store as _ss
+    monkeypatch.setattr(lock_break, "_SIDECAR_WAIT_S", 0.3, raising=False)
+    pp = tmp_path / "d.pid"
+    stale = json.dumps({"pid": _dead_pid(), "proc_start": "1",
+                        "host": socket.gethostname(), "ts": time.time()})
+    pp.write_text(stale, encoding="utf-8")
+    owners = []
+
+    def token(text, path):
+        if path == pp and not owners:
+            owners.append(("A", jm.acquire_pid_lock(pp)))   # A arrives now
+        return text
+
+    real_link = os.link
+
+    def link_with_c_in_the_gap(src, dst, *a, **k):
+        if str(dst) == str(pp) and ".broken-" in str(src):
+            owners.append(("C", _ss._claim_lock_file(pp, '{"pid": 1}')))
+        return real_link(src, dst, *a, **k)
+
+    monkeypatch.setattr(lock_break.os, "link", link_with_c_in_the_gap)
+    lock_break.break_stale_lock(pp, stale, token)
+    monkeypatch.setattr(lock_break.os, "link", real_link)
+    winners = [who for who, won in owners if won]
+    assert len(winners) <= 1, f"two owners of one lock: {owners}"
+    assert not list(tmp_path.glob("*.breaking")), "the turn was not released"
+
+
+def test_a_turn_left_by_a_dead_breaker_is_taken_over(tmp_path):
+    from delfin.agent import lock_break
+    lock = tmp_path / "x.lock"
+    lock.write_text("old", encoding="utf-8")
+    side = tmp_path / "x.lock.breaking"
+    side.write_text("")
+    then = time.time() - 2 * lock_break._SIDECAR_STALE_S
+    os.utime(side, (then, then))
+    assert lock_break.break_stale_lock(lock, "old",
+                                       lambda text, _p: text) == "broken"
+    assert not lock.exists() and not side.exists()

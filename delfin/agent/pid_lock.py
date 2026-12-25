@@ -8,7 +8,7 @@ which a pid reused after a reboot passes forever. Here the file is
 claimed atomically, records which life of which pid on which host holds
 it, and is judged by :mod:`delfin.agent.proc_identity`; a stale record is
 removed only through the safe break step
-(:func:`delfin.agent.bash_jobs.break_stale_lock`).
+(:func:`delfin.agent.lock_break.break_stale_lock`).
 
 ``job_monitor.acquire_pid_lock`` / ``release_pid_lock`` are the daemons'
 entry points and delegate here; every reader of a pid file asks
@@ -61,7 +61,7 @@ def _read_pid_lock_record(p: Path):
     ``session_store._read_lock`` draws for the same reason.
     """
     try:
-        raw = p.read_text(encoding="utf-8")
+        raw = _read_pid_lock_text(p)
     except FileNotFoundError:
         return None
     except OSError:
@@ -69,19 +69,37 @@ def _read_pid_lock_record(p: Path):
     return _parse_pid_lock_record(raw, _pid_lock_mtime(p))
 
 
+#: The largest pid a Linux system hands out (``pid_max`` cannot exceed
+#: 2**22). A number outside 1..2**22 names no process and reads as stale.
+_PID_MAX = 2 ** 22
+
+
+def _read_pid_lock_text(p: Path) -> str:
+    """The file's text; bytes that are not UTF-8 never raise (they make
+    the record unusable, which is stale). The safe break step reads the
+    same way, so its recheck compares like with like."""
+    return p.read_bytes().decode("utf-8", "surrogateescape")
+
+
 def _parse_pid_lock_record(raw: str, mtime: float):
-    """The record :func:`_read_pid_lock_record` describes, from its text."""
+    """The record :func:`_read_pid_lock_record` describes, from its text.
+
+    Whatever the text holds -- a crafted file, digits that ``int`` refuses,
+    a pid too large for the kernel -- this returns a record; an unusable
+    one has pid 0."""
     text = raw.strip()
-    if text.isdigit():
-        return (int(text), "", "", mtime)
     try:
-        info = json.loads(text)
-        return (int(info.get("pid", 0) or 0),
-                str(info.get("proc_start", "") or ""),
-                str(info.get("host", "") or ""),
-                float(info.get("ts", 0) or 0) or mtime)
-    except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
+        if text.isascii() and text.isdigit():
+            rec = (int(text), "", "", mtime)
+        else:
+            info = json.loads(text)
+            rec = (int(info.get("pid", 0) or 0),
+                   str(info.get("proc_start", "") or ""),
+                   str(info.get("host", "") or ""),
+                   float(info.get("ts", 0) or 0) or mtime)
+    except (TypeError, ValueError, AttributeError, OverflowError):
         return (0, "", "", mtime)
+    return rec if 0 < rec[0] <= _PID_MAX else (0, "", "", mtime)
 
 
 def _pid_lock_mtime(p: Path) -> float:
@@ -187,7 +205,7 @@ def acquire_pid_lock(path: Path) -> bool:
     so a number the system handed out again after a reboot is no longer
     read as a running daemon that blocks every start.
     """
-    from .bash_jobs import break_stale_lock
+    from .lock_break import break_stale_lock
     from .session_store import _claim_lock_file
     p = path
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -195,7 +213,7 @@ def acquire_pid_lock(path: Path) -> bool:
         if _claim_lock_file(p, _pid_lock_payload()):
             return True
         try:
-            raw = p.read_text(encoding="utf-8")
+            raw = _read_pid_lock_text(p)
         except FileNotFoundError:
             continue      # gone between claim and read: retry the claim
         except OSError:

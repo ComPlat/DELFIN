@@ -1,25 +1,38 @@
 """The one safe step for breaking a lock file judged stale.
 
 Each lock kind judges staleness its own way (the job lease in
-``bash_jobs``, the git ``index.lock`` in ``dashboard/git_write.py``).
+``bash_jobs``, the git ``index.lock`` in ``dashboard/git_write.py``, the
+daemon pid lock in ``pid_lock.py``).
 What they share is the break: removing a lock by path after judging it
 deletes whatever sits there by then, including a lock a live holder
 claimed a moment ago. Here the lock is checked again right before it is
 moved, renamed aside, checked once more, and put back unless it is still
 the lock that was judged.
 
-The rename leaves the path empty for an instant, so a third party can
-claim the path while a fresh lock is aside. Then the put-back fails; the
-aside copy is kept (never deleted) and the step reports ``"busy"``. The
-check before the rename makes that window the time between one read and
-one rename.
+Breakers take turns: each holds a sidecar file (``<lock>.breaking``,
+created exclusively) while it checks, moves and removes. Without that, a
+breaker that checked the old record could move aside the fresh lock of a
+breaker that went first, while a third party claimed the empty path, and
+two holders would believe they own the lock. Under the sidecar the check
+before the move sees what the earlier breaker left. A sidecar older than
+:data:`_SIDECAR_STALE_S` belonged to a breaker that died and is removed.
+If a put-back still fails, the moved lock is kept beside the path, never
+deleted, and the step reports ``"busy"``.
 """
 from __future__ import annotations
 
 import json
 import os
 import secrets
+import time
 from pathlib import Path
+
+#: How long a breaker waits for another breaker's turn to end.
+_SIDECAR_WAIT_S = 10.0
+
+#: A sidecar this old was left by a breaker that died mid-turn. A turn
+#: takes a few reads and two renames (two lsof calls for a git lock).
+_SIDECAR_STALE_S = 30.0
 
 
 def _token(path: Path, judged: str, token_of) -> object:
@@ -46,7 +59,45 @@ def _token(path: Path, judged: str, token_of) -> object:
         return None
 
 
+def _take_turn(lock_path: Path):
+    """Create the breaker sidecar; its path, or None when the turn did not
+    come within :data:`_SIDECAR_WAIT_S`."""
+    side = lock_path.with_name(lock_path.name + ".breaking")
+    deadline = time.monotonic() + _SIDECAR_WAIT_S
+    while True:
+        try:
+            os.close(os.open(side, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            return side
+        except FileExistsError:
+            try:
+                if time.time() - side.stat().st_mtime > _SIDECAR_STALE_S:
+                    side.unlink()             # its breaker died mid-turn
+                    continue
+            except OSError:
+                continue                      # just ended: try again
+        except OSError:
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
 def break_stale_lock(lock_path: Path, judged: str, token_of=None) -> str:
+    """Remove *lock_path* if it still holds the lock judged stale, in this
+    breaker's turn (see the module docstring)."""
+    side = _take_turn(lock_path)
+    if side is None:
+        return "busy"
+    try:
+        return _break_in_turn(lock_path, judged, token_of)
+    finally:
+        try:
+            side.unlink()
+        except OSError:
+            pass
+
+
+def _break_in_turn(lock_path: Path, judged: str, token_of) -> str:
     """Remove *lock_path* if it still holds the lock judged stale.
 
     *judged* is the token the caller's judgement saw. ``token_of(raw,
