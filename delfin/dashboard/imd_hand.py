@@ -103,7 +103,7 @@ SHARE = 0.4
 #: The rungs of Ma tried, in order; the first is the editor's until a
 #: benchmark freezes another.
 MA_LADDER = (2.0, 1.0, 0.5)
-MA = MA_LADDER[0]
+MA = 1.0
 #: How far the cursor may lead the held atom, A (the page's PULL_REACH).
 REACH_A = 1.0
 #: Below this kappa the frame is re-anchored.

@@ -288,3 +288,8 @@ def test_a_new_temperature_reaches_the_carrier_at_no_work():
     run.run(5)
     assert run.kelvin == 400.0 and run.ledger['W'] == w
     assert {'kind': 'kelvin'}.items() <= run.protocol[-1].items()
+
+
+def test_the_editor_hand_runs_at_the_frozen_rung_ma_1():
+    """Ma is the hand's one free number; the benchmark froze the rung at 1."""
+    assert H.MA == 1.0 and H.MA in H.MA_LADDER
