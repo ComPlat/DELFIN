@@ -143,7 +143,6 @@ clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/sub
 clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
 clone-size	68	delfin/agent/office.py::_header_index|delfin/agent/office.py::sum_column._column_index
 clone-size	67	delfin/cluster_bench/tool_workers/mace_convert.py::_ring_of|delfin/common/external_builders.py::_mace_carbon_ring
-clone-size	67	delfin/common/control_validator.py::_as_aux_jk_rel|delfin/common/control_validator.py::_as_initial_guess
 clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_read_text_chunk|delfin/dashboard/tab_remote_archive.py::create_tab._read_local_text_chunk
 clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
 clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
@@ -218,6 +217,8 @@ family	heredoc_scan	delfin/agent/shell_words.py::_consume_heredoc
 family	heredoc_scan	delfin/agent/shell_words.py::_scan_segments_ops
 family	heredoc_scan	delfin/agent/shell_words.py::_strip_heredoc_bodies
 family	heredoc_scan	delfin/agent/shell_words.py::_strip_redirections
+family	heredoc_scan	delfin/agent/swarm/gaming.py::_executed
+family	heredoc_scan	delfin/agent/swarm/gaming.py::_split_heredocs
 family	heredoc_scan	delfin/hpc_io_check.py::_heredoc_of_segment
 family	heredoc_scan	delfin/hpc_io_check.py::_herestring_of_segment
 family	heredoc_scan	delfin/hpc_io_check.py::_stdin_redirect_of_segment
