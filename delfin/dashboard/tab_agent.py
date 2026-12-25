@@ -10408,7 +10408,7 @@ def create_tab(ctx):
         """
         from delfin.dashboard.job_events import (
             diff_job_states, format_job_event_message,
-            is_notable_event, snapshot_jobs,
+            is_notable_event, seen_statuses, snapshot_jobs,
         )
         backend = getattr(ctx, "backend", None)
         if backend is None:
@@ -10430,13 +10430,8 @@ def create_tab(ctx):
                 continue
             _append_system_message(msg)
             emitted += 1
-        # Update snapshot to a tiny status-only dict so we don't pin
-        # JobInfo references in memory.
-        state["_job_states_seen"] = {
-            jid: getattr(info, "status", "") or info.get("status", "")
-            if isinstance(info, dict) else getattr(info, "status", "")
-            for jid, info in current.items()
-        }
+        # A status-only snapshot, so no JobInfo stays pinned in memory.
+        state["_job_states_seen"] = seen_statuses(current)
         return emitted
 
     def _start_job_event_watcher(interval: float = 30.0) -> None:

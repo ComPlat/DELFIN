@@ -35,8 +35,10 @@ lands in the rotated file, where the next read still finds it.
 Turns: ``auto_start(turn_key=...)`` opens the next turn number when the key
 differs from the one of the newest start. The engine renews the key at
 every turn start (``KitToolPermissions.step_turn_key``). The resume note
-names the open steps of the newest turn only: an open step of an earlier
-turn was reported by the recovery of the crash that left it.
+names the open steps of the newest turn and of the process that wrote it
+(``proc`` on every start: a subagent's turns interleave with its parent's
+in one journal); an open step left by an earlier process was reported by
+the recovery of the crash that left it.
 
 Nothing secret is ever written: arguments and results go in as digests
 built by :mod:`delfin.agent.tool_digest` (secret-scrubbed, bounded), and a
@@ -91,6 +93,19 @@ _ROTATE_BYTES = 1024 * 1024
 #: the file at its bound and rotate twice (the second rename would replace
 #: the freshly rotated file with a one-line one).
 _APPEND_LOCK = threading.Lock()
+#: The writing process, as stored in every start record (``proc``). The
+#: session's own turns and its subagents' turns interleave in one journal,
+#: so the turn number alone cannot say which open steps died together;
+#: the process can. A pid alone is reused after a reboot, so a random
+#: part goes with it; a forked child gets a token of its own.
+_PROC: dict[str, Any] = {"pid": None, "token": ""}
+
+
+def _process_token() -> str:
+    pid = os.getpid()
+    if _PROC["pid"] != pid:
+        _PROC.update(pid=pid, token=f"{pid}-{os.urandom(4).hex()}")
+    return str(_PROC["token"])
 
 
 def _args_head(arguments: Any) -> str:
@@ -211,6 +226,7 @@ def start_step(session: str, *, turn: int, step: int, tool: str,
         "tool": str(tool),
         "side_effect": side_effecting(tool),
         "args_digest": _args_head(arguments),
+        "proc": _process_token(),
     }
     if turn_key:
         entry["turn_key"] = str(turn_key)[:64]
@@ -518,6 +534,33 @@ def _check_evidence_for(tool: str) -> str:
                                        "this step actually happened?")
 
 
+def _died_with_the_last_process(open_out: list[dict[str, Any]],
+                                steps: list[dict[str, Any]],
+                                ) -> list[dict[str, Any]]:
+    """The open steps the last crash left: those of the process that wrote
+    the newest start, in every turn, and the open steps of the newest turn.
+
+    An open step of an EARLIER process was named by the recovery of the
+    crash that left it; naming it again would send the model to re-check
+    a step the session has long since dealt with. An open step of an
+    earlier turn of the SAME process is not of that kind: a subagent runs
+    its own turns into the session's journal while the parent's turn is
+    still inside a call, so the parent's open commit sits in an older turn
+    number and died in the same crash. Records without ``proc`` (written
+    before it was stored) keep the newest-turn reading.
+    """
+    newest = _newest_turn(steps)
+    last_proc = next((e.get("proc") for e in reversed(steps)
+                      if e.get("kind") == "start" and e.get("proc")), None)
+    kept = []
+    for e in open_out:
+        key = _turn_step_key(e)
+        if newest is None or key is None or key[0] == newest or \
+                (last_proc is not None and e.get("proc") == last_proc):
+            kept.append(e)
+    return kept
+
+
 def render_resume_note(session: str, *, root: "str | Path | None" = None,
                        max_open: int = 5) -> str | None:
     """The step-resume note, or None when every step finished.
@@ -531,16 +574,9 @@ def render_resume_note(session: str, *, root: "str | Path | None" = None,
     it is read, never swallowed.
     """
     open_out, notes = open_steps(session, root=root)
-    # Only the newest turn died with the process. An open step of an
-    # earlier turn was named by the recovery of the crash that left it;
-    # naming it again would send the model to re-check a step the session
-    # has long since dealt with.
     if open_out:
         steps, _ = read_steps(session, root=root)
-        newest = _newest_turn(steps)
-        open_out = [e for e in open_out
-                    if newest is None or _turn_step_key(e) is None
-                    or _turn_step_key(e)[0] == newest]
+        open_out = _died_with_the_last_process(open_out, steps)
     # That a read looked at the tail only is how every long journal is
     # read, not something the resumed session has to know.
     notes = [n for n in notes if not n.startswith("step journal trimmed")]
@@ -551,8 +587,13 @@ def render_resume_note(session: str, *, root: "str | Path | None" = None,
         lines.append(
             "[recovered steps] The previous process died inside the turn. "
             "These steps started but never recorded a result:")
+        # Step numbers restart per turn: when the open steps span turns,
+        # the turn goes with the number so every line names one step.
+        many_turns = len({e.get("turn") for e in open_out}) > 1
         for e in open_out[:max_open]:
             step_no = e.get("step", "?")
+            if many_turns:
+                step_no = f"{step_no} of turn {e.get('turn', '?')}"
             tool = e.get("tool", "?")
             args_head = e.get("args_digest") or "(no arguments recorded)"
             if e.get("side_effect"):
