@@ -137,6 +137,49 @@ def test_supervisors_public_surface_is_unchanged():
     assert json.loads(names) == sorted(dir(supervisor))
 
 
+#: The moved values that are data (not callable): their VALUE must be what
+#: origin/main had.  A pure move changes where they live, never what they are.
+CONSTANTS = (
+    "ACTIVITY_EVENTS",
+    "CHAT_SNAPSHOT_MAX",
+    "DASHBOARD_CLIENTS",
+    "CLIENT_BACKLOG_BYTES",
+    "CLIENT_BACKLOG_HARD_BYTES",
+    "CLIENT_STUCK_S",
+    "REPLAY_BUDGET_BYTES",
+    "RESUME_SETTINGS",
+    "WORKER_GONE",
+)
+
+
+def test_the_moved_constants_have_the_values_main_had():
+    """Each moved constant equals what origin/main held, read tree by tree."""
+    probe = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]);"
+        " import delfin.agent.service.supervisor as m;"
+        " out = {};\n"
+        f"for n in {CONSTANTS!r}:\n"
+        "    v = getattr(m, n)\n"
+        "    out[n] = sorted(v) if isinstance(v, (frozenset, set, tuple)) else v\n"
+        "print(json.dumps(out, sort_keys=True))"
+    )
+    with tempfile.TemporaryDirectory(prefix="delfin-sup-values-") as tmp:
+        tree = _export_main(Path(tmp))
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env.update(PYTHONPATH="", PYTHONHASHSEED="0")
+        base = subprocess.run([sys.executable, "-c", probe, str(tree)],
+                              capture_output=True, text=True, timeout=180,
+                              env=env)
+    assert base.returncode == 0, base.stderr[-1500:]
+    expected = json.loads(base.stdout)
+    got = {}
+    for name in CONSTANTS:
+        value = getattr(supervisor, name)
+        got[name] = sorted(value) if isinstance(value, (frozenset, set, tuple)) \
+            else value
+    assert got == expected
+
+
 # --- the by-path comparison of the message sequence ------------------------
 
 _PROBE = r'''
