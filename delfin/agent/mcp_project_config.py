@@ -16,6 +16,9 @@ holds rather than by line patterns:
 * ``.yarnrc.yml``: every line must be a plain top-level ``key: value``
   with a listed key; flow style, anchors, quoted or nested keys are
   findings (no YAML parser is a dependency, and this needs none).
+* ``pnpm-workspace.yaml``: only the ``packages`` list; ``package.json``:
+  a ``packageManager`` (which corepack and pnpm fetch) must be an exact
+  ``name@x.y.z[+sha...]``.
 * ``bunfig.toml``, ``uv.toml``, ``pyproject.toml``: parsed with
   ``tomllib``. bunfig is held to a short list of keys; uv files are
   checked for the settings that move a fetch.
@@ -31,6 +34,7 @@ only.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Optional
@@ -77,7 +81,9 @@ UV_FETCH_KEYS = frozenset({
     "python-downloads-json-url", "sources", "pip", "override-dependencies",
     "constraint-dependencies", "build-constraint-dependencies",
     "dependency-metadata", "offline", "cache-dir", "extra-build-dependencies",
-    "extra-build-variables", "no-sources"})
+    "extra-build-variables", "no-sources",
+    # members' own settings ([[tool.uv.index]], sources) are not read here
+    "workspace"})
 
 
 def finding(family: str, cwd: Optional[str], *, uv_project: bool = False
@@ -94,7 +100,7 @@ def finding(family: str, cwd: Optional[str], *, uv_project: bool = False
     if not cwd or not readers:
         return ""
     start = os.path.realpath(cwd)
-    home = _home()
+    home = home_dir()
     here = start
     while here != home:
         for name, judge in readers:
@@ -109,7 +115,7 @@ def finding(family: str, cwd: Optional[str], *, uv_project: bool = False
     return ""
 
 
-def _home() -> Optional[str]:
+def home_dir() -> Optional[str]:
     """The real path where the person's own config starts, or None (scan
     to ``/``) for an unset-and-unknown, empty or relative ``HOME``."""
     home = os.environ.get("HOME")
@@ -177,6 +183,41 @@ def _yarnrc_yml(text: str) -> str:
     return ""
 
 
+#: ``packages:`` and its list items; anything else in the file (pnpm
+#: reads settings there, a registry among them) is a finding.
+_PNPM_WS_LINE = re.compile(
+    r"""^(packages:\s*(\[\s*\])?|"""
+    r"""\s+-\s+("[^"]*"|'[^']*'|[^\s"'{}\[\]&*!|>#][^\s#]*))$""")
+
+
+def _pnpm_workspace(text: str) -> str:
+    for raw in re.split(r"[\r\n]+", text):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not _PNPM_WS_LINE.match(raw.rstrip()):
+            return "holds a setting other than the 'packages' list"
+    return ""
+
+
+#: ``name@x.y.z`` with an optional ``+sha<N>.<hex>``: the form corepack
+#: fetches from the registry; a URL or a range is a finding.
+_PACKAGE_MANAGER = re.compile(
+    r"^(npm|pnpm|yarn)@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?"
+    r"(\+sha(1|224|256|384|512)\.[0-9a-f]+)?$")
+
+
+def _package_json(text: str) -> str:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return "does not parse as JSON"
+    value = doc.get("packageManager") if isinstance(doc, dict) else None
+    if value is None or (isinstance(value, str)
+                         and _PACKAGE_MANAGER.match(value)):
+        return ""
+    return "names a 'packageManager' corepack would fetch from elsewhere"
+
+
 def _toml(text: str):
     if tomllib is None:
         return None
@@ -226,11 +267,15 @@ def _name(key: str) -> str:
 
 
 _NPMRC = (".npmrc", _npmrc)
+_PACKAGE_JSON = ("package.json", _package_json)
 _READERS = {
     "npm": (_NPMRC,),
-    "yarn": ((".yarnrc.yml", _yarnrc_yml), (".yarnrc", _yarnrc), _NPMRC),
+    "pnpm": (_NPMRC, ("pnpm-workspace.yaml", _pnpm_workspace),
+             _PACKAGE_JSON),
+    "yarn": ((".yarnrc.yml", _yarnrc_yml), (".yarnrc", _yarnrc), _NPMRC,
+             _PACKAGE_JSON),
     "bun": (("bunfig.toml", _bunfig), _NPMRC),
     "uv": (("uv.toml", _uv_toml), ("pyproject.toml", _pyproject)),
 }
 
-__all__ = ["finding", "MAX_BYTES"]
+__all__ = ["finding", "home_dir", "MAX_BYTES"]

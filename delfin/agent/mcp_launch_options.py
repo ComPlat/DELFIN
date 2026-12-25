@@ -282,7 +282,12 @@ FETCH_ENV_NAMES = frozenset({
     "home", "userprofile", "appdata", "localappdata", "xdg_config_home",
     "xdg_cache_home", "xdg_data_home", "path", "pythonpath", "pythonhome",
     "pythonuserbase", "requests_ca_bundle", "curl_ca_bundle", "ld_preload",
-    "ld_library_path", "ld_audit"})
+    "ld_library_path", "ld_audit",
+    # npm's global prefix ($PREFIX/etc/npmrc); uv's system config
+    # ($XDG_CONFIG_DIRS/uv/uv.toml, %PROGRAMDATA%\uv\uv.toml) and the
+    # Windows names its directories are derived from
+    "prefix", "xdg_config_dirs", "programdata", "allusersprofile",
+    "systemdrive"})
 #: Names inside those families that only change output or a choice the
 #: launch line already shows; they do not move the fetch.
 HARMLESS_ENV_NAMES = frozenset({

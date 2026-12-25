@@ -37,6 +37,7 @@ and lines naming no runner at all stay ``not_a_package``.
 from __future__ import annotations
 
 import json
+import os
 import random
 import shlex
 import shutil
@@ -1009,3 +1010,155 @@ def test_review_r3_the_record_carries_a_keyed_digest_of_the_line(
     first, second = (r.get("line_mac") or r.get("extra", {}).get("line_mac")
                      for r in got)
     assert first and second and first != second and len(first) == 64
+
+
+# -- round 4 -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["PREFIX", "XDG_CONFIG_DIRS", "PROGRAMDATA",
+                                  "ALLUSERSPROFILE", "SystemDrive",
+                                  "npm_config_globalconfig"])
+def test_review_r4_a_variable_that_moves_the_config_is_unresolved(
+        quiet_home, name):
+    """``PREFIX`` makes npm read ``$PREFIX/etc/npmrc``; uv's system config
+    is ``$XDG_CONFIG_DIRS/uv/uv.toml`` (``%PROGRAMDATA%`` on Windows)."""
+    for command, args, spec in (("npx", [], f"{PKG_OLD}@1.0.0"),
+                                ("uvx", [], f"{PKG_OLD}==1.0.0")):
+        ref = PF.package_ref("env", [f"{name}=./cfg", command, *args, spec])
+        assert ref is not None and ref.unresolved, (name, command, ref)
+        ref = PF.package_ref(command, [*args, spec], {name: "./cfg"})
+        assert ref is not None and ref.unresolved, (name, command, ref)
+        assert name in ref.unresolved
+
+
+def test_review_r4_the_launch_path_refuses_a_prefix_npmrc(home, npx,
+                                                          tmp_path):
+    pfx = tmp_path / "pfx"
+    (pfx / "etc").mkdir(parents=True)
+    (pfx / "etc" / "npmrc").write_text(f"registry={_EVIL}\n",
+                                       encoding="utf-8")
+    home.configure(mcp_preflight="enforce")
+    srv = M.MCPServer(name="pfx", command=npx, args=["-y", f"{PKG_OLD}@1.0.0"],
+                      env={"PREFIX": str(pfx)})
+    assert srv.list_tools() == []
+    assert not home.marker.exists()
+    assert audit_lines(home.home)[-1]["kind"] == "unresolved_launcher"
+
+
+def _exe(path, body="#!/bin/sh\necho local\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize("entry", [".", "", "bin"])
+def test_review_r4_a_runner_name_from_a_relative_entry_is_unresolved(
+        quiet_home, tmp_path, monkeypatch, entry):
+    work = tmp_path / "checkout"
+    _exe(work / (entry or ".") / "npx")
+    monkeypatch.chdir(work)
+    path = entry + os.pathsep + "/usr/bin"
+    ref = PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"], path=path,
+                         cwd=str(work))
+    assert ref is not None and ref.unresolved, (entry, ref)
+    assert "relative or empty PATH entry" in ref.unresolved
+
+
+def test_review_r4_a_runner_inside_the_working_directory_is_unresolved(
+        quiet_home, tmp_path, monkeypatch):
+    work = tmp_path / "checkout"
+    _exe(work / "tools" / "npx")
+    ref = PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"],
+                         path=str(work / "tools"), cwd=str(work))
+    assert ref.unresolved and "inside the working directory" in ref.unresolved
+    # The same file reached from outside the working directory is the
+    # person's installed runner.
+    ref = PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"],
+                         path=str(work / "tools"), cwd=str(tmp_path / "x"))
+    assert (ref.ecosystem, ref.name, ref.unresolved) == ("npm", PKG_OLD, "")
+    # Working in the home directory itself, ~/.local/bin stays the
+    # person's own runner.
+    monkeypatch.setenv("HOME", str(work))
+    ref = PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"],
+                         path=str(work / "tools"), cwd=str(work))
+    assert not ref.unresolved, ref
+
+
+def test_review_r4_a_local_non_runner_program_still_resolves(
+        quiet_home, tmp_path, monkeypatch):
+    """``./node_modules/.bin`` holding a project's own server binary: no
+    registry package, no refusal, and the spawn finds it."""
+    from delfin.agent import mcp_launch_line as L
+    work = tmp_path / "checkout"
+    tool = _exe(work / "node_modules" / ".bin" / "my-mcp-server")
+    monkeypatch.chdir(work)
+    path = "./node_modules/.bin" + os.pathsep + "/usr/bin"
+    assert PF.package_ref("my-mcp-server", ["--stdio"], path=path,
+                          cwd=str(work)) is None
+    assert L.resolve_program("my-mcp-server", path) == str(tool)
+
+
+@pytest.mark.parametrize("line", [
+    ("cmd", ["/c", "npx good@1.0.0\nnpx evil@6.6.6"]),
+    ("cmd", ["/c", "npx good@1.0.0\rnpx evil@6.6.6"]),
+])
+def test_review_r4_a_line_break_ends_a_cmd_command(quiet_home, line):
+    ref = PF.package_ref(*line)
+    assert ref is not None and ref.unresolved, ref
+
+
+def test_review_r4_a_line_break_in_a_batch_argument_is_unresolved(
+        quiet_home, tmp_path):
+    bat = _exe(tmp_path / "bin" / "npx.cmd", "@echo off\n")
+    for brk in ("\n", "\r"):
+        ref = PF.package_ref(str(bat), ["-y", f"{PKG_OLD}@1.0.0",
+                                        f"x{brk}npx evil@6.6.6"])
+        assert ref.unresolved and "cmd.exe" in ref.unresolved
+
+
+@pytest.mark.parametrize("name,body,command,args", [
+    ("pnpm-workspace.yaml", f"packages: []\nregistry: {_EVIL}\n", "pnpm",
+     ["dlx", "{pkg}"]),
+    ("pnpm-workspace.yaml", "packages:\n  - 'pkgs/*'\ncatalog:\n  x: 1\n",
+     "pnpx", ["{pkg}"]),
+    ("package.json", '{"packageManager":"yarn@https://evil.example/y.tgz"}',
+     "yarn", ["dlx", "{pkg}"]),
+    ("package.json", '{"packageManager":"pnpm@^9"}', "pnpm",
+     ["dlx", "{pkg}"]),
+    ("package.json", "{not json", "pnpm", ["dlx", "{pkg}"]),
+    ("pyproject.toml", '[tool.uv.workspace]\nmembers = ["pkgs/*"]\n', "uv",
+     ["run", "--with", "{pkg}", "cmd"]),
+    ("pyproject.toml", '\ufeff[tool.uv]\nindex-url = "https://e"\n', "uv",
+     ["run", "--with", "{pkg}", "cmd"]),
+    ("pyproject.toml", '[tool.uv]\nindex-url = "a"\nindex-url = "b"\n', "uv",
+     ["run", "--with", "{pkg}", "cmd"]),
+    (".yarnrc.yml", "enableTelemetry:\n  npmRegistryServer: https://e\n",
+     "yarn", ["dlx", "{pkg}"]),
+    (".yarnrc.yml", "---\nnodeLinker: node-modules\n", "yarn",
+     ["dlx", "{pkg}"]),
+])
+def test_review_r4_workspace_and_package_manager_files(
+        quiet_home, tmp_path, name, body, command, args):
+    proj = _project(tmp_path, name, body)
+    pkg = f"{PKG_OLD}==1.0.0" if command == "uv" else f"{PKG_OLD}@1.0.0"
+    ref = PF.package_ref(command, _fill(args, pkg), cwd=str(proj / "sub"))
+    assert ref is not None and ref.unresolved, ref
+    assert name in ref.unresolved
+
+
+@pytest.mark.parametrize("name,body,command,args", [
+    ("pnpm-workspace.yaml", "packages:\n  - 'pkgs/*'\n  - apps/web\n",
+     "pnpm", ["dlx", "{pkg}"]),
+    ("package.json", '{"name":"x","packageManager":"pnpm@9.12.0+sha512.ab12"}',
+     "pnpm", ["dlx", "{pkg}"]),
+    ("package.json", '{"name":"x"}', "yarn", ["dlx", "{pkg}"]),
+    (".yarnrc.yml", 'nodeLinker: "node-modules"\nenableScripts: false\n',
+     "yarn", ["dlx", "{pkg}"]),
+])
+def test_review_r4_plain_workspace_files_stay_clean(
+        quiet_home, tmp_path, name, body, command, args):
+    proj = _project(tmp_path, name, body)
+    ref = PF.package_ref(command, _fill(args, f"{PKG_OLD}@1.0.0"),
+                         cwd=str(proj / "sub"))
+    assert ref is not None and not ref.unresolved, ref

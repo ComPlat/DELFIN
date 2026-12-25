@@ -85,7 +85,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
-import hmac
 import json
 import os
 import time
@@ -707,16 +706,14 @@ def _line_mac(server: Any) -> str:
     derived key), so a later reader can tell whether the line that ran
     is the one configured now without the record disclosing it; "" when
     this process holds no key (no key is created for it)."""
-    try:
-        from . import trust_store
-        key = trust_store.derived_key("mcp_preflight_line", create=False)
-    except Exception:  # best-effort: the record is written without the digest
-        return ""
-    if key is None:
-        return ""
     line = json.dumps([str(getattr(server, "command", "")),
                        *map(str, getattr(server, "args", None) or [])])
-    return hmac.new(key, line.encode("utf-8"), hashlib.sha256).hexdigest()
+    try:
+        from . import trust_store
+        return trust_store.mac("mcp_preflight_line", line.encode("utf-8"),
+                               create=False)
+    except Exception:  # best-effort: the record is written without the digest
+        return ""
 
 
 def _record(server: Any, package: Optional[PackageRef],

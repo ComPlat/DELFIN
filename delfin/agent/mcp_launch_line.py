@@ -95,7 +95,8 @@ _KNOWN = _RUNNER_NAMES | _POSIX_SHELLS | _OTHER_SHELLS | {"env", "cmd"}
 _SHELL_EXPANSION = frozenset("$`*?[]{}#\n\r")
 _SHELL_OPERATORS = ";&|<>()"
 #: ``cmd /c`` words are unwrapped only without these.
-_CMD_META = frozenset('&|<>^%!"(),;=')  # ``,;=`` delimit words as space does
+#: ``,;=`` delimit words as space does; a line break ends the command.
+_CMD_META = frozenset('&|<>^%!"(),;=\r\n')
 _ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir"})
 _ENV_FLAG_OPTS = frozenset({"-", "-i", "--ignore-environment", "-0",
                             "--null", "-v", "--debug"})
@@ -165,7 +166,7 @@ def _base(word: str) -> str:
 _WINDOWS = os.name == "nt"
 #: Characters cmd.exe acts on in a batch file's command line; Python's
 #: argument quoting does not escape them for cmd.
-_BATCH_META = frozenset('&|<>^%!"()')
+_BATCH_META = frozenset('&|<>^%!"()\r\n')
 
 
 def resolve_program(word: str, path: Optional[str] = None) -> str:
@@ -173,6 +174,11 @@ def resolve_program(word: str, path: Optional[str] = None) -> str:
     none): the one lookup the check and the spawn share. Only the PATH
     entries, in order: never the current directory first, as Windows'
     own search (and ``shutil.which`` there) puts it."""
+    return _lookup(word, path)[0]
+
+
+def _lookup(word: str, path: Optional[str]) -> "tuple[str, str]":
+    """``(absolute file, the PATH entry it was found under)``."""
     if path is None:
         path = os.environ.get("PATH", os.defpath)
     names = [word]
@@ -186,9 +192,32 @@ def resolve_program(word: str, path: Optional[str] = None) -> str:
             cand = os.path.join(folder, name)
             try:
                 if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                    return os.path.abspath(cand)
+                    return os.path.abspath(cand), folder
             except (OSError, ValueError):  # an unusable entry holds nothing
                 continue
+    return "", ""
+
+
+def _local_runner(command: str, ctx: _Ctx) -> str:
+    """Why a runner name would start a file from the working directory
+    rather than an installed runner, or "": found through a relative or
+    empty PATH entry (POSIX reads an empty one as the current directory),
+    or a file inside the working directory when that directory is not the
+    home directory or above it (a person's own ``~/.local/bin``)."""
+    if re.search(r"[/\\]", command):
+        return ""
+    found, folder = _lookup(command, ctx.path)
+    if not found:
+        return ""
+    if not folder or not os.path.isabs(folder):
+        return "a relative or empty PATH entry"
+    cwd = os.path.realpath(ctx.cwd or os.getcwd())
+    real = os.path.realpath(found)
+    home = mcp_project_config.home_dir()
+    holds_home = bool(home) and (
+        home == cwd or home.startswith(cwd.rstrip(os.sep) + os.sep))
+    if real.startswith(cwd.rstrip(os.sep) + os.sep) and not holds_home:
+        return "a file inside the working directory"
     return ""
 
 
@@ -252,6 +281,10 @@ def _launch(command: str, tokens: list[str],
         return _unresolved(base, f"wrappers nested deeper than {_MAX_UNWRAP}")
     runner = _RUNNERS.get(base)
     if runner is not None:
+        local = _local_runner(command, ctx)
+        if local:
+            return _unresolved(base, f"the name '{base}' resolves through "
+                                     f"{local}, not to an installed runner")
         seen: set = set()
         ref = _with_env(runner(base, tokens, seen), base, ctx)
         return _with_place(ref, base, seen, ctx)
@@ -319,7 +352,7 @@ def _with_place(ref: Optional[PackageRef], base: str, seen: set,
 
 
 #: Which project config files a runner reads (``mcp_project_config``).
-_FAMILY = {"npx": "npm", "pnpx": "npm", "npm": "npm", "pnpm": "npm",
+_FAMILY = {"npx": "npm", "pnpx": "pnpm", "npm": "npm", "pnpm": "pnpm",
            "yarn": "yarn", "bunx": "bun", "bun": "bun", "uvx": "uv",
            "uv": "uv"}
 #: Marks a ``uv run`` launch in ``seen``: uv's tool commands read no
