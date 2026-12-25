@@ -574,8 +574,11 @@ def record_request(
     model_switches: list | None = None,
     purpose: str = "",
     child_cpu_s: float | None = None,
-) -> None:
+) -> bool:
     """Append one request's timing and token counts. Never raises.
+
+    Returns whether the row was written (False when the write failed and
+    was swallowed), so a caller that moves state on a write can tell.
 
     ``purpose`` names a request that is not the turn's own model call
     (``"classifier"``: the action classifier's verdict), so a count of the
@@ -651,8 +654,9 @@ def record_request(
         with open_append(p) as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         secure_file(p)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def read_requests(session: str,

@@ -154,22 +154,24 @@ def usage_child_seconds() -> float | None:
 #: THIS process. ``os.times()`` accumulates over the process, and a process
 #: that ends several sessions (the dashboard: one per session switch) would
 #: otherwise write a running total into every row, which the report sums.
+#: Read, compared and moved under one lock, and moved only once the row is
+#: written: two threads ending sessions together cannot move it backwards,
+#: and a failed write leaves the delta to the next session_end.
 _CHILD_BASELINE_S = 0.0
 _BASELINE_LOCK = threading.Lock()
 
 
-def _child_seconds_since_last_session_end() -> float | None:
-    """The increase of :func:`usage_child_seconds` since this process's
-    previous session_end (since process start for the first), and move the
-    baseline. None when the host cannot say."""
-    global _CHILD_BASELINE_S
-    cpu = usage_child_seconds()
-    if cpu is None:
-        return None
-    with _BASELINE_LOCK:
-        delta = max(0.0, cpu - _CHILD_BASELINE_S)
-        _CHILD_BASELINE_S = cpu
-    return round(delta, 3)
+def _reset_baseline_in_child() -> None:
+    """A forked child starts with children counters of 0 but would inherit
+    the parent's baseline (its first delta clamped to 0): start it at 0.
+    A fresh lock too, in case the fork happened while a thread held it."""
+    global _CHILD_BASELINE_S, _BASELINE_LOCK
+    _CHILD_BASELINE_S = 0.0
+    _BASELINE_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_baseline_in_child)
 
 
 def record_session_end(session_id: str) -> None:
@@ -185,16 +187,22 @@ def record_session_end(session_id: str) -> None:
     own unit for a wall time, reused rather than a new column spelled.
 
     The figure is the increase since the previous session_end of the same
-    process, so two sessions ended by one process never count a child twice.
+    process (since process start, or the fork, for the first), so two
+    sessions ended by one process never count a child twice.
     """
+    global _CHILD_BASELINE_S
     try:
         if not session_id:
             return
-        cpu = _child_seconds_since_last_session_end()
-        if cpu is None:
-            return
         from . import turn_metrics as _tm
-        _tm.record_request(str(session_id), purpose=PURPOSE_SESSION_END,
-                           total_ms=int(cpu * 1000), child_cpu_s=cpu)
+        with _BASELINE_LOCK:
+            cpu = usage_child_seconds()
+            if cpu is None:
+                return
+            delta = round(max(0.0, cpu - _CHILD_BASELINE_S), 3)
+            if _tm.record_request(str(session_id), purpose=PURPOSE_SESSION_END,
+                                  total_ms=int(delta * 1000),
+                                  child_cpu_s=delta):
+                _CHILD_BASELINE_S = cpu
     except Exception:
         pass

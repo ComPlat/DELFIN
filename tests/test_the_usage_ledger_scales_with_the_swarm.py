@@ -324,6 +324,83 @@ def test_two_sessions_ended_by_one_process_each_own_their_children(ledger):
         f"total, not the session's own share")
 
 
+def _session_end_cpu(session):
+    rows = [r for r in tm.read_requests(session)
+            if r.get("purpose") == "session_end"]
+    return sum(r["child_cpu_s"] for r in rows)
+
+
+def test_two_threads_ending_sessions_together_count_each_second_once(
+        ledger, monkeypatch):
+    """The forced interleave: thread A has read its children total (10)
+    and waits; thread B then reads 12. The reading is taken under the
+    baseline lock, so B waits for A instead of racing it, and the three
+    rows sum to the true total of 12 (a reading outside the lock wrote
+    14: B's 12, A's 0 moving the baseline back to 10, then 2)."""
+    import threading
+    from delfin.agent import usage
+    monkeypatch.setattr(usage, "_CHILD_BASELINE_S", 0.0)
+    values = iter([10.0, 12.0, 12.0])
+    b_reading = threading.Event()
+
+    def fake():
+        v = next(values)
+        if threading.current_thread().name == "A":
+            b_reading.wait(0.5)          # never set while A holds the lock
+        else:
+            b_reading.set()
+        return v
+
+    monkeypatch.setattr(usage, "usage_child_seconds", fake)
+    ta = threading.Thread(target=usage.record_session_end, args=("ta",),
+                          name="A")
+    ta.start()
+    time.sleep(0.05)
+    tb = threading.Thread(target=usage.record_session_end, args=("tb",),
+                          name="B")
+    tb.start()
+    ta.join()
+    tb.join()
+    usage.record_session_end("tc")
+    total = sum(_session_end_cpu(s) for s in ("ta", "tb", "tc"))
+    assert total == pytest.approx(12.0), total
+
+
+def test_a_forked_child_counts_its_own_children(ledger):
+    """A fork inherits the parent's baseline, but its own children
+    counters start at 0: without the reset its first row clamps to 0."""
+    import os
+    from delfin.agent import session_end
+    _spawn_child_burn(0.3)
+    session_end.learn_at_session_end([], session_id="parent")
+    pid = os.fork()
+    if pid == 0:                                  # the child
+        try:
+            _spawn_child_burn(0.2)
+            session_end.learn_at_session_end([], session_id="forked")
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+    got = _session_end_cpu("forked")
+    assert got >= 0.1, f"the forked child's own 0.2 s child wrote {got}"
+
+
+def test_a_failed_write_leaves_the_seconds_to_the_next_session(
+        ledger, monkeypatch):
+    """The baseline moves only once the row is written: a write that
+    failed (and was swallowed) does not drop its seconds."""
+    from delfin.agent import usage
+    monkeypatch.setattr(usage, "_CHILD_BASELINE_S", 0.0)
+    readings = iter([5.0, 8.0])
+    monkeypatch.setattr(usage, "usage_child_seconds", lambda: next(readings))
+    real = tm.record_request
+    monkeypatch.setattr(tm, "record_request", lambda *a, **k: False)
+    usage.record_session_end("lost")
+    monkeypatch.setattr(tm, "record_request", real)
+    usage.record_session_end("next")
+    assert _session_end_cpu("next") == pytest.approx(8.0)
+
+
 def test_a_malformed_event_time_is_skipped_not_a_traceback(ledger, tmp_path):
     from delfin.agent.swarm.usage_report import opened_prs
     run = tmp_path / "waves" / "w3"
