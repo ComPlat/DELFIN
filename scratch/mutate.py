@@ -57,6 +57,9 @@ MUTANTS = [
     ("floor_flag_never_set",
      "                    if nl >= 5:",
      "                    if nl > 99:"),
+    ("model_label_not_sanitised",
+     "            m = _label(raw_model) if raw_model else label",
+     "            m = (raw_model or label)"),
 ]
 
 

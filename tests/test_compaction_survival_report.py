@@ -473,3 +473,28 @@ def test_a_record_written_by_record_compaction_is_read_by_the_report(
     assert m["tests"]["share"] == pytest.approx(
         planted_tests_lost / planted_tests)
     assert data["logs"]["records"] == 1
+
+
+def test_a_hostile_model_name_cannot_inject_a_line_into_the_table(
+        tmp_path, capsys):
+    """A model string from a session record is printed as ONE safe line.
+
+    ESC / CR / LF in a model name would otherwise move the cursor or forge a
+    second table row on the terminal the report is printed on.  The label is
+    stripped by ``session_health._one_line``.
+    """
+    evil = "evil\x1b[2K\nFAKE ROW\r"
+    logs = _write_logs(tmp_path, [_record(session="s1", lost={})])
+    sess = _metrics_file(tmp_path, "s1", [
+        {"ts": 1.0, "model": evil, "total_ms": 1000,
+         "output_chars": 1, "tool_calls": 0, "error": ""},
+    ])
+    rc, out, err = _run(capsys, "compaction", "report", "--logs", str(logs),
+                        "--sessions", str(sess))
+    assert rc == 0
+    assert "\x1b" not in out, "an ESC reached the terminal"
+    assert "\r" not in out, "a CR reached the terminal"
+    # The LF in the model name did not start a new line: "FAKE ROW" is not
+    # the first thing on any line of its own.
+    assert not any(line.lstrip().startswith("FAKE ROW")
+                   for line in out.splitlines()), out
