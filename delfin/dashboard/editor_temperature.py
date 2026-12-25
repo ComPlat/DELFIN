@@ -25,7 +25,8 @@ _SAME = 1e-4
 #: (its barrier against the thermal ceiling), the chain and the band (the
 #: free-energy line under a checked saddle), "What is it?" (its G, H and
 #: T*S), and MD (its bath follows a change of T while it runs).
-RUNNING = ('path_run', 'chain_run', 'band_run', 'shape_run', 'imd_run')
+RUNNING = ('path_run', 'chain_run', 'band_run', 'shape_run', 'imd_run',
+           'imdcheck_run')
 
 #: What a priced structure was priced by, when the caller names nothing.
 _SADDLE_PRICE = 'the free energy under the saddle on screen'

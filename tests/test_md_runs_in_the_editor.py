@@ -106,7 +106,11 @@ def test_md_is_offered_only_where_it_can_run(editor):
     assert {one for one in calls} == {(1, 0.1)}
 
 
-def test_md_runs_a_drag_does_nothing_and_one_undo_takes_it_back(editor):
+def _drag(part, moved, note='DELFIN drag-follow held=10'):
+    part.submit_manip_sync.value = _c.xyz_document(NAMES, moved, note)
+
+
+def test_md_runs_a_drag_pulls_and_one_undo_takes_it_back(editor):
     part, state, box, calls = editor
     md = part.submit_md
     before = _where(box.value)
@@ -120,22 +124,36 @@ def test_md_runs_a_drag_does_nothing_and_one_undo_takes_it_back(editor):
     payload = json.loads(part.submit_gfn_frame.value)
     assert payload.get('follow') == 1 and payload.get('frames')
     assert np.array_equal(_where(box.value), before)
-    # A drag does nothing: no hand, no work, not into the box; it is said.
-    said = []
-    say = md.hooks['say']
-    md.hooks['say'] = lambda text: (said.append(text), say(text))
-    moved = _where(box.value).copy()
-    moved[10] += (0.0, 0.0, 1.0)
-    part.submit_manip_sync.value = _c.xyz_document(
-        NAMES, moved, 'DELFIN drag-follow held=10')
+    # Grip is on the panel while MD is, and it is the editor's Grip.
+    assert md.grip.layout.display != 'none' and md.panel.layout.display == ''
+    ej.press(part.submit_pull_slider, 0.5)
+    assert md.grip.value == 0.5
+    # A drag grabs atom 10 with the thermal hand and pulls: work is booked,
+    # nothing reaches the box.
     _command(part, 'gfngrab', '10')
-    count = len(md.frames)
-    assert _wait(lambda: len(md.frames) >= count + 20)
-    assert md.session.hand is None and md.session.work == 0.0
-    assert not md.session.protocol
+    moved = np.array(json.loads(part.submit_gfn_frame.value)['frames'][-1]
+                     ).reshape(-1, 3)
+    moved[10] += (0.0, 0.0, 0.8)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    assert md.session.hand['held'] == [10]
+    assert md.session.hand['F'] == pytest.approx(
+        0.5 * 110.0 / 627.509474 * 0.52917721067)
+    for _ in range(5):
+        moved[10] += (0.0, 0.0, 0.1)
+        _drag(part, moved)
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+    assert md.session.ledger['W'] > 0.0
     assert np.array_equal(_where(box.value), before)
-    assert any('dragging does nothing' in one for one in said)
+    # The readout is the log's newest record, and says it is not a barrier.
+    assert _wait(lambda: 'T_kin' in md.line.value and 'hand' in md.line.value)
+    assert 'Not a barrier' in md.ledger.value
+    # Let go: the hand coasts, then comes off by itself.
+    _drag(part, moved, 'DELFIN drag-end')
     _command(part, 'gfnfree', '')
+    assert _wait(lambda: md.session.hand is None
+                 or md.session.hand['phase'] == 'coast')
     # An edit is refused while it runs.
     _command(part, 'delatoms', '3')
     assert len(_where(box.value)) == 16
@@ -147,10 +165,61 @@ def test_md_runs_a_drag_does_nothing_and_one_undo_takes_it_back(editor):
     assert not np.array_equal(after, before)
     assert 'MD snapshot' in box.value.splitlines()[1]
     assert part.submit_optimize_btn.layout.display != 'none'
-    # One Undo: the start.
+    # One Undo: the start, drags and all.
     part.submit_manip_undo_btn.click()
     _quiet(part, state, 30)
     assert np.abs(_where(box.value) - before).max() < 1e-6
+
+
+def test_stop_during_a_drag_takes_the_hand_off_at_once_and_redo_returns(editor):
+    part, state, box, calls = editor
+    md = part.submit_md
+    before = _where(box.value)
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.5)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)
+    md.button.value = False                         # mouse still down
+    assert _wait(lambda: not state.get('imd_run'))
+    run = md.session
+    assert run.step - md.stop_asked <= 1
+    assert run.hand is None and run.closing
+    assert run.closing[-1]['events'][0]['kind'] == 'stop'
+    assert run.last['U_t'] == 0.0 and run.last['W'] == run.ledger['W']
+    # A drag after Stop is the editor's again, not the hand's.
+    snapshot = _where(box.value)
+    assert 'MD snapshot' in box.value.splitlines()[1]
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - before).max() < 1e-6
+    part.submit_manip_redo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - snapshot).max() < 1e-6
+
+
+def test_a_grip_of_nothing_holds_nothing_and_says_so(editor):
+    part, state, box, calls = editor
+    md = part.submit_md
+    ej.press(part.submit_pull_slider, 0.0)
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    said = []
+    say = md.hooks['say']
+    md.hooks['say'] = lambda *text: (said.append(text[0]), say(*text))
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.5)
+    _drag(part, moved)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    assert md.session.hand is None and md.session.ledger['W'] == 0.0
+    assert any('Grip is 0' in one for one in said)
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
 
 
 def test_t_is_on_screen_with_md_and_redo_brings_the_snapshot_back(editor):
@@ -217,3 +286,81 @@ def test_a_mark_loads_as_its_own_undo_step(editor):
     part.submit_manip_undo_btn.click()
     _quiet(part, state, 30)
     assert np.abs(_where(box.value) - before).max() < 1e-6
+
+
+def test_the_check_step_is_offered_only_when_it_can_run(editor):
+    part, state, box, calls = editor
+    md = part.submit_md
+    assert md.check.box.layout.display == 'none'      # no session yet
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    md.check.refresh()
+    assert md.check.box.layout.display == ''          # it stops the MD first
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    assert md.check.box.layout.display == ''
+    ej.press(part.submit_ff_dd, 'gfnff')
+    assert md.check.box.layout.display == 'none'      # bonds fixed: no Check
+
+
+def test_check_step_stops_md_quenches_and_says_one_verdict(editor, monkeypatch):
+    from delfin.dashboard import imd_check
+    part, state, box, calls = editor
+    md = part.submit_md
+    before = _where(box.value)
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    md.keep_frame()
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    md.check.refresh()
+    steps = [step for _label, step in md.check.before.options]
+    assert steps[0] == 0 and steps[1] == md.marks[0]['step']
+    md.check.before.value, md.check.after.value = 0, steps[1]
+    seen = []
+
+    def band(grabbed, released, method, **ask):
+        seen.append((grabbed, released, method))
+        return {'route': 'climb', 'landed': {'ok': True, 'differs': None},
+                'found': None, 'joins': None}
+    flips = iter([False, True])
+
+    def quench(engine, bohr):
+        out = np.array(bohr)
+        if next(flips):
+            out[0] += (6.0, 0.0, 0.0)                  # atom 1 leaves
+        return {'bohr': out, 'energy': 0.0, 'converged': True, 'steps': 1}
+    monkeypatch.setattr(imd_check, 'quench', quench)
+    md.check.band = band
+    calls.clear()
+    md.check.button.click()
+    assert _wait(lambda: md.check.records)
+    assert not state.get('imd_run') and not state.get('imdcheck_run')
+    record = md.check.records[-1]
+    assert record['result'] == 'not confirmed'
+    assert seen and seen[0][0] == record['quenched_before']
+    assert seen[0][2] == 'gfn2'
+    assert calls == [(1, 0.1), (1, 0.1)]               # two new engines
+    head = part.mol_status.value.split('<details')[0]
+    assert 'not confirmed' in head
+    # Nothing went into the box but the MD's snapshot; Undo is the MD's.
+    assert 'MD snapshot' in box.value.splitlines()[1]
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - before).max() < 1e-6
+
+
+def test_check_step_needs_two_different_frames(editor):
+    part, state, box, calls = editor
+    md = part.submit_md
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 5)
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    md.check.refresh()
+    md.check.before.value = md.check.after.value
+    md.check.button.click()
+    assert not md.check.records and not state.get('imdcheck_run')
+    assert 'two different frames' in part.mol_status.value.split('<details')[0]
