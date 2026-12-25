@@ -3,8 +3,13 @@
 Warn, never block: what this module finds goes to the log as one warning and,
 only when there is something, into ``<base>.input_check.txt`` next to the
 input.  The input itself is never changed, and ORCA starts whatever happens
-here -- a crash of the check, a timeout or an oversized input each cost one
-log line and nothing else.
+here.  A crash of the check or an input over MAX_INPUT_BYTES costs one log
+line.  A check that runs past TIME_LIMIT_SECONDS also costs one log line and
+ORCA starts without its verdict, but the check itself cannot be stopped: it
+finishes in its background thread, using CPU (and Python's GIL) until then.
+The size limit and the bounded keyword suggestions keep the costliest input
+measured near one second, so on real inputs (a few milliseconds) the limit
+is not reached.
 
 What is checked, per ``$new_job`` section:
 
@@ -47,10 +52,17 @@ __all__ = [
 MODES = ("warn", "off")
 
 #: Inputs larger than this are not read (point-charge files pasted inline,
-#: huge QM/MM systems): the check would cost more than it can tell.
-MAX_INPUT_BYTES = 2_000_000
+#: huge QM/MM systems): the check would cost more than it can tell.  The
+#: largest of 37,749 archived ORCA inputs is 19.7 kB; 200 kB keeps the
+#: costliest content measured (tens of thousands of blocks, which the
+#: shared parse_job reads in time quadratic in their number) near one
+#: second, far inside TIME_LIMIT_SECONDS.  At 2 MB the same content took
+#: over a minute.
+MAX_INPUT_BYTES = 200_000
 
 #: Wall time the check may take before ORCA starts without its verdict.
+#: Python cannot stop the thread: a check that overruns keeps running in the
+#: background until it is done (bounded by MAX_INPUT_BYTES, see above).
 TIME_LIMIT_SECONDS = 10.0
 
 #: An xyz file read for the parity check is read only up to this size.
@@ -226,6 +238,50 @@ def _moinp_findings(job_text: str, job: int, base_dir: Optional[Path]) -> List[F
     return found
 
 
+#: parse_job's two messages for a block that has no closing ``end``.
+_NOT_CLOSED = (re.compile(r"^%(\S+) is not closed with end$"),
+               re.compile(r"^%\S+ starts inside %(\S+), which is not closed with end$"))
+
+
+def _end_on_option_line(body: str, error: str, job: int) -> Optional[Finding]:
+    """The finding for a block whose only ``end`` ends its last option line (``MaxIter 100 end``).
+
+    None when ``error`` is another structure error or the block's last line
+    does not end in ``end``.  Every multi-line block in the ORCA 6.1.1 manual
+    is closed by ``end`` on a line of its own (or written whole on one line,
+    Table 2.2 settings aside); no example closes one on an option line, and
+    this check cannot ask ORCA.  So it is said as exactly that, a warning.
+    """
+    name = next((m.group(1) for m in (p.match(error) for p in _NOT_CLOSED) if m), None)
+    if name is None:
+        return None
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        tokens = orca_input._tokens(line)
+        if not tokens or not tokens[0].startswith("%") or len(tokens) > 1 \
+                or orca_input.canonical_block_name(tokens[0]) != name:
+            continue
+        last: List[str] = []
+        for later in lines[i + 1:]:
+            words = orca_input._tokens(later)
+            if not words:
+                continue
+            if words[0][:1] in ("%", "*", "!", "$"):
+                break
+            last = words
+        if len(last) > 1 and last[-1].lower() == "end":
+            shown = " ".join(last)
+            return Finding(
+                "warning", "end_on_option_line",
+                f"{tokens[0]}: its last line `{shown}` ends in `end`. No input in the ORCA 6.1.1 "
+                "manual closes a multi-line block on an option line, and this check cannot ask "
+                "ORCA; DELFIN's own parser does not read this `end` as the block's end, so the "
+                "rest of this job was not checked.", job,
+                f"Put `end` on its own line, or write the whole block on one line "
+                f"(`{tokens[0]} {' '.join(last[:-1])} end`).")
+    return None
+
+
 def check_text(text: str, *, base_dir: Optional[Path] = None) -> List[Finding]:
     """Everything this module finds in one input file's text.
 
@@ -245,6 +301,10 @@ def check_text(text: str, *, base_dir: Optional[Path] = None) -> List[Finding]:
         except orca_input.OrcaInputError as exc:
             if "compound" in str(exc).lower():
                 continue  # %compound scripts are their own language
+            trailing = _end_on_option_line(body, str(exc), number)
+            if trailing is not None:
+                findings.append(trailing)
+                continue
             findings.append(Finding("error", "structure", str(exc), number,
                                     "Every %block ends with `end`, coordinates with `*`."))
             continue
@@ -252,7 +312,7 @@ def check_text(text: str, *, base_dir: Optional[Path] = None) -> List[Finding]:
             any_coordinates = True
         findings += _coordinate_findings(items, number, base_dir)
         findings += _moinp_findings(body, number, base_dir)
-    if not any_coordinates and not any(f.code == "structure" for f in findings) \
+    if not any_coordinates and not any(f.code in ("structure", "end_on_option_line") for f in findings) \
             and not re.search(r"^\s*%compound", text, re.IGNORECASE | re.MULTILINE):
         findings.append(Finding("error", "no_coordinates",
                                 "No `* xyz` / `* xyzfile` coordinates in the input.", 0,

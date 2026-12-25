@@ -17,9 +17,11 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from delfin.common.orca_input import KNOWN_BLOCKS as ORCA_TABLE_2_1_BLOCKS
 from delfin.common.orca_input import ONE_LINE_SETTINGS as ORCA_ONE_LINE_SETTINGS
 from delfin.common.orca_input import _opens_sub_block as _orca_opens_sub_block
 from delfin.common.orca_input import _tokens as _orca_tokens
+from delfin.common.orca_input import canonical_block_name
 from delfin.orca_knowledge.probe import probe_input
 
 
@@ -48,8 +50,10 @@ _ONE_LINE_SETTINGS = frozenset(ORCA_ONE_LINE_SETTINGS)
 #: no block class for %esd and %plots and no field for the Table 2.2
 #: settings, so it reproduced exactly those gaps (OPI writer audit,
 #: 24-12-2026: %base, %moinp and %ESD were the only "unknown_block" errors
-#: on 3,079 inputs DELFIN wrote and ORCA 6.1.1 ran).
-_CATALOG_GAP_BLOCKS = {"pal", "scan", "esd", "plots"} | _ONE_LINE_SETTINGS
+#: on 3,079 inputs DELFIN wrote and ORCA 6.1.1 ran).  %coords is the
+#: manual's other way to give the coordinates (2.2.1), which the
+#: pre-start check counts as coordinates; OPI has no block for it either.
+_CATALOG_GAP_BLOCKS = {"pal", "scan", "esd", "plots", "coords"} | _ONE_LINE_SETTINGS
 
 #: Options of the gap blocks ORCA's manual documents (ORCA 6 manual,
 #: chapter 7: %pal and %maxcore are utility blocks with a fixed, tiny
@@ -85,6 +89,9 @@ _GAP_BLOCK_OPTIONS = {
         "skeleton", "atoms", "ncont", "icont", "format", "mo", "uno",
         "eldens", "spindens",
     },
+    # ORCA 6.1.1 manual, 2.2.1 (CTyp, Charge, Mult, Units and the coords
+    # sub-block) and 2.2.4 (the pardef sub-block of geometry parameters).
+    "coords": {"ctyp", "charge", "mult", "units", "coords", "pardef"},
 }
 
 #: Options of catalog blocks that the OPI typed models leave out.  All are
@@ -100,12 +107,14 @@ _GAP_BLOCK_OPTIONS = {
 #: %output Print[ P_... ] (2.4.2, the Print[ p_MOs ] / Print[ p_basis ]
 #: rows of the simple-keyword table; DELFIN's classic writer adds
 #: print[p_mos]); %elprop Hyperpol (5.20); %scf ConvForced (2.6.1).
+#: %method RunTyp: section 2.3.1 and Table 2.5 (review of this check).
 _CATALOG_GAP_OPTIONS = {
     "tddft": {"dosoc", "ntothresh", "followiroot", "irootlist", "trootlist",
               "sroot", "troot", "trootssl", "nacme", "etf"},
     "output": {"print"},
     "elprop": {"hyperpol"},
     "scf": {"convforced"},
+    "method": {"runtyp"},
 }
 _CATALOG_GAP_OPTIONS["cis"] = _CATALOG_GAP_OPTIONS["tddft"]  # Table 2.1 synonym
 
@@ -142,6 +151,24 @@ def _manual_keyword_form(word: str) -> bool:
 
 _SOLVENT_FORMS = ("CPCM", "SMD", "CPCMC")
 
+#: A "Did you mean" suggestion is a fuzzy match against the whole catalog
+#: (about 1,400 keywords, ~20 ms a word).  The checker runs before every
+#: ORCA start, so an input gets at most this many; every unknown word is
+#: still reported, the later ones without a suggestion.
+_MAX_SUGGESTIONS = 5
+
+#: Words longer than this are not compared (no ORCA keyword or solvent is
+#: near this long) and are quoted shortened: a megabyte-long token is not
+#: a typo of anything, and the fuzzy match on it grows with its length.
+_MAX_COMPARED_LENGTH = 64
+
+
+def _keyword_for_message(word: str) -> str:
+    """``word`` for a message: cut to _MAX_COMPARED_LENGTH characters."""
+    if len(word) <= _MAX_COMPARED_LENGTH:
+        return word
+    return f"{word[:_MAX_COMPARED_LENGTH]}... ({len(word)} characters)"
+
 
 def _normalize_line(text: str) -> str:
     """Fullwidth look-alikes to ASCII before scanning (U+FF01 -> '!')."""
@@ -177,13 +204,52 @@ def _closest(words, word):
                 best = score
         return best
 
-    ranked = []
+    from collections import Counter
+    in_word = Counter(w)
+
+    def _split_bound(k):
+        # The most _split_ratio(k, w) can be: a ratio is
+        # 2*matches/(len(a)+len(b)), and the matched characters of a half
+        # and w are at most the characters they share (counted with
+        # multiplicity).  Counting only -- no matching.
+        n, size = len(w), len(k)
+        shared_prefix, seen = [0] * (size + 1), {}
+        for i, c in enumerate(k):
+            seen[c] = seen.get(c, 0) + 1
+            shared_prefix[i + 1] = shared_prefix[i] + (seen[c] <= in_word.get(c, 0))
+        shared_suffix, seen = [0] * (size + 1), {}
+        for i in range(size - 1, -1, -1):
+            c = k[i]
+            seen[c] = seen.get(c, 0) + 1
+            shared_suffix[i] = shared_suffix[i + 1] + (seen[c] <= in_word.get(c, 0))
+        best = 0.0
+        for i in range(1, size):
+            score = min(2.0 * shared_prefix[i] / (i + n),
+                        2.0 * shared_suffix[i] / (size - i + n))
+            if score > best:
+                best = score
+        return best
+
+    # The score is full + split.  Matching costs, the split part 2*len(k)
+    # matches per catalog word, so both are computed only for words whose
+    # bound (quick_ratio, SequenceMatcher's own upper bound of ratio, plus
+    # the split bound) can still reach the best score found: the same
+    # winner (ties to the alphabetically first word, as the sort did), at a
+    # fraction of the cost.
+    scored = []
     for k in pool:
-        full = SequenceMatcher(None, w, k).ratio()
-        ranked.append((-(full + _split_ratio(k, w)), k))
-    ranked.sort()
-    if ranked and -ranked[0][0] >= 0.5:
-        return ranked[0][1]
+        matcher = SequenceMatcher(None, w, k)
+        scored.append((matcher.quick_ratio() + _split_bound(k), matcher, k))
+    scored.sort(key=lambda t: -t[0])
+    best_score, best_word = None, ""
+    for bound, matcher, k in scored:
+        if best_score is not None and bound < best_score:
+            break
+        score = matcher.ratio() + _split_ratio(k, w)
+        if best_score is None or score > best_score or (score == best_score and k < best_word):
+            best_score, best_word = score, k
+    if best_score is not None and best_score >= 0.5:
+        return best_word
     return ""
 
 
@@ -248,28 +314,38 @@ def check_keyword_line(text: str) -> list[Issue]:
             ))
             break
     text = _normalize_line(text)
+    from delfin.orca_knowledge import _keywords
+    kws, _solvents, aliases, _blocks = _keywords()
+    suggestions_left = _MAX_SUGGESTIONS
+    solvent_known: dict[str, bool] = {}
     for line in re.findall(r"^\s*!(.*)$", text, re.MULTILINE):
-        for word in line.split():
+        # '#' starts a comment (manual 2.1), cut as parse_job cuts it
+        for word in _orca_tokens(line):
             w = word.strip()
             if not w:
                 continue
             if w.startswith("%"):
                 issues.append(Issue(
                     severity="error", code="block_on_keyword_line",
-                    message=f"`{w}` is a %-block written on the `!` line.",
+                    message=f"`{_keyword_for_message(w)}` is a %-block written on the `!` line.",
                     suggestion="Blocks belong on their own line: "
-                               f"`%{w.lstrip('%')} ... end`.",
+                               f"`%{_keyword_for_message(w.lstrip('%'))} ... end`.",
                 ))
                 continue
             m = re.match(r"([A-Za-z]+)\(([^)]*)\)$", w)
             if m and m.group(1).upper() in _SOLVENT_FORMS:
                 solvent = m.group(2)
-                if not _known_solvent(solvent):
-                    close = _closest(_solvent_pool(), solvent)
+                if solvent not in solvent_known:
+                    solvent_known[solvent] = _known_solvent(solvent)
+                if not solvent_known[solvent]:
+                    close = ""
+                    if suggestions_left > 0 and len(solvent) <= _MAX_COMPARED_LENGTH:
+                        suggestions_left -= 1
+                        close = _closest(_solvent_pool(), solvent)
                     close = close.capitalize() if close else close
                     issues.append(Issue(
                         severity="error", code="unknown_solvent",
-                        message=(f"`{m.group(1)}({solvent})` names a "
+                        message=(f"`{_keyword_for_message(w)}` names a "
                                  "solvent ORCA does not know."),
                         suggestion=(f"Did you mean `{close}`?" if close
                                     else "Check the ORCA manual "
@@ -278,14 +354,17 @@ def check_keyword_line(text: str) -> list[Issue]:
                 continue
             if _manual_keyword_form(w):
                 continue
-            if known_keyword(w):
+            # known_keyword's own first test, without rebuilding the catalog
+            # sets per word; its solvation forms need the full call
+            if w.lower() in kws or w.lower() in aliases or ("(" in w and known_keyword(w)):
                 continue
-            from delfin.orca_knowledge import _keywords
-            kws, _solvents, aliases, _blocks = _keywords()
-            close = _closest(kws | aliases, w)
+            close = ""
+            if suggestions_left > 0 and len(w) <= _MAX_COMPARED_LENGTH:
+                suggestions_left -= 1
+                close = _closest(kws | aliases, w)
             issues.append(Issue(
                 severity="error", code="unknown_keyword",
-                message=f"`{w}` is not an ORCA keyword.",
+                message=f"`{_keyword_for_message(w)}` is not an ORCA keyword.",
                 suggestion=(f"Did you mean `{close}`?" if close
                             else "Check the ORCA manual chapter 6."),
             ))
@@ -296,7 +375,7 @@ def check_keyword_conflicts(text: str) -> list[Issue]:
     """Keyword combinations ORCA's manual names as exclusive."""
     kw_words = []
     for line in re.findall(r"^\s*!(.*)$", _normalize_line(text), re.MULTILINE):
-        kw_words += line.split()
+        kw_words += _orca_tokens(line)
     conflicts = [("NUMFREQ", "FREQ")]
     # The message quotes each token AS THE USER WROTE IT (as-written form
     # wins, uppercase only as fallback) -- a user reading only the message
@@ -328,7 +407,7 @@ def check_ri_aux_basis(text: str) -> list[Issue]:
     """
     kw_words = []
     for line in re.findall(r"^\s*!(.*)$", _normalize_line(text), re.MULTILINE):
-        kw_words += [w.upper() for w in line.split()]
+        kw_words += [w.upper() for w in _orca_tokens(line)]
     if "RI" not in kw_words:
         return []
     has_aux = any(w.endswith("/C") or w.endswith("/J") or w.endswith("/JK")
@@ -342,7 +421,7 @@ def check_ri_aux_basis(text: str) -> list[Issue]:
     )]
 
 
-def _block_options_text(tail: str) -> str:
+def _block_options_text(tail) -> str:
     """The lines of a block body up to the block's own ``end``, sub-blocks left out.
 
     A nested sub-block (``Scan`` / ``Constraints`` in %geom, multi-line
@@ -350,10 +429,13 @@ def _block_options_text(tail: str) -> str:
     (``B 15 66 = 4.0, 1.6, 25``), and its ``end`` is not the block's.  The
     opener line itself is kept: it IS an option of the block.  Sub-blocks
     are recognised exactly as delfin.common.orca_input.parse_job does.
+
+    ``tail`` is the text after the opener, or its lines (any iterable, read
+    only up to the block's end).
     """
     kept: list[str] = []
     depth = 0
-    for line in tail.splitlines(keepends=True):
+    for line in (tail.splitlines(keepends=True) if isinstance(tail, str) else tail):
         tokens = _orca_tokens(line)
         if tokens and tokens[0][:1] in ("%", "*", "!", "$"):
             break  # the next block, the coordinates: this block is over
@@ -372,15 +454,44 @@ def _block_options_text(tail: str) -> str:
     return "".join(kept)
 
 
+def _lines_after(lines: list[str], starts: list[int], pos: int):
+    """``text[pos:].splitlines(keepends=True)``, lazily, from the text's lines split once.
+
+    ``starts`` are the offsets of ``lines`` in the text.  Splitting the
+    whole rest of the text again for every block made an input with many
+    blocks quadratic in its length.
+    """
+    import bisect
+
+    idx = bisect.bisect_right(starts, pos) - 1
+    if idx < 0:
+        idx = 0
+    if idx < len(lines):
+        first = lines[idx][pos - starts[idx]:]
+        if first:
+            yield first
+    for j in range(idx + 1, len(lines)):
+        yield lines[j]
+
+
 def check_blocks(text: str) -> list[Issue]:
     """Check ``%block ... end`` names and options against the catalog."""
-    from delfin.orca_knowledge import known_block_option
+    from delfin.orca_knowledge import _keywords
+    # what known_block_option reads, read once per input instead of once per
+    # option line (the catalog sets are rebuilt on every call)
+    catalog_blocks = _keywords()[3]
     issues: list[Issue] = []
     text = _normalize_line(text)
+    lines = text.splitlines(keepends=True)
+    starts, offset = [], 0
+    for line in lines:
+        starts.append(offset)
+        offset += len(line)
     for m in re.finditer(r"^\s*%\s*([A-Za-z0-9_]+)(.*)$", text, re.MULTILINE):
         block = m.group(1)
         block_low = block.lower()
-        rest = m.group(2)
+        # '#' starts a comment (manual 2.1): an "end" in it closes nothing
+        rest = m.group(2).split("#", 1)[0]
         # Inline utility blocks (%maxcore N, %pal nprocs N end) carry no
         # multi-line body: their options are the rest of the SAME line.
         # A search to the next `end` would swallow the following text.
@@ -390,20 +501,24 @@ def check_blocks(text: str) -> list[Issue]:
             continue
         if block_low in _SCRIPT_BLOCKS:
             continue
+        if block_low not in _CATALOG_GAP_BLOCKS and block_low not in catalog_blocks:
+            if canonical_block_name(block_low) in ORCA_TABLE_2_1_BLOCKS:
+                # a block of the manual's Table 2.1 that OPI has no model
+                # for (%chelpg, %nbo, %mrci, ...): the name is right, and
+                # there is nothing to check its options against
+                continue
+            issues.append(Issue(
+                severity="error", code="unknown_block",
+                message=f"`%{_keyword_for_message(block)}` is not an ORCA block.",
+                suggestion="Check the ORCA manual chapter 7 for block names.",
+            ))
+            continue
         if block_low in ("maxcore",):
             body = rest
         elif re.search(r"\bend\b", rest, re.IGNORECASE):
             body = rest[:re.search(r"\bend\b", rest, re.IGNORECASE).start()]
         else:
-            body = _block_options_text(text[m.end():])
-        if block_low not in _CATALOG_GAP_BLOCKS and \
-                not known_block_option(block):
-            issues.append(Issue(
-                severity="error", code="unknown_block",
-                message=f"`%{block}` is not an ORCA block.",
-                suggestion="Check the ORCA manual chapter 7 for block names.",
-            ))
-            continue
+            body = _block_options_text(_lines_after(lines, starts, m.end()))
         # options until the block's end, skipping nested % sub-blocks and
         # pure data lines (numbers, coordinates, point charges).
         for line in body.splitlines():
@@ -418,7 +533,8 @@ def check_blocks(text: str) -> list[Issue]:
             option = token.group(1)
             if option.lower() == "end":
                 break
-            known = ((known_block_option(block, option)
+            # known_block_option(block, option), on the catalog read once
+            known = ((option.lower() in catalog_blocks.get(block_low, ())
                       or option.lower() in _CATALOG_GAP_OPTIONS.get(
                           block_low, frozenset()))
                      if block_low not in _CATALOG_GAP_BLOCKS
@@ -429,8 +545,8 @@ def check_blocks(text: str) -> list[Issue]:
                 # parser probe (phase 3) decides inputs this cannot.
                 issues.append(Issue(
                     severity="warning", code="unknown_block_option",
-                    message=(f"`{option}` is not a known option of "
-                             f"`%{block}`."),
+                    message=(f"`{_keyword_for_message(option)}` is not a known option of "
+                             f"`%{_keyword_for_message(block)}`."),
                     suggestion="Verify against the ORCA manual or use "
                                "the parser probe for this input.",
                 ))

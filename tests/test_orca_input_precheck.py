@@ -108,10 +108,114 @@ def test_xtb_jobs_are_not_judged_on_parity(tmp_path):
     assert pre.check_text(text, base_dir=tmp_path) == []
 
 
+COORDS_BLOCK = ("! PBE0 def2-SVP SP\n%coords\n  CTyp xyz\n  Charge 0\n  Mult 1\n  Units Angs\n"
+                "  coords\n    H 0 0 0\n    H 0 0 0.74\n  end\nend\n")
+
+
 def test_coords_block_counts_as_coordinates(tmp_path):
-    text = ("! PBE0 def2-SVP SP\n%coords\n  CTyp xyz\n  Charge 0\n  Mult 1\n  Units Angs\n"
-            "  coords\n    H 0 0 0\n    H 0 0 0.74\n  end\nend\n")
-    assert "no_coordinates" not in _precheck_codes(pre.check_text(text, base_dir=tmp_path))
+    """%coords is the manual's other coordinate form (2.2.1): coordinates, and a known block."""
+    found = pre.check_text(COORDS_BLOCK, base_dir=tmp_path)
+    assert "no_coordinates" not in _precheck_codes(found)
+    assert "unknown_block" not in _precheck_codes(found)
+    assert found == []
+
+
+def test_an_unknown_coords_option_still_warns():
+    text = COORDS_BLOCK.replace("  Units Angs\n", "  Unitz Angs\n")
+    assert [i.message for i in check_all(text)] == ["`Unitz` is not a known option of `%coords`."]
+
+
+@pytest.mark.parametrize("block", ["chelpg", "nbo", "sym", "mrci", "numgrad"])
+def test_table_2_1_blocks_the_catalog_lacks_are_not_unknown(block):
+    """Table 2.1 of the manual names them; the OPI catalog has no model for them."""
+    assert "unknown_block" not in {i.code for i in check_all(WATER + f"%{block}\nend\n")}
+
+
+def test_method_runtyp_is_known():
+    """%method RunTyp: manual 6.1.1, section 2.3.1 and Table 2.5."""
+    assert check_all(WATER + "%method\n  RunTyp Opt\nend\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    "! PBE0 def2-SVP D4 RIJCOSX def2/J OPT # tight optimisation",
+    "! PBE0 def2-SVP D4 RIJCOSX def2/J OPT #NumFreq Freq",
+    "! PBE0 def2-SVP D4 RIJCOSX def2/J OPT # RI only",
+    "! PBE0 def2-SVP D4 RIJCOSX def2/J OPT #",
+])
+def test_a_comment_on_the_keyword_line_is_not_read(tmp_path, line):
+    """'#' starts a comment (manual 2.1), on the '!' line as everywhere else."""
+    text = WATER.replace("! PBE0 def2-SVP D4 RIJCOSX def2/J OPT", line)
+    assert check_all(text) == []
+    assert pre.check_text(text, base_dir=tmp_path) == []
+
+
+def test_a_comment_after_a_block_name_is_not_read():
+    """'%scf # until the end' is a multi-line block; the 'end' in the comment closes nothing."""
+    text = WATER + "%scf # until the end\n  MaxItre 100\nend\n"
+    assert [i.message for i in check_all(text)] == ["`MaxItre` is not a known option of `%scf`."]
+
+
+def test_end_on_an_option_line_is_named_precisely(tmp_path):
+    """No 6.1.1 manual example closes a multi-line block on an option line; say exactly that."""
+    text = WATER.replace("%maxcore 2000\n", "%maxcore 2000\n%scf\n  MaxIter 100 end\n")
+    found = pre.check_text(text, base_dir=tmp_path)
+    assert [f.code for f in found] == ["end_on_option_line"]
+    assert found[0].severity == "warning"
+    assert "MaxIter 100 end" in found[0].message and "%scf" in found[0].message
+    assert "own line" in found[0].suggestion
+
+
+def test_a_block_without_any_end_is_still_not_closed(tmp_path):
+    text = WATER.replace("%maxcore 2000\n", "%maxcore 2000\n%scf\n  MaxIter 100\n")
+    assert _precheck_codes(pre.check_text(text, base_dir=tmp_path)) == {"structure"}
+
+
+# ------------------------------------------------------------------- cost
+
+def _spy_suggestions(monkeypatch):
+    import delfin.common.orca_input_checks as checks
+
+    asked = []
+    monkeypatch.setattr(checks, "_closest", lambda words, word: asked.append(word) or "")
+    return asked
+
+
+def test_suggestions_are_bounded_per_input(monkeypatch):
+    """A suggestion costs a fuzzy match over the whole catalog: a few per input, every word still reported."""
+    asked = _spy_suggestions(monkeypatch)
+    words = [f"Junkword{i}x" for i in range(25)]
+    text = WATER.replace("OPT", "OPT " + " ".join(words))
+    found = [i for i in check_all(text) if i.code == "unknown_keyword"]
+    assert len(found) == 25
+    assert len(asked) <= 5
+
+
+def test_a_long_token_is_not_compared_nor_quoted_whole(monkeypatch):
+    asked = _spy_suggestions(monkeypatch)
+    text = WATER.replace("OPT", "OPT " + "A" * 100_000)
+    found = [i for i in check_all(text) if i.code == "unknown_keyword"]
+    assert len(found) == 1
+    assert all(len(w) <= 64 for w in asked)
+    assert len(found[0].message) < 200
+
+
+def test_the_size_limit_keeps_the_check_inside_its_time_limit(tmp_path):
+    """The largest input the check reads, made of the costliest content, still gets a verdict.
+
+    One long token, then distinct unknown words up to the limit: at the old
+    limit (2 MB) this ran past the 10 s limit and the thread kept running.
+    """
+    filler = "".join(f" Junk{i}" for i in range(400_000))
+    head = "! PBE0 " + "A" * (pre.MAX_INPUT_BYTES // 2)
+    tail = "\n* xyz 0 1\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n*\n"
+    text = head + filler[:pre.MAX_INPUT_BYTES - len(head) - len(tail)] + tail
+    assert len(text.encode()) <= pre.MAX_INPUT_BYTES
+    inp = tmp_path / "big.inp"
+    inp.write_text(text, encoding="utf-8")
+    started = time.perf_counter()
+    found = pre.check_before_start(inp, base_dir=tmp_path)
+    assert found, "no verdict: the check ran out of time"
+    assert time.perf_counter() - started < pre.TIME_LIMIT_SECONDS / 2
 
 
 # ------------------------------------------------------------------ checks
@@ -341,6 +445,86 @@ def test_isolated_run_looks_for_files_next_to_the_input(tmp_path, monkeypatch):
     assert seen["base"] == tmp_path
     orca._check_input_before_start(inp, working_dir=tmp_path / "w", isolate=False)
     assert seen["base"] == tmp_path / "w"
+
+
+def _set_input_check_mode(monkeypatch, mode):
+    import delfin.user_settings as us
+
+    monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {"orca": {"input_check": mode}})
+
+
+def _spy_check_text(monkeypatch):
+    seen = []
+    real = pre.check_text
+    monkeypatch.setattr(pre, "check_text", lambda text, **k: seen.append(text) or real(text, **k))
+    return seen
+
+
+@pytest.mark.parametrize("text", [WATER, WATER.replace("OPT", "OptTigth").replace("* xyz 0 1", "* xyz 0 2")])
+def test_isolated_run_end_to_end_checks_what_orca_reads(tmp_path, stand_in_orca, monkeypatch, text):
+    """run_orca(isolate=True) through the real isolated runner, only the ORCA process mocked.
+
+    The check reads the very text ORCA is handed, and ORCA's command, files
+    and environment are the same with the check on and off.
+    """
+    import uuid as _uuid
+
+    monkeypatch.delenv("DELFIN_SCRATCH", raising=False)
+    monkeypatch.delenv("ORCA_SCRDIR", raising=False)
+    monkeypatch.setattr(orca.uuid, "uuid4", lambda: _uuid.UUID(int=7))
+    calls = []
+
+    def fake_subprocess(orca_path, inp, out, timeout=None, **kwargs):
+        calls.append(((orca_path, inp, out, timeout), kwargs, Path(inp).read_bytes()))
+        return True
+
+    monkeypatch.setattr(orca, "_run_orca_subprocess", fake_subprocess)
+    seen = _spy_check_text(monkeypatch)
+    runs = {}
+    for mode in ("warn", "off"):
+        _set_input_check_mode(monkeypatch, mode)
+        work = tmp_path / mode
+        work.mkdir()
+        inp = _write_job_inp(work, text)
+        calls.clear()
+        assert orca.run_orca(str(inp), str(work / "job.out"), isolate=True) is True
+        assert len(calls) == 1
+        (args, kwargs, orca_got) = calls[0]
+        runs[mode] = (str(args).replace(str(work), "<work>"), str(kwargs).replace(str(work), "<work>"))
+        if mode == "warn":
+            assert [s.encode("utf-8") for s in seen] == [orca_got] == [text.encode("utf-8")]
+        assert inp.read_bytes() == text.encode("utf-8")
+    assert len(seen) == 1  # "off" did not read it
+    assert runs["warn"] == runs["off"]
+
+
+def test_the_isolated_runner_gets_the_same_arguments_with_the_check_on_and_off(tmp_path, stand_in_orca,
+                                                                               monkeypatch):
+    calls = []
+    monkeypatch.setattr(orca, "_run_orca_isolated", lambda *a, **k: calls.append((a, k)) or True)
+    seen = _spy_check_text(monkeypatch)
+    inp = _write_job_inp(tmp_path, WATER.replace("* xyz 0 1", "* xyz 0 2"))
+    for mode in ("warn", "off"):
+        _set_input_check_mode(monkeypatch, mode)
+        assert orca.run_orca(str(inp), str(tmp_path / "job.out"), isolate=True, copy_files=["a.gbw"],
+                             timeout=99, extra_env={"X": "1"}) is True
+    assert len(seen) == 1 and calls[0] == calls[1]
+    assert calls[0][0][1] == inp and calls[0][1]["copy_files"] == ["a.gbw"]
+
+
+def test_the_direct_start_gets_the_same_arguments_with_the_check_on_and_off(tmp_path, stand_in_orca,
+                                                                            monkeypatch):
+    calls = []
+    monkeypatch.setattr(orca, "_run_orca_subprocess",
+                        lambda *a, **k: calls.append((a, k, Path(a[1]).read_bytes())) or True)
+    seen = _spy_check_text(monkeypatch)
+    inp = _write_job_inp(tmp_path, WATER.replace("OPT", "OptTigth"))
+    for mode in ("warn", "off"):
+        _set_input_check_mode(monkeypatch, mode)
+        assert orca.run_orca(str(inp), str(tmp_path / "job.out"), timeout=5, working_dir=tmp_path) is True
+    assert len(seen) == 1 and len(calls) == 2
+    assert calls[0] == calls[1]
+    assert calls[0][2] == seen[0].encode("utf-8")
 
 
 def test_fingerprint_does_not_see_the_check(tmp_path):
