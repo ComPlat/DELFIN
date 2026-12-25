@@ -109,6 +109,21 @@ def test_the_baseline_arm_denies_every_specialist_and_procedure():
     assert "subagent" in denied and "skill" in denied and "orchestrate" in denied
 
 
+def test_every_shipped_specialist_tool_is_on_the_baseline_deny_list():
+    # The deny list is checked against the shipped tool catalog, not against
+    # itself: a specialist name dropped from BASELINE_DENIED_TOOLS (or a new
+    # subagent_* tool added to the catalog) leaves it reachable under the
+    # baseline arm, and the loops above over the list would not notice.
+    from delfin.agent.tool_catalog import _DOC_TOOLS_OPENAI
+    shipped = {(d.get("name") or d.get("function", {}).get("name") or "")
+               for d in _DOC_TOOLS_OPENAI}
+    specialists = {n for n in shipped
+                   if n.startswith("subagent") or n in ("skill", "orchestrate")}
+    assert {"subagent", "skill", "orchestrate"} <= specialists
+    assert specialists <= set(ba.BASELINE_DENIED_TOOLS), (
+        sorted(specialists - set(ba.BASELINE_DENIED_TOOLS)))
+
+
 def test_the_baseline_denied_names_are_the_real_executor_names():
     # An allow-list is not a capability: a name that reaches "Unknown tool"
     # instead of the executor's own refusal denied nothing. Drive the REAL
