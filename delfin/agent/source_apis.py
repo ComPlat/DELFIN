@@ -231,8 +231,13 @@ def fetch_json(url: str, *, timeout_s: "float | None" = None,
         raise ValueError(f"{host} answered with non-JSON body: {exc}") from exc
 
 
+class ReplyTooLarge(ValueError):
+    """The service answered with more than the caller's byte cap."""
+
+
 def fetch_bytes(url: str, *, timeout_s: "float | None" = None,
-                headers: "dict | None" = None) -> bytes:
+                headers: "dict | None" = None,
+                max_bytes: "int | None" = None) -> bytes:
     """GET ``url`` through web_tools' guarded stack; the raw body.
 
     The same deny-list, SSRF checks, per-host rate limit and connection
@@ -242,7 +247,9 @@ def fetch_bytes(url: str, *, timeout_s: "float | None" = None,
     the same :func:`_default_timeout_s` applies as for fetch_json — one
     default, not one per function. An HTTP error is re-raised as
     ``urllib.error.HTTPError`` so a caller can tell 404 from 429; a body
-    larger than web_tools' cap is an error, never a silently cut record.
+    larger than the cap is :class:`ReplyTooLarge`, never a silently cut
+    record. The cap is web_tools' page cap unless ``max_bytes`` names a
+    larger one (an API listing that outgrows a page).
     """
     timeout_s = _default_timeout_s() if timeout_s is None else float(timeout_s)
     parsed = urllib.parse.urlsplit(url)
@@ -252,11 +259,15 @@ def fetch_bytes(url: str, *, timeout_s: "float | None" = None,
         raise ValueError(f"refused to ask {host!r}: {why}")
     with _HostSlot(host, timeout_s):
         _rate_limit(host)
-        got = web_tools._fetch_bytes(url, timeout_s, headers=headers)
+        if max_bytes is None:
+            got = web_tools._fetch_bytes(url, timeout_s, headers=headers)
+        else:
+            got = web_tools._fetch_bytes(url, timeout_s, headers=headers,
+                                         max_bytes=max_bytes)
+    cap = web_tools._MAX_BYTES if max_bytes is None else int(max_bytes)
     body = got[0]
-    if len(body) > web_tools._MAX_BYTES:
-        raise ValueError(f"{host} answered with more than "
-                         f"{web_tools._MAX_BYTES} bytes")
+    if len(body) > cap:
+        raise ReplyTooLarge(f"{host} answered with more than {cap} bytes")
     return body
 
 

@@ -600,6 +600,12 @@ _CI_NO_RUN_AFTER_S = 30 * 60.0
 _CI_OK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 
 
+# A runs listing carries every run's head commit and repository objects,
+# so it grows with long merge messages: 626,525 bytes for per_page=50 on
+# 2026-12-25, against the guarded stack's 1 MB page cap.
+_CI_REPLY_MAX_BYTES = 8 * 1024 * 1024
+
+
 def _default_fetch(url: str) -> Optional[dict]:
     """GET a GitHub API URL as JSON; None when it cannot be had.
 
@@ -610,7 +616,8 @@ def _default_fetch(url: str) -> Optional[dict]:
     reason ("API rate limit exceeded") reaches the user, with
     ``_retry_at`` (epoch seconds) when GitHub says when the budget
     returns. The wait is the owner's default timeout — this call used to
-    hand ``urlopen`` a bare 15.
+    hand ``urlopen`` a bare 15. The size cap is ``_CI_REPLY_MAX_BYTES``; a
+    larger reply says so ("reply too large") instead of "no answer".
     """
     import urllib.error
 
@@ -622,7 +629,11 @@ def _default_fetch(url: str) -> Optional[dict]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        body = source_apis.fetch_bytes(url, headers=headers)
+        body = source_apis.fetch_bytes(url, headers=headers,
+                                       max_bytes=_CI_REPLY_MAX_BYTES)
+    except source_apis.ReplyTooLarge:
+        return {"message": "reply too large (over %d MB)"
+                % (_CI_REPLY_MAX_BYTES // (1024 * 1024))}
     except urllib.error.HTTPError as exc:
         try:
             payload = json.loads(exc.read().decode("utf-8", "replace"))
@@ -662,12 +673,15 @@ def query_ci_runs(
     import urllib.parse
 
     base = f"https://api.github.com/repos/{repo}/actions/runs"
+    # exclude_pull_requests drops each run's pull_requests array, which
+    # this check never reads, from the reply.
+    tail = "per_page=50&exclude_pull_requests=true"
     if len(sha) == 40:
-        url = f"{base}?head_sha={sha}&per_page=50"
+        url = f"{base}?head_sha={sha}&{tail}"
     elif branch:
-        url = f"{base}?branch={urllib.parse.quote(branch)}&per_page=50"
+        url = f"{base}?branch={urllib.parse.quote(branch)}&{tail}"
     else:
-        url = f"{base}?per_page=50"
+        url = f"{base}?{tail}"
     data = fetch(url)
     if not isinstance(data, dict) or "workflow_runs" not in data:
         detail = data.get("message", "") if isinstance(data, dict) else ""

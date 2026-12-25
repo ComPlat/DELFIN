@@ -1501,7 +1501,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                          "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                          "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
         if proxy is not None and proxy.ca_file:
-            # The forwarder's CA and no other: the forwarder answers every https target.
+            # The forwarder's CA (it answers every https target); Node adds it to its roots.
             for name in mcp_credentials._TRUST_VARS:
                 full_env[name] = proxy.ca_file
         for inj in inject:

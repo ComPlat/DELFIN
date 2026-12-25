@@ -46,9 +46,10 @@ def _owner_stub(monkeypatch):
         return json.loads(body.decode("utf-8")) \
             if isinstance(body, bytes) else body
 
-    def _bytes(url, timeout_s=None, headers=None):
+    def _bytes(url, timeout_s=None, headers=None, max_bytes=None):
         calls.append({"fn": "fetch_bytes", "url": url,
-                      "timeout_s": timeout_s, "headers": headers})
+                      "timeout_s": timeout_s, "headers": headers,
+                      "max_bytes": max_bytes})
         return _answer_for(url)
 
     def _answer_for(url):
