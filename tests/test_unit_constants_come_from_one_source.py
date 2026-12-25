@@ -328,3 +328,47 @@ def test_gfn_optimize_stiffness_factor_is_derived_from_the_units_objects():
         f"gfn_optimize.EH_PER_BOHR2_IN_KCAL = {value!r}; the CODATA product "
         f"is {units.HARTREE_TO_KCAL_MOL / units.BOHR_TO_ANGSTROM ** 2!r} -- "
         "the coarse 627.5095 is still in it")
+
+
+# ---------------------------------------------------------------------------
+# the Turbomole builder writes coords with the factor coord_to_xyz reads with
+# (RED on the base: _xyz_to_coord multiplied by 1.8897259886, which is
+#  1 / 0.529177249 -- once the reader moved to CODATA 2018, a pasted
+#  geometry previewed back 1e-6 A off in 24 of 468 coordinates)
+# ---------------------------------------------------------------------------
+
+#: A real 70-atom geometry (COD 1501781), as a person pastes it.
+BUILDER_FIXTURE = ROOT / "tests" / "fixtures" / "weddell_cod" / "1501781.xyz"
+
+
+def test_the_turbomole_builder_writes_coords_in_the_codata_bohr():
+    """``_xyz_to_coord`` is the Turbomole tab's paste path; every written
+    value must be the pasted Angstrom value over the units.py a_0, to the
+    8 decimals the coord file carries."""
+    from delfin.dashboard.tab_turbomole_builder import _xyz_to_coord
+
+    lines = BUILDER_FIXTURE.read_text(encoding="utf-8").splitlines()
+    atoms = [ln.split() for ln in lines[2:2 + int(lines[0])]]
+    coord, _note = _xyz_to_coord("\n".join(" ".join(a) for a in atoms), {})
+    written = [ln.split()[:3] for ln in coord.splitlines()[1:-1]]
+    assert len(written) == len(atoms)
+    to_bohr = 1.0 / units.BOHR_TO_ANGSTROM
+    wrong = [(a[0], a[1:4], w) for a, w in zip(atoms, written)
+             if w != [f"{float(v) * to_bohr:.8f}" for v in a[1:4]]]
+    assert not wrong, f"{len(wrong)} atoms written with another factor: {wrong[:2]}"
+
+
+def test_a_pasted_geometry_previews_back_as_pasted():
+    """Write with ``_xyz_to_coord``, read with ``coord_to_xyz``: every
+    coordinate returns to the pasted value at the 6 printed decimals (all
+    210 here, as on the base, where both ends used 0.529177249)."""
+    from delfin.dashboard.molecule_viewer import coord_to_xyz
+    from delfin.dashboard.tab_turbomole_builder import _xyz_to_coord
+
+    lines = BUILDER_FIXTURE.read_text(encoding="utf-8").splitlines()
+    atoms = [ln.split() for ln in lines[2:2 + int(lines[0])]]
+    coord, _note = _xyz_to_coord("\n".join(" ".join(a) for a in atoms), {})
+    back = [ln.split()[1:] for ln in coord_to_xyz(coord).splitlines()[2:]]
+    moved = [(a[1:4], b) for a, b in zip(atoms, back)
+             if b != [f"{float(v):.6f}" for v in a[1:4]]]
+    assert not moved, f"{len(moved)} atoms preview elsewhere: {moved[:3]}"
