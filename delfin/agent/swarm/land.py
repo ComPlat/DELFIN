@@ -2731,9 +2731,24 @@ def model_family(model: str) -> str:
 
     Input: a model id as the run state or the roster spells it. Output: a
     family tag. An empty return is not "no family": it is "unknown", and every
-    caller treats it as a refusal.
+    caller treats it as a refusal. An ``alias-*`` id is a server-side name its
+    operator may repoint, so its table family holds only while a provider
+    endpoint's fresh listing vouches for it (``model_families.checked_family``,
+    the classifier gate's rule); unchecked, it is unknown.
     """
-    return MODEL_FAMILY.get((model or "").strip(), "")
+    m = (model or "").strip()
+    fam = MODEL_FAMILY.get(m, "")
+    if not fam or not m.lower().startswith(("alias-", "alias.")):
+        return fam
+    from . import realrun, roster
+    from ..model_families import checked_family
+    # One listing per endpoint through the start gate's reader; the served
+    # cache behind it refetches when the hour of the check is over.
+    for provider in realrun.PROVIDER_KEYS:
+        url = roster.endpoint_for(provider)
+        if url and roster._listing(provider, {}) and checked_family(m, url):
+            return fam
+    return ""
 
 
 def kit_reviewer_models() -> tuple[str, ...]:

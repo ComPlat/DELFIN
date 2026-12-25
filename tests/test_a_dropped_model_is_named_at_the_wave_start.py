@@ -137,8 +137,46 @@ def test_both_gates_read_the_one_table():
     from delfin.agent import model_families
     from delfin.agent.swarm import land
     assert land.MODEL_FAMILY is model_families.MODEL_FAMILY
-    assert land.model_family("alias-fast") == "gpt-oss"
+    assert land.model_family("kit.glm-5.3-flash") == "glm"
     assert land.model_family("brand-new-model") == ""
+
+
+def _land_listing(monkeypatch, roots: dict):
+    """The landing process's view: the start gate's listing reader answers,
+    and the Blablador endpoint's listing names ``roots``."""
+    from delfin.agent import model_families as F
+    from delfin.agent.swarm import roster
+    monkeypatch.setattr(F, "_alias_seen", {}, raising=False)
+    monkeypatch.setattr(MC, "_SERVED_CACHE", {})
+    monkeypatch.setattr(roster, "_listing", lambda provider, fetched: {"listed"})
+    MC._remember_served(roster.endpoint_for("blablador"), _listing(roots))
+
+
+def test_the_landing_gate_counts_an_alias_only_when_its_listing_agrees(
+        monkeypatch):
+    """land.model_family uses the same check as the classifier gate: the
+    table's family while the endpoint's listing agrees, unknown otherwise."""
+    from delfin.agent.swarm import land
+    _land_listing(monkeypatch, TRUE_TARGETS)
+    assert land.model_family("alias-fast") == "gpt-oss"
+    _land_listing(monkeypatch, {})
+    assert land.model_family("alias-fast") == ""
+
+
+def test_a_repointed_author_alias_cannot_make_a_same_family_reviewer_independent(
+        monkeypatch):
+    """alias-large is qwen in the table, but its listing now says GLM serves
+    it. A kit.glm reviewer must not count as independent of that author: the
+    author's family is unknown, and the review is refused, not passed."""
+    from delfin.agent.swarm import land
+    _land_listing(monkeypatch, dict(TRUE_TARGETS, **{"alias-large": "zai-org/GLM-5.3"}))
+    monkeypatch.setattr(land, "kit_reviewer_models",
+                        lambda: ("kit.glm-5.3-flash", "kit.mistral-small-4-119b-a8b"))
+    cands, why = land.independent_candidates(["alias-large"])
+    assert cands == [] and "unknown family" in why, (cands, why)
+    _land_listing(monkeypatch, TRUE_TARGETS)            # the honest listing
+    cands, why = land.independent_candidates(["alias-large"])
+    assert "kit.glm-5.3-flash" in cands, (cands, why)
 
 
 # ---------------------------------------------------------------- gate path
