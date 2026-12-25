@@ -36,7 +36,7 @@ Every line 1..3607 is in exactly one cluster.  Proof: `scratch/tile_check.py`
 ### Why C05 is the best leaf
 
 * **Largest leaf**: 411 lines, no field of `deps` to another cluster for its own
-  top-level nodes (`scratch/clusters.json`), and the five external symbols it
+  top-level nodes (`scratch/clusters.json`), and the four external symbols it
   calls (`_tokenize`, `_normalise_text`, `_parse_frontmatter`,
   `_memory_body_only`) are imported **inside its functions**, so the new module
   imports neither `prompt_loader` nor a cycle — verified by importing
