@@ -13,8 +13,8 @@ error per model.
 | report module | `delfin/agent/compaction_report.py` (new, 679 lines) | `061763642` | one module, no second scorer: pools the counts `compare_loss` and `quality_report` already store |
 | CLI wiring | `compaction` subparser via `configure_parser` in `cli.build_parser` | `7106ceafa` | 2-line hook, same pattern as `init`/`swarm`/`checkpoints` |
 | cli.py budget | moved `cli._parse_since` to `report_costs.parse_since` | `7106ceafa` | `cli.py` sat at its 8392-line ceiling; the move frees 21 lines, one call site updated, behaviour unchanged |
-| tests | `tests/test_compaction_survival_report.py` (20 cases, 19 red on base + 1 control) | `04ff38cc6`, `b78f47fdf`, `676985d65`, `aea43688f` | drives `cli.main([...])`, planted losses per category, zero-loss case, overflow per model, hostile model label |
-| mutation proof | `scratch/mutate.py`, 15 mutants, 15 killed | `49fbeb26d`, `aea43688f` | shares, Wilson swap, pooling, per-hour, ratio, cap, overflow, floor flag, label sanitizing |
+| tests | `tests/test_compaction_survival_report.py` (24 cases, 23 red on base + 1 control) | `04ff38cc6`, `b78f47fdf`, `676985d65`, `aea43688f`, `7faf65a61` | drives `cli.main([...])`, planted losses per category, zero-loss case, overflow per model, hostile model label, cap boundaries |
+| mutation proof | `scratch/mutate.py` 15 killed; land check's own 25 mutated lines 25/25 killed via `scratch/land_mutants.py` | `49fbeb26d`, `aea43688f`, `7faf65a61` | shares, Wilson swap, pooling, per-hour, ratio, cap operators, overflow, floor flag, label sanitizing; the 5 survivors of the land check (cap boundaries at :76/:104/:157/:202) are now killed |
 | capability ledger | removed `category_names` test-only row | `3482b6837` | the report is the fixed-order consumer that row was waiting for |
 | prior art | `scratch/EXISTING.md` | `be06734ec` | `compare_loss`, `quality_report`, `wilson_interval`, `capped_window`, `_is_context_length_error`, `session_audit.discover`/`_read_jsonl_lines`/`event_turns`, `model_capabilities.resolve` all reused |
 | docs/LONG_HORIZON_BENCH.md compaction columns | NOT done by the member | — | the member cannot read `~/.delfin`; this is the operator step (below) |
@@ -25,21 +25,37 @@ Predicted: 16-20 fixture cases; 18 red on `origin/main` for "no `compaction`
 subcommand", 1 control green on both; every mutant on the share arithmetic
 killed on the first run.
 
-Measured: `sh scratch/verify_base.sh` — base `19 failed, 1 passed`; branch
-`20 passed`. Mutation run: first pass 2 survivors (`ratio_uses_raw_tokens`,
+Measured: `sh scratch/verify_base.sh` — base `23 failed, 1 passed`; branch
+`24 passed`. Mutation run: first pass 2 survivors (`ratio_uses_raw_tokens`,
 `window_ignores_cap`) — both test gaps (the cap was monkeypatched instead of
 set through `DELFIN_CONTEXT_WINDOW_CAP`, and no `tokens_before=None` case);
 after adding those two cases, 15 mutants, 0 survivors (the 15th is the model
-label sanitizing added afterwards).
+label sanitizing added afterwards). The land check's own 25-mutant selection
+(`PYTHONPATH=. python3 scratch/land_mutants.py`) then reported 5 survivors on
+the cap boundaries (compaction_report.py:76 swap_operator, :104 negate and
+swap, :157 negate, :202 swap); four boundary cases at the end of the test file
+kill all five, `survivors=0`.
+
+Control test, green on base and branch on purpose:
+`tests/test_compaction_survival_report.py::test_control_the_reused_scorers_produce_the_record_shape`
+— it pins the shape produced by `compaction_log.compare_loss` and
+`compaction_quality.quality_report`, the two scorers the report reuses; it
+exists to catch a change in those shared producers, and the land check's
+mutation proof now stands for it (`survivors=0` on all 25).
 
 ## Evidence (command → key output)
 
 ```
 $ sh scratch/verify_base.sh
 == BASE (origin/main) ==
-19 failed, 1 passed in 7.12s
+23 failed, 1 passed in 7.53s
 == BRANCH ==
-20 passed in 2.07s
+24 passed in 2.25s
+```
+```
+$ PYTHONPATH=. python3 scratch/land_mutants.py
+chosen=25
+survivors=0: []
 ```
 ```
 $ PYTHONPATH=. python3 scratch/mutate.py
@@ -66,7 +82,7 @@ tests/test_compaction_survival_report.py | 500 ++++
 
 | suite | result |
 |---|---|
-| `tests/test_compaction_survival_report.py` | 20 passed (branch), 19 failed + 1 control on base |
+| `tests/test_compaction_survival_report.py` | 24 passed (branch), 23 failed + 1 control on base |
 | `tests/test_compaction_log.py` | 7 passed |
 | `tests/test_compaction_loss.py` | 7 passed |
 | `tests/test_the_compaction_record_carries_the_keep_list_loss.py` | 3 passed |
