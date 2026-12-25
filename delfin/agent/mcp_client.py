@@ -1640,18 +1640,38 @@ def reset_registry(workspace: Path | None = None) -> None:
     discovered again, so a changed description is re-checked against the
     person instead of being answered from a stale in-memory verdict."""
     forget_pin_decisions()
+    if workspace is None:
+        stop_registries(lambda key: True)
+    else:
+        wanted = registry_key(workspace)
+        stop_registries(lambda key: key == wanted)
+
+
+def registry_keys() -> frozenset:
+    """The workspaces that hold a registry right now (``registry_key`` form)."""
     with _REGISTRY_LOCK:
-        if workspace is None:
-            stopping = list(_REGISTRIES.values())
-            _REGISTRIES.clear()
-        else:
-            found = _REGISTRIES.pop(registry_key(workspace), None)
-            stopping = [found] if found is not None else []
+        return frozenset(_REGISTRIES)
+
+
+def stop_registries(select) -> int:
+    """Remove and stop every registry whose key ``select(key)`` accepts.
+
+    The one place registries are taken down: ``reset_registry`` uses it for
+    one workspace or all, the test harness for the registries a test
+    created (keys not in an earlier ``registry_keys()``). Removed under the
+    lock, stopped after it: stopping terminates subprocesses and waits on
+    them. Returns how many were stopped; a server that fails to stop is
+    skipped.
+    """
+    with _REGISTRY_LOCK:
+        keys = [key for key in _REGISTRIES if select(key)]
+        stopping = [_REGISTRIES.pop(key) for key in keys]
     for registry in stopping:
         try:
             registry.shutdown()
         except Exception:
             pass
+    return len(stopping)
 
 
 def effective_servers(workspace: Path | None) -> list[dict]:
