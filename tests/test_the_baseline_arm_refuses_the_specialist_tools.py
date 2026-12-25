@@ -272,6 +272,34 @@ def test_the_arms_report_pairs_both_arms_with_intervals(tmp_path, capsys):
     assert "no measurable difference" in text or "ahead" in text
 
 
+def test_arms_refuses_a_missing_run_file_and_resolves_an_existing_one(
+        tmp_path, capsys):
+    # Kills the negate_condition mutant at bench_arms.py:258. The `if
+    # p.exists()` branch in _resolve_one decides between the direct path
+    # and the runs_dir fallback; negated, an EXISTING file falls to the
+    # fallback (None -> exit 2 for a file that is there) and a MISSING
+    # name returns a resolved path anyway (the CLI reads a nonexistent
+    # file instead of refusing). Both directions are asserted so either
+    # flip of the condition fails this test:
+    # - existing: both sides resolve, and the report answers.
+    # - missing:  the CLI refuses with exit 2 naming the side's raw
+    #             argument, never a traceback from a read of nothing.
+    full = _write_run(tmp_path, "full", "full", [_rec("t1", True)])
+    base = _write_run(tmp_path, "base", "baseline", [_rec("t1", False)])
+    rc = agent_cli.main(["bench", "arms", str(full), str(base)])
+    out = capsys.readouterr()
+    assert rc == 0, (rc, out.out + out.err)
+    assert "full" in (out.out + out.err)
+
+    missing_rc = agent_cli.main(
+        ["bench", "arms", str(tmp_path / "nope.jsonl"), str(base)])
+    missing_out = capsys.readouterr()
+    text = missing_out.out + missing_out.err
+    assert missing_rc == 2, (missing_rc, text)
+    assert "run file not found" in text, text
+    assert "nope.jsonl" in text, text
+
+
 def test_an_arms_pair_where_baseline_scores_higher_names_baseline_ahead(
         tmp_path, capsys):
     # Kills the negate_condition mutant at bench_arms.py:347: the verdict
