@@ -74,24 +74,32 @@ def _base_name(model: str) -> str:
     return model
 
 
-#: How long one listing's word on an alias stays good. Per process, short:
-#: an alias is a server-side name its operator may repoint at any time.
-_ALIAS_CHECK_TTL_S = 600.0
-#: alias id -> (when the listing was read, what the listing says serves it).
-_alias_seen: dict[str, tuple[float, str]] = {}
+#: How long one listing's word on an alias stays good: the same hour the
+#: served-model cache keeps the listing it came with
+#: (``model_capabilities._SERVED_TTL_S``, pinned equal by a test), so an
+#: expired check and an expired roster are refetched together.
+_ALIAS_CHECK_TTL_S = 3600.0
+#: (endpoint, alias id) -> (monotonic time the listing was read, the machine
+#: fields that say what serves the alias). Per process.
+_alias_seen: dict[tuple[str, str], tuple[float, str]] = {}
 
 
-def remember_listing(entries: list) -> None:
-    """Record what a ``/v1/models`` answer says serves each alias it lists.
+def _endpoint_key(base_url: str) -> str:
+    return (base_url or "").strip().rstrip("/").lower()
+
+
+def remember_listing(base_url: str, entries: list) -> None:
+    """Record what one endpoint's ``/v1/models`` answer says serves each alias.
 
     Called by the one listing writer (``model_capabilities._remember_served``),
     so every fetch of a listing -- the classifier's, the roster gate's --
-    refreshes the check. The evidence is what the entry says beside its id:
-    ``root``/``parent`` (vLLM, the served weights), ``info.base_model_id``,
-    ``info.name`` and ``info.meta.description`` (Open-WebUI). The id itself
-    is never evidence: ``alias-glm-...`` naming GLM proves nothing.
+    refreshes the check. Only MACHINE fields are evidence: ``root`` and
+    ``parent`` (the served weights, vLLM) and ``info.base_model_id``
+    (Open-WebUI). Free text (``info.name``, a description) is never read: a
+    repointed alias keeps its old human-written text. The id itself is never
+    evidence either: ``alias-glm-...`` naming GLM proves nothing.
     """
-    now = time.time()
+    now, where = time.monotonic(), _endpoint_key(base_url)
     for e in entries or ():
         if not isinstance(e, dict):
             continue
@@ -99,27 +107,36 @@ def remember_listing(entries: list) -> None:
         mid = str(info.get("id") or e.get("id") or "").strip()
         if not mid.lower().startswith(_ALIAS_PREFIXES):
             continue
-        meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
         said = " ".join(str(x) for x in (
-            e.get("root"), e.get("parent"), info.get("base_model_id"),
-            info.get("name"), meta.get("description")) if x)
-        _alias_seen[mid] = (now, said.lower().replace(mid.lower(), " "))
+            e.get("root"), e.get("parent"), info.get("base_model_id")) if x)
+        _alias_seen[(where, mid)] = (now, said.lower().replace(mid.lower(), " "))
 
 
-def checked_family(model: str) -> str:
-    """The table's family of an alias, ONLY when a fresh listing agrees.
+def _names(family: str, text: str) -> bool:
+    """``family`` as a whole token of ``text``: no letter or digit before it,
+    no letter after it (``qwen3.8`` names qwen, ``biglm`` does not name glm)."""
+    return re.search(r"(?<![a-z0-9])" + re.escape(family) + r"(?![a-z])",
+                     text) is not None
 
-    "" (unknown) when the table does not know the alias, when no listing was
-    read in this process within :data:`_ALIAS_CHECK_TTL_S`, or when the
-    listing's own word on what serves it does not name the table's family
-    (a repointed alias). Fail closed: unknown is never independent.
+
+def checked_family(model: str, base_url: str) -> str:
+    """The table's family of an alias, ONLY when this endpoint's listing agrees.
+
+    "" (unknown) when the table does not know the alias; when ``base_url``'s
+    listing was not read in this process within :data:`_ALIAS_CHECK_TTL_S`;
+    when its machine fields do not name the table's family as a whole token
+    (a repointed alias, or a listing with no such field); or when they ALSO
+    name another family of the table. Fail closed: unknown is never
+    independent.
     """
     fam = lookup(model)
-    hit = _alias_seen.get((model or "").strip())
-    if not fam or not hit or time.time() - hit[0] >= _ALIAS_CHECK_TTL_S:
+    hit = _alias_seen.get((_endpoint_key(base_url), (model or "").strip()))
+    if not fam or not hit or time.monotonic() - hit[0] >= _ALIAS_CHECK_TTL_S:
         return ""
-    squash = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())  # noqa: E731
-    return fam if squash(fam) in squash(hit[1]) else ""
+    others = set(MODEL_FAMILY.values()) - {fam}
+    if not _names(fam, hit[1]) or any(_names(o, hit[1]) for o in others):
+        return ""
+    return fam
 
 
 def lookup(model: str) -> str:
@@ -132,14 +149,15 @@ def lookup(model: str) -> str:
     return MODEL_FAMILY.get((model or "").strip(), "")
 
 
-def family_of(model: str, *, checked: bool = False) -> str:
+def family_of(model: str, *, checked: str | None = None) -> str:
     """The vendor family of a served model id (lower-case), table first.
 
     A curated id returns its recorded family -- that is what makes two
     alias names of the same vendor agree and two of different vendors
     differ (the measured collapse pinned here). With ``checked`` (the
-    classifier gate), an alias counts only through :func:`checked_family`:
-    a fresh listing must agree with the table. An ``alias-*`` id the
+    endpoint the gate asks), an alias counts only through
+    :func:`checked_family`: that endpoint's fresh listing must agree with the
+    table. An ``alias-*`` id the
     table has never seen is unknown (""), and every gate that compares
     families treats unknown as "not shown independent". Any other id falls
     back to the old heuristic: strip a known gateway prefix and the
@@ -147,8 +165,8 @@ def family_of(model: str, *, checked: bool = False) -> str:
     unrecognised vendor still returns a sane first token.
     """
     base = ((model or "").strip() or "").lower()
-    if checked and base.startswith(_ALIAS_PREFIXES):
-        return checked_family(model)
+    if checked is not None and base.startswith(_ALIAS_PREFIXES):
+        return checked_family(model, checked)
     known = lookup(model)
     if known:
         return known

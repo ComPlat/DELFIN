@@ -49,6 +49,19 @@ TRUE_TARGETS = {
 }
 
 
+#: The endpoint the client under test asks (``_client``), and so the one
+#: whose listing vouches for its aliases.
+BLAB = "https://example.invalid/v1"
+
+
+def _fam(model: str) -> str:
+    """The classifier gate's family of ``model`` as seen from ``BLAB``."""
+    try:
+        return MC.model_family(model, BLAB)
+    except TypeError:            # a tree whose model_family takes no endpoint
+        return MC.model_family(model)
+
+
 def _listing(targets: dict) -> list:
     return [{"id": a, "object": "model", "root": r} for a, r in targets.items()]
 
@@ -62,8 +75,8 @@ def listed(monkeypatch):
         from delfin.agent import model_families as F
     except ImportError:          # main: no check exists, nothing to seed
         return None
-    monkeypatch.setattr(F, "_alias_seen", {})
-    MC._remember_served("https://listing.invalid/v1", _listing(TRUE_TARGETS))
+    monkeypatch.setattr(F, "_alias_seen", {}, raising=False)
+    MC._remember_served(BLAB, _listing(TRUE_TARGETS))
     return F
 
 # ------------------------------------------------------------- family table
@@ -74,11 +87,11 @@ def test_alias_ids_carry_their_real_families_not_one_collapse():
     hyphen-spelled alias ids matched none of the stripped prefixes, so ALL
     of them returned the single token 'alias' and two vendors looked like
     one. Here the curated table answers with what actually serves them."""
-    assert MC.model_family("alias-fast") == "gpt-oss"
-    assert MC.model_family("alias-large") == "qwen"
-    assert MC.model_family("alias-glm-5.3-flash") == "glm"
-    assert MC.model_family("alias-fast") != MC.model_family("alias-large")
-    assert MC.model_family("alias-glm-5.3-flash") != MC.model_family("alias-large")
+    assert _fam("alias-fast") == "gpt-oss"
+    assert _fam("alias-large") == "qwen"
+    assert _fam("alias-glm-5.3-flash") == "glm"
+    assert _fam("alias-fast") != _fam("alias-large")
+    assert _fam("alias-glm-5.3-flash") != _fam("alias-large")
 
 
 def test_an_unknown_id_still_falls_back_to_a_sane_token():
@@ -88,13 +101,13 @@ def test_an_unknown_id_still_falls_back_to_a_sane_token():
     contrast folded in: an id the table DOES know answers from the table,
     which is NOT what the heuristic gives -- on base ``alias-fast`` fell
     through to the heuristic and collapsed to ``alias``."""
-    assert MC.model_family("kit.deepseek-v4-flash") == "deepseek"
-    assert MC.model_family("brandnewvendor-7-max") == "brandnewvendor"
-    assert MC.model_family("standard-local") == "local"
-    assert MC.model_family("") == ""
+    assert _fam("kit.deepseek-v4-flash") == "deepseek"
+    assert _fam("brandnewvendor-7-max") == "brandnewvendor"
+    assert _fam("standard-local") == "local"
+    assert _fam("") == ""
     # The table-first half: known ids do NOT take the heuristic path.
-    assert MC.model_family("alias-fast") == "gpt-oss"
-    assert MC.model_family("alias-large") == "qwen"
+    assert _fam("alias-fast") == "gpt-oss"
+    assert _fam("alias-large") == "qwen"
 
 
 def test_every_gateway_prefix_still_decorates_not_collapses():
@@ -109,11 +122,11 @@ def test_every_gateway_prefix_still_decorates_not_collapses():
     the table and prove nothing about the tuple. (Green on base and
     branch alike: the list moved with its semantics, and this is the
     counter-case the move must not break.)"""
-    assert MC.model_family("kit.deepseek-v4-flash") == "deepseek"   # table
-    assert MC.model_family("kit.brandnewvendor-7-max") == "brandnewvendor"
-    assert MC.model_family("azure.deepseek-v4-flash") == "deepseek"
-    assert MC.model_family("google.gemini-3-flash") == "gemini"
-    assert MC.model_family("Kimi.notaprefix-x") == "kimi"  # case shown once
+    assert _fam("kit.deepseek-v4-flash") == "deepseek"   # table
+    assert _fam("kit.brandnewvendor-7-max") == "brandnewvendor"
+    assert _fam("azure.deepseek-v4-flash") == "deepseek"
+    assert _fam("google.gemini-3-flash") == "gemini"
+    assert _fam("Kimi.notaprefix-x") == "kimi"  # case shown once
 
 
 def test_both_gates_read_the_one_table():
@@ -201,7 +214,7 @@ def test_two_alias_vendors_are_two_families_to_the_classifier_gate(
     r = _gate(perms)
     assert r["allowed"], r
     sent = client.client.models
-    assert sent and all(MC.model_family(m) != "qwen" for m in sent), sent
+    assert sent and all(_fam(m) != "qwen" for m in sent), sent
     assert "alias-large" not in sent
 
 
@@ -213,25 +226,25 @@ def test_the_classifier_never_gains_the_actors_family_from_the_fix(
     the actor's family resolves to its real family (base collapsed every
     alias to one ``alias`` family, so this independence test could not be
     stated there)."""
-    assert MC.model_family("alias-large") == "qwen", (
+    assert _fam("alias-large") == "qwen", (
         "the actor's family must resolve before the judge rule means anything")
     roster = {"alias-large", "alias-code", "alias-fast"}
     client, perms = _client(monkeypatch, tmp_path, provider="blablador",
                             actor="alias-large", roster=roster)
     r = _gate(perms)
-    assert all(MC.model_family(m) != "qwen" for m in client.client.models), \
+    assert all(_fam(m) != "qwen" for m in client.client.models), \
         client.client.models
     if r["allowed"]:
-        assert len({MC.model_family(m) for m in client.client.models}) >= 2
+        assert len({_fam(m) for m in client.client.models}) >= 2
 
 
 def test_an_unknown_alias_is_an_unknown_family_not_alias():
     """An alias the table does not list has NO family (""), never the
     pseudo-family "alias" that would differ from every real one. The two
     ids of one GLM deployment stay one family."""
-    assert MC.model_family("alias-qwen4-new") == ""
-    assert MC.model_family("alias.qwen4-new") == ""
-    assert MC.model_family("alias-glm-5.3-flash") == MC.model_family("kit.glm-5.3-flash")
+    assert _fam("alias-qwen4-new") == ""
+    assert _fam("alias.qwen4-new") == ""
+    assert _fam("alias-glm-5.3-flash") == _fam("kit.glm-5.3-flash")
 
 
 def test_an_unknown_alias_actor_gets_no_judge_and_a_person_is_asked(
@@ -279,19 +292,19 @@ def test_the_transport_refuses_an_unknown_family_on_either_side(
 def test_an_alias_counts_only_when_the_listing_agrees(listed):
     """The startup check: the table's family holds while a fresh listing
     names it; the same alias with no listing read is unknown."""
-    assert MC.model_family("alias-fast") == "gpt-oss"
+    assert _fam("alias-fast") == "gpt-oss"
     listed._alias_seen.clear()                       # no check in this process
-    assert MC.model_family("alias-fast") == ""
-    assert MC.model_family("kit.glm-5.3-flash") == "glm"   # not an alias: unchanged
+    assert _fam("alias-fast") == ""
+    assert _fam("kit.glm-5.3-flash") == "glm"   # not an alias: unchanged
 
 
 def test_a_repointed_alias_is_an_unknown_family(listed, monkeypatch, tmp_path):
     """The listing says alias-fast is now served by a Qwen model: the table's
     gpt-oss no longer holds, so a qwen actor (alias-large) must not get it
     as an "independent" judge -- the gate asks or uses a CHECKED family."""
-    MC._remember_served("https://listing.invalid/v1", _listing(
+    MC._remember_served(BLAB, _listing(
         dict(TRUE_TARGETS, **{"alias-fast": "Qwen/Qwen3.9-Next"})))
-    assert MC.model_family("alias-fast") == ""
+    assert _fam("alias-fast") == ""
     roster = {"alias-large", "alias-fast"}
     client, perms = _client(monkeypatch, tmp_path, provider="blablador",
                             actor="alias-large", roster=roster)
@@ -305,9 +318,9 @@ def test_a_silent_endpoint_leaves_every_alias_unknown(listed, monkeypatch,
     """No listing answered (or it never named the targets): no alias is a
     second family, and an alias actor's action is asked."""
     listed._alias_seen.clear()
-    MC._remember_served("https://listing.invalid/v1",
+    MC._remember_served(BLAB,
                         [{"id": a} for a in TRUE_TARGETS])   # ids, no word on targets
-    assert all(MC.model_family(a) == "" for a in TRUE_TARGETS)
+    assert all(_fam(a) == "" for a in TRUE_TARGETS)
     client, perms = _client(monkeypatch, tmp_path, provider="blablador",
                             actor="alias-large", roster=set(TRUE_TARGETS))
     r = _gate(perms)
@@ -315,12 +328,108 @@ def test_a_silent_endpoint_leaves_every_alias_unknown(listed, monkeypatch,
 
 
 def test_an_old_check_expires(listed, monkeypatch):
-    """The check is cached per process for a short time: past the TTL the
-    alias is unknown again until a listing is read anew."""
+    """The check is cached per process for as long as the served-model cache
+    keeps the listing it came with, on the monotonic clock: past it the alias
+    is unknown again until a listing is read anew."""
+    assert listed._ALIAS_CHECK_TTL_S == MC._SERVED_TTL_S
     import time as _clock
-    now = _clock.time()
-    monkeypatch.setattr(_clock, "time", lambda: now + listed._ALIAS_CHECK_TTL_S + 1)
-    assert MC.model_family("alias-fast") == ""
+    now = _clock.monotonic()
+    monkeypatch.setattr(_clock, "monotonic",
+                        lambda: now + listed._ALIAS_CHECK_TTL_S + 1)
+    assert _fam("alias-fast") == ""
+
+
+def test_a_wall_clock_step_back_does_not_extend_the_check(listed, monkeypatch):
+    """The age is monotonic: a wall clock set back an hour changes nothing."""
+    import time as _clock
+    real = _clock.time()
+    monkeypatch.setattr(_clock, "time", lambda: real - 7200.0)
+    assert _fam("alias-fast") == "gpt-oss"
+
+
+def test_another_endpoints_listing_does_not_vouch(listed):
+    """Evidence is keyed by (endpoint, alias): a listing from another host
+    that names ``alias-fast`` says nothing about the endpoint the judge
+    request goes to."""
+    listed._alias_seen.clear()
+    MC._remember_served("http://127.0.0.1:9/v1",
+                        [{"id": "alias-fast", "root": "gpt-oss"}])
+    assert _fam("alias-fast") == ""
+    assert MC.model_family("alias-fast", "http://127.0.0.1:9/v1") == "gpt-oss"
+
+
+# The review's probe cases (round 2): a repointed alias must not pass the
+# check through free text, a squashed word, or evidence naming two families.
+
+def _seed(listed, entries):
+    listed._alias_seen.clear()
+    MC._remember_served(BLAB, entries)
+
+
+def test_free_text_never_vouches_for_an_alias(listed):
+    """Case 4/5: a repointed alias-fast whose description still says GPT-OSS,
+    and a Qwen-served alias-glm whose description says "compare glm" -- only
+    machine fields count, so both are unknown."""
+    _seed(listed, [
+        {"id": "alias-large", "root": "Qwen/Qwen3.8-Flash"},
+        {"id": "alias-fast", "info": {"id": "alias-fast", "name": "Fast model",
+            "meta": {"description": "Qwen3.8-27B (formerly GPT-OSS-120b)"}}},
+        {"id": "alias-glm-5.3-flash", "info": {"id": "alias-glm-5.3-flash",
+            "meta": {"description": "Qwen3.8 model, not qwen? compare glm"}}},
+    ])
+    assert _fam("alias-large") == "qwen"
+    assert _fam("alias-fast") == ""
+    assert _fam("alias-glm-5.3-flash") == ""
+
+
+def test_a_family_is_matched_as_a_whole_word(listed):
+    """Case 6: "big LM" squashed would contain "glm"; the word match does not.
+    A version digit after the family still names it (qwen3.8)."""
+    _seed(listed, [
+        {"id": "alias-glm-5.3-flash", "root": "org/Qwen-big-LM"},
+        {"id": "alias-glm-5.3-flash-b", "root": "x"},
+        {"id": "alias-large", "root": "qwen3.8-flash"},
+    ])
+    assert _fam("alias-glm-5.3-flash") == ""
+    assert _fam("alias-large") == "qwen"
+
+
+def test_evidence_naming_two_families_is_unknown(listed):
+    """Case 7: a root naming qwen AND gpt-oss cannot prove gpt-oss."""
+    _seed(listed, [{"id": "alias-fast", "root": "Qwen/Qwen3.8-gpt-oss-distill"}])
+    assert _fam("alias-fast") == ""
+
+
+def test_a_listing_without_machine_fields_leaves_aliases_unknown(listed):
+    """No root/parent/base_model_id at all (an Open-WebUI listing with only
+    a name and a description): every alias is unknown -- fail closed."""
+    _seed(listed, [{"id": a, "info": {"id": a, "name": r,
+                                      "meta": {"description": r}}}
+                   for a, r in TRUE_TARGETS.items()])
+    assert all(_fam(a) == "" for a in TRUE_TARGETS)
+
+
+def test_two_qwen_aliases_never_make_a_two_family_allow(listed, monkeypatch,
+                                                         tmp_path):
+    """Case 10: alias-fast and alias-glm both really served by Qwen, their
+    free text still naming the old models, actor alias-large (Qwen). Neither
+    may be a judge, so there is no primary and no confirmation: asked."""
+    _seed(listed, [
+        {"id": "alias-large", "root": "Qwen/Qwen3.8-Flash"},
+        {"id": "alias-fast", "info": {"id": "alias-fast",
+            "meta": {"description": "Qwen3.8-27B (formerly GPT-OSS-120b)"}}},
+        {"id": "alias-glm-5.3-flash", "info": {"id": "alias-glm-5.3-flash",
+                                               "name": "Qwen big LM"}},
+    ])
+    served = {"alias-large", "alias-fast", "alias-glm-5.3-flash"}
+    primary = MC.classifier_choice(served=served, session_model="alias-large",
+                                   cfg_model="kit.mistral-small-4-119b-a8b",
+                                   cfg_explicit=False, base_url=BLAB)
+    assert primary == ""
+    client, perms = _client(monkeypatch, tmp_path, provider="blablador",
+                            actor="alias-large", roster=served)
+    r = _gate(perms)
+    assert client.client.models == [] and r["asked"] and not r["allowed"], r
 
 
 def test_the_check_is_fed_by_the_listing_fetch_itself(listed, monkeypatch):
@@ -330,8 +439,8 @@ def test_the_check_is_fed_by_the_listing_fetch_itself(listed, monkeypatch):
     monkeypatch.setattr(MC, "_http_get_json",
                         lambda *a, **k: {"data": _listing(TRUE_TARGETS)})
     monkeypatch.setattr(MC, "_SERVED_CACHE", {})
-    assert MC.kit_models_served("https://listing.invalid/v1", "", fetch=True)
-    assert MC.model_family("alias-glm-5.3-flash") == "glm"
+    assert MC.kit_models_served(BLAB, "", fetch=True)
+    assert _fam("alias-glm-5.3-flash") == "glm"
 
 
 # ------------------------------------------------------------- roster check

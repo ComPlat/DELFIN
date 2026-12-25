@@ -1163,7 +1163,7 @@ def _remember_served(base_url: str, entries: list[dict]) -> None:
         mid = str((info or {}).get("id") or e.get("id") or "")
         if mid and not nonchat_reason(mid):
             served.add(mid)
-    _alias_targets(entries)      # what serves each alias: model_families.checked_family
+    _alias_targets(base_url or _KIT_BASE_URL, entries)   # model_families.checked_family
     if served:
         _SERVED_CACHE[base_url or _KIT_BASE_URL] = (time.time(), served)
 
@@ -1225,22 +1225,17 @@ _CLASSIFIER_MODELS = (
 )
 
 
-def model_family(model: str) -> str:
+def model_family(model: str, base_url: str = "") -> str:
     """Vendor family of a served model id (lower-case).
 
-    ``kit.deepseek-v4-flash`` -> ``deepseek``. The curated table in
-    :mod:`delfin.agent.model_families` answers first. An ``alias-*`` id is a
-    server-side name its operator may repoint, so it carries the table's
-    family ONLY while a listing read in this process in the last ten minutes
-    says the same (``model_families.checked_family``); a mismatch, no answer
-    or no check is unknown (""), and the gates refuse or ask on unknown --
-    before the table every alias collapsed to one family ``alias``
-    (2026-12-18/19) and the gate could not tell two vendors apart. Any other
-    id the table has never seen falls back to the old heuristic: strip a
-    known gateway prefix, then the leading alphabetic run.
+    ``kit.deepseek-v4-flash`` -> ``deepseek``; the table in
+    :mod:`delfin.agent.model_families` answers first. An ``alias-*`` id (a
+    name its operator may repoint) has the table's family only while
+    ``base_url``'s fresh listing agrees (``model_families.checked_family``);
+    otherwise it is unknown (""), and the gates refuse or ask on unknown.
     """
     from delfin.agent.model_families import family_of
-    return family_of(model, checked=True)
+    return family_of(model, checked=base_url or _KIT_BASE_URL)
 
 
 def _served_chat_kit_local(served: set) -> list:
@@ -1267,8 +1262,8 @@ def _served_chat_kit_local(served: set) -> list:
     return out
 
 
-def classifier_choice(*, served: set, session_model: str,
-                      cfg_model: str, cfg_explicit: bool) -> str:
+def classifier_choice(*, served: set, session_model: str, cfg_model: str,
+                      cfg_explicit: bool, base_url: str = "") -> str:
     """The classifier's primary model id -- never of the actor's family.
 
     ``session_model`` is the acting model; a candidate of its family is
@@ -1277,11 +1272,13 @@ def classifier_choice(*, served: set, session_model: str,
     else any other served chat model in a stable order; a stale/empty roster
     keeps ``cfg_model``. "" when no candidate survives: the gate reads it as
     "no independent judge" and asks (refuses when nobody can be asked).
-    An unknown family (an unlisted or unchecked alias) is never independent.
+    An unknown family (an unlisted or unchecked alias) is never independent;
+    aliases are checked against ``base_url``'s listing (the judges' endpoint).
     """
-    if (session_model or "").strip() and not model_family(session_model):
+    fam = lambda m: model_family(m, base_url)  # noqa: E731
+    if (session_model or "").strip() and not fam(session_model):
         return ""
-    avoid = {model_family(session_model)} - {""}
+    avoid = {fam(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
     if cfg_explicit:
@@ -1290,11 +1287,11 @@ def classifier_choice(*, served: set, session_model: str,
         candidates = ([m for m in _CLASSIFIER_MODELS if m in served_ids]
                       + sorted(locals_) + ([] if locals_ else [cfg_model]))
     return next((m for m in candidates
-                 if model_family(m) and model_family(m) not in avoid), "")
+                 if fam(m) and fam(m) not in avoid), "")
 
 
 def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
-                            session_model: str = "") -> tuple:
+                            session_model: str = "", base_url: str = "") -> tuple:
     """The ordered ALLOW-confirmation chain for the primary model.
 
     ``primary``'s own refuse/ask stands at once; only an allow needs a second
@@ -1308,13 +1305,14 @@ def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
     endpoint does not serve would only fail in the confirmation. Empty when
     the primary's or the actor's family is unknown; never an unknown one.
     """
-    if not model_family(primary) or (
-            (session_model or "").strip() and not model_family(session_model)):
+    fam = lambda m: model_family(m, base_url)  # noqa: E731
+    if not fam(primary) or (
+            (session_model or "").strip() and not fam(session_model)):
         return ()
-    fams = {model_family(primary), model_family(session_model)} - {""}
+    fams = {fam(primary), fam(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
-    _other = lambda m: bool(model_family(m)) and model_family(m) not in fams  # noqa: E731
+    _other = lambda m: bool(fam(m)) and fam(m) not in fams  # noqa: E731
     chain = tuple(m for m in _CLASSIFIER_MODELS if _other(m) and m in served_ids)
     return chain or tuple(m for m in sorted(locals_) if _other(m))
 

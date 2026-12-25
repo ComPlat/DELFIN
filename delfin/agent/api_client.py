@@ -34206,8 +34206,9 @@ class OpenAIClient(_BaseClient):
         """
         wire = str(model or "")
         from .model_capabilities import model_family as _family
-        actor_id = str(getattr(self, "model", "") or "")   # unknown family: not independent
-        actor, judge = _family(actor_id), _family(wire)
+        actor_id = str(getattr(self, "model", "") or "")
+        url = getattr(self, "_base_url", "") or ""    # the judges' endpoint: aliases checked there
+        actor, judge = _family(actor_id, url), _family(wire, url)   # unknown: not independent
         if not wire or not judge or (actor_id and not actor) or judge == actor:
             raise ClassifierSelfJudgeError("no classifier request is sent to the acting model's "
                                            f"own family or an unknown one ({actor or 'unknown'}).")
@@ -34280,7 +34281,7 @@ class OpenAIClient(_BaseClient):
             explicit = bool(cfg.get("explicit_model"))
             primary = _mc.classifier_choice(
                 served=served, session_model=model,
-                cfg_model=cfg_model, cfg_explicit=explicit)
+                cfg_model=cfg_model, cfg_explicit=explicit, base_url=base_url)
             permissions.classifier_model = primary
             # The ALLOW-confirmation chain: served models of a family other
             # than the primary's and the actor's, so an allow needs two judge
@@ -34288,7 +34289,7 @@ class OpenAIClient(_BaseClient):
             # is still confirmed by a second family.
             permissions.classifier_confirm_models = (
                 _mc.classifier_confirmation(
-                    served=served, primary=primary,
+                    served=served, primary=primary, base_url=base_url,
                     cfg_model=cfg_model, session_model=model))
         except Exception:
             # The judges could not be resolved: no independent judge, so
