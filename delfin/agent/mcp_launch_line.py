@@ -879,10 +879,8 @@ def _parse_pkg_token(base: str, ecosystem: str,
     ``name@ver`` (PyPI). A name outside the registry's grammar is
     unresolved; its text is not repeated (it may be a URL or a token)."""
     tok = str(tok or "").strip()
-    if not tok:
-        return None
-    if tok.startswith("-"):     # after ``--``: the runner reads it as a spec
-        return _unresolved(base, "a package spec starting with '-'")
+    if not tok:     # (a ``-x`` after ``--`` is a spec too: no name grammar
+        return None  # admits it, so it is unresolved below)
     if ecosystem == "PyPI":
         m = re.match(r"^([^\[\]<>=!~@;\s]*)(\[[^\]]*\])?\s*(.*)$", tok)
         name, rest = (m.group(1), m.group(3).strip()) if m else ("", "")

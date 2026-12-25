@@ -734,3 +734,23 @@ def test_review_r2_no_argument_word_reaches_a_record(offline, monkeypatch):
                                           env={"API_KEY": "FAKESECRETENV"}))
         assert len(got) > before, (command, args)
     assert "FAKESECRET" not in repr(got).upper()
+
+
+def test_the_launch_path_resolves_a_runner_on_the_servers_path(home, npx,
+                                                               tmp_path):
+    """The server's own ``env`` PATH holds ``nx -> npx``: the check
+    resolves the name where the spawn does. Read on DELFIN's PATH, ``nx``
+    is no runner and would start unchecked; read on the child's, it is
+    npx with a PATH the config moved, which is unresolved."""
+    import os as _os
+    bindir = tmp_path / "srvbin"
+    bindir.mkdir()
+    (bindir / "nx").symlink_to(npx)
+    home.configure(mcp_preflight="enforce")
+    srv = M.MCPServer(name="srvpath", command="nx", args=["-y", PKG_OLD],
+                      env={"PATH": str(bindir) + _os.pathsep
+                           + _os.environ.get("PATH", "")})
+    assert srv.list_tools() == []
+    assert not home.marker.exists(), "the symlinked runner was spawned"
+    assert audit_lines(home.home)[-1]["kind"] == "unresolved_launcher"
+    assert "PATH" in srv.last_error
