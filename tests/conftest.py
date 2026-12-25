@@ -1299,7 +1299,8 @@ def _a_test_stops_the_mcp_servers_it_started():
     one chunk of the suite, 62 under another long run). Registries created
     during the test are stopped after it; ones that existed before are kept."""
     from delfin.agent import mcp_client as _mcp
-    before = _mcp.registry_keys()
+    with _mcp._REGISTRY_LOCK:  # read here, not in the product: test-only
+        before = frozenset(_mcp._REGISTRIES)
     yield
     _mcp.stop_registries(lambda key: key not in before)
 

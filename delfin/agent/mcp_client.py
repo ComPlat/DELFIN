@@ -1644,12 +1644,6 @@ def reset_registry(workspace: Path | None = None) -> None:
     stop_registries(lambda key: wanted is None or key == wanted)
 
 
-def registry_keys() -> frozenset:
-    """The workspaces that hold a registry right now (``registry_key`` form)."""
-    with _REGISTRY_LOCK:
-        return frozenset(_REGISTRIES)
-
-
 def stop_registries(select) -> int:
     """The one take-down: remove each registry whose key ``select`` accepts
     under the lock, stop it after (that waits on children); count them."""
