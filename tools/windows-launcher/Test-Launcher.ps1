@@ -121,6 +121,26 @@ foreach ($bad in @($valid.Replace('127.0.0.1','evil.example'), $valid.Replace('8
 Add-Type -AssemblyName System.Drawing
 $icon=New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
 $icon.Dispose()
+# An update is taken only when it is the published package, and is checked
+# and run in a folder no other account can write to. No network here.
+$updateTest = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-test-' + [guid]::NewGuid().ToString())
+New-PrivateFolder $updateTest
+try {
+    $sample = Join-Path $updateTest 'package.zip'
+    [IO.File]::WriteAllText($sample, "hello`n")
+    # git hash-object of "hello\n".
+    Assert-That ((Get-GitBlobId $sample) -ceq 'ce013625030ba8dba906f756967f9e9ca394464a') 'The package id must be the one git computes.'
+    Assert-PublishedPackage $sample 'ce013625030ba8dba906f756967f9e9ca394464a'
+    foreach ($id in @(('0' * 40), '', 'CE013625030BA8DBA906F756967F9E9CA394464A')) { Assert-Rejected { Assert-PublishedPackage $sample $id } }
+    [IO.File]::WriteAllText($sample, "hellO`n")
+    Assert-Rejected { Assert-PublishedPackage $sample 'ce013625030ba8dba906f756967f9e9ca394464a' }
+    $self = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($rules in @([IO.Directory]::GetAccessControl($updateTest), [IO.File]::GetAccessControl($sample))) {
+        $foreign = @($rules.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -ne $self })
+        Assert-That ($foreign.Count -eq 0) 'The update folder and its files must be open to this user only.'
+    }
+    Assert-Rejected { New-PrivateFolder $updateTest }
+} finally { Remove-Item -LiteralPath $updateTest -Recurse -Force }
 Assert-That ((Quote-NativeArgument 'a "b" c') -eq '"a \"b\" c"') 'Native Windows arguments must escape quotation marks.'
 Write-Host 'Syntax, connections, SSH options, browser destination and icon checked. Test a real OTP connection separately.'
 

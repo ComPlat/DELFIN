@@ -927,3 +927,23 @@ def test_the_shortcut_still_asks_for_minimized_as_well():
     install = (_ROOT / 'Install.ps1').read_text(encoding='utf-8')
 
     assert '$shortcut.WindowStyle = 7' in install
+
+
+def test_an_update_runs_only_when_it_is_the_published_package():
+    """The checksums inside the package come from the same server as the
+    package: a changed package carried matching ones and was installed. The
+    id published on GitHub decides, before anything is unpacked."""
+    import re
+    app = (_ROOT / 'DELFIN.ps1').read_text(encoding='utf-8')
+    update = app.split("if ($Mode -eq 'Update') {", 1)[1].split('function Invoke-ServerRole', 1)[0]
+    steps = ['New-PrivateFolder $work', 'Invoke-OpenSSH $scp',
+             'Assert-PublishedPackage $zipPath (Get-PublishedPackageId)',
+             'Test-UpdatePackage $zipPath', 'Start-Process -FilePath $powershell']
+    at = [update.index(step) for step in steps]
+    assert at == sorted(at)
+    assert 'CreateDirectory($work)' not in update
+    # One address outside this PC is asked, for text; no file is fetched.
+    calls = re.findall(r'Invoke-(?:RestMethod|WebRequest)[^\n]*', app)
+    assert sorted(c.split()[2] for c in calls) == ['"http://127.0.0.1:$local/login"', '$listing']
+    assert "$listing = 'https://api.github.com/repos/ComPlat/DELFIN/contents/tools?ref=main'" in app
+    assert '-OutFile' not in app
