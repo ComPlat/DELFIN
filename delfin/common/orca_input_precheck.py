@@ -242,15 +242,35 @@ def _moinp_findings(job_text: str, job: int, base_dir: Optional[Path]) -> List[F
 _NOT_CLOSED = (re.compile(r"^%(\S+) is not closed with end$"),
                re.compile(r"^%\S+ starts inside %(\S+), which is not closed with end$"))
 
+#: Words that open a sub-block closed on the same line (``NewGTO Fe "x" end``,
+#: ``Scan B 0 1 = 0.9, 1.2, 4 end``, ``Damp fac 0.98 end``): every first word
+#: of a ``Name ... end`` line inside a block example of the ORCA 6.1.1 manual,
+#: plus the bare sub-block openers of its examples (Constraints, coords,
+#: pardef, ...) and parse_job's NewGTO family.  Such an ``end`` closes the
+#: sub-block, so the block's own ``end`` is missing: an error, not this warning.
+_SUB_BLOCK_OPENERS = frozenset({
+    "refs", "qmatoms", "rotate", "bias", "rohf_ref", "newblock", "qmcoreatoms",
+    "activecoreatoms", "activeatoms", "newncore", "rigidfrags", "scan", "hybrid_hess",
+    "optregion_fixedatoms", "qm2atoms", "hflayeratoms", "damp", "shift", "diis", "soscf",
+    "ghostfrags", "fuseatompairs", "constrainfragments", "relaxfrags", "partial_hess",
+    "gridcenteratoms", "constraints", "coords", "pardef", "definition", "hess_internal",
+    "modify_internal", "monitor_internals", "connectfragments", "ptsettings", "avas",
+}) | orca_input._ARGUMENT_OPENERS
+_OPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?$")
+
 
 def _end_on_option_line(body: str, error: str, job: int) -> Optional[Finding]:
     """The finding for a block whose only ``end`` ends its last option line (``MaxIter 100 end``).
 
-    None when ``error`` is another structure error or the block's last line
-    does not end in ``end``.  Every multi-line block in the ORCA 6.1.1 manual
-    is closed by ``end`` on a line of its own (or written whole on one line,
-    Table 2.2 settings aside); no example closes one on an option line, and
-    this check cannot ask ORCA.  So it is said as exactly that, a warning.
+    None when ``error`` is another structure error, the block's last line
+    does not end in ``end``, or that line is a sub-block closed on its own
+    line (_SUB_BLOCK_OPENERS, or a line that does not start with an option
+    name, such as ``1 {0 2 3} end`` in %frag): there the ``end`` closes the
+    sub-block and the block is not closed.  Every multi-line block in the
+    ORCA 6.1.1 manual is closed by ``end`` on a line of its own (or written
+    whole on one line, Table 2.2 settings aside); no example closes one on an
+    option line, and this check cannot ask ORCA.  So it is said as exactly
+    that, a warning.
     """
     name = next((m.group(1) for m in (p.match(error) for p in _NOT_CLOSED) if m), None)
     if name is None:
@@ -269,7 +289,8 @@ def _end_on_option_line(body: str, error: str, job: int) -> Optional[Finding]:
             if words[0][:1] in ("%", "*", "!", "$"):
                 break
             last = words
-        if len(last) > 1 and last[-1].lower() == "end":
+        if len(last) > 1 and last[-1].lower() == "end" and _OPTION_NAME.match(last[0]) \
+                and last[0].lower() not in _SUB_BLOCK_OPENERS:
             shown = " ".join(last)
             return Finding(
                 "warning", "end_on_option_line",

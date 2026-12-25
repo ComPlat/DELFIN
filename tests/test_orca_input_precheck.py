@@ -165,6 +165,21 @@ def test_end_on_an_option_line_is_named_precisely(tmp_path):
     assert "own line" in found[0].suggestion
 
 
+@pytest.mark.parametrize("block", [
+    '%basis\n  NewGTO Fe "def2-TZVP" end\n',
+    "%geom\n  Scan B 0 1 = 0.9, 1.2, 4 end\n",
+    "%geom\n  Constraints {B 0 1 C} end\n",
+    "%scf\n  Damp fac 0.98 end\n",
+    "%frag\n  1 {0 2 3} end\n",
+])
+def test_a_sub_block_closed_on_its_line_leaves_the_block_unclosed(tmp_path, block):
+    """That `end` closes the sub-block (manual: NewGTO ... end, Scan ... end); the block's own is missing."""
+    text = WATER.replace("%maxcore 2000\n", "%maxcore 2000\n" + block)
+    found = pre.check_text(text, base_dir=tmp_path)
+    assert ("error", "structure") in [(f.severity, f.code) for f in found]
+    assert "end_on_option_line" not in _precheck_codes(found)
+
+
 def test_a_block_without_any_end_is_still_not_closed(tmp_path):
     text = WATER.replace("%maxcore 2000\n", "%maxcore 2000\n%scf\n  MaxIter 100\n")
     assert _precheck_codes(pre.check_text(text, base_dir=tmp_path)) == {"structure"}
