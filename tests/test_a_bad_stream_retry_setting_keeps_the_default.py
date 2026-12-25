@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 
 import pytest
+from conftest import child_env
 
 from delfin.agent import api_client
 
 
 @pytest.mark.parametrize("raw", ["abc", "-1", "2.5"])
-def test_the_agent_still_imports_with_a_bad_value(raw):
-    env = dict(os.environ, DELFIN_STREAM_RETRY_MAX=raw)
+def test_the_agent_still_imports_with_a_bad_value(raw, tmp_path):
+    env = dict(child_env(tmp_path), DELFIN_STREAM_RETRY_MAX=raw)
     out = subprocess.run(
         [sys.executable, "-c",
          "import delfin.agent.api_client as a; print(a._STREAM_RETRY_MAX)"],
