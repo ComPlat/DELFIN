@@ -152,6 +152,8 @@ from delfin.common.units import HARTREE_TO_KCAL_MOL
 
 from . import gfn_optimize as _gfn
 from . import saddle as _saddle
+from . import solvents as _solvents
+from . import stoppable_run as _stoppable
 from .model_hessian import model_hessian
 
 #: Angstrom in a Bohr, from the same place the rest of the editor takes it.
@@ -201,7 +203,30 @@ SMALLEST_TRUST = 0.02
 #: with the hand against how long an answer costs.
 STEER_SPRING = 0.3          #: Hartree per Bohr squared, on the dragged atom(s)
 STEER_CAP = 0.12            #: Angstrom, the most one atom moves in one step
-STEER_STEPS = 4            #: gradient steps per follow answer
+STEER_STEPS = 4            #: gradient steps per follow answer (the drive hand)
+
+#: The live hand's follower: how it walks within one answer.
+#:
+#: Steepest descent with four capped steps per answer stayed on one branch but
+#: crawled along every soft mode -- a torsion moves a few hundredths of an
+#: angstrom per answer that way.  Measured on the viewer bench (cursor at
+#: 1 A/s, GFN2, a quasi-static reference path converged at every 0.02 A of the
+#: cursor): a butane's terminal carbon reached 0.38 A where the reference
+#: reaches 0.58, the shown structure trailing it by 0.9 A.  A limited-memory
+#: BFGS kept across the answers of one drag, each step at most STEER_STEP and
+#: each answer at most STEER_REACH, followed the same path within 0.08 A and
+#: answered in 8 to 50 ms.  The short steps are what keep it on one branch:
+#: it walks from the last answer rather than jumping to whichever minimum is
+#: nearest.
+STEER_STEP = 0.05           #: Angstrom, the most one atom moves in one step
+STEER_REACH = 0.3           #: Angstrom, the most one atom moves in one answer
+STEER_BUDGET = 0.06         #: seconds of walking per answer
+STEER_MOST_STEPS = 30       #: and at most this many steps
+STEER_MEMORY = 20           #: curvature pairs kept
+STEER_FMAX = 1e-3           #: Hartree/Bohr per atom: the walk has arrived
+#: The live_hand module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .live_hand import STEER_ALPHA, _without_rigid_motion, SteerMemory, _lbfgs_step, STEER_COORD_K, _coordinate_value, _coordinate_gradient  # noqa: F401
 
 #: A force in kcal/mol/Angstrom as one in Hartree/Bohr, which is what the
 #: steered step's ``max_force`` is in.  A bond gives at
@@ -210,12 +235,9 @@ STEER_STEPS = 4            #: gradient steps per follow answer
 #: same yardstick the pull is set against.
 FORCE_KCAL_PER_A_IN_AU = BOHR / HARTREE_IN_KCAL
 
-#: ORCA's ``TolMaxG`` and ``TolRMSG``, in Hartree per Bohr.  Converging on the
-#: same numbers as the button next door means the two can be compared at all.
-#: 3e-4 on the largest gradient component is also Baker's own and Gaussian's,
-#: so it is the one number the field agrees on.
-GRADIENT_MAX = 3.0e-4
-GRADIENT_RMS = 1.0e-4
+#: The climb_words module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .climb_words import GRADIENT_MAX, GRADIENT_RMS, _contact, _named_landing, _on_a_slope, _why_not, _closest, _pair_named, _bonds_said, _SPELT, _many, _pieces_said  # noqa: F401
 
 #: How much of the mode it was climbing a step may leave behind before the step
 #: is taken back rather than accepted.  Following a mode the structure has
@@ -582,20 +604,40 @@ class _Threads:
         return False
 
 
-def have_fast_gradients() -> bool:
-    """Whether xtb can be called in process rather than started each time.
-
-    Six times faster at sixteen atoms, and the difference is nearly all
-    process startup, so it grows in importance as the molecule shrinks.  Not a
-    requirement: the command line answers the same numbers to ten decimal
-    places (measured: 7e-11 Hartree, 1.3e-7 Hartree/Bohr on the gradient) and
-    is fast enough to drag against.
-    """
+def _xtb_python() -> bool:
     try:
         import xtb.interface        # noqa: F401
     except Exception:
         return False
     return True
+
+
+def _tblite() -> bool:
+    try:
+        import tblite.interface     # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+#: The methods tblite computes.  It has no GFN-FF.
+TBLITE_METHODS = {'gfn2': 'GFN2-xTB', 'gfn1': 'GFN1-xTB'}
+
+
+def have_fast_gradients(method: str = 'gfn2') -> bool:
+    """Whether *method*'s gradient can be had in process rather than started
+    each time.
+
+    Six times faster at sixteen atoms, and the difference is nearly all
+    process startup, so it grows in importance as the molecule shrinks.  Not a
+    requirement: the command line answers the same numbers to ten decimal
+    places (measured: 7e-11 Hartree, 1.3e-7 Hartree/Bohr on the gradient) and
+    is fast enough to drag against.  See :func:`_make_gradients` for which
+    library answers.  GFN-FF never does: see :class:`Climb`.
+    """
+    if str(method) == 'gfnff':
+        return False
+    return _xtb_python() or (_tblite() and str(method) in TBLITE_METHODS)
 
 
 class _InProcess:
@@ -650,6 +692,52 @@ class _InProcess:
             return float(self.last.get_energy()), self.last.get_gradient().copy()
 
 
+class _InProcessTBLite(_InProcess):
+    """GFN2/GFN1 through tblite, where xtb's own Python module is missing.
+
+    xtb-python is built for Python 3.10 and older only; tblite has wheels for
+    every current Python, so this is the in-process path most installations
+    have.  It answers xtb's numbers: measured on 40 structures of the viewer
+    bench (charged and open-shell ones among them), GFN2, GFN1, GFN2 with
+    Fermi smearing and GFN2 in ALPB water, against xtb 6.7.1 --grad: energies
+    within 4e-3 kcal/mol (median 2e-5), gradients within 3.3e-5 Hartree/Bohr.
+    """
+
+    def __init__(self, numbers, bohr, method, charge, uhf, solvent, cores,
+                 etemp=None):
+        from tblite.interface import Calculator
+
+        self.threads = _Threads(cores)
+        with self.threads:
+            self.calc = Calculator(TBLITE_METHODS[str(method)],
+                                   np.asarray(numbers),
+                                   np.asarray(bohr, dtype=float),
+                                   charge=float(charge), uhf=int(uhf))
+            self.calc.set('verbosity', 0)
+            if etemp:
+                # tblite takes the electronic temperature as kT in Hartree.
+                self.calc.set('temperature', float(etemp) * _KELVIN_IN_HARTREE)
+            if solvent:
+                # A solvent it does not know raises here, and the caller then
+                # takes the command line, which knows xtb's list -- the
+                # gradient is never quietly computed in vacuum instead.
+                self.calc.add('alpb-solvation', str(solvent))
+        self.last = None
+        self.calls = 0
+
+    def __call__(self, bohr):
+        with self.threads:
+            self.calc.update(np.asarray(bohr, dtype=float))
+            self.last = self.calc.singlepoint(self.last)
+            self.calls += 1
+            return (float(self.last.get('energy')),
+                    np.asarray(self.last.get('gradient'), dtype=float).copy())
+
+
+#: Boltzmann's constant in Hartree per kelvin (CODATA 2018).
+_KELVIN_IN_HARTREE = 3.166811563e-6
+
+
 class _CommandLine:
     """xtb started once per gradient, for where the Python module is missing.
 
@@ -678,7 +766,12 @@ class _CommandLine:
     def __call__(self, bohr):
         if self.binary is None:
             raise RuntimeError('no xtb')
-        angstrom = np.asarray(bohr, dtype=float) * BOHR
+        # Turned to a fixed, generic orientation on the way out and the
+        # gradient turned back on the way in, where a pair of atoms lies
+        # along an axis (see _GENERIC_TURN); everywhere else the structure
+        # goes out exactly as before.
+        turn = _GENERIC_TURN if _lies_along_an_axis(bohr) else np.eye(3)
+        angstrom = np.asarray(bohr, dtype=float) * BOHR @ turn.T
         (self.folder / 'in.xyz').write_text(
             xyz_document(self.symbols, angstrom, 'from the DELFIN viewer'),
             encoding='utf-8')
@@ -705,8 +798,18 @@ class _CommandLine:
         subprocess.run(order, cwd=str(self.folder), env=room,
                        capture_output=True, text=True)
         self.calls += 1
-        return _read_turbomole_gradient(self.folder / 'gradient',
-                                        len(self.symbols))
+        energy, grad = _read_turbomole_gradient(self.folder / 'gradient',
+                                                len(self.symbols))
+        return energy, grad @ turn
+
+
+#: The axis_turn module holds these; they stay importable
+#: here, where their callers and tests already reach them.
+from .axis_turn import _lies_along_an_axis, _generic_turn, _GENERIC_TURN  # noqa: F401
+
+
+
+
 
 
 def _read_turbomole_gradient(path: Path, count: int):
@@ -731,35 +834,63 @@ def _read_turbomole_gradient(path: Path, count: int):
 
 
 def _make_gradients(numbers, bohr, method, charge, uhf, solvent, cores,
-                    etemp=None):
+                    etemp=None, tblite=True):
     """A callable ``(bohr) -> (energy, gradient)`` in atomic units.
 
-    In process where the module is there and the method is not GFN-FF -- the
-    same choice :class:`Climb` makes, and for the same reason: an in-process
-    GFN-FF drops a topology file into the launch directory.
+    In process where a library is there and the method is not GFN-FF (an
+    in-process GFN-FF drops a topology file into the launch directory): xtb's
+    own module first, then tblite for GFN2 and GFN1, then the command line.
+    The one place this is decided -- the climb, the live hand and the
+    under-load check all take their gradients from here.
     """
-    fast = have_fast_gradients() and str(method) != 'gfnff'
-    return (_InProcess if fast else _CommandLine)(
-        numbers, bohr, method, charge, uhf, solvent, cores, etemp=etemp)
+    method = str(method)
+    if method != 'gfnff':
+        if _xtb_python():
+            return _InProcess(numbers, bohr, method, charge, uhf, solvent,
+                              cores, etemp=etemp)
+        if tblite and _tblite() and method in TBLITE_METHODS:
+            try:
+                return _InProcessTBLite(numbers, bohr, method, charge, uhf,
+                                        solvent, cores, etemp=etemp)
+            except Exception:
+                pass                    # an unknown solvent, say: see above
+    return _CommandLine(numbers, bohr, method, charge, uhf, solvent, cores,
+                        etemp=etemp)
+
+
+
+
+
+
 
 
 def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
           solvent=None, cores=1, etemp=None, max_force=None,
-          k_spring=STEER_SPRING, cap_angstrom=STEER_CAP, steps=STEER_STEPS,
+          k_spring=STEER_SPRING, cap_angstrom=STEER_STEP,
+          steps=STEER_MOST_STEPS, budget=STEER_BUDGET, memory=None,
           should_stop=None):
-    """One drag answer by overdamped steered dynamics -- the continuous follow.
+    """One drag answer by a short walk downhill -- the continuous follow.
 
     The current follow re-minimises every frame: it pins the dragged coordinate
     at the cursor and relaxes the rest.  At a reaction top that biased minimum
     has two solutions, and the minimiser flips between them answer to answer --
-    the two arrangements a molecule cannot be held on.  This does not minimise.
-    It puts a spring from each dragged atom to where the cursor has it, adds
-    that to the field's own force, and moves every atom DOWN the total by a step
-    no longer than ``cap_angstrom`` -- the quasi-static limit of interactive
-    molecular dynamics.  Because it carries the geometry forward from the last
-    answer, it stays on one branch until the force pushes it over, which is
-    what a hand on a real molecule would feel and what lets every process --
-    a rotation, a reaction, an isomerisation -- be walked rather than jumped.
+    the two arrangements a molecule cannot be held on.  This does not start
+    again.  It puts a spring from each dragged atom to where the cursor has it,
+    adds that to the field's own force, takes out the whole molecule's
+    translation and rotation (see :func:`_without_rigid_motion`), and walks
+    DOWN the total from the last answer, each step no longer than
+    ``cap_angstrom`` for any atom -- the quasi-static limit of interactive
+    molecular dynamics.  Because it carries the geometry forward, it stays on
+    one branch until the force pushes it over, which is what a hand on a real
+    molecule would feel and what lets every process -- a rotation, a reaction,
+    an isomerisation -- be walked rather than jumped.
+
+    The walk is a limited-memory BFGS whose curvature is kept in *memory*
+    across the answers of one drag (a :class:`SteerMemory` the caller holds;
+    None walks without one), and it stops when it has arrived (STEER_FMAX),
+    after *steps* steps, after *budget* seconds, or before any atom would end
+    more than STEER_REACH from where the answer began.  See STEER_STEP for the
+    measurement.
 
     ``start_xyz`` is the geometry to advance (the last answer, not the cursor's
     wish); ``wish_xyz`` supplies only where the cursor has put the ``held``
@@ -792,6 +923,14 @@ def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
     rb = np.asarray(start['angstrom'], dtype=float) / BOHR
     target = np.asarray(wish['angstrom'], dtype=float) / BOHR
     cap = float(cap_angstrom) / BOHR
+    reach = STEER_REACH / BOHR
+    if memory is None:
+        memory = SteerMemory()
+    if not memory.follows(rb, held):
+        memory.reset()
+    memory.held = tuple(held)
+    origin = rb.copy()
+    began = time.monotonic()
     try:
         grad = _make_gradients(numbers, rb, method, charge, uhf, solvent,
                                cores, etemp=etemp)
@@ -799,9 +938,8 @@ def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
         return {'ok': False, 'xyz': start_xyz, 'status': str(oops)}
     energy = None
     try:
-        for _ in range(max(1, int(steps))):
-            if should_stop is not None and should_stop():
-                break
+        taken = 0
+        while True:
             energy, gradient = grad(rb)
             force = -np.asarray(gradient, dtype=float)
             for i in held:
@@ -821,19 +959,43 @@ def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
                     if strength > max_force:
                         spring = spring * (max_force / strength)
                 force[i] += spring
-            norm = np.linalg.norm(force, axis=1, keepdims=True)
-            # A trust radius per atom, not on the whole step: the dragged atom
-            # is where the force is largest and the rest must not be dragged
-            # bodily behind it.
-            scale = np.minimum(1.0, cap / (norm + 1e-12))
-            rb = rb + force * scale
-        else:
-            # The energy the loop leaves is the geometry before its last move,
-            # so the returned structure is priced by one more single point --
-            # skipped only when the hand let go mid-answer.
-            if should_stop is None or not should_stop():
-                energy, _ = grad(rb)
+            force = _without_rigid_motion(force, rb)
+            # What was learnt from the last move -- including the first move
+            # of this answer, whose force changed because the cursor did.
+            if memory.where is not None and memory.force is not None:
+                s = (rb - memory.where).ravel()
+                y = (memory.force - force).ravel()
+                sy = float(s @ y)
+                if sy > 1e-12:
+                    memory.pairs.append((s, y, 1.0 / sy))
+                    del memory.pairs[:-STEER_MEMORY]
+            memory.where, memory.force = rb.copy(), force.copy()
+            # Stop where the energy is that of the structure handed back: the
+            # walk has arrived, run out of steps or time, or the hand is gone.
+            if (float(np.linalg.norm(force, axis=1).max()) < STEER_FMAX
+                    or taken >= max(1, int(steps))
+                    or (taken and time.monotonic() - began > budget)
+                    or (should_stop is not None and should_stop())):
+                break
+            move = _lbfgs_step(force.ravel(), memory.pairs).reshape(rb.shape)
+            if float(move.ravel() @ force.ravel()) <= 0.0:
+                # Not downhill (a curvature the pairs got wrong): forget them
+                # and step along the force, which always is.
+                memory.pairs.clear()
+                move = force / STEER_ALPHA
+            longest = float(np.linalg.norm(move, axis=1).max())
+            if longest > cap:
+                move = move * (cap / longest)
+            # And no atom further than STEER_REACH from where the answer
+            # began: a real snap is then drawn over a few answers rather
+            # than in one jump.
+            ahead = float(np.linalg.norm(rb + move - origin, axis=1).max())
+            if ahead > reach:
+                break
+            rb = rb + move
+            taken += 1
     except Exception as oops:                        # noqa: BLE001
+        memory.reset()
         return {'ok': False, 'xyz': start_xyz, 'status': str(oops),
                 'calls': int(getattr(grad, 'calls', 0))}
     finally:
@@ -846,61 +1008,10 @@ def steer(start_xyz, wish_xyz, held, *, method='gfn2', charge=0, uhf=0,
             'energy': energy, 'calls': int(getattr(grad, 'calls', 0))}
 
 
-#: How stiff the restraint is that drives a chosen coordinate, per unit of it
-#: -- see :func:`steer_coordinate`.  A distance is in Hartree/Bohr^2, an angle
-#: and a torsion in Hartree/radian^2.  Stiff enough to hold the coordinate
-#: near its target even where the surface pushes back hardest -- a C=C torsion's
-#: own curvature at the twisted top is about 0.04 Hartree/rad^2, so this clears
-#: it -- and the ceiling on the force it may apply is what keeps it a hand
-#: rather than a clamp.
-STEER_COORD_K = {'distance': 0.6, 'angle': 0.5, 'dihedral': 0.5}
 
 
-def _coordinate_value(bohr, kind, atoms):
-    """A distance (Bohr), angle or dihedral (radians) off the coordinates."""
-    p = [np.asarray(bohr[int(a)], dtype=float) for a in atoms]
-    if kind == 'distance':
-        return float(np.linalg.norm(p[0] - p[1]))
-    if kind == 'angle':
-        u = p[0] - p[1]
-        v = p[2] - p[1]
-        cos = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v)
-                                    + 1e-12))
-        return math.acos(max(-1.0, min(1.0, cos)))
-    # dihedral, the same atan2 the rest of the editor measures it with
-    b0 = p[0] - p[1]
-    b1 = p[2] - p[1]
-    b2 = p[3] - p[2]
-    b1 = b1 / (np.linalg.norm(b1) + 1e-12)
-    v = b0 - np.dot(b0, b1) * b1
-    w = b2 - np.dot(b2, b1) * b1
-    return math.atan2(float(np.dot(np.cross(b1, v), w)), float(np.dot(v, w)))
 
 
-def _coordinate_gradient(bohr, kind, atoms):
-    """d(coordinate)/d(positions), by finite difference over its own atoms.
-
-    Only the two-to-four atoms the coordinate names move, so this is a handful
-    of pure-geometry evaluations -- microseconds, no xtb -- and it is robust
-    where an analytic dihedral gradient is fiddly at the degeneracies.  A
-    dihedral wraps, so the difference is taken the short way round.
-    """
-    grad = np.zeros_like(np.asarray(bohr, dtype=float))
-    step = 1e-5
-    for a in atoms:
-        a = int(a)
-        for k in range(3):
-            up = np.array(bohr, dtype=float)
-            up[a, k] += step
-            down = np.array(bohr, dtype=float)
-            down[a, k] -= step
-            hi = _coordinate_value(up, kind, atoms)
-            lo = _coordinate_value(down, kind, atoms)
-            diff = hi - lo
-            if kind in ('angle', 'dihedral'):
-                diff = (diff + math.pi) % (2 * math.pi) - math.pi
-            grad[a, k] = diff / (2 * step)
-    return grad
 
 
 def steer_coordinate(start_xyz, kind, atoms, target, *, method='gfn2',
@@ -1234,9 +1345,14 @@ class Climb:
         # It also keeps the setup banner out of the kernel's log, since a
         # subprocess's output is captured rather than shared.  Three gradients
         # a second slower is worth not writing into somebody's project.
-        fast = have_fast_gradients() and self.method != 'gfnff'
-        self.engine = (_InProcess if fast else _CommandLine)(
-            self.numbers, self.bohr, self.method, charge, uhf, solvent, cores)
+        # Not through tblite: a climb follows the last digits of its gradient
+        # (see _GENERIC_TURN), and tblite's differ from xtb's by 1e-6 -- the
+        # same physics, but measured, enough to move where four of the climb's
+        # demonstrations end.  Until the climb is made robust to that, it
+        # keeps the engine its results were established with.
+        self.engine = _make_gradients(self.numbers, self.bohr, self.method,
+                                      charge, uhf, solvent, cores,
+                                      tblite=False)
 
     # -- what the caller reads -------------------------------------------
 
@@ -1736,7 +1852,9 @@ class Climb:
                 'reaction': (None if share is None
                              else bool(first and share >= IS_THE_REACTION))}
 
-    def _hessian_from_xtb(self) -> Optional[np.ndarray]:
+    def _hessian_from_xtb(self, should_stop: Optional[Callable[[], bool]] = None,
+                          solvation_model: Optional[str] = None,
+                          ) -> Optional[np.ndarray]:
         """xtb's own second derivatives for where the structure stands.
 
         Cartesian, unweighted, Hartree per Bohr squared, or ``None`` when
@@ -1750,7 +1868,8 @@ class Climb:
         sixteen, 1.0 at twenty, 3.7 at thirty-three and 11.8 at fifty, and
         reading the file rather than the printout changed neither the cost
         nor the answer -- the two disagree by at most 0.11 cm-1 on any mode
-        of any of the twenty-one.
+        of any of the twenty-one.  *should_stop* ends the run (None);
+        *solvation_model* (ALPB unless named) goes with the solvent.
         """
         binary = _gfn.find_xtb()
         if binary is None:
@@ -1768,17 +1887,18 @@ class Climb:
             room['OMP_NUM_THREADS'] = room['MKL_NUM_THREADS'] = str(self.cores)
             room['OPENBLAS_NUM_THREADS'] = _gfn._OPENBLAS_THREADS
             room['OMP_WAIT_POLICY'] = _gfn._OMP_WAIT_POLICY
-            subprocess.run(
+            if not _stoppable.run(
                 [binary, 'in.xyz', *flag, '--hess', '--chrg',
                  str(self.charge), '--uhf', str(self.uhf)]
-                + (['--alpb', str(self.solvent)] if self.solvent else []),
+                + _solvents.xtb_flags(solvation_model or 'alpb', self.solvent),
                 # No clock.  This is the check that says whether what was
                 # climbed to is a transition state at all, and cut off it says
                 # nothing -- which reads as "no verdict" rather than as "the
                 # verdict did not fit in five minutes".  A Hessian on fifty
                 # atoms is already 11.8 s; on the sizes this editor is
                 # reaching for now it is the answer worth waiting for.
-                cwd=str(folder), env=room, capture_output=True, text=True)
+                cwd=str(folder), env=room, should_stop=should_stop):
+                return None
             written = folder / 'hessian'
             if not written.is_file():
                 return None
@@ -1802,7 +1922,9 @@ class Climb:
         raw = np.array(words[:size * size]).reshape(size, size)
         return 0.5 * (raw + raw.T)
 
-    def modes_from_xtb(self) -> Optional[Dict[str, Any]]:
+    def modes_from_xtb(self, should_stop: Optional[Callable[[], bool]] = None,
+                       solvation_model: Optional[str] = None,
+                       ) -> Optional[Dict[str, Any]]:
         """The modes xtb's own Hessian has here: frequencies and shapes.
 
         ``{'cm': ..., 'shape': ...}``, the frequencies in cm-1 sorted from
@@ -1815,7 +1937,7 @@ class Climb:
         verdict is worth more than none, as long as nothing pretends the two
         are the same thing.
         """
-        raw = self._hessian_from_xtb()
+        raw = self._hessian_from_xtb(should_stop, solvation_model)
         if raw is None:
             return None
         basis = translations_and_rotations(self.masses, self.bohr)
@@ -1859,7 +1981,8 @@ def climb_to_saddle(xyz_text: str, method: str = 'gfn2', *,
                            f'{", ".join(sorted(CLIMB_METHODS))}.')}
     if _elements(xyz_text) is None:
         return {'ok': False, 'status': 'There is no structure to climb from.'}
-    if not have_fast_gradients() and _gfn.find_xtb() is None:
+    if not _xtb_python() and _gfn.find_xtb() is None:
+        # tblite alone does not carry a climb: see Climb.__init__.
         return {'ok': False,
                 'status': ('An interactive climb needs xtb, which was not '
                            'found.')}
@@ -1907,106 +2030,12 @@ def climb_to_saddle(xyz_text: str, method: str = 'gfn2', *,
         walk.close()
 
 
-def _contact(symbols: Sequence[str], held: Optional[Sequence[int]]) -> str:
-    """The pair the hand held, written the way the viewer numbers atoms.
-
-    Zero-based, because that is what the ``#`` button draws on the atoms --
-    ``addLabel(String(i))`` over ``selectedAtoms``, counting from nought -- and
-    a sentence that numbers them differently from the picture is worse than
-    one that does not number them at all.
-    """
-    if held is None:
-        return 'the contact you dragged'
-    one, two = int(held[0]), int(held[1])
-    return f'{symbols[one]}{one}-{symbols[two]}{two}'
 
 
-def _named_landing(shape: Optional[Dict[str, Any]]) -> str:
-    """What a Hessian found, in a phrase that can be put inside a sentence."""
-    if not shape:
-        return 'what it reached could not be checked'
-    if shape.get('still') is False:
-        return _on_a_slope(shape, short=True)
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    if count == 0:
-        return 'it converged onto a minimum'
-    if count == 1:
-        return ('it converged onto a different saddle, at '
-                f'{modes[0]:.0f} cm-1')
-    return (f'it converged onto a saddle of order {count} ('
-            + ', '.join(f'{one:.0f}' for one in modes[:3]) + ' cm-1)')
 
 
-def _on_a_slope(shape: Dict[str, Any], short: bool = False) -> str:
-    """A Hessian taken where nothing was standing still, said plainly.
-
-    The modes are still computed and still reported -- they are what the walk
-    was following, and hiding them would leave the user with nothing to read.
-    What is not said is that they are the modes of a saddle or of a minimum,
-    because at a point on a slope they are the modes of neither.
-
-    *short* is for the second place in a sentence that has already said this
-    once: the ladder prefixes every later line with why the first rung missed,
-    so the long form twice over is one line saying one thing twice.
-    """
-    largest = shape.get('gmax')
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    deepest = f'{modes[0]:.0f} cm-1' if count else ''
-    if short:
-        said = 'it too ran out of tries before anything stood still'
-        if deepest:
-            said += f', at {deepest}'
-        if largest is not None:
-            said += f' with the gradient still {largest:.1e}'
-        return said
-    said = ('it stopped where it had run out of tries rather than where the '
-            'structure had stopped moving')
-    if largest is not None:
-        said += (f' -- the gradient there is still {largest:.1e} Hartree per '
-                 f'Bohr against the {GRADIENT_MAX:.0e} it converges on')
-    if count == 1:
-        said += f', so the {deepest} there is not a saddle\'s'
-    elif count:
-        said += (', so the ' + ', '.join(f'{one:.0f}' for one in modes[:3])
-                 + " cm-1 there are not a saddle's")
-    else:
-        said += ', so nothing there says it is a minimum'
-    return said
 
 
-def _why_not(shape: Dict[str, Any], contact: str,
-             advise: bool = True) -> str:
-    """Why the climb's answer was not taken, said in one sentence.
-
-    *advise* is off when the ladder has rungs left to try: this sentence is
-    prefixed to every later one, and advice inside it would be repeated
-    against whatever the last rung ends up saying.
-    """
-    if shape.get('still') is False:
-        return ('The climb did not converge: ' + _on_a_slope(shape) + '.'
-                + (' Pressing again starts a fresh climb from where it got '
-                   'to, with its tries counted from nought.' if advise
-                   else ''))
-    count = int(shape.get('count') or 0)
-    modes = shape.get('modes') or []
-    if count == 0:
-        return ('The climb settled somewhere with no mode going the wrong '
-                'way, so it is a minimum and not a transition state.')
-    if count > 1:
-        return (f'The climb settled on a saddle of order {count} ('
-                + ', '.join(f'{one:.0f}' for one in modes[:3])
-                + ' cm-1), and a transition state has exactly one mode going '
-                  'the wrong way.')
-    if shape.get('share') is None:
-        return (f'The climb reached a saddle at {modes[0]:.0f} cm-1, but '
-                'nothing named the contact you were dragging, so there is no '
-                'way to tell whether it is the reaction you were pointing at.')
-    return (f'The climb reached a saddle at {modes[0]:.0f} cm-1, but its '
-            f'imaginary mode is only {shape["share"]:.2f} of the {contact} '
-            'stretch -- it is a different reaction from the one you pointed '
-            'at.')
 
 
 def _checked(xyz_text: Optional[str], method: str, *,
@@ -2361,23 +2390,6 @@ def reach_the_reaction(xyz_text: str, method: str = 'gfn2', *,
     return best
 
 
-def _closest(tried: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Of the attempts that all missed, the one worth leaving on screen.
-
-    A first-order saddle beats anything else even when it is the wrong
-    reaction -- it is at least a structure the user can look at and move on
-    from -- and the earliest attempt keeps a tie, because that is the one that
-    was drawn while it walked.
-    """
-    def rank(got: Dict[str, Any]) -> int:
-        return 1 if int((got.get('imaginary') or {}).get('count') or 0) == 1 \
-            else 0
-
-    best = tried[0]
-    for got in tried[1:]:
-        if got.get('xyz') and rank(got) > rank(best):
-            best = got
-    return best
 
 
 # -- what to do with the saddle once you have one ----------------------
@@ -2479,7 +2491,8 @@ DESCENT_STEP = 0.30
 
 def modes_of(xyz_text: str, method: str = 'gfn2', *,
              charge: int = 0, uhf: int = 0, solvent: Optional[str] = None,
-             cores: int = 4) -> Optional[Dict[str, Any]]:
+             cores: int = 4, should_stop: Optional[Callable[[], bool]] = None,
+             solvation_model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The modes at this geometry, with shapes something can be drawn from.
 
     ``{'cm', 'ways', 'symbols', 'angstrom'}``.  *cm* are the frequencies in
@@ -2492,12 +2505,13 @@ def modes_of(xyz_text: str, method: str = 'gfn2', *,
     the metric the eigenvalues live in and not the one a picture is drawn in.
     Left that way a hydrogen moves a third of what it really does, and a proton
     transfer looks like the heavy atoms doing the work.  Dividing by the root
-    mass puts it back.
+    mass puts it back.  *should_stop* and *solvation_model* go to xtb's
+    Hessian (:meth:`Climb._hessian_from_xtb`).
     """
     walk = Climb(xyz_text, method, charge=charge, uhf=uhf, solvent=solvent,
                  cores=cores)
     try:
-        got = walk.modes_from_xtb()
+        got = walk.modes_from_xtb(should_stop, solvation_model)
         if got is None:
             return None
         ways = np.asarray(got['shape'], dtype=float) / walk.weight[:, None]
@@ -2663,45 +2677,14 @@ def turned_onto(here: Any, there: Any) -> float:
     return float(np.sqrt(((one @ turn - two) ** 2).sum() / len(one)))
 
 
-def _pair_named(symbols: Sequence[str], pair: Sequence[int],
-                angstrom: Any) -> str:
-    """One bond, named the way the viewer numbers its atoms and measured.
-
-    Zero-based, for the reason :func:`_contact` gives: the ``#`` button draws
-    the index on the atom counting from nought, and a sentence that numbers
-    them differently from the picture is worse than one that does not number
-    them at all.
-    """
-    one, two = int(pair[0]), int(pair[1])
-    rows = np.asarray(angstrom, dtype=float)
-    apart = float(np.linalg.norm(rows[one] - rows[two]))
-    return f'{symbols[one]}{one}-{symbols[two]}{two} at {apart:.2f} A'
 
 
-def _bonds_said(symbols: Sequence[str], changed: Sequence[Sequence[int]],
-                angstrom: Any, most: int = 3) -> str:
-    """A list of bonds, as a phrase, with the long tail counted rather than
-    printed."""
-    listed = [_pair_named(symbols, pair, angstrom)
-              for pair in list(changed)[:most]]
-    rest = len(list(changed)) - len(listed)
-    return ', '.join(listed) + (f' and {rest} more' if rest > 0 else '')
 
 
-#: Small counts written out, because a sentence with a digit in the middle of
-#: it reads as a measurement and these are not measurements.
-_SPELT = ('no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven',
-          'eight', 'nine', 'ten')
 
 
-def _many(count: int) -> str:
-    """A small number in words, and a large one as itself."""
-    return _SPELT[count] if 0 <= int(count) < len(_SPELT) else str(int(count))
 
 
-def _pieces_said(count: int) -> str:
-    """How many separate structures this is, as a phrase."""
-    return 'one piece' if int(count) == 1 else f'{_many(count)} separate pieces'
 
 
 def _end_said(end: Dict[str, Any], symbols: Sequence[str], which: str) -> str:

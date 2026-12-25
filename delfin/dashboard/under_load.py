@@ -243,11 +243,9 @@ class _Loaded:
         # GFN-FF goes out through the command line even where the library is
         # there, for the reason Climb gives: in process it drops its topology
         # file into whatever directory the dashboard was launched from.
-        fast = _climb.have_fast_gradients() and method != 'gfnff'
-        maker = _climb._InProcess if fast else _climb._CommandLine
-        self.engine = maker(self.numbers, self.bohr, method,
-                            charge, uhf, solvent, cores)
-        self.fast = bool(fast)
+        self.engine = _climb._make_gradients(self.numbers, self.bohr, method,
+                                             charge, uhf, solvent, cores)
+        self.fast = isinstance(self.engine, _climb._InProcess)
 
     def close(self) -> None:
         closer = getattr(self.engine, 'close', None)

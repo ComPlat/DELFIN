@@ -94,7 +94,7 @@ would miss it, which is how two of these were once reported as unused.
 | `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+20 more) |
 | `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+115 more) |
 | `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+17 more) |
-| `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+67 more) |
+| `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+68 more) |
 | `PRESET` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/pipeline.py` |
 | `smiles_converter` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+11 more) |
 | `SELECTION` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/constructor_funnel.py` (+2 more) |
@@ -106,7 +106,7 @@ would miss it, which is how two of these were once reported as unused.
 | `GUPPY_KEEP` | own name | `delfin/common/control_validator.py` |
 | `global_optimizer` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+8 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+111 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+112 more) |
 | `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
@@ -204,7 +204,7 @@ would miss it, which is how two of these were once reported as unused.
 | `geom_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+9 more) |
 | `freq_type` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py` (+4 more) |
 | `initial_guess` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+6 more) |
-| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+21 more) |
+| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+22 more) |
 | `maxiter` | own name | `delfin/agent/generate_fact_tasks.py`, `delfin/agent/job_fix.py`, `delfin/casscf_active_space.py`, `delfin/cli.py` (+17 more) |
 | `qmmm_option` | own name | `delfin/occupier.py`, `delfin/tools/occupier_opi.py`, `delfin/xyz_io.py` |
 | `print_MOs` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |

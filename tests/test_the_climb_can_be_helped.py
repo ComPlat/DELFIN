@@ -445,8 +445,10 @@ def test_gfn_ff_is_not_allowed_to_write_into_the_directory_it_is_run_from(tmp_pa
     # GFN2 has no such file and keeps the faster engine.
     quick = climb.Climb(_COMPLEX, 'gfn2')
     try:
+        # xtb's own module: the climb does not compute through tblite (see
+        # Climb.__init__), so tblite alone leaves it on the program.
         assert isinstance(quick.engine, climb._InProcess) \
-            or not climb.have_fast_gradients()
+            or not climb._xtb_python()
     finally:
         quick.close()
 
@@ -569,6 +571,12 @@ def test_the_verdict_is_asked_of_xtb_and_not_of_the_climb():
     others -- the difference between calling flat ammonia a minimum and calling
     it the inversion transition state it actually is.
 
+    Found since: the disagreement was not GFN2's but xtb 6.7.1's -- its
+    ``--grad`` is wrong wherever two atoms lie along an axis, and this
+    ammonia has one N-H on x (see climb._GENERIC_TURN).  With the structure
+    turned on the way to xtb, the differenced Hessian agrees with xtb's; the
+    verdict is still asked of xtb, which costs nothing and stays the reference.
+
     On an ordinary structure the two agree and none of this matters: on the
     Diels-Alder saddle it is -394.6 from gradients against -393.5 from
     ``xtb --hess``.  It is symmetry that separates them, and transition states
@@ -587,7 +595,8 @@ def test_the_verdict_is_asked_of_xtb_and_not_of_the_climb():
     assert theirs is not None
     # The umbrella, which the two disagree about by more than its own size.
     assert -1100 < theirs[0] < -850, theirs[:3]
-    assert gradients[0] > 0, gradients[:3]
+    # The gradients now say the same: the umbrella is imaginary from both.
+    assert -1100 < gradients[0] < -850, gradients[:3]
     # The verdict follows xtb, so flat ammonia is named as the transition
     # state it is rather than as the minimum a gradient Hessian makes it.
     assert said['ok'] and said['count'] == 1, said

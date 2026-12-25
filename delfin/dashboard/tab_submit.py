@@ -355,6 +355,7 @@ def create_tab(ctx):
     mecobi_button = _editor.mecobi_button
     xyz_copy_btn = _editor.xyz_copy_btn
     xyz_copy_status = _editor.xyz_copy_status
+    xyz_download_btn = _editor.xyz_download_btn
     isomer_nav_row = _editor.isomer_nav_row
     _clear_mol_output = _editor._clear_mol_output
     _replace_mol_output_text = _editor._replace_mol_output_text
@@ -1822,7 +1823,7 @@ def create_tab(ctx):
     _sync_the_frames()
 
     xyz_copy_row = widgets.HBox(
-        [xyz_copy_btn, xyz_copy_status],
+        [xyz_copy_btn, xyz_download_btn, xyz_copy_status],
         layout=widgets.Layout(gap='6px', align_items='center', flex_flow='row wrap'),
     )
     _submit_steps.tools_with_a_structure(coords_widget, _editor.submit_view_panel, xyz_copy_row)

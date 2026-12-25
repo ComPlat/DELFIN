@@ -289,7 +289,7 @@ def test_the_scan_can_pull_instead_of_driving():
     part, state, _sent = _an_editor()
 
     assert [label for label, _v in part.submit_scan_how.options] == [
-        'push with a force', 'walk the value', 'pull along the arrows']
+        'push with a force', 'walk the value', 'ramp the arrows']
 
     # Nothing armed and nothing drawn: no press.
     part.submit_scan_how.value = 'load'

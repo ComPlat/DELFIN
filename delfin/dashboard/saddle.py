@@ -1310,9 +1310,8 @@ def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
     the way that costs the whole timeout and returns nothing:
 
     * :func:`same_atoms` -- a band joins atom 1 to atom 1.
-    * :func:`path_comes_apart` -- two ends whose interpolation tears a
-      fragment off compute perfectly at both ends and kill every image
-      between them with ``abnormal termination of xtb``.
+    * :func:`path_comes_apart` -- asked after a band failed, not before:
+      it names a straight line that tears a fragment off as the likely cause.
 
     It streams.  ORCA writes every band it accepts to ``<base>_MEP_ALL_trj``
     and the climb after it to ``<base>_trj``, both with the energy on the
@@ -1337,9 +1336,6 @@ def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
     wrong = same_atoms(reactant, product)
     if wrong:
         return {'ok': False, 'status': wrong}
-    apart = path_comes_apart(reactant, product)
-    if apart:
-        return {'ok': False, 'status': apart}
     own_binary = None
     if key not in _DRIVEN_BY_ORCAS_XTB:
         own_binary = _gfn.find_binary(key)
@@ -1519,12 +1515,16 @@ def neb_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
             # died on a stranded fragment it returned "ERROR: GBW-File
             # s_im1.gbw not found." -- but its fallback names xtb, and this is
             # ORCA, so the fallback is not borrowed.
+            # A torn way is said as the likely cause, not refused beforehand:
+            # the straight-line test refused 9 of 22 Baker-Chan reactions, and
+            # the 5 of them tried ran to their true saddle (2026-12-22).
             why = (_gfn.why_it_stopped(output)
                    if 'error' in output.lower() else '')
+            apart = path_comes_apart(reactant, product)
             return dict(rest, ok=False, halted=False, output=output[-4000:],
                         status=('The band did not reach a transition state'
-                                + (f': {why}' if why
-                                   else '. What it reached is shown.')))
+                                + (f': {why}' if why else '. What it reached '
+                                   'is shown.') + (f' {apart}' if apart else '')))
         # What was reached, from a Hessian on the geometry that was reached --
         # the same argument :func:`optimise_to_saddle` makes, and the same
         # 0.3 s.
