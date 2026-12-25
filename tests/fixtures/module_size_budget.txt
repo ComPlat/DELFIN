@@ -7,7 +7,7 @@
 module	38540	delfin/agent/api_client.py
 module	9270	delfin/agent/engine.py
 module	8392	delfin/agent/cli.py
-module	7408	delfin/agent/office.py
+module	6974	delfin/agent/office.py
 module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
