@@ -12,12 +12,14 @@ and a symlink loop — and pin the answer:
 * root equality counts as INSIDE, except at the write-target gate, whose
   rule is strictly inside (the workspace root is not a write target);
 * a symlink pointing out of the tree is OUTSIDE everywhere;
-* a symlink loop is OUTSIDE everywhere. Red on the base: four copies let
-  ``Path.resolve()``'s ``RuntimeError`` crash the caller (the recalc
-  planner, the caged runner gate, the reviewer verifier, the swarm
-  timeline), two read the loop as inside through ``realpath`` (the shell
-  reachability face, the audit-log owner guard), and the write-target gate
-  raised a RuntimeError through the classifier's uncaught path;
+* a symlink loop is OUTSIDE wherever inside grants something (Python
+  3.10-3.12). Red on the base: four copies let ``Path.resolve()``'s
+  ``RuntimeError`` crash the caller (the recalc planner, the caged runner
+  gate, the reviewer verifier, the swarm timeline), the shell reachability
+  face read the loop as inside through ``realpath``, and the write-target
+  gate raised a RuntimeError through the classifier's uncaught path. The
+  one gate where inside REFUSES (the audit-log owner guard) keeps an
+  unresolvable path inside, so it stays refused;
 * a relative path is anchored at the workspace, never at the process cwd —
   the answer must not depend on where the interpreter happens to stand.
 
@@ -81,11 +83,15 @@ class TestOwner:
         assert is_within(tree["root"] / "escape", tree["root"]) is False
 
     def test_a_link_loop_is_outside_not_a_crash(self, tree):
-        # resolve() raises RuntimeError on a loop; the owner catches it and
-        # answers False (fail closed — every guard routing here either
-        # refuses or drops an exemption, none grants).
-        assert is_within(tree["root"] / "loop", tree["root"]) is False
-        assert is_within(tree["root"] / "a2b", tree["root"]) is False
+        # Python 3.10-3.12: resolve() raises RuntimeError on a loop; the
+        # owner catches it and answers False. From 3.13 resolve(strict=False)
+        # no longer raises and the loop resolves where it sits (inside);
+        # requires-python is <3.13, so the pinned answer is the 3.12 one,
+        # and the 3.13 one is asserted so an upgrade is seen, not missed.
+        import sys
+        inside_on_this_python = sys.version_info >= (3, 13)
+        assert is_within(tree["root"] / "loop", tree["root"]) is inside_on_this_python
+        assert is_within(tree["root"] / "a2b", tree["root"]) is inside_on_this_python
 
     def test_include_root_false_refuses_the_root_but_keeps_children(
             self, tree):
@@ -110,13 +116,6 @@ class TestOwner:
     def test_a_nonexistent_child_still_compares_inside(self, tree):
         # resolve(strict=False): the question is location, not existence.
         assert is_within(tree["root"] / "ghost", tree["root"]) is True
-
-    def test_resolve_false_is_lexical_and_never_follows_links(self, tree):
-        # The caller that hands pre-resolved paths compares them textually.
-        assert is_within(str(tree["root"] / "sub"), str(tree["root"]),
-                         resolve=False) is True
-        assert is_within(str(tree["tmp"]), str(tree["root"]),
-                         resolve=False) is False
 
 
 # ---------------------------------------------------------------------------
@@ -505,20 +504,31 @@ class TestAuditOwnership:
         with state_paths.RedirectedUserState(tmp_path / "scratch"):
             assert AO.refusal_note(log) is None
 
-    def test_a_log_path_through_a_link_loop_is_written_not_claimed_inside(
+    def test_a_log_path_through_a_link_loop_is_refused_as_inside(
             self, home, tmp_path):
-        # RED on main: realpath() keeps a loop's own text, so
-        # ~/.delfin/loop/audit.log string-compared as inside the account's
-        # state tree and the redirect refusal fired — on a path that cannot
-        # be resolved at all, the writer may land anywhere. The owner reads
-        # an unresolvable path as outside: no note from an unverifiable
-        # claim; the sandbox still decides where the bytes land.
+        # In this gate inside means REFUSE. A log path through a link loop
+        # cannot be resolved, so it is not proven outside the account's
+        # tree: it stays refused, as the realpath reading did on main.
         from delfin.agent import audit_ownership as AO, state_paths
         loop = home / ".delfin" / "loop"
         os.symlink(str(loop), str(loop))
         log = loop / "audit.log"
         with state_paths.RedirectedUserState(tmp_path / "scratch"):
-            assert AO.refusal_note(log) is None
+            note = AO.refusal_note(log)
+        assert note is not None and "redirected" in note
+
+    def test_a_nul_byte_in_the_log_path_is_refused(self, home, tmp_path):
+        # Raised on main (realpath of a NUL path); now refused, never let
+        # through by a check that could not run.
+        from delfin.agent import audit_ownership as AO, state_paths
+        with state_paths.RedirectedUserState(tmp_path / "scratch"):
+            note = AO.refusal_note(home / ".delfin" / "a\0b.log")
+        assert note is not None
+
+    def test_a_log_that_does_not_exist_yet_is_judged_by_where_it_would_be(
+            self, home, tmp_path):
+        from delfin.agent import audit_ownership as AO
+        assert AO._unresolvable(tmp_path / "not-yet" / "audit.log") is False
 
 
 # ---------------------------------------------------------------------------
@@ -542,10 +552,10 @@ class TestOneMechanism:
         calls = []
         real = is_within
 
-        def fake(path, root, *, resolve=True, include_root=True):
+        def fake(path, root, *, include_root=True):
             calls.append((str(path), str(root)))
             return True if str(path).endswith("probe") else real(
-                path, root, resolve=resolve, include_root=include_root)
+                path, root, include_root=include_root)
 
         import delfin.common.paths as P
         import delfin.agent.caged_test_runners as C

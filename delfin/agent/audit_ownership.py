@@ -28,6 +28,7 @@ replaced since the record was written).
 """
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 from typing import Optional
@@ -41,13 +42,34 @@ def _real(path: Path) -> str:
     return os.path.realpath(str(path))
 
 
+def _unresolvable(path: Path) -> bool:
+    """True when ``path`` cannot be resolved: a NUL byte or a link loop.
+
+    ``resolve(strict=True)`` raises RuntimeError (3.10-3.12) or OSError
+    ELOOP (3.13) on a loop; a path that merely does not exist yet (a log
+    about to be created) is not unresolvable.
+    """
+    try:
+        Path(path).resolve(strict=True)
+    except FileNotFoundError:
+        return False
+    except RuntimeError:
+        return True
+    except OSError as exc:
+        return exc.errno == errno.ELOOP
+    except ValueError:
+        return True
+    return False
+
+
 def _inside(path: Path, root: Path) -> bool:
-    # One check, in one place (delfin.common.paths). This caller hands in
-    # paths it resolved itself through _real; resolving a real path again is
-    # a no-op. One reading changes per the pinned semantics (link loop ->
-    # outside): a log path that runs THROUGH a symlink loop is no longer
-    # claimed to be in the account's state tree, so the redirect refusal
-    # below is not triggered by it. Every real path answers as before.
+    # Inside means REFUSE here, so the one check's safe answer (False for
+    # what it cannot answer) is the unsafe one: an unresolvable log path
+    # (a link loop, a NUL byte) counts as inside and the write is refused,
+    # as the realpath reading did before. Every other path goes through
+    # the one check in delfin.common.paths.
+    if _unresolvable(path):
+        return True
     return is_within(path, root)
 
 

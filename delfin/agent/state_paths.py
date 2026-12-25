@@ -32,6 +32,7 @@ on one directory does not stop the next.
 
 from __future__ import annotations
 
+import errno
 import os
 import time
 from pathlib import Path
@@ -141,13 +142,34 @@ def ensure_dir_strict(path: Any, *, mode: int = DIR_MODE) -> Path:
     refused creation propagates so a caller whose contract is to report a
     directory it could not make (``trash_paths.make``,
     ``kept_agent_sessions._write``) keeps that contract.
+
+    Strict also means the result is checked, not assumed: when the
+    directory is not owned by this user, or still grants a bit ``mode``
+    does not (a chmod the filesystem or another owner refused), it raises
+    ``PermissionError``. A caller that is about to move originals into the
+    directory must not do so into one others can read. A filesystem that
+    refuses chmod on a directory that is ALREADY owner-only passes.
     :func:`ensure_dir` is the never-raising wrapper.
     """
     p = Path(path)
+    _make_dir(p, mode)
+    st = os.stat(p)
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and st.st_uid != geteuid():
+        raise PermissionError(
+            errno.EPERM, "directory is owned by another user", str(p))
+    if st.st_mode & 0o777 & ~mode:
+        raise PermissionError(
+            errno.EPERM, f"directory stays {oct(st.st_mode & 0o777)}, wider "
+            f"than {oct(mode)} (chmod refused)", str(p))
+    return p
+
+
+def _make_dir(p: Path, mode: int) -> None:
+    """mkdir (OSError propagates), chmod and root tightening, best effort."""
     p.mkdir(parents=True, exist_ok=True, mode=mode)
     _chmod(p, mode)
     _tighten_state_root_above(p)
-    return p
 
 
 def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
@@ -158,10 +180,12 @@ def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
     caller that has to tell a refusal from a success uses
     :func:`ensure_dir_strict` and catches what it raises.
     """
+    p = Path(path)
     try:
-        return ensure_dir_strict(path, mode=mode)
+        _make_dir(p, mode)
     except OSError:
-        return Path(path)
+        pass
+    return p
 
 
 def _tighten_state_root_above(path: Path) -> None:

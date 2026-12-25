@@ -234,3 +234,41 @@ def test_the_strict_variant_reports_a_refused_directory(fresh_home):
     blocker.write_text("I am a file, not a directory")
     with pytest.raises(OSError):
         state_paths.ensure_dir_strict(blocker / "sub")
+
+
+def test_trash_make_refuses_a_directory_it_cannot_narrow(
+        group_umask, fresh_home, tmp_path, monkeypatch):
+    # A trash dir left 0777 (another owner, an old umask) on which chmod is
+    # refused: originals must not be moved into a directory others can
+    # read. main's bare chmod raised here; the strict owner checks the
+    # result and raises too, where a swallowed chmod returned OK.
+    from delfin.agent import trash_paths as TP
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for d in (TP.trash_dir(ws), TP.undo_dir(ws), TP.layers_dir(ws)):
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o777)
+    real_chmod = os.chmod
+
+    def _chmod_denied(path, mode, *a, **k):
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr(TP.os, "chmod", _chmod_denied)
+    try:
+        with pytest.raises(PermissionError):
+            TP.make(ws)
+    finally:
+        monkeypatch.setattr(TP.os, "chmod", real_chmod)
+    assert _mode(TP.trash_dir(ws)) == 0o777   # left as found, not used
+
+
+def test_the_strict_variant_refuses_a_directory_owned_by_another_user(
+        fresh_home, monkeypatch):
+    from delfin.agent import state_paths
+    d = fresh_home / "theirs"
+    d.mkdir(mode=0o700)
+    monkeypatch.setattr(state_paths.os, "geteuid", lambda: os.stat(d).st_uid + 1)
+    with pytest.raises(PermissionError):
+        state_paths.ensure_dir_strict(d)
+    # the never-raising wrapper still answers (its callers step over)
+    assert state_paths.ensure_dir(d) == d
