@@ -287,13 +287,21 @@ def test_a_recycled_process_that_looks_like_a_daemon_is_still_broken(tmp_path):
 # RED ON MAIN: the claim is atomic
 # ---------------------------------------------------------------------------
 
-def _race_worker(path, barrier, results):
+def _race_worker(path, barrier, results, answered):
     try:
         barrier.wait(timeout=60)
     except RuntimeError:               # barrier broken by a sibling timeout
         results.put(False)
         return
     results.put(jm.acquire_pid_lock(path))
+    # Every racer stays alive until all of them have answered. A winner
+    # that exited at once would leave a lock whose holder is gone; a racer
+    # still on its way (a loaded host delays a forked child by seconds)
+    # would then rightly judge it stale, break it and claim too.
+    try:
+        answered.wait(timeout=60)
+    except RuntimeError:               # pragma: no cover - sibling timeout
+        pass
 
 
 def test_only_one_of_two_simultaneous_starters_claims_the_lock(tmp_path):
@@ -307,8 +315,10 @@ def test_only_one_of_two_simultaneous_starters_claims_the_lock(tmp_path):
     n = 8
     ctx = multiprocessing.get_context("fork")
     barrier = ctx.Barrier(n)
+    answered = ctx.Barrier(n)
     results = ctx.Queue()
-    procs = [ctx.Process(target=_race_worker, args=(pp, barrier, results))
+    procs = [ctx.Process(target=_race_worker,
+                         args=(pp, barrier, results, answered))
              for _ in range(n)]
     for p in procs:
         p.start()
