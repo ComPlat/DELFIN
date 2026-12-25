@@ -31,10 +31,13 @@ hash stops matching the manifest. The finished bundle is rescanned
 cannot be exported and cannot be re-run. The unredacted original stays
 where it was: nothing here overwrites the source run.
 
-Reading a bundle's manifest is untrusted input: ``run`` executes the
-recorded command in a scratch directory, so a hand-edited bundle runs
-what it says, exactly like ReproZip-style re-execution — the operator
-invokes it, not the reader.
+A bundle's manifest is untrusted input (a received bundle, or one edited
+after export). ``run`` therefore re-runs only a plain calculation command
+that ``delfin.repro_command`` admits — installed xtb/crest/orca, the
+calculation policy's limits, no shell, a scrubbed environment — and
+compares against values re-derived from the stored files, never against
+the manifest's own claims. The tolerance is this module's, not the
+manifest's.
 """
 from __future__ import annotations
 
@@ -74,6 +77,12 @@ DEFAULT_TOL_EH = 1e-5
 #: Text files above this size are refused rather than scanned half-read
 #: (the scan is the gate; a size cap that skips it would pass by silence).
 _MAX_SCAN_BYTES = 256 * 1024 * 1024
+
+#: Most files, and most bytes in all, one bundle (or one exported run) may
+#: hold: the scan reads every file through the regex redactor, so the
+#: bound on its work is a bound on the bundle.
+_MAX_FILES = 5000
+_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 #: Wall-time cap for one re-run, seconds.
 _RUN_TIMEOUT_S = 1800
@@ -348,6 +357,32 @@ def _recorded_command(record: dict) -> str:
     return redact_for_bundle(cmd)
 
 
+def _inside_run(run_root: Path, rel: str) -> Path:
+    """``run_root / rel``, refused unless it stays inside the run folder.
+
+    The path comes from the run's PROVENANCE.json, which is a file like any
+    other: an absolute path, a ``..`` or a symbolic link anywhere along the
+    way (a linked parent directory, not only the file) would copy a file
+    from outside the run into a bundle meant for other people.
+    """
+    parts = Path(rel).parts
+    if not rel or Path(rel).is_absolute() or ".." in parts:
+        raise RuntimeError(f"input path {_plain_name(rel)!r} leaves the run "
+                           "folder; refusing to export it")
+    here = run_root
+    for part in parts:
+        here = here / part
+        if here.is_symlink():
+            raise RuntimeError(f"input path {_plain_name(rel)!r} runs "
+                               "through a symbolic link; refusing to export it")
+    try:
+        here.resolve().relative_to(run_root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        raise RuntimeError(f"input path {_plain_name(rel)!r} does not resolve "
+                           "inside the run folder; refusing to export it") from None
+    return here
+
+
 def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
                   manifest: str | Path | None = None) -> Path:
     """Write one reproducibility bundle for the run in ``result_dir``.
@@ -378,7 +413,7 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
         for ent in record.get("input_files", []):
             if not isinstance(ent, dict):
                 continue
-            src = run_root / str(ent.get("path", ""))
+            src = _inside_run(run_root, str(ent.get("path", "")))
             if not src.is_file():
                 continue
             stored = _store_file(src, inputs_dir / src.name)
@@ -388,10 +423,19 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
 
         output_entries: list[dict] = []
         skip = input_names | {PROVENANCE_FILE, "DELFIN_Data.json"}
-        for p in sorted(run_root.iterdir()):
-            if not p.is_file() or p.name in skip:
+        listed = sorted(run_root.iterdir())
+        if len(listed) > _MAX_FILES:
+            raise RuntimeError(f"the run folder holds {len(listed)} entries; "
+                               f"at most {_MAX_FILES} are exported")
+        for p in listed:
+            if p.name in skip or not (p.is_file() or p.is_symlink()):
                 continue
             output_entries.append(_store_file(p, outs_dir / p.name))
+        total = sum((bundle / e["path"]).stat().st_size
+                    for e in input_entries + output_entries)
+        if total > _MAX_TOTAL_BYTES:
+            raise RuntimeError(f"the bundle would hold {total} bytes; at most "
+                               f"{_MAX_TOTAL_BYTES} are exported")
 
         crate = {
             "@context": {"@vocab": "https://schema.org/",
@@ -476,6 +520,8 @@ def scan_bundle(bundle: str | Path) -> list[str]:
                 manifest.read_text(encoding="utf-8", errors="replace"))]
     except OSError as exc:
         findings.append(f"{ROCRATE_ID}: unreadable ({exc})")
+    seen_files = 0
+    seen_bytes = 0
     for sub in ("inputs", "outputs"):
         d = root / sub
         if not d.is_dir():
@@ -492,6 +538,12 @@ def scan_bundle(bundle: str | Path) -> list[str]:
                 continue
             if not f.is_file():
                 continue
+            seen_files += 1
+            seen_bytes += f.stat().st_size
+            if seen_files > _MAX_FILES or seen_bytes > _MAX_TOTAL_BYTES:
+                findings.append(f"bundle exceeds {_MAX_FILES} files or "
+                                f"{_MAX_TOTAL_BYTES} bytes; not scanned further")
+                return findings
             if f.stat().st_size > _MAX_SCAN_BYTES:
                 findings.append(f"{_plain_name(rel)}: exceeds scan cap")
                 continue
@@ -546,7 +598,7 @@ class Report:
         return compared
 
     def format(self) -> str:
-        lines = [f"bundle: {_rel(Path(self.bundle), Path(self.bundle).parent)}",
+        lines = [f"bundle: {_plain_name(_rel(Path(self.bundle), Path(self.bundle).parent))}",
                  f"reproduced: {self.reproduced()}"]
         for c in self.checks:
             lines.append(f"  {_plain_name(c['name'])}: {c['verdict']}"
@@ -556,21 +608,54 @@ class Report:
         return "\n".join(lines)
 
 
+_MANIFEST_PATH = re.compile(r"(inputs|outputs)/([^/\\]+)")
+
+
+def _entries(crate: dict, key: str) -> list[dict]:
+    """The manifest's ``inputs``/``outputs`` entries, each confined.
+
+    A path must name one plain file directly under ``inputs/`` or
+    ``outputs/`` of the bundle: an absolute path, a ``..``, a nested path
+    or a control character would let the integrity loop read and hash a
+    file outside the bundle (an existence and content oracle) or print an
+    escape. Raises ValueError, so the bundle is refused before anything
+    reads it.
+    """
+    rows = crate.get(key) or []
+    if not isinstance(rows, list):
+        raise ValueError(f"manifest {key} is not a list")
+    out: list[dict] = []
+    for row in rows:
+        path = row.get("path") if isinstance(row, dict) else None
+        m = _MANIFEST_PATH.fullmatch(path) if isinstance(path, str) else None
+        if (not m or m.group(1) != key or m.group(2) in (".", "..")
+                or _name_has_control(path)):
+            raise ValueError(f"manifest {key} path "
+                             f"{_plain_name(str(path))!r} is not a file "
+                             f"directly under {key}/ of the bundle")
+        out.append(row)
+    return out
+
+
 def load_bundle(bundle: str | Path) -> dict:
     """Read and sanity-check a bundle directory; raises when it is not one.
 
-    A bundle whose own redaction scan does not pass is not trustworthy
-    evidence of anything — refuse before comparing against it.
+    A bundle whose own redaction scan does not pass, or whose manifest
+    names a path outside it, is not trustworthy evidence of anything —
+    refuse before comparing against it.
     """
     root = Path(bundle).resolve()
+    shown = _plain_name(root.name)
     manifest = root / ROCRATE_ID
     if not manifest.is_file():
-        raise FileNotFoundError(f"no {ROCRATE_ID} in {root.name}")
+        raise FileNotFoundError(f"no {ROCRATE_ID} in {shown}")
     if manifest.stat().st_size > _MAX_SCAN_BYTES:
         raise ValueError(f"{ROCRATE_ID} exceeds the {_MAX_SCAN_BYTES}-byte cap")
     data = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema_version") != BUNDLE_SCHEMA:
-        raise ValueError(f"not a {BUNDLE_SCHEMA} bundle: {root.name}")
+        raise ValueError(f"not a {BUNDLE_SCHEMA} bundle: {shown}")
+    data["inputs"] = _entries(data, "inputs")
+    data["outputs"] = _entries(data, "outputs")
     findings = scan_bundle(root)
     if findings:
         raise ValueError("bundle fails its redaction scan: "
@@ -578,99 +663,149 @@ def load_bundle(bundle: str | Path) -> dict:
     return {"root": root, "crate": data}
 
 
-def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Report:
+def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
+               announce=None, resolve_program=None) -> Report:
     """Re-run a bundle's recorded command and compare to the stored outputs.
 
-    The command is executed in a scratch copy of the bundle's inputs
-    (never in the bundle, never in the user's calc folder), under
-    ``_RUN_TIMEOUT_S``. Comparison has three verdicts per field — match /
-    differs / unavailable — and a claimed field that cannot be re-derived
-    blocks ``reproduced()`` rather than counting as agreement. A stored
-    file whose bytes no longer match the manifest's sha256 is reported as
-    tampering: the comparison would otherwise run against evidence that
-    changed after the fact.
+    Order, each step a gate for the next:
+
+    1. integrity: every stored input and output must match its recorded
+       sha256. Any mismatch or missing file ends the run here, before
+       anything executes: a tampered input would be run, a tampered output
+       would be compared against.
+    2. reference: the values compared against are re-derived from the
+       STORED output files, never taken from the manifest. A manifest whose
+       ``values`` disagree with its own stored file is reported as differs
+       and nothing runs.
+    3. command: only a plain calculation command that ``repro_command``
+       admits (installed xtb/crest/orca, calculation policy, no shell) runs,
+       with a scrubbed environment, bounded threads and wall time. Any
+       other recorded text is refused and nothing runs.
+    4. comparison: match / differs / unavailable per value; a claimed value
+       that cannot be re-derived blocks ``reproduced()``.
+
+    ``announce`` is called with the command before it runs (the CLI prints
+    it). ``resolve_program`` replaces ``calc_policy.trusted_program`` for
+    finding the installed program (tests point it at a stand-in).
     """
+    from delfin import repro_command
+
     loaded = load_bundle(bundle)
     root, crate = loaded["root"], loaded["crate"]
     report = Report(str(root))
+    inputs, outputs = crate["inputs"], crate["outputs"]
 
-    command = next((c for c in (crate.get("commands") or [])
-                    if c and c != MISSING), None)
+    for kind, rows in (("input", inputs), ("output", outputs)):
+        for row in rows:
+            p = root / row["path"]
+            name = f"stored:{Path(row['path']).name}"
+            if not p.is_file():
+                report.check(name, _UNAVAILABLE, stored=row.get("sha256"),
+                             note=f"stored {kind} file missing")
+            elif cbatch_sha256_file(p) != row.get("sha256"):
+                report.check(name, _DIFFERS, stored=row.get("sha256"),
+                             note=f"stored {kind} no longer matches its "
+                                  "recorded sha256 (bundle was tampered with)")
+    if report.checks:
+        report.notes.append("integrity failed: nothing was run")
+        return report
 
-    stored_vals: dict[str, float] = {}
-    for out in crate.get("outputs", []):
-        for k, v in (out.get("values") or {}).items():
-            stored_vals.setdefault(k, v)
-    stored_sha: dict[str, str] = {}
-    input_paths: set[str] = set()
-    for out in crate.get("outputs", []):
-        stored_sha[out["path"]] = out.get("sha256")
-    for ins in crate.get("inputs", []):
-        if isinstance(ins, dict) and ins.get("path") and ins.get("sha256"):
-            stored_sha[ins["path"]] = ins["sha256"]
-            input_paths.add(ins["path"])
-
-    if not stored_vals:
+    # The reference values, from the stored files themselves.
+    reference: dict[str, dict] = {}
+    for row in outputs:
+        p = root / row["path"]
+        if p.suffix.lower() not in _VALUE_SUFFIXES:
+            continue
+        derived = key_values(p.read_text(encoding="utf-8", errors="replace"))
+        claimed = row.get("values") or {}
+        if claimed and claimed != derived:
+            report.check(f"stored:{p.name}", _DIFFERS, stored=claimed,
+                         now=derived, note="the manifest's values disagree "
+                         "with the stored file they claim to come from")
+        if derived:
+            reference[p.name] = derived
+    if report.checks:
+        report.notes.append("manifest values forged or stale: nothing was run")
+        return report
+    if not reference:
         report.notes.append("bundle stores no comparable result value; a "
                             "hash-only match would prove reproduction of "
                             "nothing")
 
-    # Integrity FIRST: a tampered stored output invalidates the reference,
-    # and so does a tampered stored input — the manifest records a sha256
-    # for every input, and an edit after export invalidates the evidence
-    # the comparison runs against (the docstring promises this generally;
-    # only outputs were enforced before).
-    for path, sha in sorted(stored_sha.items()):
-        p = root / path
-        kind = "input" if path in input_paths else "output"
-        if not p.is_file():
-            report.check(f"stored:{Path(path).name}", _UNAVAILABLE,
-                         stored=sha, note=f"stored {kind} file missing")
-        elif cbatch_sha256_file(p) != sha:
-            report.check(f"stored:{Path(path).name}", _DIFFERS, stored=sha,
-                         note=f"stored {kind} no longer matches its recorded "
-                              "sha256 (bundle was tampered with)")
-
+    command = next((c for c in (crate.get("commands") or [])
+                    if c and c != MISSING), None)
     if command is None:
         report.check("command", _UNAVAILABLE, stored=MISSING,
                      note="bundle records no runnable command")
         return report
+    try:
+        plan = repro_command.parse(command)
+    except repro_command.CommandRefused as exc:
+        report.check("command", _UNAVAILABLE, stored="refused",
+                     note=f"refused, nothing was run: {exc}")
+        return report
 
     scratch = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="delfin-repro-"))
     try:
-        _rerun_into(report, root, crate, command, scratch, stored_vals)
+        _rerun_into(report, root, inputs, outputs, plan, scratch, reference,
+                    announce=announce, resolve_program=resolve_program)
     finally:
         if not work_dir:
             # The default scratch is ours: removed when the run ends, on
-            # every path (timeout and launch failure included), so repeated
-            # runs do not accumulate directories. A --work-dir the operator
-            # passed is theirs: left in place.
+            # every path (refusal, timeout and launch failure included), so
+            # repeated runs do not accumulate directories. A --work-dir the
+            # operator passed is theirs: left in place.
             shutil.rmtree(scratch, ignore_errors=True)
     return report
 
 
-def _rerun_into(report: Report, root: Path, crate: dict, command: str,
-                scratch: Path, stored_vals: dict) -> None:
-    """Copy the inputs into ``scratch``, run ``command`` there, add checks."""
+def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
+                plan, scratch: Path, reference: dict, *, announce=None,
+                resolve_program=None) -> None:
+    """Copy the inputs into ``scratch``, run ``plan`` there, add checks."""
+    from delfin import repro_command
+
     scratch.mkdir(parents=True, exist_ok=True)
-    for f in sorted((root / "inputs").iterdir()):
-        shutil.copy2(f, scratch / f.name)
+    for row in inputs:
+        src = root / row["path"]
+        shutil.copy2(src, scratch / src.name)
 
     # A work-dir the operator passed can hold a STALE copy of a claimed
     # output from an earlier run: a command that writes nothing would be
-    # compared against it and reported as reproduced (reproduced True,
-    # exit 0, before this clearing existed).
-    # The bundle clears every claimed output file it compares before the
-    # command runs, so the verdict can only come from what this run wrote.
-    for out in crate.get("outputs", []):
-        stale = scratch / Path(out["path"]).name
-        if stale.is_file():
+    # compared against it and reported as reproduced. Every claimed output
+    # is cleared before the command runs, so the verdict can only come
+    # from what this run wrote.
+    for row in outputs:
+        stale = scratch / Path(row["path"]).name
+        if stale.is_file() or stale.is_symlink():
             stale.unlink()
 
     try:
-        proc = subprocess.run(command, shell=True, cwd=scratch,
-                              capture_output=True, text=True,
-                              timeout=_RUN_TIMEOUT_S)
+        argv, env = repro_command.admit(
+            plan, scratch, untrusted=(root,), resolve_program=resolve_program,
+            wall_s=_RUN_TIMEOUT_S)
+    except repro_command.CommandRefused as exc:
+        report.check("command", _UNAVAILABLE, stored="refused",
+                     note=f"refused, nothing was run: {exc}")
+        return
+    if announce is not None:
+        announce(f"re-running in a scratch copy: {_plain_name(plan.text)}")
+
+    out_f = err_f = None
+    try:
+        out_f = (open(scratch / plan.stdout, "w", encoding="utf-8")
+                 if plan.stdout else None)
+        if plan.stderr == "/dev/null":
+            err_target = subprocess.DEVNULL
+        elif plan.stderr:
+            err_f = open(scratch / plan.stderr, "w", encoding="utf-8")
+            err_target = err_f
+        else:
+            err_target = subprocess.PIPE
+        proc = subprocess.run(argv, cwd=scratch, env=env, shell=False,
+                              stdin=subprocess.DEVNULL,
+                              stdout=out_f if out_f else subprocess.PIPE,
+                              stderr=err_target, timeout=_RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         report.check("rerun", _DIFFERS, note=f"timed out after {_RUN_TIMEOUT_S} s")
         return
@@ -678,25 +813,25 @@ def _rerun_into(report: Report, root: Path, crate: dict, command: str,
         report.check("rerun", _UNAVAILABLE,
                      note=f"could not run: {type(exc).__name__}: {exc}")
         return
+    finally:
+        for f in (out_f, err_f):
+            if f is not None:
+                f.close()
 
-    tol = float((crate.get("tolerances") or {}).get("energy_eh", DEFAULT_TOL_EH))
+    tol = DEFAULT_TOL_EH
+    n_values = sum(len(v) for v in reference.values())
     # Compare per stored output, by its own name: the re-run's file is the
-    # one the command was recorded to write (ORCA's output.out, xtb's
-    # .hlog, whatever CONTROL names). A value claimed for a file the
-    # re-run never wrote is UNAVAILABLE — a check that could not run —
-    # and blocks, exactly like run_replay treats an unavailable field.
-    for out in crate.get("outputs", []):
-        vals = out.get("values") or {}
-        if not vals:
-            continue
-        name = Path(out["path"]).name
+    # one the command was recorded to write. A value the stored file holds
+    # for a file the re-run never wrote is UNAVAILABLE — a check that could
+    # not run — and blocks, exactly like run_replay treats it.
+    for name, vals in sorted(reference.items()):
         now_file = scratch / name
         now_vals: dict[str, float] = {}
         if now_file.is_file():
             now_vals = key_values(
                 now_file.read_text(encoding="utf-8", errors="replace"))
         for key, stored in sorted(vals.items()):
-            check_name = name if len(stored_vals) <= 1 else f"{name}:{key}"
+            check_name = name if n_values <= 1 else f"{name}:{key}"
             now = now_vals.get(key)
             if not now_file.is_file():
                 report.check(
@@ -760,7 +895,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.action == "run":
             try:
-                rep = run_bundle(args.bundle, work_dir=args.work_dir)
+                rep = run_bundle(
+                    args.bundle, work_dir=args.work_dir,
+                    announce=lambda text: print(text, file=sys.stderr,
+                                                flush=True))
             except (FileNotFoundError, ValueError) as exc:
                 print(f"run refused: {exc}", file=sys.stderr)
                 return 2

@@ -12,10 +12,13 @@ export holds the run's facts (from its PROVENANCE.json, not a second
 recorder); run re-executes and compares within the stated tolerance;
 a tampered stored output or a leak in the bundle is detected and refused.
 
-No real ORCA/xtb is needed: the recorded command is re-executed
-verbatim, so the test puts a stand-in ``orca`` on PATH that behaves like
-the real one in the only aspect the bundle compares — it writes an
-output file carrying the energy line.
+No real ORCA/xtb is needed: the recorded command names a bare program,
+and the test puts a stand-in ``orca``/``xtb`` first on PATH that behaves
+like the real one in the only aspect the bundle compares — it writes an
+output file carrying the energy line. The stand-in lives in a pytest
+temp dir, which ``calc_policy.trusted_program`` refuses as "not an
+installation"; ``_trust_tmp`` lifts exactly that one rule, so the real
+resolver, the calculation policy and the scrubbed environment still run.
 """
 from __future__ import annotations
 
@@ -39,7 +42,8 @@ def _make_run(tmp_path: Path, energy: str = "-76.41356789") -> Path:
     (run / "CONTROL.txt").write_text(
         "method=orca\ninput_file=input.inp\ncharge=0\nmultiplicity=1\n")
     (run / "input.inp").write_text(
-        "! B3LYP def2-SVP\n* xyz 0 1\nO 0 0 0\nH 0 0 0.96\n*\n")
+        "! B3LYP def2-SVP\n* xyz 0 1\nO 0 0 0.117\nH 0 0.757 -0.467\n"
+        "H 0 -0.757 -0.467\n*\n")
     (run / "output.out").write_text(
         " * O   R   C   A   *\nProgram Version 6.1.1\n"
         f"FINAL SINGLE POINT ENERGY      {energy}\n")
@@ -52,14 +56,28 @@ def _crate(bundle: Path) -> dict:
     return json.loads((bundle / "ro-crate-metadata.json").read_text())
 
 
-def _fake_orca(tmp_path: Path, energy: str, monkeypatch) -> None:
-    """Put a stand-in ``orca`` first on PATH that prints ``energy``."""
+def _trust_tmp(monkeypatch) -> None:
+    """Let ``trusted_program`` accept a stand-in in a pytest temp dir."""
+    monkeypatch.setattr("delfin.agent.calc_policy._writable_temp_dirs",
+                        lambda: ())
+
+
+def _fake_program(tmp_path: Path, name: str, body: str, monkeypatch) -> Path:
+    """Put a stand-in ``name`` running ``body`` first on PATH."""
     bindir = tmp_path / "fakebin"
     bindir.mkdir(exist_ok=True)
-    fake = bindir / "orca"
-    fake.write_text(_FAKE_ORCA % energy)
+    fake = bindir / name
+    fake.write_text("#!/bin/bash\n" + body)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    _trust_tmp(monkeypatch)
+    return fake
+
+
+def _fake_orca(tmp_path: Path, energy: str, monkeypatch) -> None:
+    """Put a stand-in ``orca`` first on PATH that prints ``energy``."""
+    _fake_program(tmp_path, "orca", (_FAKE_ORCA % energy).split("\n", 1)[1],
+                  monkeypatch)
 
 
 # -- export: the bundle holds the run's facts -------------------------------
@@ -263,13 +281,9 @@ def test_an_xtb_single_point_exported_and_rerun_reproduces(tmp_path, monkeypatch
                  if o["path"].endswith("out.log"))
     assert entry["values"] == {"xtb_total_energy_eh": -5.05655591}
 
-    fake = tmp_path / "fakebin"
-    fake.mkdir()
-    xtb = fake / "xtb"
-    xtb.write_text('#!/bin/bash\nprintf " TOTAL ENERGY    %s Eh\\n" > out.log\n'
-                   % "-5.0565559")  # 1e-8 apart: inside, not identical
-    xtb.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    _fake_program(tmp_path, "xtb",
+                  'printf " TOTAL ENERGY    %s Eh\\n" > out.log\n'
+                  % "-5.0565559", monkeypatch)  # 1e-8 apart: inside, not identical
     rep = repro_bundle.run_bundle(bundle, work_dir=str(tmp_path / "rerun"))
     assert rep.reproduced()
     assert rep.checks and all(c["verdict"] == "match" for c in rep.checks)
@@ -285,13 +299,8 @@ def test_a_rerun_writing_none_of_the_recorded_outputs_does_not_reproduce(
     run = _make_run(tmp_path)
     bundle = tmp_path / "b"
     assert delfin_main(["repro", "export", str(run), str(bundle)]) == 0
-    fake = tmp_path / "fakebin"
-    fake.mkdir()
-    other = fake / "orca"
-    other.write_text("#!/bin/bash\nprintf 'FINAL SINGLE POINT ENERGY  "
-                     "-76.41356789\\n' > elsewhere.out\n")
-    other.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    _fake_program(tmp_path, "orca", "printf 'FINAL SINGLE POINT ENERGY  "
+                  "-76.41356789\\n' > elsewhere.out\n", monkeypatch)
     assert delfin_main(["repro", "run", str(bundle),
                         "--work-dir", str(tmp_path / "rerun")]) == 1
 
@@ -536,22 +545,15 @@ def test_a_stale_work_dir_output_cannot_be_read_as_the_rerun(tmp_path, monkeypat
     from delfin.repro_bundle import export_bundle, run_bundle
     from delfin.provenance_record import build_record, write_record
 
-    run = tmp_path / "run_sp"
-    run.mkdir()
-    (run / "CONTROL.txt").write_text("method=orca\n")
-    (run / "output.out").write_text("FINAL SINGLE POINT ENERGY -76.41356789\n")
+    run = _make_run(tmp_path)
     write_record(build_record(run), run)
     bundle = export_bundle(run, tmp_path / "bundle_wd")
 
     wd = tmp_path / "stale"
     wd.mkdir()
     (wd / "output.out").write_text("FINAL SINGLE POINT ENERGY -76.41356789\n")
-    # The reviewers' trigger: a bundle whose recorded command produces
-    # nothing (a hand-edited manifest is the module's declared trust
-    # model — "a hand-edited bundle runs what it says").
-    crate = json.loads((bundle / "ro-crate-metadata.json").read_text())
-    crate["commands"] = ["true"]
-    (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+    # An admitted program that writes nothing at all.
+    _fake_program(tmp_path, "orca", "exit 0\n", monkeypatch)
 
     rep = run_bundle(bundle, work_dir=wd)
     assert not rep.reproduced(), \
@@ -684,12 +686,203 @@ def test_the_default_scratch_is_removed_on_every_path(tmp_path, monkeypatch):
     _fake_orca(tmp_path, "-76.41356789", monkeypatch)
     assert rb.run_bundle(bundle).reproduced()
 
-    crate = _crate(bundle)
-    crate["commands"] = ["sleep 5"]
-    (bundle / rb.ROCRATE_ID).write_text(json.dumps(crate))
+    _fake_program(tmp_path, "orca", "sleep 5\n", monkeypatch)
     monkeypatch.setattr(rb, "_RUN_TIMEOUT_S", 0.2)
     rep = rb.run_bundle(bundle)
     assert any(c["name"] == "rerun" and "timed out" in c["note"]
                for c in rep.checks), rep.checks
     assert len(made) == 2
     assert not any(d.exists() for d in made), made
+
+
+# -- an untrusted manifest: nothing it says is executed or believed ---------
+
+def _exported(tmp_path: Path) -> Path:
+    from delfin.repro_bundle import export_bundle
+
+    return export_bundle(_make_run(tmp_path), tmp_path / "b")
+
+
+def _set_command(bundle: Path, command: str) -> None:
+    crate = _crate(bundle)
+    crate["commands"] = [command]
+    (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+
+
+def test_a_manifest_command_with_shell_syntax_is_refused_and_never_runs(
+        tmp_path, monkeypatch):
+    """Only the manifest's command is edited, to plant a second command:
+    the bundle still scans clean (redaction says nothing about safety),
+    but run refuses it before anything executes — no canary, exit 1."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    _fake_orca(tmp_path, "-76.41356789", monkeypatch)
+    canary = tmp_path / "PWNED"
+    for planted in (f"touch {canary}; orca input.inp > output.out",
+                    f"orca input.inp > output.out && touch {canary}",
+                    f"orca input.inp > output.out\ntouch {canary}",
+                    f"orca $(touch {canary}) > output.out",
+                    f"touch {canary}",
+                    f"FOO=1 orca input.inp > output.out"):
+        _set_command(bundle, planted)
+        assert delfin_main(["repro", "scan", str(bundle)]) == 0
+        assert delfin_main(["repro", "run", str(bundle)]) == 1, planted
+        assert not canary.exists(), f"ran: {planted!r}"
+
+
+def test_a_program_found_inside_the_bundle_or_a_temp_dir_is_not_run(
+        tmp_path, monkeypatch):
+    """A stand-in named ``orca`` in a temp dir is not the installed
+    program: without the test's one exemption the resolver refuses it."""
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    canary = tmp_path / "RAN"
+    _fake_program(tmp_path, "orca", f"touch {canary}\n", monkeypatch)
+    monkeypatch.undo()   # drop the exemption (and the PATH entry) ...
+    monkeypatch.setenv("PATH", f"{tmp_path / 'fakebin'}{os.pathsep}"
+                               f"{os.environ['PATH']}")  # ... keep the PATH
+    rep = run_bundle(bundle)
+    assert not canary.exists()
+    assert not rep.reproduced()
+    assert any(c["name"] == "command" and "refused" in c["note"]
+               for c in rep.checks), rep.checks
+
+
+def test_a_forged_result_is_never_reported_as_reproduced(tmp_path, monkeypatch):
+    """The stored output, its sha256 and its value all forged to -99 Eh,
+    and the command set to print -99 Eh: refused, exit 1. And a manifest
+    value forged alone (stored file unchanged) is caught by re-deriving the
+    value from the stored file: differs, and nothing runs."""
+    from delfin.cli import main as delfin_main
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    crate = _crate(bundle)
+    out = bundle / "outputs" / "output.out"
+    out.write_text("FINAL SINGLE POINT ENERGY     -99.000000000000\n")
+    for o in crate["outputs"]:
+        if o["path"].endswith("output.out"):
+            o["sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
+            o["values"] = {"electronic_energy_eh": -99.0}
+    crate["commands"] = ["printf 'FINAL SINGLE POINT ENERGY -99.0\\n' > output.out"]
+    (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+    assert delfin_main(["repro", "run", str(bundle)]) == 1
+
+    bundle2 = tmp_path / "b2"
+    from delfin.repro_bundle import export_bundle
+    export_bundle(tmp_path / "run_sp", bundle2)
+    crate = _crate(bundle2)
+    for o in crate["outputs"]:
+        if o.get("values"):
+            o["values"] = {"electronic_energy_eh": -99.0}
+    (bundle2 / "ro-crate-metadata.json").write_text(json.dumps(crate))
+    canary = tmp_path / "RAN"
+    _fake_program(tmp_path, "orca", f"touch {canary}\n", monkeypatch)
+    rep = run_bundle(bundle2)
+    assert not rep.reproduced()
+    assert not canary.exists(), "a forged manifest value still ran the command"
+    assert any("disagree" in c["note"] for c in rep.checks), rep.checks
+
+
+def test_a_tampered_input_stops_the_run_before_anything_executes(
+        tmp_path, monkeypatch):
+    """A hash mismatch is not a note beside a run: it ends the run."""
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    (bundle / "inputs" / "input.inp").write_text("! tampered\n")
+    canary = tmp_path / "RAN"
+    _fake_program(tmp_path, "orca", f"touch {canary}\n", monkeypatch)
+    rep = run_bundle(bundle)
+    assert not canary.exists(), "the command ran on a tampered input"
+    assert not rep.reproduced()
+
+
+def test_a_manifest_path_outside_the_bundle_is_refused(tmp_path):
+    """``/etc/hostname`` or ``../x`` in the manifest would be read and
+    hashed outside the bundle: run refuses the bundle (exit 2)."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    for path in ("/etc/hostname", "inputs/../../x", "outputs/sub/x.out",
+                 "outputs/x.out"):
+        crate = _crate(bundle)
+        crate["inputs"].append({"path": path, "sha256": "0"})
+        (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+        assert delfin_main(["repro", "run", str(bundle)]) == 2, path
+        crate["inputs"].pop()
+        (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+
+
+def test_export_refuses_an_input_path_that_leaves_the_run(tmp_path):
+    """PROVENANCE.json naming ``../secret`` or a path through a linked
+    directory: export refuses, nothing from outside lands in a bundle."""
+    from delfin.cli import main as delfin_main
+
+    run = _make_run(tmp_path)
+    secret = tmp_path / "outside_secret.txt"
+    secret.write_text("outside-the-run-content\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "data.txt").write_text("not part of the run\n")
+    record = json.loads((run / "PROVENANCE.json").read_text())
+    for path, extra in (("../outside_secret.txt", None),
+                        (str(secret), None),
+                        ("linked/data.txt", "link")):
+        if extra == "link" and not (run / "linked").exists():
+            (run / "linked").symlink_to(elsewhere, target_is_directory=True)
+        rec = dict(record, input_files=record["input_files"]
+                   + [{"path": path, "sha256": "x"}])
+        (run / "PROVENANCE.json").write_text(json.dumps(rec))
+        bundle = tmp_path / f"b_{abs(hash(path))}"
+        assert delfin_main(["repro", "export", str(run), str(bundle)]) == 2, path
+        assert not bundle.exists()
+
+
+def test_a_bundle_directory_name_cannot_forge_the_verdict(tmp_path, monkeypatch):
+    """A bundle directory named ``x\\nreproduced: True``: the report keeps
+    exactly one verdict line, the real one."""
+    import shutil
+
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    bad = tmp_path / "x\nreproduced: True"
+    shutil.copytree(bundle, bad)
+    _fake_orca(tmp_path, "-76.40000000", monkeypatch)
+    text = run_bundle(bad).format()
+    assert [ln for ln in text.splitlines() if ln.startswith("reproduced:")] \
+        == ["reproduced: False"], text
+
+
+def test_the_rerun_gets_a_scrubbed_environment_and_is_announced(
+        tmp_path, monkeypatch, capsys):
+    """A credential-named variable in the operator's shell never reaches
+    the re-run, a thread count does, and the command is printed first."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    monkeypatch.setenv("REPRO_PROBE_API_KEY", "not-for-the-child")
+    _fake_program(tmp_path, "orca",
+                  "env > seen_env.txt\n" + _FAKE_ORCA.split("\n", 1)[1]
+                  % "-76.41356789", monkeypatch)
+    wd = tmp_path / "wd"
+    assert delfin_main(["repro", "run", str(bundle), "--work-dir", str(wd)]) == 0
+    seen = (wd / "seen_env.txt").read_text()
+    assert "REPRO_PROBE_API_KEY" not in seen
+    assert "OMP_NUM_THREADS=" in seen
+    assert "re-running in a scratch copy: orca input.inp" in capsys.readouterr().err
+
+
+def test_a_bundle_over_the_file_cap_is_a_finding(tmp_path, monkeypatch):
+    """The scan's work is bounded: past the file cap it stops with a
+    finding, and run refuses."""
+    from delfin import repro_bundle as rb
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    monkeypatch.setattr(rb, "_MAX_FILES", 1)
+    assert any("exceeds" in f for f in rb.scan_bundle(bundle))
+    assert delfin_main(["repro", "run", str(bundle)]) == 2
