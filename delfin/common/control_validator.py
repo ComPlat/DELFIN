@@ -2992,7 +2992,12 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("stability_constant_mode", _as_stability_constant_mode, default="auto",
              help="How the reaction is defined: auto (derived from the complex SMILES) or reaction (the explicit stability_reaction line)."),
     FieldSpec("stability_reaction", _as_str, default="",
-             help="Explicit formation reaction for reaction mode, as SMILES with stoichiometry: a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}..."),
+             help="Explicit formation reaction for reaction mode, as SMILES with stoichiometry: a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}... "
+                  "The charge of a species is the sum of the formal charges in its SMILES. Its spin can be chosen per species after the SMILES: "
+                  "{SMILES|m=3} sets the multiplicity by hand, {SMILES|occ=yes} lets OCCUPIER find it (also without a metal), "
+                  "{SMILES|m=1|bs=1,1} adds broken symmetry. Without options a species with a metal gets OCCUPIER and one without is a singlet; "
+                  "a radical without an option is reported before the run. "
+                  "Example (high-spin complex + O2 >>> peroxo adduct): {[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}"),
     FieldSpec("n_explicit_solvent", _as_positive_int, default=6,
              help="Number of explicit solvent molecules in the thermodynamic cycle."),
     FieldSpec("logK_exp", _as_str, default="",

@@ -496,9 +496,36 @@ alone computes nothing. List the states and transitions you want. ESD also requi
 |-----|---------|-------------|
 | `thermodynamics` | `no` | Enable thermodynamics workflow |
 | `thermodynamics_mode` | (empty) | Mode: `auto` or `reaction` |
-| `thermodynamics_reaction` | the template's own pattern | Reaction SMILES: `a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...` |
+| `thermodynamics_reaction` | the template's own pattern | Reaction SMILES: `a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...`; spin per species with `{SMILES\|m=3}`, `{SMILES\|occ=yes}`, `{SMILES\|m=1\|bs=1,1}` (see below) |
 | `n_explicit_solvent` | `6` | Number of explicit solvent molecules |
 | `logK_exp` | (empty) | Experimental log K for comparison |
+
+**Charge and spin of each species in `thermodynamics_reaction`.** The charge is
+the sum of the formal charges written in the SMILES (`[Fe+2]`, `[O-]`). The
+spin is chosen per species, after the SMILES and inside the braces:
+
+| Written | Meaning |
+|---------|---------|
+| `{SMILES}` | default: with a metal OCCUPIER finds the spin, without a metal the species is a singlet (m=1) |
+| `{SMILES\|m=3}` | multiplicity set by hand (here a triplet); no OCCUPIER run for this species |
+| `{SMILES\|occ=yes}` | OCCUPIER finds the spin, also for a species without a metal |
+| `{SMILES\|m=5\|occ=no}` | the same as `m=5`, said explicitly |
+| `{SMILES\|m=1\|bs=1,1}` | broken symmetry NA,NB as in the OCCUPIER sequences (m = \|NA-NB\|+1) |
+| `{input}` | the main calculation of this CONTROL.txt; takes no options |
+
+Example, a high-spin complex and triplet O2 giving a peroxo adduct whose spin
+OCCUPIER determines:
+
+```ini
+thermodynamics_reaction={[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}
+```
+
+Nothing is guessed. A species without a metal and with an odd number of
+electrons (a radical such as `{[CH3]}`) is reported before the run: give `m=2`
+(or `m=4`), or `occ=yes`. The same holds for a multiplicity that does not fit
+the electron count, for `m=` together with `occ=yes`, and for an unknown
+option. The report `STABILITY.txt` lists for every species its charge,
+multiplicity, broken symmetry and where the spin came from.
 | `thdy_smiles_converter` | `NORMAL` | Converter: `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` or `MACE` |
 | `thdy_preopt` | `xtb` | Pre-optimisation: `none`, `xtb`, `crest` or `goat` |
 

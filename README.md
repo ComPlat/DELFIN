@@ -343,7 +343,7 @@ A Born-Haber-type thermodynamic cycle for one coordination complex per run:
 - **Efficient sub-workflows**: duplicate ligands are computed once; ligand, solvent and metal-solvent jobs run in parallel
 - **Output**: OPT+FREQ free energies for complex, solvated metal, ligand(s) and solvent, combined into ΔG and log K
 
-The CONTROL keys are `stability_constant`, `stability_constant_mode` and `stability_reaction` (the older spellings `thermodynamics*` are still read).
+The CONTROL keys are `stability_constant`, `stability_constant_mode` and `stability_reaction` (the older spellings `thermodynamics*` are still read). In reaction mode the spin of each species is yours to choose inside its braces, e.g. `{[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}` (`m=` by hand, `occ=yes` by OCCUPIER, `bs=NA,NB` broken symmetry); without options a metal species gets OCCUPIER and any other is a singlet.
 
 ### Excited-state dynamics (ESD)
 

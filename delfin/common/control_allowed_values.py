@@ -123,7 +123,8 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "tadf_xTB_run_t1_opt": "yes or no (true/1/on also read as yes; empty = yes)",
     "stability_constant": "yes or no (true/1/on also read as yes; empty = no)",
     "stability_constant_mode": "one of: auto, reaction (empty = auto)",
-    "stability_reaction": "free text (SMILES with stoichiometry: a*{SMILES}+...>>>c*{SMILES}+...)",
+    "stability_reaction": "free text (SMILES with stoichiometry: a*{SMILES}+...>>>c*{SMILES}+...; "
+                          "per species optionally |m=<multiplicity>, |occ=yes or no, |bs=NA,NB, e.g. {[O][O]|m=3})",
     "n_explicit_solvent": "a positive integer (explicit solvent molecules)",
     "logK_exp": "free text (experimental log K)",
     # --- Block 5: legacy Thdy dialect aliases
