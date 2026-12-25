@@ -4,10 +4,10 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	38844	delfin/agent/api_client.py
-module	10571	delfin/agent/engine.py
+module	38540	delfin/agent/api_client.py
+module	9270	delfin/agent/engine.py
 module	8392	delfin/agent/cli.py
-module	7408	delfin/agent/office.py
+module	6974	delfin/agent/office.py
 module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
@@ -115,6 +115,7 @@ function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
 module	1825	delfin/dashboard/__init__.py
 module	4401	delfin/dashboard/agent_sessions.py
+module	1571	delfin/dashboard/agent_tab/style.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
@@ -122,12 +123,12 @@ module	4843	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
-module	7289	delfin/dashboard/molecule_viewer.py
+module	6843	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
-module	25124	delfin/dashboard/tab_agent.py
+module	23563	delfin/dashboard/tab_agent.py
 module	15296	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
 module	3442	delfin/dashboard/tab_orca_builder.py
