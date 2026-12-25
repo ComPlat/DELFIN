@@ -638,6 +638,28 @@ def _apply_per_atom_newgto(geom_lines: List[str], found_metals: List[str],
         out.append(line if line.endswith("\n") else line + "\n")
     return out
 
+
+def attach_metal_basis(geom_lines: List[str], found_metals: List[str],
+                       metal_basisset: Optional[str], config,
+                       source_path: Optional[Path] = None) -> List[str]:
+    """The per-atom metal basis of every classic input, for any geometry block.
+
+    One place decides which atoms of a geometry get ``NewGTO
+    "<metal_basisset>" end``: the metals, plus the first coordination
+    sphere when CONTROL asks for it (never in relativistic runs). The
+    classic writers (initial, frequency, redox inputs) and the Fukui
+    single-points all call this, so a calculation and the Fukui indices
+    describing it are on the same basis. ``source_path`` locates the run
+    whose frozen first sphere is reused (see ``_resolve_first_sphere``).
+    """
+    enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes','true','1','on')
+    sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
+    load_radii = enable_first and not sphere_scale_raw
+    radii_all = _load_covalent_radii(config.get("covalent_radii_source", "pyykko2009")) if load_radii else None
+    return _apply_per_atom_newgto(
+        geom_lines, found_metals, metal_basisset, config, radii_all, source_path,
+    )
+
 # -------------------------------------------------------------------------
 # main writers (updated to new CONTROL keys + per-atom basis via utils)
 # -------------------------------------------------------------------------
@@ -656,12 +678,6 @@ def read_and_modify_file(input_file_path, output_file_path, charge, multiplicity
     geom_lines, qmmm_range, qmmm_explicit = split_qmmm_sections(coord_lines, input_path)
     _ensure_qmmm_implicit_model(config, qmmm_range, qmmm_explicit)
     qmmm_token = str(config.get('qmmm_option', 'QM/XTB')).strip() if qmmm_range else None
-
-    enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes','true','1','on')
-    sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
-
-    load_radii = enable_first and not sphere_scale_raw
-    radii_all = _load_covalent_radii(config.get("covalent_radii_source", "pyykko2009")) if load_radii else None
 
     # decide main/metal bases and relativity per policy; allow explicit overrides
     main, metal, rel_token, aux_jk = resolve_level_of_theory(
@@ -695,8 +711,8 @@ def read_and_modify_file(input_file_path, output_file_path, charge, multiplicity
     # geometry
     lines.extend(build_qmmm_block(qmmm_range))
     lines.append(f"* xyz {charge} {multiplicity}\n")
-    geom = _apply_per_atom_newgto(
-        geom_lines, found_metals, metal, config, radii_all, Path(output_file_path),
+    geom = attach_metal_basis(
+        geom_lines, found_metals, metal, config, Path(output_file_path),
     )
     lines.extend(geom)
     lines.append("*\n")
@@ -720,12 +736,6 @@ def read_and_modify_file_1(input_file_path, output_file_path, charge, multiplici
     geom_lines, qmmm_range, qmmm_explicit = split_qmmm_sections(coord_lines, input_path)
     _ensure_qmmm_implicit_model(config, qmmm_range, qmmm_explicit)
     qmmm_token = str(config.get('qmmm_option', 'QM/XTB')).strip() if qmmm_range else None
-
-    enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes','true','1','on')
-    sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
-
-    load_radii = enable_first and not sphere_scale_raw
-    radii_all = _load_covalent_radii(config.get("covalent_radii_source", "pyykko2009")) if load_radii else None
 
     # decide main/metal bases and relativity per policy; allow explicit overrides
     main, metal, rel_token, aux_jk = resolve_level_of_theory(
@@ -769,8 +779,8 @@ def read_and_modify_file_1(input_file_path, output_file_path, charge, multiplici
     # geometry
     lines.extend(build_qmmm_block(qmmm_range))
     lines.append(f"* xyz {charge} {multiplicity}\n")
-    geom = _apply_per_atom_newgto(
-        geom_lines, found_metals, metal, config, radii_all, Path(output_file_path),
+    geom = attach_metal_basis(
+        geom_lines, found_metals, metal, config, Path(output_file_path),
     )
     lines.extend(geom)
     lines.append("*\n")
@@ -795,12 +805,6 @@ def read_xyz_and_create_input3(xyz_file_path: str, output_file_path: str, charge
     geom_lines, qmmm_range, qmmm_explicit = split_qmmm_sections(xyz_lines, xyz_path)
     _ensure_qmmm_implicit_model(config, qmmm_range, qmmm_explicit)
     qmmm_token = str(config.get('qmmm_option', 'QM/XTB')).strip() if qmmm_range else None
-
-    enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes','true','1','on')
-    sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
-
-    load_radii = enable_first and not sphere_scale_raw
-    radii_all = _load_covalent_radii(config.get("covalent_radii_source", "pyykko2009")) if load_radii else None
 
     # bases + relativity
     main, metal, rel_token, aux_jk = resolve_level_of_theory(
@@ -833,8 +837,8 @@ def read_xyz_and_create_input3(xyz_file_path: str, output_file_path: str, charge
 
     lines.extend(build_qmmm_block(qmmm_range))
     lines.append(f"* xyz {charge} {multiplicity}\n")
-    geom = _apply_per_atom_newgto(
-        geom_lines, found_metals, metal, config, radii_all, Path(output_file_path),
+    geom = attach_metal_basis(
+        geom_lines, found_metals, metal, config, Path(output_file_path),
     )
     lines.extend(geom)
     lines.append("*\n")

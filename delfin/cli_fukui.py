@@ -202,7 +202,6 @@ def _resolve_fukui_config(
     # Required-but-typical defaults for SP jobs
     merged.setdefault("ri_jkx", "")
     merged.setdefault("initial_guess", "")
-    merged.setdefault("metal_basisset", merged.get("metal_basisset"))
 
     if geom_xyz_path is not None:
         merged["_fukui_geom_path"] = str(geom_xyz_path)
@@ -232,6 +231,7 @@ def _build_orca_input(
     found_metals: List[str],
     cube_basename: Optional[str] = None,
     cube_grid: int = 80,
+    source_path: Optional[Path] = None,
 ) -> str:
     """Build a Fukui ORCA input via DELFIN's canonical bang-line + OrcaInputBuilder.
 
@@ -245,16 +245,26 @@ def _build_orca_input(
     to write the total electron density to ``<cube_basename>.cube`` as a
     side product of the SCF — avoids the brittle post-hoc ``orca_plot``
     dance whose menu IDs differ between ORCA versions.
+
+    The geometry gets the per-atom metal basis from
+    :func:`delfin.xyz_io.attach_metal_basis`, the call every classic
+    writer makes: the metal basis is the one the classic policy picks
+    (``metal_basisset``, or ``metal_basisset_rel`` for 4d/5d metals), on
+    the metals and, if CONTROL asks for it, their first coordination
+    sphere. ``source_path`` (the input file) locates the run whose frozen
+    first sphere is reused, so all three states share it. Without a metal
+    the geometry is written unchanged.
     """
     from delfin.utils import resolve_level_of_theory
-    from delfin.xyz_io import _build_bang_line, _implicit_token
+    from delfin.xyz_io import _build_bang_line, _implicit_token, attach_metal_basis
 
     solvent = str(config.get("solvent", "")).strip()
+    # The main basis is the Fukui setting (CLI --basis or CONTROL
+    # main_basisset); the metal basis follows the classic policy.
     main, metal, rel_token, aux_jk = resolve_level_of_theory(
         found_metals,
         config,
         config.get("main_basisset"),
-        config.get("metal_basisset"),
     )
     implicit = _implicit_token(config, solvent)
 
@@ -293,7 +303,11 @@ def _build_orca_input(
 
     lines = builder.lines
     lines.append(f"* xyz {charge} {mult}\n")
-    lines.append(coords.rstrip() + "\n")
+    geom = "".join(attach_metal_basis(
+        coords.rstrip().splitlines(keepends=True),
+        found_metals, metal, config, source_path,
+    ))
+    lines.append(geom if geom.endswith("\n") else geom + "\n")
     lines.append("*\n")
     return "".join(lines)
 
@@ -423,8 +437,10 @@ def _prepare_geometry_via_pipeline(
     from delfin.xyz_io import read_and_modify_file_1
 
     metals = list(search_transition_metals(str(geom_source)) or [])
+    # Same metal-basis policy as the single-points (metal_basisset, or
+    # metal_basisset_rel for 4d/5d metals), so pre-OPT and SPs agree.
     main_basis, metal_basis, _rel, _aux = resolve_level_of_theory(
-        metals, config, config.get("main_basisset"), config.get("metal_basisset"),
+        metals, config, config.get("main_basisset"),
     )
     solvent = str(config.get("solvent", "")).strip()
     base_charge = _base_charge(config)
@@ -611,6 +627,7 @@ def _run_three_singlepoints(
                 config=config,
                 found_metals=found_metals,
                 cube_basename=cube_basename,
+                source_path=inp,
             ),
             encoding="utf-8",
         )
