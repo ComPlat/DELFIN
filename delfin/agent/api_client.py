@@ -18946,9 +18946,8 @@ class _DocToolExecutor:
                 name, arguments, payload, mode, session_id)
             return
 
-        # apply_patch names its targets in the RESULT, not the arguments:
-        # one record per file, so the changes report can show a patch the
-        # same way it shows any other write.
+        # apply_patch names its targets in the RESULT, not the arguments: one record
+        # per file (changes report), all with one call_id (friction_report's dedup).
         # check_only is `git apply --check`: it reports the files the diff
         # WOULD touch and writes none of them. Recording those as writes
         # put a file in the changes report that was never modified, marked
@@ -18959,12 +18958,12 @@ class _DocToolExecutor:
             _touched = None
         if (name == "apply_patch" and decision in ("ok", "confirmed")
                 and isinstance(_touched, list)):
+            _call = {**extra, "call_id": os.urandom(6).hex()}
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
                     path=self._audit_path({"path": str(_rel)}, permissions),
-                    session_id=session_id, reason=reason,
-                    extra=extra or None,
+                    session_id=session_id, reason=reason, extra=_call,
                 ))
             if _touched:
                 return
