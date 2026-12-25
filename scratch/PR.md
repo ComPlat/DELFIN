@@ -2,7 +2,7 @@
 
 Base: `origin/main` `4b9299f359367c16e4953589394201d707580fc6` (merged into the
 branch before building, plain merge).  Branch:
-`wave/b1-split-prompt-loader/b1-split-prompt-loader-a2`, 5 commits over
+`wave/b1-split-prompt-loader/b1-split-prompt-loader-a2`, 6 commits over
 origin/main.  Non-scratch diff: 5 files, +1684/−410
 (`delfin/agent/memory_selection.py` new 426 lines, `delfin/agent/prompt_loader.py`
 3607 → 3220 lines, one ratchet row, one new fixture, one new test file).
