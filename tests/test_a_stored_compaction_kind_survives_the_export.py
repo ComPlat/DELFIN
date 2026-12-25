@@ -78,7 +78,7 @@ def test_the_replay_writes_the_kind_back_through_the_real_writer(home):
     compaction_log.record_compaction(session, kind="manual",
                                      tokens_before=900, tokens_after=300,
                                      messages_compacted=4)
-    events = export.transcript_from_records(home, session)
+    events = export.read_records(home, session)["events"]
     assert [e.get("compaction_kind") for e in events] == ["manual"]
 
     other = "kinds-replayed"
