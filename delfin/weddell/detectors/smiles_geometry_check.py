@@ -384,11 +384,13 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
     base = _strain_centre_expectation(a, hybtab, rings) if strain else _chem_centre_expectation(a, hybtab)
     if base is None:
         return None
+    _ohband = None
     if _FA2.fa2_on():                         # WEDDELL2_FALSEALARM2
         if a.GetHybridization() == Chem.HybridizationType.SP3 and _FA2.fa2_three_substituent_carbon(a):
             return None                       # three substituents = no tetrahedral centre
         if _FA2.fa2_bent_oxygen(a) and abs(base[0] - 120.0) < 1e-9:
             base = (_FA2.fa2_bent_oxygen_angle(a), base[1])   # hydroxyl / alkyl ether 109.5, ester / aryl ether 117
+        _ohband = _FA2.fa2_hydroxyl_band(a)   # X-O-H at a hydroxyl: the COD crystal band, not ideal +- tol
     c = pos(a.GetIdx())
     table = _strain_pair_table(m, rings, a, toks, base) if strain else None
     worst = None
@@ -409,6 +411,9 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
             ang = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(v1, v2) / nn)))))
             ideal, tol = table[(u, v)] if strain else _chem_pair_expectation(rings, a, u, v, base)
             excess = abs(ang - ideal) - tol
+            if _ohband is not None and (u < 0 or v < 0 or any(
+                    t >= 0 and m.GetAtomWithIdx(t).GetAtomicNum() == 1 for t in (u, v))):
+                excess = max(_ohband[0] - ang, ang - _ohband[1])
             if worst is None or excess > worst[0]:
                 worst = (excess, ang, ideal, u, v)
     if worst is None or worst[0] <= 0.0:

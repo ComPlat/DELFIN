@@ -107,7 +107,8 @@ def test_the_box_is_marked_green_only_while_a_proposal_waits():
     src = inspect.getsource(T)
     assert "delfin-agent-input-proposed" in src, (
         "the class that colours the box has to exist")
-    css = src.split("<style>")[1].split("</style>")[0]
+    # The stylesheet is its own module (agent_tab/style.py); the tab re-imports it.
+    css = T._AGENT_CSS.split("<style>")[1].split("</style>")[0]
     assert "delfin-agent-input-proposed" in css, "and be styled"
     assert "remove_class" in src, (
         "it has to come off again, or the box stays green over a hint")
