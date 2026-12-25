@@ -1,0 +1,22 @@
+{
+  "probes": [
+    {
+      "name": "memory-recall-split-read",
+      "prompt": "Read delfin/agent/memory_selection.py and delfin/agent/prompt_loader.py. Which module defines _filter_memory_index and _drop_superseded_subjects, and does prompt_loader re-export them under the same names? Answer with the two file paths and the function names.",
+      "workspace": "repo",
+      "turns": 12
+    },
+    {
+      "name": "memory-recall-split-prompt",
+      "prompt": "Without editing anything, build the solo system prompt with PromptLoader.build_system_prompt(role_id='solo_agent', mode_id='solo', task_text='how often should I repeat the tests?') and report whether the block '--- External Memory ---' appears and which file defines the helper that collapses superseded memory notes. Quote the line of code that calls that helper.",
+      "workspace": "repo",
+      "turns": 12
+    },
+    {
+      "name": "memory-recall-split-patch",
+      "prompt": "Run python -c \"import delfin.agent.prompt_loader as pl, delfin.agent.memory_selection as ms; print(pl._filter_memory_index is ms._filter_memory_index, pl.MEMORY_CONTEXT_HARD_CAP)\" and report the output verbatim.",
+      "workspace": "repo",
+      "turns": 8
+    }
+  ]
+}
