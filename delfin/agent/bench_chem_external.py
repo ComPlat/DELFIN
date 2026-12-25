@@ -246,7 +246,14 @@ def _apply_plain_arm(engine: Any) -> list[str]:
         try:
             narrow(allowed=list(_PLAIN_ARM_ALLOWED),
                    denied=list(_PLAIN_ARM_DENIED))
-            took.append("narrow_tool_surface")
+            _enf = getattr(client, "enforced_tool_surface", None)
+            if callable(_enf):
+                _a, _d = _enf()
+                _miss = [t for t in _PLAIN_ARM_DENIED if t not in _d]
+                if not _miss:
+                    took.append("narrow_tool_surface")
+                else:
+                    took.append("narrow_tool_surface:unenforced:" + ",".join(_miss))
         except Exception:
             pass
     return took
