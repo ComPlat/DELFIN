@@ -349,6 +349,7 @@ def _cli(home, tmp_path, *argv, marker=False):
         stdin=subprocess.DEVNULL)
 
 
+@pytest.mark.person_side
 def test_the_cli_without_a_code_is_refused(home, tmp_path):
     broker = fc.FileConfirmBroker(session_id="s1", timeout_s=30,
                                   on_code=Shown())
@@ -359,6 +360,7 @@ def test_the_cli_without_a_code_is_refused(home, tmp_path):
     assert not req.with_name(f"{rid}.answer.json").exists()
 
 
+@pytest.mark.person_side
 def test_the_cli_with_the_code_writes_a_proof_not_the_code(home, tmp_path,
                                                          code_mod):
     broker = fc.FileConfirmBroker(session_id="s1", timeout_s=30,
@@ -443,6 +445,7 @@ def _no_tty_request(home):
     return broker, ask, rid, path
 
 
+@pytest.mark.person_side
 def test_a_run_with_no_terminal_is_approved_from_the_persons_shell(
         home, tmp_path, no_tty, code_mod):
     _, ask, rid, path = _no_tty_request(home)
@@ -454,6 +457,7 @@ def test_a_run_with_no_terminal_is_approved_from_the_persons_shell(
     assert not path.exists(), "the code file outlived its request"
 
 
+@pytest.mark.person_side
 def test_the_persons_show_names_the_code_and_the_agents_does_not(
         home, tmp_path, no_tty, code_mod):
     broker, ask, rid, path = _no_tty_request(home)

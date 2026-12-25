@@ -193,6 +193,29 @@ STRIPPED = [
     "sh -c \"unset DELFIN_AGENT_SESSION; probe\"",
     "eval 'unset DELFIN_AGENT_SESSION'; probe",
     "cd . && env -u DELFIN_AGENT_SESSION -u DELFIN_SESSION_SCRATCH probe",
+    # review round 1
+    "{ unset DELFIN_AGENT_SESSION; }; probe",
+    "if true; then unset DELFIN_AGENT_SESSION; fi; probe",
+    "! unset DELFIN_AGENT_SESSION; probe",
+    "f() { local DELFIN_AGENT_SESSION; probe; }; f",
+    "read DELFIN_AGENT_SESSION </dev/null; probe",
+    "mapfile -t DELFIN_AGENT_SESSION </dev/null; probe",
+    "printf -v DELFIN_AGENT_SESSION ''; probe",
+    "declare -n r=DELFIN_AGENT_SESSION; r=; probe",
+    "setpriv --reset-env probe",
+    "sudo -i probe",
+    "su - \"$USER\" -c probe",
+    "find . -maxdepth 0 -exec env -u DELFIN_AGENT_SESSION probe \\;",
+    "flock ./l env -u DELFIN_AGENT_SESSION probe",
+    "strace -o /dev/null env -u DELFIN_AGENT_SESSION probe",
+    "script -qc 'env -u DELFIN_AGENT_SESSION probe' /dev/null",
+    "script -c 'env -u DELFIN_AGENT_SESSION probe' /dev/null",
+    "watch -n1 'env -u DELFIN_AGENT_SESSION probe'",
+    "parallel env -u DELFIN_AGENT_SESSION ::: probe",
+    "git -c core.pager='env -u DELFIN_AGENT_SESSION probe' log",
+    "bash <<< 'unset DELFIN_AGENT_SESSION; probe'",
+    "bash <<'EOF'\nunset DELFIN_AGENT_SESSION\nprobe\nEOF",
+    "cat <<'EOF' | sh\nenv -i probe\nEOF",
 ]
 
 KEPT = [
@@ -212,6 +235,17 @@ KEPT = [
     "exec python -c 'print(1)'",
     "timeout 30 python -c 'import os'",
     'git commit -m "no more env -u DELFIN_AGENT_SESSION"',
+    # a here-document written to a file runs nothing (review round 1)
+    "cat > run.sh <<'EOF'\nenv -i PATH=/usr/bin make\nunset DELFIN_AGENT_SESSION\nEOF",
+    "tee notes.md <<EOF >/dev/null\nenv -u DELFIN_AGENT_SESSION x\nEOF",
+    "printf -v out '%s' x",
+    "read line < notes.txt",
+    "local x=1",
+    "declare -n ref=OTHER",
+    "sudo apt list",
+    "find . -name '*.py' -exec grep -l env {} +",
+    "strace -o /dev/null python -c 'print(1)'",
+    "git -c user.name=x commit -m 'a b'",
 ]
 
 

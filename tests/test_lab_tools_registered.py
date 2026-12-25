@@ -125,6 +125,7 @@ def test_the_shell_tool_refuses_an_approval(lab):
     assert "blocked" in text or "operator" in text, out
 
 
+@pytest.mark.person_side
 def test_an_agent_process_cannot_approve(lab, monkeypatch, tmp_path):
     prep = call(lab, "lab_set", {"device": "pump", "channel": "flow",
                                  "value": 1, "unit": "mL/min"})
@@ -155,6 +156,7 @@ def test_the_lab_directory_is_not_writable_through_write_tools(lab):
     assert '"checksum"' in target.read_text()
 
 
+@pytest.mark.person_side
 def test_smoke_prints_ok(tmp_path):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DELFIN_AGENT_SESSION", "DELFIN_LAB_DIR",

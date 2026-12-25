@@ -472,51 +472,87 @@ _MARKER_IN_ENVIRON_RE = re.compile(
 _SUITE_PID: Optional[int] = None
 
 
-def peer_started_marked(pid: int, environ: bytes) -> bool:
-    """Whether another process's start environment *environ* (of *pid*)
-    carries the marker, as the agent service's peer check reads it
-    (``supervisor._from_an_agent``). The test-suite process
-    (:data:`_SUITE_PID`) is not marked by the shell it was started from,
-    the same exemption :func:`started_by_an_agent` makes; it exists only in
-    a suite's memory, so a running service never has it."""
+#: This process's True answer, kept: a start environment never changes, so
+#: once a marked parent was seen the answer stays (re-parenting can only
+#: hide one). Keyed by pid, so a forked child asks again. False is not kept.
+_MARKED_PIDS: set = set()
+
+
+def peer_started_marked(pid: int, environ: bytes, ppid_of=None,
+                        environ_of=None) -> bool:
+    """Whether another process *pid* was started by an agent, as the agent
+    service's peer check reads it (``supervisor._from_an_agent``): the
+    marker in its start environment *environ*, or in one of its parents'.
+    The parents matter: a process that started again without the marker
+    (``os.execve``, a test suite restarting itself) still has the agent's
+    shell above it. The test-suite process itself (:data:`_SUITE_PID`) is
+    exempt, so an agent service the suite runs in its own process answers
+    it; that value exists only in the suite's memory, so a service in
+    another process never has it. A reader that fails answers True: the
+    caller then only lets the peer watch."""
     if _SUITE_PID is not None and pid == _SUITE_PID:
         return False
-    return f"{ENV_MARKER}=".encode() in (environ or b"")
+    if f"{ENV_MARKER}=".encode() in (environ or b""):
+        return True
+    try:
+        from . import proc_env
+        ppid_of = ppid_of or proc_env.ppid_of
+        environ_of = environ_of or proc_env.environ_of
+        return _marked_from(ppid_of(pid), ppid_of, environ_of)
+    except Exception:  # noqa: BLE001 -- who it is cannot be told: watch only
+        return True
 
 
-def started_by_an_agent() -> bool:
-    """True when this process, or one of its ancestors, was started with
-    the agent-session marker in its environment.
+def started_by_an_agent(pid: Optional[int] = None) -> bool:
+    """True when process *pid* (this process when None), or one of its
+    parents, was started with the agent-session marker in its environment.
 
-    Reads each start environment through the agent service's own reader
-    (``supervisor._environ_of``: ``/proc`` on Linux, ``ps -E`` on macOS)
-    and walks up through its parent reader (``supervisor._ppid``), at most
-    :data:`_ANCESTRY_HOPS` steps. An environment that cannot be read (a
-    non-dumpable process, another account's) is no evidence either way:
-    a person's terminal has such ancestors too (sshd, sudo).
+    Reads each start environment and parent through ``proc_env`` (standard
+    library only), at most :data:`_ANCESTRY_HOPS` steps. An environment that
+    cannot be read (a non-dumpable process, another account's) is no
+    evidence either way: a person's terminal has such parents too (sshd,
+    sudo). A reader that raises answers True: the person-only verbs fail
+    closed. For this process the suite exemption (:data:`_SUITE_PID`)
+    applies and a True answer is kept (:data:`_MARKED_PIDS`).
 
     Limits: a process that left the tree it was started in -- a double
     fork or ``setsid -f`` on a host without the bubblewrap cage, where it
-    is re-parented to init -- and that also dropped the marker is not
-    found. Inside the cage it is re-parented to the cage's first process,
-    which carries the marker. Code running inside one process (Python an
-    agent runs) can change any answer of that process; this function
-    answers for commands, not for code that rewrites it.
+    is re-parented to init or to an unmarked subreaper -- and that also
+    dropped the marker is not found. Inside the cage it is re-parented to
+    the cage's first process, which carries the marker as long as the cage
+    is started with the marker in bubblewrap's OWN environment (pinned in
+    tests/test_the_agent_session_marker_cannot_be_stripped.py). Code
+    running inside one process (Python an agent runs, a test suite) can
+    change any answer of that process; this function answers for
+    commands, not for code that rewrites it.
     """
-    if _SUITE_PID is not None and _SUITE_PID == os.getpid():
-        return False
+    me = os.getpid()
+    if pid is None:
+        if _SUITE_PID is not None and _SUITE_PID == me:
+            return False
+        if me in _MARKED_PIDS:
+            return True
+        pid = me
     try:
-        from .service.supervisor import _environ_of, _ppid
-    except Exception:  # noqa: BLE001 -- the marker in the environment still holds
-        return False
-    pid, hops = os.getpid(), 0
+        from . import proc_env
+        found = _marked_from(pid, proc_env.ppid_of, proc_env.environ_of)
+    except Exception:  # noqa: BLE001 -- the reader failed: not shown to be the person
+        found = True
+    if found and pid == me:
+        _MARKED_PIDS.add(me)
+    return found
+
+
+def _marked_from(pid: int, ppid_of, environ_of) -> bool:
+    """The walk: *pid* and its parents, the first marked one answers."""
+    hops = 0
     while pid > 0 and hops < _ANCESTRY_HOPS:
-        environ = _environ_of(pid)
+        environ = environ_of(pid)
         if environ and _MARKER_IN_ENVIRON_RE.search(environ):
             return True
         if pid == 1:
             break
-        pid, hops = _ppid(pid), hops + 1
+        pid, hops = ppid_of(pid), hops + 1
     return False
 
 
@@ -537,9 +573,24 @@ _STRIP_WRAPPERS = frozenset({"sudo", "command", "nohup", "time", "nice",
                              "stdbuf", "timeout", "xargs", "setsid",
                              "ionice", "chrt", "taskset", "unbuffer",
                              "builtin"})
+#: Shell words a removal may stand behind (``{ unset M; }``, ``if …; then
+#: unset M; fi``, ``! unset M``).
+_SHELL_KEYWORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif",
+                             "do", "while", "until", "fi", "done"})
+#: Programs that run a command given in their arguments (see
+#: :func:`_runner_removal`).
+_RUNNERS = frozenset({"find", "flock", "strace", "ltrace", "watch",
+                      "parallel", "script", "chroot", "unshare", "nsenter",
+                      "firejail", "git"})
+#: Of those, the ones that also take the command as one text argument.
+_TEXT_RUNNERS = frozenset({"watch", "parallel", "script", "flock"})
+#: Shells: a here-document they read is a command.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 #: The programs this rule reads, besides the wrappers.
 _STRIP_PROGRAMS = _STRIP_WRAPPERS | {"env", "unset", "export", "declare",
-                                     "typeset", "local", "readonly", "exec"}
+                                     "typeset", "local", "readonly", "exec",
+                                     "read", "printf", "mapfile", "readarray",
+                                     "setpriv", "su", "runuser"}
 _ASSIGN_WORD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
 
@@ -652,13 +703,38 @@ def _words_remove_marker(words: list) -> str:
             names = [a for a in words[i + 1:] if a[:1] not in "-+"]
             un_export = any((f.startswith("-") and "n" in f and base == "export")
                             or (f.startswith("+") and "x" in f) for f in flags)
+            nameref = any(f.startswith("-") and "n" in f for f in flags) \
+                and base != "export"
             for a in names:
                 am = _ASSIGN_WORD_RE.match(a)
                 if am and am.group(1) == ENV_MARKER and _blank_or_unknown(am.group(2)):
                     return f"{base} {ENV_MARKER}={am.group(2)}"
+                if am and nameref and am.group(2) == ENV_MARKER:
+                    return f"{base} -n {a}"
                 if un_export and _names_marker(a):
                     return f"{base} {' '.join(flags)} {a}"
+                if base == "local" and a == ENV_MARKER:
+                    return f"local {ENV_MARKER}"
             return ""
+        if base in ("read", "mapfile", "readarray"):
+            if ENV_MARKER in words[i + 1:]:
+                return f"{base} {ENV_MARKER}"
+            return ""
+        if base == "printf":
+            rest = words[i + 1:]
+            for k, a in enumerate(rest[:-1]):
+                if a == "-v" and rest[k + 1] == ENV_MARKER:
+                    return f"printf -v {ENV_MARKER}"
+            return ""
+        if base == "setpriv":
+            return "setpriv --reset-env" if "--reset-env" in words[i + 1:] else ""
+        if base in ("su", "runuser"):
+            login = {"-", "-l", "--login"} & set(words[i + 1:])
+            return f"{base} {sorted(login)[0]}" if login else ""
+        if base == "sudo" and ({"-i", "--login"} & set(words[i + 1:])):
+            return "sudo -i"
+        if base in _RUNNERS:
+            return _runner_removal(base, words[i + 1:])
         if base == "exec":
             k = i + 1
             while k < len(words) and words[k].startswith("-"):
@@ -676,11 +752,74 @@ def _words_remove_marker(words: list) -> str:
                      and not _ASSIGN_WORD_RE.match(nxt))
             i += 2 if takes else 1
             continue
-        if (base in _STRIP_WRAPPERS
+        if (base in _STRIP_WRAPPERS or w in _SHELL_KEYWORDS
                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$", w)):
             i += 1
             continue
         return ""
+    return ""
+
+
+_HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+_HERE_STRING_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:\S*/)?(?:ba|z|da|k)?sh\s+<<<\s*(['\"])(.*?)\1", re.S)
+_PIPE_TO_SHELL_RE = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b")
+
+
+def _without_file_heredocs(cmd: str) -> str:
+    """*cmd* without the bodies of here-documents that no shell reads:
+    ``cat > run.sh <<'EOF' … EOF`` writes a file, it runs nothing. A body a
+    shell reads (``bash <<EOF``, ``cat <<EOF | sh``) stays."""
+    lines = (cmd or "").split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        m = _HEREDOC_RE.search(line)
+        if not m:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].strip() != m.group(2):
+            j += 1
+        head = re.split(r"[;&|]", line[:m.start()])[-1]
+        words = [w for w in _split_words(head) if not _ASSIGN_WORD_RE.match(w)]
+        program = os.path.basename(words[0]) if words else ""
+        if program in _SHELLS or _PIPE_TO_SHELL_RE.search(line[m.end():]):
+            out.extend(lines[i + 1:j + 1])
+        else:
+            out.extend(lines[j:j + 1])            # the delimiter line only
+        i = j + 1
+    return "\n".join(out)
+
+
+def _runner_removal(base: str, rest: list) -> str:
+    """The removal in the command a runner runs: its words from the first
+    one this rule reads (``flock l env -u M …``, ``find … -exec env -u M``),
+    a ``-c`` text (``script -c '…'``), one text argument of the runners that
+    take one (``watch '…'``), or a git ``-c key=value`` whose value is a
+    command (``git -c core.pager='env -u M less' log``). Other git words --
+    a commit message -- are text, not a command."""
+    if base == "git":
+        for k, a in enumerate(rest[:-1]):
+            if a == "-c" and "=" in rest[k + 1]:
+                found = marker_removal(rest[k + 1].split("=", 1)[1].lstrip("!"))
+                if found:
+                    return found
+        return ""
+    for k, a in enumerate(rest):
+        if os.path.basename(a) in _STRIP_PROGRAMS:
+            found = _words_remove_marker(rest[k:])
+            if found:
+                return found
+        if a in ("-c", "--command") and k + 1 < len(rest):
+            found = marker_removal(rest[k + 1])
+            if found:
+                return found
+        if base in _TEXT_RUNNERS and " " in a:
+            found = marker_removal(a)
+            if found:
+                return found
     return ""
 
 
@@ -702,8 +841,15 @@ def marker_removal(cmd: str) -> Optional[str]:
     ``env -i`` / ``env -`` / ``--ignore-environment``, ``unset NAME``,
     ``NAME=`` with a blank value (as a prefix, alone, or under
     ``export``/``declare``), ``export -n`` / ``declare +x``, ``exec -c``,
-    behind the usual wrappers and in every shell body the command hands on
-    (``bash -c``, ``eval``), ANSI-C quoting (``$'...'``) decoded. A name
+    ``local``/``read``/``mapfile``/``printf -v`` of the name, a nameref to
+    it (``declare -n``), ``setpriv --reset-env``, a login shell (``sudo
+    -i``, ``su -``); behind the usual wrappers, shell keywords (``{``,
+    ``if … then``, ``!``) and the runners (``find -exec``, ``flock``,
+    ``strace``, ``watch``, ``script -c``, ``parallel``, ``git -c
+    core.pager=``); in every shell body the command hands on (``bash -c``,
+    ``eval``, a here-string or here-document a shell reads), ANSI-C quoting
+    (``$'...'``) decoded. A here-document written to a file runs nothing
+    and is not read. A name
     or value built at run time (``env -u $M``) counts: what this rule
     cannot read is not shown to keep the marker.
 
@@ -713,7 +859,11 @@ def marker_removal(cmd: str) -> Optional[str]:
     still finds the marker in that process's start environment.
     """
     from .shell_words import _GH_SEGMENT_SPLIT_RE, _with_shell_bodies
-    text = _with_shell_bodies(_ansi_c_decoded(cmd))
+    text = _with_shell_bodies(_without_file_heredocs(_ansi_c_decoded(cmd)))
+    for here in _HERE_STRING_RE.finditer(text):
+        found = marker_removal(here.group(2))
+        if found:
+            return found
     for part in _GH_SEGMENT_SPLIT_RE.split(text):
         found = _words_remove_marker(_split_words(part))
         if found:

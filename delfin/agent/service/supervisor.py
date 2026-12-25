@@ -285,24 +285,9 @@ def _same_process(pid: int, ticks: int | None) -> bool:
     return now is None or now == ticks
 
 
-def _ppid(pid: int) -> int:
-    if not LINUX:
-        import subprocess
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
-                                 capture_output=True, text=True, timeout=2)
-            return int(out.stdout.strip() or 0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return 0
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return 0
-    # The command name is in parentheses and may contain spaces.
-    try:
-        return int(stat.rsplit(")", 1)[1].split()[1])
-    except (IndexError, ValueError):
-        return 0
+# The two readers live in proc_env (standard library only), shared with
+# approval_guard.started_by_an_agent.
+from ..proc_env import environ_of as _environ_of, ppid_of as _ppid  # noqa: E402
 
 
 def _peer_pid(sock: socket.socket) -> int:
@@ -433,26 +418,6 @@ def _a_hidden_dashboard_kernel(pid: int) -> bool:
         return False
     port = str(kernel.get("voila_port") or "")
     return bool(port) and port == str(server.get("voila_port") or "")
-
-
-def _environ_of(pid: int) -> bytes | None:
-    """The environment of ``pid`` (one of the user's own processes), or
-    None when it cannot be read. Linux reads /proc; macOS asks ps, which
-    shows the environment of the user's own processes (-E)."""
-    if LINUX:
-        try:
-            return Path(f"/proc/{pid}/environ").read_bytes()
-        except OSError:
-            return None
-    import subprocess
-    try:
-        out = subprocess.run(["ps", "-wwE", "-o", "command=", "-p", str(pid)],
-                             capture_output=True, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    return out.stdout
 
 
 class WorkerFailed(Exception):
@@ -1297,7 +1262,7 @@ class Supervisor:
             # built and still connects later (a session that gets its id,
             # the service restarted).
             return not _a_dashboard_kernel(pid)
-        return peer_started_marked(pid, environ)
+        return peer_started_marked(pid, environ, _ppid, _environ_of)
 
     def client_gone(self, client: Client) -> None:
         self.clients.discard(client)
