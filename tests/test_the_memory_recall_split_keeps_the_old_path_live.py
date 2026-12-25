@@ -254,3 +254,141 @@ def test_a_partial_match_note_survives_the_relevance_floor(tmp_path):
         "the partial-match note was dropped; the relevance floor no longer "
         "admits what the ranking kept")
     assert "bread" not in out
+
+
+# ---------------------------------------------------------------------------
+# branch killers for the moved helpers: a test that fails when a decisive
+# line of the moved cluster is flipped (subject collapse, index fitting,
+# pointer filtering)
+# ---------------------------------------------------------------------------
+
+def _note(title: str, rel: str, created: int, body: str) -> tuple:
+    return (title, rel, f"---\ncreated_at: {created}\n---\n{body}\n")
+
+
+def test_same_subject_rejects_empty_and_distinct_subjects():
+    from delfin.agent import memory_selection as ms
+
+    assert ms._same_subject("x", "y") is False, (
+        "two empty subject signatures must not be called one subject")
+    assert ms._same_subject("x", "first") is False
+    assert ms._same_subject("env for the gpu partition",
+                            "env for the cpu partition") is False, (
+        "a title word outside the recency list names a different subject")
+    assert ms._same_subject("The old environment of this project",
+                            "The environment of this project today") is True, (
+        "a recency word does not make a different subject")
+
+
+def test_the_collapse_returns_the_single_entry_list_as_it_came():
+    from delfin.agent import memory_selection as ms
+
+    one = [_note("Only note", "only.md", 100, "fact one")]
+    out, _tokens = ms._drop_superseded_subjects(one)
+    assert out is one, "a one-entry list must take the short-circuit"
+
+
+def test_two_notes_on_one_subject_collapse_to_the_newest_with_a_note():
+    from delfin.agent import memory_selection as ms
+
+    old = _note("The repeats rule old", "old.md", 100, "run tests twice")
+    new = _note("The repeats rule", "new.md", 200, "run tests three times")
+    out, tokens = ms._drop_superseded_subjects([old, new])
+    assert len(out) == 1, "one subject must collapse to one shown note"
+    assert out[0][1] == "new.md"
+    assert "older note on this subject" in out[0][2]
+    assert "share a timestamp" not in out[0][2]
+    assert "run tests twice" not in out[0][2]
+    assert sorted(tokens) == ["new.md"]
+
+
+def test_two_unrelated_notes_are_returned_untouched():
+    from delfin.agent import memory_selection as ms
+
+    u1 = _note("Alpha topic", "alpha.md", 100, "value alpha")
+    u2 = _note("Beta topic", "beta.md", 100, "value beta")
+    out, _tokens = ms._drop_superseded_subjects([u1, u2])
+    assert out == [u1, u2], (
+        "a singleton group must be passed through without a rewrite")
+
+
+def test_tied_timestamps_show_both_notes_and_say_so():
+    from delfin.agent import memory_selection as ms
+
+    t1 = _note("Tie note", "tie1.md", 100, "value one")
+    t2 = _note("Tie note", "tie2.md", 100, "value two")
+    out, _tokens = ms._drop_superseded_subjects([t1, t2])
+    assert len(out) == 2
+    assert "share a timestamp" in out[0][2]
+    assert "see also tie2.md" in out[0][2]
+
+
+def test_fit_memory_index_returns_the_chunk_untouched_under_the_allowance():
+    from delfin.agent import memory_selection as ms
+
+    chunk = "# Project Memory\n## feedback\n- [A](a.md)"
+    assert ms._fit_memory_index(chunk, ["a.md"], len(chunk)) == chunk
+    assert ms._fit_memory_index(chunk, ["a.md"], 10000) == chunk
+    assert ms._fit_memory_index(chunk, ["a.md"], 0) == chunk
+
+
+def test_fit_memory_index_trims_in_ranked_order_with_one_count_line():
+    from delfin.agent import memory_selection as ms
+
+    label = "# Project Memory"
+    a = "- [A](a.md)"
+    b = "- [B](b.md)"
+    chunk = f"{label}\n{a}\n{b}"
+    allow = len(label) + 1 + len(b)
+    assert ms._fit_memory_index(chunk, ["b.md", "a.md"], allow) == (
+        f"{label}\n{b}\n... and 1 more memories, not listed here \u2014 "
+        "ask about a subject to have its memory recalled")
+
+
+def test_fit_memory_index_drops_an_old_count_line_and_omits_zero_hidden():
+    from delfin.agent import memory_selection as ms
+
+    label = "# Project Memory"
+    a = "- [A](a.md)"
+    count = ("... and 9 more memories, not listed here \u2014 "
+             "ask about a subject to have its memory recalled")
+    chunk = f"{label}\n{a}\n{count}"
+    allow = len(label) + 1 + len(a)
+    assert ms._fit_memory_index(chunk, ["a.md"], allow) == f"{label}\n{a}", (
+        "an earlier count line and a zero-hidden line must not appear")
+
+
+def test_fit_memory_index_keeps_a_fact_typed_straight_into_the_index():
+    from delfin.agent import memory_selection as ms
+
+    label = "# Project Memory"
+    a = "- [A](a.md)"
+    b = "- [B](b.md)"
+    count = ("... and 9 more memories, not listed here \u2014 "
+             "ask about a subject to have its memory recalled")
+    chunk = (f"{label}\n## feedback\nremember to drink water\n{count}\n"
+             f"{a}\n{b}")
+    allow = len(label) + 1 + len(a)
+    assert ms._fit_memory_index(chunk, ["a.md", "b.md"], allow) == (
+        f"{label}\n... and 3 more memories, not listed here \u2014 "
+        "ask about a subject to have its memory recalled"), (
+        "the heading is structure; the typed fact and both pointers count")
+
+
+def test_filter_memory_index_leaves_the_chunk_alone_when_nothing_was_dropped():
+    from delfin.agent import memory_selection as ms
+
+    chunk = "# Project Memory\n- [Keep](keep.md)\n- [Withheld](withheld.md)\n"
+    assert ms._filter_memory_index(chunk, ["keep.md"], dropped=0) == chunk
+
+
+def test_filter_memory_index_drops_withheld_pointers_and_names_the_count():
+    from delfin.agent import memory_selection as ms
+
+    chunk = ("# Project Memory\n## feedback\n- [Keep](keep.md)\n"
+             "- [Withheld](withheld.md)\nnote typed by hand")
+    out = ms._filter_memory_index(chunk, ["keep.md"], dropped=1)
+    assert "withheld.md" not in out
+    assert out == ("# Project Memory\n## feedback\n- [Keep](keep.md)\n"
+                   "note typed by hand\n... and 1 more memories, not listed "
+                   "here \u2014 ask about a subject to have its memory recalled")
