@@ -15,7 +15,7 @@ With the tracked scratch docs the full diff is 8 files, +2158/−410.
 | (a) cluster map + tiling proof | committed `scratch/SPLITPLAN.md`, `scratch/EXISTING.md`, `scratch/tile_check.py` | `8e66b1748` | 19 clusters tile lines 1–3607 exactly; proof against origin/main text (`tiling: every line in exactly one cluster: True`) |
 | (b) best leaf C05 → new module | moved 19 top-level helpers (411 lines, 409 unit lines) to `delfin/agent/memory_selection.py` via the repo's `tools/split_extract.py` | `63e147eed` | largest leaf, no patched name, no back-edge; re-exported in `prompt_loader` |
 | ratchet row | `module 3607` → `module 3220` for `prompt_loader.py` | `63e147eed` | new module 426 lines < 1500, no row |
-| identity / patch-bite / prompt golden test | `tests/test_the_memory_recall_split_keeps_the_old_path_live.py` (7 tests) | `64e7b079e`, `1a42924e6` | red on origin/main for the named reason |
+| identity / patch-bite / prompt golden test | `tests/test_the_memory_recall_split_keeps_the_old_path_live.py` (18 tests: 7 original + 11 branch killers for the moved helpers) | `64e7b079e`, `1a42924e6`, `9293b2b82` | red on origin/main for the named reason; the 3 controls pass on both |
 | memory-bearing prompt golden | `tests/fixtures/prompt_surface_memory/memory_prompt.txt`, rendered from the origin/main tree | `64e7b079e` | the 4 `prompt_surface` goldens render an EMPTY memory store; C05 feeds memory recall only when a store has notes |
 | tiling script base fix | reads `git show origin/main:delfin/agent/prompt_loader.py` | `2172fd3ad` | after the move the working tree no longer holds the 3607 lines the map tiles |
 
@@ -95,17 +95,31 @@ same name set: True
 
 **(4) identity test** — `tests/test_the_memory_recall_split_keeps_the_old_path_live.py`:
 `test_the_old_path_and_the_new_module_are_one_object` asserts `old is new` for
-all 19 names.  Branch: `7 passed`.  In the `git archive origin/main` copy
-(`scratch/base_main`):
+all 19 names.  Branch: `18 passed` (whole file).  In the `git archive
+origin/main` copy (`scratch/base_main`), with the branch test file copied in:
 ```
 $ cd scratch/base_main && PYTHONPATH=. python3 -m pytest tests/test_the_memory_recall_split_keeps_the_old_path_live.py -q
-4 failed, 3 passed
-FAILED ...::test_the_recall_helpers_now_live_in_their_own_module   (ModuleNotFoundError: No module named 'delfin.agent.memory_selection')
+15 failed, 3 passed
+FAILED ...::test_the_recall_helpers_now_live_in_their_own_module   (ImportError: cannot import name 'memory_selection')
 FAILED ...::test_the_old_path_and_the_new_module_are_one_object
 FAILED ...::test_the_new_module_imports_alone_and_not_back_from_prompt_loader
 FAILED ...::test_the_memory_bearing_prompt_matches_the_golden_rendered_on_main   (fixture missing)
+FAILED ...::test_same_subject_rejects_empty_and_distinct_subjects        (same ImportError)
+FAILED ...::test_the_collapse_returns_the_single_entry_list_as_it_came   (same ImportError)
+FAILED ...::test_two_notes_on_one_subject_collapse_to_the_newest_with_a_note
+FAILED ...::test_two_unrelated_notes_are_returned_untouched
+FAILED ...::test_tied_timestamps_show_both_notes_and_say_so
+FAILED ...::test_fit_memory_index_returns_the_chunk_untouched_under_the_allowance
+FAILED ...::test_fit_memory_index_trims_in_ranked_order_with_one_count_line
+FAILED ...::test_fit_memory_index_drops_an_old_count_line_and_omits_zero_hidden
+FAILED ...::test_fit_memory_index_keeps_a_fact_typed_straight_into_the_index
+FAILED ...::test_filter_memory_index_leaves_the_chunk_alone_when_nothing_was_dropped
+FAILED ...::test_filter_memory_index_drops_withheld_pointers_and_names_the_count
 ```
-The 3 that pass on both are the controls (see below).
+The 3 that pass on both are the controls (`test_a_patch_on_the_old_path_bites_the_recall_chain`,
+`test_the_golden_really_exercises_the_moved_collapse`,
+`test_a_partial_match_note_survives_the_relevance_floor`); the mutation proof
+stands in for them (`mutation_proof.judge` above).
 
 **(5) no patch is lost** — no test patches any C05 name (scan above), so no
 patch had to move.  The moved caller still resolves through the old module at
@@ -164,25 +178,59 @@ sets TZ=UTC), and the same bytes with the child cwd in a tmp dir
 (`grep -nE "/home/|/tmp/|/Users/|qmchem|hmaximilian"` on the fixture: no
 output).
 
-## Mutation proof (3 mutants, all killed)
+## Mutation proof (the land check's own 24 mutants, all killed)
 
-`scratch/mutants.py` copies the tree to a throwaway dir under `scratch/`
-(control: `rc 0` unmutated) and mutates one line at a time:
+The land check draws one mutant per decisive line the bundle adds
+(`delfin.agent.swarm.landcheck.mutants`): 24 on
+`delfin/agent/memory_selection.py`.  Each was applied to the working tree
+one at a time and the added test file run against it (control: `rc 0`
+unmutated):
+```
+$ PYTHONPATH=. python3 scratch/mut24.py
+24 mutants
+control rc 0
+KILLED delfin/agent/memory_selection.py:128 negate_condition ...
+...
+killed=24 survived=0
+```
+The same set judged by the land check's own proof function:
+```
+judge: {'stands': True, 'applicable': True, 'why': '', 'applied': 24,
+        'killed': 24, 'survived': 0, 'blocking_survived': 0,
+        'on_changed_lines': 24, 'min_mutants': 3}
+red_on_base: mutation_proof
+```
+(History: the first round had 11 of these 24 surviving — the golden alone did
+not exercise the subject-collapse short-circuits, the index-fitting branches
+or the pointer filter.  Per the rules I added branch tests for each
+(`test_same_subject_rejects_empty_and_distinct_subjects`,
+`test_the_collapse_returns_the_single_entry_list_as_it_came`,
+`test_two_notes_on_one_subject_collapse_to_the_newest_with_a_note`,
+`test_two_unrelated_notes_are_returned_untouched`,
+`test_tied_timestamps_show_both_notes_and_say_so`,
+`test_fit_memory_index_returns_the_chunk_untouched_under_the_allowance`,
+`test_fit_memory_index_trims_in_ranked_order_with_one_count_line`,
+`test_fit_memory_index_drops_an_old_count_line_and_omits_zero_hidden`,
+`test_fit_memory_index_keeps_a_fact_typed_straight_into_the_index`,
+`test_filter_memory_index_leaves_the_chunk_alone_when_nothing_was_dropped`,
+`test_filter_memory_index_drops_withheld_pointers_and_names_the_count`)
+and re-ran all 24: 24 killed, 0 survived.  The 105 mutants drawn on the
+scratch proof scripts were spurious: `landcheck.product_files` treats any
+changed `.py` outside `tests/` as product code, so the scratch scripts were
+untracked in commit `21bef3045` and remain on disk.)
+
+Three hand-made mutants beyond the generated set, all killed:
 ```
 M1 drop re-export of _filter_memory_index    rc=1 KILLED  (test_the_recall_helpers_now_live_in_their_own_module)
 M2 swap _RELATIVE_RELEVANCE_FLOOR 0.1 -> 0.9 rc=1 KILLED  (test_a_partial_match_note_survives_the_relevance_floor)
 M3 change _supersede_note returned value     rc=1 KILLED  (test_the_memory_bearing_prompt_matches_the_golden_rendered_on_main)
 ```
-M2 first SURVIVED the generated golden (the floor is used by ranking in
-`_gather_memory_entries`, and the golden's two notes were not pushed across
-the floor).  Per the rules I added a test for it — the floor control — and it
-is now killed.  This is recorded honestly: the survivor changed the test set.
 
 ## Suites run (serially, file by file; not the full suite in the cage)
 
 | suite | result |
 |---|---|
-| `tests/test_the_memory_recall_split_keeps_the_old_path_live.py` | 7 passed |
+| `tests/test_the_memory_recall_split_keeps_the_old_path_live.py` | 18 passed |
 | `tests/test_the_built_prompt_surface_is_pinned_byte_for_byte.py` | 12 passed |
 | `tests/test_no_agent_module_grows_past_its_budget.py` | 14 passed |
 | `tests/test_agent_prompt_loader.py` | 69 passed |
