@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "identity-smoke-NOT-a-scientific-benchmark",
+  "source": "Identical H2 geometries: exact zero difference by identity. Tests plumbing only; provides no evidence of accuracy.",
+  "species": {
+    "h2_a": {"atoms": [["H", 0, 0, 0], ["H", 0, 0, 0.74]], "charge": 0, "spin": 0},
+    "h2_b": {"atoms": [["H", 0, 0, 0], ["H", 0, 0, 0.74]], "charge": 0, "spin": 0}
+  },
+  "reactions": [
+    {"id": "identity", "subset": "smoke", "split": "validation", "stoichiometry": {"h2_a": -1, "h2_b": 1}, "reference_kcal_mol": 0}
+  ]
+}

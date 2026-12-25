@@ -1,0 +1,57 @@
+spec_version: 1
+goal: >-
+  Extend DELFIN's method-development foundation for a fast, accurate, compact
+  XC functional. Deliver interfaces and validation evidence, not a claimed
+  new functional or a large optimization campaign.
+limits:
+  max_sessions: 6
+packages:
+  - name: xc-data
+    owned:
+      - delfin/xcfit/datasets/**
+      - tests/xcfit_data/**
+    roles:
+      builder: true
+      reviewer: true
+    permission_mode: acceptEdits
+    task: >-
+      Build a versioned real-data import extension against schema.py and
+      trials.prepare_request without changing either shared contract. Record
+      source, units, charge/spin, overlap audits, train/validation/test groups,
+      and baseline reproduction fixtures. Candidate authors receive only a
+      selected development snapshot. Never invent references or score failed
+      rows as successful. Deliver tests and a proposal for integration through
+      xc_evaluate; do not start a search or modify the evaluator/benchmark.
+  - name: xc-forms
+    owned:
+      - delfin/xcfit/families/**
+      - tests/xcfit_forms/**
+    roles:
+      builder: true
+      reviewer: true
+    permission_mode: acceptEdits
+    task: >-
+      Extend the reviewed Family plugin contract under delfin/xcfit/families
+      for compact semilocal functional families. Keep candidate identity separate from display name,
+      proposer and evaluator identity. Include required descriptors, units,
+      exact constraints, derivative orders, spin support and expression cost.
+      Start with the existing PBE reproduction as control. Deliver a bounded
+      extension and tests; no unrestricted eval, no claimed new chemistry,
+      no editing shared schema.py or measurement rules. An integrator owns
+      registering the extension after both contracts agree.
+  - name: xc-validation
+    owned:
+      - tests/xcfit_validation/**
+      - docs/xcfit_validation/**
+    roles:
+      builder: true
+      reviewer: true
+    permission_mode: acceptEdits
+    task: >-
+      Establish independent acceptance for the native xc_development_trial
+      application: baseline parity, finite-difference derivatives, spin and
+      vacuum limits, grid/SCF stability, interrupted runs, duplicate dispatch
+      and repeat timing, parallel resource admission and process-tree cleanup. Pre-register numerical thresholds with provenance.
+      Separate formula evaluation from total SCF runtime and first-call JIT.
+      Report all failures and unsupported cases. Tests and evidence only;
+      do not change functional forms or thresholds to obtain better scores.

@@ -855,6 +855,7 @@ delfin/
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
   ml_train/                # build, train and evaluate chemistry models
   ontology/                # typed, domain-neutral core (units, PROV, rules) + domain packs
+  xcfit/                   # XC functional discovery: versioned benchmarks, PySCF/JAX runs, scoring
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries

@@ -475,7 +475,7 @@ def test_the_counts_still_match_what_was_measured():
     # up, ``office_ops`` maps no workspace and every attempt would have ended
     # "setup script could not run" (measured, not assumed).
     assert counts == {"office": 33, "office_solo": 12, "behavior": 18,
-                      "generic_project": 24, "science": 63,
+                      "generic_project": 24, "science": 64,
                       "chemistry": 33, "generalist": 26, "other": 108}, counts
 
 
