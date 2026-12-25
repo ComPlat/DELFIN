@@ -25,6 +25,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 
+from . import managed_policy as _managed_policy
 from . import safe_git
 from pathlib import Path
 
@@ -47,9 +48,9 @@ _EPHEMERAL_ROOTS: frozenset[str] = frozenset({
     "/tmp", "/var/tmp", "/dev/shm",
 })
 
-_VALID_MODES: frozenset[str] = frozenset({
-    "plan", "default", "acceptEdits", "bypassPermissions",
-})
+# The permission-mode vocabulary has one home (managed_policy.MODES); a
+# copy here once dropped a saved diff_approval at every start.
+_VALID_MODES: frozenset[str] = frozenset(_managed_policy.MODES)
 
 # What a session starts in when neither --permission-mode nor a settings
 # default_mode names a posture, and what a refused bypass falls back to.

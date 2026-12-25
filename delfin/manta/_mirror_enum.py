@@ -70,6 +70,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from delfin.manta._coord_angle_corrector import _format_xyz, _parse_xyz
+from delfin.crystaltables import table as _ct_table  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 
@@ -246,6 +247,11 @@ def _hat_stereozentrum(xyz) -> Optional[bool]:
         return None
 
 
+
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml):
+# swappable, CSD-legacy provenance; identity without an override.
+_MIRROR_DUP_DEFAULT = _ct_table("_mirror_enum.DELFIN_MIRROR_PER_ISOMER_DUP", 0.40,
+    generator=None, source="CSD-legacy", what="per-isomer duplicate RMSD threshold (A)")
 def expand_results(results):
     """ADDITIVE: appends to each frame its mirror image.  Originals stay untouched.
 
@@ -371,7 +377,7 @@ def expand_results(results):
     # valley between redetermination and conformer modes of 12 417 CSD refcode-family pairs) of a frame
     # already present.  Everything else (stereo gate, quality gate, cap) unchanged.  Off -> byte-identical.
     _per_iso = _einer and _env_int("DELFIN_MIRROR_PER_ISOMER", 0) == 1
-    _dup_thr = _env_float("DELFIN_MIRROR_PER_ISOMER_DUP", 0.40)
+    _dup_thr = _env_float("DELFIN_MIRROR_PER_ISOMER_DUP", _MIRROR_DUP_DEFAULT)
     _roots_done = set()
     _roots_present = set()
     if _per_iso:

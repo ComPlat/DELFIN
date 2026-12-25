@@ -38,6 +38,40 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_measure_parsers(wsub) -> None:
+    """The ``wave measure`` and ``wave gaming`` verbs, one function for both
+    so configure_parser spends two lines, not twenty (the pattern of
+    _add_recall_parser). Both are read-only views over what the tick already
+    recorded; measure stores its own table in the waves root."""
+    w = wsub.add_parser(
+        "measure", help="The one measured table: yield, gaming, escapes per model and role",
+        description="delfin/agent/swarm/measurement.py: first-pass yield per role "
+                    "and model (the tick's events), gaming counts (the friction "
+                    "ledger and members' scratch/PR.md), escapes (land/<run> PRs "
+                    "a review record sent to REWORK), outcomes and cost — one "
+                    "table, written to <waves_root>/measurements.json; the same "
+                    "yield is read at compose time: a model below the yield "
+                    "floor is refused its role by name.")
+    w.add_argument("runs", nargs="*", metavar="RUN",
+                   help="Limit the population to these runs (default: runs with "
+                        "events in the last 7 days)")
+    w.add_argument("--json", action="store_true", help="Print the table as JSON")
+    w = wsub.add_parser(
+        "gaming", help="Rule-avoidance patterns per run, member, model and provider",
+        description="delfin/agent/swarm/gaming.py: marker stripping, encoded "
+                    "report blobs, added skip markers, || true on test commands, "
+                    "unexplained timeout raises, gate-fixture edits — counted from "
+                    "the ONE member-log parser into the friction ledger the tick "
+                    "keeps, an encoded scratch/PR.md read from disk, plus the "
+                    "gate's own denial codes per member. Counts "
+                    "for a person to read; this verb refuses nothing.")
+    w.add_argument("runs", nargs="*", metavar="RUN",
+                   help="Limit the population to these runs (default: the whole ledger)")
+    w.add_argument("--since", type=float, default=None, metavar="EPOCH",
+                   help="Count only ledger lines stamped at or after this time")
+    w.add_argument("--json", action="store_true", help="Print the report as JSON")
+
+
 def _add_recall_parser(wsub) -> None:
     """The ``wave recall`` verb: one subparser, kept out of configure_parser
     so the parser table stays inside its size budget."""
@@ -353,6 +387,7 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    _add_measure_parsers(wsub)
     _add_recall_parser(wsub)
     _add_approve_parser(wsub)
     w = wsub.add_parser("land-test",
@@ -734,6 +769,18 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "measure":
+        from .swarm import measurement
+        return measurement.main([*(args.runs or []),
+                                 *(["--json"] if args.json else [])])
+    elif verb == "gaming":
+        from .swarm import gaming
+        got, cov = gaming.rows(args.runs or None, since=args.since)
+        rep = gaming.report(got, runs=args.runs or None, since=args.since,
+                            coverage=cov)
+        print(json.dumps(rep, indent=1, default=str) if args.json
+              else gaming.format_report(rep))
+        return 0
     elif verb == "capacity":
         out = M.h_capacity()
     elif verb == "guard":

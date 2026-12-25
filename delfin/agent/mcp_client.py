@@ -666,8 +666,8 @@ class MCPServer:
             # variables, an object sets values with ${NAME} from the parent.
             from .api_client import _configured_child_env
             env = _configured_child_env(self.env or {})
-            if self.inject:
-                from . import mcp_credentials
+            from . import mcp_credentials
+            if mcp_credentials.declares(self.inject):
                 refusal = mcp_credentials.hold(self, env)
                 if refusal:
                     self.last_error, self.proc = refusal, None
@@ -1316,7 +1316,10 @@ def _server_from_config(name: str, cfg: dict,
         command=str(cfg.get("command", "")),
         args=list(cfg.get("args", []) or []),
         env=_env_spec(cfg.get("env")),
-        inject=cfg.get("inject") or {},
+        # Written as it stands, not coerced: a malformed declaration has
+        # to reach mcp_credentials.hold, which refuses it by name. Coercing
+        # it to {} here read "inject": [] as "no credentials".
+        inject=cfg.get("inject", {}),
         # Only stdio. An HTTP server runs somewhere DELFIN cannot build a
         # namespace around, so accepting roots there would be a promise
         # made by a field nobody enforces.

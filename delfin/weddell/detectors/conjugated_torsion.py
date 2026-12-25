@@ -60,6 +60,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402  (shared universal XYZ parser)
+from delfin.crystaltables import table  # noqa: E402  (the register: crystal-derived constants, swappable)
 
 
 # --- covalent radii (whole periodic table) ------------------------------------------------------
@@ -85,15 +86,15 @@ _METALS = frozenset((
 
 # DOUBLE-bond upper cutoffs (A): a centre-neighbour bond <= this is a clear DOUBLE (used to read
 # C=O / C=N / C=C / N=O off the geometry; length is invariant under twisting, angles are not).
-_DOUBLE_CUT = {
+_DOUBLE_CUT = table("conjugated_torsion._DOUBLE_CUT", pair_keys="sorted", default={
     ("C", "O"): 1.29, ("C", "N"): 1.35, ("C", "C"): 1.40, ("C", "S"): 1.68,
     ("N", "O"): 1.32, ("N", "N"): 1.32, ("C", "Se"): 1.80,
-}
+}, source="CSD-legacy", what="double-bond upper cutoffs reading the geometry (conjugated_torsion)")
 # CONJUGATED/aromatic upper cutoffs (A): <= this = pi character (aromatic OR conjugated single).
-_CONJ_CUT = {
+_CONJ_CUT = table("conjugated_torsion._CONJ_CUT", pair_keys="sorted", default={
     ("C", "C"): 1.49, ("C", "N"): 1.45, ("C", "O"): 1.40, ("C", "S"): 1.78,
     ("N", "N"): 1.42, ("N", "O"): 1.42, ("B", "N"): 1.50,
-}
+}, source="CSD-legacy", what="conjugated/aromatic upper cutoffs: pi character (conjugated_torsion)")
 
 # ---- CALIBRATED per-type planar windows (deg, p99.9 of the clean reference corpus) ---------------
 # p99.9 of the twist distribution measured over 40,000 random clean CCDC structures.  p99.9 (NOT
@@ -104,7 +105,7 @@ _CONJ_CUT = {
 # barrier / metal coordination) -> a WIDE window (~86-90 deg) so real twists stay silent and only a
 # near-perpendicular build fires (build-vs-crystal for those is the CCDC-ANCHORED axis's job, not
 # this universal VSEPR-style instrument).  Re-derive: `python conjugated_torsion.py <dir> --calibrate`.
-_TYPE_THR: Dict[str, float] = {
+_TYPE_THR: Dict[str, float] = table("conjugated_torsion._TYPE_THR", default={
     "amide": 48.4,          # n=2844   (p50 3.4, p99 29.0, max 63.7)   STIFF -> tight, valuable
     "ester": 48.7,          # n=2052   (p50 3.0, p99 18.5, max 88.6)   STIFF -> tight, valuable
     "amidinate": 86.1,      # n=9056   (p50 2.5, p99 55.5, max 89.3)   metal-coordinated -> wide
@@ -112,8 +113,9 @@ _TYPE_THR: Dict[str, float] = {
     "aryl_nitro": 87.2,     # n=1159   (p50 8.2, p99 80.3, max 88.3)   ortho strain twists -> wide
     "aryl_carboxyl": 89.8,  # n=12371  (p50 9.7, p99 86.8, max 90.0)   benzoate COO rotates -> wide
     "biaryl": 90.0,         # n=17937  (p50 20.9, p99 89.0, max 90.0)  freely twists -> silent (defers)
-}
-_DEFAULT_THR = 89.0
+}, source="CSD-legacy", what="per-type planar windows, p99.9 of the clean reference corpus (conjugated_torsion --calibrate)")
+_DEFAULT_THR = table("conjugated_torsion._DEFAULT_THR", default=89.0, source="CSD-legacy",
+                     what="planar window for a type the table lacks (conjugated_torsion)")
 
 # ---- GROUP-FREE REPLACEMENT for _TYPE_THR (env DELFIN_EYE_TORSION_LAW, default OFF) --------------
 # _TYPE_THR above is a table of CHEMICAL GROUP NAMES.  Measured against 9,854,931 crystal torsions in
@@ -161,18 +163,21 @@ _SP2_SUM_MIN = 348.0   # sum of the 3 neighbour angles >= this => planar-enough 
 # shorter carries partial double-bond (conjugation) character; a LONGER bond is a saturated sp3 donor
 # (an aliphatic amine C-N ~1.47, an ether C-O ~1.43 in a saturated chain) and is NOT planar-preferring
 # -> the saturated-part guard ("not fully conjugated, has saturated parts") is enforced by LENGTH.
-_DONOR_CONJ_MAX = {("C", "N"): 1.45, ("C", "O"): 1.44, ("C", "S"): 1.82, ("C", "Se"): 1.95}
-_FOLD_MIN = 12.0        # folds below this are thermal/packing noise -> never flagged (both sides)
+_DONOR_CONJ_MAX = table("conjugated_torsion._DONOR_CONJ_MAX", pair_keys="sorted", default={("C", "N"): 1.45, ("C", "O"): 1.44, ("C", "S"): 1.82, ("C", "Se"): 1.95}, source="CSD-legacy",
+                        what="donor conjugation length upper bounds: partial double character (conjugated_torsion)")
+_FOLD_MIN = table("conjugated_torsion._FOLD_MIN", default=12.0, source="CSD-legacy",
+                  what="folds below this are thermal/packing noise -> never flagged (conjugated_torsion)")        # folds below this are thermal/packing noise -> never flagged (both sides)
 
 # CRYSTAL-ANCHORED |build_fold - crystal_fold| tolerance per type (deg, p99.9 clean-crystal crystal-vs-self
 # spread + build thermal spread).  A build fold that differs from the crystal's OWN fold for the SAME
 # conjugated bond by more than this is over-twisted (or over-planarised) vs the ground truth.
-_PLANAR_DELTA_TOL = {
+_PLANAR_DELTA_TOL = table("conjugated_torsion._PLANAR_DELTA_TOL", default={
     "arylamine": 33.0, "aryl_ether": 33.0, "aryl_thioether": 38.0,
     "biaryl": 28.0, "enone": 30.0, "amide": 28.0, "ester": 28.0,
     "aryl_carboxyl": 32.0, "amidinate": 32.0, "aryl_nitro": 32.0, "conj": 30.0,
-}
-_PLANAR_DELTA_DEFAULT = 32.0
+}, source="CSD-legacy", what="crystal-anchored |build_fold - crystal_fold| tolerance per type (conjugated_torsion --calibrate-planar)")
+_PLANAR_DELTA_DEFAULT = table("conjugated_torsion._PLANAR_DELTA_DEFAULT", default=32.0, source="CSD-legacy",
+                              what="delta tolerance for a type the table lacks (conjugated_torsion)")
 
 # SMOOTHNESS-LAW (no-crystal fallback): a conjugated pi system may BOW/BEND smoothly (real crystals do
 # — bowed aromatics, butterfly ligands) but a genuine build defect is a SHARP LOCAL KINK: one bond
@@ -186,12 +191,13 @@ _PLANAR_DELTA_DEFAULT = 32.0
 # fires a NEAR-PERPENDICULAR reference-free kink; the build-vs-crystal DEFECT for these is the crystal-
 # anchored delta's job (the amine and hydrazone cases fire there).  The STIFF types (amide 48, ester 23, aryl_nitro 48)
 # keep a tight window -> a reference-free omega/nitro kink fires even with no crystal.
-_JAG_TOL = {
+_JAG_TOL = table("conjugated_torsion._JAG_TOL", default={
     "arylamine": 87.9, "aryl_ether": 86.2, "aryl_thioether": 88.5,
     "biaryl": 88.5, "enone": 84.7, "amide": 47.6, "ester": 22.9,
     "aryl_carboxyl": 87.4, "amidinate": 86.1, "aryl_nitro": 47.8, "conj": 88.3,
-}
-_JAG_DEFAULT = 88.0
+}, source="CSD-legacy", what="per-type smoothness-jag p99.9 windows (conjugated_torsion --calibrate-planar)")
+_JAG_DEFAULT = table("conjugated_torsion._JAG_DEFAULT", default=88.0, source="CSD-legacy",
+                     what="jag window for a type the table lacks (conjugated_torsion)")
 
 
 def _key(a: str, b: str) -> Tuple[str, str]:
@@ -367,7 +373,8 @@ class _Mol:
 # genuinely-conjugated regime: a LONG single bond (an sp3 amine C-N 1.47, an ether C-O 1.43) is
 # NOT a planar-preferring conjugation axis and must be excluded (clean-CCDC: long-single C-N to an
 # sp3 amine on a urea/amidinate carbon was the entire amide near-90 tail).
-_CONJ_AXIS_MAX = {("C", "N"): 1.42, ("C", "O"): 1.40, ("C", "C"): 1.49, ("N", "N"): 1.40}
+_CONJ_AXIS_MAX = table("conjugated_torsion._CONJ_AXIS_MAX", pair_keys="sorted", default={("C", "N"): 1.42, ("C", "O"): 1.40, ("C", "C"): 1.49, ("N", "N"): 1.40}, source="CSD-legacy",
+                       what="conjugated-axis gate: a long single bond is NOT planar-preferring (conjugated_torsion)")
 
 
 def _conj_axis_ok(a: str, b: str, d: float) -> bool:
@@ -604,11 +611,12 @@ def _generic_conj(mol: "_Mol", i: int, j: int) -> Optional[str]:
 # crystal the riding-model H follows the sp2 heavy geometry so p99.9 absorbs the residual placement
 # noise.  Windows = p99.9 of pz_off over clean crystals, re-derive with `--calibrate-pz <dir>`.
 # =================================================================================================
-_PZ_TOL: Dict[str, float] = {   # PLACEHOLDER (default-OFF) — replace from --calibrate-pz p99.9
+_PZ_TOL: Dict[str, float] = table("conjugated_torsion._PZ_TOL", default={   # PLACEHOLDER (default-OFF) — replace from --calibrate-pz p99.9
     "amide_n": 40.0, "arylamine": 50.0, "aryl_ether": 50.0, "aryl_thioether": 55.0,
     "biaryl": 82.0, "bridge": 60.0,
-}
-_PZ_DEFAULT = 60.0
+}, source="CSD-legacy", what="SMILES-asserted pz-alignment windows, p99.9 of pz_off (conjugated_torsion --calibrate-pz)")
+_PZ_DEFAULT = table("conjugated_torsion._PZ_DEFAULT", default=60.0, source="CSD-legacy",
+                    what="pz window for an environment the table lacks (conjugated_torsion)")
 
 
 def _pz_env(mol: "_Mol", i: int, j: int) -> Optional[str]:

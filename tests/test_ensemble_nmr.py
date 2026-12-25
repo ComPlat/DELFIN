@@ -19,7 +19,8 @@ def test_xyz_body_to_coord_text_converts_to_turbomole_coord():
     )
     assert coord_text.startswith("$coord\n")
     assert "  h" in coord_text
-    assert "1.88972599" in coord_text
+    # 1 A over the CODATA 2018 a_0 (delfin.common.units), not 1 / 0.529177249
+    assert "1.88972612" in coord_text
     assert coord_text.rstrip().endswith("$end")
 
 

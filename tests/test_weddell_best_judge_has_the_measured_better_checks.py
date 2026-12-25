@@ -1,11 +1,12 @@
 """The best WEDDELL judge is the paper's judge plus the checks measured better since.
 
 ``best_2026_12`` (delfin/weddell/configs/best_2026_12.env) is ``paper_2026`` and
-exactly five switches more: the d-electron count against the CN4 polyhedron
+exactly six switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
-(``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do not
-depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``) and the stereo check
+(``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do not
+depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), the readings a chemist
+makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``) and the stereo check
 reading the frame through its bond graph (``WEDDELL_STEREO_GRAPHMAP``).
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
 tool run it.  The two checks measured NOT better stay out of it.  The package
@@ -20,7 +21,7 @@ from delfin.common import weddell_judge as wj
 
 _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
-          "WEDDELL_STEREO_GRAPHMAP": "1"}
+          "WEDDELL2_FALSEALARM2": "1", "WEDDELL_STEREO_GRAPHMAP": "1"}
 
 
 def test_best_config_names_best_2026_12():
@@ -55,6 +56,8 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
         import delfin.manta._bond_decollapse as bd
         assert not bd._bond_graph_memo_on()
         assert os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") != "1"
+        from delfin.weddell.detectors import falsealarm2 as FA2
+        assert not FA2.fa2_on()
         from delfin.weddell.detectors import stereo_consistency as SC
         assert not SC.stereo_graphmap_enabled()
     finally:

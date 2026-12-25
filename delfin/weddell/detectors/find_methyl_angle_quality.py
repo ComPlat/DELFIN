@@ -51,6 +51,7 @@ except Exception:  # pragma: no cover
     Chem = None
 
 from delfin.weddell import _config
+from delfin.crystaltables import table
 
 
 def parse_xyz_frames(path: Path):
@@ -143,7 +144,14 @@ def _graph_methyl_frames(atoms, coords, smiles):
     return out or None
 
 
-def detect_broken_methyls(atoms, coords, *, smiles=None, ch_max=1.30, angle_tolerance=25.0):  # was 15.0 -- re-calibrated
+angle_tolerance = table("find_methyl_angle_quality.angle_tolerance", default=25.0,
+                   generator={"cod": "delfin.weddell.detectors.find_methyl_angle_quality",
+                              "csd": None},
+                   source="CSD-legacy",
+                   what="H-C-H deviation from 109.5 that fires a broken methyl (deg; p99.9=21.8, p99.99=36.9 on 25k clean crystals)")
+
+
+def detect_broken_methyls(atoms, coords, *, smiles=None, ch_max=1.30, angle_tolerance=angle_tolerance):  # was 15.0 -- re-calibrated
     # to p99.9=21.8 / p99.99=36.9 on 25k clean crystals: XRD riding-H gives uneven C-H 0.9-1.15A -> 15-23deg HCH
     # deviations that are refinement NOISE, not chemical collapse.  15deg fired 0.37% of files; 25deg = 0.047%.
     # A genuine methyl collapse (>30deg) still fires (FP audit 2026-07-15).
