@@ -3,8 +3,12 @@ Every line 1..3607 lies in exactly one cluster (see CLUSTERS)."""
 from __future__ import annotations
 import ast, builtins, json, pathlib
 
+import subprocess
 FILE = pathlib.Path('delfin/agent/prompt_loader.py')
-src = FILE.read_text()
+# The map was taken on origin/main (the base this split starts from); prove it
+# against that revision's text, not the already-split working tree.
+src = subprocess.run(["git", "show", "origin/main:delfin/agent/prompt_loader.py"],
+                     capture_output=True, text=True, check=True).stdout
 lines = src.splitlines()
 tree = ast.parse(src)
 
