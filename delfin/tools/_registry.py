@@ -18,10 +18,33 @@ _DISCOVERED = False
 _LEGACY_ADAPTER_MODULES: tuple = ()
 
 
+def _origin(adapter: StepAdapter) -> tuple:
+    cls = type(adapter)
+    return (cls.__module__, cls.__qualname__)
+
+
 def register(adapter: StepAdapter) -> StepAdapter:
-    """Register a step adapter instance."""
+    """Register a step adapter instance.
+
+    A step name names one adapter.  Re-registering the same class (a module
+    re-executed by discovery) replaces it; two different built-in classes
+    under one name are refused, because which one ran would depend on import
+    order.  A user adapter may override a built-in one, and that is logged.
+    """
     if not adapter.name:
         raise ValueError(f"Adapter {adapter!r} has no 'name'")
+    held = _REGISTRY.get(adapter.name)
+    if held is not None and _origin(held) != _origin(adapter):
+        new_mod, held_mod = _origin(adapter)[0], _origin(held)[0]
+        if new_mod.startswith("delfin.") and held_mod.startswith("delfin."):
+            raise ValueError(
+                f"step name {adapter.name!r} is already registered by "
+                f"{'.'.join(_origin(held))}; refusing {'.'.join(_origin(adapter))}"
+            )
+        logger.warning(
+            "Step adapter %r from %s replaces %s",
+            adapter.name, new_mod, held_mod,
+        )
     _REGISTRY[adapter.name] = adapter
     logger.debug("Registered step adapter: %s", adapter.name)
     return adapter

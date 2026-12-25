@@ -42,5 +42,8 @@ opi_opt_freq_dlpno.add(
 
 # Step 4: DLPNO-CCSD(T) single point on the optimized geometry. The engine
 # injects the previous step's .gbw as ``moread`` start orbitals; the DFT
-# ``method`` broadcast must not leak into the WFT step.
-opi_opt_freq_dlpno.add("orca_dlpno_opi", label="dlpno_sp", method="")
+# method must not leak into the WFT step, so the step names its own method
+# and takes its orbital basis from ``wft_basis`` (the /C auxiliary basis
+# follows from it).  An empty method or basis is refused by the step.
+opi_opt_freq_dlpno.add("orca_dlpno_opi", label="dlpno_sp",
+                       method="DLPNO-CCSD(T)", basis="{wft_basis}")
