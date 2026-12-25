@@ -596,8 +596,12 @@ def test_a_replay_under_the_current_header_drops_what_it_supersedes():
 
 
 def test_a_window_that_stops_reading_is_dropped_with_its_backlog(monkeypatch):
-    monkeypatch.setattr(supervisor, "CLIENT_STUCK_S", 0.1)
-    monkeypatch.setattr(supervisor, "CLIENT_BACKLOG_BYTES", 100)
+    # The limits are read from the globals of the module that DEFINES Client
+    # (supervisor.py on main, supervisor_sessions after the split): patching
+    # the defining module is what makes the patch bite on either tree.
+    owner = sys.modules[supervisor.Client.__module__]
+    monkeypatch.setattr(owner, "CLIENT_STUCK_S", 0.1)
+    monkeypatch.setattr(owner, "CLIENT_BACKLOG_BYTES", 100)
     gone = []
 
     class Transport:
