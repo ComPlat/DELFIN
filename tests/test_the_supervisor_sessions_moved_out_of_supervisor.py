@@ -89,9 +89,33 @@ def test_supervisor_no_longer_defines_them():
     assert not (defined & set(MOVED)), sorted(defined & set(MOVED))
 
 
+def _runtime_nodes(tree):
+    """Every node of *tree* except the body of an ``if TYPE_CHECKING`` block.
+
+    A TYPE_CHECKING block is never executed, so a type-only import there is no
+    import-time dependency (delfin/agent/dev_map.py:460 says the same).
+    """
+    def is_type_checking(test):
+        if isinstance(test, ast.Name):
+            return test.id == "TYPE_CHECKING"
+        if isinstance(test, ast.Attribute):
+            return test.attr == "TYPE_CHECKING"
+        return False
+
+    stack = list(tree.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, ast.If) and is_type_checking(node.test) \
+                    and child in node.body:
+                continue
+            stack.append(child)
+
+
 def test_the_new_module_does_not_import_supervisor():
     tree = ast.parse(NEW.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
+    for node in _runtime_nodes(tree):
         if isinstance(node, ast.ImportFrom):
             names = [node.module or ""] + [a.name for a in node.names]
         elif isinstance(node, ast.Import):

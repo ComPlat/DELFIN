@@ -14,9 +14,12 @@ import asyncio
 import json
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import eventlog, protocol
+
+if TYPE_CHECKING:  # type-only: a runtime import here would be circular
+    from .supervisor import Supervisor
 
 WORKER_GONE = protocol.WORKER_GONE
 
