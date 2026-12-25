@@ -797,6 +797,7 @@ UV_REDIRECTS = {
                         "default = true }]\n",
         "padded": "#" + "x" * 300000 + f'\nindex-url = "{_EVIL}simple"\n',
         "find_links": 'find-links = ["/srv/wheels"]\n',
+        "cache_dir": 'cache-dir = "/srv/prepared-cache"\n',
     },
 }
 
@@ -871,6 +872,8 @@ def test_review_r3_yarn_and_bun_configs_are_read_by_their_grammar(
 @pytest.mark.parametrize("name,body,command,args", [
     (".npmrc", "; a comment\nloglevel=warn\nfund=false\n"
      "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n", "npx", ["{pkg}"]),
+    (".npmrc", "\ufeffloglevel=warn\n", "npx", ["{pkg}"]),          # BOM
+    (".npmrc", "\"fund\"=false\n'audit'=false\n", "pnpm", ["dlx", "{pkg}"]),
     (".yarnrc.yml", "# c\nnodeLinker: node-modules\nenableTelemetry: false\n",
      "yarn", ["dlx", "{pkg}"]),
     ("bunfig.toml", "telemetry = false\n[install]\nexact = true\n", "bunx",
@@ -906,6 +909,7 @@ def test_review_r3_home_is_compared_as_a_real_path(quiet_home, tmp_path,
     line = [f"{PKG_OLD}@1.0.0"]
     monkeypatch.setenv("HOME", str(link))           # the person's own file
     assert not PF.package_ref("npx", line, cwd=str(real / "work")).unresolved
+    monkeypatch.chdir(real / "work")    # "." would name the cwd itself
     for odd in (".", ""):                           # no usable stop: to /
         monkeypatch.setenv("HOME", odd)
         ref = PF.package_ref("npx", line, cwd=str(real / "work"))
@@ -947,6 +951,10 @@ def test_review_r3_the_current_directory_is_not_searched_first(
     for windows in (False, True):
         monkeypatch.setattr(L, "_WINDOWS", windows)
         assert L.resolve_program("nx", str(empty)) == ""
+    # An explicit relative entry is honoured, and spawned by its absolute
+    # path (a bare relative name would be searched again at exec).
+    monkeypatch.setattr(L, "_WINDOWS", False)
+    assert L.resolve_program("nx", ".") == str(work / "nx")
 
 
 def test_review_r3_the_contained_spawn_runs_the_resolved_program(
