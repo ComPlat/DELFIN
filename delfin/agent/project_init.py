@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import state_file as _state_file
+
 
 @dataclass
 class ProjectProfile:
@@ -37,10 +39,12 @@ class ProjectProfile:
 
 
 def _read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    """A manifest (package.json, pyproject-adjacent JSON) for DETECTION
+    only -- nothing read here is ever written back. Absent or damaged
+    answers None through the owner, ``state_file.read_json``; a value
+    that parses is returned as-is, exactly as before.
+    """
+    return _state_file.read_json(path, default=None)
 
 
 def _detect_python(root: Path) -> ProjectProfile | None:

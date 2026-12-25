@@ -99,7 +99,6 @@ clone-size	98	delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_hyperpol
 clone-size	96	delfin/agent/subagents.py::reap_dead_running|delfin/agent/subagents.py::reap_pending_reports
 clone-size	95	delfin/agent/change_journal.py::_read_journal|delfin/agent/pending_changes.py::_read_journal
 clone-size	93	delfin/dashboard/tab_settings.py::create_tab._on_install_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_install_mlp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_mlp_tools
-clone-size	93	delfin/agent/daily_quota.py::_FileLock.__enter__|delfin/agent/endpoint_gate.py::_FileLock.__enter__
 clone-size	92	delfin/occupier.py::_first_coordination_sphere_indices|delfin/occupier.py::run_OCCUPIER._first_coordination_sphere_indices
 clone-size	90	delfin/occupier.py::_parse_xyz_atoms_with_indices|delfin/occupier.py::run_OCCUPIER._parse_xyz_atoms_with_indices|delfin/xyz_io.py::_parse_xyz_atoms
 clone-size	90	delfin/occupier.py::find_FSPE|delfin/occupier.py::find_G
@@ -224,7 +223,6 @@ family	json_atomic_write	delfin/agent/attention.py::_write_events
 family	json_atomic_write	delfin/agent/change_requests.py::_write
 family	json_atomic_write	delfin/agent/honeytoken.py::_jsonl_write
 family	json_atomic_write	delfin/agent/job_monitor.py::save_watched
-family	json_atomic_write	delfin/agent/kit_settings.py::_atomic_write_json
 family	json_atomic_write	delfin/agent/session_pause.py::pause
 family	json_atomic_write	delfin/agent/skill_share.py::export_bundle
 family	json_atomic_write	delfin/agent/stop_all.py::request

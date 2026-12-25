@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from . import plan_readonly
+from .state_file import write_json_atomic
 
 #: Seconds the hook waits for an answer. A little longer than the dialog
 #: itself (300 s), so an expired dialog is seen as expiry, not as a lost
@@ -140,10 +141,17 @@ def _locked(token: str):
 
 
 def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:6]}")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    """State write through the one atomic JSON writer.
+
+    ``state_file.write_json_atomic`` owns the temp-file-then-rename: this
+    made its own temp name and chmodded it *after* writing, so the file
+    was briefly readable under the umask before the 0600 landed (under
+    umask 0000, fully world-readable). The owner creates the temporary
+    0600 before a byte is written. The state file's serialisation (compact
+    ``json.dumps`` defaults, no trailing newline) is reproduced with
+    *indent=None* and *ensure_ascii=True*.
+    """
+    write_json_atomic(path, data, ensure_ascii=True, indent=None)
 
 
 def new_token() -> str:

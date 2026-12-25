@@ -76,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from . import audit_log as _audit
+from . import state_file as _state_file
 
 
 _DEFAULT_TIMEOUT_S = 30
@@ -162,10 +163,13 @@ def _user_settings_path() -> Path:
 
 
 def _read_json_safe(path: Path) -> dict[str, Any]:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {}
+    """What a settings layer says, leniently -- this module only READS
+    settings (the writer is hooks_editor, which refuses a damaged file),
+    so a damaged layer may answer "no hooks" without stopping the turn.
+    ``state_file.read_json`` is the owner of that answer; the value the
+    parse produced is returned as-is, exactly as before.
+    """
+    return _state_file.read_json(path, default={})
 
 
 def _parse_timeout(raw: Any, warn: list[str], where: str) -> float | None:

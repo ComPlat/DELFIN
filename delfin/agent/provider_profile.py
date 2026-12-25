@@ -35,6 +35,7 @@ from typing import Any
 from delfin.agent.outcome_tracker import CycleOutcome
 
 from delfin.agent import provider_table as _provider_table
+from delfin.agent import state_file as _state_file
 
 
 # Repo file = STATIC baseline (curated rules, shared across machines).
@@ -99,10 +100,30 @@ def canonical_provider_name(provider: str) -> str:
 
 
 def _read_all(path: Path) -> dict[str, Any]:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    """What the store says -- for READING only, never for writing.
+
+    ``state_file.read_json`` answers ``{}`` for a file that exists but
+    cannot be read or parsed -- which, unlike the ``json.loads`` this
+    replaces, includes bytes that are not UTF-8 (a ``UnicodeDecodeError``
+    used to escape this function and crash the reader). A reader may take
+    that answer; the save path must call ``_read_all_for_write`` instead.
+    """
+    data = _state_file.read_json(path, default={})
+    return data if isinstance(data, dict) else {}
+
+
+def _read_all_for_write(path: Path) -> tuple[dict[str, Any], Path | None]:
+    """The store to modify, and where a damaged file was moved to.
+
+    Measured (op05-6): one trailing comma in learned_profiles.json read
+    as ``{}``, and the next ``save_provider_profile`` wrote a file holding
+    only the provider it was saving -- every other provider's curated
+    rules gone, no copy kept. The bytes are moved aside instead of
+    overwritten. A valid JSON document of the wrong shape is the same
+    damage (swarm/guard.py states the rule) and is kept aside too.
+    """
+    return _state_file.read_json_for_write(
+        path, default={}, valid=lambda data: isinstance(data, dict))
 
 
 def _write_all(path: Path, data: dict[str, Any]) -> None:
@@ -445,7 +466,20 @@ def save_provider_profile(
     provider = canonical_provider_name(provider)
     p = path or _DEFAULT_PATH
     resolved_local = _resolve_local_state_path(p, local_state_path)
-    data = _read_all(p)
+    data, moved = _read_all_for_write(p)
+    local_state, local_moved = _read_all_for_write(resolved_local)
+    if moved is not None or local_moved is not None:
+        # The damaged bytes are kept aside (above) and THIS save is
+        # refused whole: an overlay rebuilt from the empty answer would
+        # write over every other provider's state with no copy. The
+        # learning path that reaches here by default swallows the
+        # exception (engine.py catches Exception around the outcome
+        # update); a person who typed /profile reset is told.
+        which = moved if moved is not None else local_moved
+        raise _state_file.StateFileUnreadable(
+            f"a provider-profile store could not be read and was moved "
+            f"aside ({which.name}); nothing was saved, and the profiles "
+            "that file held are in it and are no longer in use")
     shared = _load_shared_profile_from_data(data)
     profile_to_save = deepcopy(profile)
     profile_to_save["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -457,7 +491,6 @@ def save_provider_profile(
         data[provider] = new_overlay
         _write_all(p, data)
 
-    local_state = _read_local_state(resolved_local)
     if local_profile:
         local_state[provider] = local_profile
     else:
