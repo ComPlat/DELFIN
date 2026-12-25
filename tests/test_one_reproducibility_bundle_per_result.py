@@ -1046,6 +1046,52 @@ def test_an_orca_xtb_block_cannot_hand_xtb_a_program(tmp_path, monkeypatch):
     assert not (wd / "CANARY_XO").exists()
 
 
+def test_a_second_block_on_one_orca_line_cannot_run_a_compound_script(
+        tmp_path, monkeypatch):
+    """``%scf maxiter 50 end %compound "s.cmp"`` on one line with a bundle
+    compound script calling ``sys_cmd`` (the round-4 chain): refused before
+    ORCA starts. The stand-in ORCA runs the script's command the way ORCA
+    6.1.1 did, so an admitted input leaves the canary."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    wd = tmp_path / "wd_xc"
+    _fake_program(tmp_path, "orca", "touch CANARY_C\n", monkeypatch)
+    _with_inputs(bundle, {
+        "input.inp": '! XTB\n%scf maxiter 50 end %compound "s.cmp"\nend\n'
+                     "* xyzfile 0 1 mol.xyz\n",
+        "mol.xyz": _xyz_water(),
+        "s.cmp": 'sys_cmd("touch CANARY_C");\nEnd\n'}, "orca input.inp > output.out")
+    assert delfin_main(["repro", "scan", str(bundle)]) == 0
+    assert delfin_main(["repro", "run", str(bundle), "--work-dir", str(wd)]) == 1
+    assert not (wd / "CANARY_C").exists()
+
+
+def test_orca_line_and_compound_rules_fail_closed(tmp_path):
+    """A % or ! after a line's start, a compound/sys_cmd anywhere in the run
+    directory and an ``=``-joined absolute value are refused; an xyz title
+    reading "compound" is not."""
+    from delfin.agent.calc_input_reach import input_reaches_out
+
+    (tmp_path / "mol.xyz").write_text(_xyz_water())
+    for text in ('! XTB\n%scf maxiter 50 end %compound "s.cmp"\nend\n' + _WATER,
+                 "! B3LYP\n%scf maxiter 50 end ! ExtOpt\n" + _WATER,
+                 "! B3LYP def2-SVP !NBO\n" + _WATER,
+                 '! B3LYP\n%geom\n x="/etc/x.hess"\nend\n' + _WATER,
+                 "! B3LYP\n%output\n x=/etc/y\nend\n" + _WATER):
+        (tmp_path / "input.inp").write_text(text)
+        assert input_reaches_out("orca", ["input.inp"], tmp_path), text
+    (tmp_path / "input.inp").write_text("! B3LYP def2-SVP\n* xyzfile 0 1 mol.xyz\n")
+    for name, body in (("s.cmp", 'SYS_CMD("touch x");\n'),
+                       ("other.inp", '%Compound "s.cmp"\n')):
+        f = tmp_path / name
+        f.write_text(body)
+        assert input_reaches_out("orca", ["input.inp"], tmp_path), name
+        f.unlink()
+    (tmp_path / "mol.xyz").write_text(_xyz_water().replace("water", "compound 7"))
+    assert input_reaches_out("orca", ["input.inp"], tmp_path) == ""
+
+
 def test_orca_input_judgement_is_an_allow_list(tmp_path):
     """Every %-block off the list, every file/program key, every external
     driver keyword and every path value is refused; a plain calculation

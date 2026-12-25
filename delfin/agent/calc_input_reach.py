@@ -35,6 +35,11 @@ _SAFE_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 #: Detailed-input (xcontrol / Turbomole data group) blocks that name a
 #: program or a command.
 _XTB_PROGRAM_BLOCKS = re.compile(r"^\s*\$(external|cmd|exec)\b", re.I | re.M)
+#: ORCA compound-script hooks: a ``%compound`` block names a script whose
+#: ``sys_cmd`` runs a shell command. Searched in every run-directory file,
+#: so no other spelling reaches a script. ``compound`` alone is not
+#: matched: it is ordinary text in an xyz title line.
+_ORCA_COMPOUND = re.compile(r"%\s*compound\b|\bsys_cmd\b", re.I)
 
 #: ORCA ``%`` blocks a self-contained calculation may carry. Everything
 #: else -- %xtb (its XTBINPUTSTRING passes flags to xtb), %nbo, %cosmors,
@@ -109,8 +114,11 @@ def _xtb_input_reaches_out(argv: list, cwd: Path) -> str:
 def _path_word(word: str) -> bool:
     """An absolute, home or parent path. A relative name stays in the
     scratch copy, which holds plain files only."""
-    w = word.strip('"\'')
-    return w.startswith(("/", "~")) or ".." in w
+    for part in word.split("="):        # key="/abs" is checked as a value
+        w = part.strip('"\'')
+        if w.startswith(("/", "~")) or ".." in w:
+            return True
+    return False
 
 
 def _file_key_in(words: list) -> str:
@@ -137,6 +145,11 @@ def _orca_input_reaches_out(argv: list, cwd: Path) -> str:
     for line in lines:
         if not line:
             continue
+        if "%" in line[1:] or "!" in line[1:]:
+            # ORCA tokenises across a line: a second block or keyword set
+            # after the first word is not read here, so it is refused.
+            return (f"orca: {name}: the line {line[:40]!r} carries % or ! "
+                    "after its start")
         low = line.lower()
         if in_geometry:
             if line == "*":
@@ -157,7 +170,7 @@ def _orca_input_reaches_out(argv: list, cwd: Path) -> str:
             if bad:
                 return (f"orca: {name}: %{block} key {bad!r} names a file or "
                         "a program")
-            if any(_path_word(w) for w in words[1:]):
+            if any(_path_word(w) for w in words):
                 return f"orca: {name}: %{block} {key} names a path"
             if key.lower() in _ORCA_SUBBLOCKS:
                 if words[-1].lower() != "end":
@@ -210,7 +223,8 @@ def _orca_input_reaches_out(argv: list, cwd: Path) -> str:
 
 
 def _program_blocks_in(cwd: Path, program: str) -> str:
-    """A ``$external``/``$cmd``/``$exec`` block in any file of ``cwd``."""
+    """A ``$external``/``$cmd``/``$exec`` block, a ``%compound`` block or a
+    ``sys_cmd`` call in any file of ``cwd``."""
     for f in sorted(Path(cwd).iterdir()):
         if not f.is_file():
             continue
@@ -222,6 +236,10 @@ def _program_blocks_in(cwd: Path, program: str) -> str:
         if m:
             return (f"{program}: {f.name} holds a ${m.group(1)} block, which "
                     "names a program to run")
+        m = _ORCA_COMPOUND.search(text)
+        if m:
+            return (f"{program}: {f.name} holds {m.group(0)!r}, which runs "
+                    "a compound script or a system command")
     return ""
 
 
