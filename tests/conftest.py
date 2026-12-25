@@ -401,6 +401,20 @@ def child_env(tmp_path) -> dict:
     return env
 
 
+@pytest.fixture
+def clean_env(monkeypatch, tmp_path):
+    """A COPY of os.environ without any crystal-table variable, HOME moved into
+    tmp (no ~/.delfin/crystal_tables). The register functions take ``environ``
+    as an argument, so a test never writes os.environ itself (the suite's leak
+    check would flag that)."""
+    from delfin.crystaltables import SLOTS, WEDDELL_DIR_ENV, ROOT_ENV
+    for v in [s.env for s in SLOTS if s.env] + [WEDDELL_DIR_ENV, ROOT_ENV]:
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    return dict(os.environ)
+
+
 #: Runtime directories handed to children, removed when the session ends.
 _CHILD_RUNTIMES: list = []
 

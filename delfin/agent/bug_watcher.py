@@ -43,7 +43,6 @@ Security (hard requirements, mirrors ``job_monitor.py``):
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import time
@@ -627,37 +626,20 @@ def run_once(
 # ---------------------------------------------------------------------------
 # Daemon: PID guard + loop + entrypoint
 # ---------------------------------------------------------------------------
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except Exception:
-        return False
-
+# The pid lock is owned by job_monitor.acquire_pid_lock — this module
+# carried a byte-identical copy with the same check-then-write race and no
+# pid-reuse guard. scheduler_daemon delegates the same way (see
+# tests/test_the_pid_lock_is_claimed_once_and_judged_by_identity.py).
 
 def acquire_pid_lock(path: Path | None = None) -> bool:
     """Single-instance guard. True = we own the lock now."""
-    p = path or _PID_PATH
-    try:
-        if p.exists():
-            old = int(p.read_text().strip() or "0")
-            if old and _pid_alive(old):
-                return False
-    except Exception:
-        pass
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(str(os.getpid()), encoding="utf-8")
-    return True
+    from . import job_monitor as _jm
+    return _jm.acquire_pid_lock(path or _PID_PATH)
 
 
 def release_pid_lock(path: Path | None = None) -> None:
-    p = path or _PID_PATH
-    try:
-        if p.exists() and p.read_text().strip() == str(os.getpid()):
-            p.unlink()
-    except Exception:
-        pass
+    from . import job_monitor as _jm
+    _jm.release_pid_lock(path or _PID_PATH)
 
 
 def run_loop(

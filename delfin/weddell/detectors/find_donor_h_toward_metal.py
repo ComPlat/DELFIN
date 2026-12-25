@@ -53,7 +53,7 @@ Output
 Usage
 -----
    python find_donor_h_toward_metal.py <archive_dir|xyz_file> [--output JSONL] [--quiet]
-   python find_donor_h_toward_metal.py --calibrate <ccdc_dir> [--sample N]
+   python find_donor_h_toward_metal.py --calibrate <ccdc_dir> [--sample N] [--tsv-out DIR [--source-label L]]
 """
 
 from __future__ import annotations
@@ -65,6 +65,8 @@ import random
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from delfin.crystaltables import table
 
 import numpy as np
 
@@ -89,12 +91,15 @@ METALS = {
 DONOR_H_ELEMS = {"O", "N"}
 
 # CCDC-calibrated thresholds (degrees) — see module docstring + --calibrate.
-FOLD_DEG = 30.0    # M-X-H below this = H folded ONTO the metal.  Re-calibrated to p99.9 of the
-                   # coordinated-donor M-X-H distribution (25k clean crystals, p0.1=30.5deg); the old 85deg
-                   # fired the whole normal 66-95deg riding-H tail (1.25% file-fire) -> 30deg = 0.129%.
-                   # Every sub-30deg fold has d(M,H)<2.0 and is covered by metric_h_axis H_proximal_via_donor,
-                   # so no genuine-defect coverage is lost (FP audit 2026-07-15).
-SEVERE_DEG = 15.0  # near-collinear H-on-M-X-bond (two builds at 12deg and 2.5deg); ~0 natural CCDC here
+FOLD_DEG = table("find_donor_h_toward_metal.FOLD_DEG", default=30.0,
+                 generator={"cod": "delfin.weddell.detectors.find_donor_h_toward_metal",
+                            "csd": None},
+                 source="CSD-legacy",
+                 what="M-X-H fold onto the metal that fires (deg; p99.9 of coordinated-donor M-X-H, 25k clean crystals)")
+SEVERE_DEG = table("find_donor_h_toward_metal.SEVERE_DEG", default=15.0,
+                   generator=None,   # no percentile defines it: --calibrate does not write it
+                   source="CSD-legacy",
+                   what="near-collinear H-on-M-X severity threshold (deg)")
 
 _DONOR_TOL = 1.15   # M-X bonded-donor tol (matches polyhedron detector)
 _XH_TOL = 1.25      # X-H bond tol
@@ -328,7 +333,8 @@ def scan(target: Path, out_fp) -> Dict:
 
 # ---- CCDC calibration -------------------------------------------------------
 
-def calibrate(ccdc_dir: Path, sample: int = 800, seed: int = 42) -> None:
+def calibrate(ccdc_dir: Path, sample: int = 800, seed: int = 42,
+              tsv_out: Optional[Path] = None, source: Optional[str] = None) -> None:
     files = sorted(p for p in ccdc_dir.iterdir()
                    if p.suffix == ".xyz" and p.stat().st_size > 0)
     rng = random.Random(seed)
@@ -371,6 +377,18 @@ def calibrate(ccdc_dir: Path, sample: int = 800, seed: int = 42) -> None:
     for thr in (FOLD_DEG, SEVERE_DEG, 70.0):
         print(f"  natural fraction < {thr:.0f} deg: "
               f"{100 * np.mean(a < thr):.2f}%  (count {int((a < thr).sum())})")
+    p01 = float(np.percentile(a, 0.1))
+    print(f"  p 0.1: {p01:6.1f} deg  (the fold that 99.9% of crystal M-X-H angles stay above)")
+    if tsv_out is not None:
+        # only what this run measured: FOLD_DEG is the p0.1 of the crystal
+        # M-X-H distribution (the slot's definition). SEVERE_DEG has no
+        # percentile definition and keeps its default (no file is written).
+        tsv_out.mkdir(parents=True, exist_ok=True)
+        p = tsv_out / "find_donor_h_toward_metal.FOLD_DEG.tsv"
+        p.write_text(f"# source: {source or f'measured on {len(files)} files'}\n"
+                     f"# generator: find_donor_h_toward_metal --calibrate --sample {sample} "
+                     f"(n={len(a)} M-X-H angles)\nvalue\t{p01:.1f}\n", encoding="utf-8")
+        print(f"  slot TSV written: {p}")
 
 
 # ---- CLI --------------------------------------------------------------------
@@ -387,10 +405,16 @@ def main() -> int:
                     help="CCDC dir to calibrate thresholds against")
     ap.add_argument("--sample", type=int, default=800,
                     help="sample size for --calibrate")
+    ap.add_argument("--tsv-out", type=str, default=None,
+                    help="with --calibrate: folder to write the measured FOLD_DEG override into")
+    ap.add_argument("--source-label", type=str, default=None,
+                    help="with --tsv-out: the corpus the file says it was measured on")
     args = ap.parse_args()
 
     if args.calibrate:
-        calibrate(Path(args.calibrate), sample=args.sample)
+        calibrate(Path(args.calibrate), sample=args.sample,
+                  tsv_out=Path(args.tsv_out) if args.tsv_out else None,
+                  source=args.source_label)
         return 0
 
     rows: List[Dict] = []

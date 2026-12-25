@@ -42,6 +42,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import pid_lock as _pid_lock
 from . import provider_table as _provider_table
 
 
@@ -1290,50 +1291,22 @@ def announce(finding: Finding, settings: dict | None = None) -> None:
 # Daemon: PID guard + loop + entrypoint
 # ---------------------------------------------------------------------------
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except Exception:
-        return False
-
-
 def acquire_pid_lock(path: Path | None = None) -> bool:
-    """Single-instance guard. True = we own the lock now."""
-    p = path or _PID_PATH
-    try:
-        if p.exists():
-            old = int(p.read_text().strip() or "0")
-            if old and _pid_alive(old):
-                return False
-    except Exception:
-        pass
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(str(os.getpid()), encoding="utf-8")
-    return True
+    """Single-instance guard. True = we own the lock now
+    (:func:`delfin.agent.pid_lock.acquire_pid_lock`)."""
+    return _pid_lock.acquire_pid_lock(path or _PID_PATH)
 
 
 def release_pid_lock(path: Path | None = None) -> None:
-    p = path or _PID_PATH
-    try:
-        if p.exists() and p.read_text().strip() == str(os.getpid()):
-            p.unlink()
-    except Exception:
-        pass
+    _pid_lock.release_pid_lock(path or _PID_PATH)
 
 
 def monitor_status(path: Path | None = None) -> dict:
     """For the dashboard: is a daemon running, how many jobs watched."""
-    p = path or _PID_PATH
-    pid = 0
-    try:
-        pid = int(p.read_text().strip() or "0") if p.exists() else 0
-    except Exception:
-        pid = 0
-    running = bool(pid and _pid_alive(pid))
+    running, pid = _pid_lock.pid_lock_running(path or _PID_PATH)
     return {
         "running": running,
-        "pid": pid if running else 0,
+        "pid": pid,
         "watched": len(load_watched().get("jobs", {})),
     }
 
