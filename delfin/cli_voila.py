@@ -17,7 +17,6 @@ import re
 import socket
 import shutil
 import stat
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -275,29 +274,16 @@ def _wait_for_port(host: str, port: int, timeout: float = 10.0) -> bool:
 
 
 def _open_browser_url(url: str, env: dict[str, str]) -> None:
-    """Best-effort browser open for VS Code remote sessions."""
-    browser = str(env.get("BROWSER") or "").strip()
-    if browser:
-        try:
-            subprocess.Popen(
-                [*shlex.split(browser), url],
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return
-        except Exception:
-            pass
+    """Best-effort browser open. The URL carries the token, so it goes to
+    the browser through ``browser_open`` and never as an argument
+    (/proc/<pid>/cmdline is readable by every user)."""
+    from delfin import browser_open
 
     try:
-        subprocess.Popen(
-            [sys.executable, "-m", "webbrowser", "-t", url],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
+        page = _secure_cache_dir("tokens") / "dashboard-open.html"
+    except RuntimeError:
+        return
+    browser_open.open_url(url, page, env)
 
 
 def _select_port(requested_port: int) -> int:

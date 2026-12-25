@@ -1329,7 +1329,11 @@ handler that checks nothing; the extension replaces it with an
 authenticated handler (Jupyter's own file handler, with its XSRF and
 same-host Referer check), or, if that cannot be built, with one that
 refuses every request. The token is at least 32 characters and reaches the
-server through its environment, not its command line. Served without
+server through its environment, not its command line. Opening the browser
+keeps it off every command line too (`delfin/browser_open.py`, used by the
+local launch and by `delfin-voila --job`): in a VS Code remote terminal the
+open request goes over VS Code's own per-user IPC socket, elsewhere the
+browser is given a 0600 redirect page that holds the tokenized URL. Served without
 the token, as jupyter-server requires for its login page: the package's own
 static assets (`/static/`, `/voila/static/`, `/voila/templates/`,
 `/voila/labextensions/`) and the drawing editor's bundle, published from
