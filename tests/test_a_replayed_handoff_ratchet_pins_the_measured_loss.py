@@ -12,11 +12,12 @@ keep/lose contract, and counts the lost items per handoff and per class.
 
 Red on origin/main for the reason named in the brief — the measurement does
 not exist: ``import delfin.agent.longhorizon.handoff_replay`` fails there
-(``tests/fixtures/handoff_loss.txt`` is absent too). The last test
-(``test_the_control_chain_survives_on_main_and_here``) is the control: it
-drives the same three boundaries using only machinery that already exists on
-main, so it is green on both and shows the harness, not the assertion, is
-what the other tests pin.
+(``tests/fixtures/handoff_loss.txt`` is absent too). The control that must be
+GREEN on both trees lives in its own file,
+``test_the_control_chain_round_trips_a_goal_on_any_tree.py`` — it drives the
+same three boundaries using only machinery that already exists on main, so
+this suite's red there is proven to be the missing measurement, not a broken
+harness.
 
 What each test proves WITHOUT trusting the fixture's own prediction:
 
@@ -54,16 +55,19 @@ def population():
 # 1. zero-loss control (and the counter can see a loss)
 
 def test_the_zero_loss_transcript_measures_zero_lost():
-    """A transcript whose every item rides a real carrier loses nothing."""
-    root = Path(tempfile.mkdtemp(prefix="handoff-zero-"))
-    res = hr.replay_chain("engine_nothinglost", root)
-    assert res["chain_errors"] == [], res["chain_errors"]
-    lost = [(it["probe"], h)
-            for it in res["items"]
-            for h in ("after_c1", "after_resume", "after_c2")
-            if it["expect"].get(h) != "n/a"
-            and not res["survives"][it["probe"]].get(h)]
-    assert lost == [], f"the zero-loss transcript lost items: {lost}"
+    """Every fixture named ZERO_LOSS measures exactly zero lost at every
+    handoff — a product-path change may not add loss to these transcripts
+    without editing ZERO_LOSS and this line together."""
+    for name in fx.ZERO_LOSS:
+        root = Path(tempfile.mkdtemp(prefix="handoff-zero-"))
+        res = hr.replay_chain(name, root)
+        assert res["chain_errors"] == [], res["chain_errors"]
+        lost = [(it["probe"], h)
+                for it in res["items"]
+                for h in ("after_c1", "after_resume", "after_c2")
+                if it["expect"].get(h) != "n/a"
+                and not res["survives"][it["probe"]].get(h)]
+        assert lost == [], f"{name} lost items: {lost}"
 
 
 def test_the_counter_is_not_hardwired_to_zero(tmp_path, monkeypatch):
@@ -164,9 +168,11 @@ def test_the_ratchet_fixture_exists_and_is_populated():
     assert RATCHET.is_file(), "the handoff-loss ratchet fixture is missing"
     rows = _read_ratchet()
     assert rows, "the ratchet fixture holds no rows"
-    # the known systematic rows are present with their measured non-zero value
-    assert rows[("open_item", "after_c1")] == (4, 12)
-    assert rows[("key_number", "after_c1")] == (4, 12)
+    # the known systematic rows are present with their measured non-zero
+    # value, over the population that actually planted the class (rule 9:
+    # a rate over fixtures that never carried the item would understate it)
+    assert rows[("open_item", "after_c1")] == (4, 4)
+    assert rows[("key_number", "after_c1")] == (4, 4)
 
 
 def test_measured_loss_matches_the_ratchet_and_cannot_have_grown(population):
@@ -205,15 +211,23 @@ def test_the_ratchet_numbers_are_the_measurement_itself(population):
 # 4. intervals are real (the population statistic, with its bound)
 
 def test_each_systematic_class_reports_a_wilson_interval(population):
-    """The rate is a share over the population with a stated 95% interval, and
-    an interval on a systematic (rate 1) class is tight at the top."""
+    """The rate is a share over the population that PLANTED the class, with a
+    stated 95% interval, and an interval on a systematic (rate 1) class is
+    tight at the top."""
     from delfin.agent.benchmark import wilson_interval
-    for cls in ("open_item", "key_number", "standing_note"):
+    # planted populations are fixture constants: 12 transcripts exist, but
+    # open_item/key_number ride exactly 4 of them and standing_note 2 — a
+    # rate over all 12 would understate a loss every carrier of the item
+    # suffers (rule 9: the population must be the one the statistic answers)
+    planted = {"open_item": 4, "key_number": 4, "standing_note": 2}
+    for cls, n_expected in planted.items():
         cell = population["class_handoff"][cls]["after_c1"]
-        assert cell["n"] == population["n_fixtures"] == 12
+        assert cell["n"] == n_expected < population["n_fixtures"] == 12
+        assert cell["lost_fixtures"] == cell["n"]      # systematic: all lose
+        assert cell["rate"] == 1.0
         lo, hi = wilson_interval(cell["lost_fixtures"], cell["n"])
         assert cell["ci95"] == [lo, hi]
-        assert lo <= cell["rate"] <= hi
+        assert lo <= cell["rate"] == hi == 1.0
 
 
 def test_the_nothinglost_class_intervals_start_at_zero(population):
@@ -274,64 +288,29 @@ def test_a_crash_between_turns_restores_the_recovery_note():
         "the recovery note survived the resume but not the next compaction")
 
 
-# --------------------------------------------------------------------------
-# 7. CONTROL — green on main AND here (only machinery main already has)
+def test_the_crash_population_skips_the_unplanted_handoff_count():
+    """measure_population's n/a skip is real: crash_recovery is planted only
+    from the resume handoff on, so it carries no count at after_c1, and the
+    note must not be lost at resume or c2. Without the skip an item that was
+    never planted at a handoff would count lost there (a missing verdict
+    reads as False), inflating every crash run."""
+    root = Path(tempfile.mkdtemp(prefix="handoff-crashpop-"))
+    rep = hr.measure_population(root, ["engine_nothinglost"], crash=True)
+    cell = rep["class_handoff"]["crash_recovery"]
+    assert cell.get("after_c1", {}).get("n", 0) == 0, (
+        "the crash class was counted at the compaction handoff, where it is "
+        "not planted — the n/a expectation is ignored")
+    assert cell["after_resume"]["lost_fixtures"] == 0
+    assert cell["after_c2"]["lost_fixtures"] == 0
 
-def test_the_control_chain_survives_on_main_and_here(tmp_path):
-    """Drive compaction -> save -> resume using only main's entry points and
-    assert a planted goal still comes back.
 
-    This uses NO function added by this change: ``repl_commands`` ``/compact``,
-    ``cli._save_session`` and ``engine.restore_state`` all exist on main, so
-    the test passes there too. It exists to show the other tests' red-on-main
-    is the missing measurement, not a broken fixture — and that the real chain
-    round-trips a goal on both trees.
-    """
-    from unittest.mock import patch
-
-    from delfin.agent import repl_commands as rc
-    from delfin.agent.engine import AgentEngine
-    from tests.test_a_compaction_before_a_fresh_start_saves_and_stops import (
-        _pack_tree)
-
-    pack_root = tmp_path / "packroot"
-    _pack_tree(pack_root)
-
-    class _Null:
-        model = "m"
-
-        def stream_message(self, **k):
-            raise AssertionError("control chain must not call the model")
-
-    def build(sid):
-        with patch("delfin.agent.engine.create_client", return_value=_Null()):
-            e = AgentEngine(repo_dir=tmp_path, backend="cli", mode="quick",
-                            pack_dir=pack_root)
-        e.context_window_tokens = 8000
-        e.session_id = sid
-        return e
-
-    from delfin.agent import session_store as ss
-    import delfin.agent.session_store as _ss
-    sessions = tmp_path / "sessions"
-    sessions.mkdir()
-    with patch.object(_ss, "_SESSIONS_DIR", sessions):
-        eng = build("control-chain-01")
-        eng.messages = (
-            [{"role": "user", "content": "CONTROLGOAL: keep me across the chain"}]
-            + [{"role": "user",
-                "content": f"[Command results] step {i}: " + "w" * 300}
-               for i in range(14)]
-            + [{"role": "assistant", "content": "done"}])
-        ctx = rc.ReplContext(engine=eng, workspace=tmp_path,
-                             session_id="control-chain-01")
-        assert rc.dispatch("/compact", ctx).handled
-        from delfin.agent import cli
-        cli._save_session(eng, tmp_path)
-        eng2 = build("control-chain-01")
-        report = eng2.restore_state(ss.load_session("control-chain-01"))
-        assert report.complete
-        text = "\n".join(str(m.get("content", "")) for m in eng2.messages)
-    assert "CONTROLGOAL" in text, (
-        "the control chain lost its goal — on main too this control would "
-        "fail, which is not what it is for")
+def test_the_control_file_does_not_import_the_new_module():
+    """The red-on-main proof needs the control to run on main: its source
+    must stay free of the new module's name (a rename or import creep here
+    would silently make the control red on main and gut the proof)."""
+    src = (ROOT / "tests" /
+           "test_the_control_chain_round_trips_a_goal_on_any_tree.py"
+           ).read_text("utf-8")
+    assert "handoff_replay" not in src, (
+        "the control file must run on main; it may not import the new "
+        "measurement module")
