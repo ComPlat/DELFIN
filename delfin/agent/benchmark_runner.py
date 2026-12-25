@@ -661,15 +661,15 @@ class _PristineWorkspace:
         self.failed = False
 
     def _enter_scratch_home(self) -> None:
-        import tempfile
-
-        from . import state_paths as _sp
+        from . import scratch, state_paths as _sp
         if self._learning_home is not None:
             (self._learning_home / ".delfin").mkdir(parents=True,
                                                     exist_ok=True)
             home = self._learning_home
         else:
-            home = Path(tempfile.mkdtemp(prefix="bench-home-"))
+            # Owned + swept: a SIGKILLed run's home goes at the next attempt.
+            scratch.sweep("bench-home-")        # never raises, spares the live
+            home = scratch.owned_dir("bench-home-")
             self._scratch_home = home
         self._redirect = _sp.RedirectedUserState(
             home, keep=_sp.KEPT_BY_A_LIVE_RUN)
