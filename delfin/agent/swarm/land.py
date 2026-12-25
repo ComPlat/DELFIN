@@ -88,6 +88,7 @@ PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
+from . import gate_ratchet  # noqa: E402  (gate values only get stricter)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -139,6 +140,12 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
+    # What a member may do and what the swarm proposes (spec scope, verdict,
+    # recall bar, weakness drafts) and the ratchet on them: 0 of the last 30
+    # landed swarm PRs touched one (compose.py, 3 of 30, has the ratchet only).
+    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/weakness.py",
+    "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/review_verdict.py",
+    "delfin/agent/swarm/gate_ratchet.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``
@@ -2482,6 +2489,10 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         return False, (f"changes {touched[0]}, which is part of the land gate or a "
                        "test that pins it (agent.swarm.land_gate_self_paths: a person "
                        "lands that, not a member branch)")
+    loosened = gate_ratchet.branch_refusal(
+        git, wt, fork, _swarm_settings().get("land_gate_ratchet_allow"))
+    if loosened:  # beneath the file refusal: holds when a person switched that off
+        return False, loosened
     shrunk = _foundation_pin_shrunk(wt, base, files)
     if shrunk:
         return False, shrunk
