@@ -191,6 +191,47 @@ SOFTWARE.
   no CSD identifier is distributed, only the sha256 of the project's sorted id
   list (`delfin/weddell/calibration/CHECKSUMS`).
 
+### 1.5 GB_GA graph-GA operators in `delfin/agent/chemdarwin/arms.py`
+
+- File: `delfin/agent/chemdarwin/arms.py` (part of the wheel). The fourth
+  comparison arm of the ChemDarwin four-arm benchmark is a graph-based
+  genetic algorithm ported from **GB_GA**
+  (<https://github.com/jensengroup/GB_GA>), Jan H. Jensen, 2018 — the
+  mutation families and their weights (from upstream `mutate.py`), and the
+  fragment-and-stitch crossover (from upstream `crossover.py`). The driver,
+  budget meter, quality-diversity archive and chemical domain in the same
+  file are DELFIN's own. The method is Jensen, *Chem. Sci.* 2019, **10**,
+  3567 (<http://dx.doi.org/10.1039/C8SC05372C>).
+- Licence: MIT ("Copyright (c) 2018 Jensen Group"), verified from the
+  upstream `LICENSE` file; the audit trail is
+  `docs/design/chemdarwin-licence-audit.md`. SPDX:
+  `LGPL-3.0-or-later AND MIT` (mixed file, like the 3Dmol bundle above).
+  The MIT notice travels in this file and in the module docstring:
+
+```text
+MIT License
+
+Copyright (c) 2018 Jensen Group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 2. Downloaded at install time, not distributed
 
 DELFIN's installers fetch these programs from their upstream into
