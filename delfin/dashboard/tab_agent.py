@@ -5696,8 +5696,8 @@ def create_tab(ctx):
                 "step-by-step plan in markdown, and waits for your approval via "
                 "exit_plan_mode before any file edits or bash run.",
         "research": "Research agent — literature search, DFT benchmarks, best practices, "
-                    "state-of-the-art methods. Web search and code reading; "
-                    "read-only: no file changes, no shell commands.",
+                    "state-of-the-art methods. Web search and code reading; no file-editing "
+                    "tools, no shell commands; document, sheet and test tools stay.",
         "workflow": "Workflow — runs a calculation through DELFIN's adapters: fills the "
                     "validated defaults, lints the spec for physical sense, submits it "
                     "and reports what happened. Sets up OCCUPIER / IMAG / ESD stages, "
