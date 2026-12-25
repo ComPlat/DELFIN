@@ -147,6 +147,22 @@ def _measured_dihedral(g, i, j, k, l):
     return measured_dihedral(g, i, j, k, l)
 
 
+def test_set_dihedral_meets_the_value_when_the_l_side_moves():
+    # A bare carbon chain C0-C1-C2-C3-C4: for the 1-2-3-4 dihedral the
+    # l side ({3, 4}) is the smaller one, so it is the side that turns.
+    g = parse_xyz(
+        "5\nchain\n"
+        "C 0.000 0.000 0.000\n"
+        "C 1.254 0.724 0.000\n"
+        "C 2.508 0.000 0.000\n"
+        "C 3.762 0.724 0.300\n"
+        "C 5.016 0.000 0.900\n")
+    for target in (-150.0, -60.0, 0.0, 75.0, 170.0):
+        moved, change = set_dihedral(g, 1, 2, 3, 4, target)
+        assert sorted(change["atoms_moved"]) == [4]
+        assert abs(_measured_dihedral(moved, 1, 2, 3, 4) - target) < 0.01
+
+
 # --------------------------------------------------------------------------
 # refusals
 # --------------------------------------------------------------------------

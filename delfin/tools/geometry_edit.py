@@ -449,11 +449,16 @@ def set_dihedral(g: Geom, i: int, j: int, k: int, l: int,
     axis = _arr(g.coords[k]) - _arr(g.coords[j])     # j -> k
     pivot = tuple(g.coords[j])
     delta = degrees - old
+    # A turn of the i side and the same turn of the l side change the
+    # dihedral in opposite directions, so the l side is turned the other way.
+    # Turning both by +delta set a pentane's 1-2-3-4 dihedral to 2*old - asked
+    # whenever the l side was the smaller one and was the side that moved.
+    move_by = delta if move is side_a else -delta
     newcoords: Dict[int, Tuple[float, float, float]] = {}
     for a in move:
         if a in (j, k):
             continue
-        p = _rotate_points([g.coords[a]], axis, delta, pivot)[0]
+        p = _rotate_points([g.coords[a]], axis, move_by, pivot)[0]
         newcoords[a] = p
     out = _apply_to(g, newcoords)
     moved = [a for a in sorted(move) if a not in (j, k)]

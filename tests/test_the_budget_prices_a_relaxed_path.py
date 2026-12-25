@@ -3514,7 +3514,10 @@ def test_a_path_can_be_marked_one_structure_at_a_time():
     # nothing.
     assert "description='Mark the beginning'" in source
     assert "'Mark the end' if state.get('path_from')" in source
-    assert "state['path_from'] = xyz" in source
+    # Marking is an action Undo takes back, so the press lives beside the
+    # history it records into: editor_marks.press.
+    from delfin.dashboard import editor_marks
+    assert "state['path_from'] = xyz" in open(editor_marks.__file__).read()
     assert 'submit_path_from_btn.on_click(on_submit_path_from)' in source
     # Which of the two sources is used is asked rather than assumed: it used
     # to prefer the marked pair silently, so a scan walked after marking
@@ -4143,7 +4146,7 @@ def test_the_page_does_not_write_its_own_coordinates_under_a_budget():
     # measured.  It is a narrower branch of its own, because with no wall at
     # all the release is meant to leave the structure where the hand put it.
     assert "lit = _thermal_live() or bool(submit_topology_btn.value)" in source
-    assert "if pulling and lit and int(state.get('gfn_follow_steps') or 0):" \
+    assert "if (pulling and lit or live) and int(state.get('gfn_follow_steps') or 0):" \
         in source
     # An undo is not a drag: it hands back a geometry that was already there,
     # so held to the budget it would be answered with the very structure it is
@@ -4267,6 +4270,9 @@ def test_the_budget_goes_with_the_hand_that_pulls():
     assert part._thermal_live() is True
 
     part.submit_hand_dd.value = "move"
+    # The temperature goes with it: nothing on screen reads it now ("What
+    # is it?" being offered is not reading it), and a box nothing reads is a
+    # control that does nothing.
     assert not any(_shown(w) for w in group), "it has nothing exact to say here"
     assert not _shown(part.submit_pull_slider), "a placement has no force"
     assert part._thermal_live() is False, "and nothing reads it while it is off"
@@ -4313,8 +4319,9 @@ def test_the_placing_hand_keeps_everything_that_still_works():
     part._refresh_scan()
     assert _shown(part.submit_scan_add_btn)
     assert _shown(part.submit_scan_run_btn)
-    assert "submit_pull_slider" not in EDITOR_SOURCE.split(
-        "def _push_target(")[1].split("\n        def ")[0]
+    from delfin.dashboard import push_ts
+    assert "submit_pull_slider" not in pathlib.Path(push_ts.__file__).read_text().split(
+        "def _push_target(")[1].split("\ndef ")[0]
 
     # Strength is how many steps the browser's own field takes per animation
     # frame -- the relaxation, not the hand -- and the rest of a structure
