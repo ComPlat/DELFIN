@@ -722,10 +722,18 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
             # Not a fault in the chain: the bounded check had nowhere
             # trustworthy to start, so nothing was read. Saying "an edited
             # line" here would accuse a log of a change nobody looked for.
+            # A big log without a trustworthy checkpoint is the person's
+            # to close: `audit restart` moves it aside (sealed, verified,
+            # its findings stated) and starts a fresh chain a bounded
+            # start CAN read -- the one route that fixes the size, not
+            # just re-reads it (2026-12-19 log).
             return Layer("audit_log", "audit log", DEGRADED,
                          f"{where} is writable; the chain is UNVERIFIED in "
                          f"bounded time -- {problems[0].get('detail')}{more}"
-                         "\n`delfin-agent audit verify` reads it all")
+                         "\n`delfin-agent audit verify` reads it all; "
+                         "`delfin-agent audit restart --reason TEXT` closes "
+                         "the log and starts a chain a bounded start can "
+                         "read (an intact one needs --force)")
         if all(p.get("kind") in _BENIGN_UNKEYED for p in problems):
             # A record without a signature after the signed chain started
             # is what an agent-session write leaves: inside a session the
