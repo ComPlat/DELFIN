@@ -129,7 +129,7 @@ module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
 module	23563	delfin/dashboard/tab_agent.py
-module	15296	delfin/dashboard/tab_calculations_browser.py
+module	15241	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
 module	3442	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py

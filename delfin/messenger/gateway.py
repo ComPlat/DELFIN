@@ -1302,7 +1302,13 @@ class Rooms:
         if wanted and not chat:
             chat = await self.ensure_schedules_room()
         for run in runs:
-            if run in wanted and self.paired():
+            if run in wanted:
+                # The seq advances only for a run the gateway could send:
+                # paired() and _may_send() are the two routes on which send()
+                # returns [] without having sent anything, and marking the
+                # run then lost its notification for good.
+                if not self.paired() or not self._may_send(chat):
+                    return
                 await self.send(chat, self.run_text(run))
             store.set_schedule_seq(int(run['seq']), owner=owner)
 

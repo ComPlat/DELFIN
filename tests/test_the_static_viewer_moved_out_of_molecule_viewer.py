@@ -147,17 +147,31 @@ def test_the_gibbs_profile_page_renders_identically():
 _SCOPE = re.compile(r"calc-scope-\d+")
 
 
+# The Calc NMR panel, which changed on purpose after this move (charge and
+# multiplicity fields); the browser builds no static viewer there.
+_CALC_NMR_PANEL = "/2:HBox/2:VBox/19:VBox"
+
+
+def _without_calc_nmr_panel(raw: str) -> list:
+    return [row for row in json.loads(raw)
+            if not row["path"].startswith(_CALC_NMR_PANEL)]
+
+
 def test_the_calculations_browser_renders_identically():
     """``calc_scope_id`` is built from ``id(state)``, a per-interpreter address,
-    so it alone is normalised (as in the alignment move's render test)."""
+    so it alone is normalised (as in the alignment move's render test). The
+    Calc NMR panel is left out of the comparison: it gained two fields after
+    this move, and the move did not touch it."""
     from delfin.agent import quality
     with tempfile.TemporaryDirectory(prefix="delfin-render-pair-") as tmp:
         base = quality.export_rev(_repo(None), REF, Path(tmp) / "from-ref")
         ctx = _context(Path(tmp))
         shared = Path(tmp) / "cwd"
         shared.mkdir()
-        sides = [_SCOPE.sub("calc-scope-<volatile>",
-                            render(str(t), module="delfin.dashboard.tab_calculations_browser",
-                                   factory="create_tab", ctx=ctx, cwd=str(shared)))
+        sides = [_without_calc_nmr_panel(_SCOPE.sub(
+                    "calc-scope-<volatile>",
+                    render(str(t), module="delfin.dashboard.tab_calculations_browser",
+                           factory="create_tab", ctx=ctx, cwd=str(shared))))
                  for t in (base, Path.cwd())]
+    assert sides[0], "the page rendered no rows"
     assert sides[0] == sides[1]

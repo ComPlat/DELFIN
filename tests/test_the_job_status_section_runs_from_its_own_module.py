@@ -13,7 +13,7 @@ calls.  This file holds:
 * a patch on the new module reaches the listing;
 * the browser no longer defines the section, and the new module imports
   nothing from the browser (an import-time cycle);
-* the page renders the same widget tree as on ``origin/main``.
+* the folder listing renders the same widget tree as on ``origin/main``.
 """
 
 from __future__ import annotations
@@ -196,10 +196,15 @@ def test_the_new_module_does_not_import_the_browser():
 
 
 _SCOPE = re.compile(r"calc-scope-\d+")
+#: The folder listing (left pane): where the job-status section's answers
+#: show. The right pane may change on purpose in a later commit (the Calc NMR
+#: panel gained Charge/Mult fields) without the move having changed anything.
+_LISTING = "2/0"
 
 
 def test_the_page_renders_identically():
-    """``calc_scope_id`` comes from ``id(state)``, a per-interpreter address;
+    """The listing renders as on the base. ``calc_scope_id`` comes from
+    ``id(state)``, a per-interpreter address;
     it alone is normalised, as in the alignment move's render test."""
     from delfin.agent import quality
     with tempfile.TemporaryDirectory(prefix="delfin-render-pair-") as tmp:
@@ -209,6 +214,7 @@ def test_the_page_renders_identically():
         shared.mkdir()
         sides = [_SCOPE.sub("calc-scope-<volatile>",
                             render(str(t), module="delfin.dashboard.tab_calculations_browser",
-                                   factory="create_tab", ctx=ctx, cwd=str(shared)))
+                                   factory="create_tab", ctx=ctx, cwd=str(shared),
+                                   section=_LISTING))
                  for t in (base, Path.cwd())]
     assert sides[0] == sides[1]
