@@ -36,6 +36,36 @@ from delfin.agent import model_capabilities as MC
 
 ALLOW = "DECISION: allow\nREASON: part of the task."
 
+#: What a listing says serves each alias (the ``root`` field a vLLM listing
+#: carries), as the family table records it today.
+TRUE_TARGETS = {
+    "alias-fast": "openai/gpt-oss-120b",
+    "alias-large": "Qwen/Qwen3.8-Flash",
+    "alias-code": "Qwen/Qwen3.8-27B",
+    "alias-huge": "XiaomiMiMo/MiMo-V2.6-Pro",
+    "alias-glm-5.3-flash": "zai-org/GLM-5.3-Flash",
+    "alias-mistral-large": "mistralai/Mistral-Large-3",
+    "alias-kimi-k3-1m": "moonshotai/Kimi-K3",
+}
+
+
+def _listing(targets: dict) -> list:
+    return [{"id": a, "object": "model", "root": r} for a, r in targets.items()]
+
+
+@pytest.fixture(autouse=True)
+def listed(monkeypatch):
+    """A fresh per-process alias check, seeded the way the product seeds it:
+    a ``/v1/models`` answer through the one listing writer. Tests that need
+    a repointed, silent or stale endpoint re-seed or clear it."""
+    try:
+        from delfin.agent import model_families as F
+    except ImportError:          # main: no check exists, nothing to seed
+        return None
+    monkeypatch.setattr(F, "_alias_seen", {})
+    MC._remember_served("https://listing.invalid/v1", _listing(TRUE_TARGETS))
+    return F
+
 # ------------------------------------------------------------- family table
 
 
@@ -244,6 +274,64 @@ def test_the_transport_refuses_an_unknown_family_on_either_side(
     client.model = "alias-qwen4-new"
     with pytest.raises(A.ClassifierSelfJudgeError):
         client._classifier_complete("p", "alias-glm-5.3-flash")
+
+
+def test_an_alias_counts_only_when_the_listing_agrees(listed):
+    """The startup check: the table's family holds while a fresh listing
+    names it; the same alias with no listing read is unknown."""
+    assert MC.model_family("alias-fast") == "gpt-oss"
+    listed._alias_seen.clear()                       # no check in this process
+    assert MC.model_family("alias-fast") == ""
+    assert MC.model_family("kit.glm-5.3-flash") == "glm"   # not an alias: unchanged
+
+
+def test_a_repointed_alias_is_an_unknown_family(listed, monkeypatch, tmp_path):
+    """The listing says alias-fast is now served by a Qwen model: the table's
+    gpt-oss no longer holds, so a qwen actor (alias-large) must not get it
+    as an "independent" judge -- the gate asks or uses a CHECKED family."""
+    MC._remember_served("https://listing.invalid/v1", _listing(
+        dict(TRUE_TARGETS, **{"alias-fast": "Qwen/Qwen3.9-Next"})))
+    assert MC.model_family("alias-fast") == ""
+    roster = {"alias-large", "alias-fast"}
+    client, perms = _client(monkeypatch, tmp_path, provider="blablador",
+                            actor="alias-large", roster=roster)
+    r = _gate(perms)
+    assert "alias-fast" not in client.client.models, client.client.models
+    assert r["asked"] and not r["allowed"], r
+
+
+def test_a_silent_endpoint_leaves_every_alias_unknown(listed, monkeypatch,
+                                                       tmp_path):
+    """No listing answered (or it never named the targets): no alias is a
+    second family, and an alias actor's action is asked."""
+    listed._alias_seen.clear()
+    MC._remember_served("https://listing.invalid/v1",
+                        [{"id": a} for a in TRUE_TARGETS])   # ids, no word on targets
+    assert all(MC.model_family(a) == "" for a in TRUE_TARGETS)
+    client, perms = _client(monkeypatch, tmp_path, provider="blablador",
+                            actor="alias-large", roster=set(TRUE_TARGETS))
+    r = _gate(perms)
+    assert client.client.models == [] and r["asked"] and not r["allowed"], r
+
+
+def test_an_old_check_expires(listed, monkeypatch):
+    """The check is cached per process for a short time: past the TTL the
+    alias is unknown again until a listing is read anew."""
+    import time as _clock
+    now = _clock.time()
+    monkeypatch.setattr(_clock, "time", lambda: now + listed._ALIAS_CHECK_TTL_S + 1)
+    assert MC.model_family("alias-fast") == ""
+
+
+def test_the_check_is_fed_by_the_listing_fetch_itself(listed, monkeypatch):
+    """One place: the real ``/v1/models`` fetch records the evidence, so the
+    roster gate's and the classifier's fetches both refresh the check."""
+    listed._alias_seen.clear()
+    monkeypatch.setattr(MC, "_http_get_json",
+                        lambda *a, **k: {"data": _listing(TRUE_TARGETS)})
+    monkeypatch.setattr(MC, "_SERVED_CACHE", {})
+    assert MC.kit_models_served("https://listing.invalid/v1", "", fetch=True)
+    assert MC.model_family("alias-glm-5.3-flash") == "glm"
 
 
 # ------------------------------------------------------------- roster check

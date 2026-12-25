@@ -482,7 +482,7 @@ _STATIC_PREFIX: tuple[tuple[str, dict[str, Any]], ...] = (
 # The ONE definition lives in delfin/agent/model_families.py (moved 2026-12-24
 # so the landing review gate and this gate read the same table); these are
 # bindings, not a second copy.
-from delfin.agent.model_families import _base_name
+from delfin.agent.model_families import _base_name, remember_listing as _alias_targets
 
 
 def _static_spec(model: str) -> dict[str, Any] | None:
@@ -1163,6 +1163,7 @@ def _remember_served(base_url: str, entries: list[dict]) -> None:
         mid = str((info or {}).get("id") or e.get("id") or "")
         if mid and not nonchat_reason(mid):
             served.add(mid)
+    _alias_targets(entries)      # what serves each alias: model_families.checked_family
     if served:
         _SERVED_CACHE[base_url or _KIT_BASE_URL] = (time.time(), served)
 
@@ -1227,19 +1228,19 @@ _CLASSIFIER_MODELS = (
 def model_family(model: str) -> str:
     """Vendor family of a served model id (lower-case).
 
-    ``kit.deepseek-v4-flash`` -> ``deepseek``, ``alias-glm-5.3-flash`` ->
-    ``glm``, ``alias-fast`` -> ``gpt-oss``. The curated table in
-    :mod:`delfin.agent.model_families` answers first -- the alias ids are
-    server-side names whose spelling says nothing about what serves them
-    (measured 2026-12-18/19: before the table every ``alias-*`` collapsed
-    to the family ``alias``, so the classifier gate could not tell two
-    vendors apart and refused independent judges it should have accepted).
-    An id the table has never seen falls back to the old heuristic: strip
-    a known gateway prefix, then the leading alphabetic run, so a new
-    vendor still returns a sane first token.
+    ``kit.deepseek-v4-flash`` -> ``deepseek``. The curated table in
+    :mod:`delfin.agent.model_families` answers first. An ``alias-*`` id is a
+    server-side name its operator may repoint, so it carries the table's
+    family ONLY while a listing read in this process in the last ten minutes
+    says the same (``model_families.checked_family``); a mismatch, no answer
+    or no check is unknown (""), and the gates refuse or ask on unknown --
+    before the table every alias collapsed to one family ``alias``
+    (2026-12-18/19) and the gate could not tell two vendors apart. Any other
+    id the table has never seen falls back to the old heuristic: strip a
+    known gateway prefix, then the leading alphabetic run.
     """
     from delfin.agent.model_families import family_of
-    return family_of(model)
+    return family_of(model, checked=True)
 
 
 def _served_chat_kit_local(served: set) -> list:
@@ -1276,8 +1277,7 @@ def classifier_choice(*, served: set, session_model: str,
     else any other served chat model in a stable order; a stale/empty roster
     keeps ``cfg_model``. "" when no candidate survives: the gate reads it as
     "no independent judge" and asks (refuses when nobody can be asked).
-    An unknown family ("", e.g. an unlisted alias) is never independent: an
-    unknown actor gets no judge, an unknown candidate is skipped.
+    An unknown family (an unlisted or unchecked alias) is never independent.
     """
     if (session_model or "").strip() and not model_family(session_model):
         return ""

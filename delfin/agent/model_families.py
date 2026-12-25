@@ -28,6 +28,9 @@ vendor, so "different family" stays a usable comparison.
 """
 from __future__ import annotations
 
+import re
+import time
+
 #: Which family serves a model id. Independence has to be mechanical, so this
 #: is a lookup and not a guess: an id that is NOT here has an unknown family,
 #: and then every reviewer is refused, because a reviewer cannot be shown to
@@ -71,6 +74,54 @@ def _base_name(model: str) -> str:
     return model
 
 
+#: How long one listing's word on an alias stays good. Per process, short:
+#: an alias is a server-side name its operator may repoint at any time.
+_ALIAS_CHECK_TTL_S = 600.0
+#: alias id -> (when the listing was read, what the listing says serves it).
+_alias_seen: dict[str, tuple[float, str]] = {}
+
+
+def remember_listing(entries: list) -> None:
+    """Record what a ``/v1/models`` answer says serves each alias it lists.
+
+    Called by the one listing writer (``model_capabilities._remember_served``),
+    so every fetch of a listing -- the classifier's, the roster gate's --
+    refreshes the check. The evidence is what the entry says beside its id:
+    ``root``/``parent`` (vLLM, the served weights), ``info.base_model_id``,
+    ``info.name`` and ``info.meta.description`` (Open-WebUI). The id itself
+    is never evidence: ``alias-glm-...`` naming GLM proves nothing.
+    """
+    now = time.time()
+    for e in entries or ():
+        if not isinstance(e, dict):
+            continue
+        info = e.get("info") if isinstance(e.get("info"), dict) else {}
+        mid = str(info.get("id") or e.get("id") or "").strip()
+        if not mid.lower().startswith(_ALIAS_PREFIXES):
+            continue
+        meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+        said = " ".join(str(x) for x in (
+            e.get("root"), e.get("parent"), info.get("base_model_id"),
+            info.get("name"), meta.get("description")) if x)
+        _alias_seen[mid] = (now, said.lower().replace(mid.lower(), " "))
+
+
+def checked_family(model: str) -> str:
+    """The table's family of an alias, ONLY when a fresh listing agrees.
+
+    "" (unknown) when the table does not know the alias, when no listing was
+    read in this process within :data:`_ALIAS_CHECK_TTL_S`, or when the
+    listing's own word on what serves it does not name the table's family
+    (a repointed alias). Fail closed: unknown is never independent.
+    """
+    fam = lookup(model)
+    hit = _alias_seen.get((model or "").strip())
+    if not fam or not hit or time.time() - hit[0] >= _ALIAS_CHECK_TTL_S:
+        return ""
+    squash = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())  # noqa: E731
+    return fam if squash(fam) in squash(hit[1]) else ""
+
+
 def lookup(model: str) -> str:
     """The curated family of ``model``, or "" when the table does not know it.
 
@@ -81,22 +132,26 @@ def lookup(model: str) -> str:
     return MODEL_FAMILY.get((model or "").strip(), "")
 
 
-def family_of(model: str) -> str:
+def family_of(model: str, *, checked: bool = False) -> str:
     """The vendor family of a served model id (lower-case), table first.
 
     A curated id returns its recorded family -- that is what makes two
     alias names of the same vendor agree and two of different vendors
-    differ (the measured collapse pinned here). An ``alias-*`` id the
+    differ (the measured collapse pinned here). With ``checked`` (the
+    classifier gate), an alias counts only through :func:`checked_family`:
+    a fresh listing must agree with the table. An ``alias-*`` id the
     table has never seen is unknown (""), and every gate that compares
     families treats unknown as "not shown independent". Any other id falls
     back to the old heuristic: strip a known gateway prefix and the
     ``standard-`` spelling, then the leading alphabetic run, so an
     unrecognised vendor still returns a sane first token.
     """
+    base = ((model or "").strip() or "").lower()
+    if checked and base.startswith(_ALIAS_PREFIXES):
+        return checked_family(model)
     known = lookup(model)
     if known:
         return known
-    base = ((model or "").strip() or "").lower()
     if not base:
         return ""
     if base.startswith(_ALIAS_PREFIXES):
@@ -105,7 +160,6 @@ def family_of(model: str) -> str:
         # pseudo-family "alias" would read as different from every real
         # family -- an unknown actor could then be judged by its own vendor.
         return ""
-    import re
     base = _base_name(model).lower()
     if base.startswith("standard-"):
         base = base[len("standard-"):]
