@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
+from delfin.agent import mcp_credentials
 from delfin.agent.swarm.branch_cage_spread import Spread as _Spread
 
 #: Connections the endpoint forwarder serves at once; one above it is
@@ -1500,9 +1501,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                          "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                          "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
         if proxy is not None and proxy.ca_file:
-            # The forwarder's CA and no other: every https target the
-            # command can reach is one the forwarder answers itself.
-            for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+            # The forwarder's CA and no other: the forwarder answers every https target.
+            for name in mcp_credentials._TRUST_VARS:
                 full_env[name] = proxy.ca_file
         for inj in inject:
             # The invariant the injection exists for, checked where the
