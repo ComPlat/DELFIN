@@ -1,0 +1,1 @@
+{"model": "modelAlpha", "engine_messages": [{"role": "user", "content": "TD-DFT  S1  0.084912 au   2.310 eV   18631.3 cm-1\nTD-DFT  S2  0.143331 au   3.900 eV   31456.9 cm-1", "_harness": true}, {"role": "assistant", "content": "The S1 excitation is 2.310 eV and S2 is 3.900 eV."}], "evidence": {"observed_files": ["/w/calc/run1.out"], "observed_ledger_available": true}}
