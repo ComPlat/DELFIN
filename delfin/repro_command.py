@@ -19,7 +19,7 @@ any calculation on this host:
   ``/`` or ``..`` anywhere does too, and so does a redirection other than
   ``> name`` and ``2> name`` (or ``2>/dev/null``);
 * the INPUT cannot start a program or read outside the scratch directory
-  (``calc_policy.input_reaches_out``: xtb's flag allow-list and its
+  (``agent.calc_input_reach.input_reaches_out``: xtb's flag allow-list and its
   ``$external``/``$cmd`` deny, ORCA's ExtOpt/ProgExt/``%include``/path
   deny). The inputs are copied 0600, so no bundle file is executable;
 * the child gets ``scrub.scrubbed_child_env``, not this process's
@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 #: The programs a bundle may re-run: those whose inputs
-#: ``calc_policy.input_reaches_out`` judges (not crest, which takes binary
+#: ``calc_input_reach.input_reaches_out`` judges (not crest, which takes binary
 #: paths on its command line, nor delfin, which reads a CONTROL tree).
 RERUN_PROGRAMS = ("xtb", "orca")
 
@@ -178,7 +178,9 @@ def admit(plan: Plan, scratch: Path, *, untrusted=(),
     if not (verdict.calculation and verdict.admit):
         raise CommandRefused(verdict.reason or
                              "the calculation policy does not admit it")
-    reach = cp.input_reaches_out(plan.program, plan.args, scratch)
+    from delfin.agent.calc_input_reach import input_reaches_out
+
+    reach = input_reaches_out(plan.program, plan.args, scratch)
     if reach:
         raise CommandRefused(reach)
     env = scrubbed_child_env(lambda: str(scratch))
