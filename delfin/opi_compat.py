@@ -20,6 +20,12 @@ DELFIN uses one spelling, and a host that still carries 2.x keeps working:
   runs ORCA 6.1.1, so :func:`output_reader` switches OPI's gate off and
   keeps the 6.1.1 floor of OPI 2 itself (the same floor
   :mod:`delfin.orca_read` applies before it asks OPI);
+* ``Input.add_blocks`` ignored a second block of a type already added in
+  OPI 2 and merges it into the first in OPI 3 (#274), so of two
+  per-element ``%basis`` blocks (one ``NewGTO`` each) OPI 2 wrote the
+  first element and OPI 3 the last. :func:`add_blocks` writes every
+  further block of a type as its own ``%block ... end`` text, which ORCA
+  reads like one block holding both (measured on ORCA 6.1.1);
 * OPI 3's energy, thermochemistry, charge, multiplicity, gradient and
   structure getters fall back to the ``.out`` text when the property JSON
   lacks the value (``fallback=True`` by default). OPI 2 read the JSON
@@ -37,7 +43,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +99,24 @@ def neb_keywords() -> type:
     except ImportError:  # orca-pi 2.x
         from opi.input.simple_keywords.neb import Neb
     return Neb
+
+
+def add_blocks(inp: Any, blocks: Iterable[Any]) -> None:
+    """Add typed OPI blocks to *inp*, each one written.
+
+    The first block of a type goes through ``Input.add_blocks``; a further
+    block of the same type is added as its own ``%block ... end`` text
+    before the coordinates, so neither OPI 2 (which dropped it) nor OPI 3
+    (which merges it field by field into the first) loses it.
+    """
+    seen: set[type] = set()
+    for block in blocks:
+        kind = type(block)
+        if kind in seen:
+            inp.add_arbitrary_string(block.format_orca())
+        else:
+            inp.add_blocks(block)
+            seen.add(kind)
 
 
 def output_reader(base_name: str, work_dir: Path | str, *,

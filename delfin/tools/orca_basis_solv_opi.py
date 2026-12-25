@@ -45,7 +45,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from delfin.opi_compat import keyword_members, make_keyword
+from delfin.opi_compat import add_blocks, keyword_members, make_keyword
 
 __all__ = (
     "Suggestion",
@@ -696,8 +696,6 @@ def assemble_opi_input(
         inp.add_simple_keywords(*keywords)
     inp.ncores = ncores
     inp.memory = maxcore
-    if scf_options:
-        inp.add_blocks(BlockScf(**scf_options))
-    for block in (*basis_blocks, *extra_blocks):
-        inp.add_blocks(block)
+    add_blocks(inp, [*([BlockScf(**scf_options)] if scf_options else []),
+                     *basis_blocks, *extra_blocks])
     return inp

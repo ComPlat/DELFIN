@@ -87,3 +87,31 @@ def test_no_s2_reads_as_no_deviation_in_both_shapes():
     assert _opi_s2_deviation(None) is None
     assert _opi_s2_deviation((None, None)) is None
     assert _opi_s2_deviation((2.007206, 2.0)) == pytest.approx(0.007206)
+
+
+def test_two_per_element_basis_blocks_are_both_written(tmp_path):
+    """OPI 2 dropped the second %basis block, OPI 3 merges it into the first
+    (the last NewGTO wins); both elements' NewGTO must reach the input."""
+    pytest.importorskip("opi")
+    from opi.core import Calculator
+    from opi.input.structures import Atom, Structure
+
+    from delfin.tools.orca_basis_solv_opi import assemble_opi_input, build_basis_blocks
+
+    blocks, errors, _, _ = build_basis_blocks(
+        elements=["Sm", "H"], coordinates=[(0, 0, 0), (0, 0, 1.9)],
+        basis="ZORA-def2-TZVP", rel_hamiltonian="ZORA",
+        per_element={"Sm": "SARC2-ZORA-QZVP", "H": "ZORA-def2-TZVP"})
+    assert errors == []
+    inp = assemble_opi_input(tmp_path, elements=["Sm", "H"],
+                             coordinates=[[0, 0, 0], [0, 0, 1.9]], charge=0, mult=2,
+                             functional="PBE0", basis="ZORA-def2-TZVP",
+                             basis_blocks=blocks)
+    calc = Calculator("x", working_dir=tmp_path, version_check=False)
+    calc.input = inp
+    calc.structure = Structure([Atom("Sm", coordinates=(0, 0, 0)),
+                                Atom("H", coordinates=(0, 0, 1.9))], multiplicity=2)
+    calc.write_input()
+    newgto = [line.split()[1] for line in (tmp_path / "x.inp").read_text().splitlines()
+              if line.strip().lower().startswith("newgto")]
+    assert sorted(newgto) == ["H", "Sm"]
