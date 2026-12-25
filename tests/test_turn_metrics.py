@@ -123,3 +123,16 @@ def test_aggregate_empty_and_missing_dir_never_raise(home):
     tm.record("s", model="m", total_ms=1)
     tm.metrics_path("s").write_text("", encoding="utf-8")
     assert tm.aggregate_turn_stats() == zeros           # empty file
+
+
+def test_a_rejected_held_key_is_not_written_to_disk(home, monkeypatch):
+    """An opaque held key (no prefix a shape check could match) quoted by an
+    auth error must not reach the turn log: the exact-value pass runs."""
+    from delfin.agent import web_tools
+    fake = "q7Rz0kWm3VtXy9LpB2nD"  # fake, shapeless, >= 12 characters
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [fake])
+    tm.record("s1", provider="kit", model="m", total_ms=1,
+              error=f"401 Unauthorized: invalid api key {fake}")
+    raw = "".join(p.read_text() for p in tm._DIR.rglob("*") if p.is_file())
+    assert fake not in raw
+    assert "401 Unauthorized" in raw
