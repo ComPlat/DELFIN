@@ -2885,7 +2885,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("initial_guess", _as_initial_guess, default="PModel",
              help="SCF initial guess, e.g. PModel (default), Hcore, or a reader."),
     FieldSpec("relativity", _as_relativity, default="none",
-             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants."),
+             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants; with none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead."),
     FieldSpec("geom_opt", _as_geom_opt, default="OPT",
              help="ORCA geometry-optimisation keyword, e.g. OPT, OPTTS, LOPT; extra ORCA flags may follow."),
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
@@ -3454,7 +3454,8 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     catalog with RIJCOSX).  def2/JK has always been accepted in aux_jk, so
     there it is a warning; every other /JK set is accepted only with
     ri_jkx=RIJK.  aux_jk_rel=cc-pVTZ/C, also accepted since before, is a
-    warning too: DELFIN writes aux_jk_rel only for a 4d/5d/4f/5f metal, and
+    warning too: DELFIN writes aux_jk_rel only for a 4d/5d/4f/5f metal under
+    relativity=ZORA, X2C or DKH (with relativity=none it writes aux_jk), and
     there ORCA 6.1.1 stops on it ("There are no AuxC basis functions on
     atom ... (Ag)", with PBE and with B2PLYP).
     """
@@ -3462,7 +3463,8 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notes: list[str] = []
     if str(config.get("aux_jk_rel") or "").strip().upper() == "CC-PVTZ/C":
-        notes.append("aux_jk_rel=cc-pVTZ/C: DELFIN writes aux_jk_rel for a 4d/5d/4f/5f metal, and "
+        notes.append("aux_jk_rel=cc-pVTZ/C: DELFIN writes aux_jk_rel for a 4d/5d/4f/5f metal under "
+                     "relativity=ZORA, X2C or DKH, and "
                      "with one ORCA 6.1.1 stops on it ('There are no AuxC basis functions on "
                      "atom ...'); write aux_jk_rel=SARC/J")
     if ri == "RIJK":

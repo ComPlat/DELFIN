@@ -10,7 +10,7 @@ from delfin.common.orca_blocks import OrcaInputBuilder, collect_output_blocks, r
 from delfin.common.solvation import build_solvation_keyword
 
 # import canonical selection helpers from utils
-from .utils import resolve_level_of_theory
+from .utils import element_of_coordinate_line, metal_basis_tag, resolve_level_of_theory
 from delfin.common.control_validator import resolve_occupier_compare
 
 # Cache QMMM splits once detected so subsequent geometries (e.g. ORCA outputs without '$')
@@ -634,7 +634,9 @@ def _apply_per_atom_newgto(geom_lines: List[str], found_metals: List[str],
             out.append(line if line.endswith("\n") else line + "\n")
             continue
         if idx in metal_line_set or idx in first_line_set:
-            line = line.rstrip() + f'   NewGTO "{metal_basisset}" end'
+            tag = metal_basis_tag(element_of_coordinate_line(line), metal_basisset,
+                                  found_metals, config)
+            line = line.rstrip() + f"   {tag}"
         out.append(line if line.endswith("\n") else line + "\n")
     return out
 

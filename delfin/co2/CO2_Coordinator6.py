@@ -25,6 +25,7 @@ import matplotlib.pyplot as plt
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from delfin import smart_recalc
+from delfin.utils import def2_ecp_tag_for_keywords
 from delfin.common.units import (
     HARTREE_TO_KCAL_MOL,
     HARTREE_TO_KJ_MOL,
@@ -530,6 +531,12 @@ def _format_geometry_lines(atoms, keywords: str, metal_basis: Optional[str], con
         line = f"{atom.symbol:<3} {x:>14.8f} {y:>14.8f} {z:>14.8f}"
         if (qm_last is None or idx <= qm_last) and idx in assignments:
             line += f'   NewGTO "{assignments[idx]}" end'
+            # NewGTO loads no ECP: under a main basis that brings none
+            # (6-31G*, pcseg-1) a def2 basis on Rb-Rn needs its def2-ECP
+            # written (utils.def2_ecp_tag_for_keywords); under def2 nothing.
+            ecp = def2_ecp_tag_for_keywords(atom.symbol, assignments[idx], keywords)
+            if ecp:
+                line += f"   {ecp}"
         lines.append(line + "\n")
     return lines
 
