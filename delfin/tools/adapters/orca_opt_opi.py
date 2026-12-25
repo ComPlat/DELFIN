@@ -2,8 +2,9 @@
 
 Thin registry adapter: the implementation (input assembly with OPI's typed
 blocks, launch through ``delfin.orca.run_orca``, convergence-gated read-back)
-lives in ``delfin.tools.orca_opt_opi``; this module only re-exports it so the
-step registry discovers it under the name ``orca_opt_opi`` automatically.
+lives in ``delfin.tools.orca_opt_opi``; this module only re-exports it.  It
+registers nothing: the step name ``orca_opt_opi`` belongs to the OPT-only
+chain step in ``adapters/orca_opt_freq_opi.py``.
 """
 
 from delfin.tools.orca_opt_opi import (  # noqa: F401

@@ -43,14 +43,13 @@ from typing import Any, Mapping, Optional, Sequence
 
 from delfin.common.logging import get_logger
 from delfin.tools._base import StepAdapter
-from delfin.tools._registry import register
 from delfin.tools._types import ErrorKind, StepResult, StepStatus
 from delfin.tools.adapters.orca_sp_opi import (
     _failure_lines,
     _validated_keyword,
     validate_method,
 )
-from delfin.tools.opi_chain import read_geometry_xyz
+from delfin.tools.opi_chain import collect_artifacts, read_geometry_xyz
 
 logger = get_logger(__name__)
 
@@ -1042,7 +1041,8 @@ def _make_workdir() -> Path:
 
 
 # --------------------------------------------------------------------------
-# Adapter for delfin.tools (registered as ``orca_opt_opi``)
+# OPT+FREQ adapter class (not registered: the step name ``orca_opt_opi``
+# belongs to the chain adapter in ``adapters/orca_opt_freq_opi.py``)
 # --------------------------------------------------------------------------
 
 
@@ -1053,6 +1053,11 @@ class OrcaOptOpiAdapter(StepAdapter):
     launching through DELFIN's own runner.  Values are reported only once the
     convergence flags make them meaningful; an unknown keyword / block option
     stops the step; a minimum with an imaginary mode is reported as such.
+
+    Not registered: the registry name ``orca_opt_opi`` is owned by the
+    OPT-only chain step of ``adapters/orca_opt_freq_opi.py``, which the
+    ``opi_opt_freq_dlpno`` template expects (its FREQ is a separate step).
+    Registering both made the step that ran depend on import order.
     """
 
     name = "orca_opt_opi"
@@ -1154,16 +1159,25 @@ class OrcaOptOpiAdapter(StepAdapter):
             "findings": list(res.findings),
             "failure_lines": list(res.failure_lines),
         }
+        # What contract().produces declares is what a converged run hands on:
+        # the optimised geometry (ORCA's <base>.xyz) and the .gbw, by the same
+        # rule the chain steps use.  Nothing is handed on before convergence.
+        base_name = kwargs.get("base_name", "optfreq")
+        geometry_out: Optional[Path] = None
+        artifacts: dict = {}
+        if res.ok and res.opt_converged:
+            xyz = Path(work_dir) / f"{base_name}.xyz"
+            geometry_out = xyz if xyz.is_file() else None
+            artifacts = collect_artifacts(Path(work_dir), base_name)
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if res.ok else StepStatus.FAILED,
             work_dir,
             start,
+            geometry=geometry_out,
             output_file=res.output_file,
+            artifacts=artifacts,
             data=data,
             error=res.error,
             error_kind=error_kind,
         )
-
-
-register(OrcaOptOpiAdapter())
