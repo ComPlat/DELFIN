@@ -13,8 +13,9 @@ from the source with ``ast`` (the branch's code never runs here), and the
 static ways another module of the branch could change a gate module
 (:func:`reaches_into`). It does not hold the code that reads the values --
 with the file refusal on, that code is a self path; with it off, a person is
-landing it -- nor a change made through a computed name (a module name built
-at run time, ``getattr`` chains handed elsewhere).
+landing it -- nor a change made through a name computed at run time (a
+module name built from parts, a gate module returned by a function call or
+passed as an argument to code that is no gate module).
 
 What counts as loosening, per :data:`RULES` row:
 
@@ -36,8 +37,8 @@ that rebinds names out of sight (``import *``, ``globals``/``vars``/``setattr``/
 ``exec``/``eval``/``setitem`` and their attribute forms, ``sys.modules``,
 ``__dict__``, ``__globals__``, frame globals, ``__builtins__``); when a number
 is not finite; or when the file is gone. A branch may also not add
-``land_gate_self_paths`` or ``land_gate_ratchet_allow`` to the shipped
-settings defaults (:data:`SETTINGS_PATH`).
+``land_gate_self_paths`` or ``land_gate_ratchet_allow`` as a string constant
+to the module of the shipped settings defaults (:data:`SETTINGS_PATH`).
 
 The allow record is ``agent.swarm.land_gate_ratchet_allow`` in the person's
 settings file, read raw (:func:`person_setting`): never through the shipped
