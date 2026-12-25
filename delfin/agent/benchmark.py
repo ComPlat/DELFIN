@@ -36,6 +36,7 @@ from typing import Any, Iterable, Optional
 
 from . import pricing as _pricing
 from . import safe_git
+from . import state_paths as _state_paths
 from . import verify_commands as _vc
 
 try:
@@ -3084,17 +3085,17 @@ def write_run(
     for d in candidates:
         path = d / f"{rid}.jsonl"
         try:
-            d.mkdir(parents=True, exist_ok=True)
-            # A run holds the prompts it sent and the text the model
-            # answered. The last resort here is the system temp dir, which
-            # on a shared login node is everybody's: created 0700 and
-            # written 0600, so stepping over a refused directory never
-            # trades the file's privacy for its survival. Measured: the
+            # Owner-only from the moment it exists, through the state
+            # tree's own ensure_dir: a run holds the prompts it sent and
+            # the text the model answered, and the last resort here is
+            # the system temp dir, which on a shared login node is
+            # everybody's. Stepping over a refused directory must never
+            # trade the file's privacy for its survival. Measured: the
             # defaults are 0775 and 0664.
-            try:
-                os.chmod(d, 0o700)
-            except OSError:
-                pass
+            # ensure_dir_strict, not ensure_dir: the OSError from a
+            # refused mkdir is the reason this candidate is stepped over,
+            # so it must reach this try block unchanged.
+            _state_paths.ensure_dir_strict(d)
             with path.open("w", encoding="utf-8") as f:
                 try:
                     os.chmod(path, 0o600)

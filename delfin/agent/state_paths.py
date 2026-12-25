@@ -131,22 +131,37 @@ def _chmod(path: Path, mode: int) -> bool:
     return True
 
 
-def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
-    """Create ``path`` (with parents) and make it owner-only.
+def ensure_dir_strict(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` (with parents) and make it owner-only, or raise.
 
     The ``chmod`` is unconditional rather than creation-only: every one of
     these directories already exists on installed machines, created by a
     bare ``mkdir`` under the process umask, so a mode applied only to fresh
-    directories would fix nothing where it matters.  Never raises.
+    directories would fix nothing where it matters.  The ``OSError`` from a
+    refused creation propagates so a caller whose contract is to report a
+    directory it could not make (``trash_paths.make``,
+    ``kept_agent_sessions._write``) keeps that contract.
+    :func:`ensure_dir` is the never-raising wrapper.
     """
     p = Path(path)
-    try:
-        p.mkdir(parents=True, exist_ok=True, mode=mode)
-    except OSError:
-        return p
+    p.mkdir(parents=True, exist_ok=True, mode=mode)
     _chmod(p, mode)
     _tighten_state_root_above(p)
     return p
+
+
+def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` owner-only; on a refused creation, return anyway.
+
+    Tightening must never break the thing it protects, so a recorder that
+    only needs its file written steps over a directory it cannot make.  A
+    caller that has to tell a refusal from a success uses
+    :func:`ensure_dir_strict` and catches what it raises.
+    """
+    try:
+        return ensure_dir_strict(path, mode=mode)
+    except OSError:
+        return Path(path)
 
 
 def _tighten_state_root_above(path: Path) -> None:
@@ -1293,7 +1308,7 @@ def scratch_state_from_environment(
 __all__ = [
     "DIR_MODE", "FILE_MODE",
     "DEFAULT_RETENTION_DAYS", "DEFAULT_SESSION_RETENTION_DAYS",
-    "StateDir", "ensure_dir", "secure_file", "write_text", "write_text_atomic", "open_append",
+    "StateDir", "ensure_dir", "ensure_dir_strict", "secure_file", "write_text", "write_text_atomic", "open_append",
     "repair_tree", "prune_old", "state_dirs", "run_startup_maintenance",
     "reset_maintenance_flag",
     "USER_STATE_SINKS", "USER_STATE_RESOLVERS", "USER_STATE_REAL_HOME",
