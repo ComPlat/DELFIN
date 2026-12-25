@@ -287,23 +287,48 @@ def scan_session(eng_cls: Any, data: dict) -> dict:
         ev.get("observed_urls_available")) if isinstance(ev, dict) else False
     eng.messages = messages
     answers = final_assistant_texts(messages)
-    n_claims = n_flagged = 0
+    # The population (rule 9): every claim the guard CAN see in a final
+    # answer — quantity claims counted with the scanner's OWN scrubbing,
+    # hedging exclusion and unit patterns (verify_guard re-exports them;
+    # re-implementing them would make denominator and numerator disagree),
+    # plus every URL claim matched. Counting claims, not flags, keeps the
+    # share in [0, 1]: production caps each flag kind at 6, so
+    # flags-over-flags could exceed 1 while a third of the answer went
+    # uncounted.
+    from delfin.agent import verify_guard as vg3
+
+    n_claims = n_flagged = n_other = 0
     for text in answers:
-        from delfin.agent import verify_guard as vg2
+        scrubbed = vg3._strip_non_claim_regions(text)
+        seen: set[str] = set()
+        for _unit, rx in vg3._QUANTITY_PATTERNS:
+            for m in rx.finditer(scrubbed):
+                # The same exclusion the scanner applies: a hedged claim
+                # is not one the guard would act on, so it is not in the
+                # population its flag share describes.
+                if vg3._is_hedged(scrubbed, m.start(), m.end()):
+                    continue
+                key = " ".join(m.group(0).split()).lower()
+                if key not in seen:
+                    seen.add(key)
+                    n_claims += 1
         loc, qty, arith, urls = eng._scan_claim_grounding(
             text, eng._last_turn_tools)
-        # Claims counted = quantity claims the scanner SAW (matched
-        # unit-anchored numbers). The share answer needs a denominator the
-        # scan itself defines; location/url claims are extra flags on top.
-        n_claims += len(qty) + len(arith)
-        n_flagged += len(qty) + len(arith) + len(urls) + len(loc)
-        del vg2
+        # Numerator of the SHARE: flagged quantity claims only, over the
+        # quantity-claim denominator above — same population, so the share
+        # is in [0, 1]. The guard's other flags (location, equation, URL)
+        # are counted in their own column, never folded into this share:
+        # their claim denominators are scanner internals the guard caps
+        # per kind, and mixing bases is how a rate silently exceeds 1.
+        n_flagged += len(qty)
+        n_other += len(loc) + len(arith) + len(urls)
     return {
         "model": str(data.get("model") or "(unknown)"),
         "answers": len(answers),
         "claims": n_claims,
         "flagged": n_flagged,
         "flagged_share": (n_flagged / n_claims) if n_claims else None,
+        "other_flags": n_other,
         "pool": pool_source if numbers is not None else "blind (None)",
     }
 
@@ -336,10 +361,12 @@ def live_rate(session_dir: Path) -> dict:
     by_model: dict[str, dict] = {}
     for r in rows:
         agg = by_model.setdefault(r["model"], {
-            "sessions": 0, "claims": 0, "flagged": 0, "blind": 0})
+            "sessions": 0, "claims": 0, "flagged": 0, "blind": 0,
+            "other_flags": 0})
         agg["sessions"] += 1
         agg["claims"] += r["claims"]
         agg["flagged"] += r["flagged"]
+        agg["other_flags"] += r.get("other_flags", 0)
         if r["pool"].startswith("blind"):
             agg["blind"] += 1
     for agg in by_model.values():
@@ -374,7 +401,8 @@ def _print_live(rep: dict) -> None:
         share = agg["flagged_share"]
         print(f"  {model:<40} flagged {agg['flagged']:>4}/{agg['claims']:<5}"
               f" = {share if share is None else f'{share:.3f}'}"
-              f"  ({agg['sessions']} sessions, {agg['blind']} blind)")
+              f"  ({agg['sessions']} sessions, {agg['blind']} blind, "
+              f"{agg['other_flags']} other flags)")
 
 
 def configure_parser(p: argparse.ArgumentParser) -> None:
