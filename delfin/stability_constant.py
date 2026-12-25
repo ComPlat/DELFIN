@@ -4,7 +4,7 @@ Thermodynamic cycle:
   [M(Solv)_m]^x+  +  Σ L_i  →  [ML_1...L_k(Solv)_{m-n}]^y+  +  n·Solv
 
   ΔG = G(complex) + n·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
-  log K = -ΔG / (2.303 · R · T)
+  log K = -ΔG / (ln(10) · R · T)
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ logger = get_logger(__name__)
 HARTREE_TO_KCAL = 627.5095  # 1 Eh = 627.5095 kcal/mol
 HARTREE_TO_KJ = 2625.5     # 1 Eh = 2625.5 kJ/mol
 R_KCAL = 0.001987204       # gas constant in kcal/(mol·K)
+LN10 = math.log(10.0)      # ln(10), exact conversion between ln K and log10 K
 STABILITY_REACTION_TEMPLATE = "a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}..."
 THERMODYNAMICS_DIRNAME = "thermodynamics"
 
@@ -1018,7 +1019,7 @@ def compute_stability_constant(
 
     delta_g_kcal = delta_g * HARTREE_TO_KCAL
     delta_g_kj = delta_g * HARTREE_TO_KJ
-    log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
+    log_k = -delta_g_kcal / (LN10 * R_KCAL * temperature)
 
     species = [g_complex, g_solv_complex, g_solvent] + [
         g_ligands[lig.smiles] for lig in analysis.unique_ligands
@@ -2004,7 +2005,7 @@ def _compute_reaction_delta_g(
         delta_g -= item.coefficient * species_map[item.species_key].g_total
     delta_g_kcal = delta_g * HARTREE_TO_KCAL
     delta_g_kj = delta_g * HARTREE_TO_KJ
-    log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
+    log_k = -delta_g_kcal / (LN10 * R_KCAL * temperature)
     return delta_g, delta_g_kcal, delta_g_kj, log_k
 
 
