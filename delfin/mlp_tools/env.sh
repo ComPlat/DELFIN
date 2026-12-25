@@ -9,7 +9,7 @@ _mlp_root="$(cd "$(dirname "${_this_file}")" && pwd)"
 
 case ":${PATH}:" in
   *":${_mlp_root}/bin:"*) ;;
-  *) export PATH="${_mlp_root}/bin:${PATH}" ;;
+  *) export PATH="${_mlp_root}/bin${PATH:+:${PATH}}" ;;
 esac
 
 export DELFIN_MLP_TOOLS_ROOT="${_mlp_root}"

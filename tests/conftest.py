@@ -728,6 +728,11 @@ _DELFIN_ENV_BEFORE_TEST: dict[str, dict[str, str]] = {}
 # so the session can name them once instead of failing them one at a time.
 _DELFIN_ENV_LEAKS: list[tuple[str, str, str, str]] = []
 
+# Tests after which ``os.environ`` was another object: each fails, and the
+# session names them once more at the end. OPI's Runner.run is wrapped in the
+# product (delfin/opi_environ.py); this catches anything else.
+_ENVIRON_REBOUND: list[str] = []
+
 
 def _delfin_env() -> dict:
     import os
@@ -815,6 +820,19 @@ def pytest_runtest_teardown(item, nextitem):
     """
     import os
 
+    # ---- os.environ itself -------------------------------------------
+    # Rebound to another object (OPI's ORCA runner did this before delfin
+    # wrapped it, delfin/opi_environ.py), every later setenv would stop
+    # reaching child processes. With OPI wrapped, a rebind left behind is a
+    # bug of the test or of the code it ran: reconnected here, so the
+    # DELFIN_* comparison below and the next test see the real environment,
+    # and the test fails at the end of this hook.
+    from delfin.opi_environ import reconnect
+
+    rebound = reconnect()
+    if rebound:
+        _ENVIRON_REBOUND.append(item.nodeid)
+
     # ---- DELFIN_* environment ----------------------------------------
     # Same shape of problem as the CWD below, and the one that actually
     # bites: the build flags are read from os.environ at call time, so a
@@ -846,16 +864,19 @@ def pytest_runtest_teardown(item, nextitem):
                     os.environ[key] = was
 
     before = _CWD_BEFORE_TEST.pop(item.nodeid, None)
-    if before is None:
-        return
     after = os.getcwd()
-    if after != before:
+    if before is not None and after != before:
         os.chdir(before)
         raise AssertionError(
             f"this test left the process in {after} instead of {before}; "
             "a chdir from a test must be undone (monkeypatch.chdir, or a "
             "try/finally), or every later relative path reads a "
             "different file")
+    if rebound:
+        raise AssertionError(
+            f"{item.nodeid} left os.environ bound to another object; every "
+            "later setenv would miss child processes (use monkeypatch.setattr "
+            "for a private mapping, or wrap the call like delfin/opi_environ.py)")
 
 
 #: Module singletons that accumulate across a process and are read back
@@ -1268,6 +1289,21 @@ def _reset_workspace_trust_caches():
     yield
     wt.reset_announcements()
     _mcp.forget_pin_decisions()
+
+
+@pytest.fixture(autouse=True)
+def _a_test_stops_the_mcp_servers_it_started():
+    """MCP registries are cached per workspace for the life of the process
+    (``mcp_client._REGISTRIES``), each holding live ``delfin.tools.mcp_server``
+    and ``delfin.ops_server`` children. Every test that builds a real client
+    in its own tmp workspace added a pair that ran until pytest exited (36 in
+    one chunk of the suite, 62 under another long run). Registries created
+    during the test are stopped after it; ones that existed before are kept."""
+    from delfin.agent import mcp_client as _mcp
+    with _mcp._REGISTRY_LOCK:  # read here, not in the product: test-only
+        before = frozenset(_mcp._REGISTRIES)
+    yield
+    _mcp.stop_registries(lambda key: key not in before)
 
 
 @pytest.fixture(autouse=True)
@@ -2456,6 +2492,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "running); listed with the test that ran next:")
         for nodeid, trip in outside[:40]:
             terminalreporter.write_line(f"  before {nodeid}: {trip}")
+    if _ENVIRON_REBOUND:
+        terminalreporter.write_sep(
+            "=", f"{len(_ENVIRON_REBOUND)} test(s) left os.environ rebound to another object")
+        terminalreporter.write_line(
+            "Each failed and was reconnected to the process environment; a dict "
+            "in its place stops setenv reaching child processes:")
+        for nodeid in _ENVIRON_REBOUND[:40]:
+            terminalreporter.write_line(f"  {nodeid}")
     if not _DELFIN_ENV_LEAKS:
         return
     by_test: dict[str, list[str]] = {}

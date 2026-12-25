@@ -1631,11 +1631,8 @@ def get_registry(workspace: Path | None = None) -> MCPRegistry:
 
 
 def reset_registry(workspace: Path | None = None) -> None:
-    """Stop and clear registries — one workspace's, or all of them.
-
-    Used by ``/mcp reload`` and by tests. Shutdown happens after the lock
-    is released: it terminates subprocesses and waits on them, which is
-    not work to hold a lock across.
+    """Stop and clear registries — one workspace's, or all of them — for
+    ``/mcp reload`` and tests (``stop_registries`` does the stopping).
 
     A reload also drops this process's pin decisions (answers, in-memory
     pins, withheld tools, one-per-process notes): they are verdicts about
@@ -1643,18 +1640,21 @@ def reset_registry(workspace: Path | None = None) -> None:
     discovered again, so a changed description is re-checked against the
     person instead of being answered from a stale in-memory verdict."""
     forget_pin_decisions()
+    wanted = None if workspace is None else registry_key(workspace)
+    stop_registries(lambda key: wanted is None or key == wanted)
+
+
+def stop_registries(select) -> int:
+    """The one take-down: remove each registry whose key ``select`` accepts
+    under the lock, stop it after (that waits on children); count them."""
     with _REGISTRY_LOCK:
-        if workspace is None:
-            stopping = list(_REGISTRIES.values())
-            _REGISTRIES.clear()
-        else:
-            found = _REGISTRIES.pop(registry_key(workspace), None)
-            stopping = [found] if found is not None else []
+        stopping = [_REGISTRIES.pop(k) for k in list(_REGISTRIES) if select(k)]
     for registry in stopping:
         try:
             registry.shutdown()
         except Exception:
             pass
+    return len(stopping)
 
 
 def effective_servers(workspace: Path | None) -> list[dict]:

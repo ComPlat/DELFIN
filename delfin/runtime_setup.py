@@ -647,7 +647,9 @@ def write_delfin_env_file(
         path_entries.append(orca_root)
     if path_entries:
         joined = ":".join(path_entries)
-        lines.append(f'export PATH={_sq(joined)}":$PATH"')
+        # ${PATH:+:$PATH}: no empty entry (the current directory) when the
+        # PATH is unset or empty, as for LD_LIBRARY_PATH below.
+        lines.append(f'export PATH={_sq(joined)}"${{PATH:+:$PATH}}"')
     # ORCA's shared build loads its own libraries and OpenMPI's from here.
     library_entries = []
     if ompi_root and (Path(ompi_root) / "lib").is_dir():
@@ -1489,15 +1491,13 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
 
 
 def _prepend_path_env_once(path_entry: str) -> None:
-    normalized = str(Path(path_entry).expanduser())
+    from delfin.common.paths import search_path
+
+    normalized = os.path.abspath(os.path.expanduser(path_entry))
     current_entries = [item for item in os.environ.get("PATH", "").split(os.pathsep) if item]
     if normalized in current_entries:
         return
-    os.environ["PATH"] = (
-        normalized
-        if not current_entries
-        else f"{normalized}{os.pathsep}{os.environ.get('PATH', '')}"
-    )
+    os.environ["PATH"] = search_path(normalized, inherited=os.environ.get("PATH"))
 
 
 def apply_runtime_environment(*, qm_tools_root: str = "", orca_base: str = "", csp_tools_root: str = "", mlp_tools_root: str = "", tool_binaries: dict[str, str] | None = None) -> None:
