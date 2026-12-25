@@ -83,9 +83,13 @@ def test_the_prose_ranges_are_the_computed_ones(stats):
         f"{stats['raw']['Pooled']['MAE']:.3f} V pooled (N = {stats['raw']['Pooled']['N']})"
     )
     assert ground in text
-    excited = [stats["pprpp_other_raw"][k]["MAE"] for k in ("PPRPP E_00", "PPRPP E_red*", "PPRPP E_ox*")]
-    n_pprpp = stats["pprpp_other_raw"]["PPRPP E_00"]["N"]
-    assert f"PPRPP only (N = {n_pprpp} raw), raw MAE {min(excited):.3f}-{max(excited):.3f} V" in text
+    # E_00 is an optical gap in eV; the excited-state potentials are in V,
+    # so the two are stated apart, each with its own unit.
+    other = stats["pprpp_other_raw"]
+    excited = [other[k]["MAE"] for k in ("PPRPP E_red*", "PPRPP E_ox*")]
+    n_pprpp = other["PPRPP E_00"]["N"]
+    assert (f"PPRPP only (N = {n_pprpp} raw), raw MAE {other['PPRPP E_00']['MAE']:.3f} eV "
+            f"for E₀₀ and {min(excited):.3f}-{max(excited):.3f} V for E_red* and E_ox*") in text
 
 
 def test_one_millihartree_is_the_documented_shift():

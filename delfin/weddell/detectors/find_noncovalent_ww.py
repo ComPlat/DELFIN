@@ -118,6 +118,24 @@ _PI_BREAK_MARGIN = 1.50
 # ----------------------------- CONJUGATION thresholds (build vs crystal, CCDC-anchored) --------------
 _CONJ_BLA_OVER = 0.07       # build ring BLA (max-min bond, A) exceeds crystal by > this => conjugation broken
 _CONJ_OOP_OVER = 0.18       # build ring out-of-plane (A) exceeds crystal by > this => aromatic ring buckled
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_HB_DA_MAX = _ct_table("find_noncovalent_ww._HB_DA_MAX", _HB_DA_MAX, generator=None, source="CSD-legacy", what="H-bond donor-acceptor cut")
+_HB_DA_MAX_S = _ct_table("find_noncovalent_ww._HB_DA_MAX_S", _HB_DA_MAX_S, generator=None, source="CSD-legacy", what="H-bond sulfur band")
+_HB_ANGLE_MIN = _ct_table("find_noncovalent_ww._HB_ANGLE_MIN", _HB_ANGLE_MIN, generator=None, source="CSD-legacy", what="H-bond angle minimum")
+_HB_GRAPH_MIN = _ct_table("find_noncovalent_ww._HB_GRAPH_MIN", _HB_GRAPH_MIN, generator=None, source="CSD-legacy", what="H-bond graph distance minimum")
+_HB_REALIZE_MARGIN = _ct_table("find_noncovalent_ww._HB_REALIZE_MARGIN", _HB_REALIZE_MARGIN, generator=None, source="CSD-legacy", what="H-bond realise margin")
+_HB_BREAK_ABS = _ct_table("find_noncovalent_ww._HB_BREAK_ABS", _HB_BREAK_ABS, generator=None, source="CSD-legacy", what="H-bond break absolute cut")
+_HB_BREAK_MARGIN = _ct_table("find_noncovalent_ww._HB_BREAK_MARGIN", _HB_BREAK_MARGIN, generator=None, source="CSD-legacy", what="H-bond break margin")
+_HB_H_NEIGHBOR = _ct_table("find_noncovalent_ww._HB_H_NEIGHBOR", _HB_H_NEIGHBOR, generator=None, source="CSD-legacy", what="H-neighbor cut")
+_PI_CC_MAX = _ct_table("find_noncovalent_ww._PI_CC_MAX", _PI_CC_MAX, generator=None, source="CSD-legacy", what="pi-stack centroid cut")
+_PI_PARALLEL_MAX = _ct_table("find_noncovalent_ww._PI_PARALLEL_MAX", _PI_PARALLEL_MAX, generator=None, source="CSD-legacy", what="pi-stack parallel angle")
+_PI_LINKER_GRAPH_MIN = _ct_table("find_noncovalent_ww._PI_LINKER_GRAPH_MIN", _PI_LINKER_GRAPH_MIN, generator=None, source="CSD-legacy", what="pi-stack graph minimum")
+_PI_REALIZE_MARGIN = _ct_table("find_noncovalent_ww._PI_REALIZE_MARGIN", _PI_REALIZE_MARGIN, generator=None, source="CSD-legacy", what="pi-stack realise margin")
+_PI_BREAK_ABS = _ct_table("find_noncovalent_ww._PI_BREAK_ABS", _PI_BREAK_ABS, generator=None, source="CSD-legacy", what="pi-stack break absolute")
+_PI_BREAK_MARGIN = _ct_table("find_noncovalent_ww._PI_BREAK_MARGIN", _PI_BREAK_MARGIN, generator=None, source="CSD-legacy", what="pi-stack break margin")
+_CONJ_BLA_OVER = _ct_table("find_noncovalent_ww._CONJ_BLA_OVER", _CONJ_BLA_OVER, generator=None, source="CSD-legacy", what="conjugation BLA excess")
+_CONJ_OOP_OVER = _ct_table("find_noncovalent_ww._CONJ_OOP_OVER", _CONJ_OOP_OVER, generator=None, source="CSD-legacy", what="conjugation out-of-plane excess")
 
 # ----------------------------- UNIVERSAL sigma-hole / lone-pair / pi-face bands (2026-07-16) ----------
 # van-der-Waals radii (Bondi + heavy-p-block extensions).  A sigma-hole contact FORMS in the crystal

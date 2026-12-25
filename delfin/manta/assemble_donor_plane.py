@@ -12,6 +12,8 @@ from rdkit import Chem
 
 import delfin.manta._bond_decollapse as _bd
 
+from delfin.crystaltables import table
+
 
 def _has_collapsed_heavy_bonds(syms, P, factor=0.70):
     """True if any heavy-heavy non-metal bonded pair sits below `factor` × the
@@ -321,7 +323,8 @@ def _donor_plane_beta(P, syms, d):
     return abs(math.degrees(math.asin(max(-1.0, min(1.0, float(np.dot(nrm, v / n_)))))))
 
 
-_BETA_BAND = 5.2        # deg -- the crystals' own upper beta.  PROVENANCE: measured on the
+_BETA_BAND = table("beta_band", default=5.2, source="COD",
+                   what="upper beta of sp2 N donors per denticity, COD median (assemble_donor_plane)")  # deg -- the crystals' own upper beta.  PROVENANCE: measured on the
                         # Crystallography Open Database (CC0): median beta of sp2 N donors
                         # (own environment planar, rms < 0.10 A) bound to one metal, per
                         # denticity of their own ligand, over 117 427 COD complexes -- 3.9 mono,
