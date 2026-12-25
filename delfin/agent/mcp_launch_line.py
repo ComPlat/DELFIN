@@ -163,16 +163,17 @@ def _program(word: str) -> str:
 
 
 def _unresolved(what: str, why: str) -> PackageRef:
-    """An unresolved ref. A word holding ``=`` (an assignment, maybe a
-    secret) is never used as its name."""
-    shown = what if what and "=" not in what else "?"
-    return PackageRef(ecosystem="launcher", name=shown, unresolved=why)
+    """An unresolved ref named by the program ``_launch`` read (never a
+    word holding ``=``: ``_launch`` names that one ``?``)."""
+    return PackageRef(ecosystem="launcher", name=what or "?", unresolved=why)
 
 
 def _launch(command: str, tokens: list[str],
             ctx: _Ctx) -> Optional[PackageRef]:
     """``package_ref`` for one (possibly nested) launch line."""
     base = _program(command)
+    if "=" in base:                 # an assignment read as a program name
+        base = "?"                  # (``sh -c 'A-B=secret npx ...'``)
     if ctx.depth > _MAX_UNWRAP:
         return _unresolved(base, f"wrappers nested deeper than {_MAX_UNWRAP}")
     runner = _RUNNERS.get(base)

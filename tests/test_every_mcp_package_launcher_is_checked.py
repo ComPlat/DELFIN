@@ -226,6 +226,8 @@ UNREADABLE = [
     ("sh", ["-c", "npm_config_registry=http://127.0.0.1:9 npx {pkg}"]),
     # shell strings hiding a runner
     ("sh", ["-c", "cat <<< 'npx {pkg}' | sh"]),
+    ("bash", ["-c", "bash <<< 'n\"p\"x {pkg}'"]),     # only the here-string rule
+    ("sh", ["-c", "npx --loglevel ';' {pkg}"]),     # quoted ';' split off
     ("sh", ["-c", "printf 'n%sx {pkg}' p | sh"]),
     ("sh", ["-c", "cd /srv && npx {pkg}"]),
     ("sh", ["-c", "true && sh -c 'npx {pkg}'"]),
@@ -442,12 +444,14 @@ def test_a_secret_in_the_launch_line_never_reaches_the_audit(home, npx):
                  ["API-KEY=sk_FAKESECRET2", npx, "-y", PKG_OLD],
                  ["sh", "-c", f"TOKEN='sk FAKESECRET3' {npx} -y {PKG_OLD}"],
                  [npx, "--//registry.npmjs.org/:_authToken=FAKESECRET4",
-                  f"{PKG_OLD}@1.0.0"]):
+                  f"{PKG_OLD}@1.0.0"],
+                 # not a shell identifier: sh reads it as the program name
+                 ["sh", "-c", f"API-KEY=sk_FAKESECRET5 {npx} -y {PKG_OLD}"]):
         srv = M.MCPServer(name="gh", command="env", args=args)
         srv.list_tools()
         srv.stop()
     records = audit_lines(home.home)
-    assert len(records) == 4, records
+    assert len(records) == 5, records
     for path in home.home.rglob("*"):
         if path.is_file():
             assert "FAKESECRET" not in path.read_text(
