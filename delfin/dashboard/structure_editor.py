@@ -21049,9 +21049,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'problems, then the lowest WEDDELL score. The stepper starts on the best.')
     weddell_sort_button.style.button_color = '#B9DCE6'
     weddell_stop_button = _weddell_run.weddell_stop_button_widget()
+    weddell_sort_energy = _weddell_run.sort_energy_widget()
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_stop_button,
-                      weddell_smiles],
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_sort_energy,
+                      weddell_stop_button, weddell_smiles],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
         weddell_output,
@@ -22001,7 +22002,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         does."""
         has_structure = bool(_gfn.atom_lines(coords_widget.value or ''))
         weddell_check_row.layout.display = '' if has_structure else 'none'
-        weddell_sort_button.layout.display = '' if _weddell_ensemble() else 'none'
+        weddell_sort_button.layout.display = weddell_sort_energy.layout.display = (
+            '' if _weddell_ensemble() else 'none')
         weddell_smiles.layout.display = (
             'none' if not has_structure or _weddell_smiles_known() else '')
         if _weddell_answer_is_stale():
@@ -22046,7 +22048,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         typed = weddell_smiles.value if weddell_smiles.layout.display != 'none' else ''
         return dict(isomers=_weddell_ensemble(),
                     typed_smiles=typed, built_from=_weddell_built_from(),
-                    scope=scope, config=_weddell_check.JUDGE_CONFIG)
+                    scope=scope, config=_weddell_check.JUDGE_CONFIG,
+                    energy=_weddell_run.sort_energy_request(
+                        scope, weddell_sort_energy, submit_gfn_charge.value, submit_gfn_mult.value))
 
     def _weddell_judge(request, answer, what):
         """Judge on a thread with the structure on screen (weddell_run: a live
@@ -22102,7 +22106,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if said and not may_sort:
                     _set_mol_status(said)
                 return
-            order = _weddell_check.order_by_realism(frames)
+            order = _weddell_check.order_by_realism(frames, result.get('energy'))
             if order_structures is not None:
                 order_structures(order)
             else:

@@ -2565,6 +2565,16 @@ def _as_selection_scope(value: Any) -> str:
                                     "ISOMERS_CONFORMERS", "ALL"), "SELECTION_SCOPE")
 
 
+def _as_selection_energy(value: Any) -> str:
+    """none (WEDDELL's order), gfnff, gfn2 or gxtb (case-insensitive)."""
+    return _as_upper_choice(value, ("NONE", "GFNFF", "GFN2", "GXTB"), "SELECTION_ENERGY")
+
+
+def _as_selection_energy_mode(value: Any) -> str:
+    """sp (single point on the built frame) or opt (held-shell optimisation's energy)."""
+    return _as_upper_choice(value, ("SP", "OPT"), "SELECTION_ENERGY_MODE")
+
+
 def _as_screen_order(value: Any) -> str:
     """ENERGY (today) or WEDDELL (energy orders conformers inside an isomer only)."""
     return _as_upper_choice(value, ("ENERGY", "WEDDELL"), "MANTA_SCREEN_ORDER")
@@ -2854,6 +2864,21 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("SELECTION_MAX_FRAMES", _bounded_count(1, 100000, "SELECTION_MAX_FRAMES"), default="",
              help="Upper bound on the frames the selection hands on (SELECTION_SCOPE=ALL and ALL_ISOMERS).",
              allowed="positive integer (empty = 200)"),
+    FieldSpec("SELECTION_ENERGY", _as_selection_energy, default="",
+             help="SELECTION=WEDDELL only: the first SELECTION_ENERGY_K clean frames of WEDDELL's order (no hard finding, judged) go in energy order, WEDDELL's order breaking ties; a clean frame that gets no energy keeps its place; the other clean frames follow, the unjudged and hard ones stay behind every clean one. When no frame gets an energy, WEDDELL's order stands whole. On raw builder frames neither energy picks the crystal isomer more often than WEDDELL's order (gfn2 is then the cheap choice, a fifth of g-xTB's cost); on relaxed ensembles gxtb picks the lowest-DFT frame far more often than WEDDELL's order or GFN2. A frame g-xTB cannot answer is computed with GFN2, that multiplicity is then ordered by GFN2 throughout, and the report says so per frame. GFN2 and GFN-FF single points run in the screen's solvent (ALPB), g-xTB and opt in the gas phase. Energies use the funnel's charge and every multiplicity its screen ranks the frames at (never chosen here, never compared across), each keyed by its multiplicity, so the screen reuses them where it keys by multiplicity too. Written to SELECT/selection_report.json (selection_energy). none or empty: WEDDELL's order, unchanged.",
+             allowed="none, gfnff, gfn2 or gxtb (empty = none)"),
+    FieldSpec("SELECTION_ENERGY_MODE", _as_selection_energy_mode, default="",
+             help="SELECTION_ENERGY only. sp: a single point on the frame as built. opt: the energy after an optimisation with the metal and its donors held (the MANTA_OPT held-shell runner, gas phase); the frame handed on stays the built one.",
+             allowed="sp or opt (empty = sp)"),
+    FieldSpec("SELECTION_ENERGY_K", _bounded_count(1, 200, "SELECTION_ENERGY_K"), default="",
+             help="SELECTION_ENERGY only: how many clean frames, in WEDDELL's order, get an energy and may move by it.",
+             allowed="1-200 (empty = 10)"),
+    FieldSpec("SELECTION_ENERGY_TIE", _as_non_negative_float, default="",
+             help="SELECTION_ENERGY only: energies this close (kcal/mol, counted from the lowest in bins of this width) count as tied and WEDDELL's order decides between them. 0 or empty: only exact ties.",
+             allowed="non-negative number in kcal/mol (empty = 0)"),
+    FieldSpec("SELECTION_ENERGY_TIMEOUT", _bounded_count(10, 86400, "SELECTION_ENERGY_TIMEOUT"), default="",
+             help="SELECTION_ENERGY_MODE=opt only: seconds one held-shell optimisation may run; a frame that takes longer gets no energy and keeps WEDDELL's place.",
+             allowed="10-86400 (empty = 600)"),
     FieldSpec("MANTA_SCREEN_ORDER", _as_screen_order, default="",
                help="ENERGY: the screen orders the (frame, multiplicity) pairs by single-point energy. WEDDELL: WEDDELL's isomer order stays; the energy orders only the conformers inside one isomer and one multiplicity (several multiplicities take turns), and a pair the screen could not score is dropped. Empty: WEDDELL under SELECTION=WEDDELL, ENERGY otherwise -- the selection decides, because GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %). An explicit value always wins.",
                allowed="ENERGY or WEDDELL (empty = WEDDELL under SELECTION=WEDDELL, else ENERGY)"),
