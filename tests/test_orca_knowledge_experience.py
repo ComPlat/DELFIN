@@ -141,3 +141,31 @@ def test_multi_job_second_job_geometry_counted():
     r = extract(MULTI_JOB / "run4.inp", MULTI_JOB / "run4.out")
     # each job's geometry contributes: job1 H+O, job2 H+O, job3 N
     assert sum(r["element_counts"].values()) == 5
+
+
+def test_walk_records_skips_symlinked_files_and_scrubs_names(tmp_path):
+    """A symlinked .inp/.out pair outside ROOT used to be read, and a %base
+    name (the form DELFIN writes) landed in the record verbatim."""
+    inp = (FIX / "normal" / "run1.inp").read_text()
+    out = (FIX / "normal" / "run1.out").read_bytes()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.inp").write_text('%base "fake_outside_mol"\n' + inp)
+    (outside / "a.out").write_bytes(out)
+    root = tmp_path / "root"
+    (root / "run").mkdir(parents=True)
+    (root / "run" / "a.inp").symlink_to(outside / "a.inp")
+    (root / "run" / "a.out").symlink_to(outside / "a.out")
+    assert _walk_records(root) == []
+
+    (root / "own").mkdir()
+    (root / "own" / "b.inp").write_text(
+        '%base "fake_mol_17"\n%moinp "fake_guess.gbw"\n'
+        '%scf\n  guessfile "fake_other"\nend\n' + inp)
+    (root / "own" / "b.out").write_bytes(out)
+    records = _walk_records(root)
+    assert len(records) == 1
+    blob = json.dumps(records[0])
+    for leaked in ("fake_mol_17", "fake_guess", "fake_other"):
+        assert leaked not in blob
+    assert records[0]["blocks"]["BASE"] == ["<name>"]

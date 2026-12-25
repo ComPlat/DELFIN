@@ -310,6 +310,10 @@ def _parse_input_scanner(inp_text: str) -> dict:
     }
 
 
+#: Blocks whose only content is a job or file name.
+_NAME_ONLY_BLOCKS = frozenset({"BASE", "MOINP"})
+
+
 def _scrub_blocks(blocks: dict[str, list[str]]) -> None:
     """Privacy scrub of collected block options, in place.
 
@@ -317,17 +321,25 @@ def _scrub_blocks(blocks: dict[str, list[str]]) -> None:
       by numbers) or a geometry directive -- a mis-terminated block would
       otherwise leak the geometry into the record;
     - replaces path tokens with ``<path>`` so no directory, user name or
-      molecule name from a path survives in the record.
+      molecule name from a path survives in the record;
+    - replaces quoted strings and the value of the name-only blocks
+      (``%base``, ``%moinp``) with ``<name>``: DELFIN writes the job's base
+      name there (``%base "<name>"``, delfin/orca.py), and an ORCA option
+      in quotes is a file or job name, never a setting.
     """
     coord_like = re.compile(
         r"^[A-Za-z]{1,3}\s+-?\d+\.?\d*\s+-?\d+\.?\d*(\s+-?\d+\.?\d*)?$")
     path_like = re.compile(r"\S*/\S*")
+    quoted = re.compile(r"\"[^\"]*\"?|'[^']*'?")
     for name in list(blocks):
         kept = []
         for o in blocks[name]:
             if coord_like.match(o.strip()) or o.strip().startswith("*"):
                 continue
-            kept.append(path_like.sub("<path>", o).strip())
+            if name in _NAME_ONLY_BLOCKS:
+                kept.append("<name>")
+                continue
+            kept.append(path_like.sub("<path>", quoted.sub("<name>", o)).strip())
         if kept:
             blocks[name] = kept
         else:
@@ -634,6 +646,10 @@ def _walk_records(root: str, limit: int | None = None) -> list[dict]:
         for inp, out in _candidates(dirpath, filenames):
             if limit is not None and len(records) >= limit:
                 return records
+            # Nor a symlinked file: the same escape, one level down.
+            if any(os.path.islink(p) and not os.path.realpath(p).startswith(
+                    root_real + os.sep) for p in (inp, out)):
+                continue
             rec = extract(inp, out)
             if rec:
                 records.append(rec)

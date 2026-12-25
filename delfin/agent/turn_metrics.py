@@ -73,15 +73,17 @@ def _clean_error(text: str) -> str:
     what it was given: a URL with a token in the query, an auth header,
     the key it rejected. These files are 0600 but a bug report bundles
     them, so the string is scrubbed before it reaches the disk rather
-    than after. Best-effort: a guard that can break the recorder would
-    cost more than it saves.
+    than after. Both passes run: the exact values of the credentials
+    DELFIN holds (an opaque key has no shape a pattern could catch) and
+    the shape checks. Best-effort: a guard that can break the recorder
+    would cost more than it saves.
     """
     s = str(text or "")[:300]
     if not s:
         return ""
     try:
-        from .output_guard import _redact_secrets
-        return _redact_secrets(s, [])
+        from .output_guard import scrub_secrets
+        return scrub_secrets(s)
     except Exception:
         return s
 

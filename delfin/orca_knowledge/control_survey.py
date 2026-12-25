@@ -85,6 +85,10 @@ def parse(control_path: str) -> Dict[str, Any]:
     for key, value in raw.items():
         if key.startswith("_"):  # parser-internal bookkeeping
             continue
+        if key in _IDENTITY_KEYS and value not in (None, ""):
+            # The molecule's name or structure: that one was given is the
+            # configuration fact; which molecule it was is not ours to share.
+            value = f"<{key.lower()}>"
         if key in KNOWN_KEYS:
             config[key] = _jsonable(value)
         else:
@@ -104,14 +108,24 @@ def _jsonable(value: Any) -> Any:
 
 _FILENAME_RE = re.compile(r"^.+\.(xyz|inp|txt|smi|smiles|mol|sdf|gbw|out|log)$",
                           re.IGNORECASE)
+# A token that is a path rather than a setting: absolute, home-relative,
+# explicitly relative, or a Windows drive. "def2/J" (an auxiliary basis) is
+# a setting and stays.
+_PATH_TOKEN_RE = re.compile(r"(?:^|[\s,;=])(?:/|~|\.{1,2}/|[A-Za-z]:[\\/])")
+# Keys whose value IS the molecule (canonical names, delfin/config.py).
+_IDENTITY_KEYS = frozenset({"NAME", "SMILES"})
 
 
 def _sanitize_filename(value: str) -> str:
     # CONTROL values may name the run's input files. The name itself can
     # carry the molecule's identity ("complex_aligned.xyz"); the fact that a
-    # file was named is what belongs in a configuration survey.
+    # file was named is what belongs in a configuration survey. A path, with
+    # or without an extension, also carries the user's and the project's
+    # directory names.
     if _FILENAME_RE.match(value.strip()):
         return "<filename>"
+    if _PATH_TOKEN_RE.search(value.strip()):
+        return "<path>"
     return value
 
 
@@ -126,12 +140,22 @@ def _element_column(run_dir: Path) -> Optional[List[str]]:
     """
     for name in ("input.xyz", "initial.xyz", "start.xyz"):
         p = run_dir / name
-        if p.is_file() and p.stat().st_size <= MAX_FILE_SIZE:
+        if _own_file(p):
             syms = _symbols_from_xyz(p)
             if syms:
                 return syms
     # DEPRECATED path: none of the standard names matched; do not guess.
     return None
+
+
+def _own_file(p: Path) -> bool:
+    """A regular file of the run itself: not a symlink (which may point out
+    of ROOT, as :func:`_safe_iter` refuses for directories), not too big."""
+    try:
+        return (not p.is_symlink() and p.is_file()
+                and p.stat().st_size <= MAX_FILE_SIZE)
+    except OSError:
+        return False
 
 
 def _symbols_from_xyz(path: Path) -> List[str]:
@@ -179,7 +203,7 @@ def system(run_dir: str) -> Dict[str, Any]:
             sorted((s, symbols.count(s)) for s in set(symbols) if s in METAL_SYMBOLS))
     # Charge/multiplicity as DELFIN recorded it (CONTROL of this run).
     control_path = d / "CONTROL.txt"
-    if control_path.is_file():
+    if _own_file(control_path):
         try:
             cfg = parse_control_text(
                 control_path.read_text(encoding="utf-8", errors="replace"))
@@ -217,7 +241,7 @@ def _charge_multiplicity_from_orca(d: Path) -> Tuple[Optional[int], Optional[int
     """Charge/multiplicity from the '* xyz ... charge mult' line of an ORCA input."""
     for name in ("input.inp", "initial.inp"):
         p = d / name
-        if not p.is_file() or p.stat().st_size > MAX_FILE_SIZE:
+        if not _own_file(p):
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
         m = _CHARGE_MULT_RE.search(text)

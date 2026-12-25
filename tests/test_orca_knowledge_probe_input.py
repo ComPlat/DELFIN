@@ -293,3 +293,33 @@ def test_an_input_that_could_run_a_program_or_read_a_file_is_refused(text):
 def test_an_ordinary_small_probe_passes_the_guard():
     probe.guard_input("! HF def2-SVP TightSCF\n%scf\n MaxIter 50\nend\n"
                       "%mdci\n TCutPNO 3.33e-7\nend\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n")
+
+
+# -- the atom and core limits hold for every spelling ORCA accepts -----------
+
+def _atoms(n, tail=""):
+    return "".join(f"H 0.0 0.0 {0.74 * i:.2f}{tail}\n" for i in range(n))
+
+
+@pytest.mark.parametrize("text", [
+    # per-atom options after the coordinates (DELFIN's metal form)
+    "! HF def2-SVP\n* xyz 0 1\n" + _atoms(probe.MAX_ATOMS + 1,
+                                          " NewGTO def2-SVP end") + "*\n",
+    # ghost marker on the symbol
+    "! HF def2-SVP\n* xyz 0 1\n" + _atoms(probe.MAX_ATOMS + 1).replace(
+        "H ", "H: ") + "*\n",
+    # nprocs not on the first line of %pal
+    "! HF def2-SVP\n%pal\n  thresh 1e-8\n  nprocs 384\nend\n"
+    "* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n",
+    "! HF def2-SVP\n%pal nprocs = 64 end\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n",
+    # the simple-input core count
+    "! HF def2-SVP PAL16\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n",
+])
+def test_a_probe_cannot_exceed_the_atom_or_core_limit(text):
+    with pytest.raises(probe.ProbeGuardError):
+        probe.guard_input(text)
+
+
+def test_a_small_probe_with_atom_options_and_two_cores_passes():
+    probe.guard_input("! HF def2-SVP PAL2\n%pal\n  nprocs 2\nend\n* xyz 0 1\n"
+                      + _atoms(2, " NewGTO def2-SVP end") + "*\n")
