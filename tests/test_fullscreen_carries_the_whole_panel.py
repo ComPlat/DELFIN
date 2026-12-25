@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from delfin.dashboard import molecule_viewer as viewer
+from delfin.dashboard import structure_viewer_fullscreen as viewer
 
 
 CSS = viewer.STRUCTURE_VIEWER_FULLSCREEN_CSS
