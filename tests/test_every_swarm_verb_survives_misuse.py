@@ -110,6 +110,11 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     # -- verbs main's parser declares and this integration drives ------------
     "wave recall": ("arguments",),
     "wave release-hold": ("arguments",),
+    # `wave approve` refuses without a terminal and otherwise STARTS the
+    # approved wave, so only the argparse refusals are driven here.
+    "wave approve": ("arguments",),
+    # `swarm usage` reads the usage ledger and prints; no run name to misuse.
+    "usage": ("arguments",),
     "weakness scan": ("arguments",),
     "weakness list": ("arguments",),
     "weakness show": ("arguments",),
