@@ -9,7 +9,7 @@ There are **two packages**, and a contributor needs both:
 
 | Package | What it is | Entry point |
 |---|---|---|
-| `delfin/chemdarwin/` | the search: `Candidate`, `Operator`, `Oracle`, `Selector`, `Run`, the registries, the run record | `delfin chemdarwin run` |
+| `delfin/chemdarwin/` | the search: `Candidate`, `Operator`, `Oracle`, `Selector`, `Run`, the registries, the run record; and the space: `Source`, `Strategy`, the space record | `delfin chemdarwin {run,space}` |
 | `delfin/agent/chemdarwin/` | the measurement seams: `oracle.py` (`XtbOracle`, one geometry measured with xTB) and `benchmark.py` (search strategies at equal budget) | `delfin-agent chemdarwin {oracle,bench}` |
 
 The bridge between the two is `XtbGapOracle`, which lives in the search
@@ -33,13 +33,31 @@ step, so it is not.
 
 ### What this path does and does not search
 
-Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`), and from
-the four seeds the run route passes they reach **nine** distinct molecules in
-total. Nine is therefore the most a run of this foundation can spend, at any
-budget: `--budget 100000` stops when the operators run out, not when the
-budget does. The record says which happened — `stopped` is
-`budget_exhausted` or `no_valid_offspring` — so a saturated run is not read
-as a broken one.
+Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`). What the
+GA reaches from the four seeds the run route passes depends on its RNG seed,
+and the spread is large. Measured at `--budget 200` with the `qed` oracle
+(2026-12-23):
+
+| `--seed` | distinct children scored | generations | `stopped` |
+|---|---|---|---|
+| 0 | 196 | 68 | `budget_exhausted` |
+| 1 | 5 | 5 | `no_valid_offspring` |
+| 2 | 1 | 2 | `no_valid_offspring` |
+| 3 | 1 | 2 | `no_valid_offspring` |
+| 4 | 5 | 6 | `no_valid_offspring` |
+| 5 | 196 | 70 | `budget_exhausted` |
+
+Four of these six runs dry up after two to six generations, and for them a
+larger budget buys nothing: the parents a generation happens to pair stop
+producing children that are new. The other two keep producing until the
+budget is spent. The record says which happened, so a saturated run is not
+read as a broken one and an early stop is not read as the operators' limit.
+
+What dries up is the supply of NEW children from the parents a generation
+pairs, not the chemistry the two operators can reach: enumerating them from
+the same four seeds reaches 7 molecules at depth 1, 16 at depth 2 and 433 at
+depth 3 (3.6 s; `delfin chemdarwin space`, measured 2026-12-23). The space
+verb below is the path that does not depend on the breeding supply.
 
 An empty generation is retried up to `RunConfig.breed_retries` (3) times with
 parents re-selected each round before the run calls itself stuck. A retry
@@ -104,6 +122,61 @@ this module's. Suites:
 `tests/test_chemdarwin_a_manifest_edited_after_the_record_refuses_the_run.py`,
 `tests/test_chemdarwin_a_proxy_objective_must_name_its_proxies.py`,
 `tests/test_the_manifest_binds_the_run_it_declares.py`.
+## The space around a seed
+
+```
+delfin chemdarwin space --seed "c1ccccc1" --source operator:crossover:biaryl \
+                       --strategy exhaustive --depth 2 --out DIR
+```
+
+The second question of the package: not "which molecule scores best" but
+"what is reachable from this system at all". `delfin/chemdarwin/space.py`
+applies every requested SOURCE to every molecule a STRATEGY hands it and
+writes `DIR/space.json` — every molecule with the rule that made it, the
+parents it came from and the round it appeared in.
+
+What `exhaustive` means here, exactly: every molecule of the round's shell
+is expanded, and a source that combines molecules is offered the molecule
+itself and each SEED as its partner — not every pair of molecules found so
+far. That bound is what makes the build finish instead of growing
+quadratically, and it is visible in the result: from benzene with the biaryl
+coupling at depth 3 the space holds 428 molecules with 1, 2, 3, 4, 5, 6 and
+8 rings, and none with 7, because a seven-ring product needs a three-ring
+and a four-ring partner and neither is a seed (measured 2026-12-23). A
+strategy that pairs what the space already holds is a separate
+implementation of the same seam, not a change to this one. Nothing is scored: a
+space costs RDKit time and no oracle calls, which is what lets a person look
+at what is reachable before deciding what is worth measuring.
+
+Two seams, deliberately separate, both in `space.py`:
+
+| Seam | Contract |
+|---|---|
+| `Source` | `propose(parents, rng)` → `(smiles, rule)` pairs, or `(smiles, rule, parents)` triples naming the parents that took part, or a reason; declares `parents_wanted` and `needs_data`; never scores, never selects |
+| `Strategy` | `frontier(space, round)` → which molecules this round expands; never builds a molecule |
+
+Every registered operator is a source through `OperatorSource`, so a curated
+reaction SMARTS and a method ported from the literature enter the same way. A
+source that needs data the caller did not supply (a reaction collection, a
+fragment database, model weights) is refused BY NAME before any work: a
+source that silently produces nothing is indistinguishable from a space with
+nothing in it.
+
+What the record answers that one method cannot: per source, how many
+molecules it proposed, how many were new, and how many **no other source**
+found. That last number is the reason to carry several methods at all, and it
+is measured rather than asserted.
+
+De-duplication is by canonical SMILES, and the two questions are kept apart:
+`origin` is the first path that reached a molecule, `found_by` is every
+source that reached it. The origin names the **concrete reaction** and only
+the molecules that took part in it: a source driving many rules reports per
+product which rule fired (`OperatorOutcome.origins`), because recording the
+source name as the rule, with every supplied parent credited, both invents
+ancestry and leaves the molecule unreproducible (measured: a one-reactant
+mutation of `CCO` recorded as `morphing:ruleset` with benzene as a parent). A space is bounded by `--max-molecules`, and reaching
+the cap is recorded as the reason, so a truncated space is never read as a
+finished one.
 
 ## The evidence record — what it may claim
 
