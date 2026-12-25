@@ -516,6 +516,24 @@ def _failure_reason_text(values: dict, out_path: Path) -> Optional[str]:
     return outcome_of_folder(out_path.parent) or None
 
 
+def _beside_xyz_text(out_path: Path) -> Optional[str]:
+    """The ORCA-written ``<base>.xyz`` beside ``<base>.out`` as text.
+
+    ONE reader for the beside-xyz: ``_final_geometry_text`` parses this
+    text, and the callers that hand the raw xyz on (the dashboard's run
+    record, the Fukui geometry helper) take it from here. ``None`` when the
+    file is missing or cannot be read; the text as it stands otherwise (an
+    empty file is ``""``, so a caller that wants None for it says so).
+    """
+    xyz_path = out_path.with_suffix(".xyz")
+    try:
+        if not xyz_path.is_file():
+            return None
+        return xyz_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def _final_geometry_text(out_path: Path) -> Optional[list]:
     """The run's final geometry from the ORCA-written ``<base>.xyz``.
 
@@ -524,11 +542,10 @@ def _final_geometry_text(out_path: Path) -> Optional[list]:
     floats; a malformed count line raises). Returns ``None`` when the xyz
     is missing; None is a legitimate answer for a run without one.
     """
-    xyz_path = out_path.with_suffix(".xyz")
-    if not xyz_path.is_file():
+    text = _beside_xyz_text(out_path)
+    if text is None:
         return None
-    lines = xyz_path.read_text(encoding="utf-8",
-                               errors="ignore").splitlines()
+    lines = text.splitlines()
     count = int(lines[0].split()[0])
     atoms = []
     for line in lines[2:2 + count]:

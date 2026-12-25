@@ -207,14 +207,9 @@ def _geometry_beside(output: Path) -> Optional[str]:
     sent in and call it the result -- a record saying an optimisation changed
     nothing, on every job that failed to write one.
     """
-    candidate = output.with_suffix('.xyz')
-    try:
-        if not candidate.is_file():
-            return None
-        text = candidate.read_text(encoding='utf-8', errors='replace')
-    except OSError:
-        return None
-    return text if text.strip() else None
+    from delfin.orca_read import _beside_xyz_text
+    text = _beside_xyz_text(output)
+    return text if text and text.strip() else None
 
 
 __all__ = ['what_a_run_says', 'outputs_in']

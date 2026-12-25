@@ -166,25 +166,18 @@ def output_energy(text: str, path: str, energy: str) -> float | None:
     return energies.electronic_energy_in_text(text, path)
 
 
-_COORDS = "CARTESIAN COORDINATES (ANGSTROEM)"
 _CHARGE = re.compile(r"Total\s+Charge\s+Charge\s+\.+\s+(-?\d+)")
 
 
 def composition(text: str) -> Counter | None:
     """Element counts of the LAST geometry an ORCA output prints."""
-    at = text.rfind(_COORDS)
-    if at < 0:
+    from delfin.tools.geometry_edit import last_geometry_rows
+    rows = last_geometry_rows(text)
+    if not rows:
         return None
-    lines = text[at:].splitlines()[2:]
     counts: Counter = Counter()
-    for line in lines:
-        cells = line.split()
-        if len(cells) != 4:
-            break
-        element = cells[0].rstrip(">:").capitalize()
-        if not element.isalpha():
-            break
-        counts[element] += 1
+    for sym, *_rest in rows:
+        counts[sym.capitalize()] += 1
     return counts or None
 
 

@@ -61,7 +61,6 @@ from delfin.orca_read import (
     _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS, read_thermochemistry,
 )
 from delfin.smart_recalc import OK_MARKER
-from delfin.tools.orca_out_index import orca_out_section
 
 __all__ = [
     "DEFAULT_EXCLUDE",
@@ -275,36 +274,17 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
     """The last ``CARTESIAN COORDINATES`` block as XYZ text: the optimised
     geometry, not the input one an Opt+Freq output prints first.
 
-    Read through the section index: ``orca_out_section`` takes the block
-    from one region read, so the output is never scanned whole twice --
-    the same rule ``orca_read`` keeps.
+    The block is read by the ONE block parser,
+    :func:`delfin.tools.geometry_edit.last_geometry_rows`, from the text
+    already in hand (a ``.out.gz`` is decompressed there).
     """
-    try:
-        if _is_gzip(path):
-            raise KeyError("the section index reads plain files only")
-        lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
-                                n=-1, max_lines=500)
-    except (KeyError, IndexError, OSError):
-        # the section index knows ORCA banners only; a synthetic fixture
-        # (or an unindexed output) is read from the text already in hand.
-        at = text.rfind("CARTESIAN COORDINATES (ANGSTROEM)")
-        if at < 0:
-            return ""
-        lines = text[at:].splitlines()
-    rows: list[tuple[str, float, float, float]] = []
-    for line in lines[2:]:
-        cells = line.split()
-        if len(cells) != 4:
-            break
-        element = cells[0].rstrip(">:").capitalize()
-        if not element.isalpha():
-            break
-        rows.append((element, float(cells[1]),
-                     float(cells[2]), float(cells[3])))
+    from delfin.tools.geometry_edit import last_geometry_rows
+    rows = last_geometry_rows(text)
     if not rows:
         return ""
     out = [str(len(rows)), "final geometry read by delfin.gibbs_profile"]
-    for element, x, y, z in rows:
+    for sym, x, y, z, _line in rows:
+        element = sym.capitalize()
         out.append(f"{element} {x:.8f} {y:.8f} {z:.8f}")
     return "\n".join(out)
 
