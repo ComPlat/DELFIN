@@ -57,13 +57,12 @@ clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
 clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
 clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
 clone-size	291	delfin/workflows/engine/classic.py::execute_classic_workflows|delfin/workflows/engine/classic.py::execute_manually_workflows
-clone-size	265	delfin/xyz_io.py::read_and_modify_file|delfin/xyz_io.py::read_xyz_and_create_input3
 clone-size	254	delfin/tools/adapters/orca_opt_freq_opi.py::OrcaFreqOpiAdapter.execute|delfin/tools/adapters/orca_opt_freq_opi.py::OrcaOptFreqOpiAdapter.execute
 clone-size	254	delfin/tools/adapters/orca_relspin_opi.py::build_soc_tddft_input|delfin/tools/adapters/orca_relspin_opi.py::build_zfs_input
 clone-size	230	delfin/analysis_tools/conformer_shape_classification.py::diene_conformation|delfin/analysis_tools/conformer_shape_classification.py::double_bond_geometry
 clone-size	212	delfin/tools/adapters/orca_dlpno_opi.py::run_dlpno|delfin/tools/adapters/orca_eprnmr_opi.py::run_eprnmr|delfin/tools/adapters/orca_goat_opi.py::run_goat|delfin/tools/adapters/orca_sp_opi.py::run_sp_dft|delfin/tools/opi_chain.py::run_opi_job|delfin/tools/orca_opt_opi.py::run_irc|delfin/tools/orca_opt_opi.py::run_neb
 clone-size	195	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._inp_candidates_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._inp_candidates_for_index
-clone-size	173	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
+clone-size	191	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
 clone-size	167	delfin/esd_module.py::_populate_fluor_jobs|delfin/esd_module.py::_populate_phosp_jobs
 clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
 clone-size	151	delfin/dashboard/tab_settings.py::create_tab._conda_install_tool|delfin/dashboard/tab_settings.py::create_tab._conda_update_tool
@@ -142,14 +141,14 @@ clone-size	69	delfin/agent/bug_report.py::resolve_archive_dir|delfin/dashboard/e
 clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/subreaper.py::_children
 clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
 clone-size	68	delfin/agent/office.py::_header_index|delfin/agent/office.py::sum_column._column_index
-clone-size	67	delfin/agent/swarm/land.py::calibration_record|delfin/agent/swarm/land.py::pair_calibration_record
 clone-size	67	delfin/cluster_bench/tool_workers/mace_convert.py::_ring_of|delfin/common/external_builders.py::_mace_carbon_ring
 clone-size	67	delfin/common/control_validator.py::_as_aux_jk_rel|delfin/common/control_validator.py::_as_initial_guess
 clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_read_text_chunk|delfin/dashboard/tab_remote_archive.py::create_tab._read_local_text_chunk
 clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
 clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
-clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
+clone-size	65	delfin/agent/swarm/land.py::calibration_record|delfin/agent/swarm/land.py::pair_calibration_record
 clone-size	65	delfin/chemdarwin/morphing.py::check_forbidden_patterns|delfin/chemdarwin/morphing.py::check_protected_patterns
+clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
 clone-size	63	delfin/dashboard/structure_editor.py::build._structure_fingerprint|delfin/dashboard/tab_orca_builder.py::create_tab._input_structure_elements
 clone-size	62	delfin/agent/api_client.py::_DocToolExecutor._execute_history_get|delfin/agent/api_client.py::_DocToolExecutor._execute_history_search
 clone-size	61	delfin/reporting/delfin_collector.py::_extract_orca_input_job_text|delfin/reporting/delfin_collector.py::_extract_orca_output_job_text
@@ -190,6 +189,7 @@ family	credential_read	delfin/agent/web_tools.py::_known_secret_values
 family	credential_read	delfin/cli_voila.py::_launch_token
 family	credential_read	delfin/cli_voila.py::main
 family	credential_read	delfin/dashboard/local_runner.py::_delfin_version_string
+family	credential_read	delfin/dashboard/tab_agent.py::_provider_key
 family	credential_read	delfin/dashboard/tab_agent.py::create_tab._on_refresh_models
 family	credential_read	delfin/doctor.py::_stored_key
 family	credential_read	delfin/doctor.py::check_kit_toolbox_key
@@ -255,6 +255,7 @@ family	quote_state_scanner	delfin/agent/shell_reach.py::joined_lines
 family	quote_state_scanner	delfin/agent/shell_words.py::_scan_segments_ops
 family	quote_state_scanner	delfin/agent/skills.py::_parse_frontmatter
 family	quote_state_scanner	delfin/agent/slash_commands.py::_parse_frontmatter
+family	quote_state_scanner	delfin/agent/tool_args.py::parse_arguments
 family	quote_state_scanner	delfin/dashboard/calc_table.py::split_json_path
 family	quote_state_scanner	delfin/hpc_io_check.py::_expand_ansi_c_quoting
 family	quote_state_scanner	delfin/hpc_io_check.py::_expansion_of_word
