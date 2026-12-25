@@ -731,6 +731,9 @@ _ALIAS_FORMS = {
     "alias-in-function": "from . import compose\ndef f():\n    c2 = compose\n    c2.REVIEW_FOCUS = {}\n",
     "walrus-alias": "from . import compose\n(c2 := compose).REVIEW_FOCUS = {}\nc2.LANDING_RULES.clear()\n",
     "for-alias": "from . import compose\nfor m in (compose,):\n    m.REVIEW_FOCUS = {}\n",
+    "with-alias": "from . import compose\nwith compose as m:\n    m.REVIEW_FOCUS = {}\n",
+    "for-over-a-gate-value": "from . import compose\nfor rule in compose.LANDING_RULES.values():\n    pass\n"
+                             "for key in compose.LANDING_RULES:\n    compose.LANDING_RULES[key] = ''\n",
     "comprehension-alias": "from . import compose\n[m.REVIEW_FOCUS.clear() for m in [compose]]\n",
     "parent-package": "import delfin.agent.swarm\ndelfin.agent.swarm.compose.REVIEW_FOCUS = {}\n",
     "from-package": "from delfin.agent import swarm\nswarm.compose.REVIEW_FOCUS = {}\n",
