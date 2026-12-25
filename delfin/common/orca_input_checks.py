@@ -149,7 +149,7 @@ _MANUAL_KEYWORDS = frozenset({"d30", "novdw", "rijdx"})
 
 #: !LibXC(<functional>): "Some LibXC functionals are accessible via the
 #: simple input keyword !LibXC(Keyword)" (manual 3.x, Table 3.12).
-_LIBXC_FORM = re.compile(r"^libxc\([^()]+\)$", re.IGNORECASE)
+_LIBXC_FORM = re.compile(r"^libxc\([^()\s]+\)$", re.IGNORECASE)  # no space inside: ORCA stops
 
 
 def _manual_keyword_form(word: str) -> bool:
@@ -265,13 +265,35 @@ def _closest(words, word):
     return ""
 
 
+#: Solvent names of the catalog (or of the manual's Table 2.56) that ORCA
+#: 6.1.1 refuses, with CPCM and with SMD alike ("UNRECOGNIZED OR DUPLICATED
+#: KEYWORD"): measured on job 9443670 over every name of DELFIN's solvent
+#: list (delfin/analysis_tools/goat_solvent.py _CPCM_REJECTED) and again
+#: for SMD with one H2 input per name and model.  Lower case.
+ORCA_REFUSED_SOLVENTS = frozenset({
+    "conductor", "dce", "ethanoate", "ethyl acetate", "furan", "furane",
+    "octanol(wet)", "wetoctanol", "woctanol",
+})
+
+
+def _solvent_key(name: str) -> str:
+    """A solvent name as ORCA compares it: case-blind, but every space kept.
+
+    ORCA 6.1.1 reads CPCM(ethyl ethanoate) and refuses CPCM(ethylethanoate),
+    reads CPCM(phenylether) and refuses CPCM(phenyl ether): a space is part
+    of the name, so dropping spaces (as orca_knowledge.known_keyword does)
+    calls names known that stop ORCA.
+    """
+    return str(name or "").strip().lower()
+
+
 def _known_solvent(name: str) -> bool:
-    """Whether ORCA knows ``name`` as a solvent (case/space-blind).
+    """Whether ORCA knows ``name`` as a solvent (case-blind, space-exact).
 
     Thin wrapper over orca_knowledge's own data (QS ruling: no patch to
-    orca_knowledge): the same normalization as
-    delfin/orca_knowledge/__init__.py:119 -- lower + stripped spaces --
-    over the catalog's solvent list. Preferred source: solvents_from_opi
+    orca_knowledge), over the catalog's solvent list spelled as it spells
+    them (_solvent_key) and without the names ORCA 6.1.1 was measured to
+    refuse (ORCA_REFUSED_SOLVENTS). Preferred source: solvents_from_opi
     (the OPI enum, what the pinned OPI knows); without the opi package
     installed it falls back to the same opi_keywords.json "solvents" key
     _keywords reads, so the check works everywhere DELFIN runs.
@@ -283,20 +305,144 @@ def _known_solvent(name: str) -> bool:
             source = solvents_from_opi()
         except ImportError:
             source = _catalog().get("solvents", [])
-        known = {s.lower().replace(" ", "") for s in source} | _MANUAL_SOLVENTS
+        known = {_solvent_key(s) for s in source} | _MANUAL_SOLVENTS
     except Exception:  # catalog unreadable: decide nothing, not wrongly
         return True
-    return str(name or "").strip().lower().replace(" ", "") in known
+    key = _solvent_key(name)
+    return key in known and key not in ORCA_REFUSED_SOLVENTS
 
 
 def _solvent_pool() -> list[str]:
-    """Solvent names for suggestions, same source order as _known_solvent."""
+    """Solvent names for suggestions, same source order as _known_solvent, refused ones left out."""
     try:
         from delfin.orca_knowledge import solvents_from_opi
-        return solvents_from_opi()
+        pool = solvents_from_opi()
     except ImportError:
         from delfin.orca_knowledge import _catalog
-        return list(_catalog().get("solvents", []))
+        pool = list(_catalog().get("solvents", []))
+    return [s for s in pool if _solvent_key(s) not in ORCA_REFUSED_SOLVENTS]
+
+
+#: The solvation forms whose argument is a solvent name (orca_knowledge's
+#: _SOLVATION_FORMS: CPCM(...), SMD(...), ALPB(...), ...).
+_SOLVATION_FORM = re.compile(r"^(cpcm|smd|alpb|ddcosmo|cosmors|cpcmc|smd18)\((.+)\)$", re.IGNORECASE)
+#: A word that opens one of those forms (CPCM(, SMD18(, ...).
+_SOLVATION_FORM_START = re.compile(r"^(cpcm|smd|alpb|ddcosmo|cosmors|cpcmc|smd18)\(", re.IGNORECASE)
+#: Solvation forms ORCA 6.1.1 does not read on the ``!`` line at all:
+#: SMD18(water), SMD18(iodobenzene) and SMD18(ethyl ethanoate) each stop it
+#: ("UNRECOGNIZED OR DUPLICATED KEYWORD").
+_SOLVATION_FORMS_ORCA_REFUSES = frozenset({"smd18"})
+
+
+def solvation_form_problem(word: str) -> str:
+    """Why ORCA 6.1.1 stops on the solvation form ``word`` before it looks at the solvent; "" if it does not.
+
+    A space next to a parenthesis -- CPCM( water), CPCM(water ) -- and the
+    SMD18(...) form each stop ORCA 6.1.1 (UNRECOGNIZED), whatever the
+    solvent.
+    """
+    form = _SOLVATION_FORM.match(str(word or "").strip())
+    if not form:
+        return ""
+    if form.group(1).lower() in _SOLVATION_FORMS_ORCA_REFUSES:
+        return f"ORCA 6.1.1 does not read {form.group(1)}(<solvent>) on the ! line"
+    if form.group(2) != form.group(2).strip():
+        return "ORCA 6.1.1 reads no space next to the parentheses of a solvation keyword"
+    return ""
+
+
+def catalog_is_readable() -> bool:
+    """Whether the keyword catalog loaded; without it nothing can be called unknown."""
+    from delfin.orca_knowledge import _keywords
+    return bool(_keywords()[0])
+
+
+def known_orca_solvent(name: str) -> bool:
+    """Whether ORCA 6.1.1 reads ``name`` as a solvent: the pinned catalog or the manual's Table 2.56.
+
+    Case-blind and space-exact, without the measured refusals, like
+    _known_solvent.  Unlike it, the answer never depends on an installed
+    opi package, and it is False (not True) when the catalog cannot be
+    read: the CONTROL validator accepts a solvent on it.
+    """
+    from delfin.orca_knowledge import _catalog
+    key = _solvent_key(name)
+    if not key or key in ORCA_REFUSED_SOLVENTS:
+        return False
+    try:
+        spelled = {_solvent_key(s) for s in _catalog().get("solvents", [])}
+    except Exception:  # noqa: BLE001 - unreadable: nothing is known
+        return False
+    return key in spelled or key in _MANUAL_SOLVENTS
+
+
+def known_orca_keyword(word: str) -> bool:
+    """Whether ORCA 6.1 knows ``word`` as a simple-input keyword (case-blind).
+
+    The same vocabulary check_keyword_line reads: the OPI catalog with the
+    words ORCA's own parser accepted, the solvation forms over the catalog's
+    and the manual's solvents, the manual's !LibXC(...) and ``&{...}`` forms,
+    and _MANUAL_KEYWORDS.  The CONTROL validator asks it about every value
+    DELFIN writes on the ``!`` line (delfin/common/control_orca_names.py).
+    """
+    from delfin.orca_knowledge import known_keyword
+    w = str(word or "").strip()
+    if not w:
+        return False
+    form = _SOLVATION_FORM.match(w)
+    if form:  # before known_keyword, which drops the spaces of the solvent
+        return not solvation_form_problem(w) and known_orca_solvent(form.group(2))
+    return bool(known_keyword(w) or _manual_keyword_form(w) or w.lower() in _MANUAL_KEYWORDS)
+
+
+def closest_orca_keyword(word: str) -> str:
+    """The catalog keyword closest to ``word`` ("" when none is close), for a "Did you mean"."""
+    from delfin.orca_knowledge import _keywords
+    if len(str(word or "")) > _MAX_COMPARED_LENGTH:
+        return ""
+    kws, _solvents, aliases, _blocks = _keywords()
+    return _closest(kws | aliases | _MANUAL_KEYWORDS, str(word))
+
+
+def known_block_options(block: str) -> frozenset | None:
+    """The options the catalog knows for ``%block`` (lower case); None for a block it has no model of."""
+    from delfin.orca_knowledge import _keywords
+    raw = str(block or "").strip().lstrip("%").lower()
+    names = {raw, canonical_block_name(raw)}  # %tddft and %cis are one block (Table 2.1)
+    catalog = _keywords()[3]
+    if not any(n in catalog for n in names):
+        return None
+    known: set = set()
+    for n in names:
+        known |= set(catalog.get(n, ())) | set(_CATALOG_GAP_OPTIONS.get(n, ()))
+    return frozenset(known)
+
+
+def _keyword_line_words(line: str) -> list[str]:
+    """The words of one ``!`` line; a solvation keyword's parentheses kept whole.
+
+    ORCA 6.1.1 reads CPCM(ethyl ethanoate) and CPCM(diethyl ether) as one
+    keyword (each one runs); split at the space, the halves look like two
+    unknown keywords.  Only a word that opens a solvation form (CPCM(,
+    SMD(, ALPB(, ...) is joined, and only up to the word that closes it on
+    the same line.  Everything else splits at the spaces as ORCA reads it:
+    LibXC(SCAN TightSCF) stops ORCA 6.1.1 ("Closing parenthesis missing"),
+    and its halves are reported as the unknown words they are.
+    """
+    tokens = _orca_tokens(line)
+    words: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if _SOLVATION_FORM_START.match(token) and ")" not in token:
+            end = next((j for j in range(i + 1, len(tokens)) if ")" in tokens[j]), None)
+            if end is not None and "(" not in "".join(tokens[i + 1:end + 1]):
+                words.append(" ".join(tokens[i:end + 1]))
+                i = end + 1
+                continue
+        words.append(token)
+        i += 1
+    return words
 
 
 def check_keyword_line(text: str) -> list[Issue]:
@@ -332,7 +478,7 @@ def check_keyword_line(text: str) -> list[Issue]:
     solvent_known: dict[str, bool] = {}
     for line in re.findall(r"^\s*!(.*)$", text, re.MULTILINE):
         # '#' starts a comment (manual 2.1), cut as parse_job cuts it
-        for word in _orca_tokens(line):
+        for word in _keyword_line_words(line):
             w = word.strip()
             if not w:
                 continue
@@ -344,7 +490,16 @@ def check_keyword_line(text: str) -> list[Issue]:
                                f"`%{_keyword_for_message(w.lstrip('%'))} ... end`.",
                 ))
                 continue
-            m = re.match(r"([A-Za-z]+)\(([^)]*)\)$", w)
+            form_problem = solvation_form_problem(w)
+            if form_problem:
+                issues.append(Issue(
+                    severity="error", code="unknown_keyword",
+                    message=f"`{_keyword_for_message(w)}`: {form_problem}.",
+                    suggestion="Write the solvent as CPCM(<solvent>) or SMD(<solvent>), with "
+                               "no space next to the parentheses.",
+                ))
+                continue
+            m = re.match(r"([A-Za-z][A-Za-z0-9]*)\(([^)]*)\)$", w)
             if m and m.group(1).upper() in _SOLVENT_FORMS:
                 solvent = m.group(2)
                 if solvent not in solvent_known:
@@ -369,7 +524,8 @@ def check_keyword_line(text: str) -> list[Issue]:
             # known_keyword's own first test, without rebuilding the catalog
             # sets per word; its solvation forms need the full call
             if w.lower() in kws or w.lower() in aliases or w.lower() in _MANUAL_KEYWORDS \
-                    or ("(" in w and known_keyword(w)):
+                    or ("(" in w and (known_orca_keyword(w) if _SOLVATION_FORM.match(w)
+                                      else known_keyword(w))):
                 continue
             close = ""
             if suggestions_left > 0 and len(w) <= _MAX_COMPARED_LENGTH:
