@@ -556,12 +556,25 @@ def test_a_drain_that_times_out_leaves_the_answer_future_pending():
         proc = SimpleNamespace(stdin=FullPipe(), stdout=None, returncode=None, pid=0)
         session = supervisor.Session(SimpleNamespace(), proc, {})
         session._waiting = RecordingDict()
-        with pytest.raises(TimeoutError):
-            await session.request("ping", timeout=0.2)
-        return session._waiting.futures[0]
+        outcome = []
 
-    future = asyncio.run(run())
-    assert not future.cancelled(), "a drain timeout cancelled the answer future"
+        async def one():
+            try:
+                await session.request("ping", timeout=0.2)
+                outcome.append("returned")
+            except BaseException as exc:      # noqa: BLE001 - recorded by name
+                outcome.append(type(exc).__name__)
+
+        # Bounded: a worker that ignores the request's time limit must FAIL
+        # this test, never hang it.
+        await asyncio.wait_for(one(), timeout=5)
+        return outcome, session._waiting
+
+    outcome, waiting = asyncio.run(run())
+    assert outcome == ["TimeoutError"], outcome
+    assert waiting == {}, waiting
+    assert waiting.futures and not waiting.futures[0].cancelled(), (
+        "a drain timeout cancelled the answer future")
 
 
 def _session_with_stdout(lines):
@@ -593,8 +606,6 @@ def _session_with_stdout(lines):
 def test_read_leaves_an_already_answered_future_alone_when_the_worker_dies():
     import asyncio
 
-    from types import SimpleNamespace
-
     async def run():
         session = _session_with_stdout([b""])
         loop = asyncio.get_running_loop()
@@ -610,8 +621,6 @@ def test_read_leaves_an_already_answered_future_alone_when_the_worker_dies():
 
 def test_read_keeps_a_done_future_already_set_when_the_worker_dies():
     import asyncio
-
-    from types import SimpleNamespace
 
     async def run():
         session = _session_with_stdout([b""])
