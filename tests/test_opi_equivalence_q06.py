@@ -28,6 +28,7 @@ import pytest
 
 from delfin import api as delfin_api
 from delfin import fukui as delfin_fukui
+from delfin.common.units import HARTREE_TO_EV
 
 opi = pytest.importorskip("opi")
 from opi.output.core import Output  # noqa: E402
@@ -77,7 +78,7 @@ def _opi_hl_gap_ev(out: "Output") -> float | None:
     if not isinstance(gap, tuple):
         return gap
     eh = _opi_gap_eh(out)
-    return None if eh is None else eh * 27.211386245988
+    return None if eh is None else eh * HARTREE_TO_EV
 
 
 def _opi_mulliken(out: "Output") -> list[float] | None:
