@@ -13,7 +13,17 @@ What is here:
                every oracle alike.
 ``selectors``  Tournament selection.
 ``run``        A seeded, deterministic GA that writes a run record.
-``cli``        ``delfin chemdarwin run`` (the ``delfin`` console script).
+``campaign``   The campaign manifest: validated without defaults, hashed
+               and frozen before the first measurement, so a campaign
+               cannot be re-explained after the fact (``--manifest`` on
+               ``delfin chemdarwin run``; documented in
+               ``docs/design/chemdarwin.md``).
+``qdscore``    The grader: QD-score, coverage and the area under the
+               QD-score-versus-budget curve, over a reporting archive
+               (archive.jsonl + archive_manifest.json) that any arm
+               produces and this module never special-cases.
+``cli``        ``delfin chemdarwin run`` and ``delfin chemdarwin score``
+               (the ``delfin`` console script).
 
 The design and every extension point are documented in
 ``docs/design/chemdarwin.md``; the conformance suite a contributed operator

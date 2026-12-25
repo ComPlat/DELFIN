@@ -170,9 +170,18 @@ def test_the_json_report_carries_one_record_per_arm_and_seed():
     assert len(report["records"]) == 4, report["records"]
     for record in report["records"]:
         assert record["budget"] == 40
+        # The three fields added by the four-arms package:
+        # n_failed_evaluations (a failed launch consumes budget, and the
+        # count proves it did), physical_evaluations (physical compute
+        # reported separately from the logical budget) and
+        # descriptor_computations (the descriptor work those measurements
+        # caused, which neither bounds nor is bounded by the physical count).
+        # Both are None for a problem with no internal cache, as here.
         assert set(record) == {
             "problem", "strategy", "seed", "budget",
             "best_of_run", "top10_mean", "n_distinct", "over_budget_calls",
+            "n_failed_evaluations", "physical_evaluations",
+            "descriptor_computations",
         }
 
 
