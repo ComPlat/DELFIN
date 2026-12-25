@@ -596,20 +596,12 @@ def test_a_replay_under_the_current_header_drops_what_it_supersedes():
 
 
 def test_a_window_that_stops_reading_is_dropped_with_its_backlog(monkeypatch):
-<<<<<<< HEAD
     # The limits are read from the globals of the module that DEFINES Client
     # (supervisor.py on main, supervisor_sessions after the split): patching
     # the defining module is what makes the patch bite on either tree.
     owner = sys.modules[supervisor.Client.__module__]
     monkeypatch.setattr(owner, "CLIENT_STUCK_S", 0.1)
     monkeypatch.setattr(owner, "CLIENT_BACKLOG_BYTES", 100)
-=======
-    # The Client class and the constants it reads moved to supervisor_sessions
-    # (2026-12-25): the patch goes where the read happens.
-    from delfin.agent.service import supervisor_sessions
-    monkeypatch.setattr(supervisor_sessions, "CLIENT_STUCK_S", 0.1)
-    monkeypatch.setattr(supervisor_sessions, "CLIENT_BACKLOG_BYTES", 100)
->>>>>>> 74fd68380 (Prove the move: identity, patch-bites, value pins, window round trip)
     gone = []
 
     class Transport:
