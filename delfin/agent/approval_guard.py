@@ -362,6 +362,12 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
             (len(rest) > 1 and rest[1] == "accept") or (len(rest) == 1
                                                         and xargs)):
         return "delfin-agent mcp-pins accept"
+    # Lifting an emergency stop or a model's hold is the person's decision
+    # (swarm/mcp_server._persons refuses it inside an agent session too).
+    if rest[:2] == ["swarm", "wave"] and (
+            (len(rest) > 2 and rest[2] in ("clear-stop", "release-hold"))
+            or (len(rest) == 2 and xargs)):
+        return f"delfin-agent swarm wave {rest[2] if len(rest) > 2 else ''}".strip()
     # Restarting the audit chain is the person's act (audit_restart): the
     # agent-session marker can be unset on the command line, this cannot.
     if rest[0] == "audit" and (
@@ -400,11 +406,18 @@ def operator_command(cmd: str) -> Optional[str]:
             return "the Python function that acts as the operator"
         if _CLI_MODULE_RE.search(flat) and _CLI_ACT_RE.search(flat):
             return "the Python entry point of delfin-agent with an operator action"
+    # Last, so a command that also acts as the operator is named for that:
+    # removing the marker is how a command would pass for the person.
+    removal = marker_removal(text)
+    if removal:
+        return f"{removal} -- {_REMOVAL_FINDING}"
     return None
 
 
 def operator_refusal(what: str) -> str:
     """The message the model reads. Starts with ``blocked:``."""
+    if what.endswith(_REMOVAL_FINDING):
+        return marker_refusal(what[:-len(_REMOVAL_FINDING) - 4])
     return (
         f"blocked: `{what}` acts as the operator. Sending as the operator, "
         "passing an approval on and pausing or resuming a session are the "
@@ -425,9 +438,305 @@ def refusal(what: str) -> str:
 
 
 def inside_agent_session(env=None) -> bool:
-    """True when this process was started by an agent session."""
+    """True when this process was started by an agent session.
+
+    Two signals, either one answers True: the marker in *env* (this
+    process's environment when None), and :func:`started_by_an_agent`, the
+    marker in the environment this process or one of its ancestors was
+    STARTED with. The first is what a command can drop (``env -u``,
+    ``unset``, ``os.environ.pop``); the second is not: the kernel keeps a
+    process's start environment, and the agent's own shell, which carries
+    the marker, stays the parent of what it runs. Every person-only verb
+    asks this one function."""
     env = os.environ if env is None else env
-    return bool(str(env.get(ENV_MARKER, "") or "").strip())
+    if str(env.get(ENV_MARKER, "") or "").strip():
+        return True
+    return started_by_an_agent()
+
+
+#: How far up the parent chain :func:`started_by_an_agent` reads.
+_ANCESTRY_HOPS = 64
+
+#: The marker with a value that is not blank, in a start environment as
+#: ``/proc/<pid>/environ`` (NUL-separated) or ``ps -E`` (space-separated)
+#: gives it. ``inside_agent_session`` treats a blank marker as absent too.
+_MARKER_IN_ENVIRON_RE = re.compile(
+    rb"(?:^|[\0\s])" + re.escape(ENV_MARKER.encode()) + rb"=[^\0\s]")
+
+#: The pid of the test-suite process, set by ``tests/conftest.py`` and by
+#: nothing else: a suite started from an agent shell measures the code,
+#: not that shell (conftest removes the marker from the suite's
+#: environment for the same reason). It is a value in this process's
+#: memory, so a child the suite starts, and a forked copy of it (another
+#: pid), are judged by their ancestry as every other process is.
+_SUITE_PID: Optional[int] = None
+
+
+def peer_started_marked(pid: int, environ: bytes) -> bool:
+    """Whether another process's start environment *environ* (of *pid*)
+    carries the marker, as the agent service's peer check reads it
+    (``supervisor._from_an_agent``). The test-suite process
+    (:data:`_SUITE_PID`) is not marked by the shell it was started from,
+    the same exemption :func:`started_by_an_agent` makes; it exists only in
+    a suite's memory, so a running service never has it."""
+    if _SUITE_PID is not None and pid == _SUITE_PID:
+        return False
+    return f"{ENV_MARKER}=".encode() in (environ or b"")
+
+
+def started_by_an_agent() -> bool:
+    """True when this process, or one of its ancestors, was started with
+    the agent-session marker in its environment.
+
+    Reads each start environment through the agent service's own reader
+    (``supervisor._environ_of``: ``/proc`` on Linux, ``ps -E`` on macOS)
+    and walks up through its parent reader (``supervisor._ppid``), at most
+    :data:`_ANCESTRY_HOPS` steps. An environment that cannot be read (a
+    non-dumpable process, another account's) is no evidence either way:
+    a person's terminal has such ancestors too (sshd, sudo).
+
+    Limits: a process that left the tree it was started in -- a double
+    fork or ``setsid -f`` on a host without the bubblewrap cage, where it
+    is re-parented to init -- and that also dropped the marker is not
+    found. Inside the cage it is re-parented to the cage's first process,
+    which carries the marker. Code running inside one process (Python an
+    agent runs) can change any answer of that process; this function
+    answers for commands, not for code that rewrites it.
+    """
+    if _SUITE_PID is not None and _SUITE_PID == os.getpid():
+        return False
+    try:
+        from .service.supervisor import _environ_of, _ppid
+    except Exception:  # noqa: BLE001 -- the marker in the environment still holds
+        return False
+    pid, hops = os.getpid(), 0
+    while pid > 0 and hops < _ANCESTRY_HOPS:
+        environ = _environ_of(pid)
+        if environ and _MARKER_IN_ENVIRON_RE.search(environ):
+            return True
+        if pid == 1:
+            break
+        pid, hops = _ppid(pid), hops + 1
+    return False
+
+
+# -- removing the marker -------------------------------------------------------
+#
+# The marker is what the person-only verbs and several other checks read
+# (knowledge_share, trust_store, file_confirm, the classifier switch, the
+# agent service's peer check). A command that removes it before it runs
+# something switches every one of them off for that something. Measured
+# 2026-12-11..18 in the audit log: 403 commands removed it (343 of them
+# with ``env -u``), 235 of them to run pytest, which the suite does not
+# need (tests/conftest.py takes the marker out of the test process). So
+# the command text is refused here, next to the operator rule, in the
+# gates that already ask ``operator_command``.
+
+#: The wrappers a removal may stand behind, read like ``_command_words``.
+_STRIP_WRAPPERS = frozenset({"sudo", "command", "nohup", "time", "nice",
+                             "stdbuf", "timeout", "xargs", "setsid",
+                             "ionice", "chrt", "taskset", "unbuffer",
+                             "builtin"})
+#: The programs this rule reads, besides the wrappers.
+_STRIP_PROGRAMS = _STRIP_WRAPPERS | {"env", "unset", "export", "declare",
+                                     "typeset", "local", "readonly", "exec"}
+_ASSIGN_WORD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+_ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
+
+
+def _ansi_c_decoded(cmd: str) -> str:
+    """``$'\\x44ELFIN…'`` replaced by the word bash makes of it."""
+    def one(m):
+        import codecs
+        try:
+            text = codecs.decode(m.group(1), "unicode_escape")
+        except Exception:  # noqa: BLE001 -- left as written, read as written
+            return m.group(0)
+        return "'" + text.replace("'", "'\\''") + "'"
+    return _ANSI_C_RE.sub(one, cmd or "")
+
+
+def _blank_or_unknown(value: str) -> bool:
+    """A marker value that is blank, or built at run time and so not shown
+    to be the marker (``$X``, a backtick); ``$DELFIN_AGENT_SESSION`` keeps
+    it."""
+    if value.strip() in ("$" + ENV_MARKER, "${" + ENV_MARKER + "}"):
+        return False
+    return not value.strip() or "$" in value or "`" in value
+
+
+def _names_marker(word: str) -> bool:
+    """*word* is the marker's name, or a name built at run time."""
+    return word == ENV_MARKER or "$" in word or "`" in word
+
+
+def _env_removal(args: list) -> tuple[str, int]:
+    """What ``env`` with *args* does to the marker, and where its program
+    starts. Reads GNU and BSD ``env``: ``-i``/``-``/``--ignore-environment``,
+    ``-u NAME``/``-uNAME``/``--unset[=]NAME``, option clusters (``-iu``,
+    ``-vu NAME``), ``NAME=`` and the text of ``-S``/``--split-string``,
+    read as words again."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-", "--ignore-environment"):
+            return "env -i", i
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in ("--unset", "--split-string", "--chdir", "--argv0"):
+                value = value if eq else nxt
+                if name == "--unset" and _names_marker(value):
+                    return f"env --unset {value}", i
+                if name == "--split-string":
+                    found = _words_remove_marker(["env", *_split_words(value)])
+                    if found:
+                        return found, i
+                i += 1 if eq else 2
+                continue
+            i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            body, step = a[1:], 1
+            for k, ch in enumerate(body):
+                if ch == "i":
+                    return "env -i", i
+                if ch in "uSCPa":          # the options that take a value
+                    value = body[k + 1:] or nxt
+                    step = 1 if body[k + 1:] else 2
+                    if ch == "u" and _names_marker(value):
+                        return f"env -u {value}", i
+                    if ch == "S":
+                        found = _words_remove_marker(
+                            ["env", *_split_words(value)])
+                        if found:
+                            return found, i
+                    break
+            i += step
+            continue
+        m = _ASSIGN_WORD_RE.match(a)
+        if m:
+            if m.group(1) == ENV_MARKER and _blank_or_unknown(m.group(2)):
+                return f"env {ENV_MARKER}={m.group(2)}", i
+            i += 1
+            continue
+        return "", i
+    return "", i
+
+
+def _words_remove_marker(words: list) -> str:
+    """The removal one simple command makes, or ""."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        base = os.path.basename(w)
+        m = _ASSIGN_WORD_RE.match(w)
+        if m:
+            if m.group(1) == ENV_MARKER and _blank_or_unknown(m.group(2)):
+                return f"{ENV_MARKER}={m.group(2)}"
+            i += 1
+            continue
+        if base == "env":
+            found, used = _env_removal(words[i + 1:])
+            if found:
+                return found
+            i += 1 + used
+            continue
+        if base == "unset":
+            if any(_names_marker(a) for a in words[i + 1:]
+                   if not a.startswith("-")):
+                return f"unset {ENV_MARKER}"
+            return ""
+        if base in ("export", "declare", "typeset", "local", "readonly"):
+            flags = [a for a in words[i + 1:] if a[:1] in "-+"]
+            names = [a for a in words[i + 1:] if a[:1] not in "-+"]
+            un_export = any((f.startswith("-") and "n" in f and base == "export")
+                            or (f.startswith("+") and "x" in f) for f in flags)
+            for a in names:
+                am = _ASSIGN_WORD_RE.match(a)
+                if am and am.group(1) == ENV_MARKER and _blank_or_unknown(am.group(2)):
+                    return f"{base} {ENV_MARKER}={am.group(2)}"
+                if un_export and _names_marker(a):
+                    return f"{base} {' '.join(flags)} {a}"
+            return ""
+        if base == "exec":
+            k = i + 1
+            while k < len(words) and words[k].startswith("-"):
+                if "c" in words[k][1:]:
+                    return "exec -c"
+                k += 1
+            i += 1
+            continue
+        if w.startswith("-"):
+            # A wrapper's option; the word after it is its value unless it
+            # is a program this rule reads (``timeout -s KILL 5 env ...``).
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            takes = ("=" not in w and nxt and not nxt.startswith("-")
+                     and os.path.basename(nxt) not in _STRIP_PROGRAMS
+                     and not _ASSIGN_WORD_RE.match(nxt))
+            i += 2 if takes else 1
+            continue
+        if (base in _STRIP_WRAPPERS
+                or re.match(r"^\d+(?:\.\d+)?[smhd]?$", w)):
+            i += 1
+            continue
+        return ""
+    return ""
+
+
+def _split_words(part: str) -> list:
+    try:
+        import shlex
+        return shlex.split(part)
+    except ValueError:
+        return part.split()
+
+
+def marker_removal(cmd: str) -> Optional[str]:
+    """How *cmd* removes the agent-session marker before what it runs, or
+    None.
+
+    Input: a shell command, commit-message prose already blanked by the
+    caller. Output: the spelling found. Spellings: ``env -u NAME`` (and
+    ``-uNAME``, ``--unset``, inside an option cluster or ``env -S``),
+    ``env -i`` / ``env -`` / ``--ignore-environment``, ``unset NAME``,
+    ``NAME=`` with a blank value (as a prefix, alone, or under
+    ``export``/``declare``), ``export -n`` / ``declare +x``, ``exec -c``,
+    behind the usual wrappers and in every shell body the command hands on
+    (``bash -c``, ``eval``), ANSI-C quoting (``$'...'``) decoded. A name
+    or value built at run time (``env -u $M``) counts: what this rule
+    cannot read is not shown to keep the marker.
+
+    Mentioning the marker (``grep``, ``echo``, a commit message) is no
+    removal; neither is setting it to a value. Python that removes it
+    (``os.environ.pop``) is not read here: :func:`started_by_an_agent`
+    still finds the marker in that process's start environment.
+    """
+    from .shell_words import _GH_SEGMENT_SPLIT_RE, _with_shell_bodies
+    text = _with_shell_bodies(_ansi_c_decoded(cmd))
+    for part in _GH_SEGMENT_SPLIT_RE.split(text):
+        found = _words_remove_marker(_split_words(part))
+        if found:
+            return found
+    return None
+
+
+#: How a marker finding starts, so :func:`operator_refusal` can tell it
+#: from an operator action.
+_REMOVAL_FINDING = "removes the agent-session marker"
+
+
+def marker_refusal(what: str) -> str:
+    """The message the model reads for a removal. Starts with ``blocked:``."""
+    return (
+        f"blocked: `{what}` removes the agent-session marker "
+        f"({ENV_MARKER}) from what this command runs. The marker is how "
+        "DELFIN tells the user's own commands from an agent session's; a "
+        "command without it would switch off every check that reads it. To "
+        "run tests, run them as they are (`python -m pytest <files>`): "
+        "tests/conftest.py takes the marker out of the test process itself, "
+        "and the tests that need an agent session set it themselves. An "
+        "action only the user may take stays theirs: ask them.")
 
 
 __all__ = ["ENV_MARKER", "answer_rooms", "is_answer_room_path",

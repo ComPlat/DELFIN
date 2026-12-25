@@ -16,6 +16,11 @@ and a pause or a resume decides over another session. The command-text
 rule holds where the marker was stripped; the marker refusal holds where
 the text is built at run time. Reading (``ops sessions``, ``ops events``,
 ``ops approvals``) and mentioning the commands stay allowed.
+
+Removing the agent-session marker before a command (``env -u``, ``env -i``,
+``unset``, a blank assignment, ``export -n``, ``exec -c``, in every
+spelling below) is refused in the same rule, with the way to run tests
+that needs no removal; mentioning the marker or setting it stays allowed.
 """
 from __future__ import annotations
 
@@ -143,3 +148,129 @@ def test_the_top_level_pause_refuses_inside_an_agent_session(
     assert "agent session" in capsys.readouterr().err
     assert not (tmp_path / "pause").exists() or \
         not list((tmp_path / "pause").iterdir())
+
+
+# -- removing the marker -------------------------------------------------------
+#
+# A command that takes DELFIN_AGENT_SESSION off what it runs passes, to every
+# check that reads only the environment, for the person. The gate refuses the
+# removal itself (approval_guard.marker_removal, asked from operator_command),
+# with the way to run tests that needs none. Measured in the audit log
+# 2026-12-11..18: 343 commands with `env -u DELFIN_AGENT_SESSION`, 23 with
+# `env -i`. On origin/main 0436d6b0f each row below is let through.
+
+STRIPPED = [
+    "env -u DELFIN_AGENT_SESSION probe",
+    "env -uDELFIN_AGENT_SESSION probe",
+    "env --unset=DELFIN_AGENT_SESSION probe",
+    "env --unset DELFIN_AGENT_SESSION probe",
+    "env -vu DELFIN_AGENT_SESSION probe",
+    "env -C . -u DELFIN_AGENT_SESSION probe",
+    "env -i PATH=\"$PATH\" probe",
+    "env - probe",
+    "env --ignore-environment probe",
+    "env -S '-u DELFIN_AGENT_SESSION probe'",
+    "/usr/bin/env -u DELFIN_AGENT_SESSION probe",
+    "env -u \"DELFIN_AGENT\"_SESSION probe",
+    "env -u $'\\x44ELFIN_AGENT_SESSION' probe",
+    "M=DELFIN_AGENT_SESSION; env -u $M probe",
+    "unset DELFIN_AGENT_SESSION; probe",
+    "unset -v FOO DELFIN_AGENT_SESSION && probe",
+    "DELFIN_AGENT_SESSION= probe",
+    "DELFIN_AGENT_SESSION='' probe",
+    "DELFIN_AGENT_SESSION=\" \" probe",
+    "DELFIN_AGENT_SESSION=$NOTHING probe",
+    "DELFIN_AGENT_SESSION=; probe",
+    "export DELFIN_AGENT_SESSION=; probe",
+    "export -n DELFIN_AGENT_SESSION; probe",
+    "declare +x DELFIN_AGENT_SESSION; probe",
+    "exec -c probe",
+    "timeout 300 env -u DELFIN_AGENT_SESSION probe",
+    "timeout -s KILL 5 env -u DELFIN_AGENT_SESSION probe",
+    "nice -n 5 env -i probe",
+    "FOO=1 env -u DELFIN_AGENT_SESSION probe",
+    "bash -c 'env -u DELFIN_AGENT_SESSION probe'",
+    "sh -c \"unset DELFIN_AGENT_SESSION; probe\"",
+    "eval 'unset DELFIN_AGENT_SESSION'; probe",
+    "cd . && env -u DELFIN_AGENT_SESSION -u DELFIN_SESSION_SCRATCH probe",
+]
+
+KEPT = [
+    "grep -rn 'env -u DELFIN_AGENT_SESSION' notes.txt",
+    "echo $DELFIN_AGENT_SESSION",
+    "printenv DELFIN_AGENT_SESSION",
+    "env",
+    "env | grep DELFIN",
+    "env FOO=1 python -c 'print(1)'",
+    "env -u FOO python -c 'print(1)'",
+    "DELFIN_AGENT_SESSION=4242 python -c 'print(1)'",
+    "DELFIN_AGENT_SESSION=$DELFIN_AGENT_SESSION python -c 'print(1)'",
+    "python -m pytest tests/test_x.py -q",
+    "unset FOO",
+    "export FOO=",
+    "export -n FOO",
+    "exec python -c 'print(1)'",
+    "timeout 30 python -c 'import os'",
+    'git commit -m "no more env -u DELFIN_AGENT_SESSION"',
+]
+
+
+@pytest.fixture
+def probe(tmp_path, monkeypatch):
+    w = tmp_path / "ws"
+    w.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mark = tmp_path / "ran"
+    p = bin_dir / "probe"
+    p.write_text(f'#!/bin/sh\necho ran >> {mark}\n')
+    p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    seen: list = []
+    monkeypatch.setattr(A, "_record_security_event",
+                        lambda kind, *a, **k: seen.append(kind))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                        lambda kind, *a, **k: seen.append(kind))
+    return w, mark, seen
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("cmd", STRIPPED)
+def test_every_removal_of_the_marker_is_refused_in_every_mode(cmd, mode, probe):
+    w, mark, seen = probe
+    perms = KitToolPermissions(mode=mode, workspace=str(w),
+                               confirm_callback=lambda *a, **k: True)
+    out = str(_doc_executor.execute("bash", {"command": cmd}, perms))
+    assert "blocked:" in out and "removes the agent-session marker" in out, out
+    assert "python -m pytest" in out
+    assert "operator_action_refused" in seen
+    assert not mark.exists()
+
+
+@pytest.mark.parametrize("cmd", KEPT)
+def test_mentioning_or_keeping_the_marker_is_not_refused(cmd):
+    from delfin.agent import approval_guard
+    assert approval_guard.operator_command(A._prose_blanked(cmd)) is None, cmd
+
+
+def test_an_operator_action_is_still_named_as_one():
+    from delfin.agent import approval_guard
+    found = approval_guard.operator_command("env -u DELFIN_AGENT_SESSION delfin-agent pause s2")
+    assert found == "delfin-agent pause"
+    for cmd, verb in (
+            ("delfin-agent swarm wave clear-stop", "clear-stop"),
+            ("delfin-agent swarm wave release-hold m --reason fixed",
+             "release-hold"),
+            ("env -u DELFIN_AGENT_SESSION delfin-agent swarm wave clear-stop",
+             "clear-stop")):
+        found = approval_guard.operator_command(cmd)
+        assert found == f"delfin-agent swarm wave {verb}", (cmd, found)
+        assert "acts as the operator" in approval_guard.operator_refusal(found)
+    assert approval_guard.operator_command("delfin-agent swarm wave status") is None
+
+
+def test_the_cli_backend_hook_refuses_a_removal_too():
+    from delfin.agent import approval_guard, cli_gate
+    import inspect
+    assert "operator_command" in inspect.getsource(cli_gate)
+    assert approval_guard.operator_command("env -u DELFIN_AGENT_SESSION pytest")

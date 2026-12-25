@@ -2275,6 +2275,8 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
+    import _suite_start_env
+    _suite_start_env.restart_without_the_marker(config)
     # On a shared cluster login node only a small run (account suspension
     # 2026-11-10, issue #640; proportional since 16.12.): named test files,
     # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
@@ -2338,6 +2340,12 @@ def pytest_configure(config):
     for name in _CAGE_SESSION_VARS:
         if name in os.environ:
             _LIFELINE_SAVED[name] = os.environ.pop(name)
+    # The marker's START environment: the command-line run restarted without
+    # it (tests/_suite_start_env.py, before anything else here); the parent
+    # shell still carries it, which approval_guard.started_by_an_agent reads,
+    # so the suite process is exempted by pid, in memory; its children not.
+    from delfin.agent import approval_guard as _approval_guard
+    _approval_guard._SUITE_PID = os.getpid()
     # A dashboard built by a test (a voila server, a create_tab without a
     # stand-in build) keeps its sessions in its kernel: it must never reach
     # the user's agent service, nor start one under /tmp. The tests of the

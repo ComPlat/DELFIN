@@ -1287,7 +1287,7 @@ class Supervisor:
                 return True
             p, hops = _ppid(p), hops + 1
         try:
-            from ..approval_guard import ENV_MARKER
+            from ..approval_guard import peer_started_marked
         except ImportError:
             return False
         environ = _environ_of(pid)
@@ -1297,7 +1297,7 @@ class Supervisor:
             # built and still connects later (a session that gets its id,
             # the service restarted).
             return not _a_dashboard_kernel(pid)
-        return f"{ENV_MARKER}=".encode() in environ
+        return peer_started_marked(pid, environ)
 
     def client_gone(self, client: Client) -> None:
         self.clients.discard(client)
