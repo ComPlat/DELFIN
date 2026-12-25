@@ -25,6 +25,13 @@ and ``--out`` OUTSIDE the repository (the ``weddell/`` folder of
 that table instead of the shipped one.  Without ``--part`` every structure of
 the corpus is used.
 
+Each table of the document is also a slot of the crystal-tables register,
+``cod_recal.<table>`` (``detectors/_cod_recal.py``).  ``--tsv-out DIR`` writes
+each table with values as ``DIR/cod_recal.<table>.tsv`` (``# mode: extend``,
+the source in its header): put DIR at ``<folder>/embedded`` and those rows go on
+top of the document WEDDELL reads, row by row, while every other row stays.
+``delfin crystal-tables export-defaults`` shows the same format.
+
 Corpus split (``--part``): ids ending in ``--exclude-suffix`` are never read
 (the project's lockbox); the rest is split by ``crc32(<split-seed>:<id>) %
 --holdout-mod``: residue 0 is the hold-out part (``holdout``), every other
@@ -40,14 +47,14 @@ twist windows follow a crystal quota (``QUOTA``): the threshold flags at most
 per-crystal worst value, >= 1000 such crystals).  The bond floors keep the
 detector's built-in number (listed under ``keep``) when the corpus gives no
 evidence against it (``FLOOR_N_BIG``).  For every table that feeds a hard check
-(``_cod_recal.HARD``) ``--hard-rule loosen-only`` (the default) takes a corpus
+(``cod_recal_switch.HARD``) ``--hard-rule loosen-only`` (the default) takes a corpus
 value only where it is looser than the built-in number; the stiff conjugation
-types (``_cod_recal.PINNED``: amide/ester twists, amide/ester/aryl-nitro jags)
+types (``cod_recal_switch.PINNED``: amide/ester twists, amide/ester/aryl-nitro jags)
 always keep it.  The same rules apply to a CSD build; WEDDELL applies them again
 when it reads a table.
 
 Every output carries the ``--source`` label (table, ``--stats-out`` summary, the
-split id lists).  Unless the corpus is the COD (a COD label and only seven-digit COD ids) every output path inside a
+``--tsv-out`` files, the split id lists).  Unless the corpus is the COD (a COD label and only seven-digit COD ids) every output path inside a
 git work tree is refused (resolved through symlinks, asked of git itself): CSD-derived numbers and id
 lists never land in a repository.
 """
@@ -60,14 +67,13 @@ import math
 import os
 import random
 import re
-import subprocess
 import sys
 import zlib
 from multiprocessing import Pool
 
 import numpy as np
 
-from delfin.weddell.detectors import _cod_recal as _CR
+from delfin.weddell import cod_recal_switch as _CR
 
 TABLE_NAME = "_embedded_bands.json"
 FORMAT_VERSION = 2
@@ -903,7 +909,43 @@ def build_table(args):
             json.dump(dict(stats_of(vals), source=args.source), fh, indent=1, sort_keys=True)
             fh.write("\n")
     print(f"wrote {args.out}: {len(tables)} tables from {len(ids)} structures")
+    if getattr(args, "tsv_out", None):
+        paths = write_slot_tsvs(tables, args.tsv_out, args.source, gen)
+        print(f"wrote {len(paths)} embedded override file(s) to {args.tsv_out}")
     return 0
+
+
+def slot_rows(name, values):
+    """``[(key, value)]`` of one table as its register slot ``cod_recal.<name>`` reads them: a pair
+    ``A|B`` as ``A-B`` (sorted, as the reader looks it up), a single value ``*`` as ``value``."""
+    rows = []
+    for k in sorted(values):
+        if name in _CR.PAIR_TABLES:
+            key = "-".join(sorted(k.split("|", 1)))
+        elif name in _CR.SCALAR_TABLES and k == "*":
+            key = "value"
+        else:
+            key = k
+        rows.append((key, float(values[k])))
+    return rows
+
+
+def write_slot_tsvs(tables, out_dir, source, gen):
+    """Write every table with values as ``<out_dir>/cod_recal.<table>.tsv`` (``# mode: extend``: the rows go
+    on top of the document WEDDELL reads, every other row stays).  A table without values (all thin or
+    kept) gets no file: nothing measured would change it.  Returns the paths written."""
+    os.makedirs(out_dir, exist_ok=True)
+    out = []
+    for name in sorted(tables):
+        rows = slot_rows(name, tables[name].get("values") or {})
+        if not rows:
+            continue
+        p = os.path.join(out_dir, f"{_CR.SLOT_PREFIX}{name}.tsv")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(f"# source: {source}\n# generator: {gen}\n# mode: extend\n")
+            fh.write("".join(f"{k}\t{v!r}\n" for k, v in rows))
+        out.append(p)
+    return out
 
 
 def write_split(args):
@@ -950,11 +992,12 @@ def _in_git_work_tree(path):
         w = os.path.realpath(wt)
         if p == w or p.startswith(w.rstrip(os.sep) + os.sep):
             return True
-    try:
-        r = subprocess.run(["git", "-C", d, "rev-parse", "--is-inside-work-tree"], capture_output=True,
-                           text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
+    from delfin.agent import safe_git
+    # safe_git drops the caller's GIT_* variables; the two that say where the work tree is are handed back
+    where = {k: os.environ[k] for k in ("GIT_DIR", "GIT_WORK_TREE") if os.environ.get(k)}
+    r = safe_git.run(["rev-parse", "--is-inside-work-tree"], d, timeout=30, env=where or None)
+    if r.returncode == safe_git.REFUSED:   # the repository's configuration could not be made safe: assume a work tree
+        return True
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
@@ -962,7 +1005,8 @@ def _refuse_protected_outputs(args, ids):
     """Called with the structure ids the command reads, before anything is written."""
     if _open_source(args.source, ids):
         return
-    outs = [args.out, args.stats_out] if args.cmd == "build" else [args.out_dir]
+    outs = ([args.out, args.stats_out, getattr(args, "tsv_out", None)] if args.cmd == "build"
+            else [args.out_dir])
     for o in outs:
         if o and _in_git_work_tree(o):
             sys.exit(f"refusing to write {o}: the source {args.source!r} is not a COD corpus (a COD label and "
@@ -987,6 +1031,9 @@ def main(argv=None):
             p.add_argument("--part", choices=("calib", "holdout", "all"), default="all")
             p.add_argument("--out", required=True)
             p.add_argument("--stats-out", default=None, help="also write the percentile summary (aggregates)")
+            p.add_argument("--tsv-out", default=None,
+                           help="also write each table as cod_recal.<table>.tsv into this folder (the register's "
+                                "embedded/ override files, mode extend)")
             p.add_argument("--only", default="", help="comma list of measurements (default: all)")
             p.add_argument("--sample-override", type=int, default=0, help="testing: one sample size for all")
             p.add_argument("--workers", type=int, default=1)

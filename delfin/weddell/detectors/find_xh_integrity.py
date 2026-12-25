@@ -54,6 +54,8 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
+from delfin.crystaltables import table
+
 # -----------------------------------------------------------------------------
 # Periodic-table data (indexed by atomic number Z) — kept consistent with
 # find_md_break.py / delfin/_coord_angle_corrector.py.
@@ -197,16 +199,20 @@ HH_STERIC_FLOOR = 1.50         # A  (different-parent only)
 # Metal-hydride band.  Normal terminal M-H is ~1.5-1.8 A; bridging up to
 # ~2.0 A.  Only a gross deviation outside [M_H_MIN, M_H_MAX] is flagged, and
 # an M-H is never counted as an X-H "stretch" defect.
-M_H_MIN = 1.00                 # A (was 1.30) -- XRD locates electron density so terminal M-H refine
-                               # SHORT (clean crystal corpus hydride p0.01=1.00, p0.5=1.19); 1.30 condemned
-                               # foreshortened Os/Ir/Pt/Ni-H (FP audit 2026-07-15).
-M_H_MAX = 2.30                 # A (was 2.20) -- d-block bridging-hydride tail.
-# WEDDELL_COD_RECAL (family "h"): M_H_MIN = p0.1 of the per-crystal shortest terminal d(M-H) on the COD.
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-    M_H_MIN = _CR.recal_scalar("xh_m_h_min", "h", M_H_MIN)
-except Exception:                                            # pragma: no cover
-    pass
+M_H_MIN = table("find_xh_integrity.M_H_MIN", default=1.00,
+                generator={"cod": "delfin.weddell.detectors.find_xh_integrity",
+                           "csd": None},
+                source="CSD-legacy",
+                what="terminal M-H lower band edge (A; clean crystal corpus hydride p0.01=1.00)")
+M_H_MAX = table("find_xh_integrity.M_H_MAX", default=2.30,
+                generator={"cod": "delfin.weddell.detectors.find_xh_integrity",
+                           "csd": None},
+                source="CSD-legacy",
+                what="M-H upper band edge incl. d-block bridging-hydride tail (A)")
+# WEDDELL_COD_RECAL (family "h"): M_H_MIN = p0.1 of the per-crystal shortest terminal d(M-H) on the COD
+# (slot cod_recal.xh_m_h_min), never higher than the value above.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+M_H_MIN = _CR.recal_scalar("xh_m_h_min", "h", M_H_MIN)
 
 
 # -----------------------------------------------------------------------------

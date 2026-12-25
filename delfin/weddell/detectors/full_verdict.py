@@ -41,8 +41,10 @@ from pathlib import Path
 _DET = os.path.dirname(os.path.abspath(__file__))
 
 import warnings  # noqa: E402
-warnings.filterwarnings("ignore")
+# no process-wide warnings filter: run_full silences the battery's numeric
+# warnings while it runs (catch_warnings), nothing else
 
+from delfin.crystaltables import TableOverrideError, check_overrides, table  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # shared helpers
@@ -102,11 +104,7 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
-from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL tables)
-
-# terminal / bridging M-CO C-O floor = clean p0.1 (adapt_ligand_specific).  WEDDELL_COD_RECAL (family
-# "angle"): p0.1 of the per-crystal shortest M-CO C-O on the COD (crystal quota), never above 0.98.
-_MCO_LO = _CR.recal_scalar("mco_lo", "angle", 0.98)
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL, register slots cod_recal.*)
 
 
 def adapt_hapto_integrity(syms, P, smiles=None):
@@ -361,7 +359,7 @@ def adapt_ligand_specific(syms, P, smiles=None):
                         "where": f"NHC carbene atom {r.get('carbene_idx')} ({r['flag']})",
                         "detail": f"{r['flag']} (N-C-N {r.get('n_c_n_angle')}deg, ring_oop {r.get('ring_oop_max')}A)",
                         "severity": 2.0, "atoms": ([r.get("carbene_idx")] if r.get("carbene_idx") is not None else []) + list(r.get("n_indices", []))})
-        lo, hi = _MCO_LO, 1.30   # terminal M-CO floor -> clean p0.1 (was 1.05; libration-shortened C-O reach ~1.05)
+        lo, hi = _MCO_LO, _M_CO_BAND[1]   # _MCO_LO = _M_CO_BAND[0] unless WEDDELL_COD_RECAL "angle" is on
         for r in rec.get("carbonyl", []):
             co = r.get("c_o_bond")
             # A real carbonyl C=O is ~1.15-1.30 (metal C#O ~1.13).  A C-O >= 1.36 is
@@ -536,13 +534,35 @@ def adapt_aromaticity(syms, P, smiles=None):
 #   aromatic_C 28.7 / aromatic_N 27.5 -> 31 ; vinyl_C 31.9 -> 34 ; generic_sp2_C 31.2 -> 33 ;
 #   generic_sp2_N 25.6 -> 28 ; amide_N 19.3 -> 22 ; imine_N 18.0 -> 21 ; iminium_C 16.8 / carbonyl_C
 #   16.3 -> 20 ; generic_sp2_O 10.2 -> 14 ; default 24.
-_PYR_CTX_THR = {"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
-                "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0}
-_PYR_AROM_THR = 31.0
-_PYR_DEFAULT = 24.0
-# WEDDELL_COD_RECAL (family "angle"): the same clean-maximum + margin per context measured on the COD;
-# aromatic C and N merged into one ceiling as above; a context the COD table lacks keeps its built-in
-# ceiling, and no ceiling becomes lower than the built-in one (a new context: than _PYR_DEFAULT).
+_M_CO_BAND = table("full_verdict._M_CO_BAND", default=(0.98, 1.30),
+                   generator={"cod": "delfin.weddell.detectors.full_verdict",
+                              "csd": None},
+                   source="CSD-legacy",
+                   what="terminal M-CO floor band, clean p0.1 (full_verdict carbonyl)")
+_PYR_CTX_THR = table("full_verdict._PYR_CTX_THR",
+                     default={"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
+                     "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0},
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="per-context clean Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_AROM_THR = table("full_verdict._PYR_AROM_THR", default=31.0,
+                      generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                 "csd": None},
+                      source="CSD-legacy",
+                      what="aromatic C/N Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_DEFAULT = table("full_verdict._PYR_DEFAULT", default=24.0,
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="default Walsh ceiling (full_verdict pyramidalisation)")
+# WEDDELL_COD_RECAL (family "angle", register slots cod_recal.mco_lo / cod_recal.pyr_ctx_thr):
+# * the terminal / bridging M-CO C-O floor (adapt_ligand_specific) = p0.1 of the per-crystal shortest M-CO
+#   C-O on the COD (crystal quota), never above the floor of _M_CO_BAND;
+# * the same clean maximum + margin per pyramidalisation context measured on the COD; aromatic C and N
+#   merged into one ceiling as above; a context the COD table lacks keeps its ceiling, and no ceiling
+#   becomes lower (a new context: than _PYR_DEFAULT).
+_MCO_LO = _CR.recal_scalar("mco_lo", "angle", _M_CO_BAND[0])
 _PYR_COD = _CR.recal_dict("pyr_ctx_thr", "angle",
                           dict(_PYR_CTX_THR, aromatic_C=_PYR_AROM_THR, aromatic_N=_PYR_AROM_THR),
                           default=_PYR_DEFAULT)
@@ -2194,6 +2214,17 @@ def run_full(syms, P, smiles=None, include_core=True):
       {type, where, detail, severity, atoms, sources[], types[], n_detectors_agree}.
     n_hard: findings whose max severity comes from a 'hard'/'topology'/'core' source
       (the silent-on-clean tiers) -> the number calibrated to ~0 on clean CCDC."""
+    # an installed embedded override is read first: a malformed one raises
+    # (slot + file) instead of the adapters below swallowing it as "no finding"
+    check_overrides()
+    # the battery's numeric warnings stay quiet, but only while it runs (not
+    # process-wide: a re-registered crystal table must still warn)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _run_full_battery(syms, P, smiles, include_core)
+
+
+def _run_full_battery(syms, P, smiles, include_core):
     findings = []
     per_det = {}
     score = None
@@ -2204,6 +2235,8 @@ def run_full(syms, P, smiles=None, include_core=True):
     for key, fn, tier, _types, _note in _REGISTRY:
         try:
             res = fn(syms, P, smiles)
+        except TableOverrideError:
+            raise
         except Exception:
             res = []
         for a in res:

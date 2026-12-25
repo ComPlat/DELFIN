@@ -166,15 +166,12 @@ TRIANGLE_ANG_MIN = 100.0
 TRIANGLE_K1K2_MIN = 1.70
 
 # WEDDELL_COD_RECAL (family "h"): the three values above set on the COD by the generator's crystal-quota rule
-# (at most 0.1 % of the calibration crystals flagged; calibration/_embedded_bands.json); the YAML override,
-# when present, still wins.
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-    AROMATIC_OOP_TOL = _CR.recal_scalar("h_arom_oop_tol", "h", AROMATIC_OOP_TOL)
-    SP3_COLLAPSE_MIN_ANGLE = _CR.recal_scalar("h_sp3_collapse_min", "h", SP3_COLLAPSE_MIN_ANGLE)
-    METHYL_HCH_SUM_MIN = _CR.recal_scalar("h_methyl_hch_sum_min", "h", METHYL_HCH_SUM_MIN)
-except Exception:                                            # pragma: no cover
-    pass
+# (at most 0.1 % of the calibration crystals flagged; register slots cod_recal.h_arom_oop_tol,
+# h_sp3_collapse_min, h_methyl_hch_sum_min); the YAML override, when present, still wins.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+AROMATIC_OOP_TOL = _CR.recal_scalar("h_arom_oop_tol", "h", AROMATIC_OOP_TOL)
+SP3_COLLAPSE_MIN_ANGLE = _CR.recal_scalar("h_sp3_collapse_min", "h", SP3_COLLAPSE_MIN_ANGLE)
+METHYL_HCH_SUM_MIN = _CR.recal_scalar("h_methyl_hch_sum_min", "h", METHYL_HCH_SUM_MIN)
 
 
 # ---- Geometry helpers -------------------------------------------------------

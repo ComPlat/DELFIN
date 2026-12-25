@@ -175,7 +175,7 @@ def calc_collect_running_process_dirs(ctx):
             job_dir = ''
 
         if not job_dir:
-            match = re.search(r'(/[^\\s]+\\.(?:inp|cisinp\\.tmp|goat|xyz))', command)
+            match = re.search(r'(/[^\s]+\.(?:inp|cisinp\.tmp|goat|xyz))', command)
             if match:
                 try:
                     job_dir = str(Path(match.group(1)).parent)
@@ -183,7 +183,7 @@ def calc_collect_running_process_dirs(ctx):
                     job_dir = ''
 
         if not job_dir:
-            match = re.search(r'(/[^\\s]+)', command)
+            match = re.search(r'(/[^\s]+)', command)
             if match:
                 try:
                     p = Path(match.group(1))

@@ -107,17 +107,35 @@ _MIN_DONORS_C = 3           # need >=2 "other" donors for a robust median
 # NOT a defect -- analogous to excluding hapto M-C): Cu dominates the clean C tail (63%).  A/B still
 # cover Cu (same-element JT elongates a trans PAIR equally -> tight trans ratio -> A/B stay silent).
 _JT_IONS = frozenset(("Cu",))
-# WEDDELL_COD_RECAL (family "ml"): k_E medians and the two same-element ceilings measured with the same
-# rules on the COD (calibration/_embedded_bands.json); an element the COD table lacks keeps its built-in
-# k_E; the two ceilings are never lower than the built-in ones (checks A + B are hard).
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-    _K_ELEM = _CR.recal_dict("mba_k_elem", "ml", _K_ELEM) or _K_ELEM
-    _SIB_RATIO = _CR.recal_scalar("mba_sib_ratio", "ml", _SIB_RATIO)
-    _TRANS_RATIO = _CR.recal_scalar("mba_trans_ratio", "ml", _TRANS_RATIO)
-except Exception:                                            # pragma: no cover
-    pass
 # ==========================================================================================
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_K_ELEM = _ct_table("metal_bond_asymmetry._K_ELEM", _K_ELEM,
+                    generator=None, source="CSD-legacy",
+                    what="per-element M-D bond correction factors (metal_bond_asymmetry)")
+_DON_CAP = _ct_table("metal_bond_asymmetry._DON_CAP", _DON_CAP,
+                     generator=None, source="CSD-legacy",
+                                   what="coordination-bond seating cut: d < cap*(covr_M+covr_E)")
+_TRANS_ANGLE = _ct_table("metal_bond_asymmetry._TRANS_ANGLE", _TRANS_ANGLE,
+                         generator=None, source="CSD-legacy",
+                         what="two donors past this are mutually trans (deg)")
+_SIB_RATIO = _ct_table("metal_bond_asymmetry._SIB_RATIO", _SIB_RATIO,
+                       generator=None, source="CSD-legacy",
+                       what="same-element sibling max_d/min_d hard flag")
+_TRANS_RATIO = _ct_table("metal_bond_asymmetry._TRANS_RATIO", _TRANS_RATIO,
+                         generator=None, source="CSD-legacy",
+                         what="same-element trans-pair longer/shorter hard flag")
+_OUTLIER_RATIO = _ct_table("metal_bond_asymmetry._OUTLIER_RATIO", _OUTLIER_RATIO,
+                           generator=None, source="CSD-legacy",
+                           what="cross-donor lone outlier r_top/median gated flag")
+# WEDDELL_COD_RECAL (family "ml"): k_E medians and the two same-element ceilings measured with the same
+# rules on the COD (slots cod_recal.mba_k_elem / mba_sib_ratio / mba_trans_ratio); an element the COD table
+# lacks keeps its k_E; the two ceilings are never lower than the ones above (checks A + B are hard).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_K_ELEM = _CR.recal_dict("mba_k_elem", "ml", _K_ELEM) or _K_ELEM
+_SIB_RATIO = _CR.recal_scalar("mba_sib_ratio", "ml", _SIB_RATIO)
+_TRANS_RATIO = _CR.recal_scalar("mba_trans_ratio", "ml", _TRANS_RATIO)
 
 
 def _covsum(a, b):

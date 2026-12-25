@@ -28,6 +28,7 @@ import numpy as np
 # hard-coded path: works as-is when Weddell lives inside delfin; in a development tree the caller
 # (eye.py / tests) puts delfin on sys.path.  Keep this module path-free.
 import delfin.manta._bond_decollapse as bd
+from delfin.crystaltables import table
 
 try:
     from delfin.weddell.detectors import metric_coord_shape as _MCS  # license-clean CShM (own ideal polyhedra)
@@ -37,6 +38,12 @@ except Exception:
 _VDW = {"H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47, "P": 1.80, "S": 1.80,
         "Cl": 1.75, "Br": 1.85, "I": 1.98, "B": 1.92, "Si": 2.10, "Se": 1.90, "As": 1.85}
 _METAL_VDW = 2.0
+
+#: COD p99 for T-4, a fixed copy of the _cshm_bands.json value — registered at
+#: module level so the slot exists without the fallback branch running (the
+#: task's rule: embedded tables register themselves at the call).
+_T4_HI = table("t4_hi_p99", default=19.8, source="COD",
+               what="COD p99 for T-4, fixed copy from _cshm_bands.json (whole_system_anomaly)")
 
 # Comprehensive covalent radii (Cordero 2008) so heavy main-group + metal bonds get a CORRECT
 # ideal.  bd._ideal_bond falls back to 0.9 for elements missing from ITS table (In, Sn, Sb,
@@ -95,19 +102,24 @@ def _ideal(a, b):                                  # pure element-pair -> ideal 
     return bd._ideal_bond(a, b)
 
 # tolerances (fractions / degrees) — calibrated so clean CCDC scores ~0
-_BOND_TOL = 0.08          # |d-ideal|/ideal below this = no penalty (thermal/crystal spread)
-_BOND_FLAG = 0.15         # above this = a named bond anomaly
-_CLASH_FRAC = 0.72        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
-_ANGLE_HARD = 75.0        # heavy-heavy-heavy angle below this = implausible for any hybridisation
-# sp3-carbon donor M-C-Si ceiling (neosilyl; clean p99.9).  WEDDELL_COD_RECAL (family "bond"): the
-# same p99.9 measured on the COD (calibration/_embedded_bands.json), never below the built-in ceiling.
-_NEOSILYL_MAX = 167.0
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-    _NEOSILYL_MAX = (_CR.recal_dict("neosilyl_mcsi_max", "bond", {"Si": _NEOSILYL_MAX}) or {}).get(
-        "Si", _NEOSILYL_MAX)
-except Exception:                                            # pragma: no cover
-    pass
+_BOND_TOL = table("whole_system_anomaly._BOND_TOL", default=0.08, source="CSD-legacy",
+                  what="|d-ideal|/ideal below this = no penalty (whole_system_realism bond axis)")          # |d-ideal|/ideal below this = no penalty (thermal/crystal spread)
+_BOND_FLAG = table("whole_system_anomaly._BOND_FLAG", default=0.15, source="CSD-legacy",
+                   what="|d-ideal|/ideal above this = a named bond anomaly (whole_system_realism)")         # above this = a named bond anomaly
+_CLASH_FRAC = table("whole_system_anomaly._CLASH_FRAC", default=0.72, source="CSD-legacy",
+                    what="non-bonded heavy-atom clash: distance below this x (vdW_i + vdW_j) (whole_system_realism)")        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
+_ANGLE_HARD = table("whole_system_anomaly._ANGLE_HARD", default=75.0, source="CSD-legacy",
+                    what="heavy-heavy-heavy angle below this = implausible for any hybridisation (whole_system_realism)")        # heavy-heavy-heavy angle below this = implausible for any hybridisation
+_SP3_VERIFY = table("whole_system_anomaly._SP3_VERIFY", default=0.92, source="CSD-legacy",
+                    what="sp3 donor verify: the single heavy substituent must be a SINGLE bond (whole_system_realism)")
+_SP3_DONOR_CUTS = table("whole_system_anomaly._SP3_DONOR_CUTS", default={"Si": 167.0, "default": 135.0}, source="CSD-legacy",
+                        what="linear seating angle cuts for the sp3 M-C-X donor (neosilyl p99.9=167, others 135)")
+# WEDDELL_COD_RECAL (family "bond"): the neosilyl M-C-Si p99.9 measured on the COD (slot
+# cod_recal.neosilyl_mcsi_max), never below the cut above (a new element: never below the "default" cut).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_SP3_DONOR_CUTS = _CR.recal_dict("neosilyl_mcsi_max", "bond", _SP3_DONOR_CUTS,
+                                 default=_SP3_DONOR_CUTS["default"]) or _SP3_DONOR_CUTS
+_NEOSILYL_MAX = _SP3_DONOR_CUTS.get("Si")   # the sp3-carbon donor M-C-Si ceiling in use (neosilyl)
 
 # ---- p99.9 CORE recalibration (env DELFIN_CORE_P999; default OFF -> byte-identical) -------------
 # The hand-tuned constants above (_BOND_TOL / _BOND_FLAG / 0.72 collapse; _ANGLE_HARD / dev>15 /
@@ -509,7 +521,7 @@ def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
                             try:
                                 _t4_hi = _MCS._CSHM_BANDS.get("T-4 tetrahedron")[1]
                             except Exception:
-                                _t4_hi = 19.8                    # COD p99 for T-4
+                                _t4_hi = _T4_HI
                             _fire = _td > _t4_hi
                         if _fire:
                             geom_pen += min((_sp - _td) / 5.0, 5.0)
@@ -616,12 +628,12 @@ def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
                 # VERIFY sp3: the single heavy substituent must be a SINGLE bond.  A short C-X (multiple
                 # bond: a Ru-C=C vinylidene crystal, C-C 1.21A) is an sp vinylidene/alkynyl alpha-C, not sp3 -> its wide
                 # M-C-X (140-180deg) is correct, not a defect -- core FP audit 2026-07-15.
-                if float(D[c, x]) < 0.92 * (_ideal(syms[c], syms[x]) or 1.5):
+                if float(D[c, x]) < _SP3_VERIFY * (_ideal(syms[c], syms[x]) or 1.5):
                     continue
                 v1 = P[m] - P[c]; v2 = P[x] - P[c]
                 ang = float(np.degrees(np.arccos(np.clip(
                     np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-9), -1.0, 1.0))))
-                if ang > (_NEOSILYL_MAX if syms[x] == "Si" else 135.0):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
+                if ang > _SP3_DONOR_CUTS.get(syms[x], _SP3_DONOR_CUTS["default"]):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
                     #                                                = normal neosilyl donors); non-Si kept 135 pending re-measure
                     # steepened (user-reported case: M-CH2-X at 146deg is a real linear
                     # defect but the old ((ang-130)/25)^2 gave only 0.41 -> under-

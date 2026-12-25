@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402  (shared universal XYZ parser)
+from delfin.crystaltables import table  # noqa: E402  (the register: crystal-derived constants, swappable)
 
 
 # --- covalent radii (Cordero-ish), whole periodic table so the fallback covers EVERY pair -----
@@ -103,7 +104,7 @@ _METALS = frozenset((
 # BELOW that population (marked "MB-lowered", justified by the clean low-tail histogram + the known
 # shortest real multiple-bond length).  This lowering only REDUCES flags -> never adds a false neg
 # elsewhere.  Re-derive: `python too_short_bonds.py <clean_dir> --calibrate`.
-_FLOORS: Dict[Tuple[str, str], float] = {
+_FLOORS: Dict[Tuple[str, str], float] = table("too_short_bonds._FLOORS", pair_keys="sorted", default={
     ("C", "C"): 1.160,   # MB-lowered from p0.1=1.203 (n=1058508): alkyne C#C reaches 1.18 -> floor below it
     ("C", "N"): 1.103,   # n=248770   (min 0.790, p1 1.136, p50 1.357)  nitrile 1.14 passes, amide 1.10 flags
     ("C", "O"): 1.058,   # n=125985   (min 0.725, p1 1.116, p50 1.266)  C=O 1.20 / C#O 1.13 pass, ester 1.05 flags
@@ -139,12 +140,13 @@ _FLOORS: Dict[Tuple[str, str], float] = {
     ("S", "S"): 1.930,   # narrow (min 1.950): floor just below the S-S cluster (S=S ~1.95)
     ("P", "Se"): 2.050,  # MB-lowered from p0.1=2.091 (n=238): P=Se cluster at 2.09 -> floor below it
     ("C", "Te"): 1.987,  # narrow (min 1.987): floor = min (C-Te cluster)
-}
+}, source="CSD-legacy", what="per-pair p0.1 bond floors, MB-lowered where the multiple bond reaches the tail (too_short_bonds --calibrate)")
 
 # covalent-radii fallback for every UNMEASURED pair: floor = _FALLBACK_K * (r_i + r_j).  0.72 sits
 # BELOW the lowest measured p0.1/covsum ratio (C-O 0.745, C-N 0.750, N-O 0.756 -- the triple-bond
 # formers), so a fallback pair can never false-flag a real multiple bond.
-_FALLBACK_K = 0.72
+_FALLBACK_K = table("too_short_bonds._FALLBACK_K", default=0.72, source="CSD-legacy",
+                    what="covalent-radii multiplier for unmeasured pairs (too_short_bonds --calibrate)")
 
 # a hard absolute floor: no two DISTINCT heavy nuclei sit closer than this in any real bond; below
 # it the pair is physically impossible (already caught by severe_atom_overlap, but keeps the
@@ -156,7 +158,7 @@ _MIN_N = 200  # min clean observations for a baked measured floor
 # excluded) capped by p0.1, minus 0.005 -- the p0.1 floors sat 1-2 % above real alkyne / nitrile /
 # P=S bonds (31 of 4365 metal and 11 of 1368 organic crystals flagged).  Dark switch, default 0.
 _MINFLOOR = os.environ.get("DELFIN_EYE_TOO_SHORT_MINFLOOR", "0") == "1"
-_FLOORS_OLDMIN: Dict[Tuple[str, str], float] = {   # 17.09.2026: "min" of the ORIGINAL calibration x 0.99, for pairs the paired set lacks
+_FLOORS_OLDMIN: Dict[Tuple[str, str], float] = table("too_short_bonds._FLOORS_OLDMIN", pair_keys="sorted", default={   # 17.09.2026: "min" of the ORIGINAL calibration x 0.99, for pairs the paired set lacks
     ("C", "N"): 0.7821,
     ("C", "O"): 0.7177,
     ("C", "F"): 0.9999,
@@ -184,8 +186,8 @@ _FLOORS_OLDMIN: Dict[Tuple[str, str], float] = {   # 17.09.2026: "min" of the OR
     ("C", "Ge"): 1.7652,
     ("S", "S"): 1.9305,
     ("C", "Te"): 1.9671,
-}
-_FLOORS_MIN: Dict[Tuple[str, str], float] = {   # 17.09.2026, 5733 gepaarte Kristalle, min_clean x 0.99
+}, source="CSD-legacy", what="original-calibration min x 0.99 floors, dark switch DELFIN_EYE_TOO_SHORT_MINFLOOR=1")
+_FLOORS_MIN: Dict[Tuple[str, str], float] = table("too_short_bonds._FLOORS_MIN", pair_keys="sorted", default={   # 17.09.2026, 5733 gepaarte Kristalle, min_clean x 0.99
     ("As", "C"): 1.7929,  # n=2767 (min 1.694, min_clean 1.811, p0.1 1.811, p50 1.941)
     ("B", "B"): 1.6285,  # n=4707 (min 1.565, min_clean 1.645, p0.1 1.653, p50 1.776)
     ("B", "C"): 1.4919,  # n=2233 (min 1.507, min_clean 1.507, p0.1 1.513, p50 1.709)
@@ -211,24 +213,20 @@ _FLOORS_MIN: Dict[Tuple[str, str], float] = {   # 17.09.2026, 5733 gepaarte Kris
     ("O", "S"): 1.3682,  # n=674 (min 1.343, min_clean 1.382, p0.1 1.369, p50 1.436)
     ("O", "Si"): 1.5820,  # n=202 (min 1.576, min_clean 1.598, p0.1 1.580, p50 1.642)
     ("Si", "Si"): 2.1354,  # n=249 (min 2.062, min_clean 2.157, p0.1 2.086, p50 2.358)
-}
+}, source="CSD-legacy", what="5733-paired-crystal min_clean floors, dark switch DELFIN_EYE_TOO_SHORT_MINFLOOR=1")
 
 # WEDDELL_COD_RECAL (family "bond"): the three floor tables measured with the same rules on the COD
-# (calibration/_embedded_bands.json), merged into the built-in ones: a pair the table lacks (thin, keep)
-# keeps its built-in floor, a pair with no built-in floor falls through as before; and the effective floor
-# of a pair (floor_for) is never higher than the one of the built-in tables (hard check: never tighter).
+# (slots cod_recal.too_short_floors_min / too_short_floors_oldmin / too_short_floors), merged into the
+# ones above: a pair the table lacks (thin, keep) keeps its floor, a pair with no floor falls through as
+# before; and the effective floor of a pair (floor_for) is never higher than the one of the tables above
+# (hard check: never tighter).
 _FLOORS_MIN_BUILTIN, _FLOORS_OLDMIN_BUILTIN, _FLOORS_BUILTIN = _FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS
-_RECAL_FLOORS = False
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-except Exception:                                            # pragma: no cover
-    _CR = None
-if _CR is not None:
-    _m = _CR.recal_dict("too_short_floors_min", "bond", _FLOORS_MIN, pairs=True)
-    _o = _CR.recal_dict("too_short_floors_oldmin", "bond", _FLOORS_OLDMIN, pairs=True)
-    _f = _CR.recal_dict("too_short_floors", "bond", _FLOORS, pairs=True)
-    _RECAL_FLOORS = any(t is not None for t in (_m, _o, _f))
-    _FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS = _m or _FLOORS_MIN, _o or _FLOORS_OLDMIN, _f or _FLOORS
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_m = _CR.recal_dict("too_short_floors_min", "bond", _FLOORS_MIN, pairs=True)
+_o = _CR.recal_dict("too_short_floors_oldmin", "bond", _FLOORS_OLDMIN, pairs=True)
+_f = _CR.recal_dict("too_short_floors", "bond", _FLOORS, pairs=True)
+_RECAL_FLOORS = any(t is not None for t in (_m, _o, _f))
+_FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS = _m or _FLOORS_MIN, _o or _FLOORS_OLDMIN, _f or _FLOORS
 
 
 def _dist(a, b) -> float:

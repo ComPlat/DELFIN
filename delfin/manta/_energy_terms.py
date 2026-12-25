@@ -970,11 +970,8 @@ def U_angle(coords: np.ndarray, mol, k_angle: float = 100.0,
 # threshold at the same s, which is why the group table proved unnecessary.  Parameters are
 # fits to the p99 of the pi-capable acyclic band (same provenance as _BOND_ORDER_SCALE's
 # note above); only the fitted constants live here, never any structure data.
-_TORSION_PI_LAW: Dict[str, Tuple[float, float]] = {
-    "C-C": (9.00, 2.30), "C-N": (9.40, 2.00), "C-O": (6.05, 1.00),
-    "C-S": (12.55, 2.85), "N-N": (5.85, 1.65),
-}
-_TORSION_PI_LAW_POOLED = (10.30, 1.95)
+# (the values: crystal-tables slots torsion_band._PI_LAW / _PI_LAW_POOLED, in _crystal_table_slots)
+from delfin.manta._crystal_table_slots import _TORSION_PI_LAW, _TORSION_PI_LAW_POOLED  # noqa: E402
 # An empty p orbital shortens a bond WITHOUT creating a rotation barrier, so boron is
 # never judged by the law.
 _TORSION_NO_LAW = frozenset(("B",))

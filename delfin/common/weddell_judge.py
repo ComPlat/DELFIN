@@ -166,11 +166,12 @@ def best_config() -> str:
     keeps the judge as installed.
 
     Today it is ``best_2026_12``: the judge the MANTA/WEDDELL paper validated
-    (``paper_2026``) plus the two checks after the paper that were measured
+    (``paper_2026``) plus the three checks after the paper that were measured
     better than it on crystal structures and built frames -- the polyhedron of a
     four-coordinate d8/d10 centre against its d-electron count
-    (``WEDDELL2_DCOUNT_POLY``) and methyl groups read from the SMILES graph
-    (``WEDDELL_METHYL_BY_GRAPH``) -- and two switches that leave every crystal
+    (``WEDDELL2_DCOUNT_POLY``), methyl groups read from the SMILES graph
+    (``WEDDELL_METHYL_BY_GRAPH``) and the readings a chemist makes before calling
+    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and two switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
     (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
     not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
@@ -607,7 +608,7 @@ _JUDGE_TREES = ("weddell", "manta", "fffree")
 _JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
                 "common/units.py", "common/weddell_judge.py", "common/logging.py",
                 "common/banners.py", "common/progress_display.py",
-                "crystaltables/__init__.py")
+                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py")
 #: The libraries whose version counts.
 _JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"

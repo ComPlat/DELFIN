@@ -105,13 +105,16 @@ _RGN_FLOOR = {
     "dense":  0.990,
     "cage":   0.862,
 }
-# WEDDELL_COD_RECAL (family "rest"): the same p0.1 per bucket measured on the COD; a missing bucket keeps its
-# built-in floor, and no floor becomes higher than the built-in one (ring_pierced is a hard check).
-try:
-    from delfin.weddell.detectors import _cod_recal as _CR
-    _RGN_FLOOR = _CR.recal_dict("rgn_floor", "rest", _RGN_FLOOR) or _RGN_FLOOR
-except Exception:                                            # pragma: no cover
-    pass
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_RGN_FLOOR = _ct_table("ring_piercing._RGN_FLOOR", _RGN_FLOOR,
+                       generator=None, source="CSD-legacy",
+                       what="rg_norm clean p0.1 floor per ring-class bucket")
+# WEDDELL_COD_RECAL (family "rest"): the same p0.1 per bucket measured on the COD (slot cod_recal.rgn_floor);
+# a missing bucket keeps its floor, and no floor becomes higher (ring_pierced is a hard check).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_RGN_FLOOR = _CR.recal_dict("rgn_floor", "rest", _RGN_FLOOR) or _RGN_FLOOR
 # ==================================================================================================
 
 

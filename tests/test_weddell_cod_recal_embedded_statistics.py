@@ -79,7 +79,7 @@ MAIN_LITERALS = {"mco_lo": 0.98, "methyl_tol": 25.0, "neosilyl": 167.0}
 
 
 def _cr_reload_all():
-    CR._LOADED.clear()
+    importlib.reload(CR)                      # the slots and the document are read at its import
     getattr(CR, "_WARNED", set()).clear()
     for m in DETECTORS:
         importlib.reload(m)
@@ -405,7 +405,7 @@ def test_cr_broken_table_is_logged_under_the_judges_warning_filter(tmp_path, mon
     os.environ[CR.SWITCH] = "angle"
     with warnings.catch_warnings():
         importlib.reload(full_verdict)                                # sets warnings.filterwarnings("ignore")
-        CR._LOADED.clear()
+        importlib.reload(CR)
         getattr(CR, "_WARNED", set()).clear()
         with caplog.at_level("WARNING"):
             importlib.reload(full_verdict)

@@ -93,6 +93,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from delfin.weddell import _config
+from delfin.crystaltables import table  # the register: crystal-derived constants, swappable
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -128,11 +129,12 @@ _SIN_MIN = 0.342          # linearity guard: a near-collinear X-A-B (sp C, nitri
 _RING_DEPTH = 11          # BFS depth cap for the smallest-ring search
 
 # ---- pi-law logistic parameters (fit to the p99 of the pi-capable acyclic band) -----------------
-_PI_LAW: Dict[str, Tuple[float, float]] = {
+_PI_LAW: Dict[str, Tuple[float, float]] = table("torsion_band._PI_LAW", default={
     "C-C": (9.00, 2.30), "C-N": (9.40, 2.00), "C-O": (6.05, 1.00),
     "C-S": (12.55, 2.85), "N-N": (5.85, 1.65),
-}
-_PI_LAW_POOLED = (10.30, 1.95)
+}, source="CSD-legacy", what="pi-law logistic thr(s) parameters per pair, fit to the p99 of the pi-capable acyclic band (torsion_band)")
+_PI_LAW_POOLED = table("torsion_band._PI_LAW_POOLED", default=(10.30, 1.95), source="CSD-legacy",
+                       what="pi-law parameters pooled over all pairs (torsion_band)")
 _PI_CLS = frozenset("PL")          # pi-capable end: planar 3-coordinate, or <=2 sigma partners
 _NO_LAW_ELEMENTS = frozenset(("B",))   # empty p orbital: shortening WITHOUT a rotation barrier
 

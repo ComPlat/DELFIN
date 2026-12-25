@@ -1,24 +1,40 @@
-"""WEDDELL_COD_RECAL: embedded crystal statistics read from a calibration table.
+"""WEDDELL_COD_RECAL: embedded crystal statistics read from the crystal-tables register.
 
 Several detectors keep crystal-measured numbers in their code (element-pair
 bond floors, p99.9 torsion windows, hydrogen-geometry tails, metal-ligand
 ratios, ...).  The numbers in the code were measured on the project's CSD
 corpus.  The calibration table ``_embedded_bands.json`` holds the same
 statistics measured on the COD (shipped in ``delfin/weddell/calibration/``,
-written by ``delfin.crystaltables.generators.weddell_embedded``); a CSD licence
-holder rebuilds it from the CSD into ``WEDDELL_CALIBRATION_DIR`` and WEDDELL
-reads that copy instead (``_config.calibration_file``).
+written by ``delfin.crystaltables.generators.weddell_embedded``).
 
-``WEDDELL_COD_RECAL`` selects the detector families that read the table:
+Every table of that document is a slot of the crystal-tables register
+(``delfin.crystaltables.table``), named ``cod_recal.<table>`` (for example
+``cod_recal.conj_type_thr``), source COD: the slot's default is the shipped
+COD table (what ``export-defaults`` writes).  Where a table's values come from,
+first hit wins:
 
-* unset / ``0`` / ``off`` -- none: every detector keeps its built-in numbers, byte-identical;
-* ``1`` / ``all`` -- all families;
-* a comma list of families (``bond,torsion,angle,h,ml,rest``) and/or single table names of
-  ``_embedded_bands.json`` (e.g. ``conj_type_thr``); an unknown token is ignored with a warning.
+1. an embedded override, ``<root>/embedded/cod_recal.<table>.tsv`` or the
+   variable ``DELFIN_TABLE_COD_RECAL.<TABLE>``: ``# mode: extend`` puts its rows
+   on top of the document in use, ``replace`` makes it the table (the generator's
+   ``--tsv-out`` writes these files, from the COD or from a CSD export);
+2. the document found like every calibration table (``_config.calibration_file``):
+   ``WEDDELL_CALIBRATION_DIR/_embedded_bands.json`` (a CSD rebuild, the
+   ``weddell/`` folder of ``delfin crystal-tables``; it replaces the COD table
+   as a whole, a table it lacks keeps the built-in numbers), else the shipped COD table.
 
-The detectors read the switch and the table ONCE, when they are imported: a
-change of the switch takes effect in a new process (or after reloading the
-detector modules).  ``recal_families`` itself reads the environment at every call.
+A malformed embedded override raises ``TableOverrideError`` (the register's
+rule; ``check_overrides`` reads it before the judge runs).  A malformed
+document keeps the built-in numbers (logged once, named in the verdict record).
+
+``WEDDELL_COD_RECAL`` selects the detector families that use the values
+(``delfin.weddell.cod_recal_switch``): unset / ``0`` / ``off`` -- none, every
+detector keeps its built-in numbers, byte-identical; ``1`` / ``all`` -- all
+families; a comma list of families (``bond,torsion,angle,h,ml,rest``) and/or
+table names.
+
+The slots are registered, and the document read, when this module is imported;
+the detectors read the switch and the values ONCE, at their import: a change
+takes effect in a new process (or after reloading this module and the detectors).
 
 What a detector gets with its family on (``recal_dict`` / ``recal_scalar``):
 
@@ -26,175 +42,192 @@ What a detector gets with its family on (``recal_dict`` / ``recal_scalar``):
   lacks, lists as ``thin`` or under ``keep`` keeps the built-in number;
 * for a table that feeds a HARD check (``HARD``), never a value tighter than the
   built-in one (for a key the detector has no number for: than its default);
-* for the stiff conjugation types (``PINNED``), always the built-in number;
-* the built-in numbers unchanged when the table is missing, malformed, of an
-  unknown format, or a value is not a finite positive number (logged once, and named in the
-  verdict record, see ``recal_provenance``).
+* for the stiff conjugation types (``PINNED``), always the built-in number.
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import logging
-import math
 import os
 
-SWITCH = "WEDDELL_COD_RECAL"
-TABLE = "_embedded_bands.json"
-FORMATS = frozenset({2})          # table formats this reader understands (generator FORMAT_VERSION)
-FAMILIES = ("bond", "torsion", "angle", "h", "ml", "rest")
-# Which detector family each table belongs to.
-TABLE_FAMILY = {
-    "too_short_floors_min": "bond", "too_short_floors_oldmin": "bond", "too_short_floors": "bond",
-    "neosilyl_mcsi_max": "bond",
-    "conj_type_thr": "torsion", "conj_jag_tol": "torsion",
-    "mco_lo": "angle", "pyr_ctx_thr": "angle",
-    "h_arom_oop_tol": "h", "h_sp3_collapse_min": "h", "h_methyl_hch_sum_min": "h",
-    "xh_m_h_min": "h", "donor_h_fold_deg": "h", "methyl_angle_tol": "h",
-    "mba_k_elem": "ml", "mba_sib_ratio": "ml", "mba_trans_ratio": "ml", "coord_angle_flag": "ml",
-    "rgn_floor": "rest", "two_coord_linear_flag": "rest", "two_coord_ideal": "rest",
-    "two_coord_sharp_flag": "rest",
+from delfin.crystaltables import TableOverrideError
+from delfin.crystaltables import table as _ct_table
+from delfin.weddell.cod_recal_switch import (FAMILIES, FORMATS, HARD, PAIR_TABLES, PINNED,  # noqa: F401
+                                             SCALAR_TABLES, SLOT_PREFIX, SWITCH, TABLE, TABLE_FAMILY,
+                                             _WARNED, finite_positive, parse_switch, read_doc,
+                                             recal_families, recal_provenance, warn_once)
+
+# The generator of every slot: the same command for the COD and for a CSD export (any output of a
+# non-COD corpus is refused inside a git work tree).  --out writes the whole document (a CSD one goes to
+# the folder's weddell/ and replaces the COD document); --tsv-out writes each table as
+# embedded/cod_recal.<table>.tsv (mode extend: rows on top of the document in use).
+GENERATOR = {
+    "cod": "python -m delfin.crystaltables.generators.weddell_embedded build --corpus <COD metal xyz> "
+           "--ids delfin/weddell/calibration/cod/cod_metal.ids.gz --exclude-suffix 0 --part calib "
+           "--source 'COD <date> ...' --out delfin/weddell/calibration/_embedded_bands.json",
+    "csd": "python -m delfin.crystaltables.generators.weddell_embedded build --corpus <CSD export> "
+           "--source 'CSD <version> ...' --out <folder>/weddell/_embedded_bands.json "
+           "[--tsv-out <folder>/embedded]",
 }
-# Tables that feed a HARD check, and which way a value is LOOSER: "max" = a larger value flags less
-# (a ceiling), "min" = a smaller value flags less (a floor).  The gated/soft tables (per-shape angle
-# flags, two-coordinate bands) and the k_E medians (a centre, not a threshold) are not limited.
-HARD = {
-    "too_short_floors_min": "min", "too_short_floors_oldmin": "min", "too_short_floors": "min",
-    "neosilyl_mcsi_max": "max", "conj_type_thr": "max", "conj_jag_tol": "max",
-    "mco_lo": "min", "pyr_ctx_thr": "max", "rgn_floor": "min",
-    "h_arom_oop_tol": "max", "h_sp3_collapse_min": "min", "h_methyl_hch_sum_min": "min",
-    "methyl_angle_tol": "max", "xh_m_h_min": "min", "donor_h_fold_deg": "min",
-    "mba_sib_ratio": "max", "mba_trans_ratio": "max",
+_WHAT = {
+    "too_short_floors_min": "too_short_bonds _FLOORS_MIN measured on the COD (A; sorted pair A-B)",
+    "too_short_floors_oldmin": "too_short_bonds _FLOORS_OLDMIN measured on the COD (A; sorted pair A-B)",
+    "too_short_floors": "too_short_bonds _FLOORS (p0.1) measured on the COD (A; sorted pair A-B)",
+    "neosilyl_mcsi_max": "whole_system_anomaly sp3-donor M-C-X ceiling, p99.9 on the COD (deg)",
+    "conj_type_thr": "conjugated_torsion per-type twist window, crystal quota on the COD (deg)",
+    "conj_jag_tol": "conjugated_torsion per-type jag window, p99.9 on the COD (deg)",
+    "mco_lo": "full_verdict terminal M-CO C-O floor, crystal quota on the COD (A)",
+    "pyr_ctx_thr": "full_verdict per-context pyramidalisation ceiling on the COD (deg)",
+    "h_arom_oop_tol": "find_h_anomaly AROMATIC_OOP_TOL, crystal quota on the COD",
+    "h_sp3_collapse_min": "find_h_anomaly SP3_COLLAPSE_MIN_ANGLE, crystal quota on the COD (deg)",
+    "h_methyl_hch_sum_min": "find_h_anomaly METHYL_HCH_SUM_MIN, crystal quota on the COD (deg)",
+    "xh_m_h_min": "find_xh_integrity M_H_MIN, p0.1 of the shortest terminal M-H on the COD (A)",
+    "donor_h_fold_deg": "find_donor_h_toward_metal FOLD_DEG, p0.1 of the smallest M-X-H on the COD (deg)",
+    "methyl_angle_tol": "find_methyl_angle_quality H-C-H tolerance, crystal quota on the COD (deg)",
+    "mba_k_elem": "metal_bond_asymmetry k_E median per donor element on the COD",
+    "mba_sib_ratio": "metal_bond_asymmetry same-element sibling ratio ceiling on the COD",
+    "mba_trans_ratio": "metal_bond_asymmetry same-element trans ratio ceiling on the COD",
+    "coord_angle_flag": "find_coord_angle_rmsd per-shape angle-RMSD p95 on the COD (deg)",
+    "rgn_floor": "ring_piercing rg_norm p0.1 per bucket on the COD",
+    "two_coord_linear_flag": "metric_two_coord_angle linearisation flag per element on the COD (deg)",
+    "two_coord_ideal": "metric_two_coord_angle ideal angle per element on the COD (deg)",
+    "two_coord_sharp_flag": "metric_two_coord_angle sharp-angle flag per element on the COD (deg)",
 }
-# Keys that always keep the built-in number: the stiff conjugation types (a partial double bond; a
-# reference-free twist or kink there is a defect, a few twisted corpus crystals are no evidence).
-PINNED = {"conj_type_thr": frozenset({"amide", "ester"}),
-          "conj_jag_tol": frozenset({"amide", "ester", "aryl_nitro"})}
-PAIR_TABLES = frozenset({"too_short_floors_min", "too_short_floors_oldmin", "too_short_floors"})
-_LOADED: dict = {}
-_WARNED: set = set()
-# Logged, not warnings.warn: the judge (full_verdict) ignores every Python warning at import.
-_LOG = logging.getLogger("delfin.weddell.cod_recal")
 
 
-def _warn(msg: str) -> None:
-    if msg not in _WARNED:
-        _WARNED.add(msg)
-        _LOG.warning("%s: %s", SWITCH, msg)
-
-
-def _cr_parse_switch(v) -> frozenset:
-    v = str(v if v is not None else "0").strip()
-    if v.lower() in ("", "0", "off", "no", "false"):
-        return frozenset()
-    if v.lower() in ("1", "on", "yes", "true", "all"):
-        return frozenset(FAMILIES)
-    toks = frozenset(p.strip() for p in v.split(",") if p.strip())
-    bad = sorted(t for t in toks if t not in FAMILIES and t not in TABLE_FAMILY)
-    if bad:
-        _warn(f"unknown token(s) {', '.join(bad)} ignored (families {', '.join(FAMILIES)} or table names)")
-    return frozenset(t for t in toks if t in FAMILIES or t in TABLE_FAMILY)
-
-
-def recal_families() -> frozenset:
-    """The families and single tables switched on by ``WEDDELL_COD_RECAL`` (reads the environment at
-    every call; the detectors call it once, at import).  A token is a family or a table name."""
-    return _cr_parse_switch(os.environ.get(SWITCH, "0"))
-
-
-def _cr_finite(x) -> bool:
-    """A finite, strictly positive number (every embedded statistic is a length, an angle or a ratio)."""
-    if not isinstance(x, (int, float)) or isinstance(x, bool):
-        return False
-    try:
-        return math.isfinite(float(x)) and float(x) > 0.0
-    except OverflowError:                                    # an int too large for a float
-        return False
-
-
-def _valid_table(name: str, t):
-    """None when table ``t`` is well formed, else the reason."""
-    if not isinstance(t, dict):
-        return "is not an object"
-    v = t.get("values")
-    if not isinstance(v, dict):
-        return "has no values object"
-    for k, x in v.items():
-        if not isinstance(k, str) or not _cr_finite(x):
-            return f"value {k!r} is not a finite positive number"
-        if name in PAIR_TABLES:
-            p = k.split("|")
-            if len(p) != 2 or not p[0] or not p[1]:
-                return f"pair key {k!r} is not 'A|B'"
-    if "keep" in t and not isinstance(t["keep"], dict):
-        return "keep is not an object"
-    if "thin" in t and not isinstance(t["thin"], (dict, list)):
-        return "thin is not an object"
-    return None
-
-
-def _cr_read_doc(path: str):
-    """(document, reasons): the validated document at ``path`` ({"source", "tables": {name: table or None}})
-    or None, and ``{table: why}`` for every table that keeps its built-in numbers (``"*"`` = all of them)."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError, RecursionError, OverflowError, MemoryError) as e:
-        return None, {"*": f"unreadable ({type(e).__name__})"}
-    if not isinstance(doc, dict) or not isinstance(doc.get("tables"), dict):
-        return None, {"*": "not a table document"}
-    if type(doc.get("format")) is not int or doc.get("format") not in FORMATS:
-        return None, {"*": f"format {str(doc.get('format'))[:20]!r} not in {sorted(FORMATS)}"}
-    tables, why = {}, {}
-    for name, t in doc["tables"].items():
-        w = _valid_table(name, t)
-        if w:
-            why[str(name)] = w
-            t = None
-        tables[name] = t
-    return {"source": str(doc.get("source") or ""), "tables": tables}, why
-
-
-def _cr_load_doc(path: str):
-    """The validated document at ``path``, or None; every fallback is logged once."""
-    try:
-        doc, why = _cr_read_doc(path)
-    except Exception as e:                                   # never stops a detector import
-        doc, why = None, {"*": f"unreadable ({type(e).__name__})"}
-    for name, w in sorted(why.items()):
-        if name == "*":
-            _warn(f"{path}: {w}; built-in numbers")
-        else:
-            _warn(f"{path}: table {name} {w}; its built-in numbers are kept")
-    return doc
-
-
-def _table_doc():
-    """The validated table document (searched like every calibration table), or None."""
-    try:
-        from delfin.weddell._config import calibration_file
-        path = calibration_file(TABLE)
-    except Exception:
-        path = None
+def _read_document(path):
+    """(document or None, {table: why}) at ``path``; never raises."""
     if not path:
-        return None
-    if path not in _LOADED:
-        _LOADED[path] = _cr_load_doc(path)
-    return _LOADED[path]
+        return None, {}
+    try:
+        return read_doc(path)
+    except Exception as e:                                   # never stops a detector import
+        return None, {"*": f"unreadable ({type(e).__name__})"}
+
+
+def _documents():
+    """(shipped path, shipped document, path in use, document in use, its fallback reasons).  The document
+    in use is found like every calibration table (``_config.calibration_file``: WEDDELL_CALIBRATION_DIR
+    first); the shipped COD document gives the slots' defaults."""
+    try:
+        from delfin.weddell._config import calibration_file, shipped_calibration_dir
+        shipped = os.path.join(shipped_calibration_dir(), TABLE)
+        used = calibration_file(TABLE)
+    except Exception:
+        shipped = used = None
+    sdoc, swhy = _read_document(shipped if shipped and os.path.isfile(shipped) else None)
+    if used and shipped and os.path.realpath(used) == os.path.realpath(shipped):
+        return shipped, sdoc, used, sdoc, swhy
+    udoc, uwhy = _read_document(used)
+    return shipped, sdoc, used, udoc, uwhy
+
+
+def _slot_values(name: str, doc) -> dict:
+    """Table ``name`` of ``doc`` in the key shape of its slot and of an override file (a pair ``(A, B)``,
+    written ``A-B``; a single value under ``value``); ``{}`` when the document lacks the table or the table
+    is malformed (the detector then keeps its built-in numbers)."""
+    t = ((doc or {}).get("tables") or {}).get(name)
+    if t is None:
+        return {}
+    out: dict = {}
+    for k, x in sorted(t["values"].items()):
+        if name in PAIR_TABLES:
+            out[tuple(k.split("|", 1))] = float(x)
+        elif name in SCALAR_TABLES and k == "*":
+            out["value"] = float(x)
+        else:
+            out[k] = float(x)
+    return out
+
+
+def _detector_key(name: str, k, strict: bool):
+    """A slot key as the detectors look it up: a pair as a tuple, a single value under ``*``.  ``strict``
+    (an override file): a pair written in the wrong order or a scalar row not named ``value`` is refused."""
+    if name in PAIR_TABLES:
+        kk = tuple(k.replace("|", "-").split("-")) if isinstance(k, str) else tuple(k)
+        if strict and (len(kk) != 2 or not all(kk)):
+            raise TableOverrideError(f"embedded table {SLOT_PREFIX}{name}: key {k!r} is not a pair A-B")
+        if strict and kk != tuple(sorted(kk)):
+            raise TableOverrideError(f"embedded table {SLOT_PREFIX}{name}: key {k!r}: pairs are looked "
+                                     f"up in sorted order, write it as '{'-'.join(sorted(kk))}'")
+        return kk
+    if name in SCALAR_TABLES:
+        if strict and k != "value":
+            raise TableOverrideError(f"embedded table {SLOT_PREFIX}{name}: a single value, one row "
+                                     f"'value', not {k!r}")
+        return "*" if k == "value" else k
+    return str(k)
+
+
+def _as_detector(name: str, vals: dict, strict: bool) -> dict:
+    """``vals`` in the detectors' key shape.  ``strict`` (an override file was read): a value that is no
+    finite positive number is refused (``TableOverrideError``), never read.  A document's values were
+    validated when it was read (a malformed table keeps the built-in numbers instead)."""
+    out: dict = {}
+    for k, x in vals.items():
+        if strict and not finite_positive(x):
+            raise TableOverrideError(f"embedded table {SLOT_PREFIX}{name}: value {x!r} for key {k!r} "
+                                     "is not a finite positive number")
+        out[_detector_key(name, k, strict)] = float(x)
+    return out
+
+
+def _override_file(name: str):
+    """(path, mode) of the embedded override of slot ``cod_recal.<name>`` -- found as ``table()`` finds it."""
+    import delfin.crystaltables as CT
+    rel = f"embedded/{SLOT_PREFIX}{name}.tsv"
+    slot = next(s for s in CT.SLOTS if s.rel == rel)
+    root = CT.root_dir(os.environ)
+    path = CT.slot_env_value(slot, os.environ) or (CT.folder_file(slot, root) if root else None)
+    return path, CT.embedded_mode(slot, path, os.environ)
+
+
+def _rows_on_top(name: str, base: dict, read: dict) -> dict:
+    """The override's rows on top of ``base`` (the document in use, in detector keys).  ``read`` is what
+    the register read on top of the shipped COD default: under ``replace`` it is the table; under
+    ``extend`` only the rows the file names go on top of ``base``."""
+    import delfin.crystaltables as CT
+    path, mode = _override_file(name)
+    if mode == "replace":
+        return dict(read)
+    named = {_detector_key(name, k, True) for k in CT.read_tsv_rows(path)}
+    out = dict(base)
+    out.update({k: x for k, x in read.items() if k in named})
+    return out
+
+
+_SHIPPED, _SHIPPED_DOC, _PATH, _DOC, _WHY = _documents()
+#: ``{table: {key: value}}`` -- every table as the detectors read it, each through its register slot
+#: ``cod_recal.<table>`` (default: the shipped COD table; a whole document in WEDDELL_CALIBRATION_DIR
+#: replaces it; an embedded override file goes on top).
+SLOTS: dict = {}
+for _name in sorted(TABLE_FAMILY):
+    _d = _slot_values(_name, _SHIPPED_DOC)
+    _v = _ct_table(SLOT_PREFIX + _name, _d, generator=GENERATOR, source="COD",
+                   what=_WHAT[_name], pair_keys="sorted" if _name in PAIR_TABLES else None)
+    _base = _as_detector(_name, _d if _DOC is _SHIPPED_DOC else _slot_values(_name, _DOC), False)
+    if _v is _d:                                             # no embedded override: the document in use
+        SLOTS[_name] = _base
+    else:
+        _read = _as_detector(_name, _v, True)
+        SLOTS[_name] = _read if _DOC is _SHIPPED_DOC else _rows_on_top(_name, _base, _read)
+del _name, _d, _v, _base
+
+
+def _warn_fallbacks() -> None:
+    for name, w in sorted(_WHY.items()):
+        if name == "*":
+            warn_once(f"{_PATH}: {w}; built-in numbers")
+        else:
+            warn_once(f"{_PATH}: table {name} {w}; its built-in numbers are kept")
 
 
 def recal_values(name: str, family: str):
-    """``{key: value}`` of the validated table ``name`` when ``family`` (or the table) is switched on,
-    else ``None``.  Raw table values; the detectors use :func:`recal_dict` / :func:`recal_scalar`."""
-    try:
-        on = recal_families()
-        if family not in on and name not in on:
-            return None
-        t = ((_table_doc() or {}).get("tables") or {}).get(name)
-        return None if t is None else {k: float(x) for k, x in t["values"].items()}
-    except Exception as e:                                   # never stops a detector import
-        _warn(f"table {name}: {type(e).__name__}; built-in numbers")
+    """``{key: value}`` of table ``name`` when ``family`` (or the table) is switched on and the table holds
+    a value, else ``None``.  Raw slot values; the detectors use :func:`recal_dict` / :func:`recal_scalar`."""
+    on = recal_families()
+    if family not in on and name not in on:
         return None
+    _warn_fallbacks()
+    return dict(SLOTS.get(name) or {}) or None
 
 
 def _looser(name: str, x: float, base):
@@ -205,16 +238,16 @@ def _looser(name: str, x: float, base):
 
 
 def recal_dict(name: str, family: str, builtin: dict, default=None, pairs: bool = False):
-    """The detector's built-in dict with the table's keys replaced, or ``None`` when off / no valid table.
+    """The detector's built-in dict with the table's keys replaced, or ``None`` when off / no value.
     A key the table lacks keeps the built-in number; a pinned key always does; for a HARD table a value is
-    never tighter than the built-in one (a new key: than ``default``, when given)."""
+    never tighter than the built-in one (a new key: than ``default``, when given).  ``pairs``: the keys are
+    element pairs (the slot holds them as sorted tuples already)."""
     v = recal_values(name, family)
     if v is None:
         return None
     pin = PINNED.get(name, frozenset())
     out = dict(builtin)
-    for k, x in v.items():
-        kk = tuple(k.split("|", 1)) if pairs else k
+    for kk, x in v.items():
         if kk in pin:
             continue
         out[kk] = _looser(name, x, builtin.get(kk, default))
@@ -222,46 +255,9 @@ def recal_dict(name: str, family: str, builtin: dict, default=None, pairs: bool 
 
 
 def recal_scalar(name: str, family: str, default: float) -> float:
-    """The table's single value (key ``*``) of ``name``, or ``default`` (the built-in number) when off,
-    absent, thin or malformed -- and for a HARD table never a value tighter than ``default``."""
+    """The table's single value of ``name``, or ``default`` (the built-in number) when off, absent, thin or
+    malformed -- and for a HARD table never a value tighter than ``default``."""
     v = recal_values(name, family)
     if not v or "*" not in v:
         return default
     return _looser(name, v["*"], default)
-
-
-def recal_provenance(environ=None):
-    """Record of the statistics source for a verdict: ``None`` when the switch is off, else
-    ``{"switch", "families", "table", "source", "fallback"}`` -- table ``shipped`` or ``override:<16 hex>``
-    (content checksum of the copy in ``WEDDELL_CALIBRATION_DIR``); source = the table's own ``source``
-    field (``invalid`` when the document is unusable, ``none`` when there is no table); fallback =
-    ``{table: why}`` for every table that keeps its built-in numbers (``"*"``: all of them).  Never raises."""
-    env = os.environ if environ is None else environ
-    raw = str(env.get(SWITCH, "0"))
-    fams = _cr_parse_switch(raw)
-    if not fams:
-        return None
-    rec = {"switch": raw, "families": sorted(fams), "table": "none", "source": "none", "fallback": {}}
-    try:
-        from delfin.weddell._config import shipped_calibration_dir
-        over = env.get("WEDDELL_CALIBRATION_DIR") or ""
-        path = os.path.join(over, TABLE) if over else ""
-        if path and os.path.isfile(path):
-            try:
-                with open(path, "rb") as fh:
-                    rec["table"] = "override:" + hashlib.sha256(fh.read()).hexdigest()[:16]
-            except OSError as e:
-                rec["table"] = "override:unreadable"
-                rec.update(source="invalid", fallback={"*": f"unreadable ({type(e).__name__})"})
-                return rec
-        else:
-            path, rec["table"] = os.path.join(shipped_calibration_dir(), TABLE), "shipped"
-            if not os.path.isfile(path):
-                rec["table"] = "none"
-                return rec
-        doc, why = _cr_read_doc(path)
-        rec["source"] = (doc or {}).get("source") or "invalid"
-        rec["fallback"] = dict(sorted(why.items()))
-    except Exception as e:                                   # the record must never take the verdict down
-        rec.update(source="invalid", fallback={"*": f"provenance failed ({type(e).__name__})"})
-    return rec
