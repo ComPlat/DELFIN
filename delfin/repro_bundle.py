@@ -109,15 +109,24 @@ def _plain_name(text: str) -> str:
     """
     try:
         from delfin.agent.repl_render import strip_control
-        return strip_control(text)
+        text = strip_control(str(text))
     except Exception:
-        return "".join(c for c in str(text) if c in "\n\t"
-                       or c.isprintable())
+        text = "".join(c for c in str(text) if c.isprintable())
+    # strip_control keeps tab and newline (right for prose, wrong for a
+    # name: a newline in a stored path forges a whole report line such as
+    # "reproduced: True"), and it does not cover the C1 range, where
+    # U+009B is a one-character CSI. Every remaining one goes too.
+    return "".join(c for c in text if not _is_control(c))
+
+
+def _is_control(c: str) -> bool:
+    o = ord(c)
+    return o < 32 or 0x7F <= o <= 0x9F
 
 
 def _name_has_control(text: str) -> bool:
-    """True when ``text`` carries a control character a name must not hold."""
-    return any(ord(c) < 32 or ord(c) == 127 for c in text)
+    """True when ``text`` carries a C0/C1 control or DEL a name must not hold."""
+    return any(_is_control(c) for c in text)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +244,18 @@ def _store_file(src: Path, dst: Path) -> dict:
     made safe (binary file carrying a leak, oversize, unreadable) —
     export is all-or-nothing.
     """
+    # Single choke point at export: a stored name carrying ESC, OSC 52, CR
+    # or a newline is refused before anything is written — the manifest
+    # entry, the directory listing and every printed finding derive from it.
+    if _name_has_control(dst.name):
+        raise RuntimeError(
+            f"{_plain_name(dst.name)!r}: the file name carries a terminal "
+            f"control character; refusing to store it")
+    # A link is refused rather than followed: its target's bytes would be
+    # stored under the link's name, and the target may sit outside the run.
+    if src.is_symlink():
+        raise RuntimeError(f"{_plain_name(src.name)}: is a symbolic link; "
+                           f"refusing to store what it points at")
     size = src.stat().st_size
     if size > _MAX_SCAN_BYTES:
         raise RuntimeError(f"{src.name}: {size} bytes exceeds the "
@@ -257,20 +278,11 @@ def _store_file(src: Path, dst: Path) -> dict:
     # Path as the manifest and a reader address it: relative to the bundle
     # root ("outputs/output.out"), so run_bundle's `root / path` is exact.
     entry: dict = {"path": f"{dst.parent.name}/{dst.name}",
-                    "sha256": cbatch_sha256_file(dst)}
+                   "sha256": cbatch_sha256_file(dst)}
     if dst.suffix.lower() in _VALUE_SUFFIXES:
         vals = key_values(dst.read_text(encoding="utf-8", errors="replace"))
         if vals:
             entry["values"] = vals
-    # Single choke point at export: a stored name carrying ESC, OSC 52 or
-    # CR is refused here — the manifest entry, the directory name and the
-    # printed finding all derive from it, and none of them may print an
-    # escape into the operator's terminal (review finding F1, blocks).
-    if _name_has_control(dst.name):
-        raise RuntimeError(
-            f"{dst.name}: carries a terminal control character "
-            f"(ESC/OSC/CR); refusing to store a name that prints as "
-            f"{_plain_name(dst.name)!r}")
     return entry
 
 
@@ -429,7 +441,10 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
         findings = scan_bundle(bundle)
         if findings:
             raise RuntimeError("; ".join(findings))
-    except Exception:
+    except BaseException:
+        # BaseException, not Exception: an interrupt mid-export would
+        # otherwise leave a half bundle that blocks every later export to
+        # the same path (export refuses an existing directory).
         shutil.rmtree(bundle, ignore_errors=True)
         raise
     return bundle
@@ -442,8 +457,9 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
 def scan_bundle(bundle: str | Path) -> list[str]:
     """Every redaction finding across a bundle's texts; [] only when clean.
 
-    Scans the manifest and every file under inputs/ and outputs/.
-    Fail-closed: a missing/oversize/unreadable file is a finding.
+    Scans the manifest and every file under inputs/ and outputs/, nested
+    ones included. Fail-closed: a missing/oversize/unreadable file, an
+    oversize manifest and a symbolic link are each a finding.
     """
     root = Path(bundle)
     if not root.is_dir():
@@ -453,8 +469,11 @@ def scan_bundle(bundle: str | Path) -> list[str]:
     if not manifest.is_file():
         return ["manifest missing"]
     try:
-        findings += [f"{ROCRATE_ID}: {f}" for f in scan_text(
-            manifest.read_text(encoding="utf-8", errors="replace"))]
+        if manifest.stat().st_size > _MAX_SCAN_BYTES:
+            findings.append(f"{ROCRATE_ID}: exceeds scan cap")
+        else:
+            findings += [f"{ROCRATE_ID}: {f}" for f in scan_text(
+                manifest.read_text(encoding="utf-8", errors="replace"))]
     except OSError as exc:
         findings.append(f"{ROCRATE_ID}: unreadable ({exc})")
     for sub in ("inputs", "outputs"):
@@ -463,18 +482,23 @@ def scan_bundle(bundle: str | Path) -> list[str]:
             findings.append(f"{sub}/ missing")
             continue
         # Nested too: a received bundle is not trusted to be flat, and a
-        # leak two levels down passes a top-level walk (review finding F3).
+        # leak two levels down passes a top-level walk.
         for f in sorted(d.rglob("*")):
+            rel = f.relative_to(root)
+            # A link would be scanned, copied and run as its target, which
+            # may sit outside the bundle: refused, never followed.
+            if f.is_symlink():
+                findings.append(f"{_plain_name(rel)}: symbolic link")
+                continue
             if not f.is_file():
                 continue
-            rel = f.relative_to(root)
             if f.stat().st_size > _MAX_SCAN_BYTES:
-                findings.append(f"{rel}: exceeds scan cap")
+                findings.append(f"{_plain_name(rel)}: exceeds scan cap")
                 continue
             try:
                 # The same decoder export used: binary files were scanned
-                # from read_bytes().decode(errors="replace") (review note
-                # F3), so the post-export rescan must read them identically
+                # from read_bytes().decode(errors="replace"), so the
+                # post-export rescan must read them identically
                 # — two decoders can disagree on invalid UTF-8, and a
                 # bundle export passed would then be removed by its own
                 # rescan (conservative, but self-contradictory).
@@ -483,7 +507,7 @@ def scan_bundle(bundle: str | Path) -> list[str]:
                 else:
                     text = f.read_text(encoding="utf-8", errors="replace")
             except OSError as exc:
-                findings.append(f"{rel}: unreadable ({exc})")
+                findings.append(f"{_plain_name(rel)}: unreadable ({exc})")
                 continue
             findings += [f"{_plain_name(rel)}: {x}" for x in scan_text(text)]
     return findings
@@ -542,6 +566,8 @@ def load_bundle(bundle: str | Path) -> dict:
     manifest = root / ROCRATE_ID
     if not manifest.is_file():
         raise FileNotFoundError(f"no {ROCRATE_ID} in {root.name}")
+    if manifest.stat().st_size > _MAX_SCAN_BYTES:
+        raise ValueError(f"{ROCRATE_ID} exceeds the {_MAX_SCAN_BYTES}-byte cap")
     data = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema_version") != BUNDLE_SCHEMA:
         raise ValueError(f"not a {BUNDLE_SCHEMA} bundle: {root.name}")
@@ -576,11 +602,13 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Rep
         for k, v in (out.get("values") or {}).items():
             stored_vals.setdefault(k, v)
     stored_sha: dict[str, str] = {}
+    input_paths: set[str] = set()
     for out in crate.get("outputs", []):
         stored_sha[out["path"]] = out.get("sha256")
     for ins in crate.get("inputs", []):
         if isinstance(ins, dict) and ins.get("path") and ins.get("sha256"):
             stored_sha[ins["path"]] = ins["sha256"]
+            input_paths.add(ins["path"])
 
     if not stored_vals:
         report.notes.append("bundle stores no comparable result value; a "
@@ -594,7 +622,7 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Rep
     # only outputs were enforced before).
     for path, sha in sorted(stored_sha.items()):
         p = root / path
-        kind = "input" if path in {i.get("path") for i in crate.get("inputs", [])} else "output"
+        kind = "input" if path in input_paths else "output"
         if not p.is_file():
             report.check(f"stored:{Path(path).name}", _UNAVAILABLE,
                          stored=sha, note=f"stored {kind} file missing")
@@ -609,14 +637,29 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Rep
         return report
 
     scratch = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="delfin-repro-"))
+    try:
+        _rerun_into(report, root, crate, command, scratch, stored_vals)
+    finally:
+        if not work_dir:
+            # The default scratch is ours: removed when the run ends, on
+            # every path (timeout and launch failure included), so repeated
+            # runs do not accumulate directories. A --work-dir the operator
+            # passed is theirs: left in place.
+            shutil.rmtree(scratch, ignore_errors=True)
+    return report
+
+
+def _rerun_into(report: Report, root: Path, crate: dict, command: str,
+                scratch: Path, stored_vals: dict) -> None:
+    """Copy the inputs into ``scratch``, run ``command`` there, add checks."""
     scratch.mkdir(parents=True, exist_ok=True)
     for f in sorted((root / "inputs").iterdir()):
         shutil.copy2(f, scratch / f.name)
 
     # A work-dir the operator passed can hold a STALE copy of a claimed
     # output from an earlier run: a command that writes nothing would be
-    # compared against it and reported as reproduced (measured: probe P4
-    # in scratch/probe_confirm_findings.py — reproduced True, exit 0).
+    # compared against it and reported as reproduced (reproduced True,
+    # exit 0, before this clearing existed).
     # The bundle clears every claimed output file it compares before the
     # command runs, so the verdict can only come from what this run wrote.
     for out in crate.get("outputs", []):
@@ -630,11 +673,11 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Rep
                               timeout=_RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         report.check("rerun", _DIFFERS, note=f"timed out after {_RUN_TIMEOUT_S} s")
-        return report
+        return
     except OSError as exc:
         report.check("rerun", _UNAVAILABLE,
                      note=f"could not run: {type(exc).__name__}: {exc}")
-        return report
+        return
 
     tol = float((crate.get("tolerances") or {}).get("energy_eh", DEFAULT_TOL_EH))
     # Compare per stored output, by its own name: the re-run's file is the
@@ -668,12 +711,6 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None) -> Rep
             else:
                 report.check(check_name, _DIFFERS, stored=stored, now=now,
                              note=f"|delta| = {abs(now - stored):g} Eh > {tol:g}")
-    if not work_dir:
-        # The default scratch is ours: removed when the run ends, so
-        # repeated runs do not accumulate directories (review note F2).
-        # A --work-dir the operator passed is theirs: left in place.
-        shutil.rmtree(scratch, ignore_errors=True)
-    return report
 
 
 # ---------------------------------------------------------------------------

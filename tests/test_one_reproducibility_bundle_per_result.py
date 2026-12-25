@@ -15,8 +15,7 @@ a tampered stored output or a leak in the bundle is detected and refused.
 No real ORCA/xtb is needed: the recorded command is re-executed
 verbatim, so the test puts a stand-in ``orca`` on PATH that behaves like
 the real one in the only aspect the bundle compares — it writes an
-output file carrying the energy line. A real-run probe for the
-integrator is named in scratch/PR.md.
+output file carrying the energy line.
 """
 from __future__ import annotations
 
@@ -422,34 +421,34 @@ def test_a_home_path_in_shell_spellings_is_a_finding():
     assert rb.scan_text("harmless text with no path") == []
 
 
-# -- review findings: each test below was red on the unfixed tree ----------
-# (scratch/probe_confirm_findings.py measured each behaviour on HEAD before
-# the fix; the tests pin the fix at the same layer the reviewers named.)
+# -- hostile bundles: names, seals, stale files, nesting --------------------
 
 def test_a_control_character_in_a_stored_name_never_reaches_the_report(tmp_path):
-    """F1 (blocks): ESC/CR in a manifest path is printed raw by Report.format.
+    """ESC/CR in a manifest path is never printed raw by Report.format.
 
     A manifest is untrusted input; a name carrying ESC (terminal escape)
     or CR (line forging) must come out of ``format`` stripped, whatever
-    the verdict the check carries. Red on the unfixed tree: the ESC and
-    the CR reached the printed report verbatim (measured,
-    scratch/probe_confirm_findings.py P1).
+    the verdict the check carries. A newline would forge a report line and
+    U+009B is a one-character CSI, so both go as well.
     """
     from delfin.repro_bundle import Report
 
     rep = Report(str(tmp_path))
-    rep.check(f"stored:out\x1b[2Kfake\r.out", "differs", stored="x", now="y")
+    rep.check("stored:out\x1b[2Kfake\r.out", "differs", stored="x", now="y")
+    rep.check("x.out\nreproduced: True\x9b2K", "differs", stored="x", now="y")
     text = rep.format()
     assert "\x1b" not in text, "ESC reached the printed report"
     assert "\r" not in text, "CR reached the printed report"
+    assert "\x9b" not in text, "a C1 CSI reached the printed report"
+    assert [ln for ln in text.splitlines() if ln.startswith("reproduced:")] \
+        == ["reproduced: False"], "a name forged a second verdict line"
 
 
 def test_a_control_character_in_a_scan_finding_never_reaches_the_terminal(tmp_path):
-    """F1 (blocks): scan FINDING prints a name holding ESC/OSC 52 verbatim.
+    """A scan FINDING never prints a name holding ESC/OSC 52 verbatim.
 
     scan_bundle builds finding strings from ``f.name``; main() prints them.
-    Red on the unfixed tree: the ESC reached the finding text verbatim
-    (probe P2), so a victim scanning a hostile bundle got the escape.
+    A victim scanning a hostile bundle must not receive the escape.
     """
     from delfin import repro_bundle as rb
 
@@ -468,12 +467,11 @@ def test_a_control_character_in_a_scan_finding_never_reaches_the_terminal(tmp_pa
 
 
 def test_export_refuses_a_control_character_in_a_stored_name(tmp_path):
-    """F1 (blocks): export stores an escape-named file verbatim (probe P2c).
+    """Export refuses an escape-named file instead of storing it verbatim.
 
     Single choke point at export: a stored name carrying ESC, OSC 52 or
     CR is refused there — the manifest entry, the directory name and the
-    printed finding all derive from it. Red on the unfixed tree: export
-    returned 0 and stored the escape in the manifest.
+    printed finding all derive from it.
     """
     from delfin.provenance_record import build_record, write_record
     from delfin.repro_bundle import export_bundle
@@ -494,13 +492,12 @@ def test_export_refuses_a_control_character_in_a_stored_name(tmp_path):
 
 
 def test_a_tampered_stored_input_is_reported(tmp_path, monkeypatch):
-    """F2 (should fix): the input sha256 is recorded but never verified.
+    """The input sha256 recorded at export is verified on run.
 
     The manifest records sha256 for every input; run_bundle's integrity
     loop reads only ``crate["outputs"]``, so a stored input tampered
     after export is never reported and the bundle answers
-    ``reproduced: True`` on evidence that changed. Red on the unfixed
-    tree: reproduced was True with no check naming the input (probe P3).
+    ``reproduced: True`` on evidence that changed.
     """
     from delfin.repro_bundle import export_bundle, run_bundle
     from delfin.provenance_record import build_record, write_record
@@ -528,11 +525,11 @@ def test_a_tampered_stored_input_is_reported(tmp_path, monkeypatch):
 
 
 def test_a_stale_work_dir_output_cannot_be_read_as_the_rerun(tmp_path, monkeypatch):
-    """F3 (should fix): a --work-dir holding a stale output lies.
+    """A --work-dir holding a stale output cannot stand in for the re-run.
 
     A work-dir pre-planted with the stored energy and a command that
-    writes nothing answered ``reproduced: True``, exit 0 (probe P4) — the
-    tool's central promise inverted. The fix: the bundle clears its
+    writes nothing must not answer ``reproduced: True`` — that would invert
+    the tool's central promise. The fix: the bundle clears its
     claimed output files from the work-dir before the command runs, so
     a stale file can never be read as the re-run's.
     """
@@ -553,7 +550,7 @@ def test_a_stale_work_dir_output_cannot_be_read_as_the_rerun(tmp_path, monkeypat
     # nothing (a hand-edited manifest is the module's declared trust
     # model — "a hand-edited bundle runs what it says").
     crate = json.loads((bundle / "ro-crate-metadata.json").read_text())
-    crate["commands"] = [{"command": "true"}]
+    crate["commands"] = ["true"]
     (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
 
     rep = run_bundle(bundle, work_dir=wd)
@@ -565,10 +562,9 @@ def test_a_stale_work_dir_output_cannot_be_read_as_the_rerun(tmp_path, monkeypat
 
 
 def test_a_nested_subdirectory_leak_is_a_finding(tmp_path):
-    """F4 (should fix): scan_bundle walks only the top level.
+    """scan_bundle walks nested directories, not only the top level.
 
-    ``outputs/subdir/leak.txt`` holding a home path passed scan_bundle on
-    the unfixed tree (probe P5): the loop skips subdirectories. A bundle
+    ``outputs/subdir/leak.txt`` holding a home path must be a finding. A bundle
     the product itself produces can lay files flat, but a bundle received
     from elsewhere is not trusted to be flat.
     """
@@ -584,3 +580,116 @@ def test_a_nested_subdirectory_leak_is_a_finding(tmp_path):
     assert findings, "nested leak passed the scan"
     assert any("leak.txt" in f for f in findings), \
         f"finding does not name the nested file: {findings}"
+
+
+def _bare_bundle(root: Path) -> Path:
+    from delfin import repro_bundle as rb
+
+    (root / "inputs").mkdir(parents=True)
+    (root / "outputs").mkdir()
+    (root / rb.ROCRATE_ID).write_text(
+        json.dumps({"schema_version": rb.BUNDLE_SCHEMA}))
+    return root
+
+
+def test_a_symbolic_link_in_a_bundle_is_a_finding_and_run_refuses(tmp_path):
+    """A link inside inputs/ would be scanned, copied and run as its target,
+    which can sit outside the bundle: it is a finding, and run refuses."""
+    from delfin import repro_bundle as rb
+    from delfin.cli import main as delfin_main
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("harmless\n")
+    bundle = _bare_bundle(tmp_path / "b")
+    (bundle / "inputs" / "x.inp").symlink_to(outside)
+    findings = rb.scan_bundle(bundle)
+    assert any("x.inp" in f and "symbolic link" in f for f in findings), findings
+    assert delfin_main(["repro", "run", str(bundle)]) == 2
+
+
+def test_export_refuses_a_symbolic_link_in_the_run_folder(tmp_path):
+    """The run folder's link is refused, never stored as its target's bytes;
+    the half bundle is removed."""
+    from delfin.repro_bundle import export_bundle
+    from delfin.provenance_record import build_record, write_record
+
+    run = _make_run(tmp_path)
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("not part of the run\n")
+    (run / "linked.txt").symlink_to(target)
+    write_record(build_record(run), run)
+    bundle = tmp_path / "b"
+    try:
+        export_bundle(run, bundle)
+    except RuntimeError as exc:
+        assert "symbolic link" in str(exc), exc
+    else:
+        raise AssertionError("export stored a symbolic link's target")
+    assert not bundle.exists()
+
+
+def test_an_oversize_manifest_is_a_finding_and_is_not_read(tmp_path, monkeypatch):
+    """The scan cap covers the manifest too: above it, scan reports a
+    finding instead of reading the whole file, and load refuses."""
+    from delfin import repro_bundle as rb
+    from delfin.cli import main as delfin_main
+
+    bundle = _bare_bundle(tmp_path / "b")
+    monkeypatch.setattr(rb, "_MAX_SCAN_BYTES", 8)
+    findings = rb.scan_bundle(bundle)
+    assert any(f.startswith(rb.ROCRATE_ID) and "scan cap" in f
+               for f in findings), findings
+    assert delfin_main(["repro", "run", str(bundle)]) == 2
+
+
+def test_an_interrupted_export_leaves_no_half_bundle(tmp_path, monkeypatch):
+    """An interrupt (BaseException, not Exception) mid-export removes the
+    half bundle, so the next export to the same path is not blocked."""
+    from delfin import repro_bundle as rb
+
+    run = _make_run(tmp_path)
+    bundle = tmp_path / "b"
+
+    def _interrupt(_bundle):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rb, "scan_bundle", _interrupt)
+    try:
+        rb.export_bundle(run, bundle)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("the interrupt did not propagate")
+    assert not bundle.exists()
+    monkeypatch.undo()
+    assert rb.export_bundle(run, bundle) == bundle.resolve()
+
+
+def test_the_default_scratch_is_removed_on_every_path(tmp_path, monkeypatch):
+    """Without --work-dir the fresh scratch directory is the bundle's own:
+    removed after a normal re-run and after a timed-out one alike."""
+    from delfin import repro_bundle as rb
+
+    run = _make_run(tmp_path)
+    bundle = rb.export_bundle(run, tmp_path / "b")
+    made: list[Path] = []
+    real_mkdtemp = rb.tempfile.mkdtemp
+
+    def _recording_mkdtemp(*a, **kw):
+        d = real_mkdtemp(*a, dir=str(tmp_path), **kw)
+        made.append(Path(d))
+        return d
+
+    monkeypatch.setattr(rb.tempfile, "mkdtemp", _recording_mkdtemp)
+    _fake_orca(tmp_path, "-76.41356789", monkeypatch)
+    assert rb.run_bundle(bundle).reproduced()
+
+    crate = _crate(bundle)
+    crate["commands"] = ["sleep 5"]
+    (bundle / rb.ROCRATE_ID).write_text(json.dumps(crate))
+    monkeypatch.setattr(rb, "_RUN_TIMEOUT_S", 0.2)
+    rep = rb.run_bundle(bundle)
+    assert any(c["name"] == "rerun" and "timed out" in c["note"]
+               for c in rep.checks), rep.checks
+    assert len(made) == 2
+    assert not any(d.exists() for d in made), made
