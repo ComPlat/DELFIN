@@ -32,6 +32,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within
+
 from . import trust_store
 
 
@@ -40,8 +42,13 @@ def _real(path: Path) -> str:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    p, r = _real(path), _real(root)
-    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
+    # One check, in one place (delfin.common.paths). This caller hands in
+    # paths it resolved itself through _real; resolving a real path again is
+    # a no-op. One reading changes per the pinned semantics (link loop ->
+    # outside): a log path that runs THROUGH a symlink loop is no longer
+    # claimed to be in the account's state tree, so the redirect refusal
+    # below is not triggered by it. Every real path answers as before.
+    return is_within(path, root)
 
 
 def refusal_note(log_path: Path) -> Optional[str]:

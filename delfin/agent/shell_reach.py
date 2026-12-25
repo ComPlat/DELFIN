@@ -524,15 +524,17 @@ def word_places(word: str, walk, here, *, pwd=None, links=frozenset(),
 
 
 def inside(path: str, root) -> bool:
-    """*path*, links followed, lies in *root* (links followed)."""
-    if not root:
-        return False
-    try:
-        real = os.path.realpath(os.path.expanduser(path))
-        base = os.path.realpath(str(root))
-        return real == base or real.startswith(base.rstrip("/") + "/")
-    except Exception:  # best-effort: not inside, so no exemption
-        return False
+    """*path*, links followed, lies in *root* (links followed).
+
+    The check itself lives in :func:`delfin.common.paths.is_within` (one
+    mechanism, one place); this is its shell_reach face: an empty root or an
+    unanswerable question is answered False -- not inside, so no exemption.
+    One reading change, fail closed the same way: a symlink loop used to
+    resolve through ``realpath`` to its own path and could read as inside;
+    it now reads outside, like every other path this cannot verify.
+    """
+    from delfin.common.paths import is_within
+    return is_within(os.path.expanduser(path), root)
 
 
 # ----------------------------------------------------------------- links

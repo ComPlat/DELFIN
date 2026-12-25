@@ -52,6 +52,49 @@ def resolve_path(path: Union[str, Path]) -> Path:
         return candidate
 
 
+def is_within(path: Union[str, Path], root: Union[str, Path], *,
+              resolve: bool = True, include_root: bool = True) -> bool:
+    """Whether ``path`` lies inside ``root`` — the whole tree's one check.
+
+    Semantics (the ones ``delfin/agent/shell_reach.inside`` carried, which
+    the security-relevant gates depend on):
+
+    * the root itself counts as inside, unless ``include_root=False`` (a
+      write-target gate that must refuse a target AT the workspace root);
+    * a symlink loop reads OUTSIDE: ``Path.resolve()`` raises
+      ``RuntimeError`` on a loop, and a question that cannot be answered is
+      answered ``False`` (fail closed — every guard routing here either
+      refuses or skips an exemption, never grants);
+    * an empty path or an empty root is outside — an empty path would
+      otherwise resolve to the process cwd and inherit wherever the cwd
+      happened to lie;
+    * with ``resolve=False`` the compare is purely lexical (abs/normpath, so
+      ``..`` folds): for callers that hand over paths they resolved
+      themselves and must not resolve again. Symlinks are NOT followed in
+      this mode — never route a containment refusal through it.
+
+    Relative paths fold against the process cwd (``resolve=True``) or the
+    same (``resolve=False``). A caller whose relative words mean "relative
+    to the workspace, not the cwd" joins them onto the root BEFORE calling,
+    exactly as ``workspace_selfservice`` and ``read_only_shapes`` measure and
+    do. The caller that expands ``~`` keeps doing so at its own boundary.
+    """
+    if not path or not root:
+        return False
+    try:
+        if resolve:
+            p = Path(path).resolve(strict=False)
+            base = Path(root).resolve(strict=False)
+        else:
+            p = Path(os.path.abspath(str(path)))
+            base = Path(os.path.abspath(str(root)))
+    except (OSError, RuntimeError, ValueError):
+        return False
+    # One expression, so the containment idiom is the answer itself (the
+    # structural test reads this shape as the mechanism living here).
+    return include_root if p == base else base in p.parents
+
+
 def get_runtime_dir() -> Path:
     """Return the working directory for DELFIN runs (respects DELFIN_SCRATCH)."""
     env_path = os.getenv(SCRATCH_ENV)
@@ -108,6 +151,7 @@ __all__ = [
     "GLOBAL_CWD_LOCK",
     "pushd",
     "resolve_path",
+    "is_within",
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",

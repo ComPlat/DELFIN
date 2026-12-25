@@ -115,14 +115,13 @@ def _inside_workspace(root, candidate: Path) -> bool:
 
     ``resolve()`` rather than a string prefix, so ``../`` segments and a
     symlink pointing out of the tree are both caught. A finding that cites a
-    file outside the workspace is not a review of this change.
+    file outside the workspace is not a review of this change. The check
+    itself lives in :func:`delfin.common.paths.is_within` (one mechanism,
+    one place); imported here in the function because a module-level name
+    would enter this module's pinned ``dir()`` re-export surface.
     """
-    try:
-        base = Path(root).resolve()
-        target = candidate.resolve()
-        return target == base or base in target.parents
-    except (OSError, ValueError):
-        return False
+    from delfin.common.paths import is_within
+    return is_within(candidate, root)
 
 
 def verify_review_findings(payload, *, repo_root=None) -> dict:
