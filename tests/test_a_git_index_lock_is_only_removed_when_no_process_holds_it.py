@@ -294,3 +294,37 @@ def test_a_lock_moved_aside_is_never_deleted_when_the_path_was_retaken(
     kept = list(repo[0].glob(".git/index.lock.broken-*"))
     assert len(kept) == 1 and kept[0].read_bytes() == original, (
         "the lock that was moved aside was deleted")
+
+
+def test_a_planted_breaker_sidecar_cannot_hang_a_git_write(binary_repo,
+                                                         monkeypatch):
+    """A caged command that writes ``.git`` plants ``index.lock.breaking``
+    as a dangling symlink. The git write must give up within its bound,
+    not spin; the lock and the symlink stay. Red before owner records:
+    the break looped at full CPU for ever."""
+    import os
+    import threading
+    import time
+    from delfin.agent import lock_break
+    monkeypatch.setattr(lock_break, "_SIDECAR_WAIT_S", 0.5)
+    _patch(monkeypatch, _FakeLsof([1]))
+    side = binary_repo[0] / ".git" / "index.lock.breaking"
+    os.symlink("/nonexistent-planted-target", side)
+    box = {}
+
+    def run():
+        try:
+            box["r"] = git_write.ensure_git_index_lock_clear(
+                binary_repo[0], "Git write", wait_seconds=2)
+        except RuntimeError as exc:
+            box["r"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    t = time.monotonic()
+    th.start()
+    th.join(10)
+    assert not th.is_alive(), "Git write hung on a planted sidecar"
+    assert time.monotonic() - t < 10
+    assert isinstance(box["r"], RuntimeError)
+    assert binary_repo[1].read_bytes() == binary_repo[2]
+    assert os.path.islink(side)
