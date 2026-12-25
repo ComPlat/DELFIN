@@ -318,6 +318,15 @@ def scan_session(eng_cls: Any, data: dict) -> dict:
     }
 
 
+#: A session file larger than this is skipped with a reason, not parsed:
+#: a recording is usually well under a megabyte, and a corrupted or
+#: pathological one must not be able to end the run's memory. (The number
+#: extraction inside a parsed session is already bounded by production:
+#: 200 000 chars and MAX_OBSERVED_NUMBERS per result, per
+#: verify_guard_evidence.)
+MAX_SESSION_BYTES = 200 * 1024 * 1024
+
+
 def live_rate(session_dir: Path) -> dict:
     """Per-model share of final-answer claims flagged, over *.json sessions.
 
@@ -335,6 +344,9 @@ def live_rate(session_dir: Path) -> dict:
     skipped: list[dict] = []
     for f in sorted(d.glob("*.json")):
         try:
+            if f.stat().st_size > MAX_SESSION_BYTES:
+                raise ValueError(
+                    f"session file exceeds {MAX_SESSION_BYTES} bytes")
             data = json.loads(f.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("not a session object")
