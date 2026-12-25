@@ -1,10 +1,17 @@
 # b4-compaction-survival-report — INTEGRATION: `delfin-agent compaction report` should land
 
-**Verdict: LAND.** Arm a2's build is taken whole; arm a1 is taken as the
+**Verdict: LAND — the code and all in-cage gates pass, but the real-run
+pair did not show the change: both probes were blocked at the run cage's
+bash gate on base AND branch identically, so the before/after the task
+asks for does not exist yet (details and evidence in
+`## Real runs — RESULT` below). Nothing about the code failed; the runs
+measured the gate, not the change.**
+
+Arm a2's build is taken whole; arm a1 is taken as the
 prior-art census it is. Every gate below is shown with the command that
 produced it. Integration branch:
 `wave/b4-compaction-survival-report/b4-compaction-survival-report-int` at
-`3d8a5bd38` (fast-forward of a2 onto origin/main `4b9299f35`).
+`1045ffe39` (a2 fast-forwarded onto origin/main `4b9299f35`, + PR.md commits).
 
 ## Decision table (one row per item)
 
@@ -67,6 +74,39 @@ same `configure_parser` pattern as `init`/`swarm`/`scoreboard`) →
 fires through that call — each function is reached by a test that drives
 `cli.main`, not by importing the helper.
 
+## Real runs — RESULT (judged against the predictions above)
+
+**The runs did not reach the change. Every probe was blocked at the bash
+allow-list gate on BOTH sides; the CLI never started, so no exit code, no
+stderr and no JSON exist, and the predictions above remain untested — not
+confirmed.** Evidence per probe (from `scratch/realrun/summary.md` and the
+four logs in `scratch/realrun/`):
+
+| probe | base | branch | what the pair shows |
+|---|---|---|---|
+| compaction-report-planted | blocked at gate (4× `not on the auto-allow list` in `compaction-report-planted-base.jsonl`) | blocked at gate (`not on the auto-allow list`, 6× `blocked` in `compaction-report-planted-branch.jsonl`); `$ grep -c 'compaction report' …-branch.jsonl` → 7, but no CLI output | symmetric block — the change was never reached |
+| compaction-report-missing-logs | blocked at gate; `$ grep -c 'no exit code or stderr' …-base.jsonl` → 1 | blocked at gate; same marker in `…-branch.jsonl` | no exit code exists on either side |
+
+$ grep -o 'not on the auto-allow list' scratch/realrun/*-base.jsonl | wc -l
+→ 5   (base: command refused before anything ran)
+$ grep -c 'no exit code or stderr' scratch/realrun/compaction-report-missing-logs-{base,branch}.jsonl
+→ 1 per file
+
+**Judgment.** The pair is symmetric: base and branch were blocked
+identically, so the runs measure the cage's gate, not this change. The
+branch-side agent on probe 1 planted the fixture (`scratch/demo-logs/s1.jsonl`,
+verified on disk) but could not run the report command — its transcript
+holds the planted `denials` record and no report output. This is the honest
+result: the before/after the task asks for does not exist, and I will not
+substitute the in-cage pytest runs for it. The land gate's own probe rule
+(a probe that recorded an error names the package) reads these logs and will
+see the blocks; the prediction stays written above so the gap is visible.
+
+**What would settle it:** a probe run with the `delfin-agent compaction
+report` pattern allowed in the run cage, or the operator running the two
+commands from `## Operator step` below on a tree that holds this branch —
+same prompts, fresh HOME, the pair then answers the prediction directly.
+
 ## Real-run probes and predictions (written BEFORE the runs)
 
 `scratch/realrun.json` (2 probes, both on base AND branch HEAD, same prompt):
@@ -128,6 +168,11 @@ nothing the suite reads.
 - **Full `tests/` run** — named plainly: not run in-cage; the selections
   above cover every changed module, its importers, and the invariant
   suites a2 named.
+- **The real-run before/after** — attempted; both probes were blocked at
+  the run cage's bash gate on base AND branch (see
+  `## Real runs — RESULT`). Not retried with variants, not substituted
+  with in-cage output: the pair that shows the change is still owed, by a
+  run whose cage allows the probe command.
 
 ## The six final-tier questions
 
