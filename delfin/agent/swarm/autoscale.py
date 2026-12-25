@@ -49,10 +49,15 @@ bound ``capacity`` uses), it is bad and the size takes one step down at once;
 in between it holds and resets the clean streak. A provider with fewer than
 ``min_records`` records (default 20) is no sample: any stall or slow answer
 there is bad, as before. A rate-limit error is bad whatever the share: it is
-the endpoint saying no, not a sample of its latency. An interval with fewer
-than ``min_records`` records in all holds and is not counted clean either --
-too few answers to show the endpoint is healthy. Two clean intervals in a row
-raise the allowance by one step (+4 below 24 live, +8 at or above). The guard's own
+the endpoint saying no, not a sample of its latency. A provider with live
+members and no record at all holds: silence is not health. A clean interval
+with fewer than ``min_records`` records in all is not a clean interval on its
+own: its records are CARRIED into the next one, and the interval that brings
+the carried total to ``min_records`` counts clean -- so a small, quiet swarm
+grows at the pace its evidence arrives, and never on less than
+``min_records`` clean records. Anything not clean drops the carry. Two clean
+intervals in a row raise the allowance by one step (+4 below 24 live, +8 at
+or above). The guard's own
 envelope is the ceiling's ceiling: while the host is outside it the size is
 held, and the guard's stop stays authoritative over everything here.
 
@@ -581,8 +586,13 @@ def _judge(ev: dict, live: int, auto: dict) -> dict:
     it are returned beside the numbers, so the audit row says which one bound.
     """
     limit = float(auto["stall_share_max"])
-    members = max(int(live), ev["members"])
     stalls, slow = ev["stalls"], ev["slow"]
+    # The live members are the unit while there are any: a delegation row
+    # that could not be mapped to its member names a child type, and counting
+    # it as one more member would dilute the share. A provider with no live
+    # member (its members ended inside the window) falls back to the members
+    # seen. Stalled members that ended keep the share at most 1.
+    members = max(int(live), stalls) if live else ev["members"]
     stall_share = stalls / members if stalls else 0.0
     slow_share = slow / max(ev["answers"], slow) if slow else 0.0
     share = max(stall_share, slow_share)
@@ -606,7 +616,7 @@ def _judge(ev: dict, live: int, auto: dict) -> dict:
     return out
 
 
-_RANK = {"ok": 0, "marginal": 1, "bad": 2}
+_RANK = {"ok": 0, "silent": 1, "marginal": 2, "bad": 3}
 
 
 # -- the ceiling the limits put on the size -------------------------------------------
@@ -705,13 +715,29 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     counts, by_provider, by_key, evidence = _tally(entries, index, slow_ms, cut=cut)
     records = len(entries)
     limit = float(auto["stall_share_max"])
-    live_by = {}
+    # A live member is counted under the provider its task names, or, when
+    # the task names none, the one its own records name -- the provider its
+    # evidence is filed under, so its live count and its records meet.
+    named = {member_key(e): str(e.get("provider")) for e in entries
+             if e.get("provider")}
+    live_by: dict = {}
     for m in live:
-        name = str(m.get("provider") or "unknown")
+        name = str(m.get("provider")
+                   or named.get((str(m.get("run") or ""), str(m.get("id") or "")))
+                   or "unknown")
         live_by[name] = live_by.get(name, 0) + 1
     # Every provider is judged on its own evidence and the worst one decides.
     judged = {name: _judge(ev, live_by.get(name, 0), auto)
               for name, ev in sorted(evidence.items())}
+    # A provider whose live members wrote nothing is not healthy for it: the
+    # swarm must not grow on the strength of another provider's records.
+    for name, n in sorted(live_by.items()):
+        if name not in judged:
+            judged[name] = {"members": 0, "stalls": 0, "records": 0,
+                            "answers": 0, "slow": 0, "rate_limits": 0,
+                            "live": n, "share": 0.0, "unit": "",
+                            "verdict": "silent",
+                            "rule": f"{n} live member(s) on {name} wrote no record"}
     worst = max(judged.values(), key=lambda j: (_RANK[j["verdict"]], j["share"]),
                 default={"verdict": "ok", "share": 0.0, "rule": "", "unit": ""})
     verdict, share = worst["verdict"], float(worst["share"])
@@ -729,32 +755,38 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     decided = (min(top, max(lo, int(before))) if before is not None
                else max(lo, min(top, len(live))))
     clean = int(st.get("clean") or 0)
+    carry = int(st.get("carry") or 0)
 
     if outside:
-        clean = 0
+        clean = carry = 0
         decision, why = "hold", f"the host is outside the guard's envelope ({outside})"
     elif verdict == "bad":
-        clean = 0
+        clean = carry = 0
         decision = "down"
         decided = max(lo, decided - _step_size(decided))
         why = f"{tally}; {worst['rule']}"
     elif verdict == "marginal":
-        clean = 0
+        clean = carry = 0
         decision, why = "hold", f"{tally}; {worst['rule']}"
     elif not entries and live:
         # No evidence is not good evidence: a swarm whose members write
         # nothing must not be raised on the strength of the silence.
-        clean = 0
+        clean = carry = 0
         decision, why = "hold", (f"{len(live)} live member(s) wrote no turn or "
                                  f"request record in the last {every / 60:.0f} min")
-    elif records < int(auto["min_records"]):
-        # Too few answers to show the endpoint is healthy: the same argument
-        # that makes one stall in them bad keeps them from counting clean.
-        clean = 0
-        decision, why = "hold", (f"{records} record(s), fewer than "
-                                 f"{int(auto['min_records'])}: not evidence "
-                                 "of a healthy endpoint")
+    elif verdict == "silent":
+        clean = carry = 0
+        decision, why = "hold", worst["rule"]
+    elif carry + records < int(auto["min_records"]):
+        # Too few answers to show the endpoint is healthy -- the argument that
+        # makes one stall in them bad -- but not evidence against it either:
+        # the streak is kept and the records wait for the next interval's.
+        carry += records
+        decision, why = "hold", (f"{records} clean record(s), {carry} carried, "
+                                 f"fewer than {int(auto['min_records'])}: "
+                                 "waiting for more before this counts clean")
     else:
+        carry = 0
         clean += 1
         if clean < 2:
             decision, why = "hold", "one clean interval; two in a row are needed"
@@ -777,14 +809,15 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
            "ceiling": top, "live": len(live), "clean_streak": clean,
            "interval_s": every, "records": records,
            "stalls": counts["stall"], "slow": counts["slow"],
-           "rate_limits": counts["rate_limit"],
+           "rate_limits": counts["rate_limit"], "carried_records": carry,
            "bad_share": round(share, 4), "stall_share_max": limit,
            "min_records": int(auto["min_records"]),
            "by_provider": by_provider, "by_key": by_key, "judged": judged,
            "load1": load1, "cores": cores, "available_gb": avail_gb,
            "max_load_per_core": lim.get("guard_max_load_per_core")}
     _append(row)
-    _save({"at": now, "target": decided, "clean": clean, "last": row})
+    _save({"at": now, "target": decided, "clean": clean, "carry": carry,
+           "last": row})
     return dict(row)
 
 

@@ -277,7 +277,7 @@ def test_two_clean_intervals_raise_the_size_and_the_waiting_member_starts(swarm)
     not a number in a file."""
 
     auto = _autoscale()
-    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
     out = wave.start("up1", [_task("a", "sleep:60"), _task("b", "sleep:60")],
                      str(swarm["repo"]), parallel=1, wait=False)
     assert out["started"] == ["a"]           # one place: the run's parallel
@@ -286,13 +286,15 @@ def test_two_clean_intervals_raise_the_size_and_the_waiting_member_starts(swarm)
     st = wave.load_state("up1")
     st.update(driven=True, parallel=5)
     wave._save_state("up1", st)
-    swarm["turn"](member_="a", run="up1")
+    for _ in range(20):                      # a full sample: min_records
+        swarm["turn"](member_="a", run="up1")
     first = guard.tick()["autoscale"]
     assert first["decision"] == "hold" and first["target"] == 1, first
     assert "two in a row" in first["why"], first
     assert "b" not in wave.load_state("up1")["agents"]
     swarm["advance"](61)
-    swarm["turn"](member_="a", run="up1")
+    for _ in range(20):                      # a full sample: min_records
+        swarm["turn"](member_="a", run="up1")
     second = guard.tick()
     assert second["autoscale"]["decision"] == "up", second["autoscale"]
     assert second["autoscale"]["target"] == 5, second["autoscale"]
