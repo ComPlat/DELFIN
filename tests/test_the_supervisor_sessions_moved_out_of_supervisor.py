@@ -202,6 +202,10 @@ supervisor._peer_pid = lambda sock: os.getpid()
 STUB = WORK / "stub_worker.py"
 STUB.write_text(
     "import json, sys\n"
+    # The supervisor spawns the worker in its runtime dir with no PYTHONPATH:
+    # without this the interpreter would import an installed delfin (or none
+    # at all, in a cage that hides the host home), never the tree under test.
+    f"sys.path.insert(0, {str(TREE)!r})\n"
     "from delfin.agent.service import protocol\n"
     "out = sys.stdout.buffer\n"
     "def send(m):\n"
