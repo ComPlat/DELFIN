@@ -1138,6 +1138,27 @@ def _run_external_build(cleaned_data, tool):
     return {'error': error, 'isomers': [] if error else frames}
 
 
+def _external_build_prompt(tool, display_name):
+    """What the editor asks for when a constructor button finds no SMILES."""
+    if tool == 'etkdg':
+        return (f'Please enter a metal-free organic SMILES in the input box for '
+                f'{display_name}.')
+    return f'Please enter a metal-complex SMILES in the input box for {display_name}.'
+
+
+def _etkdg_button():
+    """The ETKDG button: the metal-free organic SMILES as a conformer
+    ensemble, built in THIS interpreter (no environment, no install step)."""
+    return widgets.Button(
+        description='ETKDG', button_style='warning',
+        layout=widgets.Layout(width='150px'),
+        tooltip='ETKDG (RDKit): build the metal-free organic SMILES as a '
+                'conformer ensemble -- ETKDGv3 embedding, fixed seed, MMFF94s '
+                'relaxation, RMSD pruning. Runs in this interpreter; no '
+                'separate environment is needed.',
+    )
+
+
 class Editor:
     """One structure editor: what to place, and what the tab still calls.
 
@@ -1155,7 +1176,7 @@ class Editor:
                 'auto_button', 'best_button',
                 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
-                'metallogen_button', 'mecobi_button',
+                'metallogen_button', 'mecobi_button', 'etkdg_button',
                 # The WEDDELL check under the constructors (row, its parts).
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
                 'weddell_stop_button',
@@ -21014,6 +21035,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'construction-only comparisons). Runs in its own environment: python -m '
                 'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
     )
+    etkdg_button = _etkdg_button()
 
     # The MANTA settings row is gone: the GFN2-xTB energy order is worse than
     # WEDDELL's own (SORT FRAMES gives it), relaxing duplicates the editor's
@@ -21103,6 +21125,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 molassembler_button,
                 metallogen_button,
                 mecobi_button,
+                etkdg_button,
                 isomer_prev_btn,
                 isomer_next_btn,
             ],
@@ -22136,8 +22159,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         typed = (read_input() or '').strip()
         cleaned_data, input_type = _input_processing().clean_input_data(typed) if typed else ('', '')
         if not typed or input_type != 'smiles':
-            _replace_mol_output_text(
-                f'Please enter a metal-complex SMILES in the input box for {display_name}.')
+            _replace_mol_output_text(_external_build_prompt(tool, display_name))
             return
         # A new build ends this editor's previous one: its answer would be
         # thrown away, and its cores are wanted on a shared login node.
@@ -22151,9 +22173,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         def _external_build_in_background():
             # A tool used for the first time is installed first (its own
             # environment, via delfin.installer); a licensed one is not.
+            # etkdg runs in THIS interpreter (RDKit): nothing to install.
             from delfin.dashboard import tool_install as _tool_install
             ok, message = _tool_install.ensure(
-                [_tool_install.BUILDER_TOOLS[tool]], builder=tool,
+                [_tool_install.BUILDER_TOOLS[tool]] if tool in _tool_install.BUILDER_TOOLS else [],
+                builder=tool,
                 on_line=lambda line: schedule_ui_update(
                     _set_mol_status, f'{display_name}: {str(line).strip()[:120]}',
                     spinner=True))
@@ -22216,6 +22240,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     molassembler_button.on_click(handle_molassembler)
     metallogen_button.on_click(handle_metallogen)
     mecobi_button.on_click(handle_mecobi)
+    etkdg_button.on_click(lambda _b: _start_external_build('etkdg'))
 
     isomer_prev_btn.on_click(handle_isomer_prev)
     isomer_next_btn.on_click(handle_isomer_next)
