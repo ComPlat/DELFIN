@@ -2,7 +2,7 @@
 
 The RMSD section the calculations browser shows must be identical after the
 alignment code moved into ``tab_calculations_browser_alignment.py``. The
-helper renders that section of ``tab_calculations_browser.create_tab`` twice -- once from the
+helper renders ``tab_calculations_browser.create_tab`` twice -- once from the
 base commit (exported, never the working tree) and once from this tree -- in
 separate interpreters, and compares the normalised widget trees.
 
@@ -33,11 +33,6 @@ REF = "origin/main"
 MODULE = "delfin.dashboard.tab_calculations_browser"
 FACTORY = "create_tab"
 SCOPE_RE = re.compile(r"calc-scope-\d+")
-#: The RMSD/alignment section of the page (right pane, child 11): the part
-#: the move touched. The rest of the page may change on purpose in a later
-#: commit (the Calc NMR panel gained Charge/Mult fields) without the move
-#: having changed anything.
-SECTION = "2/2/11"
 
 
 def _render_normalized(repo: Path, work: Path) -> str:
@@ -51,7 +46,7 @@ def _render_normalized(repo: Path, work: Path) -> str:
     shared = Path(work) / "cwd"
     shared.mkdir()
     raw = render(str(repo), module=MODULE, factory=FACTORY, ctx=ctx,
-                 cwd=str(shared), section=SECTION)
+                 cwd=str(shared))
     return SCOPE_RE.sub("calc-scope-<volatile>", raw)
 
 

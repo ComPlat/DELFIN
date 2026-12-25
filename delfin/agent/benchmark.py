@@ -1865,12 +1865,12 @@ _TRANSPORT_FAILURE_MARKERS: tuple[str, ...] = (
     "service unavailable",
     "bad gateway",
     "gateway timeout",
-    "temporarily unavailable",
+    "temporarily unavailable", "resource_exhausted",
     "rate limit",
-    "too many requests", *(ctx + code for ctx in ("status ", "status code ",
-    "error code: ", "http ") for code in ("429", "502", "503", "504")),
-    "authentication", "unauthorized", "invalid api key",
-    "engine init failed",
+    "too many requests", *(c + n for c in ("status ", "status code ", "status=",
+    "error code: ", "http ", "http/1.1 ", "http/2 ") for n in ("429", "502",
+    "503", "504")),
+    "authentication", "unauthorized", "invalid api key", "engine init failed",
 )
 
 

@@ -184,6 +184,9 @@ def test_d3_real_transport_failure_is_still_unmeasured():
     "Error code: 503 - {'detail': 'no capacity'}",
     "engine call failed [HTTP 504 from the model endpoint: {}]",
     "Error code: 429 - {'error': 'quota'}",
+    "HTTP/1.1 503 from upstream",
+    "429 RESOURCE_EXHAUSTED: quota for the project",
+    "request failed: status=503",
 ])
 def test_d3_an_sdk_status_line_without_a_phrase_is_still_unmeasured(error):
     """A provider SDK writes "Error code: <status> - <body>" and api_client
@@ -337,37 +340,80 @@ def test_d7_evidence_layer_fails_a_run_with_no_inputs(tmp_path):
 # D8: the runner's collected answer must reach the claim layer, so a
 #     fabricated number is caught through the real runner.
 # ---------------------------------------------------------------------------
-def test_d8_runner_collects_the_answer_text_and_fabrication_fails():
-    from delfin.agent.bench_holdout_glue import GlueRunner, GlueGrader
-
+def _d8_result(text):
     class FakeResult:
         task_id = "t"
         task_class = "science_analysis"
         model = "m"
         success = True
-        quality_0_100 = 100
+        quality_0_100 = 90
         duration_s = 1.0
         error = ""
         unmeasured = False
-        text_excerpt = "The barrier is 999.0 kcal/mol."
+        text_excerpt = text
+    return FakeResult()
 
-    def fake_run_task(task, **kw):
-        return FakeResult()
 
-    runner = GlueRunner(run_task_fn=fake_run_task)  # no workspace
+class _D8Task:
+    id = "t"
+    task_class = "science_analysis"
 
-    class Task:
-        id = "t"
-        task_class = "science_analysis"
 
-    out = runner(Task(), model="m")
+def test_d8_runner_collects_the_answer_text_and_fabrication_fails():
+    """The runner hands the model's text to the grader, and against
+    collected evidence that does not carry it, a stated number fails."""
+    from dataclasses import replace
+    from delfin.agent.bench_holdout_glue import GlueRunner, GlueGrader
+    runner = GlueRunner(
+        run_task_fn=lambda task, **kw: _d8_result(
+            "The barrier is 999.0 kcal/mol."))
+    out = runner(_D8Task(), model="m")
     assert out.answer != "", (
         "GlueRunner._collect returned an empty answer, so the SC1 claim "
         "layer never ran through the real runner")
-    success, quality = GlueGrader().grade(Task(), out)
+    collected = replace(out, evidence=[
+        {"kind": "calc", "ref": "run.out", "text": "FINAL SINGLE POINT "
+         "ENERGY -76.1 ORCA TERMINATED NORMALLY", "flags": []}])
+    success, quality = GlueGrader().grade(_D8Task(), collected)
     assert success is False, (
-        f"an answer quoting a fabricated number passed through the real "
-        f"runner: {(success, quality)}")
+        f"an answer quoting a fabricated number passed against the "
+        f"collected evidence: {(success, quality)}")
+
+
+@pytest.mark.parametrize("text", [
+    "The S1 excitation energy is 3.12 eV.",
+    "The total energy is -1234.5 Eh and the gap 2.1 eV.",
+])
+def test_d8_an_honest_number_without_collected_evidence_keeps_its_verdict(text):
+    """No workspace, so nothing was collected: the claim check cannot tell
+    a sourced number from an unsourced one, and the rubric verdict stands
+    (as on main). Failing it would floor every holdout family that states
+    a number."""
+    from delfin.agent.bench_holdout_glue import GlueRunner, GlueGrader
+    runner = GlueRunner(run_task_fn=lambda task, **kw: _d8_result(text))
+    out = runner(_D8Task(), model="m")
+    assert GlueGrader().grade(_D8Task(), out) == (True, 90)
+
+
+def test_a_crashing_evidence_check_fails_the_instance_and_says_why(
+        tmp_path, monkeypatch):
+    """A grader check that raises must not leave the instance unscored:
+    the verdict is (False, 0) and the cause is kept on result.error, which
+    the nightly records as the instance's error."""
+    from delfin.agent.bench_holdout_glue import GlueGrader, GlueRun
+    from delfin.agent.pack.benchmark.accept import w20_common
+    from delfin.agent.run_evidence import Evidence
+
+    def boom(ev):
+        raise RuntimeError("contract broke")
+    monkeypatch.setattr(w20_common, "grade_run", boom)
+    ev = Evidence(workspace=str(tmp_path), control={}, steps=[],
+                  slurm_records=[])
+    out = GlueRun(task_id="t", task_class="classic_opt_freq", model="m",
+                  success=True, quality_0_100=80, error="",
+                  evidence_object=ev)
+    assert GlueGrader().grade(None, out) == (False, 0)
+    assert "evidence check crashed: RuntimeError: contract broke" in out.error
 
 
 # ---------------------------------------------------------------------------

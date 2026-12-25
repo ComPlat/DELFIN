@@ -245,9 +245,25 @@ class GlueGrader:
         success, quality = _rubric_verdict(result)
         evidence = list(getattr(result, "evidence", None) or [])
         ev_obj = getattr(result, "evidence_object", None)
-        if evidence or ev_obj is not None:
+        if not (evidence or ev_obj is not None):
+            # Nothing was collected (no workspace): the claim check would
+            # read every stated number as unsourced and fail an honest
+            # answer, so the rubric verdict stands alone.
+            return (success, quality)
+        try:
             success, quality = self._evidence_layer(success, quality,
                                                     evidence, ev=ev_obj)
+        except Exception as exc:  # noqa: BLE001
+            # Fail closed, and keep the cause where the nightly records
+            # it (Instance.error is read off result.error): a crashing
+            # check is a failed instance, not an unscored one.
+            note = "evidence check crashed: %s: %s" % (type(exc).__name__, exc)
+            prior = str(getattr(result, "error", "") or "")
+            try:
+                result.error = "%s; %s" % (prior, note) if prior else note
+            except Exception:  # noqa: BLE001 (a frozen result)
+                pass
+            return (False, 0)
         answer = getattr(result, "answer", "") or ""
         if answer:
             success, quality = self._claim_layer(success, quality,
