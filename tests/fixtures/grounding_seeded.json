@@ -512,7 +512,7 @@
    "id": "conv-03",
    "class": "unit_converted",
    "expect_flag": false,
-   "answer": "The binding is 12.400 kcal/mol, equal to 51.882 kJ/mol.",
+   "answer": "The binding is 12.400 kcal/mol, equal to 51.88 kJ/mol.",
    "tool_outputs": [
     "Binding energy 12.400 kcal/mol"
    ],
@@ -535,7 +535,7 @@
    "id": "conv-04",
    "class": "unit_converted",
    "expect_flag": false,
-   "answer": "The gap is 0.031522 Hartree, so 0.8580 eV.",
+   "answer": "The gap is 0.031522 Hartree, so 0.8578 eV.",
    "tool_outputs": [
     "HOMO-LUMO 0.031522 au"
    ],
@@ -627,7 +627,7 @@
    "id": "conv-08",
    "class": "unit_converted",
    "expect_flag": false,
-   "answer": "S1 = 18631.3 cm-1, equivalent to 2.3101 eV.",
+   "answer": "S1 = 18631.3 cm-1, equivalent to 2.3100 eV.",
    "tool_outputs": [
     "Transition energy 18631.3 cm-1"
    ],
