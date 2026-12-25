@@ -22,6 +22,8 @@ from .occupier_sequences import (
     remove_existing_sequence_blocks,
 )
 from .utils import (
+    element_of_coordinate_line,
+    metal_basis_tag,
     resolve_level_of_theory,
     search_transition_metals,
 )
@@ -599,7 +601,9 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
                 apply_metal_basis = True
 
         if apply_metal_basis:
-            line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+            tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                  found_metals or [], config)
+            line = line.rstrip() + f"   {tag}"
 
         modified_lines.append(line if line.endswith("\n") else line + "\n")
 
@@ -1120,7 +1124,9 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                     apply_metal_basis = True
 
             if apply_metal_basis:
-                line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+                tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                      found_metals or [], config)
+                line = line.rstrip() + f"   {tag}"
 
             modified_lines.append(line if line.endswith("\n") else line + "\n")
 

@@ -601,7 +601,7 @@ or `ESD_PHOSP_NROOTS`.
 | `functional` | `PBE0` | Exchange-correlation functional |
 | `disp_corr` | `D4` | Dispersion correction |
 | `ri_jkx` | `RIJCOSX` | RI approximation |
-| `relativity` | `ZORA` | Relativistic method: `ZORA`, `X2C`, `DKH`, `DKH2` or `none` |
+| `relativity` | `ZORA` | Relativistic method: `ZORA`, `X2C`, `DKH`, `DKH2` or `none` (with `none` a 4d/5d/4f metal gets the def2 bases with the def2-ECP written on its atom line and `def2/J`, not the `_rel` bases; a `metal_basisset` that is not def2 is kept as given, without an ECP) |
 | `aux_jk` | `def2/J` | Auxiliary basis (non-relativistic) |
 | `aux_jk_rel` | `SARC/J` | Auxiliary basis (relativistic) |
 | `main_basisset` | `def2-SVP` | Main basis set |

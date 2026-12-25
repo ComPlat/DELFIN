@@ -183,7 +183,10 @@ def _resolve_fukui_config(
     ``explicit_basis`` is the ``--basis`` the user gave; only it overrides
     the main basis the classic policy picks (see :func:`_build_orca_input`).
     """
-    raw = _maybe_load_control(workdir)
+    # relativity as read_control_file reads it (a missing line is the
+    # template's ZORA, not relativity=none), config.with_template_relativity
+    from delfin.config import with_template_relativity
+    raw = with_template_relativity(_maybe_load_control(workdir))
     merged: Dict[str, object] = {}
     for k, v in raw.items():
         merged[k] = v
@@ -970,7 +973,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         config = read_control_file(str(workdir / "CONTROL.txt"))
     except Exception as exc:  # noqa: BLE001
         logger.warning("read_control_file failed (%s); falling back to lenient parse", exc)
-        config = dict(_maybe_load_control(workdir))
+        # The lenient parse does not fill a missing relativity line from the
+        # template the way read_control_file does; do that here, so the
+        # fallback writes what the CONTROL means (ZORA), not relativity=none.
+        from delfin.config import with_template_relativity
+        config = with_template_relativity(_maybe_load_control(workdir))
 
     pre_opt = _resolve_pre_opt(args.input or str(workdir / "input.txt"), args.pre_opt)
     logger.info("pre-OPT: %s", pre_opt)

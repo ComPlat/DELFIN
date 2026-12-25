@@ -106,7 +106,7 @@ would miss it, which is how two of these were once reported as unused.
 | `GUPPY_KEEP` | own name | `delfin/common/control_validator.py` |
 | `global_optimizer` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+8 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+112 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+113 more) |
 | `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
@@ -192,13 +192,13 @@ would miss it, which is how two of these were once reported as unused.
 | `functional` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/generate_fact_tasks.py` (+57 more) |
 | `disp_corr` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+16 more) |
 | `ri_jkx` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+12 more) |
-| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/common/control_allowed_values.py` (+13 more) |
+| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/common/control_allowed_values.py` (+14 more) |
 | `aux_jk` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_allowed_values.py` (+4 more) |
-| `aux_jk_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/utils.py` |
+| `aux_jk_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/reporting/occupier_reports.py` (+1 more) |
 | `main_basisset` | own name | `delfin/agent/api_client.py`, `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+23 more) |
-| `main_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/lookup/providers.py`, `delfin/doc_server/calc_indexer.py` (+1 more) |
+| `main_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/lookup/providers.py` (+2 more) |
 | `metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py`, `delfin/co2/CO2_Coordinator6.py` (+23 more) |
-| `metal_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/reporting/occupier_reports.py` (+1 more) |
+| `metal_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py` (+2 more) |
 | `first_coordination_sphere_metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py` (+5 more) |
 | `first_coordination_sphere_scale` | own name | `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` (+4 more) |
 | `geom_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_orca_names.py` (+10 more) |

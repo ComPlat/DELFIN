@@ -173,6 +173,11 @@ def normalise_inp(text: str) -> dict:
                     m = re.search(r'NewGTO\s+"([^"]+)"', s, re.IGNORECASE)
                     if m:
                         newgto = m.group(1)
+                        # an explicit ECP on the same line belongs to the
+                        # atom's basis: a writer that drops it differs
+                        e = re.search(r'NewECP\s+"([^"]+)"', s, re.IGNORECASE)
+                        if e:
+                            newgto += f" + NewECP {e.group(1)}"
                 coords.append((sym, (x, y, z), newgto))
             continue
         if s.startswith("*"):
@@ -553,6 +558,30 @@ def _metal_and_first_sphere(
     return newgto
 
 
+def _atom_appends(
+    atoms: Sequence[Tuple[str, Tuple[float, float, float]]],
+    newgto: Mapping[int, str],
+    found_metals: Sequence[str],
+    cfg: Mapping[str, Any],
+) -> List[Optional[str]]:
+    """What each atom line carries after its coordinates (None: nothing).
+
+    The classic loop's tag (occupier.py, utils.metal_basis_tag): NewGTO
+    with the explicit def2-ECP under the relativity=none switch. Apart from
+    OPI's classes, so it can be checked where OPI is not installed.
+    """
+    from delfin.utils import metal_basis_tag
+
+    appends: List[Optional[str]] = []
+    for idx, (el, _xyz) in enumerate(atoms):
+        append = None
+        basis = newgto.get(idx)
+        if basis:
+            append = metal_basis_tag(el, basis, list(found_metals), cfg)
+        appends.append(append)
+    return appends
+
+
 # ---------------------------------------------------------------------------
 # Core OPI write
 # ---------------------------------------------------------------------------
@@ -705,11 +734,8 @@ def write_occupier_fob_opi_input(
         )
 
     atoms_opi = []
-    for idx, (el, (x, y, z)) in enumerate(atoms):
-        append = None
-        basis = newgto.get(idx)
-        if basis:
-            append = f'NewGTO "{basis}" end'
+    appends = _atom_appends(atoms, newgto, found_metals, cfg)
+    for (el, (x, y, z)), append in zip(atoms, appends):
         atoms_opi.append(
             Atom(str(el).capitalize(),
                  coordinates=(round(float(x), 8), round(float(y), 8),
