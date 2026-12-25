@@ -8,7 +8,9 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-HARTREE_TO_KCAL_MOL = 627.5094740631
+from delfin.common.units import (
+    HARTREE_TO_KCAL_MOL,  # noqa: F401  (re-exported for runner.py)
+)
 
 
 def digest(value):

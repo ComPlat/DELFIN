@@ -116,6 +116,8 @@ _CHILD_ENV_NAMES = frozenset({
     "CSD_LICENCE_FILE", "LM_LICENSE_FILE", "RSH_COMMAND", "PARNODES",
     "OLLAMA_HOST", "OLLAMA_BASE_URL", "BROWSER", "AMBERHOME", "CCDC_ROOT",
     "MPICC", "MPICXX", "MPIFC", "MPIF77", "MPIF90", "MPIEXEC", "MPIRUN",
+    # JAX numerics of the XC fit (double precision, CPU backend)
+    "JAX_ENABLE_X64", "JAX_PLATFORMS",
     # DELFIN's own tuning names without a DELFIN_ prefix (weddell, build,
     # installer, cluster bench)
     "BUILD_MULTIPLICITY", "CHARGE_BALANCE_TOL", "BVS_DEV_MAX",

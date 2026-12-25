@@ -1,6 +1,8 @@
 name: XC foundation numerical acceptance
 on:
   pull_request:
+    # No work on a draft (the job's `if:` below); marking ready starts the run.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'delfin/xcfit/**'
       - 'tests/test_xcfit*.py'
@@ -9,10 +11,16 @@ on:
       - 'examples/xcfit/**'
       - '.github/workflows/xc-foundation.yml'
   workflow_dispatch:
+# A new push to a pull request cancels its old run (expression as in ci.yml).
+concurrency:
+  group: xc-foundation-${{ github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
 jobs:
   numerical:
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

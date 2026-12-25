@@ -58,7 +58,7 @@
         "include_usage": true
       },
       "tool_count": 28,
-      "tools_sha256": "014369395b0bd56828c52169446ede4128e12be31472af1c63d9b7f15fff504f"
+      "tools_sha256": "55a5b32b4b5a484322133d0c6a59cc8ac872591098031a8542ce09c1f02948e8"
     }
   ],
   "returncode": 0,
@@ -77,6 +77,6 @@
   "system_prompt_sha256": "2af57e986c10ec8d167c868ba51f66c2b9b05e5ac40bbbe4595e5e6b239be86e",
   "tool_calls": [],
   "tool_surfaces": {
-    "014369395b0bd56828c52169446ede4128e12be31472af1c63d9b7f15fff504f": "<tool-surface: tool_surfaces/<digest>.json>"
+    "55a5b32b4b5a484322133d0c6a59cc8ac872591098031a8542ce09c1f02948e8": "<tool-surface: tool_surfaces/<digest>.json>"
   }
 }
