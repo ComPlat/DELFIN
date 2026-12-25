@@ -15,8 +15,10 @@ first hit wins:
 
 1. an embedded override, ``<root>/embedded/cod_recal.<table>.tsv`` or the
    variable ``DELFIN_TABLE_COD_RECAL.<TABLE>``: ``# mode: extend`` puts its rows
-   on top of the document in use, ``replace`` makes it the table (the generator's
-   ``--tsv-out`` writes these files, from the COD or from a CSD export);
+   on top of the document in use, ``replace`` makes it the table but must name
+   every key of the COD default (else ``TableOverrideError``; a CSD table with
+   fewer keys uses ``extend``, which the generator's ``--tsv-out`` writes, from
+   the COD or from a CSD export);
 2. the document found like every calibration table (``_config.calibration_file``):
    ``WEDDELL_CALIBRATION_DIR/_embedded_bands.json`` (a CSD rebuild, the
    ``weddell/`` folder of ``delfin crystal-tables``; it replaces the COD table

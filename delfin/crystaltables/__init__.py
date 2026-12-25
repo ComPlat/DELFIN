@@ -96,6 +96,9 @@ _PKG = os.path.dirname(os.path.abspath(__file__))
 _DELFIN = os.path.dirname(_PKG)
 _MANTA_DATA = os.path.join(_DELFIN, "manta", "data")
 _WEDDELL_SHIPPED = os.path.join(_DELFIN, "weddell", "calibration")
+#: WEDDELL_COD_RECAL's document (counted in a summary only with the switch on) and its per-table slots
+_RECAL_DOC_REL = "weddell/_embedded_bands.json"
+_RECAL_SLOT_PREFIX = "embedded/cod_recal."
 
 
 @dataclass(frozen=True)
@@ -626,7 +629,10 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
 
     With ``WEDDELL_COD_RECAL`` on, ``"cod_recal"`` names the switch value, the
     families, the embedded-statistics document (``shipped`` / ``override:<16 hex>``)
-    and that document's own ``source`` field; with the switch off the key is absent.
+    and that document's own ``source`` field; with the switch off the key is absent,
+    and the document's slot is listed but left out of the summary (no detector reads it).
+    A whole document from the folder or a variable also names the ``cod_recal.<table>``
+    slots without an override of their own (its ``folder:`` / ``env:`` checksum).
     """
     env = os.environ if environ is None else environ
     st = tables_status(env, checksums=False)
@@ -635,10 +641,18 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
     labels: List[str] = []
     counted: Dict[str, str] = {}       # the slots the source/mixed arithmetic sees
     n_file_tables = 0                  # file tables read from the folder or a variable
+    from delfin.weddell.cod_recal_switch import recal_provenance
+    cr = recal_provenance(env)
     for rel, rec in st["tables"].items():          # type: ignore[union-attr]
         src = str(rec["source"])
         p = rec.get("path")
         plus = rel.partition("/")[2].startswith("+")
+        if rel == _RECAL_DOC_REL and cr is None:
+            # WEDDELL_COD_RECAL off: no detector reads the document, so it is recorded but not counted
+            if src in ("folder", "env") and p and os.path.isfile(str(p)):
+                src = f"{src}:{table_content_sha256(str(p))[:16]}"
+            tabs[rel] = src
+            continue
         if src == "env-var":
             src = f"env-var:{rec['env']}"
         elif src in ("folder", "env") and p and plus and "size" in rec:
@@ -673,6 +687,15 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
             # a shipped table, or WEDDELL's calibration folder (a directory)
             counted[rel] = src
         tabs[rel] = src
+    # the cod_recal.<table> slots hold the values of the document in use: a whole document from the folder or
+    # WEDDELL_CALIBRATION_DIR names them by that document's checksum, not by the COD default
+    # (a copy of the shipped COD document, e.g. WEDDELL_CALIBRATION_DIR set to the shipped folder, stays COD)
+    doc = tabs.get(_RECAL_DOC_REL, "")
+    shipped_doc = table_content_sha256(os.path.join(_WEDDELL_SHIPPED, "_embedded_bands.json"))[:16]
+    if doc.startswith(("folder:", "env:")) and doc.partition(":")[2] != shipped_doc:
+        for rel in tabs:
+            if rel.startswith(_RECAL_SLOT_PREFIX) and tabs[rel] == "default:COD":
+                tabs[rel] = doc
     manifest = st.get("manifest") or {}
     # A '+' slot (a variable naming a file or holding a value), an embedded
     # constant on its default and a tuning variable that beats a slot are no
@@ -716,8 +739,6 @@ def tables_provenance(environ: Optional[MutableMapping[str, str]] = None) -> Dic
         out["modes"] = modes
     # WEDDELL_COD_RECAL on: which families read the cod_recal.* slots, and the document's own source
     # (no detector import: the record does not depend on what the caller imported)
-    from delfin.weddell.cod_recal_switch import recal_provenance
-    cr = recal_provenance(env)
     if cr is not None:
         out["cod_recal"] = cr
     return out  # type: ignore[return-value]

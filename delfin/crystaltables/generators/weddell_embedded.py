@@ -992,11 +992,23 @@ def _in_git_work_tree(path):
         w = os.path.realpath(wt)
         if p == w or p.startswith(w.rstrip(os.sep) + os.sep):
             return True
+    return _git_says_work_tree(d)
+
+
+def _git_says_work_tree(d):
+    """git's own answer for the existing directory ``d``. A directory outside every repository is no work tree
+    (git exits 128 there, the same code safe_git uses for a refusal, so the refusal is told apart first: a
+    repository whose configuration safe_git cannot make safe counts as a work tree)."""
     from delfin.agent import safe_git
+    cmd = ["rev-parse", "--is-inside-work-tree"]
     # safe_git drops the caller's GIT_* variables; the two that say where the work tree is are handed back
-    where = {k: os.environ[k] for k in ("GIT_DIR", "GIT_WORK_TREE") if os.environ.get(k)}
-    r = safe_git.run(["rev-parse", "--is-inside-work-tree"], d, timeout=30, env=where or None)
-    if r.returncode == safe_git.REFUSED:   # the repository's configuration could not be made safe: assume a work tree
+    where = {k: os.environ[k] for k in ("GIT_DIR", "GIT_WORK_TREE") if os.environ.get(k)} or None
+    try:
+        safe_git.argv_for(cmd, d, env=where)
+    except safe_git.Refused:
+        return True
+    r = safe_git.run(cmd, d, timeout=30, env=where)
+    if r.returncode == safe_git.REFUSED and list(r.args) == cmd:   # refused by safe_git itself (no git argv)
         return True
     return r.returncode == 0 and r.stdout.strip() == "true"
 

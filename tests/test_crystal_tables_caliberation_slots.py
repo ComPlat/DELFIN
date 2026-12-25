@@ -224,4 +224,4 @@ def test_a_complete_folder_is_not_mixed(tmp_path):
     summary = tables_provenance(env)["summary"]
     assert summary["source"] == "CSD 2026.1", summary
     assert summary["mode"] == "replace", summary
-    assert summary["slots_from_folder"] == 19, summary   # 18 + _embedded_bands.json (WEDDELL_COD_RECAL)
+    assert summary["slots_from_folder"] == 18, summary   # _embedded_bands.json counts only with WEDDELL_COD_RECAL on

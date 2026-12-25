@@ -399,8 +399,11 @@ them in two ways:
   document, and a table it lacks keeps the detector's own numbers;
 - single tables or rows: `--tsv-out <folder>/embedded` writes each table with
   values as `cod_recal.<table>.tsv` under `# mode: extend`; its rows go on top
-  of the document in use, every other row stays. A hand-written `replace` file
-  makes the table.
+  of the document in use, every other row stays. This is the mode for a CSD
+  table with fewer keys than the COD one. A hand-written `# mode: replace` file
+  must name every key of the COD default (the slot's default), otherwise it
+  raises `TableOverrideError`; a complete one is the table, whichever document
+  is in use.
 
 The reader applies its limits to an override as to the COD table: no hard
 threshold moves tighter than the detector's own number, and the amide/ester

@@ -202,14 +202,166 @@ def test_generator_tsv_files_load_back_as_the_same_values(tmp_path, monkeypatch)
     assert {t: dict(CR.SLOTS[t]) for t in SW.TABLE_FAMILY} == want
 
 
+FIXTURES = Path(GEN.__file__).resolve().parents[3] / "tests" / "fixtures" / "weddell_cod"
+
+
+def _rr_csd_build(out, *extra):
+    return GEN.main(["build", "--corpus", str(FIXTURES), "--source", "CSD 2099.1 (synthetic label)",
+                     "--out", str(out), "--sample-override", "5", *map(str, extra)])
+
+
+def _rr_git_init(path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def test_a_csd_build_outside_every_repository_is_written(tmp_path):
+    """The licensee path: a CSD label into a folder that no git repository holds (git itself answers
+    "not a git repository" there, with the exit code safe_git also uses for a refusal)."""
+    (tmp_path / "out").mkdir()
+    assert not GEN._in_git_work_tree(str(tmp_path / "out" / "t.json"))
+    assert _rr_csd_build(tmp_path / "out" / "t.json", "--tsv-out", tmp_path / "out" / "embedded") == 0
+    assert json.loads((tmp_path / "out" / "t.json").read_text())["source"].startswith("CSD 2099.1")
+
+
 def test_generator_refuses_tsv_out_of_a_non_cod_corpus_inside_a_work_tree(tmp_path):
-    inside = Path(GEN.__file__).resolve().parents[3] / "tests" / "fixtures" / "weddell_cod"
+    """--out is allowed (outside every repository); only --tsv-out lies in a work tree, and that alone refuses."""
+    repo = _rr_git_init(tmp_path / "repo")
+    with pytest.raises(SystemExit, match="refusing to write .*embedded_never"):
+        _rr_csd_build(tmp_path / "t.json", "--tsv-out", repo / "embedded_never")
+    assert not (repo / "embedded_never").exists() and not (tmp_path / "t.json").exists()
+    with pytest.raises(SystemExit, match="refusing"):           # the repository itself, also for --tsv-out
+        _rr_csd_build(tmp_path / "t.json", "--tsv-out", FIXTURES / "embedded_never")
+    assert not (FIXTURES / "embedded_never").exists()
+
+
+def test_generator_refuses_a_symlink_into_a_work_tree(tmp_path):
+    repo = _rr_git_init(tmp_path / "repo")
+    (tmp_path / "link").symlink_to(repo)
     with pytest.raises(SystemExit, match="refusing"):
-        GEN.main(["build", "--corpus", str(inside), "--source", "CSD 2099.1", "--out", str(tmp_path / "t.json"),
-                  "--tsv-out", str(inside / "embedded_never"), "--sample-override", "5"])
-    assert not (inside / "embedded_never").exists()
+        _rr_csd_build(tmp_path / "link" / "t.json")
+    assert not (repo / "t.json").exists()
+
+
+@pytest.mark.parametrize("where", ["argv_for", "run"])
+def test_a_safe_git_refusal_counts_as_a_work_tree(tmp_path, monkeypatch, where):
+    """safe_git cannot make the repository's configuration safe: the guard assumes a work tree (refuses)."""
+    import subprocess
+    from delfin.agent import safe_git
+    if where == "argv_for":
+        def _rr_refused_argv(*a, **k):
+            raise safe_git.Refused("synthetic refusal")
+        monkeypatch.setattr(safe_git, "argv_for", _rr_refused_argv)
+    else:
+        monkeypatch.setattr(safe_git, "run", lambda args, cwd, **k: subprocess.CompletedProcess(
+            list(args), safe_git.REFUSED, "", "synthetic refusal"))
+    assert GEN._in_git_work_tree(str(tmp_path / "t.json"))
+    with pytest.raises(SystemExit, match="refusing"):
+        _rr_csd_build(tmp_path / "t.json")
+    assert not (tmp_path / "t.json").exists()
+
+
+def test_the_crystal_tables_build_of_a_csd_corpus_completes(tmp_path):
+    """delfin crystal-tables build (weddell part, a CSD label, a folder outside the repository) runs every
+    WEDDELL generator, the COD-recal document last, and writes GENERATED.tsv and the manifest."""
+    from delfin.crystaltables import cli as CTC
+    export = tmp_path / "export"
+    export.mkdir()
+    for p in FIXTURES.glob("*.xyz"):
+        (export / p.name).write_bytes(p.read_bytes())
+    out = tmp_path / "tables"
+    assert CTC.main(["build", "--csd-export", str(export), "--out", str(out), "--only", "weddell",
+                     "--source-label", "CSD 2099.1 (synthetic label)", "--workers", "1"]) == 0
+    generated = (out / "weddell" / "GENERATED.tsv").read_text(encoding="utf-8")
+    assert SW.TABLE in generated and (out / "weddell" / SW.TABLE).is_file()
+    assert (out / CT.MANIFEST_NAME).is_file()
 
 
 def test_the_licensee_build_rebuilds_the_document():
     from delfin.weddell.tools.calibration import rebuild_tables as RB
     assert "embedded_bands" in RB.TABLES and RB.FILES["embedded_bands"] == SW.TABLE
+
+
+# ------------------------------------------------------------------ the record of a licensee folder
+def _rr_licensee_folder(tmp_path, with_document):
+    """A complete licensee folder of main's file set (every shipped file table, a CSD MANIFEST); the
+    COD-recal document only when asked. File contents are placeholders: the record reads markers, not values."""
+    folder = tmp_path / "ct"
+    for area in ("manta", "weddell", "ranking"):
+        (folder / area).mkdir(parents=True)
+    n = 0
+    for s in CT.SLOTS:
+        if s.kind in ("file", "weddell_file") and s.shipped and not s.name.startswith("+"):
+            if s.name == SW.TABLE and not with_document:
+                continue
+            (folder / s.area / s.name).write_text("placeholder\n", encoding="utf-8")
+            n += 1
+    (folder / CT.MANIFEST_NAME).write_text(json.dumps({"schema": 1, "csd_version": "2026.1", "mode": "replace"}),
+                                           encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DELFIN_TABLE_", "WEDDELL_"))}
+    env[CT.ROOT_ENV] = str(folder)
+    return env, n
+
+
+def test_a_licensee_folder_of_mains_files_keeps_its_summary_with_the_switch_off(tmp_path):
+    env, n = _rr_licensee_folder(tmp_path, with_document=False)
+    env[SW.SWITCH] = "0"
+    prov = CT.tables_provenance(env)
+    # as on main: the folder's own label, every file table from the folder (weddell/ itself counts too)
+    assert prov["summary"] == {"source": "CSD 2026.1", "mode": "replace", "slots_from_folder": n + 1,
+                               "modes": {"replace": n}}
+    assert prov["tables"]["weddell/" + SW.TABLE] == "shipped" and "cod_recal" not in prov
+    env[SW.SWITCH] = "ml,rest,torsion,angle,h"         # on: the shipped COD document is read next to it
+    assert CT.tables_provenance(env)["summary"]["source"] == "mixed"
+
+
+def test_a_licensee_folder_with_the_document_is_csd_with_the_switch_on(tmp_path):
+    env, n = _rr_licensee_folder(tmp_path, with_document=True)
+    env[SW.SWITCH] = "ml,rest,torsion,angle,h"
+    summary = CT.tables_provenance(env)["summary"]
+    assert summary["source"] == "CSD 2026.1" and summary["modes"] == {"replace": n}
+
+
+@pytest.mark.parametrize("where", ["WEDDELL_CALIBRATION_DIR", "folder"])
+def test_the_slots_of_a_whole_licensee_document_name_that_document(tmp_path, monkeypatch, where):
+    doc = _rr_doc()
+    doc["source"] = "CSD 2099.1 (synthetic, COD-derived test document)"
+    doc["tables"]["conj_type_thr"]["values"]["enone"] = 89.95
+    if where == "folder":
+        cal = tmp_path / "ct" / "weddell"
+        monkeypatch.setenv(CT.ROOT_ENV, str(tmp_path / "ct"))
+        # as delfin's start does for an installed folder (crystaltables.apply_to_environ)
+        monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(cal))
+    else:
+        cal = tmp_path / "cal"
+        monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(cal))
+    cal.mkdir(parents=True)
+    (cal / SW.TABLE).write_text(json.dumps(doc), encoding="utf-8")
+    _rr_on(monkeypatch, "torsion")
+    assert CR.SLOTS["conj_type_thr"]["enone"] == 89.95
+    tabs = CT.tables_provenance()["tables"]
+    used = tabs["weddell/" + SW.TABLE]
+    assert used.startswith("folder:" if where == "folder" else "env:")
+    for t in SW.TABLE_FAMILY:
+        assert tabs[f"embedded/{SW.SLOT_PREFIX}{t}.tsv"] == used, t
+
+
+def test_the_shipped_document_keeps_the_cod_label():
+    """WEDDELL_CALIBRATION_DIR set to the shipped folder (this file's fixture) is the COD document."""
+    tabs = CT.tables_provenance()["tables"]
+    assert all(tabs[f"embedded/{SW.SLOT_PREFIX}{t}.tsv"] == "default:COD" for t in SW.TABLE_FAMILY)
+
+
+def test_a_replace_file_must_name_every_key_of_the_cod_default(tmp_path, monkeypatch):
+    """A CSD table with fewer keys is an extend file; as a replace file it is refused."""
+    rows = dict(CR.SLOTS["conj_type_thr"])
+    rows.pop(sorted(rows)[0])
+    p = _rr_tsv(tmp_path, "conj_type_thr", sorted(rows.items()), mode="replace")
+    monkeypatch.setenv("DELFIN_TABLE_COD_RECAL.CONJ_TYPE_THR", str(p))
+    with pytest.raises(TableOverrideError):
+        importlib.reload(CR)
+    p.write_text(p.read_text(encoding="utf-8").replace("# mode: replace", "# mode: extend"), encoding="utf-8")
+    importlib.reload(CR)
+    assert CR.SLOTS["conj_type_thr"] == {**CR._as_detector("conj_type_thr", CR._slot_values(
+        "conj_type_thr", _rr_doc()), False), **rows}
