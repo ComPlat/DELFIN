@@ -578,6 +578,8 @@ def test_a_drain_that_times_out_leaves_the_answer_future_pending():
 
 
 def _session_with_stdout(lines):
+    import asyncio
+
     from types import SimpleNamespace
 
     class Out:
@@ -585,6 +587,9 @@ def _session_with_stdout(lines):
             self._lines = list(lines)
 
         async def readline(self):
+            # Yield to the loop on every call: a loop that fails to notice
+            # end-of-file must still let a wait_for timer cancel it.
+            await asyncio.sleep(0)
             return self._lines.pop(0) if self._lines else b""
 
     class Proc:
@@ -612,7 +617,9 @@ def test_read_leaves_an_already_answered_future_alone_when_the_worker_dies():
         answered = loop.create_future()
         answered.set_result("done")
         session._waiting[1] = answered
-        await session.read()
+        # Bounded: an end-of-file that is not noticed must FAIL this test,
+        # never hang it.
+        await asyncio.wait_for(session.read(), timeout=5)
         return session
 
     session = asyncio.run(run())
@@ -625,7 +632,7 @@ def test_read_keeps_a_done_future_already_set_when_the_worker_dies():
     async def run():
         session = _session_with_stdout([b""])
         session.done.set_result(0)
-        await session.read()
+        await asyncio.wait_for(session.read(), timeout=5)
         return session
 
     session = asyncio.run(run())
