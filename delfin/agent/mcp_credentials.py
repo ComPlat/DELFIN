@@ -35,8 +35,10 @@ and ``release`` are the two entries ``mcp_client.MCPServer`` calls.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 #: Methods a declared destination serves when the entry lists no routes.
 _DEFAULT_ROUTES = tuple((m, "/.*") for m in
@@ -79,8 +81,28 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
         if not value or any(c in value for c in "\r\n\x00"):
             raise ValueError(f"inject {name}: the configured value is empty or "
                              "not one header line")
-        url = str(use.get("url") or "")
+        url = use.get("url")
+        if not isinstance(url, str) or not url or url != url.strip() or any(
+                c in url for c in "\t\r\n\x00"):
+            # urlsplit strips surrounding space and drops tabs and newlines,
+            # while a scheme test on the raw string does not: " https://x"
+            # read as host x, port 443, tls False -- the credential header on
+            # a cleartext leg to the TLS port (found 2026-12-24).
+            raise ValueError(f"inject {name}: the destination url must be one "
+                             "string with no surrounding space and no control "
+                             "character")
         host, port = _endpoint_address(url)
+        tls = urlsplit(url).scheme.lower() == "https"
+        if not tls and not _reaches_no_network(host):
+            raise ValueError(f"inject {name}: the destination {host} is named "
+                             "over http, so the credential would leave this "
+                             "host in the clear; name it over https")
+        if "header" in use and not str(use.get("header") or "").strip():
+            raise ValueError(f"inject {name}: header is written but names no "
+                             "header; remove the key for Authorization")
+        if "form" in use and not str(use.get("form") or "").strip():
+            raise ValueError(f"inject {name}: form is written but names no "
+                             "form; remove the key for the default")
         header = str(use.get("header") or "Authorization")
         form = str(use.get("form") or "Bearer {}")
         if not _HEADER.match(header):
@@ -88,18 +110,61 @@ def _injections(spec: Any, env: dict, configured: set) -> list:
         if form.count("{}") != 1 or any(c in form for c in "\r\n\x00"):
             raise ValueError(f"inject {name}: the form must hold the value once, "
                              "on one line")
-        routes = use.get("routes") or _DEFAULT_ROUTES
+        if "routes" in use:
+            routes = use.get("routes")
+            if not isinstance(routes, (list, tuple)) or not routes:
+                # "routes": [] reads as "no route may carry this credential",
+                # and the or-default turned it into every method on /.*
+                # (found 2026-12-24).
+                raise ValueError(f"inject {name}: routes is written but names "
+                                 "no route, so nothing may carry the "
+                                 "credential; remove the key to serve the "
+                                 "default routes")
+        else:
+            routes = _DEFAULT_ROUTES
         try:
             routes = [(str(m), str(p)) for m, p in routes]
             out.append(Injection(
                 host, port, header=header, value=form.replace("{}", value),
-                secret=value, routes=routes, tls=url.lower().startswith("https:"),
+                secret=value, routes=routes, tls=tls,
                 scan=lambda text, _v=value: secret_in(text, _v),
                 spellings=[t for _, t in credential_spellings(value)]))
         except (TypeError, ValueError, re.error) as exc:
             raise ValueError(f"inject {name}: {type(exc).__name__} in its "
                              "routes or destination") from None
     return out
+
+
+def _reaches_no_network(host: str) -> bool:
+    """Whether a cleartext leg to *host* stays on this machine.
+
+    A credential header on an http destination is sent unencrypted, so it
+    is refused -- except where the leg cannot reach a network at all: a
+    loopback address, and the names RFC 6761 reserves for exactly this
+    (``.localhost`` resolves to loopback, ``.test`` is guaranteed never to
+    be delegated, and a test harness uses it as its destination).
+    """
+    name = str(host).strip().lower().rstrip(".")
+    if name in ("localhost",) or name.endswith((".localhost", ".test")):
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def declares(spec: Any) -> bool:
+    """Whether the entry declares credentials that must be held.
+
+    Absent, ``null`` or an empty object declares none and the server starts
+    as any other. Anything else -- a list, a string, ``false``, a number --
+    is a declaration this module cannot read, and refusing it is the job of
+    :func:`hold`: the caller must not read a malformed declaration as "no
+    credentials" and start the server with the real value in its
+    environment (found 2026-12-24, when ``if self.inject:`` did exactly
+    that for ``"inject": []``).
+    """
+    return spec is not None and spec != {}
 
 
 def hold(server, env: dict) -> str:

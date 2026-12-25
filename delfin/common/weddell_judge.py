@@ -608,7 +608,8 @@ _JUDGE_TREES = ("weddell", "manta", "fffree")
 _JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
                 "common/units.py", "common/weddell_judge.py", "common/logging.py",
                 "common/banners.py", "common/progress_display.py",
-                "crystaltables/__init__.py", "opi_environ.py", "common/paths.py")
+                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py",
+                "opi_environ.py", "common/paths.py")
 #: The libraries whose version counts.
 _JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"

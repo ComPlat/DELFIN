@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 
+from delfin.common.units import BOHR_TO_ANGSTROM
 from delfin.tools._base import StepAdapter
 from delfin.tools._types import ErrorKind, StepResult, StepStatus
 from delfin.tools._registry import register
@@ -111,7 +112,7 @@ def _setup_coord(geometry: Path, work_dir: Path) -> Path:
         lines = geometry.read_text().strip().splitlines()
         n_atoms = int(lines[0])
         coord_lines = ["$coord"]
-        bohr = 1.8897259886  # Å → Bohr
+        bohr = 1.0 / BOHR_TO_ANGSTROM  # Å → Bohr
         for line in lines[2:2 + n_atoms]:
             parts = line.split()
             x, y, z = float(parts[1]) * bohr, float(parts[2]) * bohr, float(parts[3]) * bohr
@@ -305,7 +306,7 @@ def _coord_to_xyz(work_dir: Path) -> Optional[Path]:
     if not coord_path.is_file():
         return None
     try:
-        bohr = 1.8897259886
+        bohr = 1.0 / BOHR_TO_ANGSTROM
         lines = coord_path.read_text().strip().splitlines()
         atoms = []
         for line in lines:

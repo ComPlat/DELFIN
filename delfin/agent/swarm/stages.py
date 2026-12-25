@@ -2193,12 +2193,14 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
                 "why": (f"the same {len(findings)} finding(s) {n}x; a person "
                         f"decides (scratch/landtest/result.json)")}
     try:
-        wave.resume(run, tid, _YOUR_SELF_CHECK.format(
+        res = wave.resume(run, tid, _YOUR_SELF_CHECK.format(
             findings="\n".join(f"- {x}" for x in findings)),
             wait_max_s=_stage_wait_s())
     except wave.WaitTimeout:
         return {"id": tid, "did": "self-check resume wait",
                 "why": "no room; the find held next pass"}
+    if not (isinstance(res, dict) and res.get("resumed") is False):   # a rework round,
+        wave.record(run, "land_selfcheck_resume", tid, findings=len(findings))  # as 1881
     _note_served(run, tid, got or {})
     return {"id": tid, "did": "self-check again",
             "why": f"{len(findings)} finding(s) on the branch it leaves, "

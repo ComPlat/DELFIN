@@ -149,6 +149,17 @@ CH_MIN = 0.60             # ring C-H lower bound (Å)  (real min 0.687; Mo arene
 CH_MAX = 1.30             # ring C-H upper bound (Å)  (real max 1.10)
 CH_PARENT_MAX = 1.30      # max C-H to call an H "attached" to a ring carbon (Å)
 CLASH_VDW_FRAC = 0.75     # substituent collision if dist < frac * vdW-sum
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+SLIP_MAX = _ct_table("find_hapto_integrity.SLIP_MAX", SLIP_MAX, generator=None, source="CSD-legacy", what="slipped ring cut")
+CENTROID_MAX = _ct_table("find_hapto_integrity.CENTROID_MAX", CENTROID_MAX, generator=None, source="CSD-legacy", what="centroid decoord cut")
+_HAP_COVR = _ct_table("find_hapto_integrity._HAP_COVR", _HAP_COVR, generator=None, source="CSD-legacy", what="per-metal radius scale")
+DECOORD_PLANAR_MAX = _ct_table("find_hapto_integrity.DECOORD_PLANAR_MAX", DECOORD_PLANAR_MAX, generator=None, source="CSD-legacy", what="decoord planarity")
+PLANARITY_MAX = _ct_table("find_hapto_integrity.PLANARITY_MAX", PLANARITY_MAX, generator=None, source="CSD-legacy", what="ring planarity")
+CC_STD_MAX = _ct_table("find_hapto_integrity.CC_STD_MAX", CC_STD_MAX, generator=None, source="CSD-legacy", what="ring C-C irregularity")
+CH_MIN = _ct_table("find_hapto_integrity.CH_MIN", CH_MIN, generator=None, source="CSD-legacy", what="ring C-H lower bound")
+CH_MAX = _ct_table("find_hapto_integrity.CH_MAX", CH_MAX, generator=None, source="CSD-legacy", what="ring C-H upper bound")
+CH_PARENT_MAX = _ct_table("find_hapto_integrity.CH_PARENT_MAX", CH_PARENT_MAX, generator=None, source="CSD-legacy", what="H attached cut")
 
 # Bondi van der Waals radii (Å); fallback 1.70 for unlisted elements.
 _VDW = {

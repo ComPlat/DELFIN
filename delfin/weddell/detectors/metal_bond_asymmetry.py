@@ -108,6 +108,27 @@ _MIN_DONORS_C = 3           # need >=2 "other" donors for a robust median
 # cover Cu (same-element JT elongates a trans PAIR equally -> tight trans ratio -> A/B stay silent).
 _JT_IONS = frozenset(("Cu",))
 # ==========================================================================================
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_K_ELEM = _ct_table("metal_bond_asymmetry._K_ELEM", _K_ELEM,
+                    generator=None, source="CSD-legacy",
+                    what="per-element M-D bond correction factors (metal_bond_asymmetry)")
+_DON_CAP = _ct_table("metal_bond_asymmetry._DON_CAP", _DON_CAP,
+                     generator=None, source="CSD-legacy",
+                                   what="coordination-bond seating cut: d < cap*(covr_M+covr_E)")
+_TRANS_ANGLE = _ct_table("metal_bond_asymmetry._TRANS_ANGLE", _TRANS_ANGLE,
+                         generator=None, source="CSD-legacy",
+                         what="two donors past this are mutually trans (deg)")
+_SIB_RATIO = _ct_table("metal_bond_asymmetry._SIB_RATIO", _SIB_RATIO,
+                       generator=None, source="CSD-legacy",
+                       what="same-element sibling max_d/min_d hard flag")
+_TRANS_RATIO = _ct_table("metal_bond_asymmetry._TRANS_RATIO", _TRANS_RATIO,
+                         generator=None, source="CSD-legacy",
+                         what="same-element trans-pair longer/shorter hard flag")
+_OUTLIER_RATIO = _ct_table("metal_bond_asymmetry._OUTLIER_RATIO", _OUTLIER_RATIO,
+                           generator=None, source="CSD-legacy",
+                           what="cross-donor lone outlier r_top/median gated flag")
 
 
 def _covsum(a, b):

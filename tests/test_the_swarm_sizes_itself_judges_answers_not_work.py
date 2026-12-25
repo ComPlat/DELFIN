@@ -237,7 +237,7 @@ def test_a_working_member_with_a_fast_first_token_is_not_slow(swarm):
     tick answers "down" 12->8 (the measured field case). Branch: "up" to 16
     with zero slow rows."""
 
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
     swarm["members"](tids=tuple(f"m{i}" for i in range(12)))
     swarm["seed"](12, clean=2)
     swarm["turn"](member_="m0", total_ms=900_000, ttft_ms=2_000)
@@ -287,7 +287,7 @@ def test_an_ordinary_sessions_subagent_row_is_not_the_swarms_evidence(swarm):
     stay clean and the size rises. The member's OWN 429 in the control case
     below still steps down on both sides."""
 
-    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["settings"](autoscale={"min_records": 0, "interval_s": 60, "min": 1, "max": 100})
     swarm["members"](tids=tuple(f"m{i}" for i in range(12)))
     swarm["seed"](12, clean=2)
     swarm["turn"](member_="m0")                      # the members answered fine
