@@ -15,7 +15,6 @@ from pathlib import Path
 
 from .calc_policy import _XTB_LEVELS
 
-
 #: xtb flags a self-contained calculation needs, and nothing else. Valued
 #: flags take exactly one following word; the value is checked by kind.
 _XTB_SAFE_FLAGS = {
@@ -37,16 +36,28 @@ _SAFE_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 #: program or a command.
 _XTB_PROGRAM_BLOCKS = re.compile(r"^\s*\$(external|cmd|exec)\b", re.I | re.M)
 
-#: ORCA constructs that start a program, run a command or read another
-#: input.
-_ORCA_PROGRAM_WORDS = re.compile(
-    r"\b(ExtOpt|ProgExt|Ext[_ ]?Params|sys_cmd)\b|%\s*(include|compound)\b",
-    re.I)
-_ORCA_QUOTED = re.compile(r'"([^"]*)"')
-_ORCA_FILE_REFS = re.compile(
-    r"^[ \t]*\*[ \t]*(?:xyzfile|gzmtfile|pdbfile)[ \t]+-?\d+[ \t]+\d+[ \t]+(\S+)"
-    r"|%\s*moinp[ \t]+(\S+)",
-    re.I | re.M)
+#: ORCA ``%`` blocks a self-contained calculation may carry. Everything
+#: else -- %xtb (its XTBINPUTSTRING passes flags to xtb), %nbo, %cosmors,
+#: %mlip, %compound, %include, %base, %moinp, %coords, any unknown block --
+#: is refused: an allow-list, because the list of ORCA's hooks to other
+#: programs is not closed.
+_ORCA_BLOCKS = {"pal", "maxcore", "scf", "geom", "cpcm", "smd", "method",
+                "basis", "output", "freq", "tddft", "cis", "eprnmr",
+                "elprop", "rel"}
+#: Keys inside an allowed block that name a file or a program.
+_ORCA_FILE_KEY = re.compile(r"(name|file|path|inhess|moinp|^prog|^ext"
+                            r"|xtb|script|cmd|exe)", re.I)
+#: Simple-input keywords that start an external program or driver.
+_ORCA_EXTERNAL_KEYWORD = re.compile(
+    r"^(extopt|extparam\w*|ext_\w*|nbo\w*|npa|cosmo-?rs|opencosmo\w*|mlip\w*|uma\w*|aimnet\w*"
+    r"|crest\w*|docker\w*|moread)$", re.I)
+#: Keys that open a nested sub-block closed by its own ``end``.
+_ORCA_SUBBLOCKS = {"constraints", "scan", "modify_internal", "hybrid_hess",
+                   "newgto", "newauxgto", "newauxjgto", "newauxcgto",
+                   "newecp", "addgto", "states", "irrep"}
+_ORCA_GEOMETRY = re.compile(
+    r"^\*\s*(xyz|int|internal|gzmt|xyzfile|gzmtfile|pdbfile)\s+-?\d+\s+\d+"
+    r"\s*(\S*)\s*$", re.I)
 
 
 def _value_ok(kind: str, value: str) -> bool:
@@ -92,40 +103,125 @@ def _xtb_input_reaches_out(argv: list, cwd: Path) -> str:
         i += 1
     if geometry is None:
         return "xtb: no input file named on the command line"
-    for f in sorted(Path(cwd).iterdir()):
-        if not f.is_file():
-            continue
-        try:
-            text = f.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return f"xtb: {f.name} cannot be read"
-        m = _XTB_PROGRAM_BLOCKS.search(text)
-        if m:
-            return (f"xtb: {f.name} holds a ${m.group(1)} block, which names "
-                    "a program to run")
+    return _program_blocks_in(cwd, "xtb")
+
+
+def _path_word(word: str) -> bool:
+    """An absolute, home or parent path. A relative name stays in the
+    scratch copy, which holds plain files only."""
+    w = word.strip('"\'')
+    return w.startswith(("/", "~")) or ".." in w
+
+
+def _file_key_in(words: list) -> str:
+    """The first unquoted word naming a file or a program, or "". Every
+    word is checked: ORCA takes several ``key value`` pairs per line."""
+    for w in words:
+        if not w.startswith(('"', "'")) and _ORCA_FILE_KEY.search(w):
+            return w
     return ""
 
 
 def _orca_input_reaches_out(argv: list, cwd: Path) -> str:
     if len(argv) != 1 or not _local_file_name(argv[0]):
         return "orca: exactly one input file name in the run directory"
+    name = argv[0]
     try:
-        text = (Path(cwd) / argv[0]).read_text(encoding="utf-8",
-                                                errors="replace")
+        text = (Path(cwd) / name).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return f"orca: input {argv[0]} cannot be read"
-    body = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    m = _ORCA_PROGRAM_WORDS.search(body)
-    if m:
-        return (f"orca: {argv[0]} uses {m.group(0).strip()}, which starts a "
-                "program or reads another input")
-    for q in _ORCA_QUOTED.findall(body):
-        if "/" in q or ".." in q or q.startswith("~"):
-            return f"orca: {argv[0]} names the path {q!r} outside its directory"
-    for a, b in _ORCA_FILE_REFS.findall(body):
-        ref = (a or b).strip('"')
-        if not _local_file_name(ref):
-            return f"orca: {argv[0]} reads {ref!r}, not a file in its directory"
+        return f"orca: input {name} cannot be read"
+    lines = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+    block = None          # name of the open % block
+    depth = 0             # nested sub-blocks open inside it
+    in_geometry = False
+    for line in lines:
+        if not line:
+            continue
+        low = line.lower()
+        if in_geometry:
+            if line == "*":
+                in_geometry = False
+            elif any(_path_word(w) for w in line.split()):
+                return f"orca: {name}: a geometry line names a path"
+            continue
+        if block is not None:
+            words = line.split()
+            if low == "end":
+                if depth:
+                    depth -= 1
+                else:
+                    block = None
+                continue
+            key = words[0]
+            bad = _file_key_in(words)
+            if bad:
+                return (f"orca: {name}: %{block} key {bad!r} names a file or "
+                        "a program")
+            if any(_path_word(w) for w in words[1:]):
+                return f"orca: {name}: %{block} {key} names a path"
+            if key.lower() in _ORCA_SUBBLOCKS:
+                if words[-1].lower() != "end":
+                    depth += 1
+            elif words[-1].lower() == "end" and not depth:
+                block = None
+            continue
+        if line.startswith("!"):
+            for kw in line[1:].split():
+                if _ORCA_EXTERNAL_KEYWORD.match(kw):
+                    return (f"orca: {name}: the keyword {kw!r} starts an "
+                            "external program")
+                if _path_word(kw):
+                    return f"orca: {name}: the keyword {kw!r} names a path"
+            continue
+        if line.startswith("%"):
+            words = line[1:].split()
+            bname = words[0].lower() if words else ""
+            if bname not in _ORCA_BLOCKS:
+                return (f"orca: {name}: the %{bname or '?'} block is not on the "
+                        "list a self-contained calculation may use")
+            rest = words[1:]
+            if any(_path_word(w) for w in rest):
+                return f"orca: {name}: %{bname} names a path"
+            bad = _file_key_in(rest)
+            if bad:
+                return (f"orca: {name}: %{bname} key {bad!r} names a file "
+                        "or a program")
+            if bname == "maxcore" or (rest and rest[-1].lower() == "end"):
+                continue
+            block = bname
+            continue
+        if line.startswith("*"):
+            m = _ORCA_GEOMETRY.match(line)
+            if not m:
+                return f"orca: {name}: the geometry line {line[:40]!r} is not read here"
+            kind, ref = m.group(1).lower(), m.group(2)
+            if kind.endswith("file"):
+                if not _local_file_name(ref):
+                    return f"orca: {name} reads {ref!r}, not a file in its directory"
+            elif ref:
+                return f"orca: {name}: unexpected text after the geometry line"
+            else:
+                in_geometry = True
+            continue
+        return f"orca: {name}: the line {line[:40]!r} is not read here"
+    if block is not None:
+        return f"orca: {name}: the %{block} block is not closed"
+    return _program_blocks_in(cwd, "orca")
+
+
+def _program_blocks_in(cwd: Path, program: str) -> str:
+    """A ``$external``/``$cmd``/``$exec`` block in any file of ``cwd``."""
+    for f in sorted(Path(cwd).iterdir()):
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return f"{program}: {f.name} cannot be read"
+        m = _XTB_PROGRAM_BLOCKS.search(text)
+        if m:
+            return (f"{program}: {f.name} holds a ${m.group(1)} block, which "
+                    "names a program to run")
     return ""
 
 
@@ -135,9 +231,11 @@ def input_reaches_out(program: str, argv: list, cwd: Path) -> str:
     For a command whose input files are untrusted. ``program`` is the bare
     name, ``argv`` its arguments without redirections, ``cwd`` the
     directory it runs in and holds its inputs. xtb gets a flag allow-list
-    and its files a ``$external``/``$cmd`` deny; ORCA gets one input name
-    and a deny of ExtOpt/ProgExt, compound ``sys_cmd``, ``%include`` and
-    any quoted or referenced path leaving ``cwd``. Any other program is
+    and its files a ``$external``/``$cmd`` deny; ORCA gets one input name,
+    an allow-list of ``%`` blocks (no key naming a file or a program, no
+    path value), simple-input keywords without external drivers, an inline
+    or local-file geometry, and the same ``$external``/``$cmd`` deny over
+    every file of ``cwd``. Any other program is
     not judged here and is refused.
     """
     if program == "xtb":

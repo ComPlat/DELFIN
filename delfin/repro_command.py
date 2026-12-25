@@ -151,7 +151,7 @@ def parse(command) -> Plan:
 
 def admit(plan: Plan, scratch: Path, *, untrusted=(),
           resolve_program: Optional[Callable[[str], Optional[str]]] = None,
-          wall_s: float = 1800.0) -> tuple[list, dict]:
+          wall_s: float = 1800.0, uncaged: bool = False) -> tuple[list, dict]:
     """``(argv, env)`` to run ``plan`` in ``scratch``, or CommandRefused.
 
     ``resolve_program`` maps a bare program name to the file that runs;
@@ -161,6 +161,10 @@ def admit(plan: Plan, scratch: Path, *, untrusted=(),
     from delfin.agent import calc_policy as cp
     from delfin.agent.scrub import scrubbed_child_env
 
+    if cage_kind() != "landlock" and not uncaged:
+        raise CommandRefused(
+            "no process cage on this host (Landlock unavailable): a received "
+            "bundle's inputs would run unconfined; pass --uncaged to accept that")
     if resolve_program is None:
         def resolve_program(name: str) -> Optional[str]:
             return cp.trusted_program(

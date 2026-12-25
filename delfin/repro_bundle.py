@@ -665,7 +665,8 @@ def load_bundle(bundle: str | Path) -> dict:
 
 
 def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
-               announce=None, resolve_program=None) -> Report:
+               announce=None, resolve_program=None,
+               uncaged: bool = False) -> Report:
     """Re-run a bundle's recorded command and compare to the stored outputs.
 
     Order, each step a gate for the next:
@@ -679,9 +680,11 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
        ``values`` disagree with its own stored file is reported as differs
        and nothing runs.
     3. command: only a plain calculation command that ``repro_command``
-       admits (installed xtb/crest/orca, calculation policy, no shell) runs,
-       with a scrubbed environment, bounded threads and wall time. Any
-       other recorded text is refused and nothing runs.
+       admits (installed xtb/orca, calculation policy, input rules, no
+       shell) runs, with a scrubbed environment, bounded threads and wall
+       time, inside the Landlock cage. Any other recorded text is refused
+       and nothing runs. Where the host has no cage nothing runs unless
+       ``uncaged`` is set; the run is then announced as unconfined.
     4. comparison: match / differs / unavailable per value; a claimed value
        that cannot be re-derived blocks ``reproduced()``.
 
@@ -749,7 +752,8 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
     scratch = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="delfin-repro-"))
     try:
         _rerun_into(report, root, inputs, outputs, plan, scratch, reference,
-                    announce=announce, resolve_program=resolve_program)
+                    announce=announce, resolve_program=resolve_program,
+                    uncaged=uncaged)
     finally:
         if not work_dir:
             # The default scratch is ours: removed when the run ends, on
@@ -772,7 +776,7 @@ def _open_new(path: Path):
 
 def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
                 plan, scratch: Path, reference: dict, *, announce=None,
-                resolve_program=None) -> None:
+                resolve_program=None, uncaged: bool = False) -> None:
     """Copy the inputs into ``scratch``, run ``plan`` there, add checks."""
     from delfin import repro_command
 
@@ -803,12 +807,15 @@ def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
     try:
         argv, env = repro_command.admit(
             plan, scratch, untrusted=(root,), resolve_program=resolve_program,
-            wall_s=_RUN_TIMEOUT_S)
+            wall_s=_RUN_TIMEOUT_S, uncaged=uncaged)
     except repro_command.CommandRefused as exc:
         report.check("command", _UNAVAILABLE, stored="refused",
                      note=f"refused, nothing was run: {exc}")
         return
     if announce is not None:
+        if repro_command.cage_kind() != "landlock":
+            announce("WARNING: no process cage on this host; the bundle's "
+                     "inputs run unconfined as this user (--uncaged)")
         announce(f"re-running in a scratch copy: {_plain_name(plan.text)}")
 
     out_f = err_f = None
@@ -894,6 +901,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--work-dir", default=None,
                        help="scratch directory for the re-run (default: a "
                             "fresh temporary directory)")
+    p_run.add_argument("--uncaged", action="store_true",
+                       help="run even where no process cage (Landlock) is "
+                            "available; the bundle's inputs then run "
+                            "unconfined")
 
     p_scan = sub.add_parser("scan", help="redaction-scan a bundle; exit "
                             "non-zero when it is not clean")
@@ -915,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "run":
             try:
                 rep = run_bundle(
-                    args.bundle, work_dir=args.work_dir,
+                    args.bundle, work_dir=args.work_dir, uncaged=args.uncaged,
                     announce=lambda text: print(text, file=sys.stderr,
                                                 flush=True))
             except (FileNotFoundError, ValueError) as exc:

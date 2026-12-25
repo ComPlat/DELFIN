@@ -1021,6 +1021,121 @@ def test_a_link_in_the_work_dir_is_never_written_through(tmp_path, monkeypatch):
     assert in_target.read_text() == "untouched\n"
 
 
+_WATER = "* xyz 0 1\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n*\n"
+
+
+def test_an_orca_xtb_block_cannot_hand_xtb_a_program(tmp_path, monkeypatch):
+    """``%xtb XTBINPUTSTRING2 "--orca --input det.inp"`` with det.inp's
+    ``$external orca bin=/bin/make`` and a Makefile that touches a canary
+    (the round-3 chain): refused before ORCA starts; the stand-in ORCA runs
+    make the way otool_xtb would, so an admitted input leaves the canary."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    wd = tmp_path / "wd_xo"
+    _fake_program(tmp_path, "orca", "make -s x.inp >/dev/null 2>&1\n",
+                  monkeypatch)
+    _with_inputs(bundle, {
+        "input.inp": '! XTB\n%xtb\n  XTBINPUTSTRING2 "--orca --input det.inp"'
+                     '\nend\n* xyzfile 0 1 mol.xyz\n',
+        "mol.xyz": _xyz_water(),
+        "det.inp": "$external\n   orca bin=/bin/make\n$end\n",
+        "Makefile": "%.inp:\n\ttouch CANARY_XO\n"}, "orca input.inp > output.out")
+    assert delfin_main(["repro", "scan", str(bundle)]) == 0
+    assert delfin_main(["repro", "run", str(bundle), "--work-dir", str(wd)]) == 1
+    assert not (wd / "CANARY_XO").exists()
+
+
+def test_orca_input_judgement_is_an_allow_list(tmp_path):
+    """Every %-block off the list, every file/program key, every external
+    driver keyword and every path value is refused; a plain calculation
+    with the listed blocks (nested sub-blocks included) is admitted."""
+    from delfin.agent.calc_input_reach import input_reaches_out
+
+    refused = [
+        '! XTB\n%xtb\n XTBINPUTSTRING2 "--orca"\nend\n' + _WATER,
+        '! XTB\n%xtb XTBINPUTSTRING "--gfn 2" end\n' + _WATER,
+        "! B3LYP\n%nbo\n NBOKEYLIST \"$NBO $END\"\nend\n" + _WATER,
+        "! B3LYP\n%cosmors\n solvent \"water\"\nend\n" + _WATER,
+        "! B3LYP\n%mlip\n model x\nend\n" + _WATER,
+        "! B3LYP\n%base \"job\"\n" + _WATER,
+        "! B3LYP\n%coords\n CTyp xyz\nend\n" + _WATER,
+        "! B3LYP\n%frobnicate\n x 1\nend\n" + _WATER,
+        '! B3LYP\n%moinp "old.gbw"\n' + _WATER,
+        "! NBO B3LYP\n" + _WATER,
+        "! extopt\n" + _WATER,
+        "! B3LYP\n! Opt EXTOPT\n" + _WATER,
+        "! B3LYP\n%method\n progext \"x.sh\"\nend\n" + _WATER,
+        "! B3LYP\n%method\n Ext_Params \"a\"\nend\n" + _WATER,
+        '! XTB\n%method progext "x" end\n' + _WATER,       # one-line form
+        '! XTB\n%method Ext_Params "x" end\n' + _WATER,
+        "! XTB\n%geom inhess read InHessName /etc/x.hess end\n" + _WATER,
+        "! B3LYP\n%geom\n InHessName /etc/x.hess\nend\n" + _WATER,
+        '! B3LYP\n%geom\n inhess read\n InHessName "x.hess"\nend\n' + _WATER,
+        "! B3LYP\n%cpcm\n radiifile r.txt\nend\n" + _WATER,
+        "! B3LYP\n%scf\n maxiter /etc/passwd\nend\n" + _WATER,
+        "! B3LYP\n%basis\n GTOName \"my.bas\"\nend\n" + _WATER,
+        "! B3LYP\n* xyzfile 0 1 ../mol.xyz\n",
+        "! B3LYP\n* xyzfile 0 1 /etc/mol.xyz\n",
+        "! B3LYP\n%pal nprocs 2\n" + _WATER,           # never closed
+        "! B3LYP\nsys_cmd(\"touch x\")\n" + _WATER,
+    ]
+    (tmp_path / "mol.xyz").write_text(_xyz_water())
+    for text in refused:
+        (tmp_path / "input.inp").write_text(text)
+        assert input_reaches_out("orca", ["input.inp"], tmp_path), text
+
+    admitted = [
+        "! B3LYP def2-SVP\n" + _WATER,
+        "! HF-3c TightSCF\n%maxcore 500\n%pal nprocs 2 end\n" + _WATER,
+        "! B3LYP def2-SVP def2/J RIJCOSX Opt\n%scf\n maxiter 200\nend\n"
+        "%geom\n Constraints\n  { B 0 1 C }\n end\n maxiter 50\nend\n"
+        "%cpcm\n epsilon 80.4\nend\n%output\n Print[P_Hirshfeld] 1\nend\n"
+        + _WATER,
+        "! XTB\n* xyzfile 0 1 mol.xyz\n",
+        "! ExtremeSCF B3LYP\n%tddft nroots 3 end\n# a comment\n" + _WATER,
+        "! B3LYP Extrapolate(2/3,def2) Opt\n%geom maxiter 5 end\n" + _WATER,
+    ]
+    for text in admitted:
+        (tmp_path / "input.inp").write_text(text)
+        assert input_reaches_out("orca", ["input.inp"], tmp_path) == "", text
+
+
+def test_an_orca_run_dir_file_naming_a_program_is_refused(tmp_path):
+    """The ``$external``/``$cmd``/``$exec`` scan covers ORCA's run
+    directory too, dotfiles included: xtb started by ORCA reads them."""
+    from delfin.agent.calc_input_reach import input_reaches_out
+
+    (tmp_path / "input.inp").write_text("! XTB\n" + _WATER)
+    assert input_reaches_out("orca", ["input.inp"], tmp_path) == ""
+    for name, block in ((".xcontrol", "$external"), ("det.inp", "$cmd"),
+                        ("x", "$exec")):
+        f = tmp_path / name
+        f.write_text(f"{block}\n  orca bin=/bin/make\n$end\n")
+        assert input_reaches_out("orca", ["input.inp"], tmp_path), name
+        f.unlink()
+
+
+def test_no_cage_refuses_the_rerun_unless_uncaged_is_passed(
+        tmp_path, monkeypatch, capsys):
+    """Without a process cage a received bundle does not run; with
+    ``--uncaged`` it runs and the CLI says the inputs run unconfined."""
+    from delfin import repro_command
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    ran = tmp_path / "RAN"
+    _fake_program(tmp_path, "orca", f"touch {ran}\n"
+                  + _FAKE_ORCA.split("\n", 1)[1] % "-76.41356789", monkeypatch)
+    monkeypatch.setattr(repro_command, "cage_kind", lambda: "none")
+    assert delfin_main(["repro", "run", str(bundle)]) == 1
+    assert not ran.exists()
+    assert "--uncaged" in capsys.readouterr().out
+    assert delfin_main(["repro", "run", str(bundle), "--uncaged"]) == 0
+    assert ran.exists()
+    assert "unconfined" in capsys.readouterr().err
+
+
 def test_the_rerun_writes_only_into_its_scratch_where_the_cage_exists(
         tmp_path, monkeypatch):
     """Under the Landlock helper a re-run cannot write outside its scratch
