@@ -187,8 +187,8 @@ def create_calculator(
     ----------
     backend : one of "ani2x", "aimnet2", "mace_off" (aliases accepted)
     device : "cpu" or "cuda" (GPU acceleration)
-    charge : molecular charge (only AIMNet2)
-    mult : spin multiplicity (only AIMNet2)
+    charge : molecular charge (only AIMNet2; nonzero refused elsewhere)
+    mult : spin multiplicity (only AIMNet2; mult != 1 refused elsewhere)
 
     Returns
     -------
@@ -206,6 +206,9 @@ def create_calculator(
         raise ValueError(
             f"Backend '{key}' is registered but has no factory implementation."
         )
+    # Every factory but aimnet2 would drop charge/mult into **kwargs.
+    from delfin.mlp_tools.registry import refuse_unsupported_charge_spin
+    refuse_unsupported_charge_spin(key, charge, mult)
     # Test hook: swap the factory without importing torch (tests only).
     override = kwargs.pop("_factory_override", None)
     if override is not None:
