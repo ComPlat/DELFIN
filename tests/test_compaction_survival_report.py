@@ -498,3 +498,101 @@ def test_a_hostile_model_name_cannot_inject_a_line_into_the_table(
     # the first thing on any line of its own.
     assert not any(line.lstrip().startswith("FAKE ROW")
                    for line in out.splitlines()), out
+
+
+# ---------------------------------------------------------------------------
+# the size and file caps are inclusive at the boundary (land-check mutants):
+# a file/set EXACTLY at the cap is still read, and the cap stops at the
+# _MAX_FILES-th file, never one early or one late.
+# ---------------------------------------------------------------------------
+
+def test_a_compaction_file_exactly_at_the_size_cap_is_read(
+        tmp_path, capsys, monkeypatch):
+    """The cap check is ``size > _MAX_FILE_BYTES``: a file of exactly that
+    size is read, not skipped (kills swap_operator ``>`` -> ``>=`` at line 76)."""
+    from delfin.agent import compaction_report as cr
+    logs = _write_logs(tmp_path, [_record(lost={})])
+    log_file = logs / "s1.jsonl"
+    monkeypatch.setattr(cr, "_MAX_FILE_BYTES", log_file.stat().st_size)
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--json")
+    assert data["logs"]["records"] == 1
+    assert data["logs"]["files"] == 1
+    assert data["logs"]["skipped"] == []
+
+
+def test_the_file_cap_reads_exactly_cap_files_and_names_the_rest(
+        tmp_path, capsys, monkeypatch):
+    """_MAX_FILES=2 with 3 files reads 2 and skips the third.
+
+    Kills both mutants at the cap line: ``>=`` -> ``>`` would read all 3
+    (stopping only past the cap) and the negated condition would stop after
+    1 file.
+    """
+    from delfin.agent import compaction_report as cr
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for name in ("a.jsonl", "b.jsonl", "c.jsonl"):
+        (logs / name).write_text(
+            json.dumps(_record(session=name[:-6], ts=1.0, lost={})) + "\n",
+            encoding="utf-8")
+    monkeypatch.setattr(cr, "_MAX_FILES", 2)
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--json")
+    assert data["logs"]["files"] == 2
+    assert data["logs"]["records"] == 2
+    assert "further files over the file cap" in data["logs"]["skipped"]
+
+
+def test_an_event_log_exactly_at_the_size_cap_is_read(
+        tmp_path, capsys, monkeypatch):
+    """The event-store cap is ``size > _MAX_FILE_BYTES`` (kills the
+    swap_operator ``>`` -> ``>=`` at line 202).
+
+    A session event log of EXACTLY the cap keeps its ``session.info`` model,
+    so the overflow table is keyed by that model and not by ``(unknown)``.
+    """
+    from delfin.agent import compaction_report as cr
+    logs = _write_logs(tmp_path, [_record(session="ev1", lost={})])
+    sess = tmp_path / "svc"
+    sess.mkdir()
+    events = [
+        {"type": "session.info", "session": "ev1", "seq": 0,
+         "model": "claude-sonnet-4-5"},
+        {"type": "turn.started", "turnId": "t1", "seq": 1},
+        {"type": "turn.ended", "turnId": "t1", "seq": 2,
+         "error": "context_overflow: prompt is too long"},
+    ]
+    ev_file = sess / "ev1.jsonl"
+    ev_file.write_text("".join(json.dumps(e) + "\n" for e in events),
+                       encoding="utf-8")
+    monkeypatch.setattr(cr, "_MAX_FILE_BYTES", ev_file.stat().st_size)
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--sessions", str(sess), "--json")
+    ov = data["overflow"]
+    assert "claude-sonnet-4-5" in ov["per_model"], ov["per_model"]
+    assert "(unknown)" not in ov["per_model"]
+    assert ov["context_overflow"] == 1
+
+
+def test_n_lost_integer_beats_a_truncated_lost_name_list(tmp_path, capsys):
+    """When ``n_lost`` IS an int it is used, even if ``lost`` names are short.
+
+    The writer truncates ``lost`` at ten names, so a record with n_lost=12
+    and two names must report 12, not 2.  Kills the negated
+    ``isinstance(nl, int)`` condition at line 157 (which would overwrite the
+    integer with the name count).
+    """
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rec = {
+        "ts": 1.0, "session": "s1", "kind": "summary",
+        "tokens_before": 1000,
+        "lost": {"tests": {"total": 20, "n_lost": 12,
+                           "lost": ["a", "b"]}},
+    }
+    (logs / "s1.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    data = _report_json(capsys, "compaction", "report", "--logs", str(logs),
+                        "--json")
+    assert data["loss"]["machine"]["tests"]["n_lost"] == 12
+    assert data["loss"]["machine"]["tests"]["total"] == 20
