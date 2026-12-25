@@ -917,7 +917,13 @@ def _write_mlips_input(keywords, elements, coordinates, charge, mult,
     %pal/%goat/%neb/%irc blocks and the *xyzfile rewrite; the %geom inhess
     block is appended after it.  With ``ncores=1`` and no blocks the
     fallback writes no ``%pal`` and the bytes of the earlier builder.
+
+    ``work_dir`` is created first, for both writers: the fallback always
+    made it, while OPI's ``Calculator`` refuses a folder that does not
+    exist yet ("working_dir ... is not a directory"), so the same call
+    failed only on a host where OPI is installed.
     """
+    Path(work_dir).mkdir(parents=True, exist_ok=True)
     try:
         out_path = _build_with_opi(
             keywords, elements, coordinates, charge, mult, progext,
