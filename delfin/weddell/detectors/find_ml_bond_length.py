@@ -121,6 +121,22 @@ _TOL_SIGMA_LONG = 0.30
 _TOL_ME_SHORT = 0.18
 _TOL_ME_LONG = 0.25
 
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_TOL_SIGMA_SHORT = _ct_table("find_ml_bond_length._TOL_SIGMA_SHORT", _TOL_SIGMA_SHORT,
+                             generator=None, source="CSD-legacy",
+                             what="sigma M-L short-side tolerance (A)")
+_TOL_SIGMA_LONG = _ct_table("find_ml_bond_length._TOL_SIGMA_LONG", _TOL_SIGMA_LONG,
+                            generator=None, source="CSD-legacy",
+                            what="sigma M-L long-side tolerance (A)")
+_TOL_ME_SHORT = _ct_table("find_ml_bond_length._TOL_ME_SHORT", _TOL_ME_SHORT,
+                          generator=None, source="CSD-legacy",
+                                    what="terminal M=E short-side tolerance (A)")
+_TOL_ME_LONG = _ct_table("find_ml_bond_length._TOL_ME_LONG", _TOL_ME_LONG,
+                         generator=None, source="CSD-legacy",
+                                      what="terminal M=E long-side tolerance (A)")
+
 
 def _tol_pair(kind):
     """(short_tol, long_tol) in A for this bond kind.  Default = the shipped symmetric value on both
@@ -134,6 +150,9 @@ def _tol_pair(kind):
 # than the crystal path: the prior is a coarse chemistry envelope, only meant to catch GROSS errors
 # (a collapsed 1.2 A halide, a 3.2 A over-stretch) + keep the no-crystal build inside real chemistry.
 _PRIOR_PAD = 0.10
+_PRIOR_PAD = _ct_table("find_ml_bond_length._PRIOR_PAD", _PRIOR_PAD,
+                       generator=None, source="CSD-legacy",
+                       what="prior band half-width beyond the calibrated [lo, hi] (A)")
 
 # Electronic-whitelist suppression CAP (A): the most a J-T-axial / trans-influence bond may exceed the
 # already-p99.9-wide prior band and STILL be plausibly the electronic geometry rather than a defect.
@@ -141,6 +160,9 @@ _PRIOR_PAD = 0.10
 # bond built MORE than this beyond the band is a genuine over-stretch (near-decoordination) and MUST
 # still fire -- the whitelist suppresses modest legitimate elongation, never gross breakage.
 _WL_MAX_BEYOND = 0.45
+_WL_MAX_BEYOND = _ct_table("find_ml_bond_length._WL_MAX_BEYOND", _WL_MAX_BEYOND,
+                           generator=None, source="CSD-legacy",
+                           what="whitelist suppression cap beyond the prior band (A)")
 
 # NOT-COORDINATED cut (dimensionless, x the Cordero covalent-radii sum).  When the CRYSTAL places a
 # SMILES M-L donor beyond this multiple of (r_metal + r_donor), the crystal does NOT coordinate that
@@ -155,6 +177,9 @@ _WL_MAX_BEYOND = 0.45
 # the genuine decoordination is caught.  (Kept UNDER _bond_ceiling's 1.45 so a flagged bond is still
 # in the crystal reference; a mapping beyond 1.45 is dropped upstream as automorphism garbage, not here.)
 _NOT_COORD_FACTOR = 1.40
+_NOT_COORD_FACTOR = _ct_table("find_ml_bond_length._NOT_COORD_FACTOR", _NOT_COORD_FACTOR,
+                              generator=None, source="CSD-legacy",
+                              what="not-coordinated cut, x the Cordero covalent-radii sum")
 
 # SURPLUS gap (A) -- the SECOND, coordination-context condition for "not coordinated" (the ratio cut
 # alone cannot tell a genuine surplus donor from a Jahn-Teller / apical WEAK bond: the Sc-N 3.40 is

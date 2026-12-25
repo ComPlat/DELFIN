@@ -159,12 +159,18 @@ class LocalJobBackend(JobBackend):
         """
         return any(job.get('status') == 'RUNNING' for job in (jobs or ()))
 
-    def _job_has_active_processes(self, job, process_table=None):
-        """Detect live descendants or subprocesses that still belong to a job."""
-        job_dir = str(job.get('job_dir') or '').strip()
-        if not job_dir:
+    def _job_has_active_processes(self, job, process_table=None,
+                                  trust_stored_numbers=True):
+        """Detect live descendants or subprocesses that still belong to a job.
+
+        Two witnesses: the stored pid/pgid still holding a process, or the
+        directory evidence (:meth:`_job_process_evidence`), which does not
+        depend on a stored number. ``trust_stored_numbers=False`` drops the
+        first witness — the caller's identity check found the number
+        doubtful, and a stranger holding it is not the job.
+        """
+        if not str(job.get('job_dir') or '').strip():
             return False
-        job_dir_prefix = job_dir.rstrip(os.sep) + os.sep
 
         try:
             wrapper_pid = int(job.get('pid')) if job.get('pid') is not None else None
@@ -174,6 +180,8 @@ class LocalJobBackend(JobBackend):
             wrapper_pgid = int(job.get('pgid')) if job.get('pgid') is not None else None
         except (TypeError, ValueError):
             wrapper_pgid = None
+        if not trust_stored_numbers:
+            wrapper_pid = wrapper_pgid = None
 
         current_pid = os.getpid()
         if process_table is None:
@@ -185,31 +193,88 @@ class LocalJobBackend(JobBackend):
                 return True
             if wrapper_pgid is not None and proc_pgid == wrapper_pgid:
                 return True
+        return bool(self._job_process_evidence(job, process_table=process_table))
+
+    def _job_process_evidence(self, job, process_table=None):
+        """Processes whose link to *job* is the job directory itself: a cwd
+        inside it, or its name in the command line. Returns (pid, pgid)
+        pairs. This witness does not depend on a stored number, so it is
+        what remains after a restart handed the job's number to a stranger.
+        """
+        job_dir = str(job.get('job_dir') or '').strip()
+        if not job_dir:
+            return []
+        job_dir_prefix = job_dir.rstrip(os.sep) + os.sep
+
+        current_pid = os.getpid()
+        if process_table is None:
+            process_table = self._list_processes()
+        found = []
+        for proc_pid, _proc_pgid, args, cwd in process_table:
+            if proc_pid == current_pid:
+                continue
             if job_dir in args:
-                return True
-            if cwd and (cwd == job_dir or cwd.startswith(job_dir_prefix)):
-                return True
-        return False
+                found.append((proc_pid, _proc_pgid))
+            elif cwd and (cwd == job_dir or cwd.startswith(job_dir_prefix)):
+                found.append((proc_pid, _proc_pgid))
+        return found
+
+    @staticmethod
+    def _record_epoch(job):
+        """The record's launch moment as seconds since the epoch, or None.
+
+        ``start_time`` is written with ``datetime.now().isoformat()`` at
+        launch. ``proc_identity.not_the_process`` compares a wall-clock
+        launch with the process's own start when no fingerprint was
+        recorded — which is every record written before this existed.
+        """
+        raw = str(job.get('start_time') or '')
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _carries_job_id(pid, job_id) -> bool:
+        """Whether process *pid* runs with ``DELFIN_JOB_ID=<job_id>`` in its
+        environment. False when that cannot be read."""
+        try:
+            env = Path(f'/proc/{int(pid)}/environ').read_bytes()
+        except (OSError, ValueError):
+            return False
+        return f'DELFIN_JOB_ID={job_id}'.encode() in env.split(b'\0')
 
     def _update_job_status(self, job, process_table=None):
         if job['status'] not in ('RUNNING',):
             return job
         pid = job.get('pid')
+        doubt = ""
         if pid is not None:
             try:
                 wpid, _ = os.waitpid(pid, os.WNOHANG)
                 if wpid == 0:
                     return job
             except ChildProcessError:
-                try:
-                    os.kill(pid, 0)
-                    return job
-                except ProcessLookupError:
-                    pass
-                except PermissionError:
+                # The dashboard is not this job's parent any more (after a
+                # restart it never was): ask the ONE reader of a process's
+                # identity whether the number still names the job, with the
+                # fingerprint recorded beside it at launch. A plain
+                # kill(pid, 0) says only that the number is taken — after a
+                # reboot it may be taken by a stranger. Doubt here does not
+                # end the job: the directory evidence below still gets to
+                # keep it RUNNING on a witness that is not the number.
+                from delfin.agent import proc_identity
+                doubt = proc_identity.not_the_process(
+                    pid, str(job.get('proc_start') or ''),
+                    started=self._record_epoch(job))
+                if not doubt:
                     return job
 
-        if self._job_has_active_processes(job, process_table=process_table):
+        if self._job_has_active_processes(
+                job, process_table=process_table,
+                trust_stored_numbers=not doubt):
             return job
 
         job_dir = job.get('job_dir', '')
@@ -344,6 +409,11 @@ class LocalJobBackend(JobBackend):
             )
             job['pid'] = proc.pid
             job['pgid'] = os.getpgid(proc.pid)
+            # The fingerprint of THIS life of the number, read from the owner
+            # beside the launch: a later status check or cancel asks it before
+            # believing the number (or signalling it) is still the job.
+            from delfin.agent import proc_identity
+            job['proc_start'] = proc_identity.process_start(proc.pid)
             job['status'] = 'RUNNING'
             job['start_time'] = datetime.now().isoformat()
             job['log_file'] = str(log_file)
@@ -595,20 +665,68 @@ class LocalJobBackend(JobBackend):
                         return False, f'Job {job_id} is not running (status: {job["status"]})'
                     pgid = job.get('pgid')
                     pid = job.get('pid')
+                    # A signal cannot be taken back. The stored number gets
+                    # one only when the ONE reader of a process's identity
+                    # can vouch that it is still the job the record names
+                    # (same fingerprint, or a start time the record
+                    # encloses) — the same guard swarm/wave.py runs before
+                    # stopping a member. After a dashboard restart the
+                    # number may belong to an unrelated process of this
+                    # user, and killpg would end its work instead.
+                    from delfin.agent import proc_identity
+                    doubt = proc_identity.not_the_process(
+                        pid, str(job.get('proc_start') or ''),
+                        started=self._record_epoch(job))
                     try:
-                        if pgid:
-                            os.killpg(pgid, signal.SIGTERM)
-                        elif pid:
-                            os.kill(pid, signal.SIGTERM)
+                        own_pgid = int(pgid) if pgid else 0
+                    except (TypeError, ValueError):
+                        own_pgid = 0
+                    if own_pgid == os.getpgrp():
+                        own_pgid = 0              # never the dashboard's own group
+                    if not doubt:
+                        # SIGTERM only, as before: the wrapper's local_runner
+                        # forwards it to the job's own session and escalates
+                        # to SIGKILL after its own grace. A KILL here would
+                        # end the runner mid-handler and orphan that child.
+                        try:
+                            if own_pgid > 1:
+                                os.killpg(own_pgid, signal.SIGTERM)
+                            elif pid:
+                                os.kill(pid, signal.SIGTERM)
+                            job['status'] = 'CANCELLED'
+                            self._save_jobs(data)
+                            return True, f'Job {job_id} cancelled'
+                        except ProcessLookupError:
+                            job['status'] = 'CANCELLED'
+                            self._save_jobs(data)
+                            return True, f'Job {job_id} already finished, marked cancelled'
+                        except Exception as e:
+                            return False, f'Error cancelling job {job_id}: {e}'
+                    # The number is doubtful. Its group still gets the
+                    # SIGTERM when a process inside that very group runs
+                    # under the job directory AND carries this job's
+                    # DELFIN_JOB_ID (set by _start_job, inherited by the
+                    # whole job) -- witnesses a reused number does not
+                    # bring. Nothing else is signalled: a process whose
+                    # only link is the directory (a person's shell or
+                    # editor in the calc folder) is not the job's to end.
+                    if own_pgid > 1 and any(
+                            holder_pgid == own_pgid
+                            and self._carries_job_id(holder, job_id)
+                            for holder, holder_pgid
+                            in self._job_process_evidence(job)):
+                        try:
+                            os.killpg(own_pgid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
                         job['status'] = 'CANCELLED'
                         self._save_jobs(data)
                         return True, f'Job {job_id} cancelled'
-                    except ProcessLookupError:
-                        job['status'] = 'CANCELLED'
-                        self._save_jobs(data)
-                        return True, f'Job {job_id} already finished, marked cancelled'
-                    except Exception as e:
-                        return False, f'Error cancelling job {job_id}: {e}'
+                    job['status'] = 'CANCELLED'
+                    self._save_jobs(data)
+                    return True, (
+                        f'Job {job_id} ended without a signal: '
+                        f'its record was stale ({doubt})')
             return False, f'Job {job_id} not found'
 
     def get_pending_start_times(self):
