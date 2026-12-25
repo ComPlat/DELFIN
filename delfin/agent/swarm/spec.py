@@ -44,6 +44,8 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/watcher_floor.py",
     "delfin/agent/shell_sandbox.py",
     "delfin/agent/engine.py",
+    # The parts moved out of engine.py (answer checks, tool-result ledgers).
+    "delfin/agent/engine_parts/**",
     "delfin/agent/kit_settings.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/terminal_confirm.py",
