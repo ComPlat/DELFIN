@@ -1,7 +1,8 @@
 """Preflight check of a third-party MCP package before it is spawned.
 
 DELFIN can launch MCP servers shipped as packages on a public registry
-(``npx <pkg>`` / ``uvx <pkg>`` / ``pipx run <pkg>``). Until this module
+(``npx``/``bunx``/``uvx <pkg>``, ``pipx run``/``npm exec``/``pnpm
+dlx``/``yarn dlx <pkg>``, also behind ``env`` or ``sh -c``). Until this module
 nothing asked, before the spawn, whether that exact release is known to
 be malicious or vulnerable. This module asks, over the public OSV API
 (https://api.osv.dev, ``POST /v1/query`` by ecosystem, package name and
@@ -114,28 +115,76 @@ OUTAGE_RETRY_S = 60.0
 #: another version is discarded, not interpreted.
 CACHE_SCHEMA = 1
 
-#: The package runners this check knows, with the ecosystem their names
-#: resolve in and the flags that CARRY the package (their value is the
-#: package: ``npx -p <pkg> <cmd>``, ``uvx --from <pkg> <exe>``).
-_RUNNERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("npm", ("npx",), ("-p", "--package")),
-    ("PyPI", ("uvx",), ("--from", "-p", "--package")),
-    ("PyPI", ("pipx",), ("--from",)),
-)
-#: Two-token runner forms: ``pipx run <pkg>``.
-_RUN_SUBCOMMANDS = frozenset({"run", "add"})
-#: Flags that take a separate value the scanner must skip past.
-_SKIP_VALUE_FLAGS = frozenset({"-c", "--with", "--node-options"})
-
 #: Exact version: semver (optionally with prerelease/build), a PEP 440
 #: release, or a bare four-part number. No comparators, wildcards or
 #: ORs — those name a MOVING set, which is the definition of unpinned.
 import re as _re
+import shlex as _shlex
 _EXACT_VERSION_RE = _re.compile(
     r"^\d+(\.\d+){1,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 #: A git-style commit digest used as a package version (npm resolves
 #: ``name@<sha>`` through a repo-backed dependency).
 _DIGEST_RE = _re.compile(r"^[0-9a-f]{12,64}$", _re.IGNORECASE)
+
+#: The package runners this check knows, with the ecosystem their names
+#: resolve in and the flags that CARRY the package (their value is the
+#: package: ``npx -p <pkg> <cmd>``, ``uvx --from <pkg> <exe>``).
+#: ``bunx`` and ``pnpx`` take ``npx``'s grammar.
+_RUNNERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("npm", ("npx", "bunx", "pnpx"), ("-p", "--package")),
+    ("PyPI", ("uvx",), ("--from", "--package")),
+)
+#: Runners that fetch a package only through a subcommand
+#: (``pipx run``, ``npm exec``/``npm x``, ``pnpm dlx``, ``yarn dlx``,
+#: ``bun x``, ``uv tool run``): name -> (ecosystem, carry flags, the
+#: subcommand word sequences). Anything else these programs do (``npm
+#: start``, ``pipx install``) names no registry package for this check.
+_SUBCOMMAND_RUNNERS: dict[str, tuple[str, tuple[str, ...],
+                                     tuple[tuple[str, ...], ...]]] = {
+    "pipx": ("PyPI", ("--from",), (("run",), ("add",))),
+    "npm": ("npm", ("-p", "--package"), (("exec",), ("x",))),
+    "pnpm": ("npm", ("--package",), (("dlx",),)),
+    "yarn": ("npm", ("-p", "--package"), (("dlx",),)),
+    "bun": ("npm", ("-p", "--package"), (("x",),)),
+    "uv": ("PyPI", ("--from",), (("tool", "run"),)),
+}
+#: Flags that take a separate value the scanner must skip past, per
+#: ecosystem (``uvx -p`` is ``--python``, not a package).
+_SKIP_VALUE_FLAGS = {
+    "npm": frozenset({"--node-options", "--cache", "--prefix"}),
+    "PyPI": frozenset({"-p", "--python", "--cache-dir", "-c",
+                      "--constraints"}),
+}
+#: npm-family flags whose value is a SHELL command run beside the
+#: package (``npx -c '<cmd>'``): a command line this parser does not see.
+_CALL_FLAGS = frozenset({"-c", "--call"})
+#: Flags that point the runner at another registry or index: the bytes
+#: fetched are then not the ones OSV and the registry dates speak about.
+_REGISTRY_FLAGS = frozenset({
+    "--registry", "--userconfig", "--index", "--index-url",
+    "--default-index", "--extra-index-url", "--find-links", "--pip-args"})
+#: Environment assignments with the same effect
+#: (``env npm_config_registry=... npx pkg``).
+_REGISTRY_ENV_RE = _re.compile(
+    r"^(npm_config_|yarn_|bun_config_|uv_|pip_|pipx_)\w*"
+    r"(registry|index|find_links|userconfig)", _re.IGNORECASE)
+#: POSIX shells whose ``-c`` string is unwrapped when it is ONE plain
+#: command; any other ``-c`` string is a launch this check cannot read.
+_POSIX_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash",
+                           "mksh"})
+#: Shells whose command language this parser does not read at all.
+_OTHER_SHELLS = frozenset({"cmd", "powershell", "pwsh", "fish", "csh",
+                           "tcsh", "nu"})
+#: Characters that make a ``-c`` string more than one plain command
+#: (separators, pipes, redirections, substitutions, expansions, globs,
+#: comments, newlines). Present anywhere -> unreadable, never "no package".
+_SHELL_META = frozenset(";&|<>()$`\n\r*?[]{}#")
+#: ``env`` options taking a separate value, and those taking none.
+_ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir"})
+_ENV_FLAG_OPTS = frozenset({"-", "-i", "--ignore-environment", "-0",
+                            "--null", "-v", "--debug"})
+#: Wrappers nested deeper than this are not unwrapped further.
+_MAX_UNWRAP = 4
 
 
 def _now() -> float:
@@ -239,6 +288,9 @@ class PackageRef:
     ecosystem: str
     name: str
     version: str = ""
+    #: Non-empty when the launch line goes through a wrapper or a form
+    #: ``package_ref`` cannot see through: why. Never "not a package".
+    unresolved: str = ""
 
     @property
     def coords(self) -> str:
@@ -264,51 +316,224 @@ class PackageRef:
 
 
 def package_ref(command: str, args: list[str]) -> Optional[PackageRef]:
-    """The registry package a ``npx``/``uvx``/``pipx run`` launch names.
+    """The registry package a launch line names.
+
+    Recognised: ``npx``/``bunx``/``pnpx``/``uvx``, the subcommand
+    runners (``pipx run``, ``npm exec``/``npm x``, ``pnpm dlx``, ``yarn
+    dlx``, ``bun x``, ``uv tool run``), each by any path and Windows
+    suffix, behind ``env`` and behind a POSIX shell's ``-c`` string that
+    is ONE plain command (both unwrapped, nested up to ``_MAX_UNWRAP``).
 
     None says "this launch names no public-registry package": a built-in
     (``python -m delfin.ops_server``), a local script, an arbitrary
     command. There are no coordinates to ask OSV about, and the caller
     proceeds — the check speaks about packages, not about commands.
+
+    A launch this parser cannot see through is NEVER None: a compound
+    or expanding shell string, another shell's command language, an
+    unknown wrapper around a runner, several packages, a redirected
+    registry. It comes back as a ``PackageRef`` whose ``unresolved``
+    says why, which ``decide`` refuses (warns about, in warn mode).
     """
-    base = os.path.basename(str(command or "")).strip().lower()
-    base = _re.sub(r"\.(cmd|exe|bat)$", "", base)    # Windows: npx.cmd
-    runner = None
+    return _launch_ref(str(command or ""), [str(a) for a in (args or [])], 0)
+
+
+def _base(word: str) -> str:
+    """A program's name as the OS resolves it: any directory (``/`` or
+    ``\\``), any Windows suffix and the npm CLI's ``-cli.js`` script
+    spelling removed, lower-cased."""
+    name = _re.split(r"[/\\]", str(word or ""))[-1].strip().lower()
+    name = _re.sub(r"\.(cmd|exe|bat|ps1|js|cjs|mjs)$", "", name)
+    return {"npx-cli": "npx", "npm-cli": "npm"}.get(name, name)
+
+
+def _unresolved(what: str, why: str) -> PackageRef:
+    return PackageRef(ecosystem="launcher", name=what or "?", unresolved=why)
+
+
+def _launch_ref(command: str, tokens: list[str],
+                depth: int) -> Optional[PackageRef]:
+    """``package_ref`` for one (possibly nested) launch line."""
+    base = _base(command)
+    if depth > _MAX_UNWRAP:
+        return _unresolved(base, f"wrappers nested deeper than {_MAX_UNWRAP}")
     for ecosystem, names, carry_flags in _RUNNERS:
         if base in names:
-            runner = (ecosystem, carry_flags)
-            break
-    if runner is None:
-        return None
-    ecosystem, carry_flags = runner
-    tokens = [str(a) for a in (args or [])]
-    idx = 0
-    if base == "pipx":
-        # pipx run <pkg> — skip option tokens, then the subcommand.
-        while idx < len(tokens) and tokens[idx].startswith("-"):
-            idx += 1
-        if idx < len(tokens) and tokens[idx].lower() in _RUN_SUBCOMMANDS:
-            idx += 1
-        else:
-            return None
+            return _runner_ref(base, ecosystem, carry_flags, tokens, 0)
+    if base in _SUBCOMMAND_RUNNERS:
+        return _subcommand_ref(base, tokens)
+    if base == "env":
+        return _env_ref(tokens, depth)
+    if base in _POSIX_SHELLS:
+        return _shell_ref(base, tokens, depth)
+    if base in _OTHER_SHELLS and tokens:
+        return _unresolved(base, f"a {base} command line, which this "
+                                 "check does not parse")
+    if _names_a_runner(tokens):
+        return _unresolved(base, f"an unknown wrapper '{base}' around a "
+                                 "package runner")
+    return None
+
+
+def _runner_ref(base: str, ecosystem: str, carry_flags: tuple[str, ...],
+                tokens: list[str], idx: int) -> Optional[PackageRef]:
+    """The package of a runner line from ``tokens[idx:]``.
+
+    Every carried package is collected (``-p a -p b``, ``--with x``);
+    without a carrier the first positional is the package, with one it
+    is the command. More than one package is unresolved: one verdict
+    cannot speak for several releases.
+    """
+    carried: list[str] = []
+    positional = ""
+    skip = _SKIP_VALUE_FLAGS.get(ecosystem, frozenset())
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok.startswith("-"):
-            # ``--package=X`` / ``--from=X`` / ``-p=X`` name the package in
-            # one token, as the runners accept: the value after the first
-            # ``=`` (a PEP 440 ``pkg==1.2.3`` keeps its own ``==``).
-            flag, eq, value = tok.partition("=")
-            if eq and flag in carry_flags:
-                return _parse_pkg_token(ecosystem, value)
-            if tok in carry_flags and idx + 1 < len(tokens):
-                return _parse_pkg_token(ecosystem, tokens[idx + 1])
-            if tok in _SKIP_VALUE_FLAGS:
-                idx += 2
-            else:
+        if tok == "--":
+            positional = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+            break
+        if not tok.startswith("-"):
+            positional = tok
+            break
+        # ``--package=X`` / ``--from=X`` name the package in one token,
+        # as the runners accept: the value after the first ``=`` (a PEP
+        # 440 ``pkg==1.2.3`` keeps its own ``==``).
+        flag, eq, value = tok.partition("=")
+        has_next = idx + 1 < len(tokens)
+        if flag in _REGISTRY_FLAGS:
+            return _unresolved(base, f"'{flag}' points the runner at "
+                                     "another registry")
+        if ecosystem == "npm" and flag in _CALL_FLAGS:
+            return _unresolved(base, f"'{flag}' runs a shell command "
+                                     "beside the package")
+        if ecosystem == "PyPI" and flag.startswith("--with"):
+            return _unresolved(base, f"'{flag}' adds packages to the run")
+        if flag in carry_flags:
+            if eq:
+                carried.append(value)
+            elif has_next:
+                carried.append(tokens[idx + 1])
                 idx += 1
-            continue
-        return _parse_pkg_token(ecosystem, tok)
+        elif not eq and tok in skip:
+            idx += 1
+        idx += 1
+    names = [c for c in carried if c.strip()] or (
+        [positional] if positional else [])
+    if len(set(names)) > 1:
+        return _unresolved(base, "the launch names several packages "
+                                 f"({', '.join(sorted(set(names)))})")
+    return _parse_pkg_token(ecosystem, names[0]) if names else None
+
+
+def _subcommand_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
+    """``npm exec``, ``pnpm dlx``, ``pipx run`` ... — the package after
+    the subcommand, carriers before it included (``pnpm --package=x
+    dlx``). A subcommand only reachable past a positional this parser
+    cannot place (``npm --prefix /x exec``: option value or not?) is
+    unresolved rather than read as some other subcommand."""
+    ecosystem, carry_flags, subcommands = _SUBCOMMAND_RUNNERS[base]
+    idx = 0
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        idx += 1
+    for seq in subcommands:
+        if [t.lower() for t in tokens[idx:idx + len(seq)]] == list(seq):
+            return _runner_ref(base, ecosystem, carry_flags,
+                               tokens[:idx] + tokens[idx + len(seq):], 0)
+    firsts = {seq[0] for seq in subcommands}
+    if any(t.lower() in firsts for t in tokens[idx + 1:]):
+        return _unresolved(base, "a package subcommand after a word this "
+                                 "check cannot place")
     return None
+
+
+def _env_ref(tokens: list[str], depth: int) -> Optional[PackageRef]:
+    """``env [opts] [NAME=VALUE]... cmd args``: the launch of ``cmd``."""
+    idx = 0
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        tok = tokens[idx]
+        if tok == "--":
+            idx += 1
+            break
+        flag = tok.partition("=")[0]
+        if tok in _ENV_VALUE_OPTS:
+            idx += 2
+            continue
+        if flag in _ENV_VALUE_OPTS or tok in _ENV_FLAG_OPTS:
+            idx += 1
+            continue
+        return _unresolved("env", f"the env option '{flag}' is not read "
+                                  "by this check")
+    return _after_assignments("env", tokens[idx:], depth)
+
+
+def _after_assignments(base: str, words: list[str],
+                       depth: int) -> Optional[PackageRef]:
+    """Skip leading ``NAME=VALUE`` words and launch the rest; a registry
+    redirect among them is unresolved."""
+    idx = 0
+    while idx < len(words) and _re.match(r"^[A-Za-z_]\w*=", words[idx]):
+        name = words[idx].partition("=")[0]
+        if _REGISTRY_ENV_RE.match(name):
+            return _unresolved(base, f"'{name}' points the runner at "
+                                     "another registry")
+        idx += 1
+    if idx >= len(words):
+        return None
+    return _launch_ref(words[idx], words[idx + 1:], depth + 1)
+
+
+def _shell_ref(base: str, tokens: list[str],
+               depth: int) -> Optional[PackageRef]:
+    """``sh [opts] -c '<one plain command>'``: the launch of that command.
+
+    Any other ``-c`` string (see ``_SHELL_META``) is unresolved. A shell
+    running a script file is a local script, like ``./run.sh``."""
+    idx = 0
+    has_c = False
+    while idx < len(tokens) and tokens[idx][:1] in ("-", "+"):
+        tok = tokens[idx]
+        if tok in ("-o", "+o", "--rcfile", "--init-file"):
+            idx += 1
+        elif not tok.startswith("--") and "c" in tok[1:]:
+            has_c = True
+        idx += 1
+    if not has_c or idx >= len(tokens):
+        return (_unresolved(base, "a shell running a package runner")
+                if _names_a_runner(tokens) else None)
+    text = tokens[idx]
+    if any(ch in _SHELL_META for ch in text):
+        return _unresolved(base, "a shell string that is more than one "
+                                 "plain command")
+    try:
+        words = _shlex.split(text)
+    except ValueError:
+        return _unresolved(base, "a shell string with unbalanced quotes")
+    if words and words[0] == "exec" and len(words) > 1 \
+            and not words[1].startswith("-"):
+        words = words[1:]
+    return _after_assignments(base, words, depth)
+
+
+def _names_a_runner(tokens: list[str]) -> bool:
+    """Does any word of these tokens start a package runner or a shell
+    string? The test that keeps an unknown wrapper (``nice npx pkg``,
+    ``script -c 'npx pkg'``) from reading as "no package"."""
+    words = [w for t in tokens
+             for w in _re.split(r"[\s;&|()<>`'\"=$]+", t) if w]
+    one_word = {n for _, names, _ in _RUNNERS for n in names}
+    for i, word in enumerate(words):
+        base, rest = _base(word), [w.lower() for w in words[i + 1:]]
+        if base in one_word:
+            return True
+        if base in _SUBCOMMAND_RUNNERS:
+            for seq in _SUBCOMMAND_RUNNERS[base][2]:
+                if (rest[:1] == [seq[0]] if seq[0] == "x"
+                        else seq[0] in rest):
+                    return True
+        if (base in _POSIX_SHELLS | _OTHER_SHELLS and rest
+                and rest[0][:1] in ("-", "/") and "c" in rest[0][1:]):
+            return True
+    return False
 
 
 def _parse_pkg_token(ecosystem: str, tok: str) -> Optional[PackageRef]:
@@ -347,7 +572,7 @@ class Preflight:
     allow: bool
     #: "clean" | "malicious" | "advisory" | "too_new" | "no_version" |
     #: "unprovable" | "outage" | "allowed_by_person" | "disabled" |
-    #: "not_a_package"
+    #: "not_a_package" | "unresolved_launcher"
     kind: str = ""
     reason: str = ""
     advisory_ids: list[str] = field(default_factory=list)
@@ -377,6 +602,13 @@ def decide(package: Optional[PackageRef], *, now: float | None = None,
         return Preflight(True, kind="disabled")
     if package is None:
         return Preflight(True, kind="not_a_package")
+    if package.unresolved:
+        return _refuse(package, "unresolved_launcher",
+                       f"MCP launch through '{package.name}' cannot be "
+                       f"read: {package.unresolved}, so the package it "
+                       "starts cannot be checked before spawn. Write it as "
+                       "a plain runner line (npx, uvx, bunx, pnpm dlx, "
+                       "yarn dlx, npm exec, pipx run) naming name@X.Y.Z")
     if _allowed_by_person(package, section):
         return Preflight(
             True, kind="allowed_by_person",
