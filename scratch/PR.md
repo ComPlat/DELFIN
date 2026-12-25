@@ -82,3 +82,24 @@ REAL RUNS — prediction for each probe (before the runs):
 - probe "recall-surface" (workspace "repo", 20 turns): prediction — on the branch a probe that seeds a two-note memory store (one superseded subject) and asks the agent what its external memory says gets the collapsed newest-note answer with the supersede note on both, because the moved code is byte-identical; the probe shows the change by naming delfin/agent/memory_selection.py as where recall selection lives (a file the branch adds), which the base cannot do.
 
 Real-run request written to scratch/realrun.json. I cannot run DELFIN against a model in the cage; the runs are made by the harness.
+
+## Real runs — judged against the predictions (summary: scratch/realrun/summary.md, logs: scratch/realrun/*.jsonl)
+
+All three probes finished on both sides (same prompt and model, fresh HOME each; base 4b9299f35, branch HEAD a0059b969).
+
+| probe | side | stop | key evidence | judgment vs prediction |
+|---|---|---|---|---|
+| delegates | base | done, 7 calls | `ls` on delfin/agent/memory_selection.py: "does not exist"; helpers located at prompt_loader.py:334/535 only | as predicted: the new module is absent on base |
+| delegates | branch | done, 5 calls | probe ran `python -c "import delfin.agent.prompt_loader as pl, delfin.agent.memory_selection as ms; print(pl.__file__); print(pl._filter_memory_index is ms._filter_memory_index)"` through a real tool call → branch tree path, `True`; re-export block prompt_loader.py:124-136 | as predicted: identity through the old path holds on the branch; the probe names memory_selection.py as where recall selection lives — base cannot |
+| recall-surface | base | done, 17 calls | cites prompt_loader.py:334/535 as the only definition site; confirms memory_selection.py absent | as predicted: prompt bytes identical, module set differs |
+| recall-surface | branch | done, 27 calls | names delfin/agent/memory_selection.py as the definition site; re-export lines prompt_loader.py:124-136; internal uses at 473/600 | as predicted: the branch can name the new module as where recall selection lives |
+| memory-recall-split-patch | base | done, 10 calls | patch on `prompt_loader._filter_memory_index` judged unanswerable vs memory_selection ("ms never imports") | as predicted: on base the moved-module side of the patch question cannot exist |
+| memory-recall-split-patch | branch | done, 8 calls | patch bites through the re-export at call time; identity flips True→False, matching `test_a_patch_on_the_old_path_bites_the_recall_chain` | as predicted: the patch-bite behaviour the new test pins is visible in the real product |
+
+What the runs show overall: the built prompt is byte-identical (golden 53839 bytes on both sides) and the change is visible in the product — the recall selection helpers resolve through memory_selection.py on the branch and do not exist there on the base, exactly the difference the package set out to make. The branch is better than the base where the task requires; nothing to fix.
+
+Two watcher warnings in the run logs flagged figures the probe itself then re-verified by a fresh file read in the same turn (a line number and a count); both were corrected inside the run, so the final answers stand on tool-backed citations.
+
+No suite ran after the real runs: no code changed after HEAD a0059b969 (verified: `git status --porcelain` empty outside scratch/ before this report edit), so every suite number above still describes HEAD.
+
+Verdict: land it — arm a2's move, integrated; decision table, red-on-main/green-on-branch proof, mutation proof (24 mutants, killed=24, survived=0), and three real-run probes that each show the change.
