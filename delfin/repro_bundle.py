@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -759,6 +760,16 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
     return report
 
 
+def _open_new(path: Path):
+    """``path`` opened for writing, a link in its place removed first and
+    O_NOFOLLOW kept, so a redirection never writes through a link."""
+    if path.is_symlink():
+        path.unlink()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
 def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
                 plan, scratch: Path, reference: dict, *, announce=None,
                 resolve_program=None) -> None:
@@ -768,7 +779,16 @@ def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
     scratch.mkdir(parents=True, exist_ok=True)
     for row in inputs:
         src = root / row["path"]
-        shutil.copy2(src, scratch / src.name)
+        dst = scratch / src.name
+        # A --work-dir may hold a link of the same name: removed, never
+        # followed. The copy is 0600: no bundle file is executable, so an
+        # input naming ``./evil.sh`` finds nothing to run.
+        if dst.is_symlink() or dst.exists():
+            dst.unlink()
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as fh, open(src, "rb") as sf:
+            shutil.copyfileobj(sf, fh)
 
     # A work-dir the operator passed can hold a STALE copy of a claimed
     # output from an earlier run: a command that writes nothing would be
@@ -777,7 +797,7 @@ def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
     # from what this run wrote.
     for row in outputs:
         stale = scratch / Path(row["path"]).name
-        if stale.is_file() or stale.is_symlink():
+        if stale.is_symlink() or stale.is_file():
             stale.unlink()
 
     try:
@@ -793,12 +813,11 @@ def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
 
     out_f = err_f = None
     try:
-        out_f = (open(scratch / plan.stdout, "w", encoding="utf-8")
-                 if plan.stdout else None)
+        out_f = _open_new(scratch / plan.stdout) if plan.stdout else None
         if plan.stderr == "/dev/null":
             err_target = subprocess.DEVNULL
         elif plan.stderr:
-            err_f = open(scratch / plan.stderr, "w", encoding="utf-8")
+            err_f = _open_new(scratch / plan.stderr)
             err_target = err_f
         else:
             err_target = subprocess.PIPE

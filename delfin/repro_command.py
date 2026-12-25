@@ -7,20 +7,27 @@ plain form a DELFIN run records (``orca input.inp > output.out``,
 ``xtb mol.xyz --sp > out.log``) and runs it as the calculation policy runs
 any calculation on this host:
 
-* the program is one of the local calculation programs (xtb, crest,
-  orca), named bare and resolved to the INSTALLED file by
+* the program is xtb or orca, named bare and resolved to the INSTALLED
+  file by
   ``calc_policy.trusted_program``. A file of that name inside the bundle,
   the scratch copy or a temp dir is not the program;
 * the command passes ``calc_policy.judge_command`` on the scratch copy:
   its input exists, its charge and spin fit, and its cores, memory and
   wall time stay inside what this host runs without asking;
 * the words carry no shell syntax at all. A separator, substitution,
-  quote, glob, variable or path outside the scratch directory refuses the
-  whole command, and so does a redirection other than ``> name`` and
-  ``2> name`` (or ``2>/dev/null``);
+  quote, glob or variable refuses the whole command, an argument holding
+  ``/`` or ``..`` anywhere does too, and so does a redirection other than
+  ``> name`` and ``2> name`` (or ``2>/dev/null``);
+* the INPUT cannot start a program or read outside the scratch directory
+  (``calc_policy.input_reaches_out``: xtb's flag allow-list and its
+  ``$external``/``$cmd`` deny, ORCA's ExtOpt/ProgExt/``%include``/path
+  deny). The inputs are copied 0600, so no bundle file is executable;
 * the child gets ``scrub.scrubbed_child_env``, not this process's
   environment, a thread count, a CPU binding on a login node
-  (``calc_policy.bound_argv``) and a wall-time cap.
+  (``calc_policy.bound_argv``) and a wall-time cap, and where the host has
+  Landlock it runs inside the shell cage's Landlock helper
+  (``agent/landlock_exec.py``): writes only in the scratch directory, the
+  home credential locations hidden, no network.
 
 Anything else is refused with the reason, and nothing runs.
 """
@@ -31,9 +38,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-#: The programs a bundle may re-run (``calc_policy.LOCAL_PROGRAMS`` minus
-#: ``delfin``, whose run reads a whole CONTROL tree, not one input).
-RERUN_PROGRAMS = ("xtb", "crest", "orca")
+#: The programs a bundle may re-run: those whose inputs
+#: ``calc_policy.input_reaches_out`` judges (not crest, which takes binary
+#: paths on its command line, nor delfin, which reads a CONTROL tree).
+RERUN_PROGRAMS = ("xtb", "orca")
 
 #: The only assignments a recorded command may lead with.
 _THREAD_ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
@@ -132,9 +140,10 @@ def parse(command) -> Plan:
             continue
         if ">" in w or not _WORD.fullmatch(w):
             raise CommandRefused(f"the word {w!r} is not a plain argument")
-        if w.startswith("/") or ".." in Path(w).parts:
-            raise CommandRefused(f"the argument {w!r} leaves the scratch "
-                                 "directory")
+        if "/" in w or ".." in w:
+            raise CommandRefused(f"the argument {w!r} holds a path "
+                                 "separator or '..'; only names of files "
+                                 "in the scratch directory are re-run")
         plan.args.append(w)
         i += 1
     return plan
@@ -169,10 +178,40 @@ def admit(plan: Plan, scratch: Path, *, untrusted=(),
     if not (verdict.calculation and verdict.admit):
         raise CommandRefused(verdict.reason or
                              "the calculation policy does not admit it")
+    reach = cp.input_reaches_out(plan.program, plan.args, scratch)
+    if reach:
+        raise CommandRefused(reach)
     env = scrubbed_child_env(lambda: str(scratch))
     threads = dict(plan.threads)
     if not threads:
         threads["OMP_NUM_THREADS"] = str(cp.default_threads(kind, env))
     env.update(threads)
     argv = cp.bound_argv([exe, *plan.args], cp.unasked_cpu_set(kind))
-    return argv, env
+    return caged(argv, scratch), env
+
+
+def cage_kind() -> str:
+    """``landlock`` when the shell cage's Landlock helper works here, else
+    ``none`` (the input rules and the scrubbed environment still hold)."""
+    try:
+        from delfin.agent import shell_sandbox
+        return "landlock" if shell_sandbox._landlock_functional() else "none"
+    except Exception:
+        return "none"
+
+
+def caged(argv: list, scratch: Path) -> list:
+    """``argv`` under the Landlock helper: writes only in ``scratch`` (and
+    /dev), the home credential locations hidden, no network. Unchanged
+    where the host has no Landlock."""
+    if cage_kind() != "landlock":
+        return list(argv)
+    import sys
+
+    from delfin.agent import landlock_exec, shell_sandbox
+    root = str(Path(scratch).resolve())
+    out = [sys.executable, "-I", str(Path(landlock_exec.__file__).resolve()),
+           "--write", root, "--tmpdir", root]
+    for h in shell_sandbox._home_secret_paths():
+        out += ["--hide", h]
+    return out + ["--net", "none", "--strict", "0", "--", *argv]

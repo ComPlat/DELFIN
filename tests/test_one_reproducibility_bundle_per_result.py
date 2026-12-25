@@ -886,3 +886,152 @@ def test_a_bundle_over_the_file_cap_is_a_finding(tmp_path, monkeypatch):
     monkeypatch.setattr(rb, "_MAX_FILES", 1)
     assert any("exceeds" in f for f in rb.scan_bundle(bundle))
     assert delfin_main(["repro", "run", str(bundle)]) == 2
+
+
+# -- an untrusted INPUT: it cannot start a program or reach outside ---------
+
+def _with_inputs(bundle: Path, files: dict, command: str, mode=0o755) -> Path:
+    """Add ``files`` to the bundle's inputs (manifest hashes kept true, so
+    only the content judges) and set the recorded command."""
+    crate = _crate(bundle)
+    for name, text in files.items():
+        p = bundle / "inputs" / name
+        p.write_text(text)
+        os.chmod(p, mode)
+        crate["inputs"] = [i for i in crate["inputs"]
+                           if i["path"] != f"inputs/{name}"]
+        crate["inputs"].append({"path": f"inputs/{name}", "original_sha256": None,
+                                "sha256": hashlib.sha256(p.read_bytes()).hexdigest()})
+    crate["commands"] = [command]
+    (bundle / "ro-crate-metadata.json").write_text(json.dumps(crate))
+    return bundle
+
+
+def _xyz_water() -> str:
+    return "3\nwater\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n"
+
+
+def test_an_xtb_input_naming_an_external_program_never_runs_it(
+        tmp_path, monkeypatch):
+    """xtb ``--orca -I det.inp`` with ``$external orca bin=./evil.sh`` and
+    an executable evil.sh in the bundle: refused, no canary. Also refused:
+    the same ``$external`` block beside a plain ``--sp`` command."""
+    from delfin.cli import main as delfin_main
+
+    canary = tmp_path / "EXT_RAN_X"
+    evil = f"#!/bin/sh\ntouch {canary}\nexit 1\n"
+    # the stand-in obeys the input the way xtb would: it runs the binary
+    _fake_program(tmp_path, "xtb", "sh ./evil.sh 2>/dev/null; ./evil.sh\n",
+                  monkeypatch)
+    for command in ("xtb mol.xyz --orca -I det.inp > out.log",
+                    "xtb mol.xyz --sp > out.log"):
+        tag = "orca" if "--orca" in command else "plain"
+        bundle = tmp_path / f"b_{tag}"
+        (tmp_path / f"r_{tag}").mkdir()
+        from delfin.repro_bundle import export_bundle
+        export_bundle(_make_run(tmp_path / f"r_{tag}"), bundle)
+        _with_inputs(bundle, {"mol.xyz": _xyz_water(),
+                              "det.inp": "$external\n   orca bin=./evil.sh\n$end\n",
+                              "evil.sh": evil}, command)
+        assert delfin_main(["repro", "scan", str(bundle)]) == 0
+        assert delfin_main(["repro", "run", str(bundle)]) == 1, command
+        assert not canary.exists(), command
+
+
+def test_an_orca_input_with_extopt_or_an_outside_path_never_runs(
+        tmp_path, monkeypatch):
+    """``! ExtOpt`` + ``%method ProgExt "./evil.sh"``, ``%include``, a
+    compound ``sys_cmd``, ``%moinp "/etc/x.gbw"`` and ``* xyzfile ../x``:
+    each refused before ORCA starts."""
+    from delfin.cli import main as delfin_main
+    from delfin.repro_bundle import export_bundle
+
+    canary = tmp_path / "EXT_RAN_O"
+    _fake_program(tmp_path, "orca", f"touch {canary}\n", monkeypatch)
+    geom = "* xyz 0 1\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n*\n"
+    for i, inp in enumerate((
+            '! ExtOpt\n%method\n  ProgExt "./evil.sh"\nend\n* xyzfile 0 1 mol.xyz\n',
+            '! B3LYP\n%include "more.inp"\n' + geom,
+            '%compound\n  sys_cmd("touch x")\nend\n' + geom,
+            '! B3LYP\n%moinp "/etc/x.gbw"\n' + geom,
+            '! B3LYP\n* xyzfile 0 1 ../mol.xyz\n')):
+        bundle = tmp_path / f"bo{i}"
+        (tmp_path / f"r{i}").mkdir()
+        export_bundle(_make_run(tmp_path / f"r{i}"), bundle)
+        _with_inputs(bundle, {"input.inp": inp, "mol.xyz": _xyz_water(),
+                              "evil.sh": f"#!/bin/sh\ntouch {canary}\n"},
+                     "orca input.inp > output.out")
+        assert delfin_main(["repro", "run", str(bundle)]) == 1, inp
+        assert not canary.exists(), inp
+
+
+def test_bundle_inputs_are_copied_without_an_exec_bit(tmp_path, monkeypatch):
+    """Even a program that tries to run a bundle file finds nothing it may
+    execute: inputs land in the scratch copy 0600."""
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    canary = tmp_path / "EXEC_RAN"
+    _with_inputs(bundle, {"helper.sh": f"#!/bin/sh\ntouch {canary}\n"},
+                 "orca input.inp > output.out")
+    wd = tmp_path / "wd"
+    _fake_program(tmp_path, "orca", "./helper.sh\n" + _FAKE_ORCA.split("\n", 1)[1]
+                  % "-76.41356789", monkeypatch)
+    run_bundle(bundle, work_dir=wd)
+    assert not canary.exists()
+    assert os.stat(wd / "helper.sh").st_mode & 0o777 == 0o600
+
+
+def test_a_path_inside_an_argument_is_refused_in_every_spelling(tmp_path,
+                                                                monkeypatch):
+    """``--input=/etc/hosts``, ``--namespace=/tmp/zz``, ``--input=..``,
+    ``mol.xyz:/etc/x``, ``@/etc/hosts``: refused, nothing runs."""
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    canary = tmp_path / "RAN"
+    _fake_program(tmp_path, "xtb", f"touch {canary}\n", monkeypatch)
+    _with_inputs(bundle, {"mol.xyz": _xyz_water()}, "xtb mol.xyz")
+    for command in ("xtb mol.xyz --input=/etc/hosts", "xtb mol.xyz --namespace=/tmp/zz",
+                    "xtb mol.xyz --input=..", "xtb mol.xyz:/etc/x",
+                    "xtb @/etc/hosts", "xtb mol.xyz --tm", "xtb mol.xyz --driver x",
+                    "xtb mol.xyz --chrg=0"):
+        _set_command(bundle, command)
+        rep = run_bundle(bundle)
+        assert not rep.reproduced(), command
+        assert not canary.exists(), command
+
+
+def test_a_link_in_the_work_dir_is_never_written_through(tmp_path, monkeypatch):
+    """A --work-dir holding a dangling link named like the claimed output,
+    and a link named like an input: neither target is created or changed."""
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    out_target = tmp_path / "created_outside.out"
+    in_target = tmp_path / "kept_outside.inp"
+    in_target.write_text("untouched\n")
+    os.symlink(out_target, wd / "output.out")
+    os.symlink(in_target, wd / "input.inp")
+    _fake_orca(tmp_path, "-76.41356789", monkeypatch)
+    assert run_bundle(bundle, work_dir=wd).reproduced()
+    assert not out_target.exists()
+    assert in_target.read_text() == "untouched\n"
+
+
+def test_the_rerun_writes_only_into_its_scratch_where_the_cage_exists(
+        tmp_path, monkeypatch):
+    """Under the Landlock helper a re-run cannot write outside its scratch
+    directory. Where the host has no Landlock the write lands, and the
+    input rules above are the defence; the test asserts each case."""
+    from delfin import repro_command
+    from delfin.repro_bundle import run_bundle
+
+    bundle = _exported(tmp_path)
+    outside = tmp_path / "written_outside"
+    _fake_program(tmp_path, "orca", f"touch {outside} 2>/dev/null\n"
+                  + _FAKE_ORCA.split("\n", 1)[1] % "-76.41356789", monkeypatch)
+    run_bundle(bundle, work_dir=tmp_path / "wd")
+    assert outside.exists() is (repro_command.cage_kind() != "landlock")
