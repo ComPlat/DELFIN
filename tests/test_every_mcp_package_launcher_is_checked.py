@@ -163,6 +163,8 @@ UNREADABLE = [
     ("cmd.exe", ["/C", "npx", "-y", "{pkg}"]),
     ("powershell", ["-Command", "npx -y {pkg}"]),
     ("pwsh.exe", ["-c", "npx {pkg}"]),
+    ("cmd", ["/c", "n^px -y {pkg}"]),              # cmd's caret escape
+    ("powershell", ["-EncodedCommand", "bgBwAHgAIAB7AHAAawBnAH0A"]),
     ("nice", ["-n", "5", "npx", "-y", "{pkg}"]),   # unknown wrappers
     ("timeout", ["30", "/usr/bin/npx", "{pkg}"]),
     ("script", ["-qc", "npx {pkg}", "/dev/null"]),
