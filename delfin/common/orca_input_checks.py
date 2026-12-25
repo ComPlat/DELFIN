@@ -135,6 +135,18 @@ _MANUAL_SOLVENTS = frozenset({
     "z-1,2-dichloroethene",
 })
 
+#: Simple keywords of the ORCA 6.1.1 manual that the OPI catalog leaves out,
+#: each one a value DELFIN's CONTROL validator accepts and DELFIN writes on the
+#: ``!`` line as given: D30 ("Activates D3 correction with zero damping
+#: (D3(0)), equivalent to D3ZERO") and NOVDW ("Deactivates DFT-D dispersion
+#: corrections"), Table 3.13 of section 3.4.1; RIJDX (an alias of RIJONX),
+#: Table 2.44 of section 2.8.7.  Each one was run through ORCA 6.1.1, which
+#: accepts it.  NoSplitRIJK, also in that table, is NOT here: ORCA 6.1.1
+#: stops on it ("UNRECOGNIZED ... K", delfin/orca_knowledge/cards/ri.json), so
+#: the check keeps reporting it.  Lower case, compared case-blind like the
+#: catalog.
+_MANUAL_KEYWORDS = frozenset({"d30", "novdw", "rijdx"})
+
 #: !LibXC(<functional>): "Some LibXC functionals are accessible via the
 #: simple input keyword !LibXC(Keyword)" (manual 3.x, Table 3.12).
 _LIBXC_FORM = re.compile(r"^libxc\([^()]+\)$", re.IGNORECASE)
@@ -356,7 +368,8 @@ def check_keyword_line(text: str) -> list[Issue]:
                 continue
             # known_keyword's own first test, without rebuilding the catalog
             # sets per word; its solvation forms need the full call
-            if w.lower() in kws or w.lower() in aliases or ("(" in w and known_keyword(w)):
+            if w.lower() in kws or w.lower() in aliases or w.lower() in _MANUAL_KEYWORDS \
+                    or ("(" in w and known_keyword(w)):
                 continue
             close = ""
             if suggestions_left > 0 and len(w) <= _MAX_COMPARED_LENGTH:

@@ -548,3 +548,16 @@ def test_fingerprint_does_not_see_the_check(tmp_path):
     pre.check_before_start(inp, base_dir=tmp_path)
     assert pre.sidecar_path(inp).exists()
     assert smart_recalc.compute_fingerprint(inp) == before
+
+
+def test_the_manual_keywords_the_catalog_lacks_are_not_called_unknown():
+    """D30, NOVDW and RIJDX are in the ORCA 6.1.1 manual but not in the OPI catalog, and ORCA runs them."""
+    from delfin.common.orca_input_checks import check_keyword_line
+    issues = check_keyword_line("! B3LYP def2-SVP D30 NOVDW RIJDX")
+    assert [i for i in issues if i.code == "unknown_keyword"] == []
+    # NoSplitRIJK stands in the manual's table, but ORCA 6.1.1 stops on it: still reported
+    issues = check_keyword_line("! B3LYP def2-SVP RIJK NoSplitRIJK")
+    assert [i.code for i in issues] == ["unknown_keyword"]
+    # a real typo next to them is still reported
+    issues = check_keyword_line("! B3LYP def2-SVP D30 RIJCOXS")
+    assert [i.code for i in issues] == ["unknown_keyword"]
