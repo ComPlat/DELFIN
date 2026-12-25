@@ -112,3 +112,31 @@ __all__ = [
     "scratch_path",
     "ensure_relative_link",
 ]
+
+
+def search_path(*parts: str | os.PathLike[str] | None) -> str:
+    """A PATH-style value made of *parts*, in order, without unsafe entries.
+
+    Each part is one directory or an ``os.pathsep``-joined value (an
+    inherited PATH or LD_LIBRARY_PATH). Empty entries, ``.`` and every
+    other relative entry are dropped, and a repeated directory is kept at
+    its first place only.
+
+    Why: ``prefix + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")``
+    ends in ``:`` when the variable is unset or empty, and the loader and
+    the shell read an empty entry as the current directory. ORCA, xtb and
+    CREST run in the calculation folder, so a shared library or a program
+    named like one of theirs placed there (an unpacked bundle, a copied
+    run) would be loaded or started instead (orca-pi 2.x add_to_env did the
+    same; fixed upstream in OPI 3.0). Every place DELFIN builds such a
+    value for a program it starts goes through here.
+    """
+    out: list[str] = []
+    for part in parts:
+        if part is None:
+            continue
+        for entry in os.fspath(part).split(os.pathsep):
+            if not entry or not os.path.isabs(entry) or entry in out:
+                continue
+            out.append(entry)
+    return os.pathsep.join(out)

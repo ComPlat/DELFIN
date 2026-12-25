@@ -134,7 +134,12 @@ def test_a_delfin_read_through_opi_keeps_the_process_environment(tmp_path, monke
     core = pytest.importorskip("opi.execution.core")
     from delfin.tools.adapters.orca_casscf_opi import read_casscf_output
 
-    assert getattr(core.Runner.run, opi_environ._MARK, False), "importing delfin wrapped it"
+    from importlib.metadata import version
+
+    if int(version("orca-pi").split(".")[0]) < 3:
+        # OPI >= 3.0 is left unwrapped on purpose (it no longer rebinds);
+        # the checks below hold on every version.
+        assert getattr(core.Runner.run, opi_environ._MARK, False), "importing delfin wrapped it"
 
     (tmp_path / "calc.out").write_text("****ORCA TERMINATED NORMALLY****\n")
     real = os.environ
@@ -352,3 +357,119 @@ def test_on_opi_3_the_runner_is_left_as_it_is(tmp_path, monkeypatch):
     finally:
         for name in [m for m in sys.modules if m == "opi" or m.startswith("opi.")]:
             del sys.modules[name]
+
+
+# --- No empty or relative entry reaches the ORCA child (OPI 2.x #344) -------
+
+_OPI2_CORE = '''
+import os
+
+
+def add_to_env(variable, value, /, *, prepend=False, env=None):
+    # orca-pi 2.0.0 opi/utils/misc.py, step for step: an unset variable
+    # splits to [""], so the value is written with a trailing separator.
+    if env is None:
+        env = os.environ
+    current_values = env.get(variable, "").split(os.pathsep)
+    desired_pos = 0 if prepend else -1
+    try:
+        do_add = current_values[desired_pos] != value
+    except IndexError:
+        do_add = True
+    if do_add:
+        current_values.insert(0 if prepend else len(current_values), value)
+        env[variable] = os.pathsep.join(current_values)
+
+
+def _orca_environment(runner):
+    def wrapper(self, *args, **kwargs):
+        org_env = os.environ.copy()
+        try:
+            add_to_env("PATH", self._orca_bin_folder, prepend=True)
+            add_to_env("LD_LIBRARY_PATH", self._orca_lib_folder, prepend=True)
+            return runner(self, *args, **kwargs)
+        finally:
+            os.environ = org_env
+    return wrapper
+
+
+class Runner:
+    _orca_bin_folder = "/opt/STANDIN_ORCA/bin"
+    _orca_lib_folder = "/opt/STANDIN_ORCA/lib"
+
+    @_orca_environment
+    def run(self, probe):
+        return probe()
+'''
+
+
+def _child_search_paths() -> tuple[str, str]:
+    out = subprocess.run(
+        ["/bin/sh", "-c", 'printf "%s\\n%s" "$PATH" "$LD_LIBRARY_PATH"'],
+        capture_output=True, text=True, check=True).stdout
+    path, _, lib = out.partition("\n")
+    return path, lib
+
+
+def _unsafe(value: str) -> list[str]:
+    return [e for e in value.split(os.pathsep) if not e or not os.path.isabs(e)]
+
+
+@pytest.mark.parametrize("parts, expected", [
+    (("/opt/orca/lib", ""), "/opt/orca/lib"),
+    (("/opt/orca/lib", None), "/opt/orca/lib"),
+    (("/opt/orca/lib:",), "/opt/orca/lib"),
+    (("/a", "::/b:.:bin:./x:/a:/c"), "/a:/b:/c"),
+    (("",), ""),
+])
+def test_a_search_path_keeps_absolute_entries_in_order_and_nothing_else(parts, expected):
+    from delfin.common.paths import search_path
+
+    assert search_path(*parts) == expected
+
+
+def test_an_unset_library_path_gives_the_orca_child_no_empty_entry(monkeypatch):
+    """OPI 2.x writes ``<orca lib>:`` for an unset LD_LIBRARY_PATH; the child
+    would load libraries from its working directory. On the stand-in core."""
+    core = types.ModuleType("opi_two_standin_core")
+    exec(compile(_OPI2_CORE, "opi_two_standin_core", "exec"), core.__dict__)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}{os.pathsep}.{os.pathsep}bin")
+
+    real, path_before = os.environ, os.environ["PATH"]
+    try:
+        raw = core.Runner().run(_child_search_paths)
+    finally:
+        # Unwrapped, the run rebinds os.environ and leaves its prefixes in
+        # the process environment.
+        os.environ = real
+        real["PATH"] = path_before
+        real.pop("LD_LIBRARY_PATH", None)
+    assert _unsafe(raw[1]) == [""], "the stand-in reproduces OPI 2.x"
+
+    assert opi_environ.install(core) is True
+    path, lib = core.Runner().run(_child_search_paths)
+    assert lib == "/opt/STANDIN_ORCA/lib"
+    assert path.split(os.pathsep)[0] == "/opt/STANDIN_ORCA/bin"
+    assert _unsafe(path) == [] and _unsafe(lib) == []
+    assert os.environ is real and os.environ["PATH"] == path_before
+    assert "LD_LIBRARY_PATH" not in os.environ, "the caller's environment is as it was"
+
+
+def test_through_the_installed_opi_the_child_gets_no_empty_entry(monkeypatch):
+    """The same on OPI's own ``_orca_environment`` and ``add_to_env`` (2.x)."""
+    core = pytest.importorskip("opi.execution.core")
+    if not opi_environ._rebinds_os_environ(core.Runner.run):
+        pytest.skip("OPI >= 3.0 builds the child environment itself")
+    assert getattr(core.add_to_env, opi_environ._MARK, False), "importing delfin wrapped it"
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    run = opi_environ._guarded(core._orca_environment(lambda self: _child_search_paths()))
+    runner = types.SimpleNamespace(_orca_bin_folder="/opt/STANDIN_ORCA/bin",
+                                   _orca_lib_folder="/opt/STANDIN_ORCA/lib",
+                                   _open_mpi_path=None)
+    path, lib = run(runner)
+    assert lib == "/opt/STANDIN_ORCA/lib"
+    assert path.split(os.pathsep)[0] == "/opt/STANDIN_ORCA/bin"
+    assert _unsafe(lib) == []
+    assert "LD_LIBRARY_PATH" not in os.environ
+

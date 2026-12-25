@@ -39,6 +39,10 @@ flight is OPI's leftover from that call's end (the moment between its
 ``os.environ = org_env`` and this wrapper's rebind), not a caller's own
 mapping: the process environment is handed back instead.
 
+On 2.x the wrapper also cleans what OPI's ``add_to_env`` writes: with
+LD_LIBRARY_PATH unset or empty it produced ``<orca lib>:``, an empty entry
+the loader reads as the working directory (upstream #344).
+
 The wrapper never raises on its own: ORCA's result or exception is what the
 caller sees.
 """
@@ -166,6 +170,35 @@ def _rebinds_os_environ(run) -> bool:
     return str(getattr(run, "__qualname__", "")).startswith("_orca_environment.")
 
 
+def _without_empty_entries(add_to_env):
+    """OPI 2.x's ``add_to_env`` (imported into ``opi.execution.core``), then
+    PATH/LD_LIBRARY_PATH cleaned of empty and relative entries.
+
+    With LD_LIBRARY_PATH unset or empty, 2.x writes ``<orca lib>:`` -- an
+    empty entry the loader reads as the working directory, where ORCA runs
+    (fixed upstream in OPI 3.0). ORCA's own folder is absolute and stays in
+    front; only the unsafe entries go (delfin.common.paths.search_path).
+    """
+
+    @functools.wraps(add_to_env)
+    def add_to_env_without_empty_entries(variable, value, /, *args, **kwargs):
+        result = add_to_env(variable, value, *args, **kwargs)
+        try:
+            if variable in _OPI_KEYS:
+                from delfin.common.paths import search_path
+
+                env = kwargs.get("env")
+                target = os.environ if env is None else env
+                if variable in target:
+                    target[variable] = search_path(target[variable])
+        except Exception:  # noqa: BLE001 - never fails OPI's call
+            pass
+        return result
+
+    setattr(add_to_env_without_empty_entries, _MARK, True)
+    return add_to_env_without_empty_entries
+
+
 def install(module=None) -> bool:
     """Wrap ``opi.execution.core.Runner.run``; True when it is wrapped.
 
@@ -184,6 +217,9 @@ def install(module=None) -> bool:
         return True
     if not _rebinds_os_environ(run):
         return False
+    add = getattr(module, "add_to_env", None)
+    if callable(add) and not getattr(add, _MARK, False):
+        module.add_to_env = _without_empty_entries(add)
     runner.run = _guarded(run)
     return True
 

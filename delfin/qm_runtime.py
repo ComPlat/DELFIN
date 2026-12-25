@@ -709,9 +709,9 @@ def _prepare_tool_environment(extra_env: Optional[Mapping[str, str]] = None) -> 
             if path.is_dir()]
     if not bins:
         bins = [str(root / "bin")]
-    current_path = env.get("PATH", "")
-    joined = os.pathsep.join(bins)
-    env["PATH"] = joined if not current_path else f"{joined}{os.pathsep}{current_path}"
+    from delfin.common.paths import search_path
+
+    env["PATH"] = search_path(*bins, env.get("PATH"))
     share_xtb4stda = root / "share" / "xtb4stda"
     if share_xtb4stda.exists():
         env.setdefault("XTB4STDAHOME", _resolve_xtb4stda_home(root))

@@ -2509,10 +2509,10 @@ def create_tab(ctx):
             import os as _os
             environment = _os.environ.copy()
         here = str(Path(orca).parent)
+        from delfin.common.paths import search_path
+
         for name in ('PATH', 'LD_LIBRARY_PATH'):
-            already = environment.get(name, '')
-            if here not in already.split(':'):
-                environment[name] = f'{here}:{already}' if already else here
+            environment[name] = search_path(here, environment.get(name))
         environment.setdefault('ORCA_DIR', here)
         return environment
 

@@ -902,7 +902,9 @@ def run_metallogen(spec, work, options=None):
     orca = os.path.abspath(orca)
     _mg_check_path("ORCA path", orca)
     _mg_check_path("working directory", os.path.abspath(work))
-    os.environ["PATH"] = os.path.dirname(orca) + os.pathsep + os.environ.get("PATH", "")
+    from delfin.common.paths import search_path
+
+    os.environ["PATH"] = search_path(os.path.dirname(orca), os.environ.get("PATH"))
     import random
 
     import numpy as np

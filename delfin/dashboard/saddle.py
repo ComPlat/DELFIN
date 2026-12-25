@@ -508,8 +508,9 @@ def _child_environment(binary: str, cores: Any) -> Dict[str, str]:
         from .mpi_env import OMPI_ENVIRONMENT
         for key, value in OMPI_ENVIRONMENT.items():
             room.setdefault(key, value)
-    room['PATH'] = os.pathsep.join(ahead) + os.pathsep \
-        + room.get('PATH', '')
+    from delfin.common.paths import search_path
+
+    room['PATH'] = search_path(*ahead, room.get('PATH'))
     return room
 
 
