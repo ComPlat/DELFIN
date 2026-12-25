@@ -178,3 +178,47 @@ def test_every_failed_pattern_is_recognised_by_every_reader(tmp_path):
             is False, body
         assert parse_optimization_converged(
             _TERM + _ENERGY + body) is False, body
+
+
+# ------------------------------------------------- the Gibbs profile
+
+
+_FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "gibbs_profile"
+            / "synthetic" / "orca6" / "unconverged" / "unconverged.out")
+_RUN_DONE = "                             ***  OPTIMIZATION RUN DONE  ***\n"
+
+
+def test_discover_reads_the_warning_before_run_done_as_not_converged(tmp_path):
+    """red on main: discover took the LAST matching word, and ORCA prints
+    ``OPTIMIZATION RUN DONE`` after the cycle-limit warning, so the stopped
+    optimisation read as converged and its G entered the profile as a
+    state. Discover now asks orca_read's one reading, which lets an
+    explicit negative outrank the phase marker.
+    """
+    from delfin.gibbs_profile.discover import discover
+
+    text = _FIXTURE.read_text()
+    marker = "of optimization cycles.\n"
+    assert text.count(marker) == 1
+    (tmp_path / "stopped.out").write_text(
+        text.replace(marker, marker + _RUN_DONE))
+    (record,) = discover(tmp_path)
+    assert record.converged is False, record.warnings
+    assert record.g_eh is None
+    assert any("g_eh=None" in w for w in record.warnings)
+
+
+def test_discover_control_run_done_after_a_converged_banner(tmp_path):
+    """CONTROL (green on main too): the converged banner followed by the
+    phase marker stays converged with its G."""
+    from delfin.gibbs_profile.discover import discover
+
+    text = _FIXTURE.read_text()
+    marker = next(ln for ln in text.splitlines(keepends=True)
+                  if "The optimization did not converge" in ln)
+    (tmp_path / "done.out").write_text(text.replace(
+        marker, "                    ***     THE OPTIMIZATION HAS CONVERGED"
+                "    ***\n" + _RUN_DONE))
+    (record,) = discover(tmp_path)
+    assert record.converged is True, record.warnings
+    assert record.g_eh is not None
