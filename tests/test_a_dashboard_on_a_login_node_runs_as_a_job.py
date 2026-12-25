@@ -240,8 +240,10 @@ def test_a_server_named_a_workstation_keeps_every_function(monkeypatch, tmp_path
     # even where SLURM's client happens to be installed.
     from delfin.agent import calc_policy
     monkeypatch.setattr(calc_policy.shutil, "which", lambda n: "/usr/bin/" + n)
+    # base_path taken, Path returned: the layered reader calls
+    # get_settings_path(None) and uses the result as a path directly.
     monkeypatch.setattr("delfin.user_settings.get_settings_path",
-                        lambda: str(tmp_path / "none.json"))
+                        lambda base_path=None: tmp_path / "none.json")
     env = {}
     assert calc_policy.host_kind(env) == "login_node"          # the guess
     env = {"DELFIN_HOST_KIND": "workstation"}
@@ -251,7 +253,7 @@ def test_a_server_named_a_workstation_keeps_every_function(monkeypatch, tmp_path
                                   "SLURM_JOB_ID": "1"}) == "slurm_job"
     (tmp_path / "s.json").write_text('{"hpc": {"host_kind": "workstation"}}')
     monkeypatch.setattr("delfin.user_settings.get_settings_path",
-                        lambda: str(tmp_path / "s.json"))
+                        lambda base_path=None: tmp_path / "s.json")
     assert calc_policy.host_kind({}) == "workstation"
     monkeypatch.setattr(calc_policy, "host_kind", lambda env=None: "workstation")
     from delfin.dashboard.agent_sessions import login_node_refusal
@@ -263,7 +265,7 @@ def test_without_slurm_a_server_is_a_workstation(monkeypatch, tmp_path):
     from delfin.agent import calc_policy
     monkeypatch.setattr(calc_policy.shutil, "which", lambda n: None)
     monkeypatch.setattr("delfin.user_settings.get_settings_path",
-                        lambda: str(tmp_path / "none.json"))
+                        lambda base_path=None: tmp_path / "none.json")
     assert calc_policy.host_kind({}) == "workstation"
 
 
