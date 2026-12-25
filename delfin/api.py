@@ -1423,26 +1423,32 @@ def extract_imaginary_frequencies(folder: str) -> ImagFreqResult:
             error=f"read failed: {exc}",
         )
 
-    if "VIBRATIONAL FREQUENCIES" not in text:
+    # Only the LAST frequency block counts (energy_profile.last_frequency_block):
+    # a repeated or restarted Freq prints one block per pass, and a whole-text
+    # scan counted a TS's single mode once per pass -- a first-order saddle read
+    # as a second-order one. Line numbers stay those of the whole output.
+    from delfin.agent.energy_profile import last_frequency_block
+    block = last_frequency_block(text)
+    if block is None:
         return ImagFreqResult(
             folder=str(p), output_file=target.name, n_imag=0, modes=[],
             most_negative=None, is_minimum=None, is_ts=None,
             error="no Freq section (run with !Freq or !Opt Freq)",
         )
-
+    at = text.rfind(block)
     modes: list[ImagFreqMode] = []
     for m in _re.finditer(
         r"^\s*(\d+):\s+(-\d+\.\d+)\s+cm\*\*-1.*?\*\*\*imaginary mode\*\*\*",
-        text, _re.MULTILINE,
+        block, _re.MULTILINE,
     ):
         modes.append(ImagFreqMode(int(m.group(1)), float(m.group(2)),
-                                      line=text[:m.start()].count("\n") + 1))
+                                  line=text[:at + m.start()].count("\n") + 1))
     if not modes:
         for m in _re.finditer(
-            r"^\s*(\d+):\s+(-\d+\.\d+)\s+cm\*\*-1", text, _re.MULTILINE,
+            r"^\s*(\d+):\s+(-\d+\.\d+)\s+cm\*\*-1", block, _re.MULTILINE,
         ):
             modes.append(ImagFreqMode(int(m.group(1)), float(m.group(2)),
-                                      line=text[:m.start()].count("\n") + 1))
+                                      line=text[:at + m.start()].count("\n") + 1))
 
     n_imag = len(modes)
     most_negative = min((m.frequency_cm for m in modes), default=None)
@@ -2280,17 +2286,17 @@ def extract_vibrational_modes(folder: str) -> VibrationalModesResult:
             modes=[], n_modes=0, n_imag=0, n_real=0,
             error=err,
         )
-    if "VIBRATIONAL FREQUENCIES" not in text:
+    # Freq section: lines like "  N:   freq cm**-1  [***imaginary mode***]"
+    # Only the LAST block (energy_profile.last_frequency_block): a repeated
+    # Freq prints one per pass, and the first one belongs to the earlier pass.
+    from delfin.agent.energy_profile import last_frequency_block
+    freq_block = last_frequency_block(text)
+    if freq_block is None:
         return VibrationalModesResult(
             folder=str(folder), output_file=target.name,
             modes=[], n_modes=0, n_imag=0, n_real=0,
             error="no Freq section in output",
         )
-
-    # Freq section: lines like "  N:   freq cm**-1  [***imaginary mode***]"
-    freq_block = text.split("VIBRATIONAL FREQUENCIES", 1)[1].split(
-        "NORMAL MODES", 1,
-    )[0]
     freq_lines = _re.finditer(
         r"^\s*(\d+):\s*(-?\d+\.\d+)\s+cm\*\*-1(.*?)$",
         freq_block, _re.MULTILINE,

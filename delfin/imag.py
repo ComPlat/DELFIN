@@ -204,19 +204,31 @@ def collect_imaginary_modes(log_file: str) -> List[Tuple[int, float]]:
 
 
 def _collect_imaginary_modes_text(log_file: str) -> List[Tuple[int, float]]:
-    """The established text parser; registered as orca_read's text reader."""
-    modes: List[Tuple[int, float]] = []
+    """The established text parser; registered as orca_read's text reader.
+
+    Only the LAST ``VIBRATIONAL FREQUENCIES`` block counts
+    (:func:`delfin.agent.energy_profile.last_frequency_block`): a restarted
+    or repeated frequency run prints one block per pass, and a whole-file
+    scan counted a TS's single mode once per pass -- a first-order saddle
+    read as a second-order one. An output carrying no frequency header keeps
+    the old whole-text scan.
+    """
+    from delfin.agent.energy_profile import last_frequency_block
+
     try:
         with open(log_file, "r", errors="ignore") as fh:
-            for line in fh:
-                if "***imaginary mode***" not in line:
-                    continue
-                m = re.search(r"^\s*(\d+):\s*([-+]?\d+(?:\.\d+)?)\s+cm\*\*-1", line)
-                if m:
-                    modes.append((int(m.group(1)), float(m.group(2))))
+            text = fh.read()
     except FileNotFoundError:
         logger.error("Log file '%s' not found when collecting imaginary modes.", log_file)
         return []
+    region = last_frequency_block(text) or text
+    modes: List[Tuple[int, float]] = []
+    for line in region.splitlines():
+        if "***imaginary mode***" not in line:
+            continue
+        m = re.search(r"^\s*(\d+):\s*([-+]?\d+(?:\.\d+)?)\s+cm\*\*-1", line)
+        if m:
+            modes.append((int(m.group(1)), float(m.group(2))))
     return sorted(modes, key=lambda item: item[1])
 
 
