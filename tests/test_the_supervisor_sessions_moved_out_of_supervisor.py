@@ -442,3 +442,183 @@ def test_patching_the_limits_on_the_defining_module_drops_a_stuck_window(
     assert stuck.closed and stuck.writer.transport.aborted
     assert not reading.closed
     assert gone == [stuck]
+
+
+# --- the decisions of the moved bodies -------------------------------------
+#
+# Each test below pins one decision a one-line mutation of the moved code
+# could flip; the land check picks such mutations and every one must die.
+
+
+def test_the_tool_gist_names_an_mcp_tool_by_server_and_tool():
+    event = {"name": "mcp__srv__tool", "input": {"path": "/a/b.py"}}
+    assert supervisor._tool_gist(event) == "srv:tool  /a/b.py"
+    assert supervisor._tool_gist({"name": "mcp__bare"}) == "mcp__bare"
+
+
+def test_the_asked_gist_names_the_file_a_diff_plan_touches():
+    asked = {"kind": "diff", "tool": "Edit",
+             "preview": "--- a/old\n+++ b/x.py\n@@ -1 +1 @@"}
+    assert supervisor._asked_gist(asked) == "Edit x.py"
+
+
+def test_a_request_after_the_session_ended_refuses_with_worker_gone():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    async def run():
+        proc = SimpleNamespace(stdin=None, returncode=None, pid=0)
+        session = supervisor.Session(SimpleNamespace(), proc, {})
+        with pytest.raises(supervisor.WorkerFailed) as caught:
+            await session.request("ping", timeout=0.3)
+        return caught.value
+
+    err = asyncio.run(run())
+    assert err.code == supervisor.WORKER_GONE, err
+
+
+def test_a_request_without_a_timeout_waits_for_the_answer():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    class Stdin:
+        def write(self, data):
+            self.sent = data
+
+        async def drain(self):
+            pass
+
+    async def run():
+        proc = SimpleNamespace(stdin=Stdin(), stdout=None, returncode=None, pid=0)
+        session = supervisor.Session(SimpleNamespace(), proc, {})
+
+        async def answer():
+            while session._waiting.get(1) is None:
+                await asyncio.sleep(0)
+            session._waiting[1].set_result("pong")
+
+        task = asyncio.create_task(answer())
+        try:
+            return await session.request("ping")
+        finally:
+            task.cancel()
+
+    assert asyncio.run(run()) == "pong"
+
+
+def test_a_broken_worker_pipe_refuses_with_worker_gone():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    class Broken:
+        def write(self, data):
+            raise BrokenPipeError("gone")
+
+        async def drain(self):
+            pass
+
+    async def run():
+        proc = SimpleNamespace(stdin=Broken(), stdout=None, returncode=None, pid=0)
+        session = supervisor.Session(SimpleNamespace(), proc, {})
+        with pytest.raises(supervisor.WorkerFailed) as caught:
+            await session.request("ping", timeout=0.3)
+        return caught.value
+
+    err = asyncio.run(run())
+    assert err.code == supervisor.WORKER_GONE, err
+
+
+def test_a_drain_that_times_out_leaves_the_answer_future_pending():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    class FullPipe:
+        def write(self, data):
+            pass
+
+        async def drain(self):
+            await asyncio.Event().wait()
+
+    class RecordingDict(dict):
+        def __init__(self):
+            super().__init__()
+            self.futures = []
+
+        def __setitem__(self, key, value):
+            self.futures.append(value)
+            super().__setitem__(key, value)
+
+    async def run():
+        proc = SimpleNamespace(stdin=FullPipe(), stdout=None, returncode=None, pid=0)
+        session = supervisor.Session(SimpleNamespace(), proc, {})
+        session._waiting = RecordingDict()
+        with pytest.raises(TimeoutError):
+            await session.request("ping", timeout=0.2)
+        return session._waiting.futures[0]
+
+    future = asyncio.run(run())
+    assert not future.cancelled(), "a drain timeout cancelled the answer future"
+
+
+def _session_with_stdout(lines):
+    from types import SimpleNamespace
+
+    class Out:
+        def __init__(self, lines):
+            self._lines = list(lines)
+
+        async def readline(self):
+            return self._lines.pop(0) if self._lines else b""
+
+    class Proc:
+        pid = 0
+        returncode = None
+
+        def __init__(self):
+            self.stdin = None
+            self.stdout = Out(lines)
+
+        async def wait(self):
+            self.returncode = 0
+            return 0
+
+    return supervisor.Session(SimpleNamespace(session_ended=lambda s: None),
+                              Proc(), {})
+
+
+def test_read_leaves_an_already_answered_future_alone_when_the_worker_dies():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    async def run():
+        session = _session_with_stdout([b""])
+        loop = asyncio.get_running_loop()
+        answered = loop.create_future()
+        answered.set_result("done")
+        session._waiting[1] = answered
+        await session.read()
+        return session
+
+    session = asyncio.run(run())
+    assert session.state == "ended"
+
+
+def test_read_keeps_a_done_future_already_set_when_the_worker_dies():
+    import asyncio
+
+    from types import SimpleNamespace
+
+    async def run():
+        session = _session_with_stdout([b""])
+        session.done.set_result(0)
+        await session.read()
+        return session
+
+    session = asyncio.run(run())
+    assert session.state == "ended"
+    assert session.done.done()
