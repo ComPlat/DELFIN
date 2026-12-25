@@ -586,8 +586,8 @@ def _take_lease(lease_path: Path, deadline: float):
 def break_stale_lock(lock_path: Path, judged: str, token_of=None) -> str:
     """Remove a lock judged stale, never one that replaced it since: rename
     aside, re-read, put back unless still *judged*. The one break step (job
-    lease, git index.lock); ``token_of(raw, aside)`` names the holder
-    (default: lease nonce or "torn:"+raw). -> broken|reclaimed|gone|busy"""
+    lease, git index.lock, daemon pid lock); ``token_of(raw, aside)`` names
+    the holder (default: lease nonce or "torn:"+raw). -> broken|reclaimed|gone|busy"""
     aside = lock_path.with_name(f"{lock_path.name}.broken-{secrets.token_hex(4)}")
     try:
         os.rename(lock_path, aside)
