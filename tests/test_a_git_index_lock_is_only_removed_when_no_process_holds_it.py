@@ -7,7 +7,7 @@ timeout, odd exit code — so ``ensure_git_index_lock_clear`` deleted a lock
 a LIVE git still held, corrupting that git's index write. The rule these
 tests pin: absence of evidence of freedom is evidence to keep the lock
 (fail closed), and the removal itself goes through the one safe break step
-(:func:`delfin.agent.bash_jobs.break_stale_lock`: rename aside, re-check,
+(:func:`delfin.agent.lock_break.break_stale_lock`: rename aside, re-check,
 put back untouched if a holder turned up in between), so a breaker can
 never delete a lock another holder just took.
 
@@ -121,9 +121,10 @@ def test_a_proven_free_lock_is_removed_once(repo, monkeypatch):
     the safe break step, and no break debris is left behind.
 
     Red on the base: the base removed the lock with a bare unlink right after
-    the one judgement lsof — no rename aside, no recheck on it. The second
-    lsof call naming the renamed-aside file is the removal proving it went
-    through :func:`bash_jobs.break_stale_lock`."""
+    the one judgement lsof — no rename aside, no recheck on it. The lsof
+    call naming the renamed-aside file is the removal proving it went
+    through :func:`lock_break.break_stale_lock` (judgement, the check just
+    before the move, the recheck on the aside)."""
     fake = _FakeLsof([1])
     _patch(monkeypatch, fake)
     assert git_write.ensure_git_index_lock_clear(repo[0], "Git write",
@@ -131,11 +132,12 @@ def test_a_proven_free_lock_is_removed_once(repo, monkeypatch):
     assert not repo[1].exists()
     leftovers = [p.name for p in repo[0].glob(".git/index.lock.broken-*")]
     assert leftovers == [], f"break debris left: {leftovers}"
-    assert len(fake.calls) == 2, (
-        f"expected judgement + recheck on the aside, saw: {fake.calls}")
-    assert ".broken-" in fake.calls[1], (
+    assert len(fake.calls) == 3, (
+        f"expected judgement, pre-check and recheck on the aside, saw: "
+        f"{fake.calls}")
+    assert ".broken-" in fake.calls[2], (
         f"the removal did not go through the rename-aside break step; "
-        f"recheck call was: {fake.calls[1]!r}")
+        f"recheck call was: {fake.calls[2]!r}")
 
 
 # -- the two-holder race: the break step's recheck ----------------------------
@@ -224,3 +226,71 @@ def test_run_git_write_refuses_to_touch_the_repository_while_lsof_is_blind(
     with pytest.raises(RuntimeError, match="lsof cannot tell"):
         git_write.run_git_write(repo[0], "status")
     assert repo[1].exists()
+
+
+# -- a real index.lock is binary ---------------------------------------------
+
+@pytest.fixture
+def binary_repo(tmp_path):
+    """A real repository whose index.lock holds real (binary) index data,
+    as a git killed while writing its index leaves it."""
+    import shutil
+    if shutil.which("git") is None:
+        pytest.skip("git is needed to write a real index")
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+           "PATH": "/usr/bin:/bin"}
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=env)
+    (tmp_path / "a.txt").write_text("a\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.txt"], check=True,
+                   env=env)
+    data = (tmp_path / ".git" / "index").read_bytes()
+    assert data.startswith(b"DIRC")
+    lock = tmp_path / ".git" / "index.lock"
+    lock.write_bytes(data + b"\xff\xfe\x80")   # bytes that are not UTF-8
+    return tmp_path, lock, lock.read_bytes()
+
+
+def test_a_stale_binary_index_lock_is_removed(binary_repo, monkeypatch):
+    """Red on the previous head: the break decoded the lock as UTF-8,
+    raised, and left the lock renamed aside."""
+    _patch(monkeypatch, _FakeLsof([1]))          # free, every time
+    assert git_write.ensure_git_index_lock_clear(binary_repo[0], "Git write",
+                                                 wait_seconds=0.0) is True
+    assert not binary_repo[1].exists()
+    assert list(binary_repo[0].glob(".git/index.lock.broken-*")) == []
+
+
+def test_a_held_binary_index_lock_is_put_back_byte_identical(binary_repo,
+                                                             monkeypatch):
+    """Free at the judgement and just before the rename, held at the
+    recheck: a git took it in between. It must be back at its path."""
+    _patch(monkeypatch, _FakeLsof([1, 1, 0]))
+    with pytest.raises(RuntimeError, match="another git process"):
+        git_write.ensure_git_index_lock_clear(binary_repo[0], "Git write",
+                                              wait_seconds=0.0)
+    assert binary_repo[1].read_bytes() == binary_repo[2]
+    assert list(binary_repo[0].glob(".git/index.lock.broken-*")) == []
+
+
+def test_a_lock_moved_aside_is_never_deleted_when_the_path_was_retaken(
+        repo):
+    """While the lock is aside the path is empty, and a third party can
+    claim it. The put-back then fails; the moved lock must be kept beside
+    the path, not deleted, and the break must not report success."""
+    from delfin.agent.lock_break import break_stale_lock
+    lock = repo[1]
+    original = lock.read_bytes()
+    seen = []
+
+    def token(_raw, path):
+        seen.append(path)
+        if path == lock:
+            return "free"                         # the check before the move
+        lock.write_bytes(b"third party")          # claimed in the gap
+        return "held"
+
+    assert break_stale_lock(lock, "free", token) == "busy"
+    assert lock.read_bytes() == b"third party"
+    kept = list(repo[0].glob(".git/index.lock.broken-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == original, (
+        "the lock that was moved aside was deleted")

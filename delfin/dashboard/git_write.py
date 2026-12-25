@@ -153,11 +153,11 @@ def ensure_git_index_lock_clear(repo_dir, action_name, wait_seconds=10.0):
 
     Stale means: lsof positively answered that no process holds it. The
     removal goes through the one safe break step
-    (``bash_jobs.break_stale_lock``): rename aside, re-check lsof on the
+    (``lock_break.break_stale_lock``): rename aside, re-check lsof on the
     renamed file, and put it back untouched if a live git turned up (or
     lsof went blind) in between — a breaker never deletes a lock another
     holder just took."""
-    from delfin.agent import bash_jobs
+    from delfin.agent.lock_break import break_stale_lock
     lock_path = git_index_lock_path(repo_dir)
     removed_stale_lock = False
     break_attempts = 0
@@ -180,7 +180,7 @@ def ensure_git_index_lock_clear(repo_dir, action_name, wait_seconds=10.0):
                 )
             time.sleep(0.2)
             continue
-        outcome = bash_jobs.break_stale_lock(
+        outcome = break_stale_lock(
             lock_path, 'free', _lock_recheck_token)
         if outcome == 'broken':
             removed_stale_lock = True

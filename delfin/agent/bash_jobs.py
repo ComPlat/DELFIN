@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from delfin.agent import proc_identity
+from delfin.agent.lock_break import break_stale_lock
 from delfin.agent import process_budget
 from delfin.agent import safe_git
 from delfin.agent import untrusted
@@ -581,34 +582,6 @@ def _take_lease(lease_path: Path, deadline: float):
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.005)
-
-
-def break_stale_lock(lock_path: Path, judged: str, token_of=None) -> str:
-    """Remove a lock judged stale, never one that replaced it since: rename
-    aside, re-read, put back unless still *judged*. The one break step (job
-    lease, git index.lock, daemon pid lock); ``token_of(raw, aside)`` names
-    the holder (default: lease nonce or "torn:"+raw). -> broken|reclaimed|gone|busy"""
-    aside = lock_path.with_name(f"{lock_path.name}.broken-{secrets.token_hex(4)}")
-    try:
-        os.rename(lock_path, aside)
-    except OSError:
-        return "gone" if not lock_path.exists() else "busy"
-    try:
-        raw = aside.read_text(encoding="utf-8")
-        taken = token_of(raw, aside) if token_of else "torn:" + raw \
-            if judged.startswith("torn:") else str(json.loads(raw or "{}").get("nonce") or "")
-    except OSError:
-        taken = None
-    except ValueError:
-        taken = "torn:" + raw
-    if taken != judged:
-        with contextlib.suppress(OSError):
-            os.link(aside, lock_path)          # put the fresh one back
-    try:
-        aside.unlink()
-    except OSError:
-        return "busy"
-    return "broken" if taken == judged else "reclaimed"
 
 
 def _release_lease(lease) -> None:

@@ -1,5 +1,5 @@
 """The safe stale-lock break — rename aside, re-check, put back what a fresh
-holder took — lives in ONE function: ``delfin.agent.bash_jobs.break_stale_lock``.
+holder took — lives in ONE function: ``delfin.agent.lock_break.break_stale_lock``.
 
 Three lock kinds (bash job leases, agent-session locks, git ``index.lock``)
 legitimately disagree about WHEN a lock is stale — lease age, pid liveness,
@@ -15,7 +15,7 @@ Two AST rules over ``delfin/``:
   (``lock_path.unlink()``, ``os.unlink(...lock...)``) may appear only in the
   owner module — every other kind reaches removal through the owner;
 * the rename-aside + link-back combination (the break step's two syscalls)
-  appears in one file only: ``bash_jobs.py``.
+  appears in one file only: ``lock_break.py``.
 
 Red on the base tree by the first rule: ``delfin/dashboard/git_write.py``
 unlinked ``lock_path`` straight after its (fail-open) judgement.
@@ -26,13 +26,15 @@ import ast
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-OWNER = "delfin/agent/bash_jobs.py"
+OWNER = "delfin/agent/lock_break.py"
 
 #: Files outside the owner that may still touch a lock file, each with its
 #: reason for staying separate (from the package brief / open work).
 ALLOWED = {
+    "delfin/agent/lock_break.py":
+        "the owner: the break step",
     "delfin/agent/bash_jobs.py":
-        "the owner: the break step and the lease's own release/unlink",
+        "the job lease's own release (its holder unlinks its own lease)",
     "delfin/agent/session_store.py":
         "session writer locks: broken by pid liveness, then re-claimed via "
         "link(); wave q-dedup-atomic-writers owns this file's next round",
@@ -77,7 +79,7 @@ def _violations(path: Path) -> list[str]:
     if renames and links and path.relative_to(REPO).as_posix() != OWNER:
         out.append(f"{path.relative_to(REPO)} combines os.rename and os.link: "
                    "the safe break step's two syscalls — call "
-                   "bash_jobs.break_stale_lock instead")
+                   "lock_break.break_stale_lock instead")
     return out
 
 
@@ -90,7 +92,7 @@ def test_no_second_copy_of_the_lock_removal_appears():
         found.extend(_violations(path))
     assert not found, (
         "the safe lock-break step must live only in "
-        f"bash_jobs.break_stale_lock:\n" + "\n".join(found))
+        f"lock_break.break_stale_lock:\n" + "\n".join(found))
 
 
 def test_the_owner_still_holds_the_step():
