@@ -60,6 +60,26 @@ def test_a_placeholder_home_passes(text):
     assert H.problems([("c" * 40, f"see {text}")], f"see {text}") == []
 
 
+def test_a_person_side_mark_the_change_adds_is_listed():
+    diff = "\n".join([
+        "+++ b/tests/test_x.py",
+        "+@pytest.mark.person_side",
+        "+pytestmark = [pytest.mark.person_side]",
+        "+from tests.tui_service import ServiceProcess",
+        "+    # person_side is mentioned, not used",
+        "-@pytest.mark.person_side",
+        "+++ b/tests/_person_side.py",
+        "+@pytest.mark.person_side",
+        "+++ b/delfin/x.py",
+        "+@pytest.mark.person_side",
+    ])
+    assert H.person_side_added(diff) == [
+        "tests/test_x.py: @pytest.mark.person_side",
+        "tests/test_x.py: pytestmark = [pytest.mark.person_side]",
+        "tests/test_x.py: from tests.tui_service import ServiceProcess",
+    ]
+
+
 def test_the_script_reads_the_range_and_the_environment(tmp_path):
     """End to end: a real repository, the range the workflow passes."""
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",

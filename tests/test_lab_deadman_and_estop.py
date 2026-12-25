@@ -63,6 +63,7 @@ def test_missed_heartbeat_goes_safe(lab):
     assert out["code"] == "latched"       # stays down until a person clears
 
 
+@pytest.mark.person_side
 def test_killed_agent_mid_action_goes_safe(lab, tmp_path):
     child = textwrap.dedent("""
         import sys, time

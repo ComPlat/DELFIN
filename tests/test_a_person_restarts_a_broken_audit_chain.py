@@ -267,6 +267,7 @@ for i in range(n):
 """
 
 
+@pytest.mark.person_side
 def test_an_append_racing_a_restart_loses_no_record(home):
     _write(5)
     env = {k: v for k, v in os.environ.items() if k not in MARKERS}

@@ -148,6 +148,7 @@ def _this_checkout() -> Path:
 
 
 @pytest.mark.parametrize("probe, leaf", STORES, ids=[s[0] for s in STORES])
+@pytest.mark.person_side
 def test_each_store_resolves_under_the_state_root(probe, leaf, tmp_path):
     """RED on the base: each resolved under the child's HOME, not the override.
 
@@ -165,6 +166,7 @@ def test_each_store_resolves_under_the_state_root(probe, leaf, tmp_path):
 
 
 @pytest.mark.parametrize("probe, leaf", STORES, ids=[s[0] for s in STORES])
+@pytest.mark.person_side
 def test_each_store_writes_there_and_leaves_the_home_alone(probe, leaf,
                                                           tmp_path):
     """RED on the base for the stated reason: the write went to HOME.
@@ -187,6 +189,7 @@ def test_each_store_writes_there_and_leaves_the_home_alone(probe, leaf,
 
 
 @pytest.mark.parametrize("probe, leaf", STORES, ids=[s[0] for s in STORES])
+@pytest.mark.person_side
 def test_without_the_override_each_store_keeps_its_old_leaf(probe, leaf,
                                                             tmp_path):
     """CONTROL -- passes on both trees, and pins the default.

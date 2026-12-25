@@ -71,8 +71,9 @@ worktree and branch, started as soon as what it waits for has ended.
 4. `delfin-agent swarm wave emergency-stop "why"` stops every member and
    holds until a person runs `clear-stop`.
    A model the tick held after a mass failure stays held an hour past its
-   LAST failure; once you have fixed the cause (a new key, verified) lift
-   it with `delfin-agent swarm wave release-hold MODEL --reason "..."` -
+   LAST failure; once the cause is fixed (a new key, verified) the person
+   lifts it with `delfin-agent swarm wave release-hold MODEL --reason
+   "..."` (refused inside an agent session, like `clear-stop`) -
    the only door that survives the running tick (a hand-edit of
    `.guard.json` is overwritten by its next save). A model that fails
    AGAIN after the release is held again on its own.

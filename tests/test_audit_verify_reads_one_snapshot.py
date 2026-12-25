@@ -112,6 +112,7 @@ def _end_marker_problems(log: Path, env: dict, tmp_path: Path, *,
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["full", "bounded"])
+@pytest.mark.person_side
 def test_a_live_appender_never_reads_as_a_cut_tail(home, tmp_path, bounded):
     log = _log(tmp_path)
     false, runs, added = _end_marker_problems(log, home, tmp_path,
