@@ -277,14 +277,16 @@ AGENT_SERVICE_TEST = ("tests/test_the_agent_service_stops_cleanly_and_tells_"
 
 
 def test_the_suite_run_from_an_agent_shell_passes_without_stripping(tmp_path):
-    """``python -m pytest`` started with the marker, as an agent's shell
-    starts it: the agent-service test that failed that way on origin/main
-    (its peer check read the suite's own start environment) passes."""
+    """``python -m pytest`` started by a shell that carries the marker, as
+    an agent's shell is: the agent-service test that failed that way on
+    origin/main (its peer check read the suite's own start environment)
+    passes, and nothing was stripped."""
     env = dict(os.environ)
     env[MARKER] = "4242"
     out = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         "-p", "no:randomly", AGENT_SERVICE_TEST],
+        ["/bin/sh", "-c", '"$@"; exit $?', "sh", sys.executable, "-m",
+         "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+         AGENT_SERVICE_TEST],
         cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]
     assert "1 passed" in out.stdout
