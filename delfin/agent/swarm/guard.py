@@ -1399,7 +1399,10 @@ def _ledger(lim: dict) -> dict:
         age = every + 1.0                             # never written
     if age >= every:
         try:
-            out["report"] = friction.write_report()["records"]
+            rep = friction.write_report()
+            out["report"] = rep["records"]
+            if rep.get("measurements_error"):          # a stale table is said
+                out["measurements_error"] = rep["measurements_error"]
         except Exception as exc:
             out["report_error"] = str(exc)[:160]
     return out
