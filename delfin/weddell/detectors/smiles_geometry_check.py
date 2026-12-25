@@ -29,15 +29,29 @@ try:
 except Exception:
     Chem = None
 
+from delfin.crystaltables import table
+
 _MET = set("Sc Ti V Cr Mn Fe Co Ni Cu Zn Y Zr Nb Mo Tc Ru Rh Pd Ag Cd Hf Ta W Re Os Ir "
            "Pt Au Hg La Pb Sn Sb Bi Ce Pr Nd Sm Eu Gd Tb Dy Ho Er Yb Lu U Th".split())
 _HYB = None  # lazily built after Chem import
 
 # tolerances (deg) — generously above the clean-CCDC maxima so crystals stay silent
-_SP_FLAG = 20.0        # SP (linear) deviation from 180 (CCDC max 6)
-_SP2_FLAG = 25.0       # SP2 max-angle deviation from 120 (CCDC max 16)
-_SP3_FLAG = 25.0       # SP3 max-angle deviation from 109.5 (CCDC max 15)
-_AROM_RMS_FLAG = 0.10  # aromatic ring out-of-plane RMS (CCDC max 0.028)
+_SP_FLAG = table("smiles_geometry_check._SP_FLAG", default=20.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="SP (linear) deviation from 180 that fires (deg; CCDC max 6)")  # SP (linear) deviation from 180 (CCDC max 6)
+_SP2_FLAG = table("smiles_geometry_check._SP2_FLAG", default=25.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="SP2 max-angle deviation from 120 that fires (deg; CCDC max 16)")  # SP2 max-angle deviation from 120 (CCDC max 16)
+_SP3_FLAG = table("smiles_geometry_check._SP3_FLAG", default=25.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="SP3 max-angle deviation from 109.5 that fires (deg; CCDC max 15)")  # SP3 max-angle deviation from 109.5 (CCDC max 15)
+_AROM_RMS_FLAG = table("smiles_geometry_check._AROM_RMS_FLAG", default=0.10,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="aromatic ring out-of-plane RMS that fires (deg; CCDC max 0.028)")  # aromatic ring out-of-plane RMS (CCDC max 0.028)
 
 
 def _hyb_table():
@@ -213,6 +227,9 @@ _STRAIN_COV = {"H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57,
 _ELECTRONEG = {"N", "O", "F", "Cl", "Br", "I"}
 
 
+from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+
+
 def _xh_on():
     return os.environ.get("DELFIN_EYE_XH_ANGLE", "0") == "1"
 
@@ -259,7 +276,7 @@ def _assign_smiles_h(m, syms, P, mapping):
 
 def _strain_planar(a, rings):
     el = a.GetSymbol()
-    conn = a.GetDegree() + a.GetTotalNumHs()
+    conn = _FA2.fa2_sigma_connectivity(a, rings) if _FA2.fa2_on() else a.GetDegree() + a.GetTotalNumHs()
     if conn != 3:
         return False
     if el in ("N", "P", "As") and any(a.GetIdx() in r and len(r) == 3 for r in rings):
@@ -319,7 +336,7 @@ def _strain_endo(m, rings, a, u, v, base, planar):
 def _strain_pair_table(m, rings, a, toks, base):
     """{(t1, t2): (ideal, tol)} for every pair of substituent tokens of `a` (rdkit idx >= 0, H tokens < 0)."""
     planar = _strain_planar(a, rings)
-    conn = a.GetDegree() + a.GetTotalNumHs()
+    conn = _FA2.fa2_sigma_connectivity(a, rings) if _FA2.fa2_on() else a.GetDegree() + a.GetTotalNumHs()
     pairs = [(toks[i], toks[j]) for i in range(len(toks)) for j in range(i + 1, len(toks))]
     # endocyclic pairs from ALL heavy neighbours -- the deficit is a property of the atom, not of the judged pairs
     hn = [n.GetIdx() for n in a.GetNeighbors() if n.GetSymbol() not in _MET]
@@ -367,6 +384,13 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
     base = _strain_centre_expectation(a, hybtab, rings) if strain else _chem_centre_expectation(a, hybtab)
     if base is None:
         return None
+    _ohband = None
+    if _FA2.fa2_on():                         # WEDDELL2_FALSEALARM2
+        if a.GetHybridization() == Chem.HybridizationType.SP3 and _FA2.fa2_three_substituent_carbon(a):
+            return None                       # three substituents = no tetrahedral centre
+        if _FA2.fa2_bent_oxygen(a) and abs(base[0] - 120.0) < 1e-9:
+            base = (_FA2.fa2_bent_oxygen_angle(a), base[1])   # hydroxyl / alkyl ether 109.5, ester / aryl ether 117
+        _ohband = _FA2.fa2_hydroxyl_band(a)   # X-O-H at a hydroxyl: the COD crystal band, not ideal +- tol
     c = pos(a.GetIdx())
     table = _strain_pair_table(m, rings, a, toks, base) if strain else None
     worst = None
@@ -387,6 +411,9 @@ def _angle_check_tokens(m, a, toks, pos, rings, hybtab, strain, only_h, P, mappi
             ang = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(v1, v2) / nn)))))
             ideal, tol = table[(u, v)] if strain else _chem_pair_expectation(rings, a, u, v, base)
             excess = abs(ang - ideal) - tol
+            if _ohband is not None and (u < 0 or v < 0 or any(
+                    t >= 0 and m.GetAtomWithIdx(t).GetAtomicNum() == 1 for t in (u, v))):
+                excess = max(_ohband[0] - ang, ang - _ohband[1])
             if worst is None or excess > worst[0]:
                 worst = (excess, ang, ideal, u, v)
     if worst is None or worst[0] <= 0.0:
@@ -502,21 +529,33 @@ def check_vs_smiles(syms, P, smi, mapping=None):
             # find_ml_bond_length._structure_mapping), the same map the M-L and pyramid axes use.
             if os.environ.get("DELFIN_EYE_HYB_BUILD_MAP", "0") != "1":
                 return None
-            try:
-                from delfin.weddell.detectors.find_ml_bond_length import _structure_mapping as _smap
-                _sm = _smap(list(syms), P, smi, m)
-            except Exception:
-                _sm = None
-            if not _sm:
-                return None
-            mapping = {int(k): int(v) for k, v in _sm.items()}
-            if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
-                return None
+            if _FA2.fa2_on():                 # WEDDELL2_FALSEALARM2: prefer a map that realises the SMILES bonds;
+                #                               a frame that offers none is judged through the shipped fallback
+                mapping = _FA2.fa2_ring_map(syms, P, smi, m) or _FA2.fa2_fallback_map(syms, P, smi, m)
+                if mapping is None:
+                    return None
+            else:
+                try:
+                    from delfin.weddell.detectors.find_ml_bond_length import _structure_mapping as _smap
+                    _sm = _smap(list(syms), P, smi, m)
+                except Exception:
+                    _sm = None
+                if not _sm:
+                    return None
+                mapping = {int(k): int(v) for k, v in _sm.items()}
+                if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
+                    return None
     hybtab = _hyb_table()
     anoms = []
     _chem = _chem_on()
     _rings = ([set(r) for r in m.GetRingInfo().AtomRings()
                if not any(m.GetAtomWithIdx(i).GetSymbol() in _MET for i in r)] if _chem else [])
+    _fa2 = _FA2.fa2_on()
+    if _fa2 and _chem:
+        # WEDDELL2_FALSEALARM2: the ligand rings are the rings of the graph WITHOUT the metal (an eta-arene
+        # is otherwise replaced by metal triangles and its fused small ring is judged without it)
+        _org = _FA2.fa2_organic_rings(m)
+        _rings = _org if _org is not None else _rings
     _xhon, _stron, _hvon = _xh_on(), _strain_on(), _hv_on()
     _hmap = _assign_smiles_h(m, syms, P, mapping) if (_chem and _xhon) else {}
 
@@ -606,6 +645,8 @@ def check_vs_smiles(syms, P, smi, mapping=None):
             continue
         if any(i not in mapping for i in ring):
             continue
+        if _fa2 and not _FA2.fa2_ring_planarity_judged(m, ring):
+            continue                          # a macrocycle, or folded by partial eta coordination
         pts = np.array([P[mapping[i]] for i in ring])
         ctr = pts.mean(0); _, _, vv = np.linalg.svd(pts - ctr)
         rms = float(np.sqrt(np.mean(np.dot(pts - ctr, vv[2]) ** 2)))
@@ -641,14 +682,23 @@ _COV = {"H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Si": 
         "S": 1.05, "Cl": 1.02, "As": 1.19, "Se": 1.20, "Br": 1.20, "Sn": 1.39, "Sb": 1.39,
         "Te": 1.38, "I": 1.39, "Ge": 1.20, "Ga": 1.22, "Al": 1.21}
 # thresholds (calibrated to be XRD-silent on clean CCDC / clean DELFIN builds, p99.9 band)
-_SP2_PLANAR_WALSH = 10.0    # crystal 3-substituent Walsh < this -> the crystal holds this centre PLANAR (sp2)
-_SP2_PYR_WALSH = 22.0       # crystal Walsh > this -> the crystal holds it PYRAMIDAL (sp3) -> CCDC vetoes an RDKit sp2
+_SP2_PLANAR_WALSH = table("smiles_geometry_check._SP2_PLANAR_WALSH", default=10.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="crystal 3-substituent Walsh below which the centre is held planar (deg)")  # crystal 3-substituent Walsh < this -> the crystal holds this centre PLANAR (sp2)
+_SP2_PYR_WALSH = table("smiles_geometry_check._SP2_PYR_WALSH", default=22.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="crystal Walsh above which the centre is held pyramidal (deg)")  # crystal Walsh > this -> the crystal holds it PYRAMIDAL (sp3) -> CCDC vetoes an RDKit sp2
 # DELFIN_EYE_WALSH_PYR_CUT (05.10.2026, dark): 22 deg lies ABOVE the ideal sp3 value of this formula
 # (18.4, see _walsh_at), so a crystal C or N centre held fully tetrahedral (median 17.2 / 17.7) never
 # counted as "pyramidal" -- only P/As (bond angles ~100 deg) did.  Consequence: an RDKit-sp2 atom the
 # crystal holds sp3 got neither the CCDC veto nor the sp3-flattened check.  With the switch the cut is
 # 12 deg: the middle of the empty gap between the sp2 band (p95 <= 6) and the sp3 band (median >= 17).
-_SP2_PYR_WALSH_FIXED = 12.0
+_SP2_PYR_WALSH_FIXED = table("smiles_geometry_check._SP2_PYR_WALSH_FIXED", default=12.0,
+             generator={"cod": "delfin.weddell.detectors.smiles_geometry_check", "csd": None},
+             source="CSD-legacy",
+             what="Walsh cut with DELFIN_EYE_WALSH_PYR_CUT: mid of the sp2/sp3 empty gap (deg)")
 
 
 def _sp2_pyr_cut():

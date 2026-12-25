@@ -58,16 +58,41 @@ def test_a_skill_is_declared_where_its_tools_are():
             assert "office" in sk.domains, (
                 f"{sk.name} calls office tools but is not an office skill")
         if any(t in body for t in _CODE_TOOLS):
-            assert "code" in sk.domains, (
-                f"{sk.name} calls technical tools but is not a code skill")
+            # The guard is reachability in the technical session: a skill
+            # whose steps call code-side tools must be offered there. The
+            # domain router keeps a chemistry-declared skill offered in
+            # the plain code session (chemistry is the refinement of
+            # code), so `applies_to("code")` is the guard the old label
+            # pin stood in for -- a chemistry playbook's steps run
+            # code-side tools.
+            assert sk.applies_to("code"), (
+                f"{sk.name} calls technical tools but is not offered in "
+                f"the code session (domains: {sk.domains})")
 
 
 def test_both_halves_are_non_empty():
-    """A split that empties one side would be a rename, not a split."""
+    """A split that empties one side would be a rename, not a split.
+
+    The office and code listings share the GENERAL playbooks by design
+    (the router offers general everywhere), so name-disjointness of the
+    listings is not the invariant any more. What must hold: both halves
+    are non-empty, and no OFFICE-declared skill is offered in a code
+    session -- office exclusivity, the partition the router pins on the
+    declared halves (test_a_skill_is_offered_in_the_domain_it_serves:
+    office.isdisjoint(code)).
+    """
     office = S.discover_skills(domain="office")
     code = S.discover_skills(domain="code")
     assert office and code
-    assert {s.name for s in office}.isdisjoint({s.name for s in code})
+    offered_in_code = {s.name for s in code}
+    office_declared = {s.name for s in S.discover_skills()
+                       if "office" in s.domains
+                       and "general" not in s.domains}
+    assert office_declared, (
+        "no exclusive office skill -- the office half is empty")
+    for name in office_declared:
+        assert name not in offered_in_code, (
+            f"{name} declares office but a code session is offered it")
 
 
 # ---------------------------------------------------------------------------

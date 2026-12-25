@@ -1,6 +1,6 @@
 ---
 name: turbomole-method
-domains: code
+domains: chemistry
 description: >
   Run Turbomole through DELFIN's adapters and the contributed turbomole
   workflow: pass charge/multiplicity correctly ($unpaired), choose RI vs

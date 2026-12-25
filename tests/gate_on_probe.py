@@ -1,11 +1,11 @@
-"""Gate-ON probe: actually execute the flipped NEW_TEMPLATE configuration.
+"""Gate-ON probe: execute the NEW_TEMPLATE head as the defaults source too.
 
 Run as a script by the parent test (subprocess, fresh interpreter) -- it
 prints ONE JSON line with the verdict.  The parent asserts on it.
 
 Why a subprocess: ``delfin.config`` binds ``CONTROL_TEMPLATE`` at import
-(delfin/config.py:10) and caches template defaults, so a true gate-ON run
-must be watched in a clean interpreter where the flag flip is the only
+(delfin/config.py) and caches template defaults, so this configuration
+must be watched in a clean interpreter where the template swap is the only
 difference.
 """
 import json
@@ -15,8 +15,9 @@ def main() -> None:
     from delfin import define
     import delfin.config as cfg
 
-    # The gate ON: TEMPLATE selects the new text (define.py:543 does this
-    # rebinding at import when NEW_TEMPLATE_READY is True -- mirror it here).
+    # The gate ON with the NEW head as the defaults source too.  The shipped
+    # tree keeps the defaults on define.OLD_TEMPLATE (delfin/config.py,
+    # CONTROL_TEMPLATE); this probe proves the new head would also serve.
     define.NEW_TEMPLATE_READY = True
     define.TEMPLATE = define.NEW_TEMPLATE
     cfg.CONTROL_TEMPLATE = define.NEW_TEMPLATE

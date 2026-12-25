@@ -7,8 +7,8 @@ four reviewers + a fixer, priority 12 -- and 14 when a "blocks" finding sits
 on a containment file. This module is that recipe, as code: a reviewer's
 findings live in a record the harness owns
 (``<waves_root>/reviews/<pr>.json``), ``delfin-agent swarm wave review-record``
-writes it, and ``delfin-agent swarm wave rework <pr>`` composes and starts the
-wave from it.
+writes it, and ``delfin-agent swarm wave rework <pr>`` composes and STAGES the
+wave from it -- starting it is a person's act (``swarm/approval.py``).
 
 Two limits in that recipe are a person's, not this module's:
 
@@ -417,7 +417,37 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
     else:
         out["arms"] = default_arms(value)
     _check_independence(out)
+    shadow = _check_yield_floor(out)
+    if shadow:
+        out["yield_floor_shadow"] = shadow
     return out
+
+
+def _check_yield_floor(roster: dict) -> list[str]:
+    """The role models the measured table puts below the yield floor: named
+    (shadow, the default) or refused (``agent.swarm.role_yield_floor_enforce``).
+
+    The one compose-time read of ``swarm/measurement.py``: a wave the tick
+    stages, and a weakness wave alike, pass this on every path (both callers
+    come through here). A model measured below the floor for a role is
+    REMOVED from the role by the refusal -- the fix is the roster, not new
+    rules for the model -- and the refusal text is what ``wave status`` shows.
+
+    The check is best-effort only in the reading: a waves root that cannot be
+    read yields no rows and composes on (an unmeasured model is not a proven
+    bad one -- that is the floor's own semantics, not an escape hatch). A row
+    that IS read and IS below the floor raises.
+
+    The refusal arrives as a RecordError, the type every caller of this
+    function already answers (the CLI verb, the tick's staging, weakness):
+    measurement's own contract is WaveError, and re-raising keeps this
+    function's one documented exception type instead of leaking a broader one.
+    """
+    from . import measurement
+    try:
+        return measurement.check_roster(roster)
+    except wave.WaveError as exc:
+        raise RecordError(str(exc)) from exc
 
 
 def _check_independence(roster: dict) -> None:
@@ -515,6 +545,7 @@ def compose_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         lander=role["lander"], reviewer=role["reviewer"], fixer=role["fixer"],
         base=base, stages=("arms", "integrate", "land", "review", "fix"))
     return {"run": run, "pr": rec["pr"], "base": base, "tasks": tasks,
+            "yield_floor_shadow": role.get("yield_floor_shadow", []),
             "priority": priority_for(rec), "attempts": attempts(rec),
             "models": {k: role[k] for k in
                        ("arms", "integrator", "lander", "reviewer", "fixer")}}
@@ -537,16 +568,25 @@ def close_recommendation(rec: dict) -> dict:
                      f"`delfin-agent swarm wave rework {pr} --close`.")}
 
 
-def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
-                      attempts_path: Path | None = None) -> dict:
-    """Compose and start the rework wave once, and record the attempt.
+def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
+                       attempts_path: Path | None = None) -> dict:
+    """Compose the rework wave and STAGE it; start nothing, ever.
 
     ``<run dir>/rework/<pr>.json`` holds ``{"attempts", "verdicts", "wave",
     "pr", "closed", "close_recommended"}``. A second call for the same record
-    starts nothing more: the state file is the record that it was acted on,
-    and the wave, if one was started, already exists.
+    stages nothing more: the state file is the record that it was acted on,
+    and the staged wave, if one was composed, already exists.
 
-    A SECOND REWORK verdict starts nothing and CLOSES NOTHING. It records
+    Staging writes the composed ``tasks.json`` and the ``staged.json`` marker
+    beside it -- inert files: the tick that composed them starts nothing,
+    because a staged run has no state and no driver of its own. The wave
+    starts only when a person approves it at a terminal
+    (``swarm/approval.py``, ``delfin-agent swarm wave approve <pr>``), the
+    approval bound to the staged task file by sha256. A self-rework that
+    starts itself on the minute tick is what the operator rule forbids; this
+    is the same line ``close_pr`` already draws for closing a PR.
+
+    A SECOND REWORK verdict stages nothing and CLOSES NOTHING. It records
     ``close_recommendation(rec)`` -- in that state file, in the run's event
     log, and through ``wave.status`` -- and answers with it. Closing a PR is
     an outward act that cannot be undone quietly, and the tick is not a
@@ -585,13 +625,31 @@ def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         return {"run": run, "pr": rec["pr"], "attempts": attempts(rec),
                 "started": False, "closed": False, "close_recommended": line}
     out = compose_from_record(run, rec, repo=repo)
-    _start_driven(run, out["tasks"], repo, out["priority"])
+    d = wave.run_dir(run)
+    d.mkdir(parents=True, exist_ok=True)
+    wave._write_task_list(d, out["tasks"])
+    # The measured table's below-floor pairs (shadow mode) travel with the
+    # staging: in staged.json, the run's event and the tick's answer -- the
+    # person approving the wave reads them there.
+    shadow = list(out.get("yield_floor_shadow") or [])
+    write_json_atomic(d / "staged.json",
+                      {"pr": rec["pr"], "repo": str(repo),
+                       "priority": out["priority"], "tasks": len(out["tasks"]),
+                       "yield_floor_shadow": shadow},
+                      mode=0o644, ensure_ascii=True)
+    try:
+        wave.record(run, "rework_staged", "", pr=rec["pr"], tasks=len(out["tasks"]),
+                    yield_floor_shadow=shadow,
+                    next_step=f"`delfin-agent swarm wave approve {rec['pr']}`")
+    except OSError:
+        pass
     _save_attempts(run, rec["pr"], 1, closed=False, attempts_path=attempts_path,
                    verdicts=rec.get("verdicts"))
     return {"run": run, "pr": rec["pr"], "attempts": 1,
-            "started": True, "tasks": len(out["tasks"]),
+            "started": False, "staged": True, "tasks": len(out["tasks"]),
             "priority": out["priority"], "closed": False,
-            "close_recommended": None}
+            "close_recommended": None, "yield_floor_shadow": shadow,
+            "awaiting": f"a person's approval: delfin-agent swarm wave approve {rec['pr']}"}
 
 
 def _start_driven(run: str, tasks: list, repo: str | Path, priority: int) -> None:
@@ -599,7 +657,15 @@ def _start_driven(run: str, tasks: list, repo: str | Path, priority: int) -> Non
     refused while the swarm is stopped, and DRIVEN with its stages on, so the
     tick starts the integrator, lander, reviewers and fixer as their arms end.
     ``wave.start`` alone does neither: a run it starts is not driven, and the
-    tick only advances driven runs, so the arms were all that ever ran."""
+    tick only advances driven runs, so the arms were all that ever ran.
+
+    Reached ONLY from ``start_approved`` -- the one place a staged rework wave
+    is started, and it is reached there because a person's approval record
+    outside the member trees said so (``swarm/approval.py``). Even so the
+    gate inside ``wave._launch`` re-checks the approval at every member
+    launch: this function releases the hold only by naming the wave, never
+    by bypassing the check.
+    """
     from . import guard
     if guard._flag().exists():
         raise wave.WaveError(
@@ -613,8 +679,37 @@ def _start_driven(run: str, tasks: list, repo: str | Path, priority: int) -> Non
         wave._save_state(run, st)
 
 
+def start_approved(run: str, *, repo: str | Path | None = None) -> dict:
+    """Start the STAGED wave of one PR: the person's own command, reached
+    only after ``swarm/approval.py`` wrote the approval at a terminal.
+
+    Input: the run name (``rework-<pr>``), or the PR number. The staged
+    ``tasks.json`` is read from disk -- the bytes the approval digests, so
+    what starts is what was approved, not what the recipe would compose
+    now. Refused (and nothing starts): nothing staged; no approval, or a
+    stale one -- the reason comes from ``approval.hold_reason``, the same
+    check ``wave._launch`` runs at every member launch.
+    """
+    from . import approval
+    if not str(run).startswith("rework-"):
+        run = _rework_run(run)
+    held = approval.hold_reason(run)
+    if held:
+        raise RecordError(f"run {run} is held: {held}")
+    d = wave.run_dir(run)
+    try:
+        tasks = json.loads((d / "tasks.json").read_text())
+        marker = json.loads((d / "staged.json").read_text())
+    except (OSError, ValueError) as exc:
+        raise RecordError(f"the staged wave of {run} cannot be read: {exc}") from exc
+    base = str(repo or marker.get("repo") or ".")
+    _start_driven(run, tasks, base, marker.get("priority") or REWORK_PRIORITY)
+    return {"run": run, "pr": marker.get("pr"), "started": True,
+            "tasks": len(tasks), "approved": True}
+
+
 def tick_repo() -> Path:
-    """The repository the TICK starts a rework wave in: the operator's
+    """The repository the TICK stages a rework wave in: the operator's
     ``agent.swarm.rework_repo``. The tick's own working directory is wherever
     the service manager started it, so it is never the answer; an unset or
     missing path refuses by name."""
@@ -662,7 +757,7 @@ def close_pr(rec: dict, *, repo: str | Path = ".") -> bool:
     """Close the PR with a comment: a PERSON'S command, never the tick's.
 
     Reached only from ``delfin-agent swarm wave rework <pr> --close``; the
-    tick records a recommendation and stops (``start_from_record``). Through
+    tick records a recommendation and stops (``stage_from_record``). Through
     ``gh pr close --comment <text>`` on the forge repository land's own
     reader names; an unreadable forge refuses rather than guessing one. The
     branch is kept: no ``-d``, no force-push, no delete.
@@ -711,17 +806,36 @@ def _rework_run(pr: int | str) -> str:
     return f"rework-{pr}"
 
 
-def recorded_state(pr: int | str) -> dict:
-    """What the recipe already recorded for one PR, or ``{}``."""
+def recorded_state(pr: int | str, *, strict: bool = False) -> dict:
+    """What the recipe already recorded for one PR, or ``{}``.
+
+    ``strict=True`` is the read the approval gate uses: a missing,
+    unreadable, half-written or non-object state record RAISES
+    ``RecordError`` instead of answering ``{}`` -- to a guard deciding
+    whether a person approved something, "I could not read it" must never
+    look like "nothing was recorded, so nothing was acted on, so it is
+    fine". The default stays the reader's old question (``pending_verdicts``
+    and ``close_recommendations`` ask "was anything acted on", where ``{}``
+    is the honest answer).
+    """
     try:
         p = wave.run_dir(_rework_run(pr)) / "rework" / f"{_pr_number(pr)}.json"
-    except wave.WaveError:
+    except wave.WaveError as exc:
+        if strict:
+            raise RecordError(str(exc)) from exc
         return {}
     try:
         body = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise RecordError(f"the rework state record at {p} cannot be "
+                              f"read ({type(exc).__name__})") from exc
         return {}
-    return body if isinstance(body, dict) else {}
+    if not isinstance(body, dict):
+        if strict:
+            raise RecordError(f"the rework state record at {p} is not an object")
+        return {}
+    return body
 
 
 def close_recommendations(root: Path | None = None) -> list[dict]:

@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import trash_paths as _tp
+from .shell_words import _words_of
 
 #: Days a trashed file is kept before DELFIN removes it.
 TRASH_DAYS = 7
@@ -192,7 +193,7 @@ def _redirect_targets(segment: str) -> list[str]:
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
-        return []
+        toks = _words_of(segment)     # unreadable: still find the target
     out = []
     for i, tok in enumerate(toks):
         if tok in (">", ">|", "&>", "1>", "2>") and i + 1 < len(toks):
@@ -217,10 +218,9 @@ def destroyed(cmd: str, cwd: Path) -> list[tuple[str, Path, bool]]:
             for p in _expand(word, cwd):
                 if p.is_file():
                     found.append(("overwrite", p, False))
-        try:
-            argv = shlex.split(seg, comments=False)
-        except ValueError:
-            continue
+        # A segment shlex cannot read (``$'a\\'b'``) is split on white
+        # space, never skipped: skipping hid the delete it carried.
+        argv = _words_of(seg)
         # The redirections are not operands.
         clean, skip = [], False
         for word in argv:

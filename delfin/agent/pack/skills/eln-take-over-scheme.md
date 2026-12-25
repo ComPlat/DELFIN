@@ -1,7 +1,7 @@
 ---
 name: eln-take-over-scheme
 description: Take a reaction scheme over from a PDF or picture into the ELN -- every structure built and RDKit-checked before anything is drafted, then the samples and the reaction as approved drafts.
-domains: code
+domains: chemistry
 ---
 # ELN: take a scheme over from a PDF or picture
 > Read a drawn scheme, rebuild each structure as SMILES, CHECK every one with RDKit before anything is drafted, then file approved drafts.

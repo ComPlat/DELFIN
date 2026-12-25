@@ -134,6 +134,10 @@ def test_every_advertised_tool_can_actually_be_dispatched():
             continue
         if f'"{name}"' in source or f"'{name}'" in source:
             continue
+        # The lab tools are routed as one set: the executor hands every name
+        # of the lab registry to the registry's own dispatcher.
+        if name in A._LAB_TOOL_NAMES and "_lab_registry.execute(" in source:
+            continue
         unrouted.append(name)
     assert not unrouted, (
         "advertised with no executor and no dispatch: " + ", ".join(unrouted))

@@ -94,8 +94,8 @@ def _credential(name: str) -> str:
 
     Imported at call time so the module works without ``delfin.agent``.
     """
-    from delfin.agent.credentials import load_credential
-    return load_credential(name)
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name)
 
 
 def _build_real_broker(device: Any) -> "_PahoBroker":

@@ -55,7 +55,7 @@ def _tc(i, sa_type, isolation=None):
 def test_fanout_auto_isolates_parallel_writers(monkeypatch):
     from delfin.agent import api_client as A
     captured = []
-    monkeypatch.setattr(A._doc_executor, "execute",
+    monkeypatch.setitem(vars(A._doc_executor), "execute",
                         lambda name, args, permissions=None: captured.append(dict(args)) or "{}")
     futures, ex = A._fan_out_subagents(
         [_tc(1, "general-purpose"), _tc(2, "explore")], permissions=None)
@@ -77,7 +77,7 @@ def test_fanout_single_subagent_not_isolated(monkeypatch):
 def test_fanout_respects_explicit_isolation(monkeypatch):
     from delfin.agent import api_client as A
     captured = []
-    monkeypatch.setattr(A._doc_executor, "execute",
+    monkeypatch.setitem(vars(A._doc_executor), "execute",
                         lambda name, args, permissions=None: captured.append(dict(args)) or "{}")
     futures, ex = A._fan_out_subagents(
         [_tc(1, "general-purpose", isolation="worktree"),

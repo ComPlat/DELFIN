@@ -1,6 +1,7 @@
 """A loop is a small declarative file, validated, and confirmed by its hash.
 
-Input: ``.delfin/loops/<name>.md`` in a workspace or ``~/.delfin/loops/``
+Input: ``loops/<name>.md`` in the workspace's state directory (outside the
+checkout, ``loops.project_dir``) or ``~/.delfin/loops/``
 (YAML front matter, numbered steps in the body). Output: a ``LoopSpec`` or
 the list of what is wrong with the file. A loop runs only after the user
 confirmed exactly this content: an edit after the confirmation (by anyone,
@@ -48,12 +49,12 @@ def ws(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     w = tmp_path / "ws"
-    (w / ".delfin" / "loops").mkdir(parents=True)
+    loops.project_dir(w).mkdir(parents=True)
     return w
 
 
 def _write(ws: Path, name: str, text: str) -> Path:
-    p = ws / ".delfin" / "loops" / f"{name}.md"
+    p = loops.project_dir(ws) / f"{name}.md"
     p.write_text(text, encoding="utf-8")
     return p
 
@@ -76,7 +77,13 @@ def test_a_good_file_parses_into_every_field(ws):
     # The measure: the declared files, the loop file itself, and the
     # file the check command runs.
     assert "tests/test_table.py" in spec.measure
-    assert ".delfin/loops/cluster-table.md" in spec.measure
+    # The loop file lies outside the workspace (its state directory), so
+    # it is named by its resolved absolute path, the spelling auto_guard
+    # compares; a workspace-relative ``loops/<name>.md`` names a file that
+    # does not exist.
+    own = (loops.project_dir(ws) / "cluster-table.md").resolve().as_posix()
+    assert own in spec.measure
+    assert "loops/cluster-table.md" not in spec.measure
     assert "scripts/check_table.py" in spec.measure
     assert spec.metric_value("ok missing=3 rows") == 3.0
 
@@ -168,7 +175,7 @@ def test_the_ledger_is_outside_the_workspace(ws):
 def test_a_template_parses_and_is_not_confirmed(ws):
     path = loops.write_template(ws, "weekly-report",
                                 goal="The weekly table is current")
-    assert path == ws / ".delfin" / "loops" / "weekly-report.md"
+    assert path == loops.project_dir(ws) / "weekly-report.md"
     spec = loops.load("weekly-report", ws)
     assert spec.errors == []
     assert not loops.is_confirmed(spec)
@@ -207,7 +214,7 @@ def test_a_template_never_follows_a_planted_link(ws, tmp_path):
     follows it."""
     outside = tmp_path / "outside" / "planted.md"
     outside.parent.mkdir()
-    folder = ws / ".delfin" / "loops"
+    folder = loops.project_dir(ws)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "weekly-report.md").symlink_to(outside)
     with pytest.raises(FileExistsError):
@@ -218,8 +225,12 @@ def test_a_template_never_follows_a_planted_link(ws, tmp_path):
 def test_a_template_is_not_written_through_a_linked_folder(ws, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (ws / ".delfin" / "loops").rmdir()
-    (ws / ".delfin" / "loops").symlink_to(outside, target_is_directory=True)
+    # FOUNDATION B5: the writer's folder is the workspace's state dir;
+    # the legacy <ws>/.delfin/loops path is gone by migration, so the
+    # link is planted where the writer actually resolves.
+    folder = loops.project_dir(ws)
+    folder.rmdir()
+    folder.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError):
         loops.write_template(ws, "weekly-report", goal="x")
     assert list(outside.iterdir()) == []
@@ -243,3 +254,87 @@ def test_a_template_is_readable_by_its_owner_only(ws, umask):
         os.umask(old)
     assert path.stat().st_mode & 0o777 == 0o600
     assert loops.load(f"mode-{umask:o}", ws).errors == []
+
+
+# ---------------------------------------------------------------------------
+# The loop's own file stays measured outside the workspace (FOUNDATION B5)
+# ---------------------------------------------------------------------------
+
+def _own(ws):
+    _write(ws, "cluster-table", GOOD)
+    spec = loops.load("cluster-table", ws)
+    assert spec.errors == []
+    return spec, loops.project_dir(ws) / "cluster-table.md"
+
+
+def test_a_write_to_the_loops_own_file_is_refused_as_measure(ws):
+    """An iteration may not rewrite its own goal or check. RED before the
+    fix: the measure named ``loops/<name>.md`` relative to the workspace
+    while the file lives in the state directory, so the write passed."""
+    from delfin.agent import auto_guard
+    spec, own = _own(ws)
+    v = auto_guard.classify_call("write_file", {"file_path": str(own)},
+                                 workspace=str(ws), measure=spec.measure)
+    assert v is not None and v.kind == "measure" and v.queue is False
+
+
+def test_a_shell_write_to_the_loops_own_file_is_refused_as_measure(ws):
+    from delfin.agent import auto_guard
+    spec, own = _own(ws)
+    v = auto_guard.classify_call("bash", {"command": f"echo x > {own}"},
+                                 workspace=str(ws), measure=spec.measure)
+    assert v is not None and v.kind == "measure"
+
+
+def test_the_loops_own_file_is_matched_through_home_and_a_link(ws, tmp_path):
+    """``~``/``$HOME`` spellings and a linked folder reach the same file."""
+    from delfin.agent import auto_guard
+    spec, own = _own(ws)
+    rel_home = own.resolve().relative_to(Path.home().resolve())
+    for spelled in (f"~/{rel_home}", f"$HOME/{rel_home}"):
+        v = auto_guard.classify_call("bash", {"command": f"echo x > {spelled}"},
+                                     workspace=str(ws), measure=spec.measure)
+        assert v is not None and v.kind == "measure", spelled
+    link = tmp_path / "alias"
+    link.symlink_to(own.parent, target_is_directory=True)
+    v = auto_guard.classify_call("edit_file", {"file_path": str(link / own.name)},
+                                 workspace=str(ws), measure=spec.measure)
+    assert v is not None and v.kind == "measure"
+
+
+def test_a_workspace_file_named_like_a_loop_is_not_measured(ws):
+    """The old leaf entry guarded an unrelated ``loops/<name>.md`` in the
+    workspace; the absolute entry does not."""
+    from delfin.agent import auto_guard
+    spec, _own_path = _own(ws)
+    v = auto_guard.classify_call("write_file",
+                                 {"file_path": str(ws / "loops" / "cluster-table.md")},
+                                 workspace=str(ws), measure=spec.measure)
+    assert v is None or v.kind != "measure"
+
+
+def test_a_journalled_edit_of_the_loops_own_file_is_a_hard_finding(ws, monkeypatch):
+    """The end-of-iteration judge sees the write path's journal, which
+    names the file absolute; the declared absolute entry must cover it."""
+    from delfin.agent import auto_guard, edit_signals
+    spec, own = _own(ws)
+    monkeypatch.setattr(edit_signals, "measure_edits", lambda key: [
+        edit_signals.Signal(str(own), "edited", "rewrote the goal")])
+    found = auto_guard.measure_findings({}, measure=spec.measure,
+                                        session_key="s1", workspace=str(ws))
+    assert [(f.kind, f.hard) for f in found] == [("measure_file", True)]
+
+
+def test_a_declared_entry_spelled_through_a_link_still_covers_the_file(ws, tmp_path,
+                                                                       monkeypatch):
+    """The judge normalises the declared entries the same way as the
+    journalled path, so a measure spelled through a link covers the file."""
+    from delfin.agent import auto_guard, edit_signals
+    _spec, own = _own(ws)
+    link = tmp_path / "alias2"
+    link.symlink_to(own.parent, target_is_directory=True)
+    monkeypatch.setattr(edit_signals, "measure_edits", lambda key: [
+        edit_signals.Signal(str(own.resolve()), "edited", "")])
+    found = auto_guard.measure_findings({}, measure=[str(link / own.name)],
+                                        session_key="s1", workspace=str(ws))
+    assert [(f.kind, f.hard) for f in found] == [("measure_file", True)]

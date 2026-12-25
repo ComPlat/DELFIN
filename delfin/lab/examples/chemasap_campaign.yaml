@@ -46,6 +46,7 @@ modules:
     devices:
       - id: storage_drawer_1
         driver: simulator
+        simulated: true
         model: relay
         description: drawer 1 of the storage module
         writes:
@@ -53,6 +54,7 @@ modules:
         safe_state: {power: closed}
       - id: storage_drawer_2
         driver: simulator
+        simulated: true
         model: relay
         description: drawer 2 of the storage module
         writes:
@@ -60,6 +62,7 @@ modules:
         safe_state: {power: closed}
       - id: storage_drawer_3
         driver: simulator
+        simulated: true
         model: relay
         description: drawer 3 of the storage module
         writes:
@@ -67,6 +70,7 @@ modules:
         safe_state: {power: closed}
       - id: storage_drawer_4
         driver: simulator
+        simulated: true
         model: relay
         description: drawer 4 of the storage module
         writes:
@@ -86,6 +90,7 @@ modules:
     devices:
       - id: fume_hood
         driver: simulator
+        simulated: true
         model: plug
         description: shared extraction; every heated reactor requires it on
         reads:
@@ -95,6 +100,7 @@ modules:
         safe_state: {power: on}
       - id: reactor_1
         driver: simulator
+        simulated: true
         model: hotplate
         description: reactor 1 hotplate (20-120 degC)
         stale_after_s: 15
@@ -117,6 +123,7 @@ modules:
             requires: "reactor_probe_1.temperature < 130 degC"
       - id: stirrer_1
         driver: simulator
+        simulated: true
         model: stirrer
         description: magnetic stirrer of reactor 1
         writes:
@@ -125,6 +132,7 @@ modules:
         safe_state: {speed: 0, power: off}
       - id: reactor_probe_1
         driver: simulator
+        simulated: true
         model: sensor
         description: thermocouple on reactor 1 (independent of the heater)
         address: {follows: reactor_1, position: R1}
@@ -133,6 +141,7 @@ modules:
           temperature: {unit: degC}
       - id: reactor_2
         driver: simulator
+        simulated: true
         model: hotplate
         description: reactor 2 hotplate (20-120 degC)
         stale_after_s: 15
@@ -155,6 +164,7 @@ modules:
             requires: "reactor_probe_2.temperature < 130 degC"
       - id: stirrer_2
         driver: simulator
+        simulated: true
         model: stirrer
         description: magnetic stirrer of reactor 2
         writes:
@@ -163,6 +173,7 @@ modules:
         safe_state: {speed: 0, power: off}
       - id: reactor_probe_2
         driver: simulator
+        simulated: true
         model: sensor
         description: thermocouple on reactor 2 (independent of the heater)
         address: {follows: reactor_2, position: R2}
@@ -171,6 +182,7 @@ modules:
           temperature: {unit: degC}
       - id: reactor_3
         driver: simulator
+        simulated: true
         model: hotplate
         description: reactor 3 hotplate (20-120 degC)
         stale_after_s: 15
@@ -193,6 +205,7 @@ modules:
             requires: "reactor_probe_3.temperature < 130 degC"
       - id: stirrer_3
         driver: simulator
+        simulated: true
         model: stirrer
         description: magnetic stirrer of reactor 3
         writes:
@@ -201,6 +214,7 @@ modules:
         safe_state: {speed: 0, power: off}
       - id: reactor_probe_3
         driver: simulator
+        simulated: true
         model: sensor
         description: thermocouple on reactor 3 (independent of the heater)
         address: {follows: reactor_3, position: R3}
@@ -209,6 +223,7 @@ modules:
           temperature: {unit: degC}
       - id: reactor_4
         driver: simulator
+        simulated: true
         model: hotplate
         description: reactor 4 hotplate (20-120 degC)
         stale_after_s: 15
@@ -231,6 +246,7 @@ modules:
             requires: "reactor_probe_4.temperature < 130 degC"
       - id: stirrer_4
         driver: simulator
+        simulated: true
         model: stirrer
         description: magnetic stirrer of reactor 4
         writes:
@@ -239,6 +255,7 @@ modules:
         safe_state: {speed: 0, power: off}
       - id: reactor_probe_4
         driver: simulator
+        simulated: true
         model: sensor
         description: thermocouple on reactor 4 (independent of the heater)
         address: {follows: reactor_4, position: R4}
@@ -252,6 +269,7 @@ modules:
       # a rack position does, so it declares the same slot.
       - id: reactor_rack_1
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of reactor position R1
         address: {position: R1}
@@ -262,6 +280,7 @@ modules:
         safe_state: {container: empty}
       - id: reactor_rack_2
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of reactor position R2
         address: {position: R2}
@@ -272,6 +291,7 @@ modules:
         safe_state: {container: empty}
       - id: reactor_rack_3
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of reactor position R3
         address: {position: R3}
@@ -282,6 +302,7 @@ modules:
         safe_state: {container: empty}
       - id: reactor_rack_4
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of reactor position R4
         address: {position: R4}
@@ -302,6 +323,7 @@ modules:
     devices:
       - id: column_pump_1
         driver: simulator
+        simulated: true
         model: pump
         description: solvent pump of column 1 (0-10 mL/min)
         writes:
@@ -316,6 +338,7 @@ modules:
             requires: "column_valve_1.power == on"
       - id: column_valve_1
         driver: simulator
+        simulated: true
         model: relay
         description: column 1 inlet valve
         writes:
@@ -323,6 +346,7 @@ modules:
         safe_state: {power: off}
       - id: column_pump_2
         driver: simulator
+        simulated: true
         model: pump
         description: solvent pump of column 2 (0-10 mL/min)
         writes:
@@ -337,6 +361,7 @@ modules:
             requires: "column_valve_2.power == on"
       - id: column_valve_2
         driver: simulator
+        simulated: true
         model: relay
         description: column 2 inlet valve
         writes:
@@ -344,6 +369,7 @@ modules:
         safe_state: {power: off}
       - id: column_pump_3
         driver: simulator
+        simulated: true
         model: pump
         description: solvent pump of column 3 (0-10 mL/min)
         writes:
@@ -358,6 +384,7 @@ modules:
             requires: "column_valve_3.power == on"
       - id: column_valve_3
         driver: simulator
+        simulated: true
         model: relay
         description: column 3 inlet valve
         writes:
@@ -365,6 +392,7 @@ modules:
         safe_state: {power: off}
       - id: column_pump_4
         driver: simulator
+        simulated: true
         model: pump
         description: solvent pump of column 4 (0-10 mL/min)
         writes:
@@ -379,6 +407,7 @@ modules:
             requires: "column_valve_4.power == on"
       - id: column_valve_4
         driver: simulator
+        simulated: true
         model: relay
         description: column 4 inlet valve
         writes:
@@ -389,6 +418,7 @@ modules:
       # it is only a registry edit that the next module cannot verify.
       - id: column_rack_1
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of column position P1
         address: {position: P1}
@@ -399,6 +429,7 @@ modules:
         safe_state: {container: empty}
       - id: column_rack_2
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of column position P2
         address: {position: P2}
@@ -409,6 +440,7 @@ modules:
         safe_state: {container: empty}
       - id: column_rack_3
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of column position P3
         address: {position: P3}
@@ -419,6 +451,7 @@ modules:
         safe_state: {container: empty}
       - id: column_rack_4
         driver: simulator
+        simulated: true
         model: reader
         description: sample holder of column position P4
         address: {position: P4}
@@ -440,6 +473,7 @@ modules:
     devices:
       - id: hplc_1
         driver: simulator
+        simulated: true
         model: analyser
         description: HPLC of rack position A1 (channel A)
         address: {position: A1}
@@ -451,6 +485,7 @@ modules:
         safe_state: {run: idle}
       - id: rack_scanner_1
         driver: simulator
+        simulated: true
         model: reader
         description: container scanner of rack position A1
         address: {position: A1}
@@ -464,6 +499,7 @@ modules:
         safe_state: {container: empty}
       - id: hplc_2
         driver: simulator
+        simulated: true
         model: analyser
         description: HPLC of rack position A2 (channel A)
         address: {position: A2}
@@ -475,6 +511,7 @@ modules:
         safe_state: {run: idle}
       - id: rack_scanner_2
         driver: simulator
+        simulated: true
         model: reader
         description: container scanner of rack position A2
         address: {position: A2}
@@ -488,6 +525,7 @@ modules:
         safe_state: {container: empty}
       - id: hplc_3
         driver: simulator
+        simulated: true
         model: analyser
         description: HPLC of rack position A3 (channel A)
         address: {position: A3}
@@ -499,6 +537,7 @@ modules:
         safe_state: {run: idle}
       - id: rack_scanner_3
         driver: simulator
+        simulated: true
         model: reader
         description: container scanner of rack position A3
         address: {position: A3}
@@ -512,6 +551,7 @@ modules:
         safe_state: {container: empty}
       - id: hplc_4
         driver: simulator
+        simulated: true
         model: analyser
         description: HPLC of rack position A4 (channel A)
         address: {position: A4}
@@ -523,6 +563,7 @@ modules:
         safe_state: {run: idle}
       - id: rack_scanner_4
         driver: simulator
+        simulated: true
         model: reader
         description: container scanner of rack position A4
         address: {position: A4}
@@ -545,6 +586,7 @@ modules:
     devices:
       - id: mains_bypass
         driver: simulator
+        simulated: true
         model: relay
         description: mains bypass -- forbidden, never executed
         writes:

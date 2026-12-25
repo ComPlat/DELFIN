@@ -308,6 +308,19 @@ def select_next(space: Sequence, observations: dict,
 # the loop itself
 # ---------------------------------------------------------------------------
 
+def _with_xyz_header(geom_xyz: str) -> str:
+    """The converter returns coordinate lines only; xtb needs the XYZ file.
+
+    A block that already starts with its atom count is returned unchanged.
+    """
+    from delfin.common.xyz_patterns import XYZ_COORD_LINE_RE
+    lines = geom_xyz.strip("\n").splitlines()
+    if lines and lines[0].strip().isdigit():
+        return geom_xyz if geom_xyz.endswith("\n") else geom_xyz + "\n"
+    atoms = [ln for ln in lines if XYZ_COORD_LINE_RE.match(ln)]
+    return f"{len(atoms)}\ncampaign candidate\n" + "\n".join(atoms) + "\n"
+
+
 def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
                        *, charge: int = 0, mult: int = 1,
                        cores: int = 1) -> dict:
@@ -319,7 +332,7 @@ def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
     work = Path(work_dir)
     work.mkdir(parents=True, exist_ok=True)
     geometry = work / "geometry.xyz"
-    geometry.write_text(geom_xyz, encoding="utf-8")
+    geometry.write_text(_with_xyz_header(geom_xyz), encoding="utf-8")
 
     from delfin.tools._registry import get as get_adapter
     adapter = get_adapter("xtb_sp")

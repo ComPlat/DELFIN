@@ -353,7 +353,7 @@ def test_an_isolated_tool_gets_no_user_site_on_the_cluster():
 
 def test_metallogen_seeds_each_m_smiles():
     assert st.METALLOGEN_DEFAULTS["seed"] == 42
-    assert st.MOLASSEMBLER_MAX_LEAVES == 50000
+    assert not hasattr(st, "MOLASSEMBLER_MAX_LEAVES"), "the v3 enumeration has no leaf cap"
 
 
 @pytest.mark.parametrize("smiles, geom, n", [

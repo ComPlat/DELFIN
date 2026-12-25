@@ -108,9 +108,9 @@ def test_a_truncation_twice_gives_up_rather_than_asking_again():
         f"asked more than twice for one verdict: {client.budgets}")
 
 
-def test_a_session_off_the_kit_proxy_asks_its_own_model():
-    """The swap is what exposes the reasoning channel: the configured
-    classifier model lives on KIT, so a session elsewhere asks its own."""
+def test_a_session_off_the_kit_proxy_asks_the_model_it_was_given():
+    """No swap to the session's own model: the judge is never the actor's
+    family, so exactly the model the resolver chose goes on the wire."""
     client = _Client([_choice("allow", "stop")])
     sess = _session(client)
     asked: list[str] = []
@@ -122,7 +122,7 @@ def test_a_session_off_the_kit_proxy_asks_its_own_model():
 
     client._create = spy
     sess._classifier_complete("p", "kit.glm-5.3-flash")
-    assert asked == ["deepseek-v4.1-flash-at-hzdr"], asked
+    assert asked == ["kit.glm-5.3-flash"], asked
 
 
 def test_an_error_is_not_turned_into_a_retry():

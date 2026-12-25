@@ -1,7 +1,7 @@
 ---
 name: eln-find-elements
 description: Find elements in a Chemotion ELN by name, formula, product or collection, and report the population the server actually returned -- so a search answer states what it searched.
-domains: code
+domains: chemistry
 ---
 # ELN: find elements
 > Search a Chemotion ELN for samples, reactions or collections and report the population of the answer.

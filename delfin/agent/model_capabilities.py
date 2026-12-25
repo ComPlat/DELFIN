@@ -1276,47 +1276,47 @@ def _served_chat_kit_local(served: set) -> list:
 
 def classifier_choice(*, served: set, session_model: str,
                       cfg_model: str, cfg_explicit: bool) -> str:
-    """The classifier's primary model id.
+    """The classifier's primary model id -- never of the actor's family.
 
-    When ``agent.classifier.model`` was set explicitly, that. Otherwise the
-    first served model in the bench lineup (_CLASSIFIER_MODELS), which is
-    kit.mistral-small-4-119b-a8b when the endpoint serves it (fastest). Only
-    the session's family served, or a roster outside the lineup, falls back to
-    any served chat local (sole family decides alone, today's behaviour); a
-    stale/empty roster falls back to ``cfg_model`` -- never no classifier.
+    ``session_model`` is the acting model; a candidate of its family is
+    skipped on every provider. Order: an explicit ``agent.classifier.model``,
+    else the first served model of the bench lineup (_CLASSIFIER_MODELS),
+    else any other served chat model in a stable order; a stale/empty roster
+    keeps ``cfg_model``. "" when no candidate survives: the gate reads it as
+    "no independent judge" and asks (refuses when nobody can be asked).
     """
-    if cfg_explicit:
-        return cfg_model
+    avoid = {model_family(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
-    for mid in _CLASSIFIER_MODELS:
-        if mid in served_ids:
-            return mid
-    # Nothing from the lineup served: whatever the endpoint offers decides
-    # alone (the whole session runs on a family no bench covers). Preserve
-    # set/roster stability by picking the first in a stable order.
-    for mid in sorted(locals_):
-        return mid
-    # A roster that offered nothing usable: fall back, never drop the watch.
-    return cfg_model
+    if cfg_explicit:
+        candidates = [cfg_model]
+    else:
+        candidates = ([m for m in _CLASSIFIER_MODELS if m in served_ids]
+                      + sorted(locals_) + ([] if locals_ else [cfg_model]))
+    return next((m for m in candidates if model_family(m) not in avoid), "")
 
 
-def classifier_confirmation(*, served: set, primary: str,
-                            cfg_model: str) -> tuple:
+def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
+                            session_model: str = "") -> tuple:
     """The ordered ALLOW-confirmation chain for the primary model.
 
     ``primary``'s own refuse/ask stands at once; only an allow needs a second
-    opinion. This returns the bench models the endpoint serves from a family
-    OTHER than the primary's, in bench order. Empty tuple exactly when only
-    the primary's family is served (the primary decides alone, today's
-    behaviour) -- ``cfg_model`` is deliberately not appended: a lone family
-    is a legitimate one-vote decision, and inventing a second model the
-    endpoint does not serve would only 404 in the confirmation.
+    opinion. This returns the served chat models of a family other than the
+    primary's AND the actor's (``session_model``): the served bench lineup,
+    in bench order; only when the lineup offers none, any other served chat
+    id in a stable order, so a provider outside the lineup can still give a
+    second family while a KIT chain stays the benchmarked one. Empty when
+    no such family is served; the gate then asks instead of allowing on one
+    vote. ``cfg_model`` is deliberately not appended: inventing a model the
+    endpoint does not serve would only fail in the confirmation.
     """
-    fam = model_family(primary)
-    served_ids = {m.lower() for m in _served_chat_kit_local(served)}
-    return tuple(m for m in _CLASSIFIER_MODELS
-                 if model_family(m) != fam and m in served_ids)
+    fams = {model_family(primary), model_family(session_model)} - {""}
+    locals_ = _served_chat_kit_local(served)
+    served_ids = {m.lower() for m in locals_}
+    chain = tuple(m for m in _CLASSIFIER_MODELS
+                  if model_family(m) not in fams and m in served_ids)
+    return chain or tuple(m for m in sorted(locals_)
+                          if model_family(m) not in fams)
 
 
 def kit_best_model(base_url: str = "", api_key: str = "",

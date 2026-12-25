@@ -255,6 +255,38 @@ _HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:(['\"])([\w.-]+)\2|([\w.-]+))")
 
 
 
+def _heredoc_pattern(policy: "ScanPolicy | None", regex=None):
+    """The ``<<`` token's pattern for *policy*, or the caller's *regex*."""
+    if regex is not None:
+        return regex
+    if policy is None or policy.heredoc_start == "word":
+        return _HEREDOC_START_RE
+    return _HEREDOC_START_WIDE_RE
+
+
+def _terminated_body(cmd: str, i: int, consumed, policy,
+                     regex) -> tuple[int, int] | None:
+    """``(start, end)`` of the body of the here-document at *i*, when a
+    terminator line closes it; ``None`` otherwise.
+
+    For a policy that does not consume the body: those lines are data, so
+    the walk reads them without quotes. An UNTERMINATED body is left to the
+    ordinary walk, which reads it as commands -- the stricter reading.
+    """
+    if consumed is None:
+        return None
+    whole, end = consumed
+    m = _heredoc_pattern(policy, regex).match(cmd, i)
+    nl = cmd.find("\n", i, end)
+    if m is None or nl == -1:
+        return None
+    last = whole.rsplit("\n", 1)[-1]
+    last = last.lstrip("\t") if m.group(1) else last
+    if last.strip() != (m.group(3) or m.group(4)):
+        return None
+    return nl + 1, end
+
+
 def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
                      regex=None) -> tuple[str, int] | None:
     """From ``<<`` at *i*, return (the whole redirect + body, next index).
@@ -273,13 +305,7 @@ def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
     """
     if cmd[i:i + 3] == "<<<":
         return None
-    if regex is not None:
-        pattern = regex
-    elif policy is None or policy.heredoc_start == "word":
-        pattern = _HEREDOC_START_RE
-    else:
-        pattern = _HEREDOC_START_WIDE_RE
-    m = pattern.match(cmd, i)
+    m = _heredoc_pattern(policy, regex).match(cmd, i)
     if m is None:
         return None
     tag = m.group(3) or m.group(4)
@@ -578,6 +604,20 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
     policy consumes it, belongs to THIS segment -- so nothing inside a body is
     ever read as a shell command. ``<<<`` is a here-string: no terminator, and
     it is stepped over whole.
+
+    A ``#`` that begins a word starts a COMMENT, which bash ends at the next
+    newline and nowhere else: inside it no quote opens, no backslash escapes
+    and no here-document starts. Reading ``true # '`` as an open quote, or
+    ``true # \\`` as an escaped newline, or ``true # <<EOF`` as a body,
+    hid the command on the next line inside the comment's segment (the batch
+    gate allowed ``cat f # $'`` newline ``sbatch <<EOF``). A separator inside
+    a comment still ends the segment: bash would not run what follows, so
+    the extra segment can only make a reader stricter.
+
+    A policy that does not consume a here-document still knows where its
+    body is: the body lines are data, so a quote or a backslash in them opens
+    nothing (``$'a\\'b`` in a body swallowed the rest of the line and every
+    command after the terminator).
     """
     policy = policy or AUTO_ALLOW
     text = cmd or ""
@@ -585,6 +625,9 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
     buf: list[str] = []
     quote: str | None = None
     i, n = 0, len(text)
+    word_start = True                  # the next character begins a word
+    comment = False                    # inside a `#` comment, up to newline
+    bodies: list[tuple[int, int]] = []  # body spans read as literal lines
 
     def _end(op: str) -> None:
         nonlocal buf
@@ -600,12 +643,23 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
 
     while i < n:
         ch = text[i]
+        literal = comment or (quote is None
+                              and any(a <= i < b for a, b in bodies))
+        if literal and (ch == "\n" or ch == "\r" and policy.crlf
+                        and text[i:i + 2] == "\r\n"):
+            comment = False            # bash ends a comment at the newline
+        elif literal and ch not in policy.separators and (
+                text[i:i + 2] not in policy.double_separators):
+            buf.append(ch)             # data: no quote, escape or body here
+            i += 1
+            continue
         if ch == "\\" and policy.splits_backslash(quote or ""):
             # No `i + 1 < n` bound: the slice below clamps at the end of the
             # text, so at the last character it takes that one character and
             # the loop ends either way (the bound was a dead comparison).
             buf.append(text[i:i + 2])
             i += 2
+            word_start = False
             continue
         if quote is not None:
             buf.append(ch)
@@ -621,6 +675,12 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
                 quotes.add(quote)
             buf.append(_ANSI_C)
             i += 2
+            word_start = False
+            continue
+        if ch == "#" and word_start:
+            comment = True
+            buf.append(ch)
+            i += 1
             continue
         if ch in ("'", '"'):
             quote = ch
@@ -628,6 +688,7 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
                 quotes.add(quote)
             buf.append(ch)
             i += 1
+            word_start = False
             continue
         if ch == "<" and text[i:i + 3] == "<<<":
             if policy.herestring == "step":
@@ -635,14 +696,18 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
             else:
                 buf.append(text[i:i + 3])
                 i += 3
+            word_start = True
             continue
-        if policy.heredoc and ch == "<" and text[i:i + 2] == "<<":
+        if ch == "<" and text[i:i + 2] == "<<":
             consumed = _consume_heredoc(text, i, policy=policy,
                                         regex=heredoc_regex)
-            if consumed is not None:
+            if consumed is not None and policy.heredoc:
                 whole, i = consumed
                 buf.append(whole)
                 continue
+            span = _terminated_body(text, i, consumed, policy, heredoc_regex)
+            if span is not None:
+                bodies.append(span)
         if text[i:i + 2] in policy.double_separators:
             if policy.keep_double:
                 buf.append(text[i:i + 2])
@@ -659,12 +724,15 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
                 if policy.redirect_ampersand and _is_redirect_ampersand(text, i):
                     buf.append(ch)
                     i += 1
+                    word_start = True
                     continue
             _end(ch)
             i += 1
+            word_start = True
             continue
         buf.append(ch)
         i += 1
+        word_start = ch in " \t\n()<>;&|"  # bash's metacharacters
     _end("")
     return segs
 
@@ -683,18 +751,26 @@ def _has_ansi_c_quote(cmd: str, policy: "ScanPolicy | None" = None) -> bool:
     return _ANSI_C in seen
 
 
-def _words_of(segment: str, *, comments: bool = False) -> list[str] | None:
-    """One segment as shlex words, or ``None`` when it does not tokenise.
+def _words_of(segment: str, *, comments: bool = False) -> list[str]:
+    """One segment as shlex words; split on white space when shlex cannot
+    read it.
 
     ``comments=False`` by default: inside a command line a ``#`` is a word
     character for the readers here -- a destructive-act reader must still see
     the words after it, and a path may contain one. A reader that wants the
     shell's comment rule asks for it explicitly.
+
+    A segment shlex cannot read is never answered with nothing. shlex knows
+    no ``$'...'``, so ``rm -rf x $'a\\'b'`` -- one word to bash and to the
+    scanner -- raised, and a reader that dropped the segment never saw the
+    ``rm`` (the irreversible-act check called it reversible). The white-space
+    split is the fallback :func:`_command_words` already used: the program
+    word is seen, so the reader fails closed.
     """
     try:
         return shlex.split(segment, comments=comments)
     except ValueError:
-        return None
+        return segment.split()
 
 
 def _scan_word_segments(cmd: str, policy: "ScanPolicy | None" = None,
@@ -705,9 +781,9 @@ def _scan_word_segments(cmd: str, policy: "ScanPolicy | None" = None,
     and separators are decided once, by the policy the caller names), and each
     segment is then tokenised by :func:`_words_of`.
 
-    A segment that does not tokenise is DROPPED, which is what every reader
-    built on this did: a half-parsed line is not a command the caller can
-    judge, and inventing a splitting for it would be the fail-open direction.
+    A segment that shlex cannot read is NOT dropped (:func:`_words_of`):
+    a half-read command still names its program, and a reader that saw
+    nothing would judge the line by its other segments alone.
     """
     out: list[list[str]] = []
     for segment in _scan_segments(cmd, policy):

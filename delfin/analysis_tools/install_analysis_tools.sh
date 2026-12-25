@@ -37,6 +37,9 @@ INSTALL_CCLIB="${INSTALL_CCLIB:-1}"
 INSTALL_NGLVIEW="${INSTALL_NGLVIEW:-1}"
 INSTALL_PACKMOL="${INSTALL_PACKMOL:-1}"
 FORCE_REINSTALL="${FORCE_REINSTALL:-0}"
+#: Set when Packmol could not be installed or updated; the run then exits
+#: non-zero, so a kept old environment is not reported as a successful update.
+PACKMOL_FAILED=""
 CENSO_PREFER_LATEST="${CENSO_PREFER_LATEST:-1}"
 # CENSO from commits, not a branch: pip checks the commit out and git
 # verifies it by its id. v3.0.8 (the head of main on 2026-10-16, which is
@@ -611,6 +614,100 @@ find_micromamba() {
   printf "%s\n" "${ROOT}/bin/micromamba"
 }
 
+# Replacing an environment that works. An update (FORCE_REINSTALL=1 over an
+# environment that is there) builds the new one beside it, at
+# .mamba_env/.<name>.env-<stamp>, and swaps it in with one rename only when it
+# was really created; until then, and whenever it fails, the old one is left
+# as it is. "micromamba create -y -p <the old prefix>" removed the old
+# environment first, and offline it printed "Could not connect", exited 0 and
+# created nothing: one update without a network deleted a working tool.
+# Same helpers and layout as delfin/ai_tools/install_ai_tools.sh.
+env_recover() {
+  # env_recover ENV_DIR: a swap interrupted between its two renames left the old
+  # environment at .<name>.old-*; put it back.
+  local env_dir="$1" parent name old
+  if [ -e "${env_dir}" ] || [ -L "${env_dir}" ]; then
+    return 0
+  fi
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  for old in "${parent}/.${name}.old-"*; do
+    if [ -d "${old}" ] && mv "${old}" "${env_dir}"; then
+      warn "${name}: an interrupted update was undone; the environment it was replacing is back"
+      return 0
+    fi
+  done
+}
+
+env_sweep() {
+  # env_sweep ENV_DIR: what interrupted updates left beside ENV_DIR, except what it links to.
+  local env_dir="$1" parent name live="" left
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  if [ -L "${env_dir}" ]; then
+    live="$(basename "$(readlink "${env_dir}")")"
+  fi
+  for left in "${parent}/.${name}.env-"* "${parent}/.${name}.old-"* "${parent}/.${name}.link-"*; do
+    if [ -e "${left}" ] || [ -L "${left}" ]; then
+      if [ "$(basename "${left}")" != "${live}" ]; then
+        rm -rf "${left}"
+      fi
+    fi
+  done
+}
+
+env_build_dir() {
+  # env_build_dir ENV_DIR: where to build. ENV_DIR itself when there is no
+  # environment there; a new directory beside it when one is to be replaced.
+  local env_dir="$1"
+  if [ -x "${env_dir}/bin/packmol" ] && [ "${FORCE_REINSTALL}" = "1" ]; then
+    env_sweep "${env_dir}"
+    printf "%s/.%s.env-%s-%s\n" "$(dirname "${env_dir}")" "$(basename "${env_dir}")" \
+      "$(date +%Y%m%d%H%M%S)" "$$"
+  else
+    printf "%s\n" "${env_dir}"
+  fi
+}
+
+replace_path() {
+  # replace_path SRC DEST: rename(2) SRC onto DEST, a link at DEST not followed
+  # (GNU mv -T, BSD mv -h).
+  mv -T "$1" "$2" 2>/dev/null || mv -h "$1" "$2" 2>/dev/null
+}
+
+env_swap() {
+  # env_swap ENV_DIR NEW_DIR: NEW_DIR becomes ENV_DIR; the environment it replaces is removed after.
+  local env_dir="$1" new="$2" parent name link old=""
+  parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  link="${parent}/.${name}.link-$$"
+  rm -f "${link}"
+  ln -s "$(basename "${new}")" "${link}" || return 1
+  if [ -L "${env_dir}" ]; then
+    # Only a directory an earlier update built here is removed, never the target
+    # of a link of the person's own.
+    case "$(readlink "${env_dir}")" in
+      ".${name}.env-"*) old="${parent}/$(readlink "${env_dir}")" ;;
+    esac
+    if ! replace_path "${link}" "${env_dir}"; then
+      rm -f "${link}"
+      return 1
+    fi
+  else
+    old="${parent}/.${name}.old-$$"
+    if ! mv "${env_dir}" "${old}"; then
+      rm -f "${link}"
+      return 1
+    fi
+    if ! replace_path "${link}" "${env_dir}"; then
+      mv "${old}" "${env_dir}"
+      rm -f "${link}"
+      return 1
+    fi
+  fi
+  if [ -n "${old}" ]; then
+    rm -rf "${old}"
+  fi
+  return 0
+}
+
 # Packmol in an environment of its own, linked beside DELFIN's other commands.
 #
 # `micromamba install packmol` without a prefix put it into whatever base
@@ -629,24 +726,57 @@ install_packmol() {
     return 0
   fi
 
-  local mamba env_dir bin_dir
+  local mamba env_dir bin_dir log_file
+  env_dir="${ROOT}/.mamba_env/packmol"
+  env_recover "${env_dir}"
   if ! mamba="$(find_micromamba)"; then
     warn "Packmol needs micromamba, and none was found or could be fetched."
     warn "  Install manually: conda install -c conda-forge packmol"
+    if [ -x "${env_dir}/bin/packmol" ]; then
+      warn "the installed environment ${env_dir} is kept as it was"
+      # An update (FORCE_REINSTALL=1) that could not run installed nothing;
+      # the kept environment is not a successful update.
+      if [ "${FORCE_REINSTALL}" = "1" ]; then
+        PACKMOL_FAILED=1
+      fi
+      return 0
+    fi
+    PACKMOL_FAILED=1
     return 0
   fi
-  env_dir="${ROOT}/.mamba_env/packmol"
   bin_dir="$(python_bin_dir "${python_bin}")"
+  log_file="${LOG_DIR}/packmol_install.log"
   if [ ! -x "${env_dir}/bin/packmol" ] || [ "${FORCE_REINSTALL}" = "1" ]; then
-    log "installing Packmol into ${env_dir} with ${mamba}..."
-    "${mamba}" create -y -p "${env_dir}" -c conda-forge packmol 2>&1 | tee -a "${LOG_DIR}/packmol_install.log" || true
+    local build
+    build="$(env_build_dir "${env_dir}")"
+    log "installing Packmol into ${build} with ${mamba}..."
+    "${mamba}" create -y -p "${build}" -c conda-forge packmol 2>&1 | tee -a "${log_file}" || true
+    # Say whether it is there by what is there, not by the exit code: offline,
+    # micromamba printed "Could not connect" and exited 0.
+    if [ ! -x "${build}/bin/packmol" ]; then
+      if [ "${build}" != "${env_dir}" ]; then
+        rm -rf "${build}"
+        warn "Packmol update failed: its environment could not be created; the installed environment ${env_dir} is kept as it was; see ${log_file}"
+      else
+        warn "Packmol could not be installed; see ${log_file}"
+      fi
+      PACKMOL_FAILED=1
+      return 0
+    fi
+    if [ "${build}" != "${env_dir}" ] && ! env_swap "${env_dir}" "${build}"; then
+      rm -rf "${build}"
+      warn "Packmol update failed: the new environment could not be put in place of the old one; the installed environment ${env_dir} is kept as it was"
+      PACKMOL_FAILED=1
+      return 0
+    fi
   fi
   if [ -x "${env_dir}/bin/packmol" ]; then
     mkdir -p "${bin_dir}"
     ln -sfn "${env_dir}/bin/packmol" "${bin_dir}/packmol"
     log "Packmol installed: ${bin_dir}/packmol -> ${env_dir}/bin/packmol"
   else
-    warn "Packmol could not be installed; see ${LOG_DIR}/packmol_install.log"
+    warn "Packmol could not be installed; see ${log_file}"
+    PACKMOL_FAILED=1
   fi
 }
 
@@ -708,6 +838,10 @@ summary() {
   printf "  from delfin.analysis_tools.multiwfn_wrapper import bond_order_analysis\n"
   printf "  from delfin.analysis_tools.cclib_wrapper import parse_output\n"
   printf "  from delfin.analysis_tools.packmol_wrapper import solvate\n"
+  if [ -n "${PACKMOL_FAILED}" ]; then
+    warn "Packmol could not be installed or updated; see ${LOG_DIR}/packmol_install.log"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------------------

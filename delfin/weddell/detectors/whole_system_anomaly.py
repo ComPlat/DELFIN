@@ -28,6 +28,7 @@ import numpy as np
 # hard-coded path: works as-is when Weddell lives inside delfin; in a development tree the caller
 # (eye.py / tests) puts delfin on sys.path.  Keep this module path-free.
 import delfin.manta._bond_decollapse as bd
+from delfin.crystaltables import table
 
 try:
     from delfin.weddell.detectors import metric_coord_shape as _MCS  # license-clean CShM (own ideal polyhedra)
@@ -37,6 +38,12 @@ except Exception:
 _VDW = {"H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47, "P": 1.80, "S": 1.80,
         "Cl": 1.75, "Br": 1.85, "I": 1.98, "B": 1.92, "Si": 2.10, "Se": 1.90, "As": 1.85}
 _METAL_VDW = 2.0
+
+#: COD p99 for T-4, a fixed copy of the _cshm_bands.json value — registered at
+#: module level so the slot exists without the fallback branch running (the
+#: task's rule: embedded tables register themselves at the call).
+_T4_HI = table("t4_hi_p99", default=19.8, source="COD",
+               what="COD p99 for T-4, fixed copy from _cshm_bands.json (whole_system_anomaly)")
 
 # Comprehensive covalent radii (Cordero 2008) so heavy main-group + metal bonds get a CORRECT
 # ideal.  bd._ideal_bond falls back to 0.9 for elements missing from ITS table (In, Sn, Sb,
@@ -95,10 +102,18 @@ def _ideal(a, b):                                  # pure element-pair -> ideal 
     return bd._ideal_bond(a, b)
 
 # tolerances (fractions / degrees) — calibrated so clean CCDC scores ~0
-_BOND_TOL = 0.08          # |d-ideal|/ideal below this = no penalty (thermal/crystal spread)
-_BOND_FLAG = 0.15         # above this = a named bond anomaly
-_CLASH_FRAC = 0.72        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
-_ANGLE_HARD = 75.0        # heavy-heavy-heavy angle below this = implausible for any hybridisation
+_BOND_TOL = table("whole_system_anomaly._BOND_TOL", default=0.08, source="CSD-legacy",
+                  what="|d-ideal|/ideal below this = no penalty (whole_system_realism bond axis)")          # |d-ideal|/ideal below this = no penalty (thermal/crystal spread)
+_BOND_FLAG = table("whole_system_anomaly._BOND_FLAG", default=0.15, source="CSD-legacy",
+                   what="|d-ideal|/ideal above this = a named bond anomaly (whole_system_realism)")         # above this = a named bond anomaly
+_CLASH_FRAC = table("whole_system_anomaly._CLASH_FRAC", default=0.72, source="CSD-legacy",
+                    what="non-bonded heavy-atom clash: distance below this x (vdW_i + vdW_j) (whole_system_realism)")        # non-bonded heavy pair < this*(vdW_i+vdW_j)/... -> clash (see below)
+_ANGLE_HARD = table("whole_system_anomaly._ANGLE_HARD", default=75.0, source="CSD-legacy",
+                    what="heavy-heavy-heavy angle below this = implausible for any hybridisation (whole_system_realism)")        # heavy-heavy-heavy angle below this = implausible for any hybridisation
+_SP3_VERIFY = table("whole_system_anomaly._SP3_VERIFY", default=0.92, source="CSD-legacy",
+                    what="sp3 donor verify: the single heavy substituent must be a SINGLE bond (whole_system_realism)")
+_SP3_DONOR_CUTS = table("whole_system_anomaly._SP3_DONOR_CUTS", default={"Si": 167.0, "default": 135.0}, source="CSD-legacy",
+                        what="linear seating angle cuts for the sp3 M-C-X donor (neosilyl p99.9=167, others 135)")
 
 # ---- p99.9 CORE recalibration (env DELFIN_CORE_P999; default OFF -> byte-identical) -------------
 # The hand-tuned constants above (_BOND_TOL / _BOND_FLAG / 0.72 collapse; _ANGLE_HARD / dev>15 /
@@ -174,7 +189,7 @@ def _expected_angle(nheavy):
     return {1: 120.0, 2: 118.0, 3: 120.0, 4: 109.5, 5: 90.0, 6: 90.0}.get(nheavy, 109.5)
 
 
-def whole_system_realism(syms, P, top=6, arom_rings=None):
+def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
     """Reference-free whole-molecule realism score (0 = ideal) + ranked anomalies."""
     n = len(syms)
     # precompute the full pairwise distance matrix ONCE (vectorised) and read D[i,j] in the loops
@@ -500,7 +515,7 @@ def whole_system_realism(syms, P, top=6, arom_rings=None):
                             try:
                                 _t4_hi = _MCS._CSHM_BANDS.get("T-4 tetrahedron")[1]
                             except Exception:
-                                _t4_hi = 19.8                    # COD p99 for T-4
+                                _t4_hi = _T4_HI
                             _fire = _td > _t4_hi
                         if _fire:
                             geom_pen += min((_sp - _td) / 5.0, 5.0)
@@ -601,15 +616,18 @@ def whole_system_realism(syms, P, top=6, arom_rings=None):
             nH = sum(1 for k in range(n) if syms[k] == "H" and float(D[c, k]) < 1.3)
             if len(heavy) == 1 and nH >= 1:            # sigma sp3 carbon donor: one heavy sub + H(s)
                 x = heavy[0]
+                if nH == 1 and os.environ.get("WEDDELL2_FALSEALARM2", "0").strip() == "1" and \
+                        sum(1 for k in range(n) if k != c and _is_metal(syms[k]) and float(D[c, k]) <= 2.6) == 1:
+                    continue                           # M + X + H = three substituents: alkylidene / carbene, not sp3
                 # VERIFY sp3: the single heavy substituent must be a SINGLE bond.  A short C-X (multiple
                 # bond: a Ru-C=C vinylidene crystal, C-C 1.21A) is an sp vinylidene/alkynyl alpha-C, not sp3 -> its wide
                 # M-C-X (140-180deg) is correct, not a defect -- core FP audit 2026-07-15.
-                if float(D[c, x]) < 0.92 * (_ideal(syms[c], syms[x]) or 1.5):
+                if float(D[c, x]) < _SP3_VERIFY * (_ideal(syms[c], syms[x]) or 1.5):
                     continue
                 v1 = P[m] - P[c]; v2 = P[x] - P[c]
                 ang = float(np.degrees(np.arccos(np.clip(
                     np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-9), -1.0, 1.0))))
-                if ang > (167.0 if syms[x] == "Si" else 135.0):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
+                if ang > _SP3_DONOR_CUTS.get(syms[x], _SP3_DONOR_CUTS["default"]):   # neosilyl M-C-Si clean p99.9=167 (11.6% >135
                     #                                                = normal neosilyl donors); non-Si kept 135 pending re-measure
                     # steepened (user-reported case: M-CH2-X at 146deg is a real linear
                     # defect but the old ((ang-130)/25)^2 gave only 0.41 -> under-
@@ -665,6 +683,8 @@ def whole_system_realism(syms, P, top=6, arom_rings=None):
             continue
         if any(sum(1 for k in nbr[a] if syms[k] == "H") >= 2 for a in _r):
             continue
+        if flat_ring_kinds is not None and tuple(sorted(syms[a] for a in _r)) not in flat_ring_kinds:
+            continue                                   # WEDDELL2_FALSEALARM2: the SMILES holds no flat ring of this kind
         _Q = P[_r]; _c = _Q.mean(0); _, _, _vv = np.linalg.svd(_Q - _c)
         _rms = float(np.sqrt(np.mean(np.dot(_Q - _c, _vv[2]) ** 2)))
         _pl_thr = 0.15 if _CORE_CHEM else 0.08   # chem mode: same 0.15 as the SMILES check (helicenes, cyclophanes)

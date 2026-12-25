@@ -66,6 +66,14 @@ from delfin.agent import pre_pr_check as _whole_tree_guards
 #: regenerates the TypeScript from the Python definition and compares.
 PROTOCOL_PIN = "tui/test/protocol/generated.test.ts"
 
+#: Files that hold the wire protocol still: schema regeneration, and the
+#: breaking-change pin. A change to protocol.py runs both.
+PROTOCOL_PINS = {
+    PROTOCOL_PIN,
+    "tests/test_the_protocol_schema_is_pinned_and_a_breaking_change_bumps_"
+    "the_version.py",
+}
+
 #: One table: a changed path pattern (fnmatch) -> the pin test files that
 #: guard what it controls. A change in a listed path runs these pins even
 #: though the PR's own tests pass.
@@ -88,7 +96,7 @@ PIN_MAP: list[tuple[str, set[str]]] = [
         "tests/test_an_acting_delfin_command_is_asked.py",
     }),
     # The wire protocol between the TUI and the agent service.
-    ("delfin/agent/service/protocol.py", {PROTOCOL_PIN}),
+    ("delfin/agent/service/protocol.py", PROTOCOL_PINS),
     # The agent writes user state with a sanitized child environment.
     ("delfin/agent/terminal_confirm.py",
      {"tests/test_a_child_process_writes_into_no_real_home.py"}),
@@ -1075,7 +1083,18 @@ def precheck(argv: list[str]) -> int:
     # branch that legitimately removes a test would otherwise fail precheck on
     # "file or directory not found" rather than on anything it measured.
     pins = {p for p in pins if (REPO / p).is_file()}
+    # The other side of the wire is a `.test.ts`, run by `bun test` in tui.yml.
+    # `select_pins` is right to name it -- that is what a caller wants to know
+    # -- but it cannot be an argv entry for `python -m pytest`: pytest answers
+    # "not found: ...generated.test.ts" and precheck reports "pytest pins", so
+    # every protocol.py change was red for a pin it could never collect, and
+    # the Python pin never ran. The filter is here, where the file is about to
+    # be run, for the same reason as the deleted-file filter above.
+    unrunnable = {p for p in pins if not p.endswith(".py")}
+    pins = pins - unrunnable
     print(f"changed files: {len(changed)}; pin test files: {len(pins)}")
+    for skipped in sorted(unrunnable):
+        print(f"not a pytest file, left to its own runner: {skipped}")
 
     failures: list[str] = []
     exe = args.python or sys.executable
@@ -1164,8 +1183,9 @@ def precheck(argv: list[str]) -> int:
             print("tui/src/protocol/generated.ts matches the Python "
                   "definition")
         else:
-            print("tui/src/protocol/generated.ts is stale: regenerate "
-                  "with delfin-dev precheck --write-protocol",
+            print("tui/src/protocol/generated.ts is stale: regenerate it "
+                  "with `bun scripts/gen-protocol.ts` from the `tui` "
+                  "directory",
                   file=sys.stderr)
             failures.append("TUI protocol regeneration")
 

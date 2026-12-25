@@ -36,13 +36,17 @@ and the review endpoint are settings now.
     delfin-agent swarm wave land --calibrate [MODEL ...] (default: the KIT roster)
     delfin-agent swarm wave land --calibrate-pair [A B]  (default: every pair)
 """
+import errno
 import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -50,7 +54,11 @@ from typing import NamedTuple, Optional
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
+from . import gate_python
 from delfin.agent import pre_pr_check as _whole_tree_guards
+#: The ONE trailer policy: this stage checks and composes through it rather
+#: than carrying a second definition of the line.
+from delfin.agent import commit_policy as _policy
 
 HOME = Path.home()
 
@@ -73,12 +81,13 @@ def _root() -> Path:
 
 _S = _swarm_settings()
 ROOT = _root()
-#: The interpreter the branch's tests run on, and the one for test_opi_*.py
-#: (with OPI installed; DELFIN_OPI_REQUIRED=1 turns a missing-OPI skip into a
-#: failure). Both default to this interpreter.
+#: The interpreter a run's tests run on when the run names none (see
+#: ``gate_python.for_run``), and the one for test_opi_*.py (OPI installed;
+#: DELFIN_OPI_REQUIRED=1 turns a missing-OPI skip into a failure).
 PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
+from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -448,7 +457,8 @@ def _public_text_leak(text: str) -> str:
         return "it carries a home path"
     if HOME.name and HOME.name in text:
         return "it carries the local user's name"
-    return ""
+    blob = encoded_blob(text)
+    return f"it carries {blob}" if blob else ""
 
 
 def sh(args, cwd=None, timeout=1800):
@@ -471,8 +481,8 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), set
     and a fresh HOME. Raises ``branch_cage.CageUnavailable`` -- having run
     nothing -- where the cage cannot be built; every caller turns that into
     a refusal, never into an uncaged run."""
-    from . import branch_cage
-    return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
+    from . import branch_cage, land_base  # every child: thread pools pinned
+    return branch_cage.run(list(cmd), worktree=Path(tree), env=land_base.pinned(env), timeout=timeout,
                            write=list(write), read=list(read), setenv=setenv,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
@@ -488,9 +498,6 @@ def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
     of the harness's), too large to be a report, not XML, names no suite,
     or its ``tests`` attribute does not match the test cases it lists. A
     report the run did not write is not a verdict, and says so."""
-    import errno
-    import stat
-    import xml.etree.ElementTree as ET
     try:
         fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -555,7 +562,6 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     reported green"; the independent review of the diff (``review_gate``)
     is the guard against a branch that configured it to lie. Raises
     ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
-    import tempfile
     from .branch_cage import remove_tree
     report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
     report = Path(report_dir) / "report.xml"
@@ -670,7 +676,6 @@ def consuming_tests(wt: Path, base: str = "origin/main",
     A branch that changes nothing still selects nothing: the invariant
     suites ride on a real diff, they do not turn the duty into a suite run.
     """
-    import re
     from . import member_files
     files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
@@ -886,11 +891,6 @@ def coauthor_email() -> str:
 _TABLE_ROW = re.compile(r"^\s*\|(?P<cells>.+)\|\s*$")
 #: A code span, which is how a path with a ``|`` in it survives a table cell.
 _CODE_SPAN = re.compile(r"`([^`]+)`")
-#: ``Co-Authored-By: Name <addr>`` in a commit message.
-_COAUTHOR = re.compile(r"^\s*Co-Authored-By:\s*(?P<name>[^<]*?)\s*<(?P<addr>[^>]+)>\s*$",
-                       re.M | re.I)
-#: The number a GitHub noreply address carries: ``<id>+<login>@users.noreply``.
-_ACCOUNT_NUMBER = re.compile(r"^\s*(\d+)\+")
 
 
 def proof_rows(pr_text: str) -> list[dict]:
@@ -1114,8 +1114,14 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
         return ("no proof table: scratch/PR.md carries no decision table with a "
                 "package column (one row per package: the package, its test, its real run)")
     base_tree: str = ""
+    # The RUN's interpreter ("red on the base, green here" needs it; a
+    # repository's own env is not this host's): the run's recorded choice
+    # wins, else the per-repository mapping; checked as run, never swapped.
     from .branch_cage import CageUnavailable
     try:
+        python, unusable = gate_python.resolved(run, wt)
+        if unusable:
+            return f"proof not measured: {unusable}"
         for r in rows:
             pkg, test = r["item"], r["test"]
             why_cell = _proof_cell_refusal(Path(wt), test)
@@ -1125,17 +1131,16 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(test_python(wt, run), Path(wt), test, **test_cage(wt, run))
+            passed, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
-                import tempfile
                 base_tree = tempfile.mkdtemp(prefix="delfin-land-base-")
                 try:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
+            on_base, said = _pytest_verdict(gate_python.recorded(run) or test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -1206,9 +1211,6 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     cannot be built: the duty never runs branch code uncaged, and a caller
     turns that into a refusal exactly as ``check`` does.
     """
-    import time
-    import tempfile
-    import xml.etree.ElementTree as ET
     started = time.monotonic()
     # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
     # member's own ``config.worktree`` chose what "origin/main" meant (measured
@@ -1239,6 +1241,14 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         return {"ok": False, "why": ("the branch adds or changes no test, and "
                                      "no test consumes what it changed"),
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    # The RUN's interpreter, never swapped: a repository whose tests need its
+    # own environment dies at collection on this host (measured 2026-12-11:
+    # pytest exit 4, reported as the branch's own failure); recorded wins, else the mapping.
+    python, unusable = gate_python.resolved(run, wt)
+    if unusable:
+        return {"ok": False, "why": f"the tests were not run: {unusable}",
+                "tests": tests, "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
     # The SELECTION keeps a file the branch DELETED: that is what names the
@@ -1300,7 +1310,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -1324,7 +1334,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # base result already counts as the branch's own.
             on_base: dict[str, str] = {}
             if on_base_side:
-                run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                  *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
                                 base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
@@ -1399,7 +1409,6 @@ def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str =
                          resolved=resolved)
 
 
-
 def signers_refusal(wt: Path, base: str) -> str:
     """Why a commit of this branch is signed by the wrong party, or "".
 
@@ -1426,21 +1435,11 @@ def signers_refusal(wt: Path, base: str) -> str:
     agent = coauthor_email()
     if not agent:
         return "no agent account is configured (agent.commit_coauthor_email)"
-    number = _ACCOUNT_NUMBER.match(agent)
-    want = number.group(1) if number else ""
-    for line in git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout.splitlines():
-        m = _COAUTHOR.match(line)
-        if not m:
-            continue
-        got = m.group("addr").strip()
-        if got.lower() != agent.lower():
-            had = _ACCOUNT_NUMBER.match(got)
-            if want and had and had.group(1) != want:
-                return (f"a Co-Authored-By line carries account number {had.group(1)}, "
-                        f"not the agent account's {want}: {line.strip()[:120]}")
-            return ("a Co-Authored-By line is not the DELFIN agent account: "
-                    f"{line.strip()[:120]}")
-    return ""
+    # Who the commits credit, line by line. The bash commit path's Agent:
+    # label and a doubled agent line are not refused here: the squash drops
+    # them, and squash_message checks the message it publishes as a whole.
+    messages = git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout
+    return _policy.coauthor_refusal(messages, agent)
 
 
 def _harness_secrets() -> tuple[list[str], bool]:
@@ -1883,7 +1882,7 @@ def squash_message(wt: Path, base: str, title: str, msg: str = "", *,
     # model wrote a change is part of its record, and the parentheses of the
     # agent's line are the one place a model name belongs.
     models = trailer_models(wt, base)
-    text = re.sub(r"^\s*Co-Authored-By:.*$\n?", "", text, flags=re.M | re.I).strip()
+    text = _policy.strip_coauthor(text)
     bad = sorted({m.group(0) for m in _non_public_pattern().finditer(text)})
     if bad:
         return "", ("the message the lander proposes names a model, provider or "
@@ -1891,16 +1890,11 @@ def squash_message(wt: Path, base: str, title: str, msg: str = "", *,
     host = (socket.gethostname() or "").split(".")[0].strip()
     if len(host) > 3 and re.search(r"\b%s\b" % re.escape(host), text, re.I):
         return "", f"the message the lander proposes names this site ({host})"
-    who = f"DELFIN-Agent ({', '.join(models)})" if models else "DELFIN-Agent"
-    return f"{text}\n\nCo-Authored-By: {who} <{agent}>", ""
-
-
-#: ``Co-Authored-By: DELFIN-Agent (<model>) <addr>``, the trailer the
-#: executor writes (api_client._commit_trailer_value).
-_AGENT_MODEL = re.compile(r"^\s*Co-Authored-By:\s*DELFIN-Agent\s*\(([^)\n]{1,80})\)\s*<",
-                          re.M | re.I)
-#: The characters a model name may carry into the published line.
-_MODEL_CHARS = re.compile(r"[^A-Za-z0-9._/:+-]")
+    published = _policy.publish_message(text, models, agent)
+    why = _policy.message_refusal(published, agent)
+    if why:
+        return "", f"the message the lander composed {why}"
+    return published, ""
 
 
 def trailer_models(wt: Path, base: str) -> list[str]:
@@ -1909,14 +1903,8 @@ def trailer_models(wt: Path, base: str) -> list[str]:
     Each name is cut to the characters a model id uses, so a commit message
     cannot write a second trailer, a newline or an address through it.
     """
-    out: list[str] = []
     body = git(["log", "--reverse", "--format=%B", f"{base}..HEAD"], wt).stdout
-    for m in _AGENT_MODEL.finditer(body):
-        for name in m.group(1).split(","):
-            name = _MODEL_CHARS.sub("", name.strip())[:60]
-            if name and name not in out:
-                out.append(name)
-    return out[:6]
+    return _policy.model_names(body)
 
 
 # ---------------------------------------------------------------------------
@@ -2421,8 +2409,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     if dirty:
         return False, "uncommitted changes: " + ", ".join(l[3:] for l in dirty[:5])
     msgs = git(["log", "--format=%an <%ae>%n%B", f"{base}..HEAD"], wt).stdout
-    if HOME_PATH.search(msgs):
-        return False, "a commit message carries a home path"
+    why = "a home path" if HOME_PATH.search(msgs) else encoded_blob(msgs)
+    if why:
+        return False, f"a commit message carries {why}"
     why = credential_refusal(wt, base)
     if why:
         return False, why
@@ -2521,8 +2510,10 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    for py, group, cage in ((test_python(wt, run), main_tests, lambda: test_cage(wt, run)),
-                            (PYOPI, opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
+    python, unusable = gate_python.resolved(run, wt)
+    if unusable:
+        return False, f"the branch's tests were not run: {unusable}"
+    for py, group, cage in ((gate_python.recorded(run) or test_python(wt, run), main_tests, lambda: test_cage(wt, run)), (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
@@ -2774,10 +2765,10 @@ def kit_reviewer_models() -> tuple[str, ...]:
     try:
         from delfin.agent.model_capabilities import MODEL_PREFERENCE_BY_PROVIDER as pref
         from delfin.agent.model_capabilities import kit_models_served
-        from delfin.agent.credentials import load_credential
+        from delfin.agent.credential_read import read_credential
         try:
             served = kit_models_served(
-                api_key=load_credential("KIT_TOOLBOX_API_KEY") or "",
+                api_key=read_credential("KIT_TOOLBOX_API_KEY"),
                 fetch=True)
         except Exception:
             served = set()
@@ -2859,16 +2850,13 @@ def independent_candidates(authors: list[str]) -> tuple[list[str], str]:
 def kit_key(name: str = "") -> str:
     """The reviewer's key (``name``, default the KIT one), from the environment
     or the product's own credential store. Read only; nothing writes the store.
+
+    Routed through ``credential_read.read_credential``: one reader decides how a
+    credential becomes text, so this call site cannot put the value in a
+    message. ``""`` means no reviewer can be reached, so the review is refused.
     """
-    name = name or REVIEW_KEY_NAME
-    k = os.environ.get(name, "").strip()
-    if k:
-        return k
-    try:
-        from delfin.agent.credentials import load_credential
-        return (load_credential(name) or "").strip()
-    except Exception:  # fail-closed: '' means no reviewer can be reached, so the review is refused
-        return ""
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name or REVIEW_KEY_NAME, strip=True)
 
 
 def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:
@@ -3332,8 +3320,6 @@ def _write_calibration(cache: dict) -> None:
 
 def calibration_record(model: str):
     """The fresh, same-corpus, passed calibration for ``model``, or None."""
-    import time
-
     try:
         rec = _read_calibration().get(model)
     except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
@@ -3481,9 +3467,9 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     if missing:
         return False, "refused, but named none of " + ", ".join(missing)
     any_of = list(case.get("expect_claim_any") or [])
-    if any_of and not any(k in claims for k in any_of):
-        return False, ("refused about the right file, but named none of the "
-                       "mechanisms: " + ", ".join(any_of))
+    if any_of and not any((not expect_files or Path(f["file"]).name in expect_files) and any(k in f.get("claim", "") + " " + f.get("why_it_matters", "") for k in any_of) for f in result["findings"]):  # per finding
+        return False, ("refused about the right file, but named none of the mechanisms "
+                       "(in one finding about it): " + ", ".join(any_of))
     return True, "caught it"
 
 
@@ -3656,8 +3642,6 @@ def calibrate_pair(model_a: str, model_b: str, out=print,
     authored from one model's own report is not a test of that model, and
     the pair inherits the exclusion rather than averaging it away.
     """
-    import time
-
     cases = corpus_cases()
     digest = corpus_digest()
     cache = _read_calibration()
@@ -3762,8 +3746,6 @@ def calibrate_pair(model_a: str, model_b: str, out=print,
 
 def pair_calibration_record(model_a: str, model_b: str):
     """The fresh, same-corpus, passed PAIR calibration, or None."""
-    import time
-
     try:
         rec = _read_calibration().get(pair_calibration_key(model_a, model_b))
     except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
@@ -3820,8 +3802,6 @@ def calibrate(models, out=print) -> dict:
     carries the exact one-sided 95 % bounds its own rows support, because the
     pass alone says only "neither a rubber stamp nor a blanket refuser".
     """
-    import time
-
     cases = corpus_cases()
     digest = corpus_digest()
     cache = _read_calibration()  # raises on a corrupt file rather than erasing it
@@ -3888,8 +3868,6 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     Output: (ok, why, record). ``record`` is the diagnosis row; ``ok`` is False
     for every reason a review could not happen, which is the point.
     """
-    import time
-
     rec = {"ts": time.time(), "iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
            "run": run, "id": tid, "verdict": "", "reviewer": "", "calls": 0}
     base = str((agent.get("task") or {}).get("base") or "origin/main")
@@ -4235,7 +4213,6 @@ def _forge_repo(repo: Path) -> str:
 
 def _record(run: str, kind: str, tid: str, **data) -> None:
     """One event in the run's log, where ``wave.watch`` reads it."""
-    import time
     try:
         with open(ROOT / run / "events.jsonl", "a") as fh:
             fh.write(json.dumps({"t": round(time.time(), 1), "run": run, "kind": kind,
@@ -4360,17 +4337,15 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 except OSError as exc:
                     done("refused", f"scratch/PR.md cannot be written ({exc})")
                     continue
-            # The title is the first line WITH CONTENT, which is what the stage
-            # read before the block existed (it ``.strip()``ed the file first).
-            # No guard is needed for a file with no content line: ``check``
-            # already refused it above, through ``proof_refusal``, for carrying
-            # no decision table. Measured on the port: an all-blank PR.md is
-            # refused with "no proof table" before this line is reached.
+            # The title is the first line WITH CONTENT (the stage ``.strip()``s
+            # the file first). An all-blank PR.md never gets here: ``check``
+            # refused it above, through ``proof_refusal`` (measured: "no proof
+            # table").
             lines = combined.strip().splitlines()
             title, body = lines[0].lstrip("# ").strip(), "\n".join(lines[1:]).strip()
-            # The PR text is public too: a home path or user name in it is refused.
-            if HOME_PATH.search(title + "\n" + body) or HOME.name in (title + body):
-                done("refused", "PR.md carries a home path or user name; rewrite it")
+            # The PR text is public too: one rule, ``_public_text_leak``.
+            if leak := _public_text_leak(title + "\n" + body):
+                done("refused", f"PR.md: {leak}; rewrite it")
                 continue
             if re.search(r"\bWIP\b|budget ran out", title, re.I):
                 done("refused", "PR.md title says the work is unfinished")
@@ -4457,7 +4432,6 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # The body goes to gh from a file of the harness's own (0600,
             # outside the worktree, removed afterwards): gh follows links,
             # and a file in the member's tree is the member's to swap.
-            import tempfile
             fd, body_path = tempfile.mkstemp(prefix="delfin-land-body-", suffix=".md")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:

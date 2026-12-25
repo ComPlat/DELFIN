@@ -15,7 +15,7 @@
 
 **DELFIN is operated by AI agents.** They configure and submit calculations, monitor them, interpret the outputs, and modify DELFIN's own code where a workflow has to be extended. Work that stands on its own is delegated to subagents running in parallel, each with its own tools and permissions.
 
-Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)). Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.
+Hosted models (Claude, OpenAI, KIT Toolbox) and local open-source models (Ollama, vLLM, LM Studio) are supported alike. With a local model server the model calls stay on your own hardware; what else reaches the network, and how to run without outside access, is listed under [Network access and offline use](#network-access-and-offline-use). <!-- claim:agent.shell-isolation-by-host -->The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined; the interactive start banner and `/status` say so, and a one-shot run (`delfin-agent -p`) says so when it runs in `acceptEdits` or `bypassPermissions` ([Tools, MCP and safety](#tools-mcp-and-safety)).<!-- /claim --> Their permissions are explicit, and what they may do is described under [AI agents](#-ai-agents). <!-- claim:agent.principles-first -->Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.<!-- /claim -->
 
 > 🧬 organic chemistry · 🧲 transition-metal complexes · 💡 photoactive materials · 🔋 redox systems · 🔬 spectroscopy · ⚛ excited-state dynamics
 
@@ -26,10 +26,10 @@ Three ways to use it:
 
 ### Design principles
 
-1. **One interface across the QM stack.** Each stage is routed to an established engine — RDKit / Architector for structure, xTB / CREST / GOAT for conformer pre-screening, and ORCA for the DFT workflow — and the outputs are reconciled into a single workflow. Turbomole, the periodic codes and the ML potentials (MACE / ANI and others) are reachable as individual pipeline steps.
+1. **One interface across the QM stack.** Each stage is routed to an established engine — RDKit / Architector for structure, xTB / CREST / GOAT for conformer pre-screening, and ORCA for the DFT workflow — and the outputs are reconciled into a single workflow. Turbomole and the ML potentials (MACE / ANI and others) are reachable as individual pipeline steps; the periodic codes only through the Python calculator factory.
 2. **Reproducible, documented runs.** Every prediction ships with its provenance: input SMILES, method choices, solver logs, spectra, and a generated DOCX report — ready for direct inclusion in supplementary information.
-3. **Geometry sanity checks.** Generated structures pass a default-on gate against severe covalent distortion and bad angles; a stricter topology gate (`DELFIN_TOPOLOGY_HARD_GATE=2`) additionally rejects detached metal–donor bonds, extra fragments and atomic collisions. π-system planarity and hapticity are enforced constructively by the MANTA builder rather than checked afterwards.
-4. **From prediction to inverse design.** ChemDarwin enumerates structural variants from a seed molecule, the same pipelines predict their properties, and the computed property becomes the fitness criterion that selects the seeds for the next round. Today that loop is closed by the chemist: DELFIN computes and ranks, ChemDarwin varies, and the selection is a deliberate step rather than an automatic one.
+3. **Geometry sanity checks.** Generated structures pass a default-on gate against severe covalent distortion; bad angles lower a conformer's rank rather than rejecting it. A stricter topology gate (`DELFIN_TOPOLOGY_HARD_GATE=2`) additionally rejects detached metal–donor bonds, extra fragments and atomic collisions. The MANTA builder enforces π-system planarity and hapticity constructively; the RDKit conformer path also rejects non-planar π rings after embedding.
+4. **From prediction to inverse design.** `delfin chemdarwin run` evolves a population of molecules: mutation operators vary them, an oracle scores each candidate, and the score selects the parents of the next generation. The oracles are QED, penalised logP and an xTB HOMO–LUMO gap, and a run starts from a fixed set of small seed molecules; the DFT pipelines are not yet an oracle, so carrying a candidate into a full DELFIN workflow is a deliberate step by the chemist.
 
 **DELFIN is research infrastructure: it does not replace chemical judgement — it makes rigorous computational chemistry (structure generation, DFT, semi-empirical methods, ML potentials, and spectroscopy) routine enough to inform it.**
 
@@ -50,10 +50,10 @@ Domain legend: 🧪 organic · 🧲 metal complex · 🔬 both / general · 🧱
 | **Conformer Sampling** | 🔬 both | MANTA multi-start sampling with energy ranking, CREST conformer search, XTB-GOAT global optimization |
 | **ML Potentials** | 🔬 both | 8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation |
 | **Crystal Structure Generation** | 🧱 solid state | Genarris integration for random organic crystal generation with configurable space groups (generation, not lattice-energy ranking) |
-| **Fukui Indices** | 🔬 both | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, with ESP reporting |
+| **Fukui Indices** | 🔬 both | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, with density and Fukui difference cubes |
 | **Imaginary-Mode Elimination** | 🔬 both | Iterative saddle escape: displaced single points on both sides of the imaginary mode, re-optimisation and frequency per round. ESD rates are refused on a structure still at a saddle |
 | **CO₂ Coordination** | 🧲 metal | Automated CO₂ placement around metal centers, distance/rotation scans |
-| **Reporting** | 🔬 both | Auto-generated DOCX combining all visualized output — spectra plots (UV-Vis, IR, AFP), ESD rate tables (ISC / RISC / IC, ΔE(S-T), E₀₀), redox-potential summaries, free energies, and full method provenance; JSON export and text summaries also available |
+| **Reporting** | 🔬 both | Auto-generated DOCX combining all visualized output — spectra plots (UV-Vis, IR, AFP), ESD rate tables (ISC / RISC / IC, ΔE(S-T), E₀₀), redox-potential summaries, electronic and zero-point-corrected energies, and full method provenance; JSON export and text summaries also available |
 | **AI Agent** | 🔬 both | Conversational coding agent on any tool-capable model (Claude / OpenAI / KIT / local Ollama) — bash isolated where the host supports it, subagents, MCP, persistent memory, dashboard control, literature research, result analysis |
 | **Structure Enumeration** | 🔬 both | ChemDarwin morphs a seed molecule with user-supplied reaction SMARTS over N iterations — forbidden/protected substructure filters, ligand-wise mutation for metal complexes, results drawn and mapped in chemical space. Candidates are submitted to a DELFIN workflow by hand; there is no automated fitness loop |
 
@@ -68,7 +68,7 @@ Domain legend: 🧪 organic · 🧲 metal complex · 🔬 both / general · 🧱
 
 **Photophysics & emissive materials** 🧪 / 🧱
 - End-to-end TADF screening: ΔE(S-T) from xTB pre-screen → ISC / RISC rates from DFT
-- Phosphorescence design: per-sublevel lifetimes for Ir(III) / Pt(II) / Cu(I) and organic phosphors
+- Phosphorescence design: per-sublevel phosphorescence rate constants for Ir(III) / Pt(II) / Cu(I) and organic phosphors
 - Excited-state-geometry-aware fluorescence/phosphorescence rates (IC, ISC, RISC; E₀₀ adiabatic energies)
 - NLO chromophore design via β tensors; random organic crystal generation (Genarris)
 
@@ -126,7 +126,7 @@ git clone https://github.com/ComPlat/DELFIN.git ~/software/delfin
 bash ~/software/delfin/install.sh
 ```
 
-Before it changes anything, the installer checks what it needs — curl or wget, tar, git, a writable `~/software` and `$HOME`, about 6 GB of free disk space for the default (3 GB with `--core`, 20 GB with `--all`), a C compiler where OpenMPI has to be built — and stops with what to install when something is missing. A run takes a few minutes plus the OpenMPI build where one is needed (about 25 minutes). Its whole output is kept in `~/software/logs/`; when a step fails, it names the step, and running the same command again continues from what is already in place. It ends with how to start:
+Before it changes anything, the installer checks what it needs — curl or wget, tar, git, a writable `~/software` and `$HOME`, about 6 GB of free disk space for the default (3 GB with `--core`, 20 GB with `--all`), a C compiler where OpenMPI has to be built. It stops with what to install when a tool is missing or a directory is not writable, and warns when the free disk space or the compiler falls short. A run takes a few minutes plus the OpenMPI build where one is needed (about 25 minutes). Its whole output is kept in `~/software/logs/`; when a step fails, it names the step, and running the same command again continues from what is already in place. It ends with how to start:
 
 ```bash
 source ~/.delfin_env.sh       # a new shell does this by itself
@@ -148,7 +148,7 @@ It needs no root and no module system: a Python 3.10/3.11 is taken from the mach
 
 Whatever is left out can be added later, three ways that share one list of tools (`delfin/installer.py`): `install.sh --only …`, the install buttons in the dashboard's Settings tab, or automatically the moment a calculation needs a tool (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches that off). `python -m delfin.installer --list` shows what can be installed, `--status` what is.
 
-**Just the agent (Linux, macOS, WSL):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
+**Just the agent (Linux, macOS, WSL; started directly on Windows, the agent and the dashboard refuse and name the two ways that work):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
 
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
@@ -266,21 +266,21 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
+| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
 | **ChemDarwin** | Reaction-SMARTS structure enumeration and chemical-space map (off by default) |
 | **DELFIN Agent** | The AI agent: subagents, MCP, bash isolated where the host supports it, dashboard control, result analysis, persistent memory |
-| **Agent Activity** | Running and recent agent and subagent work |
+| **Agent Activity** | Live engine state, the outcome and cost history of recent agent runs, MCP servers, git worktrees and schedules |
 | **Job Status** | Queue monitoring (local/SLURM), resource usage, fairshare and limits, job cancellation |
-| **Calculations** | File browser, search, recalculation trigger, energy statistics, browser-launched workflows such as `Calc NMR` and `Calc CENSO/ANMR` |
+| **Calculations** | File browser, search, recalculation trigger, browser-launched workflows such as `Calc NMR` and `Calc CENSO/ANMR` |
 | **Archive** | Archive browser with statistics |
 | **Review** | Rate structures by eye, frame by frame (pass or block, defect categories, the atoms of each defect); team review: [docs/REVIEW_TEAM_GUIDE.md](docs/REVIEW_TEAM_GUIDE.md) |
 | **Remote Archive** | Browse and transfer results on a remote machine over SSH |
 | **Office** | Documents and spreadsheets, with an agent that has no chemistry tools |
 | **Literature** | The indexed literature corpus |
-| **Tools** | The registered tool steps and their parameters |
+| **Tools** | The registered capabilities by category, the callable applications with their inputs and outputs, the key vocabulary, run history and tool installation status |
 | **Ketcher** | 2D structure drawing |
 | **Reactions** | Reaction graph |
 | **Pipelines** | Declarative step pipelines |
@@ -331,7 +331,7 @@ DELFIN's core workflow automates spin-state identification and redox-potential c
 
 - **Multi-step redox**: up to 3 sequential oxidation and reduction steps
 - **Parallel workflows**: oxidation and reduction run simultaneously with automatic PAL splitting (PAL=12 → 6+6)
-- **Adaptive broken symmetry**: broken-symmetry configurations evolve along the OCCUPIER tree
+- **Adaptive broken symmetry**: each OCCUPIER step derives its broken-symmetry configurations by rules from the previous step's winner
 - **Smart recalc**: a SHA-256 fingerprint of each input and its dependencies skips jobs an edit did not change
 
 ### Stability constants (log K)
@@ -352,7 +352,7 @@ Photophysical properties from a list of states and transitions that **you** spec
 - **Electronic states**: S0, S1, S2, T1, T2 geometry optimisation
 - **ISC / RISC rates**: intersystem and reverse intersystem crossing
 - **Internal conversion (IC)**: non-radiative decay rates
-- **Fluorescence and phosphorescence**: radiative lifetimes, including per-sublevel phosphorescence
+- **Fluorescence and phosphorescence**: radiative rate constants, including per-sublevel phosphorescence
 - **E₀₀**: adiabatic 0-0 transition energies
 - **ΔE(S-T)**: singlet-triplet gaps
 
@@ -383,14 +383,14 @@ Fast triage of TADF candidates with semi-empirical methods (needs `xtb`, `xtb4st
 | **IR** | Vibrational frequencies, intensities, Lorentzian broadening, transmittance |
 | **AFP** | Combined absorption/fluorescence/phosphorescence plot (`--afp-fwhm`, default 50 nm) |
 | **Hyperpolarizability** | Static and frequency-dependent β tensors (β_HRS, β_VEC, DR), dipole moments |
-| **Fukui** | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, plus ESP reporting |
+| **Fukui** | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, plus density and Fukui difference cubes |
 
 ### Ensemble NMR via CREST + CENSO + ANMR
 
 A browser-launched ensemble NMR workflow for `.xyz` inputs, started from the **Calculations** tab:
 
 - **`Calc NMR`** — single-structure ORCA NMR workflow
-- **`Calc CENSO/ANMR`** — end-to-end ensemble workflow: CREST conformer sampling with `-nmr` → CENSO re-ranking and refinement → ORCA shieldings and couplings for the survivors → Boltzmann-weighted ANMR spectra → `PNG`, `PDF`, `SVG` and JSON/text summaries
+- **`Calc CENSO/ANMR`** — end-to-end ensemble workflow: CREST conformer sampling with `-nmr` → CENSO re-ranking and refinement → ORCA shieldings and couplings for the survivors → Boltzmann-weighted ANMR spectra → a `PNG` (or `PDF`) spectrum and JSON/text summaries
 
 The four helper programs (`censo`, `anmr`, `c2anmr`, `nmrplot`) are external; they are detected in DELFIN's runtime layer and can be installed from the dashboard's Settings tab, or automatically on first use.
 
@@ -400,7 +400,7 @@ A structure with an imaginary frequency is not a minimum, and rate constants com
 
 ### ML potentials and the calculator factory
 
-34 computational backends behind one interface, each returning a standard ASE `Calculator`:
+<!-- claim:calculators.backends -->34 computational backends are registered behind one interface; 31 of them return a standard ASE `Calculator`, and `openmolcas`, `molpro` and `openmm` raise `NotImplementedError` with installation advice instead:<!-- /claim -->
 
 ```python
 from delfin.calculators import create_calculator
@@ -414,7 +414,7 @@ atoms.calc = calc
 energy = atoms.get_potential_energy()
 ```
 
-All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`). These calculators and the non-ORCA engines are used through the step and pipeline system (`delfin-step`, `delfin-pipeline`); the `CONTROL.txt` workflow itself runs on ORCA.
+All backends are lazily loaded — nothing is imported until it is used — and the ML backends validate CUDA with a CPU fallback. <!-- claim:calculators.ml-potential-weights -->Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`).<!-- /claim --> The factory is a Python interface; no CLI verb or pipeline step calls it. The step and pipeline system (`delfin-step`, `delfin-pipeline`) reaches the non-ORCA engines through its own adapters (Turbomole, the ML potentials, ASE calculators), and the `CONTROL.txt` workflow runs its DFT stages on ORCA, with xTB, CREST, GOAT and the ML potentials for pre-optimisation and sampling.
 
 ### Crystal structure generation (Genarris)
 
@@ -422,7 +422,7 @@ Random organic crystal generation with configurable space groups, Z values and M
 
 ### CO₂ coordinator
 
-Automated CO₂ placement around metal centres with relaxed distance scans (1.6–4.0 Å) and rotation scans (±180°). Run with `delfin co2 …` or from the Submit tab.
+Automated CO₂ placement around metal centres with relaxed distance scans (1.6–4.0 Å) and rotation scans (0–180° in 10° steps). Run with `delfin co2 …` or from the Submit tab.
 
 ### Reporting and export
 
@@ -436,7 +436,7 @@ Automated CO₂ placement around metal centres with relaxed distance scans (1.6�
 | **NMR** | `delfin_NMR output.out` | ¹H NMR spectrum plot and report from an ORCA NMR output |
 | **AFP** | `delfin --afp` | Absorption/fluorescence/phosphorescence combined plot |
 
-The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.
+<!-- claim:reports.end-of-run -->The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.<!-- /claim -->
 
 ---
 
@@ -450,17 +450,17 @@ smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASS
 
 | Value | What it does | Best for |
 |-------|--------------|----------|
-| `QUICK` | One ETKDGv3 embedding; for metals it tries stk → RDKit → unsanitised → Open Babel and returns on the first success. One structure. | Quick previews |
-| `NORMAL` | RDKit ETKDG with multi-seed embedding and optional UFF refinement (RDKit / Open Babel). One structure. **This is the default when nothing is set.** | Organic molecules |
-| `MANTA` | DELFIN's own deterministic constructor: the isomer–conformer ensemble of the complex, then screening, optimisation and refinement down to one geometry. | Metal complexes |
+| `QUICK` | One ETKDGv3 embedding; for metals it tries stk → RDKit (as written, charged, neutral) → unsanitised and returns on the first success (Open Babel only outside the default deterministic mode). One structure. | Quick previews |
+| `NORMAL` | RDKit ETKDG: multi-seed embedding for metal complexes up to 50 heavy atoms, one seeded ETKDGv3 embedding otherwise, and optional UFF refinement (RDKit / Open Babel). One structure. **This is the default when nothing is set.** | Organic molecules |
+| `MANTA` | DELFIN's own deterministic constructor: the isomer–conformer ensemble of the complex, then xTB optimisation and ranking down to one geometry; a single-point screen and a GOAT/CREST refinement are optional (`MANTA_SCREEN`, `MANTA_REFINE_TOPK`). | Metal complexes |
 | `ARCHITECTOR` | [architector](https://github.com/lanl/Architector) automated 3D generation; needs a metal-containing SMILES. | Metal complexes, instant preview |
 | `MOLSIMPLIFY` | [molSimplify](https://molsimplify.mit.edu/), one structure per geometry of the coordination number; needs a metal-containing SMILES. | Metal complexes |
 | `MACE` | [epic-MACE](https://github.com/EPiCs-group/epic-mace) (Chernyshov & Pidko, JCTC 2024): every stereomer of the geometries that fit the donor sites, ten conformers each; runs in its own Python 3.7 environment. | Metal complexes, hapto ligands |
-| `RXEMBED` | [rxembed](https://github.com/aligfellow/rxembed) (MIT): `rx.embed(rx.isomers(smiles))` -- every stereoisomer and coordination arrangement on its default polyhedron of the coordination number, its default conformers; runs in its own Python 3.12 / RDKit 2026.9 environment. | Organic molecules and metal complexes |
+| `RXEMBED` | [rxembed](https://github.com/aligfellow/rxembed) (MIT): `rx.embed(rx.isomers(smiles))` -- every stereoisomer and coordination arrangement on every polyhedron of rxembed's register for the coordination number (DELFIN passes `geometries='all'` and the dative form of the SMILES), its default conformers; runs in its own Python 3.12 / RDKit 2026.9 environment. | Organic molecules and metal complexes |
 | `MOLASSEMBLER` | [Molassembler](https://github.com/qcscine/molassembler) (Sobez & Reiher, JCIM 2020; BSD-3): every stereoisomer, ten seeded distance-geometry conformers each; reads charge-separated SMILES only (no `->`); runs in its own environment. | Inorganic stereoisomers |
 | `METALLOGEN` | [MetalloGen](https://github.com/kyunghoonlee777/MetalloGen) (Lee et al., JCIM 2025; BSD-3): every arrangement of the donors on the usual geometries of the site count, generated and relaxed with GFN2-xTB through ORCA; needs ORCA; runs in its own environment. | Metal complexes, xTB-relaxed |
 
-rxembed, Molassembler and MetalloGen are installed like epic-MACE, each into an environment of its own under `~/.delfin/ai_tools/.mamba_env/<name>`: `python -m delfin.installer --install rxembed` (pinned GitHub commit 9c0ba5a6, version 0.2.0; it needs Python >= 3.12 and RDKit >= 2026.9.1, newer than DELFIN's own), `--install molassembler` (scine-molassembler 3.0.1) and `--install metallogen` (pinned GitHub commit fa26e2ad); `DELFIN_RXEMBED_PYTHON`, `DELFIN_MOLASSEMBLER_PYTHON` and `DELFIN_METALLOGEN_PYTHON` point to another interpreter. rxembed and Molassembler take the SMILES as written; Molassembler's SMILES reader does not parse dative bonds, so `N->[Pt](<-N)(Cl)Cl` is refused and `[NH3+][Pt-2]([NH3+])(Cl)Cl` builds. MetalloGen's default calculator is xTB through Gaussian; DELFIN uses only its ORCA calculator (GFN2-xTB through ORCA's `otool_xtb`) and never Gaussian, so it needs ORCA. MetalloGen builds the one arrangement its m-SMILES writes; DELFIN writes one m-SMILES per distinct arrangement of the donor sites (proper rotations, ligand automorphisms and swaps of identical ligands identify arrangements, mirror images are kept, donors of one ligand at most four bonds apart are never trans; at most 48 per geometry, flagged `truncated` when cut) on the usual polyhedra of the site count (SP + TET for 4, TBP + SPY for 5, OH for 6, ...), and every frame carries its GFN2-xTB energy. Its random embeddings are seeded per m-SMILES; the xTB relaxations through ORCA can still differ in the last digits, so the frame count of an arrangement can vary between builds. Its time limit is 7200 s; a build that hits it keeps the finished arrangements in a partial xyz and names it. Paths with blanks or shell characters (ORCA, work directory) are refused, because MetalloGen hands them to the shell unquoted. Molassembler counts every stereoisomer once (meso forms included), as the benchmark runner does.
+rxembed, Molassembler and MetalloGen are installed like epic-MACE, each into an environment of its own under `~/.delfin/ai_tools/.mamba_env/<name>`: `python -m delfin.installer --install rxembed` (pinned GitHub commit 9c0ba5a6, version 0.2.0; it needs Python >= 3.12 and RDKit >= 2026.9.1, newer than DELFIN's own), `--install molassembler` (scine-molassembler 3.0.1) and `--install metallogen` (pinned GitHub commit fa26e2ad); `DELFIN_RXEMBED_PYTHON`, `DELFIN_MOLASSEMBLER_PYTHON` and `DELFIN_METALLOGEN_PYTHON` point to another interpreter. These two do not get the SMILES as written: rxembed receives the dative form of DELFIN's split, and Molassembler, whose SMILES reader does not parse dative bonds, receives an arrow-written SMILES such as `N->[Pt](<-N)(Cl)Cl` rewritten charge-separated (`[NH3+][Pt-2]([NH3+])(Cl)Cl`); arrows that cannot be rewritten as the same molecule are refused. MetalloGen's default calculator is xTB through Gaussian; DELFIN uses only its ORCA calculator (GFN2-xTB through ORCA's `otool_xtb`) and never Gaussian, so it needs ORCA. MetalloGen builds the one arrangement its m-SMILES writes; DELFIN writes one m-SMILES per distinct arrangement of the donor sites (proper rotations, ligand automorphisms and swaps of identical ligands identify arrangements, mirror images are kept, donors of one ligand at most four bonds apart are never trans; at most 48 per geometry, flagged `truncated` when cut) on the usual polyhedra of the site count (SP + TET for 4, TBP + SPY for 5, OH for 6, ...), and every frame carries its GFN2-xTB energy. Its random embeddings are seeded per m-SMILES; the xTB relaxations through ORCA can still differ in the last digits, so the frame count of an arrangement can vary between builds. Its time limit is 7200 s; a build that hits it keeps the finished arrangements in a partial xyz and names it. Paths with blanks or shell characters (ORCA, work directory) are refused, because MetalloGen hands them to the shell unquoted. Molassembler counts every stereoisomer once (meso forms included), as the benchmark runner does.
 
 epic-MACE (Chernyshov & Pidko, *J. Chem. Theory Comput.* 2024, 20, 2313; [EPiCs-group/epic-mace](https://github.com/EPiCs-group/epic-mace), GPL-3.0) needs Python 3.7 and RDKit 2020.09, so it is never installed beside DELFIN: `python -m delfin.installer --install epic-mace` (or `install.sh --only epic-mace`, or the Install button in Settings) builds an environment of its own with micromamba under `~/.delfin/ai_tools/.mamba_env/epic_mace` (from the pinned GitHub commit efb5778e, which adds hapto ligands and the TET/SPY/TBP/SAN geometries to the octahedron and square of the PyPI release), and DELFIN calls it there as an external program; `DELFIN_MACE_PYTHON` points it to another interpreter. The geometry follows from the number of donor sites (a hapto ligand is one site): OH for 6, SP + TET for 4, SPY + TBP for 5, SAN for two hapto ligands. Every stereomer (enantiomers kept) gets ten conformers; MACE has no random seed, so two builds can differ.
 
@@ -470,7 +470,7 @@ For many SMILES at once -- a list of `ID;SMILES` lines, up to hundreds of thousa
 
 ### MANTA
 
-MANTA is DELFIN's deterministic constructor for metal complexes — *construct, don't search*. From a transition-metal SMILES it enumerates the coordination isomers as symmetry orbits (Burnside–Pólya counting over the donor arms and the coordination polyhedron), seats each isomer on an ideal polyhedron with metal–donor distances from covalent radii, and adds ring-pucker, pose and mirror siblings. The frames emitted for one SMILES form its **isomer–conformer ensemble**. **No force field acts on a free metal centre** on this path: universal force fields have only generic parameters for the metal, which is what distorts M–D lengths and L–M–L angles in conventional builders; force fields relax only free ligands and, with metal and donors fixed, ring puckers. Inputs outside the constructor's scope, or whose isomers all fail its self-gate, are built by a legacy path that minimises UFF over the whole complex. See [delfin/manta/README.md](delfin/manta/README.md).
+MANTA is DELFIN's deterministic constructor for metal complexes — *construct, don't search*. From a transition-metal SMILES it enumerates the coordination isomers as symmetry orbits (Burnside–Pólya counting over the donor arms and the coordination polyhedron), seats each isomer on an ideal polyhedron with metal–donor distances from bond-valence targets calibrated on crystal structures (covalent radii where no target exists), and adds ring-pucker, pose and mirror siblings. The frames emitted for one SMILES form its **isomer–conformer ensemble**. **No force field acts on a free metal centre** on this path: universal force fields have only generic parameters for the metal, which is what distorts M–D lengths and L–M–L angles in conventional builders; force fields relax only free ligands and, with metal and donors fixed, ring puckers. Inputs outside the constructor's scope, or whose isomers all fail its self-gate, are built by a legacy path that minimises UFF over the whole complex. See [delfin/manta/README.md](delfin/manta/README.md).
 
 The ensemble then goes through a funnel that `CONTROL.txt` steers:
 
@@ -482,7 +482,7 @@ build ensemble → screen (one single point per frame and multiplicity)
                → winner written to start.txt
 ```
 
-The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` block in `CONTROL.txt` steers how thorough the construction is, which gates filter the ensemble, what the screen and the optimisation use, whether GOAT or CREST refines the winner, and how long the whole thing may take. `delfin --define` writes the block with its defaults. `delfin-manta` runs the builder on its own.
+The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` block in `CONTROL.txt` steers how thorough the construction is, which gates filter the ensemble, what the screen and the optimisation use, whether GOAT or CREST refines the winner, and how long the construction of one complex may take. `delfin --define` does not write these keys; their defaults apply when they are absent, and the template writes the `PRESET`, `SELECTION_*` and `GUPPY_*` keys instead. `delfin-manta` runs the builder on its own.
 
 **What MANTA is for:** starting geometries, not production geometries. The output is a constructive geometry of roughly force-field quality — correct in topology and coordination, not xTB- or DFT-accurate.
 
@@ -521,17 +521,17 @@ MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal
 
 ## ⚙️ Configuration (CONTROL.txt)
 
-DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define` writes a fully commented template with every key and its default; the groups below are the ones you touch most.
+DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define` writes a template of the keys most runs set, grouped under section headings, each with its default or with the accepted values in brackets; further keys (for example `IMAG_option` or `GUPPY_RUNS`) are read when present and are described in the [User Manual](docs/USER_MANUAL.md). The groups below are the ones you touch most.
 
 ### Workflow control
 * `method = OCCUPIER | classic | manually` (leave empty for ESD-only runs)
-* `OCCUPIER_method = auto | manually` (auto uses adaptive tree-based sequences)
+* `OCCUPIER_method = auto | manually` (auto derives each step's sequences by rules from the previous step's populated configurations)
 * `calc_initial = yes | no`
 * `oxidation_steps = 1,2,3` / `reduction_steps = 1,2,3`
 * `parallel_workflows = yes | no | auto`
 
 ### Structure
-* `smiles_converter = QUICK | NORMAL | MANTA | ARCHITECTOR | MOLSIMPLIFY | MACE` (required for a SMILES run)
+* `smiles_converter = AUTO | BEST | QUICK | NORMAL | MANTA | ARCHITECTOR | MOLSIMPLIFY | MACE | RXEMBED | MOLASSEMBLER | METALLOGEN | MECOBI` (required for a SMILES run)
 * `MANTA_*` — the MANTA builder and its funnel: construction quality, gates, screening, optimisation, refinement, time budget
 * `XTB_preOPT = yes | no` / `global_optimizer = GOAT | CREST`
   * the older spellings `XTB_OPT` / `XTB_GOAT` / `CREST` are still accepted
@@ -540,7 +540,7 @@ DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define
 
 ### Resource management
 * `PAL = N` / `maxcore = MB`
-* `pal_jobs = N` (parallel PAL processes; auto-detected on a cluster when unset)
+* `pal_jobs = N` (parallel PAL processes; when unset, PAL/12 rounded up, at most 8)
 * `orca_parallel_strategy = auto | threads | serial`
 
 ### Optional modules
@@ -561,7 +561,7 @@ DELFIN is configured by `CONTROL.txt` in the working directory. `delfin --define
 
 ## 🤖 AI agents
 
-DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand.
+DELFIN ships a conversational AI agent: it reads and edits code, runs shell commands (isolated where the host supports it; see [Tools, MCP and safety](#tools-mcp-and-safety)), drives the dashboard, researches methods, analyses results and delegates self-contained work to subagents. It runs in the **DELFIN Agent** dashboard tab and as the standalone terminal program `delfin-agent`. It is a single, direct agent — there is no fixed review pipeline; when work benefits from extra hands it spins up subagents on demand. DELFIN's own development runs differently, through supervised agent swarms; see [Development by agent swarms](#development-by-agent-swarms).
 
 ### Operating principles
 
@@ -592,13 +592,13 @@ A mode decides which role prompt and which surface the agent gets:
 | `dashboard` (default) | dashboard, terminal | Operating DELFIN: settings, submissions, results |
 | `solo`, shown as **Code** | dashboard, terminal | Reading and writing code |
 | `office` | dashboard, terminal | Documents and spreadsheets, without the chemistry tools |
-| `research` | dashboard, terminal | Literature and method research: web search and code reading, read-only — no file changes, no shell commands |
+| `research` | dashboard, terminal | Literature and method research: web search and code reading; the file-editing tools and the shell are withheld, the document, spreadsheet and test-runner tools are not |
 
 `plan` is **not** a mode but a permission profile — see below.
 
 ### Works with any tool-capable model
 
-The agent is provider-agnostic. A model that cannot call tools is refused with an explanation, because every non-trivial action is a tool call.
+The agent is provider-agnostic. <!-- claim:agent.model-without-tools-refused -->A model that cannot call tools is not offered any: the dashboard names the problem when the session starts and suggests tool-capable models, and the session runs as plain chat, because every non-trivial action is a tool call.<!-- /claim -->
 
 | Provider | Primary backend | Notes |
 |----------|------------------|-------|
@@ -608,7 +608,7 @@ The agent is provider-agnostic. A model that cannot call tools is refused with a
 | **Helmholtz Blablador** | API via `BLABLADOR_API_KEY` | Helmholtz-hosted open-weights models, OpenAI-compatible; same measured default as KIT |
 | **Ollama / vLLM / LM Studio** (local & open source) | OpenAI-compatible endpoint via `OLLAMA_HOST` (default `http://localhost:11434`) | **no API key, runs offline.** Any pulled model, e.g. `ollama pull qwen2.5-coder`. Tool-capable models (`qwen2.5-coder`, `qwen3-coder`, `llama3.3`) are the ones to pick. |
 
-A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. Weak or small models automatically get a slimmer prompt and a reduced tool surface.
+A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. <!-- claim:agent.weak-model-slim -->Weak or small models automatically get a slimmer prompt and a reduced tool surface.<!-- /claim -->
 
 Available providers are auto-detected from environment variables and PATH. DELFIN treats each LLM the way it treats ORCA, xTB or CREST: a dependency that you install and authenticate yourself. DELFIN bundles no LLM and redistributes none; it calls each provider's official API, OpenAI-compatible endpoint or CLI binary. Hosted usage runs under your own account and billing; local models run on your own hardware at no per-token cost.
 
@@ -619,11 +619,13 @@ DELFIN's workflows (ORCA, xTB, CREST and the other engines) run on your machines
 | Part | Connects to | Without outside network |
 |------|-------------|-------------------------|
 | Hosted model providers | the provider's API; the KIT Toolbox provider uses the fixed endpoint `https://ki-toolbox.scc.kit.edu/api/v1` | choose a local model server |
-| Agent tools `web_search` and `web_fetch` | a fixed set of public search services (`delfin/agent/web_tools.py`) and the URL fetched | not available; the other tools are unaffected |
+| Agent tools `web_search` and `web_fetch` | a fixed set of public search services, scholarly ones included (`delfin/agent/web_tools.py`, `delfin/agent/search_backends.py`), and the URL fetched | not available; the other tools are unaffected |
+| Agent tool `verify_source` | one fixed API host per action: `api.crossref.org` (DOI), `pubchem.ncbi.nlm.nih.gov` (compound), `api.openalex.org` (works) | not available; the other tools are unaffected |
+| Launch of an MCP server shipped as a package (`npx`, `uvx`, `pipx run`) | `api.osv.dev`, `registry.npmjs.org` and `pypi.org`, asked for the package's advisories and release date before the spawn (`mcp_preflight`, on by default; `DELFIN_MCP_PREFLIGHT=off` switches it off) | the launch is refused unless the package is pinned by digest |
 | CLI terminal panel (`delfin-voila --agent-terminal COMMAND`) | the browser loads xterm.js from `cdn.jsdelivr.net` (pinned version, SRI hash); the CLI it runs talks to its own provider | not available; no local copy of xterm.js is supported yet |
 | Diagrams in the agent chat | mermaid from `cdn.jsdelivr.net` (pinned version, SRI hash), fetched only when a diagram appears | place `mermaid.min.js` in `delfin/dashboard/static/`; without it the diagram is shown as source text |
 | 3D structure viewers | none: the bundled `delfin/dashboard/static/3Dmol-min.js` is loaded at start, and no viewer fetches a copy from elsewhere (the page's Content-Security-Policy would refuse it) | works with the bundled copy |
-| Ketcher editor, xtb and g-xTB installers | GitHub, once, on first use and after confirmation (Ketcher and every binary or source archive an installer fetches itself: one pinned version, refused unless its SHA-256 matches; packages installed through conda or pip: see docs/RELEASING.md) | install on a machine with network access and copy the files |
+| Ketcher editor, xtb and g-xTB installers | GitHub, once: Ketcher on first use after confirmation; xtb or g-xTB without asking when a GFN method needs it and it is missing or broken (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches this off) (Ketcher and every binary or source archive an installer fetches itself: one pinned version, refused unless its SHA-256 matches; packages installed through conda or pip: see docs/RELEASING.md) | install on a machine with network access and copy the files |
 
 ### Subagents
 
@@ -636,15 +638,50 @@ For parallel research, read-only audits or planning that must not edit, the agen
 
 Your own presets can be added as markdown files in `~/.delfin/subagents/`. Subagents run in parallel (a writer preset gets its own git worktree, so concurrent edits cannot clobber) or in the background; a finished one can be continued with its context intact. Every delegated run is bounded — in wall-clock time, in how many tool calls it may make and in how much it may write back — so a subagent cannot run away with the session; the bounds are in Settings. A subagent may not spawn subagents of its own unless that depth is raised. Launch one with `/explore`, `/review`, `/plan` or `/delegate <task>`.
 
+### Development by agent swarms
+
+DELFIN's own code is largely written by agent swarms, under the same gates
+that a human contribution passes. The interactive agent above is one agent;
+the swarm is the development process behind it and runs through
+`delfin-agent swarm wave` ([`delfin/agent/swarm/`](delfin/agent/swarm/)).
+
+- **A wave** is a task list. Each task is one agent session on an
+  open-weight model, in its own git worktree and branch, caged by the
+  sandbox. A session can commit but cannot push or merge.
+- **Stages.** Builders work on narrow packages, an integrator joins them,
+  read-only reviewers check behaviour, claims, safety and tests, and a lander
+  prepares one branch for the base.
+- **The land check is measured, not argued.** An added test must fail on
+  the base and pass on the branch. Where it applies, a mutation proof checks
+  that the tests catch a change to the new lines. The existing tests that
+  import the touched code must still pass. A bundle that fails is sent back
+  with the findings, and after a bounded number of rounds a person decides
+  whether it is reworked, finished by hand or closed.
+- **A person merges.** A bundle reaches main only as a pull request that
+  passed the full CI and a review, and a person merges it. Review
+  findings are fixed before the merge, sometimes by hand, or the pull
+  request is closed. They are also recorded per pull request
+  (`swarm wave review-record`).
+- **Scale (2026-12-22).** In the 30 days before this date, 415 pull requests
+  were merged into main. 189 of them came from swarm waves (single waves and
+  bundles of waves), and they carried about 60 % of the added lines,
+  counting tests and data. The others were written by people or by an
+  interactive agent session. The CI suite collects about 69,000 tests.
+
+How the operators run waves well is described in
+[`docs/SWARM_PRACTICE.md`](docs/SWARM_PRACTICE.md), and what the tick does
+when a member fails is described in
+[`docs/SWARM_FAULT_MATRIX.md`](docs/SWARM_FAULT_MATRIX.md).
+
 ### Tools, MCP and safety
 
 - **Built-in tools**: read/edit/write files, grep, bash with long-running background jobs (isolation as below), code navigation, test runner, notebooks, documents and spreadsheets, web search and fetch, task tracking, scheduling, git worktrees, delegation, plus DELFIN-specific calculation and manual search.
-- **MCP (Model Context Protocol)**: connect external MCP servers over stdio or Streamable HTTP — their tools, resources and prompts join the agent's surface (configured in `~/.delfin/mcp_servers.json`). A tool reached through MCP runs in a process DELFIN did not launch a command line for, so the shell sandbox is not around it: give a stdio server `"roots": [...]` (read-write) or `"read_roots": [...]` (read-only) and it starts inside a namespace holding only those paths. Servers that declare neither run uncontained, and the startup banner, `/mcp` and `delfin-agent doctor` all say so. DELFIN's own servers can take their roots from your settings instead — `agent.mcp_isolation: "builtin"` binds the calculations, office, workspace and state folders read-write and the archive and runtime trees read-only; it is off by default because the roots are inferred.
-- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification; Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Windows, or on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` asks once at start or, unattended, starts in `default`, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
+- **MCP (Model Context Protocol)**: connect external MCP servers over stdio or Streamable HTTP — their tools, resources and prompts join the agent's surface (configured in `~/.delfin/mcp_servers.json`). A tool reached through MCP runs in a process DELFIN did not launch a command line for, so the shell sandbox is not around it: give a stdio server `"roots": [...]` (read-write) or `"read_roots": [...]` (read-only) and it starts inside a namespace holding only those paths. Stdio servers that declare neither run uncontained, and the startup banner, `/mcp` and `delfin-agent doctor` all say so. DELFIN's own servers can take their roots from your settings instead — `agent.mcp_isolation: "builtin"` binds the calculations, office, workspace and state folders read-write and the archive and runtime trees read-only; it is off by default because the roots are inferred.
+- **Shell isolation**: every shell command passes the permission gate first, then runs under the first layer that works on the host — bubblewrap, else Landlock (both Linux), else Seatbelt (macOS). Under these layers writes are confined to the workspace roots, credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are unreadable, and terminal and SSH-agent sockets are not reachable. The network goes only through an egress proxy with a domain allow-list under bubblewrap, Seatbelt, and Landlock with seccomp user notification, apart from direct TCP to the hosts a non-HTTP protocol needs (the SLURM controller, SSH git remotes on allowed hosts, licence servers); Landlock without seccomp user notification restricts TCP by port only (ABI 4) or not at all (older ABI). Where no layer works (for example on Linux with neither bubblewrap nor Landlock) a command is **not confined**: the gate's reading of its text is the only check, and the start banner and `/status` say `NOT isolated`. An attended session then still runs commands (those off the auto-allow list are asked), `bypassPermissions` starts in `default` instead, with a notice, attended or not, and a locked session or `--isolate` refuses each command unless you approve that one command unconfined. `delfin-agent capabilities` prints which layer holds on the current host; the guarantees per host are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md#what-each-layer-guarantees-on-which-host). `--no-isolate` turns isolation off.
 - **Dashboard CLI-backend runner**: the dashboard's approval of a CLI-backend `Bash` call goes through a separate runner (`delfin/agent/sandbox.py`, `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`). `auto` uses bubblewrap or firejail where available, else `allowlist`. `allowlist` is a command allow-list, not a sandbox: it admits `python`, `awk`, `sed`, `find` and `tee`, which can run any program; `git` and `pip` pass only with a read-only sub-command, in every spelling (`pip3`, `python -m pip`), and `env`, `nohup` and `xargs` are judged by the command they run. In that mode the command runs under Landlock (writes only in the repository) where the kernel has it, with the network denied unless `DELFIN_AGENT_SANDBOX_NETWORK=1`: fully where seccomp user notification exists (`net=off`), TCP only on Landlock ABI 4 (`net=off-tcp`), and not at all on older kernels (`net=open`). Where the kernel has no Landlock the command runs unconfined. The line printed for each approved command names what was applied (`mode=…, fs=…, net=…`) and what is missing.
 - **Security model**: what the containment protects, against whom, what each layer guarantees on which host and the residual risks are in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md); vulnerabilities are reported privately as described in [SECURITY.md](SECURITY.md).
 - **Permission modes**: `plan` (read-only) · `default` (destructive actions ask) · `diff_approval` (writes stage a diff for `/approve`) · `acceptEdits` (writes allowed, bash still asks) · `bypassPermissions` (no prompts; the deny lists and, where the host has one, the isolation layer still apply). Per-pattern allow-list rules can be remembered across sessions. Files that define the agent's own permissions always require confirmation, in every mode.
-- **Workspace trust**: settings, hook commands and MCP servers that come from a checked-out repository are ignored until you trust that directory (`/trust`).
+- **Workspace trust**: hook commands, MCP servers, skills and slash commands that come from a checked-out repository are ignored until you trust that directory (`/trust`). Its settings file is read without trust but can only tighten: a stricter default mode, deny patterns and write restrictions apply, while settings that widen access come from your own settings only.
 
 ### Slash commands
 
@@ -660,12 +697,12 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. Fourteen skills ship with DELFIN, among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. 72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
 
 ### Memory and sessions
 
 - **Persistent memory**: facts and preferences survive across sessions and are recalled by relevance (`/remember`, `/memories`, `/forget`). Memory is scoped by domain, so a preference recorded while coding does not surface in an office session.
-- **Project instructions**: a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.
+- **Project instructions**: <!-- claim:agent.project-instructions -->a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.<!-- /claim -->
 - **Long sessions**: token-aware compaction keeps long conversations coherent; `/compact` and `/context` expose the state.
 - **Agent workspace**: `~/agent_workspace/` for uploaded reference files.
 - **Cost tracking**: per-session token usage and cost in real time (local models are free).
@@ -697,9 +734,26 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 - `delfin analysis_check` — Multiwfn, CENSO, ANMR, morfeus
 - `delfin csp_check` — Genarris availability
 
+### Installing and updating tools
+
+`delfin tools` is a short front end to `delfin/installer.py` — the list of
+what DELFIN can install and the place most installs go through (`python -m
+delfin.installer` does the same). The analysis-package buttons of the
+dashboard's Settings tab (CENSO, cclib, morfeus, nglview, Packmol, xtb-python)
+and the structure editor's xtb download still call pip, conda or the QM-tools
+script directly. Output and exit codes are the installer's.
+ORCA is licensed: `delfin tools list` reports whether it was found, and it is
+never installed.
+
+- `delfin tools list` — every installable tool, by group, and whether ORCA was found
+- `delfin tools update [TOOL…]` — update the named tools, or every installed one
+- `delfin tools install TOOL…` — install these tools
+- `delfin tools repair [TOOL…]` — check the named tools, or every installed one, and fix what is broken
+- `delfin tools profile NAME` — the tools a profile (core, standard, all) installs
+
 ### Execution control
 
-- `delfin --recalc` — re-parse existing results and restart only what is missing or incomplete
+- `delfin --recalc` — re-parse existing results and restart only what is missing, incomplete or has a changed input
 - `delfin WORKSPACE --recalc --occupier-override STAGE=INDEX` — force an OCCUPIER index for a stage during a recalc
 - `delfin --report` — recompute redox potentials from existing outputs (bare: text; `--report docx` for Word)
 - `delfin --imag` — eliminate imaginary modes from existing ORCA results and regenerate the summary
@@ -711,8 +765,8 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 - `delfin --no-cleanup` — keep temporary files and scratch folders after the run
 - `delfin --cleanup` (short: `-C`) — remove intermediates and exit
 - `delfin cleanup [--dry-run] [--workspace PATH] [--scratch PATH]` — fine control over workspace and scratch cleanup
-- `delfin cleanup --orca` — stop running ORCA jobs and purge OCCUPIER scratch folders
-- `delfin --purge` — remove DELFIN-generated artifacts after confirmation
+- `delfin cleanup --orca` — stop running ORCA jobs and purge ORCA scratch; the OCCUPIER stage folders are kept as resume state
+- `delfin --purge` — remove everything in the workspace except `CONTROL.txt` and the input file, after confirmation
 
 ### Export and reporting
 
@@ -788,7 +842,7 @@ delfin/
   gibbs_profile/           # Gibbs free-energy profile from finished outputs (dG, span, selectivity)
 
   # ── Structure generation ──
-  manta/                   # the coordination-structure engine (~120 modules)
+  manta/                   # the coordination-structure engine (~140 modules)
   weddell/                 # the structure judge (WEDDELL): realism, completeness, crystal-anchored checks
   crystaltables/           # the crystal-tables folder (MANTA, WEDDELL, ranking) and the COD ranking table
   cluster_bench/           # batch construction runs on a Slurm cluster
@@ -820,7 +874,7 @@ delfin/
   runtime_setup.py         # auto-detection of external programs
 
   # ── Tool integrations ──
-  tools/                   # step and pipeline system, 25 adapters, mcp_server.py
+  tools/                   # step and pipeline system, 72 step adapters, mcp_server.py
   mlp_tools/               # ML potentials (ANI-2x, MACE, CHGNet, M3GNet, …)
   ai_tools/                # AI/ML tool registry (25 tools across 9 categories)
   analysis_tools/          # cclib, Packmol, Multiwfn, CENSO, morfeus wrappers
@@ -851,7 +905,7 @@ DELFIN coordinates all computational work through a global job-manager singleton
 * **Single source of truth** — PAL is read once from `CONTROL.txt` and managed centrally
 * **Automatic PAL splitting** — parallel oxidation and reduction workflows share cores (PAL=12 → 6+6)
 * **Thread-safe execution** — a shared resource pool prevents race conditions
-* **Subprocess coordination** — OCCUPIER subprocesses inherit their limits through the environment
+* **OCCUPIER stages** — run inside the main process under the same manager, so they draw on the same core pool
 
 ### Tool integration pattern
 
@@ -1033,7 +1087,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 * **Backends:** local execution, SLURM, SSH-based remote transfer
 * **Automatic resource detection:** CPUs and memory on SLURM/PBS/LSF
 * **Site profiles:** module names, node sizes and partitions per site, with automatic detection of the login node
-* **Node-local staging:** the virtual environment and ORCA are staged onto node-local disk so Python does not start off a network home
+* **Node-local staging:** the virtual environment is staged onto node-local disk by default so Python does not start off a network home; ORCA and OpenMPI are staged as well where `DELFIN_STAGE_ORCA=1` (set by the `bwunicluster3` site profile)
 * **Scratch directory:** `DELFIN_SCRATCH=/path/to/scratch`
 * **Queue insight:** partitions, pending reasons, fairshare and account limits in the Job Status tab
 * **Logging:** `delfin_run.log` per workspace, `occupier.log` per subprocess
@@ -1049,7 +1103,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 * **ORCA not found** — check that `orca` is on your PATH (`which orca`), then `delfin doctor`.
 * **CREST/xTB tools missing** — install them and add them to PATH, or disable the corresponding flags in `CONTROL.txt`.
 * **Optional tool not detected** — check the dashboard's Settings tab, or run `delfin doctor` (and `delfin qm_check`, `delfin mlp_check`, `delfin analysis_check` for the specific families).
-* **A SMILES run stops immediately** — `smiles_converter` must be set to `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` or `MACE`.
+* **A SMILES run stops immediately** — `smiles_converter` must be set to `AUTO`, `BEST`, `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN` or `MECOBI`.
 
 ---
 
@@ -1058,7 +1112,7 @@ Of the AI/ML tools listed below, DELFIN detects and installs all of them, and **
 * CLI entry points are defined in `pyproject.toml`
 * Development install: `pip install -e ".[full,dev]"` (chemistry + agent + docs; the suite runs the construction)
 * Run the fast test suite: `pytest -m "not slow"`
-* Format: `black .` · Lint: `ruff check .`
+* Lint as CI does: `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` (part of `delfin-dev precheck`); `black` is configured in `pyproject.toml` but not enforced
 * Build a wheel: `pip wheel .`
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Security problems are reported privately, not as issues — see [SECURITY.md](SECURITY.md).
@@ -1118,7 +1172,7 @@ The code and license are available here: https://github.com/crest-lab/crest (fil
 `install_qm_tools.sh` and the terminal-window setup can also fetch xtb4stda and stda, std2, DFTB+ (LGPL-3.0-or-later), g-xTB (GPL-3.0), MOPAC (Apache-2.0) and Bun (MIT, with JavaScriptCore under LGPL-2.0) from their upstream. None of them is part of a DELFIN wheel or sdist. Their licences, and the notices of the code DELFIN does ship from other authors (3Dmol.js, the OpenTUI patches), are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Whoever redistributes a prepared installation that contains these programs (a container image, an environment archive, a cluster module) conveys them under their own licences.
 
 ## Python dependencies with copyleft licences
-- **Open Babel** (`openbabel-wheel`, a core dependency) is licensed GPL-2.0-only. That does not restrict your own installation. It does mean that a bundle shipping DELFIN together with Open Babel (a container image, an environment archive, a cluster module) cannot meet both licences at once, so such a bundle should not be redistributed; let the target environment install Open Babel itself.
+- **Open Babel** (`openbabel-wheel`, part of the `[chem]` and `[full]` extras) is licensed GPL-2.0-only. That does not restrict your own installation. It does mean that a bundle shipping DELFIN together with Open Babel (a container image, an environment archive, a cluster module) cannot meet both licences at once, so such a bundle should not be redistributed; let the target environment install Open Babel itself.
 - **PyMuPDF** is licensed AGPL-3.0 (or commercially by Artifex) and is therefore not installed by default. The file browser's PDF viewer, OCR page images and PDF previews in the chat need it: `pip install "delfin-complat[pdf]"`. Without it the viewer and the OCR check say that PyMuPDF is missing and a chat card shows the file without a preview; PDF text, forms and merging keep working through pypdf.
 - The full list, with the reasoning, is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 3.
 
@@ -1166,7 +1220,7 @@ The concept DOI [10.5281/zenodo.17208144](https://doi.org/10.5281/zenodo.1720814
 
 This project is licensed under the GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later).
 
-The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist. The texts are also published at <https://www.gnu.org/licenses/>.
+The licence notice is in [LICENSE](LICENSE). The full text of the GNU Lesser General Public License version 3 is in [COPYING.LESSER](COPYING.LESSER); it supplements the GNU General Public License version 3, whose full text is in [COPYING](COPYING). <!-- claim:licence.texts-in-every-wheel -->Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist.<!-- /claim --> The texts are also published at <https://www.gnu.org/licenses/>.
 
 Non-binding citation request:
 If you use this software in research, please cite the associated paper (see [CITATION.cff](./CITATION.cff)).

@@ -34,6 +34,8 @@ from typing import Any
 
 from delfin.agent.outcome_tracker import CycleOutcome
 
+from delfin.agent import provider_table as _provider_table
+
 
 # Repo file = STATIC baseline (curated rules, shared across machines).
 # Local overlay = PRIVATE per-machine learning (~/.delfin/).
@@ -68,13 +70,7 @@ _BOUNDS = {
     "avg_cost_per_task": (0.0, 100.0),
 }
 
-_PROVIDER_ALIASES = {
-    "anthropic": "claude",
-    "claude": "claude",
-    "codex": "openai",
-    "openai": "openai",
-    "kit": "kit",
-}
+_PROVIDER_ALIASES = _provider_table.provider_aliases()
 
 _PLAYBOOK_STOPWORDS = {"editing", "changes", "change"}
 

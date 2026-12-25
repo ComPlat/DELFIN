@@ -101,11 +101,9 @@ def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) ->
     if fetched is None:
         fetched = {}
     if endpoint not in fetched:
-        try:
-            from delfin.agent.credentials import load_credential
-            key = load_credential(realrun.PROVIDER_KEYS.get(provider, "")) or ""
-        except Exception:               # an unreadable credential is not a refusal
-            key = ""
+        # The shared reader: an unreadable credential is "", not a refusal.
+        from delfin.agent.credential_read import read_credential
+        key = read_credential(realrun.PROVIDER_KEYS.get(provider, ""))
         fetched[endpoint] = served_models(endpoint, key)
     served = fetched[endpoint]
     if not served:

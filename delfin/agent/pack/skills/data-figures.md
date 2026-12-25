@@ -1,5 +1,5 @@
 ---
-domains: data
+domains: code
 ---
 # Make a figure that survives without you
 > Unlabelled axes and unspecified populations make a plot unreadable to anyone who was not in the room.

@@ -205,13 +205,17 @@ def test_a_relative_repository_is_rendered_as_an_absolute_path(monkeypatch, tmp_
         f"-C '{repo.resolve()}'" in got["text"], got["text"]
 
 
-def test_without_a_run_dir_the_job_files_go_under_the_ignored_delfin_dir(monkeypatch, tmp_path):
+def test_without_a_run_dir_the_job_files_go_outside_the_repository(monkeypatch,
+                                                                  tmp_path):
+    """The job's own files are state, so they are not in the checkout."""
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     monkeypatch.chdir(repo)
     got = _slurm(monkeypatch, str(repo), None)
     run_dir = got["run_dir"].resolve()
-    assert run_dir.parent == (repo / ".delfin" / "hpc_tests").resolve()
+    assert repo.resolve() not in run_dir.parents, (
+        f"the default run dir was put inside the repository: {run_dir}")
+    assert run_dir.parent.name == "hpc_tests"
     assert run_dir.name.startswith("main-")
 
 

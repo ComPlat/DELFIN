@@ -246,15 +246,16 @@ def test_the_command_line_exits_1_on_an_incomplete_split(tmp_path):
 # the durations command, and the weight it books an unmeasured file at
 # --------------------------------------------------------------------------
 
-def _durations_cli(root: Path, tmp_path: Path):
+def _durations_cli(root, tmp_path: Path):
     """Run `ci_shards.py durations ROOT` as CI runs it, in a child.
 
     ``child_env(tmp_path)``: the child imports delfin's state paths like any
     ``sys.executable`` child and must resolve its sinks outside the real home.
     """
     env = {**child_env(tmp_path), "GITHUB_STEP_SUMMARY": ""}
+    roots = [str(r) for r in root] if isinstance(root, list) else [str(root)]
     return subprocess.run([sys.executable, str(CI_DIR / "ci_shards.py"),
-                           "durations", str(root)],
+                           "durations", *roots],
                           capture_output=True, text=True, env=env,
                           cwd=str(tmp_path))
 
@@ -316,6 +317,48 @@ def test_durations_refuses_a_shard_whose_pytest_failed(tmp_path):
     assert run.returncode == 1, run.stdout + run.stderr
     assert not run.stdout.strip().startswith("{"), run.stdout[:200]
     assert "exit status 1" in run.stderr
+
+
+def _with_seconds(root: Path, seconds: float) -> Path:
+    """Every file of the reports under *root* measured at *seconds*."""
+    for d in root.iterdir():
+        p = d / "durations.json"
+        p.write_text(json.dumps({f: seconds for f in json.loads(p.read_text())}))
+    return root
+
+
+def test_several_runs_book_each_file_at_its_median(tmp_path):
+    """One ROOT per green run; a file is booked at the median of its runs.
+
+    One run's seconds carry that run's noise -- on main a file measured
+    166 s in one run and 578 s in another -- and the plan packs files to the
+    second. Three runs at 1, 9 and 2 s book 2 s: the mean (4 s) would let
+    the one slow run move the plan, the median does not.
+    """
+    roots = [_with_seconds(_durations_reports(tmp_path / f"r{i}"), s)
+             for i, s in enumerate((1.0, 9.0, 2.0))]
+    run = _durations_cli(roots, tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    files = json.loads(run.stdout)["files"]
+    assert set(files.values()) == {2.0}, files
+
+    # Two runs: the middle of the two. One run: that run, unchanged.
+    run = _durations_cli(roots[:2], tmp_path)
+    assert set(json.loads(run.stdout)["files"].values()) == {5.0}
+    run = _durations_cli(roots[1], tmp_path)
+    assert set(json.loads(run.stdout)["files"].values()) == {9.0}
+
+
+def test_several_runs_are_refused_if_one_is_incomplete(tmp_path):
+    """Every run is held to the same verify: one partial download among
+    complete ones refuses the whole write."""
+    good = _durations_reports(tmp_path / "good")
+    bad = _durations_reports(tmp_path / "bad")
+    shutil.rmtree(bad / "tests-shard-2")
+    run = _durations_cli([good, bad], tmp_path)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert not run.stdout.strip().startswith("{"), run.stdout[:200]
+    assert "shard 2 has no report" in run.stderr
 
 
 def test_an_unmeasured_file_is_booked_by_the_stated_rule():
@@ -393,6 +436,15 @@ def test_the_plan_balances_the_repo_s_files_including_unmeasured_ones():
     3.3 %; the median rule 5.5 %, 3.8 %, 3.9 % and 3.8 %. 3.5 % separates the
     two rules in all four. It is 1.21x the mean shard at six and 1.245x at
     seven.
+
+    The 2026-12-23 corpus (4066 files, 7513 s: the per-file median of five
+    green main runs, see ``ci_shards.py durations``), 7 shards: the p95 rule
+    reaches 4.1 % (K=50; 3.4 % over K=1..20), the median rule 5.2 % (K=50;
+    4.4 % over K=1..20). 3.5 % no longer separates them at K=50 -- the p95
+    rule itself crosses it there -- and 4.5 % does on this corpus, which is
+    the one the test scores: the median rule this test exists to keep out
+    still fails it. (On the earlier corpora the median rule stayed under
+    4.5 %; a re-measurement re-checks the separation, as this one did.)
     """
     durations = cs.load_durations()
     shards = len(_ci_jobs()["test-shard"]["strategy"]["matrix"]["shard"])
@@ -411,7 +463,7 @@ def test_the_plan_balances_the_repo_s_files_including_unmeasured_ones():
         share = (max(load) - sum(load) / shards) / sum(load)
         if share > worst:
             worst, worst_k = share, k
-    assert worst <= 0.035, (f"placing the {worst_k} heaviest files as "
+    assert worst <= 0.045, (f"placing the {worst_k} heaviest files as "
                             f"unmeasured puts {worst:.1%} of the suite on one "
                             f"shard above the mean one ({shards} shards)")
     assert abs(sum(load) - total) < 1e-6, "scored against a different corpus"

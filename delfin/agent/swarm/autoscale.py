@@ -28,8 +28,36 @@ So the tick asks the members, once per ``interval_s``:
     tool rounds, so a busy member on a healthy endpoint always exceeds it.
   * rate limits -- a turn or request whose error is a 429 / rate limit.
 
-Clean evidence raises the allowance by one step (+4 below 24 live, +8 at or
-above); a single bad interval takes one step down at once. The guard's own
+An interval is judged by SHARES, each signal over its own unit, not by
+whether any one record was bad: an endpoint serving 40 members cuts one or two
+requests in almost every interval while answering hundreds, and a rule that
+let one such cut veto growth held the size at its floor indefinitely.
+
+  * stalls over MEMBERS -- a stall is counted once per member, so it is
+    divided by the members (``max(live, members seen)``), the unit
+    ``capacity`` judges stalls in;
+  * slow answers over ANSWERS -- request records, plus the turn records of a
+    member that wrote no request record (a turn row repeats its first
+    request's time to first token, so counting both counted one slow answer
+    twice).
+
+Each provider is judged on its own evidence and the WORST provider decides: a
+healthy endpoint's hundreds of records must not dilute a dead one's. At or
+under ``stall_share_max`` (default 10 %) a provider is clean; above twice
+that, or with a third of its members stalled (:func:`stalls_are_bad`, the
+bound ``capacity`` uses), it is bad and the size takes one step down at once;
+in between it holds and resets the clean streak. A provider with fewer than
+``min_records`` records (default 20) is no sample: any stall or slow answer
+there is bad, as before. A rate-limit error is bad whatever the share: it is
+the endpoint saying no, not a sample of its latency. A provider with live
+members and no record at all holds: silence is not health. A clean interval
+with fewer than ``min_records`` records in all is not a clean interval on its
+own: its records are CARRIED into the next one, and the interval that brings
+the carried total to ``min_records`` counts clean -- so a small, quiet swarm
+grows at the pace its evidence arrives, and never on less than
+``min_records`` clean records. Anything not clean drops the carry. Two clean
+intervals in a row raise the allowance by one step (+4 below 24 live, +8 at
+or above). The guard's own
 envelope is the ceiling's ceiling: while the host is outside it the size is
 held, and the guard's stop stays authoritative over everything here.
 
@@ -63,7 +91,27 @@ _DEFAULTS = {"min": 1, "max": 100, "interval_s": 300.0,
              # past which an answer counts as slow. 120 s is the number the
              # field report names: past it a member's turn is not merely
              # thinking.
-             "slow_s": 120.0}
+             "slow_s": 120.0,
+             # The share of a provider's members that may stall (and of its
+             # answers that may be slow) with the interval still clean; above
+             # twice this it counts bad. 0 restores the rule that any stall
+             # is bad. Tuned on the shared swarm's 2026-12 audit rows.
+             "stall_share_max": 0.10,
+             # Below this many records the share is not evidence: any stall
+             # or slow answer then counts bad, as a single one always did,
+             # and an interval this small is never counted clean.
+             "min_records": 20}
+
+#: The highest ``stall_share_max`` a setting can reach. With the down band at
+#: twice the threshold, 0.25 still steps down at half the members stalled; a
+#: typo such as ``5`` for 5 % lands here rather than switching the stall
+#: signal off (and :func:`stalls_are_bad` binds whatever the setting says).
+_SHARE_CAP = 0.25
+
+#: How far above ``stall_share_max`` the share must lie before the interval
+#: takes a step DOWN; between the two it only holds. A band, so the size does
+#: not flip between up and down on a share sitting at the threshold.
+_DOWN_FACTOR = 2.0
 
 #: A step up or down: smaller below 24 live, so the swarm approaches a small
 #: host's real capacity without overshooting it by a quarter.
@@ -130,7 +178,9 @@ def config(cfg: dict | None = None) -> dict | None:
     filled in for whatever it leaves out.
     """
     return settings_block(cfg, "autoscale", _DEFAULTS,
-                      {"per_key": lambda v: max(1, int(v))})
+                      {"per_key": lambda v: max(1, int(v)),
+                       "stall_share_max": lambda v: min(_SHARE_CAP, max(0.0, float(v))),
+                       "min_records": lambda v: max(0, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -424,8 +474,19 @@ def kind_of(entry: dict, slow_ms: float) -> str:
     return "slow" if ttft_ms >= slow_ms else ""
 
 
+def stalls_are_bad(stalls: int, members: int) -> bool:
+    """Whether ``stalls`` stalled members out of ``members`` is a bad interval.
+
+    A third of the members, and at least two: the ONE bound both sizing
+    decisions apply -- ``capacity._bad`` per model, :func:`step` per provider
+    -- so the swarm's size and a model's cap cannot read the same stalled
+    members as healthy in one and bad in the other.
+    """
+    return bool(members) and stalls >= max(2, members // 3)
+
+
 def _tally(entries: list[dict], index: dict, slow_ms: float,
-           cut: dict) -> tuple[dict, dict, dict]:
+           cut: dict) -> tuple[dict, dict, dict, dict]:
     """Count the three signals overall, per provider and per key.
 
     A stall is counted once per MEMBER (:func:`member_key`), the unit
@@ -445,11 +506,26 @@ def _tally(entries: list[dict], index: dict, slow_ms: float,
     asked for again -- the same answer, one window. These members stay
     attributed to their own provider and key, because the endpoint that cut the
     request is the endpoint to back off from.
+
+    The fourth value is each provider's EVIDENCE, the denominators the shares
+    are taken over: ``members`` seen (a record, or a ledger stall),
+    ``records``, and ``answers`` -- request records, plus the turn records of
+    a member that wrote no request record. A slow answer is counted only on
+    an answer, so a slow first request is one slow answer and not two (its
+    turn row repeats the request's time to first token).
     """
     counts = {"stall": 0, "slow": 0, "rate_limit": 0}
     by_provider: dict = {}
     by_key: dict = {}
     stalled: set = set()
+    evidence: dict = {}
+
+    def seen(provider: str) -> dict:
+        return evidence.setdefault(provider, {
+            "members": set(), "stalled": set(), "records": 0, "answers": 0,
+            "slow": 0, "rate_limit": 0})
+    with_requests = {member_key(e) for e in entries
+                     if e.get("_record") == "request"}
     # One stall per member, counted ONCE each: a member that stalled a turn AND
     # had a request cut is one stalled member, not two (the union
     # ``capacity.measure`` counts). Seeded first so that the turn-record loop
@@ -461,30 +537,86 @@ def _tally(entries: list[dict], index: dict, slow_ms: float,
         provider = str(who.get("provider") or "unknown")
         key = str(who.get("key") or "")
         counts["stall"] += 1
+        seen(provider)["members"].add(pair)
+        seen(provider)["stalled"].add(pair)
         for bucket, name in ((by_provider, provider), (by_key, key)):
             if not name:
                 continue
             slot = bucket.setdefault(name, {"stall": 0, "slow": 0, "rate_limit": 0})
             slot["stall"] += 1
     for e in entries:
-        kind = kind_of(e, slow_ms)
-        if not kind:
-            continue
         member = member_key(e)
+        who = index.get(member, {})
+        provider = str(e.get("provider") or who.get("provider") or "unknown")
+        ev = seen(provider)
+        ev["members"].add(member)
+        ev["records"] += 1
+        answer = e.get("_record") == "request" or member not in with_requests
+        ev["answers"] += int(answer)
+        kind = kind_of(e, slow_ms)
+        if not kind or (kind == "slow" and not answer):
+            continue
         if kind == "stall":
             if member in stalled:
                 continue
             stalled.add(member)
+            ev["stalled"].add(member)
+        else:
+            ev[kind] += 1
         counts[kind] += 1
-        who = index.get(member, {})
-        provider = str(e.get("provider") or who.get("provider") or "unknown")
         key = str(who.get("key") or "")
         for bucket, name in ((by_provider, provider), (by_key, key)):
             if not name:
                 continue
             slot = bucket.setdefault(name, {"stall": 0, "slow": 0, "rate_limit": 0})
             slot[kind] += 1
-    return counts, by_provider, by_key
+    shown = {name: {"members": len(ev["members"]), "stalls": len(ev["stalled"]),
+                    "records": ev["records"], "answers": ev["answers"],
+                    "slow": ev["slow"], "rate_limits": ev["rate_limit"]}
+             for name, ev in evidence.items()}
+    return counts, by_provider, by_key, shown
+
+
+def _judge(ev: dict, live: int, auto: dict) -> dict:
+    """One provider's verdict for one interval: ``ok``, ``marginal``, ``bad``.
+
+    ``ev`` is that provider's row of :func:`_tally`'s evidence and ``live`` its
+    live members. Stalls are divided by members, slow answers by answers; the
+    larger share is the provider's share. The verdict and the rule that gave
+    it are returned beside the numbers, so the audit row says which one bound.
+    """
+    limit = float(auto["stall_share_max"])
+    stalls, slow = ev["stalls"], ev["slow"]
+    # The live members are the unit while there are any: a delegation row
+    # that could not be mapped to its member names a child type, and counting
+    # it as one more member would dilute the share. A provider with no live
+    # member (its members ended inside the window) falls back to the members
+    # seen. Stalled members that ended keep the share at most 1.
+    members = max(int(live), stalls) if live else ev["members"]
+    stall_share = stalls / members if stalls else 0.0
+    slow_share = slow / max(ev["answers"], slow) if slow else 0.0
+    share = max(stall_share, slow_share)
+    unit = (f"{stalls} of {members} member(s)" if stall_share >= slow_share
+            else f"{slow} of {ev['answers']} answer(s)")
+    out = dict(ev, live=int(live), share=round(share, 4), unit=unit,
+               verdict="ok", rule="")
+    if ev["rate_limits"]:
+        out.update(verdict="bad", rule="a rate-limit error is bad at any share")
+    elif stalls or slow:
+        if ev["records"] < int(auto["min_records"]):
+            out.update(verdict="bad", rule=(
+                f"fewer than {int(auto['min_records'])} records: any stall is bad"))
+        elif stalls_are_bad(stalls, members):
+            out.update(verdict="bad", rule=f"{stalls} of {members} members stalled")
+        elif share > limit * _DOWN_FACTOR:
+            out.update(verdict="bad", rule=f"above {limit * _DOWN_FACTOR:.1%}")
+        elif share > limit:
+            out.update(verdict="marginal", rule=(
+                f"above {limit:.1%} but not above {limit * _DOWN_FACTOR:.1%}"))
+    return out
+
+
+_RANK = {"ok": 0, "silent": 1, "marginal": 2, "bad": 3}
 
 
 # -- the ceiling the limits put on the size -------------------------------------------
@@ -580,8 +712,41 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     # per-model report both read it (`capacity.stall_witnesses`), so the two
     # rows a person reads cannot disagree about what one stalled member is.
     cut = capacity.stall_witnesses(since, now) if cut is None else cut
-    counts, by_provider, by_key = _tally(entries, index, slow_ms, cut=cut)
-    bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
+    counts, by_provider, by_key, evidence = _tally(entries, index, slow_ms, cut=cut)
+    records = len(entries)
+    limit = float(auto["stall_share_max"])
+    # A live member is counted under the provider its task names, or, when
+    # the task names none, the one its own records name -- the provider its
+    # evidence is filed under, so its live count and its records meet.
+    named = {member_key(e): str(e.get("provider")) for e in entries
+             if e.get("provider")}
+    live_by: dict = {}
+    for m in live:
+        name = str(m.get("provider")
+                   or named.get((str(m.get("run") or ""), str(m.get("id") or "")))
+                   or "unknown")
+        live_by[name] = live_by.get(name, 0) + 1
+    # Every provider is judged on its own evidence and the worst one decides.
+    judged = {name: _judge(ev, live_by.get(name, 0), auto)
+              for name, ev in sorted(evidence.items())}
+    # A provider whose live members wrote nothing is not healthy for it: the
+    # swarm must not grow on the strength of another provider's records.
+    for name, n in sorted(live_by.items()):
+        if name not in judged:
+            judged[name] = {"members": 0, "stalls": 0, "records": 0,
+                            "answers": 0, "slow": 0, "rate_limits": 0,
+                            "live": n, "share": 0.0, "unit": "",
+                            "verdict": "silent",
+                            "rule": f"{n} live member(s) on {name} wrote no record"}
+    worst = max(judged.values(), key=lambda j: (_RANK[j["verdict"]], j["share"]),
+                default={"verdict": "ok", "share": 0.0, "rule": "", "unit": ""})
+    verdict, share = worst["verdict"], float(worst["share"])
+    where = next((n for n, j in judged.items() if j is worst), "")
+    tally = (f"{counts['stall']} stall(s), {counts['slow']} slow "
+             f"answer(s), {counts['rate_limit']} rate-limit error(s) in "
+             f"{records} record(s) in the last {every / 60:.0f} min"
+             + (f"; worst {where}: {worst['unit']}, {share:.1%}"
+                if where else ""))
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
     # between intervals sees THIS decision act on the clamped size, and the
@@ -590,24 +755,38 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     decided = (min(top, max(lo, int(before))) if before is not None
                else max(lo, min(top, len(live))))
     clean = int(st.get("clean") or 0)
+    carry = int(st.get("carry") or 0)
 
     if outside:
-        clean = 0
+        clean = carry = 0
         decision, why = "hold", f"the host is outside the guard's envelope ({outside})"
-    elif bad:
-        clean = 0
+    elif verdict == "bad":
+        clean = carry = 0
         decision = "down"
         decided = max(lo, decided - _step_size(decided))
-        why = (f"{counts['stall']} stall(s), {counts['slow']} slow answer(s), "
-               f"{counts['rate_limit']} rate-limit error(s) in the last "
-               f"{every / 60:.0f} min")
+        why = f"{tally}; {worst['rule']}"
+    elif verdict == "marginal":
+        clean = carry = 0
+        decision, why = "hold", f"{tally}; {worst['rule']}"
     elif not entries and live:
         # No evidence is not good evidence: a swarm whose members write
         # nothing must not be raised on the strength of the silence.
-        clean = 0
+        clean = carry = 0
         decision, why = "hold", (f"{len(live)} live member(s) wrote no turn or "
                                  f"request record in the last {every / 60:.0f} min")
+    elif verdict == "silent":
+        clean = carry = 0
+        decision, why = "hold", worst["rule"]
+    elif carry + records < int(auto["min_records"]):
+        # Too few answers to show the endpoint is healthy -- the argument that
+        # makes one stall in them bad -- but not evidence against it either:
+        # the streak is kept and the records wait for the next interval's.
+        carry += records
+        decision, why = "hold", (f"{records} clean record(s), {carry} carried, "
+                                 f"fewer than {int(auto['min_records'])}: "
+                                 "waiting for more before this counts clean")
     else:
+        carry = 0
         clean += 1
         if clean < 2:
             decision, why = "hold", "one clean interval; two in a row are needed"
@@ -621,19 +800,24 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
             new = min(top, decided + _step_size(decided))
             decision = "up"
             why = f"two clean intervals: +{new - decided} to {new} (ceiling {top})"
+            if counts["stall"] or counts["slow"]:
+                why += f"; {tally}, within {limit:.1%}"
             decided = new
 
     row = {"t": round(now, 1), "decision": decision, "why": why,
            "target_before": before, "target": decided, "min": lo,
            "ceiling": top, "live": len(live), "clean_streak": clean,
-           "interval_s": every, "records": len(entries),
+           "interval_s": every, "records": records,
            "stalls": counts["stall"], "slow": counts["slow"],
-           "rate_limits": counts["rate_limit"],
-           "by_provider": by_provider, "by_key": by_key,
+           "rate_limits": counts["rate_limit"], "carried_records": carry,
+           "bad_share": round(share, 4), "stall_share_max": limit,
+           "min_records": int(auto["min_records"]),
+           "by_provider": by_provider, "by_key": by_key, "judged": judged,
            "load1": load1, "cores": cores, "available_gb": avail_gb,
            "max_load_per_core": lim.get("guard_max_load_per_core")}
     _append(row)
-    _save({"at": now, "target": decided, "clean": clean, "last": row})
+    _save({"at": now, "target": decided, "clean": clean, "carry": carry,
+           "last": row})
     return dict(row)
 
 

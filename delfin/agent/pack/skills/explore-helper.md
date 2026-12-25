@@ -1,5 +1,5 @@
 ---
-domains: agent, workflow
+domains: code
 ---
 # Delegate a bounded read-only exploration — only when measured worth it
 > One explore sub-agent may pay off on a read-heavy "find where X and cite file:line" task — the SA1 pilot harness measures whether it does. Until the measurement says so, research in your own window.

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -949,3 +950,58 @@ def test_the_composed_lander_brief_tells_the_lander_to_ask(repo):
         "ASK for the land stage" in brief, brief[:600]
     assert "MERGED WITH" in brief, brief[:800]
     assert "mutation" in brief, brief[:800]
+
+
+def test_the_control_is_granted_no_less_time_than_its_pair_consumed(repo,
+                                                                  monkeypatch):
+    """The pair runs ONE selection, so the second side must get what the first took.
+
+    Measured on a real bundle: the merged side used 1857.5 s and the control was
+    granted 1417.0 s, and the control did not finish -- ``RuntimeError: base: the
+    run did not finish within its 1417 s``, no verdict, not green. Both sides run
+    the same selection, so a share taken from the time left AFTER the first side
+    ran cannot be symmetric: ``0.4`` of what remains is strictly less than the
+    first side spent, and ``0.4`` twice caps the pair at 64 % of the budget, so
+    part of the cap can never be spent at all.
+
+    The assertion is the property, not a number: the control's grant must not be
+    below its pair's grant. It is read from the seam's own ``limit`` argument, so
+    no wall-clock time is involved and the test passes on any machine.
+    """
+    repo.change("delfin/mod.py",
+                "def decide(value):\n    return value\n\n\ndef other():\n    return 1\n")
+    repo.change("tests/test_new.py",
+                "from delfin.mod import decide\n\n"
+                "def test_decide_returns_its_input():\n    assert decide(3) == 3\n")
+    repo.commit()
+
+    granted: list[tuple[str, float]] = []
+    # A clock the test drives: the merged side "costs" 1857.5 s of the cap, the
+    # figure the real bundle actually spent. `left()` is `cap - elapsed`
+    # (landcheck.py:1411), so the control's grant is what the code gives a side
+    # that starts after its pair has already run.
+    now = [1000.0]
+    # `time` is imported inside the functions (landcheck.py:1089, :1404), so the
+    # module attribute is what both of them read.
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def fake_pytest(python, tree, tests, *, tag, limit, **_):
+        granted.append((tag, float(limit)))
+        now[0] += 1857.5 if tag == "merged" else 0.0
+        return {}
+
+    landcheck.run(repo.wt, repo.base, caged_pytest=fake_pytest, cage=(True, ""),
+                  budget_s=5400.0)
+
+    by_tag = dict(granted)
+    assert "merged" in by_tag and "base" in by_tag, granted
+    assert by_tag["base"] >= by_tag["merged"], (
+        "the control was granted %.1f s while its pair was granted %.1f s; the "
+        "pair runs the same selection, so a share computed from the time left "
+        "after the first side starves the second"
+        % (by_tag["base"], by_tag["merged"]))
+    # And the fix must not pay for the control by starving step (3): the two
+    # shares together have to leave the rest of the cap for the added tests.
+    assert by_tag["merged"] + by_tag["base"] < 5400.0 * 0.95, (
+        "the two sides were granted %.1f s of a 5400 s cap, leaving too little "
+        "for the added-tests step" % (by_tag["merged"] + by_tag["base"]))

@@ -602,6 +602,24 @@ def _apply_overrides(model: str, profile: ModelProfile) -> ModelProfile:
 
 _EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 
+# Models whose server ignores reasoning_effort and offers thinking only as an
+# on/off switch in the chat template. Probed 2026-12-24 on the HZDR DeepSeek,
+# one coding prompt, two runs per arm, reasoning tokens: unset 159/78,
+# reasoning_effort low 235/103, high 54/199; chat_template_kwargs
+# thinking=false 0/0, and 0/0 with native tool calls still made.
+_THINKING_SWITCH_MODELS: tuple[str, ...] = ("deepseek-v4.1-flash-at-hzdr",)
+
+
+def thinking_off_body(model: str, effort: str) -> dict:
+    """The extra request body that turns thinking off for ``model`` at the
+    lowest effort level, or ``{}``: a switch has no middle, so only "low"
+    sends it and every other level leaves the request as it was."""
+    name = str(model or "")
+    if str(effort or "").strip().lower() != "low" or not any(
+            name == m or name.endswith("." + m) for m in _THINKING_SWITCH_MODELS):
+        return {}
+    return {"chat_template_kwargs": {"thinking": False}}
+
 
 def clamp_effort(model: str, effort: str) -> str:
     """``effort`` brought down to what *model*'s profile says it can use.

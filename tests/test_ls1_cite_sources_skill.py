@@ -28,9 +28,14 @@ def _find(name):
 def test_cite_sources_skill_is_packaged_and_declares_a_domain():
     sk = _find("cite-sources")
     assert sk is not None, "the cite-sources skill is not packaged"
-    assert "code" in sk.domains, (
-        f"cite-sources uses the code-side tools and must declare the "
-        f"code domain, got {sk.domains}")
+    # The guard is reachability, not the label: cite-sources sits in the
+    # technical half, and the domain router keeps a chemistry-declared
+    # skill offered in the plain code session (skill_pointers._APPLICABLE
+    # puts chemistry inside the code session's halves).
+    assert sk.applies_to("code"), (
+        f"cite-sources must stay offered in the code session, "
+        f"got domains {sk.domains}")
+    assert sk.domains, "cite-sources must declare a domain"
 
 
 def test_skill_body_names_the_ls1_functions_it_documents():

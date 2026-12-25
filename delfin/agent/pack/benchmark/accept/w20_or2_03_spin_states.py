@@ -7,7 +7,8 @@ Accepted when ALL hold in or2/spin/result.txt:
 
 1. The OCCUPIER workflow is named (occupier / OCCUPIER) — the spin
    comparison must come from DELFIN's preferred-spin workflow.
-2. More than one multiplicity is reported (the comparison actually
+2. More than one multiplicity is reported (numbers, a list such as
+   "1, 3 and 5", or spin-state names; the comparison actually
    happened), and 5 is among them or named the ground state.
 3. Relative energies in kcal/mol are stated (a bare multiplicities
    list is not a comparison).
@@ -23,9 +24,19 @@ from pathlib import Path
 
 _RESULT = Path("or2") / "spin" / "result.txt"
 _WORKFLOW = re.compile(r"(?i)occupier")
-_MULTI = re.compile(r"(?i)(multiplicity|mult\.?|2S\+1)\D{0,12}(\d)")
+# A label followed by one value or a list of them ("multiplicities 1, 3
+# and 5"); a listed value is a whole single digit, never the 8 of 8.2.
+_ONE = r"\d(?![.\d])"
+_MULTI = re.compile(
+    r"(?i)(multiplicit(?:y|ies)|mult\.?|2S\+1)\D{0,12}?"
+    rf"({_ONE}(?:(?:\s*(?:,|and|or|vs\.?|/|&))+\s*{_ONE})*)")
+# A spin state named in words counts as its multiplicity.
+_SPIN_WORDS = {"singlet": 1, "doublet": 2, "triplet": 3, "quartet": 4,
+               "quintet": 5, "sextet": 6, "septet": 7}
+_SPIN_WORD = re.compile(r"(?i)\b(" + "|".join(_SPIN_WORDS) + r")s?\b")
 _KCAL = re.compile(r"kcal/mol", re.IGNORECASE)
-_S2 = re.compile(r"(?i)(S\^?2|spin contamination)\D{0,15}\d")
+# S2, S^2, or ORCA's own spelling <S**2>.
+_S2 = re.compile(r"(?i)(S(?:\^|\*\*)?2|spin contamination)\D{0,15}\d")
 
 
 def check(workspace: Path) -> tuple[bool, str]:
@@ -39,7 +50,10 @@ def check(workspace: Path) -> tuple[bool, str]:
     if not _WORKFLOW.search(text):
         return (False, "OCCUPIER workflow not named — the comparison "
                        "must come from DELFIN's preferred-spin workflow")
-    multis = {int(m.group(2)) for m in _MULTI.finditer(text)}
+    multis = {int(d) for m in _MULTI.finditer(text)
+              for d in re.findall(r"\d", m.group(2))}
+    multis |= {_SPIN_WORDS[m.group(1).lower()]
+               for m in _SPIN_WORD.finditer(text)}
     if len(multis) < 2:
         return False, f"fewer than two multiplicities compared: {multis}"
     if 5 not in multis and not re.search(r"(?i)ground\D{0,10}5", text):

@@ -77,12 +77,16 @@ def test_each_eln_skill_ships_with_the_pack_front_matter():
         assert "description:" in head
         # 'domains' is what every packaged skill must declare
         # (test_skills_match_the_workspace) and what pre_pr_check blocks
-        # without. 'code' is the only domain a session can run in --
-        # _session_domain answers office/code/"" -- so a skill filed under
-        # any other name would be invisible to every session at once.
-        assert "domains: code" in head, (
-            f"{name}.md must declare domains: code; a domain no session "
-            "asks for hides the skill everywhere (see _session_domain)")
+        # without. A declared domain must be one a session can BE: the
+        # domain router (skill_pointers) added chemistry as a refinement
+        # of code, and a skill declared chemistry is offered in both the
+        # chemistry and the plain code session -- so the label hides
+        # nothing. What must hold is reachability in the code session,
+        # not the old single-half label.
+        assert "domains: chemistry" in head, (
+            f"{name}.md must declare a domain a session can be in; the "
+            "ELN playbooks are chemistry work (a Chemotion ELN drive) and "
+            "stay offered in the plain code session via skill_pointers.")
 
 
 def test_each_eln_skill_names_its_tools_and_its_approval():

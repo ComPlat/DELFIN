@@ -29,6 +29,8 @@ from typing import Any, List, Sequence, Tuple
 
 import numpy as np
 
+from delfin.ml_train.datasets import is_csd_derived
+
 # ---------------------------------------------------------------------------
 # enums and data model
 # ---------------------------------------------------------------------------
@@ -189,7 +191,7 @@ def check_licence(source: str, licence: str) -> None:
     """
     src = (source or "").strip().lower()
     lic = (licence or "").strip().lower()
-    if src in ("ccdc", "csd") or "ccdc" in src or "csd" in src:
+    if is_csd_derived(src):
         raise ValueError(
             f"CSD/CCDC-derived data is licence-restricted and refused: {source!r}")
     if src in _OWN_SOURCES:

@@ -926,6 +926,18 @@ def test_a_push_stops_at_a_conformational_product_not_past_it():
     suite's sixteen parallel pytest processes take their share.  The
     assertion the ramp cannot talk its way out of is unchanged: the walk
     must stop WELL SHORT of what it was offered, and settle at anti.
+
+    One xtb thread (``cores=1``), so the walk is the same walk on every run.
+    With four, xtb's OpenMP sums come out in a different order from run to
+    run and the levels near the barrier top settle on either side of it:
+    measured 2026-12-23 with the CI's xtb build (6.7.1
+    gfortran_ha02e54d_5), 40 walks under load put the second level anywhere
+    from -0.21 to -0.49 kcal/mol and the sampled barrier into the anti basin
+    from 2.5 down to 0.48 kcal/mol, against the 0.4 the energy watch needs
+    (PAST_A_BARRIER) -- so now and then a walk sampled no barrier, ran all
+    eight levels and failed here (CI, 2026-12-22, a PR that does not reach
+    this code).  On one thread three walks were identical to the last digit,
+    with the barrier sampled at 0.98 kcal/mol and the stop at level 4 of 6.
     """
     rdkit = pytest.importorskip('rdkit')
     from rdkit import Chem
@@ -946,7 +958,7 @@ def test_a_push_stops_at_a_conformational_product_not_past_it():
     got = load.walk_under_load(
         xyz, [{'atom': carbons[0], 'vector': (0.0, 0.0, -6.0)},
               {'atom': carbons[3], 'vector': (0.0, 0.0, 6.0)}],
-        'gfn2', steps=8, force_from=3.0, force_to=90.0)
+        'gfn2', steps=8, force_from=3.0, force_to=90.0, cores=1)
     assert got['ok'], got['status']
 
     # No bond changed -- it is a conformational reaction.

@@ -469,3 +469,18 @@ known ones by role and any other as given, marked.
 field or a new event type does not change it; a client ignores fields and
 event types it does not know. Renaming or removing a field, or changing the
 meaning of one, does change it.
+
+The rule is enforced, not advised.
+`tests/test_the_protocol_schema_is_pinned_and_a_breaking_change_bumps_the_version.py`
+classifies the live `protocol.json_schema()` against every frozen release
+record, `tests/fixtures/protocol_v<N>.schema.json`, and refuses a breaking
+difference -- a removed or renamed field, a changed type, a new required
+field, a changed or removed error code -- unless `PROTOCOL_VERSION` moved
+with it. A bump freezes a new record in the same change:
+
+    python -m delfin.agent.service.protocol > tests/fixtures/protocol_v<N+1>.schema.json
+
+`delfin-dev precheck` runs that test for a change to
+`delfin/agent/service/protocol.py`, and `tui.yml` runs
+`bun scripts/gen-protocol.ts --check` from the `tui` directory, which is
+the same pin on the TypeScript side of the wire.

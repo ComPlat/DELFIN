@@ -281,7 +281,8 @@ def test_a_tool_triggered_call_is_attributed_without_being_told(home):
 
     client = _client("tool")
     with attribution.attribution_scope(molecule_id="mol-9"):
-        assert client._classifier_complete("say hello", "kit.fake-model")
+        # The judge is never the session's own family, so another one.
+        assert client._classifier_complete("say hello", "kit.judge-model")
     rows = [r for r in tm.read_requests("tool")
             if r.get("purpose") == "classifier"]
     assert rows, "the classifier request was not recorded at all"

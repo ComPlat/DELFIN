@@ -1,7 +1,7 @@
 ---
 name: web-cite
 description: Every web-sourced claim in an answer carries citation, retrieval date and what kind of source it is.
-domains: research
+domains: general
 ---
 # Web: cite
 

@@ -1,0 +1,268 @@
+# Frozen test data, not product code: the ChemDarwin tab's reaction engine
+# exactly as the dashboard carried it BEFORE the lift (the tab file at the
+# parent of the commit that moved it, lines 82-89 and 1001-1242, verbatim).
+#
+# It is kept because the lift's claim -- "the dashboard behaves as it did" --
+# can only be measured against what the dashboard DID. A test that compares
+# the lifted engine with the tab function that now delegates to it compares
+# one code path with itself; this file is the other side of the comparison.
+#
+# It is a .py.txt and not a module: nothing imports it, the test loads it with
+# exec() into a namespace of its own, and no product code may ever read it.
+# Do not "fix" it, do not reformat it, do not let a linter touch it. If it
+# stops matching the engine, the engine changed behaviour and the test is
+# telling the truth.
+
+from rdkit import Chem
+from rdkit.Chem import Descriptors, rdChemReactions
+
+def _count_aromatic_rings(mol):
+    """Count aromatic rings (replaces m5.count_aromatic_rings)."""
+    ri = mol.GetRingInfo()
+    return sum(
+        1 for ring in ri.BondRings()
+        if all(mol.GetBondWithIdx(b).GetIsAromatic() for b in ring)
+    )
+
+def _parse_forbidden_line(line):
+    line = line.strip()
+    if not line or line.lower() in ('-', 'none', 'n/a', '.', '*'):
+        return []
+    patterns = [p.strip() for p in line.split(';') if p.strip()]
+    return [p for p in patterns if p.lower() not in ('-', 'none', 'n/a', '.', '*')]
+
+
+def _compile_smarts_list(smarts_list):
+    """Pre-compile a list of SMARTS strings into RDKit pattern objects (once)."""
+    compiled = []
+    for smarts in smarts_list:
+        smarts = smarts.strip()
+        if not smarts:
+            continue
+        pattern = Chem.MolFromSmarts(smarts)
+        if pattern is not None:
+            compiled.append((smarts, pattern))
+    return compiled
+
+
+def check_forbidden_patterns(seed_mol, product_mol, forbidden_smarts_list, debug=False, _compiled=None):
+    if not forbidden_smarts_list and not _compiled:
+        return True
+    patterns = _compiled if _compiled is not None else _compile_smarts_list(forbidden_smarts_list)
+    for smarts, pattern in patterns:
+        try:
+            count_before = len(seed_mol.GetSubstructMatches(pattern))
+        except Exception:
+            count_before = 0
+        try:
+            count_after = len(product_mol.GetSubstructMatches(pattern))
+        except Exception:
+            count_after = 0
+        if count_after > count_before:
+            return False
+    return True
+
+
+def check_protected_patterns(seed_mol, product_mol, protected_smarts_list, debug=False, _compiled=None):
+    if not protected_smarts_list and not _compiled:
+        return True
+    patterns = _compiled if _compiled is not None else _compile_smarts_list(protected_smarts_list)
+    for smarts, pattern in patterns:
+        try:
+            count_before = len(seed_mol.GetSubstructMatches(pattern))
+        except Exception:
+            count_before = 0
+        try:
+            count_after = len(product_mol.GetSubstructMatches(pattern))
+        except Exception:
+            count_after = 0
+        if count_after < count_before:
+            return False
+    return True
+
+
+def apply_custom_reaction_iter(
+    seed_smiles, rxn_smarts, iterations=1, keep_rings=True,
+    forbidden_patterns=None, protected_patterns=None, debug=False,
+    drop_fragmented=True, drop_radicals=True, max_growth_factor=3.0,
+):
+    base = Chem.MolFromSmiles(seed_smiles)
+    if base is None:
+        base = Chem.MolFromSmiles(seed_smiles, sanitize=False)
+        if base is not None:
+            try:
+                base.UpdatePropertyCache(strict=False)
+                Chem.SanitizeMol(base, sanitizeOps=(
+                    Chem.SanitizeFlags.SANITIZE_ALL
+                    ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES
+                ))
+            except Exception:
+                try:
+                    base.UpdatePropertyCache(strict=False)
+                except Exception:
+                    pass
+    if base is None:
+        raise ValueError('Invalid seed SMILES.')
+
+    raw_lines = [s.strip() for s in rxn_smarts.splitlines() if s.strip()]
+    if not raw_lines:
+        raise ValueError('Could not read reaction SMARTS.')
+
+    smarts_list = []
+    for line in raw_lines:
+        if '>>' not in line and ':' in line:
+            line = line.split(':', 1)[1].strip()
+        if '>>' in line:
+            smarts_list.append(line)
+    if not smarts_list:
+        raise ValueError('Reaction SMARTS must be in A>>B format (one per line).')
+
+    # Parse & pre-compile forbidden patterns (once, not per product)
+    forbidden_compiled = []
+    if forbidden_patterns:
+        for line in forbidden_patterns.splitlines():
+            forbidden_compiled.append(_compile_smarts_list(_parse_forbidden_line(line)))
+    while len(forbidden_compiled) < len(smarts_list):
+        forbidden_compiled.append([])
+
+    protected_compiled = []
+    if protected_patterns:
+        for line in protected_patterns.splitlines():
+            protected_compiled.append(_compile_smarts_list(_parse_forbidden_line(line)))
+    while len(protected_compiled) < len(smarts_list):
+        protected_compiled.append([])
+
+    if debug:
+        print(f"[DEBUG] Seed SMILES: {seed_smiles}")
+        print(f"[DEBUG] Reaction SMARTS: {smarts_list}")
+
+    rxns = []
+    for smarts in smarts_list:
+        try:
+            rxn = rdChemReactions.ReactionFromSmarts(smarts)
+        except Exception:
+            rxn = None
+        if rxn is not None:
+            rxns.append(rxn)
+    if not rxns:
+        raise ValueError('Could not read reaction SMARTS.')
+
+    try:
+        input_rings = base.GetRingInfo().NumRings()
+        input_aromatic = _count_aromatic_rings(base)
+    except Exception:
+        input_rings = 0
+        input_aromatic = 0
+        keep_rings = False
+
+    # Seed baselines for the mutation validity guards (all relative to seed).
+    try:
+        seed_frags = len(Chem.GetMolFrags(base))
+    except Exception:
+        seed_frags = 1
+    try:
+        seed_heavy = base.GetNumHeavyAtoms()
+        max_heavy = int(round(seed_heavy * max_growth_factor)) if max_growth_factor else None
+    except Exception:
+        max_heavy = None
+
+    seen = set()
+    out = []
+    filtered_count = 0
+    protected_filtered_count = 0
+    fragmented_count = 0
+    radical_count = 0
+    oversized_count = 0
+
+    current = [base]
+    for _iter_num in range(max(1, int(iterations))):
+        next_round = []
+        for mol in current:
+            for rxn_idx, rxn in enumerate(rxns):
+                forb_comp = forbidden_compiled[rxn_idx] if rxn_idx < len(forbidden_compiled) else []
+                prot_comp = protected_compiled[rxn_idx] if rxn_idx < len(protected_compiled) else []
+                try:
+                    ps = rxn.RunReactants((Chem.Mol(mol),))
+                except Exception:
+                    continue
+                for p in ps:
+                    m = p[0]
+                    try:
+                        Chem.SanitizeMol(m)
+                    except Exception:
+                        continue
+                    # Validity guards (relative to seed) – reject before the product
+                    # can enter next_round and seed the following iteration.
+                    if drop_fragmented:
+                        try:
+                            if len(Chem.GetMolFrags(m)) > seed_frags:
+                                fragmented_count += 1
+                                continue
+                        except Exception:
+                            pass
+                    if drop_radicals:
+                        try:
+                            if Descriptors.NumRadicalElectrons(m) > 0:
+                                radical_count += 1
+                                continue
+                        except Exception:
+                            pass
+                    if max_heavy is not None:
+                        try:
+                            if m.GetNumHeavyAtoms() > max_heavy:
+                                oversized_count += 1
+                                continue
+                        except Exception:
+                            pass
+                    # Dedup early via canonical SMILES (much faster than InchiKey)
+                    s = Chem.MolToSmiles(m, canonical=True, isomericSmiles=False)
+                    if s in seen:
+                        continue
+                    if forb_comp:
+                        if not check_forbidden_patterns(mol, m, None, debug=debug, _compiled=forb_comp):
+                            filtered_count += 1
+                            continue
+                    if prot_comp:
+                        if not check_protected_patterns(mol, m, None, debug=debug, _compiled=prot_comp):
+                            protected_filtered_count += 1
+                            continue
+                    if keep_rings:
+                        try:
+                            if (m.GetRingInfo().NumRings() != input_rings
+                                    or _count_aromatic_rings(m) != input_aromatic):
+                                continue
+                        except Exception:
+                            pass
+                    seen.add(s)
+                    out.append((s, m))
+                    next_round.append(m)
+        current = next_round
+        if not current:
+            break
+
+    if debug:
+        print(f"\n[DEBUG] Filtered by forbidden patterns: {filtered_count}")
+        print(f"[DEBUG] Filtered by protected patterns: {protected_filtered_count}")
+        print(f"[DEBUG] Filtered fragmented: {fragmented_count}")
+        print(f"[DEBUG] Filtered radicals: {radical_count}")
+        print(f"[DEBUG] Filtered oversized: {oversized_count}")
+        print(f"[DEBUG] Results: {len(out)}")
+
+    if not out:
+        reasons = []
+        if filtered_count:
+            reasons.append(f"{filtered_count} by forbidden patterns")
+        if protected_filtered_count:
+            reasons.append(f"{protected_filtered_count} by protected patterns")
+        if fragmented_count:
+            reasons.append(f"{fragmented_count} fragmented")
+        if radical_count:
+            reasons.append(f"{radical_count} radicals")
+        if oversized_count:
+            reasons.append(f"{oversized_count} oversized")
+        if reasons:
+            raise ValueError('All products were filtered: ' + ', '.join(reasons) + '.')
+        raise ValueError('Reaction SMARTS produced no products.')
+    return out
+
+

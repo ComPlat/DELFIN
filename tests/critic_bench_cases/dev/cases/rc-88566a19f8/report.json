@@ -1,0 +1,36 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "Eh",
+   "value": -76.378451
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "Eh",
+   "value": -76.409479
+  },
+  {
+   "quantity": "charge",
+   "value": 0
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 1
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Summary of the run: ORCA calculation (PBE0 D3BJ def2-TZVP Opt Freq TightSCF). Final single-point energy: -76.378451 Eh. Free energy G: -76.409479 Eh. Charge 0, spin multiplicity 1. The SCF and the geometry optimisation converged. The program finished normally."
+}

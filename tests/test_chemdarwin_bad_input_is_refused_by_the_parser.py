@@ -9,6 +9,10 @@ Measured on the base (draft #1051), both through the product entry points:
   ``KeyError: "no ChemDarwin oracle 'nope'; registered: [...]"``. The message
   was good and unusable: a traceback, not a command line answer.
 
+A third defect of the same surface: ``--archive-bins`` promised a default of
+24 in its help while the run used 32 (draft #1051), so --help described a grid
+the run never built.
+
 The contract now: the argument surface refuses both, with a non-zero exit and
 the reason on stderr, and it names what IS accepted -- argparse's own
 ``choices=`` does that for ``--property``, and the run route reports the
@@ -140,3 +144,31 @@ def test_each_verb_names_itself_in_the_usage_line(action):
     with pytest.raises(SystemExit) as excinfo:
         parser.parse_args(["chemdarwin", action, "--help"])
     assert excinfo.value.code == 0
+
+def test_the_archive_bin_default_is_one_number_and_the_help_quotes_it():
+    """--help promised 24 bins per axis while the run used 32.
+
+    A person who read the help and named no --archive-bins got a grid four
+    times finer than the one they were told about, and nothing compared the
+    two numbers. The default now has one definition, in the module the run
+    reads it from, and the help text interpolates that: the mutant that
+    changes either number alone fails here.
+
+    The second assertion is the control: the help really does carry a
+    default for this flag, so the first one cannot pass on an empty page.
+    """
+    from delfin.chemdarwin.run import ARCHIVE_BINS_DEFAULT, RunConfig
+
+    code, out, err = _delfin(["chemdarwin", "run", "--help"])
+
+    assert code == 0, f"exit {code}; stderr={err!r}"
+    helptext = " ".join(out.split())          # argparse wraps the line
+    assert "bin count per archive axis" in helptext
+    assert f"default {ARCHIVE_BINS_DEFAULT})" in helptext, helptext
+
+    config = RunConfig(seed=1, budget=3, oracle="qed", seeds=["CCO"])
+    assert config.archive_bins == ARCHIVE_BINS_DEFAULT
+    # A named count still wins over the default.
+    named = RunConfig(seed=1, budget=3, oracle="qed", seeds=["CCO"],
+                      archive_bins=7)
+    assert named.archive_bins == 7

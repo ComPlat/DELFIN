@@ -24,9 +24,11 @@ Molassembler (Sobez & Reiher, JCIM 2020, 60, 3884; scine-molassembler 3.0.1, BSD
     is taken.  Its SMILES reader does not parse dative bonds (``->``), so such a SMILES is not
     expressible; write the complex charge-separated.  Every stereoisomer is enumerated by assigning
     each unassigned atom and bond stereopermutator in turn (the molecule is copied after each
-    assignment because ranking can change); each leaf is canonicalised and kept only when no
-    earlier isomer compares equal (meso forms once), at most ``max_isomers`` (1000) distinct ones
-    and 50000 leaves -- the same enumeration as the paper benchmark's runner.  Each isomer gets
+    assignment because ranking can change), iteratively and with the ranking feedback detected
+    (:func:`masm_enumerate`, the enumeration of the paper benchmark's v3 runner); each isomer is
+    canonicalised and kept only when no earlier one compares equal (meso forms once), at most
+    ``max_isomers`` (1000) distinct ones.  Isomers without an unassigned stereopermutator are
+    embedded first, feedback leaves last.  Each isomer gets
     ``dg.generate_ensemble(isomer, num_confs, seed + i, Configuration())``; coordinates come in Bohr
     and are converted to Angstrom.  With ``shapes='default'`` (the default here and the cluster
     batch's mode) Molassembler picks one polyhedron per centre from its graph model (Pt(II)/Pd(II)
@@ -257,47 +259,131 @@ def _masm_element(m, i):
 
 
 def _masm_unassigned(m):
-    for p in m.stereopermutators.atom_stereopermutators():
-        if p.assigned is None and p.num_assignments > 1:
-            return p.placement, p.num_assignments
-    for p in m.stereopermutators.bond_stereopermutators():
-        if p.assigned is None and p.num_assignments > 1:
-            return p.placement, p.num_assignments
-    return None
+    """Placements of the unassigned stereopermutators with more than one assignment, atoms
+    first, in Molassembler's order."""
+    out = [p.placement for p in m.stereopermutators.atom_stereopermutators()
+           if p.assigned is None and p.num_assignments > 1]
+    out += [p.placement for p in m.stereopermutators.bond_stereopermutators()
+            if p.assigned is None and p.num_assignments > 1]
+    return out
 
 
-#: Raw assignment leaves visited before giving up (duplicates included), as in the benchmark runner.
-MOLASSEMBLER_MAX_LEAVES = 50000
+def _masm_num_assignments(m, placement):
+    return m.stereopermutators.option(placement).num_assignments
 
 
-def _masm_enumerate(m, out, cap, seen=None, leaves=None):
-    """Every distinct stereoisomer, depth-first (identical to the paper benchmark's mas_one.py).
+def _masm_state_key(m):
+    """``(canonical copy, signature)`` of an enumeration state.
 
-    Assigning stereopermutators one after another reaches the same isomer more than once (meso:
-    FC(Cl)C(F)Cl gave 4 instead of 3), so each leaf is canonicalised on a copy and kept only if no
-    earlier isomer compares equal; the cap counts distinct isomers.
+    The signature is ``Molecule.hash()`` of the canonical copy plus the number of assignments of
+    every unassigned stereopermutator, mapped through ``canonicalize()``'s index map: ``==``
+    treats two states as equal when an unassigned stereopermutator differs only in its latent
+    ranking (8 against 16 assignments at a chelating metal), and such states have different
+    completions.
     """
-    if seen is None:
-        seen, leaves = [], [0]
-    if len(out) >= cap:
-        return
-    u = _masm_unassigned(m)
-    if u is None:
-        leaves[0] += 1
-        if leaves[0] > MOLASSEMBLER_MAX_LEAVES:
-            raise NotExpressible("more than %d assignment leaves" % MOLASSEMBLER_MAX_LEAVES)
-        key = copy.copy(m)
-        key.canonicalize()
-        if not any(key == s for s in seen):
-            seen.append(key)
-            out.append(m)
-        return
-    for k in range(u[1]):
-        c = copy.copy(m)
-        c.assign_stereopermutator(u[0], k)
-        _masm_enumerate(c, out, cap, seen, leaves)
-        if len(out) >= cap:
-            return
+    key = copy.copy(m)
+    index = key.canonicalize()
+    latent = []
+    for u in _masm_unassigned(m):
+        if isinstance(u, int):
+            where = ("a", index[u])
+        else:
+            where = ("b",) + tuple(sorted((index[u.first], index[u.second])))
+        latent.append((where, _masm_num_assignments(m, u)))
+    return key, (key.hash(), frozenset(latent))
+
+
+class _MasmSeen:
+    """Distinct states: bucketed by signature, then ``==`` on the canonical copies."""
+
+    def __init__(self):
+        self.buckets = {}
+
+    def add(self, key, sig):
+        bucket = self.buckets.setdefault(sig, [])
+        if any(key == s for s in bucket):
+            return False
+        bucket.append(key)
+        return True
+
+
+class _MasmNode:
+    """A state on the current depth-first path (canonical copy, signature, parent)."""
+
+    __slots__ = ("key", "sig", "parent")
+
+    def __init__(self, key, sig, parent):
+        self.key, self.sig, self.parent = key, sig, parent
+
+    def on_path(self, key, sig):
+        node = self
+        while node is not None:
+            if node.sig == sig and node.key == key:
+                return True
+            node = node.parent
+        return False
+
+
+def masm_enumerate(m, cap):
+    """Every distinct stereoisomer of *m*, at most *cap*; ``(isomers, stats)``.
+
+    The paper benchmark's v3 enumeration (``mas_one_v3.mas3_enumerate``), iterative, depth
+    first: the first unassigned stereopermutator (atoms first) is branched on, every assignment
+    a child, in order.  Molassembler's ranking can depend on a descriptor being set (a chelating
+    metal whose ring branches rank through the metal itself), so an assignment can hand the
+    molecule back with that stereopermutator unassigned again, or assigning one un-assigns
+    another.  A recursive enumeration re-assigns them for ever (RecursionError, or the time
+    limit).  Here a child equal to a state on its own path closes such a feedback loop and is
+    dropped (its completions are that ancestor's); a state whose every assignment closes a loop
+    is a feedback leaf, kept as it is (distance geometry assigns the rest at random per
+    conformer).  A child equal to a state seen on another path is dropped (same completions),
+    and every isomer is canonicalised so a meso form counts once.  ``stats['capped']`` is true
+    when the cap cut the enumeration short; the isomers are the first *cap* in enumeration order.
+    """
+    seen, leaves = _MasmSeen(), _MasmSeen()
+    k0, s0 = _masm_state_key(m)
+    seen.add(k0, s0)
+    stack, isomers = [(m, _MasmNode(k0, s0, None))], []
+    stats = {"n_states": 1, "loop_children": 0, "feedback_leaves": 0, "capped": False}
+    while stack:
+        state, node = stack.pop()
+        open_ = _masm_unassigned(state)
+        branch = None
+        for u in open_:
+            kids, n_nonloop = [], 0
+            for k in range(_masm_num_assignments(state, u)):
+                child = copy.copy(state)
+                child.assign_stereopermutator(u, k)
+                kc, sc = _masm_state_key(child)
+                if node.on_path(kc, sc):
+                    stats["loop_children"] += 1
+                    continue
+                n_nonloop += 1
+                if seen.add(kc, sc):
+                    kids.append((child, _MasmNode(kc, sc, node)))
+            if n_nonloop:
+                branch = kids
+                break
+        if branch is None:  # fully assigned, or every assignment closes a feedback loop
+            if not leaves.add(node.key, node.sig):
+                continue
+            if open_:
+                stats["feedback_leaves"] += 1
+            isomers.append(state)
+            if len(isomers) >= cap:
+                stats["capped"] = bool(stack)
+                break
+            continue
+        stats["n_states"] += len(branch)
+        stack.extend(reversed(branch))
+    return isomers, stats
+
+
+def _masm_embedding_order(isomers):
+    """Isomers without an unassigned stereopermutator first (enumeration order), feedback leaves
+    last: distance geometry can run without end on a feedback leaf."""
+    return ([iso for iso in isomers if not _masm_unassigned(iso)]
+            + [iso for iso in isomers if _masm_unassigned(iso)])
 
 
 #: Atoms whose shape is varied with ``shapes='all'``: the transition metals, lanthanides and
@@ -340,39 +426,48 @@ def masm_shape_combos(masm, m, mode):
     return combos
 
 
-def _masm_embed(masm, isomers, opts, iso0, label):
-    cfg = masm.dg.Configuration()
+def _masm_embed_one(masm, iso, k, opts, label, cfg):
+    """Frames of isomer number *k* (seed ``seed + k``) and its number of failed conformers."""
+    els = [_masm_element(iso, a) for a in range(iso.graph.V)]
     frames, n_err = [], 0
-    for i, iso in enumerate(isomers):
-        els = [_masm_element(iso, a) for a in range(iso.graph.V)]
-        ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + iso0 + i, cfg)
-        for j, pos in enumerate(ens):
-            if isinstance(pos, masm.dg.Error):
-                n_err += 1
-                continue
-            frames.append({"label": "%siso%d-conf%d" % (label, iso0 + i, j), "symbols": els,
-                           "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
-                                       z * BOHR_TO_ANGSTROM] for x, y, z in pos],
-                           "energy": None})
+    ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + k, cfg)
+    for j, pos in enumerate(ens):
+        if isinstance(pos, masm.dg.Error):
+            n_err += 1
+            continue
+        frames.append({"label": "%siso%d-conf%d" % (label, k, j), "symbols": els,
+                       "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
+                                   z * BOHR_TO_ANGSTROM] for x, y, z in pos],
+                       "energy": None})
     return frames, n_err
 
 
-def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
-    """In a forked child: one shape combination, enumerated and embedded -> *out_path* (JSON)."""
+def _masm_one_shape(masm, mol, setting, prefix, iso0, opts, out_path):
+    """In a forked child: one shape combination, enumerated and embedded; frame labels
+    ``<prefix>iso<k>-conf<j>``.
+
+    Written as it goes: ``out_path + '.jsonl'`` gets the enumeration's result as its first line,
+    then one line per embedded isomer, each flushed; *out_path* (JSON) is written at the end,
+    ``{"done": true}`` or ``{"error": ...}``.  A child KILLED by its time share (or one that
+    died without writing *out_path*) keeps the isomers it had finished; a child that raised
+    keeps nothing of its shape -- both as the paper benchmark's v3 runner does.
+    """
     import json
 
-    res = {}
+    res = {"done": True}
     try:
         m = copy.copy(mol)
         for a, s in setting.items():
             m.set_shape_at_atom(a, s)
-        cap = int(opts["max_isomers"])
-        isomers = []
-        _masm_enumerate(m, isomers, cap + 1)
-        capped = len(isomers) > cap
-        frames, n_err = _masm_embed(masm, isomers[:cap], opts, iso0, label + "-")
-        res = {"frames": frames, "n_isomers": min(len(isomers), cap), "capped": capped,
-               "n_dg_errors": n_err}
+        isomers, stats = masm_enumerate(m, int(opts["max_isomers"]))
+        cfg = masm.dg.Configuration()
+        with open(out_path + ".jsonl", "w") as log:
+            log.write(json.dumps(dict(stats, isomers=len(isomers))) + "\n")
+            log.flush()
+            for i, iso in enumerate(_masm_embedding_order(isomers)):
+                frames, n_err = _masm_embed_one(masm, iso, iso0 + i, opts, prefix, cfg)
+                log.write(json.dumps({"frames": frames, "n_dg_errors": n_err}) + "\n")
+                log.flush()
     except Exception as exc:  # noqa: BLE001 - a failing shape is a result, never the others' end
         res = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
     with open(out_path + ".part", "w") as fh:
@@ -380,12 +475,47 @@ def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
     os.replace(out_path + ".part", out_path)
 
 
-def _masm_all_shapes(masm, mol, combos, work, opts):
-    """Every shape combination, each in a forked child with an equal share of the time left
-    (``wall_s``; unused time carries over), as the benchmark's v3 runner does: Molassembler's
-    distance geometry can run without end on some shapes, and one such shape must not cost the
-    others their frames."""
+def _masm_shape_result(out_path):
+    """``(result, error)`` of a shape child that finished, failed or was stopped.
+
+    ``result``: ``frames``, ``n_isomers``, ``capped``, ``n_dg_errors``, ``embedded`` (isomers
+    with their frames) and ``complete``; the complete lines of the progress file count, a line
+    cut by the kill does not.  ``(None, error)`` when the child reported an error, and
+    ``(None, '')`` when it was stopped before its enumeration ended.
+    """
     import json
+
+    try:
+        with open(out_path) as fh:
+            final = json.load(fh)
+    except (OSError, ValueError):
+        final = None
+    if final and "error" in final:
+        return None, final["error"]
+    lines = []
+    try:
+        with open(out_path + ".jsonl") as fh:
+            for line in fh:
+                if not line.endswith("\n"):
+                    break
+                lines.append(json.loads(line))
+    except (OSError, ValueError):
+        pass
+    if not lines:
+        return None, ""
+    head, done = lines[0], lines[1:]
+    return {"frames": [f for d in done for f in d["frames"]], "n_isomers": head["isomers"],
+            "capped": head["capped"], "n_dg_errors": sum(d["n_dg_errors"] for d in done),
+            "embedded": len(done), "complete": bool(final)}, None
+
+
+def _masm_all_shapes(masm, mol, combos, work, opts):
+    """Every shape combination -- one with ``shapes='default'`` or a site count with one shape --
+    each in a forked child with an equal share of the time left (``wall_s``; unused time carries
+    over), as the benchmark's v3 runner does: Molassembler's distance geometry can run without end
+    on some shapes (a feedback leaf), and one such shape must not cost the others their frames.  A
+    shape killed at its share keeps the isomers it had finished.  Labels are
+    ``<shape>-iso<k>-conf<j>`` with several combinations, ``iso<k>-conf<j>`` with one."""
     import signal
     import time
 
@@ -395,10 +525,11 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
     for idx, (label, setting) in enumerate(combos):
         out_path = os.path.join(work, "masm_shape%d.json" % idx)
         share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
+        prefix = label + "-" if len(combos) > 1 else ""
         pid = os.fork()
         if pid == 0:
             try:
-                _masm_one_shape(masm, mol, setting, label, n_iso, opts, out_path)
+                _masm_one_shape(masm, mol, setting, prefix, n_iso, opts, out_path)
             finally:
                 os._exit(0)
         t_end = time.time() + share if share is not None else None
@@ -413,22 +544,19 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
                 stopped = True
                 break
             time.sleep(0.05)
-        if stopped:
-            per[label] = "time share of %.0f s exceeded" % share
-            continue
-        try:
-            with open(out_path) as fh:
-                res = json.load(fh)
-        except (OSError, ValueError):
-            res = {"error": "the shape process ended without a result"}
-        if "error" in res:
-            per[label] = res["error"]
+        why = ("time share of %.0f s exceeded" % share if stopped
+               else "the shape process ended without a result")
+        res, error = _masm_shape_result(out_path)
+        if res is None:
+            per[label] = error or why
             continue
         frames.extend(res["frames"])
         n_iso += res["n_isomers"]
         n_err += res["n_dg_errors"]
         per[label] = "%d isomers%s, %d frames" % (res["n_isomers"], " (capped)" if res["capped"] else "",
                                                  len(res["frames"]))
+        if not res["complete"]:
+            per[label] += "; %s (embedded %d of %d isomers)" % (why, res["embedded"], res["n_isomers"])
         if opts.get("partial_xyz") and res["frames"]:
             _mg_append_partial(opts["partial_xyz"], res["frames"])
     return frames, {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
@@ -439,9 +567,10 @@ def run_molassembler(smiles, work, options=None):
     """Molassembler's build of *smiles*.
 
     ``shapes``: ``'default'`` (the default here, and the cluster batch's mode) is the shape
-    Molassembler infers per centre, exactly as before; ``'all'`` is every shape combination per
-    metal centre (:func:`masm_shape_combos`), each enumerated and embedded on its own, at most
-    ``max_isomers`` isomers per shape (the first ones in enumeration order).
+    Molassembler infers per centre; ``'all'`` is every shape combination per metal centre
+    (:func:`masm_shape_combos`).  Either way each combination is enumerated and embedded on its
+    own (:func:`_masm_all_shapes`), at most ``max_isomers`` isomers per shape: the first ones in
+    enumeration order, the shape marked capped, as the paper benchmark's v3 runner keeps them.
     """
     if "->" in smiles or "<-" in smiles:
         raise NotExpressible("Molassembler's SMILES reader does not parse dative bonds (->); "
@@ -449,8 +578,6 @@ def run_molassembler(smiles, work, options=None):
     import scine_molassembler as masm
 
     opts = dict(MOLASSEMBLER_DEFAULTS, **(options or {}))
-    # The enumeration recurses once per stereopermutator.
-    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
     try:
         mols = masm.io.experimental.from_smiles_multiple(smiles)
     except RuntimeError as exc:
@@ -459,20 +586,10 @@ def run_molassembler(smiles, work, options=None):
     with_metal = [m for m in mols
                   if any(_masm_element(m, i) in _ST_METALS for i in range(m.graph.V))]
     mol = max(with_metal or mols, key=lambda x: x.graph.V)
-    combos = masm_shape_combos(masm, mol, "all") if opts.get("shapes", "default") == "all" else []
-    if len(combos) > 1:
-        frames, extra = _masm_all_shapes(masm, mol, combos, work, opts)
-        extra["n_components"] = len(mols)
-        return frames, extra
-    # One shape only (no metal centre, or a site count with one shape): the build as before.
-    cap = int(opts["max_isomers"])
-    isomers = []
-    _masm_enumerate(mol, isomers, cap + 1)
-    if len(isomers) > cap:
-        raise NotExpressible("more than %d stereoisomers" % cap)
-    frames, n_err = _masm_embed(masm, isomers, opts, 0, "")
-    return frames, {"n_isomers": len(isomers), "n_dg_errors": n_err,
-                    "n_components": len(mols)}
+    mode = "all" if opts.get("shapes", "default") == "all" else "default"
+    frames, extra = _masm_all_shapes(masm, mol, masm_shape_combos(masm, mol, mode), work, opts)
+    extra["n_components"] = len(mols)
+    return frames, extra
 
 
 # ---------------------------------------------------------------------------

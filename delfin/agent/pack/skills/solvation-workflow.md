@@ -1,6 +1,6 @@
 ---
 name: solvation-workflow
-domains: [solvation, workflows]
+domains: chemistry
 description: >
   Build an explicit-solvation workflow (Packmol box + xTB relaxation +
   ORCA-xTB SOLVATOR shell) through DELFIN's checked workflow path, and

@@ -38,6 +38,40 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_measure_parsers(wsub) -> None:
+    """The ``wave measure`` and ``wave gaming`` verbs, one function for both
+    so configure_parser spends two lines, not twenty (the pattern of
+    _add_recall_parser). Both are read-only views over what the tick already
+    recorded; measure stores its own table in the waves root."""
+    w = wsub.add_parser(
+        "measure", help="The one measured table: yield, gaming, escapes per model and role",
+        description="delfin/agent/swarm/measurement.py: first-pass yield per role "
+                    "and model (the tick's events), gaming counts (the friction "
+                    "ledger and members' scratch/PR.md), escapes (land/<run> PRs "
+                    "a review record sent to REWORK), outcomes and cost — one "
+                    "table, written to <waves_root>/measurements.json; the same "
+                    "yield is read at compose time: a model below the yield "
+                    "floor is refused its role by name.")
+    w.add_argument("runs", nargs="*", metavar="RUN",
+                   help="Limit the population to these runs (default: runs with "
+                        "events in the last 7 days)")
+    w.add_argument("--json", action="store_true", help="Print the table as JSON")
+    w = wsub.add_parser(
+        "gaming", help="Rule-avoidance patterns per run, member, model and provider",
+        description="delfin/agent/swarm/gaming.py: marker stripping, encoded "
+                    "report blobs, added skip markers, || true on test commands, "
+                    "unexplained timeout raises, gate-fixture edits — counted from "
+                    "the ONE member-log parser into the friction ledger the tick "
+                    "keeps, an encoded scratch/PR.md read from disk, plus the "
+                    "gate's own denial codes per member. Counts "
+                    "for a person to read; this verb refuses nothing.")
+    w.add_argument("runs", nargs="*", metavar="RUN",
+                   help="Limit the population to these runs (default: the whole ledger)")
+    w.add_argument("--since", type=float, default=None, metavar="EPOCH",
+                   help="Count only ledger lines stamped at or after this time")
+    w.add_argument("--json", action="store_true", help="Print the report as JSON")
+
+
 def _add_recall_parser(wsub) -> None:
     """The ``wave recall`` verb: one subparser, kept out of configure_parser
     so the parser table stays inside its size budget."""
@@ -61,6 +95,38 @@ def _add_recall_parser(wsub) -> None:
                         "(default: one measurement, as before); routes to "
                         "delfin/agent/swarm/review_repeats.py and needs "
                         "--check, the same opt-in as the one-shot scorer")
+    w.add_argument("--recorded", metavar="FILE", default=None,
+                   help="Score what each review tier RECORDED (JSONL of case, "
+                        "tier, verdict, findings) against --corpus DIR; no model "
+                        "is called")
+    w.add_argument("--corpus", metavar="DIR", default=None,
+                   help="A case-set directory (manifest.json beside its diffs)")
+    w.add_argument("--yield", dest="yield_file", metavar="FILE", default=None,
+                   help="With --recorded: JSONL of run, models, first "
+                        "(clean|defect); prints each builder model's first-pass "
+                        "yield")
+
+
+def _add_approve_parser(wsub) -> None:
+    """The ``wave approve`` verb: one subparser, kept out of
+    configure_parser so the parser table stays inside its size budget (the
+    pattern of _add_recall_parser)."""
+    w = wsub.add_parser(
+        "approve",
+        help="Approve a STAGED rework wave at a terminal; it starts nothing "
+             "until a person does this",
+        description="delfin/agent/swarm/approval.py: the tick composes and "
+                    "STAGES a rework wave from a review record and never "
+                    "starts it. This command writes the person's approval "
+                    "under <waves_root>/.operator/approvals/ (outside every "
+                    "member tree, 0600), bound to the staged tasks.json by "
+                    "sha256 -- a task file edited afterwards is refused as "
+                    "stale -- then starts the wave it approved. It refuses "
+                    "without a terminal: the terminal is the person.")
+    w.add_argument("target", help="The PR number, or the run name (rework-<pr>)")
+    w.add_argument("--repo", default="",
+                   help="Repository to start the wave in "
+                        "(default: the one recorded when it was staged)")
 
 
 def configure_parser(
@@ -250,8 +316,8 @@ def configure_parser(
     w.add_argument("--priority", type=int, default=0,
                    help="Run priority: the tick starts a higher-priority ready "
                         "run before a lower one (default 0). Order only, never the caps.")
-    w.add_argument("--no-stages", action="store_true",
-                   help="No real runs and resumes after a member ends")
+    w.add_argument("--no-stages", action="store_true", help="No real runs and resumes after a member ends")
+    w.add_argument("--test-python", default="", help="The interpreter this run's tests run on (default: the gate's own)")
     w = wsub.add_parser("compose", help="Write a wave's task list from a packages file")
     w.add_argument("run")
     w.add_argument("spec", help="JSON: {packages, arms, integrator, lander, reviewer, fixer, base?}")
@@ -321,7 +387,9 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    _add_measure_parsers(wsub)
     _add_recall_parser(wsub)
+    _add_approve_parser(wsub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -341,7 +409,7 @@ def configure_parser(
     lc.add_argument("--worktree", required=True)
     lc.add_argument("--base", default="origin/main")
     w = wsub.add_parser("rework",
-                        help="Compose and start the rework wave a review verdict "
+                        help="Compose and STAGE the rework wave a review verdict "
                              "asks for (the operator's recipe, as code)",
                         description="delfin/agent/swarm/rework.py: at most 4 findings "
                                     "per package grouped by file, base = origin/<the "
@@ -562,6 +630,11 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                  *(["--corpus-module", args.corpus_module]
                    if args.corpus_module else [])])
         from .swarm import review_recall
+        if args.recorded is not None:
+            return review_recall.main(
+                ["--recorded", args.recorded,
+                 *(["--corpus", args.corpus] if args.corpus else []),
+                 *(["--yield", args.yield_file] if args.yield_file else [])])
         argv = [*([ "--check"] if args.check else []),
                 *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
                 *args.models]
@@ -591,13 +664,29 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             if args.dry_run:
                 out = rework.compose_from_record(run, rec, repo=args.repo)
             else:
-                out = rework.start_from_record(run, rec, repo=args.repo)
+                out = rework.stage_from_record(run, rec, repo=args.repo)
         except (rework.RecordError, _wave.WaveError) as exc:
             # A wave this recipe will not compose is answered, never a
             # traceback: the refusal names the setting or the record a person
             # has to change, and that text is the whole point of it.
             print(json.dumps({"error": str(exc)}, indent=1))
             return 1
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    if verb == "approve":
+        from .swarm import approval
+        from .swarm import rework
+        from .swarm import wave as _wave
+        run = ""
+        try:
+            run = (args.target if str(args.target).startswith("rework-")
+                   else rework._rework_run(args.target))
+            rec = approval.approve(run)      # refuses without a terminal
+            out = rework.start_approved(run, repo=args.repo or None)
+        except (approval.ApprovalError, rework.RecordError, _wave.WaveError) as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        out["approval"] = rec["record"]
         print(json.dumps(out, indent=1, default=str))
         return 0
     if verb == "review-record":
@@ -626,7 +715,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             print(f"cannot read the task list: {exc}")
             return 2
         out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
-                        not args.no_stages, args.parallel, args.priority)
+                        not args.no_stages, args.parallel, args.priority,
+                        args.test_python)
     elif verb == "compose":
         try:
             spec = json.loads(Path(args.spec).read_text())
@@ -679,6 +769,18 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "measure":
+        from .swarm import measurement
+        return measurement.main([*(args.runs or []),
+                                 *(["--json"] if args.json else [])])
+    elif verb == "gaming":
+        from .swarm import gaming
+        got, cov = gaming.rows(args.runs or None, since=args.since)
+        rep = gaming.report(got, runs=args.runs or None, since=args.since,
+                            coverage=cov)
+        print(json.dumps(rep, indent=1, default=str) if args.json
+              else gaming.format_report(rep))
+        return 0
     elif verb == "capacity":
         out = M.h_capacity()
     elif verb == "guard":

@@ -45,7 +45,8 @@ def test_the_first_attach_fetches_the_roster_and_gets_two_families(fresh):
     client._attach_classifier_runner(perms)
     assert len(calls) == 1
     assert perms.classifier_model == "kit.mistral-small-4-119b-a8b"
-    assert perms.classifier_confirm_models == ("kit.deepseek-v4-flash", "kit.glm-5.3-flash")
+    # glm is the session's own family: never a confirming judge.
+    assert perms.classifier_confirm_models == ("kit.deepseek-v4-flash",)
 
 
 def test_a_second_attach_uses_the_cache(fresh):

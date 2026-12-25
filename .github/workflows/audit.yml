@@ -25,6 +25,10 @@ on:
     - cron: "41 3 * * *"
   workflow_dispatch:
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
     # A change to the audit itself is tested by running it.
     paths:
       - ".github/workflows/audit.yml"
@@ -42,6 +46,8 @@ permissions:
 jobs:
   audit:
     name: dependency audit
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

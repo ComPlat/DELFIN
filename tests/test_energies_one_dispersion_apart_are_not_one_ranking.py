@@ -93,9 +93,12 @@ def test_the_readers_that_compare_two_folders_see_a_match(built):
 
 
 def test_the_control_files_use_the_template_keys(built):
-    from delfin.define import TEMPLATE
+    # A key of either head is a real CONTROL key: the old head's keys stay
+    # valid after the new head became the shipped one (23.12.2026).
+    from delfin.define import OLD_TEMPLATE, TEMPLATE
     keys = {ln.split("=", 1)[0].strip()
-            for ln in TEMPLATE.splitlines() if "=" in ln}
+            for head in (OLD_TEMPLATE, TEMPLATE)
+            for ln in head.splitlines() if "=" in ln}
     for ctrl in built.rglob("CONTROL.txt"):
         for ln in ctrl.read_text(encoding="utf-8").splitlines():
             if "=" in ln and not ln.startswith("#"):

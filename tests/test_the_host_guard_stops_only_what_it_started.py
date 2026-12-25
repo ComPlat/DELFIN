@@ -59,7 +59,7 @@ def swarm(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "listeners_beyond_loopback", lambda pids: [])
     monkeypatch.setattr(guard, "_honeytoken", lambda: {"ran": False})
     monkeypatch.setattr(guard, "_ledger", lambda lim: {})
-    monkeypatch.setattr(guard, "_rework_wave_starts", lambda: [])
+    monkeypatch.setattr(guard, "_rework_wave_stagings", lambda: [])
     monkeypatch.setattr(wave, "_sweep_real_runs", lambda: [])
     host = {"load1": 1.0, "cores": 384, "avail_gb": 900.0, "total_gb": 1511.3}
     monkeypatch.setattr(guard, "host_readings",

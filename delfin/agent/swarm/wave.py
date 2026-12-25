@@ -53,6 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, landline
 from .collect import collected_refs  # noqa: F401  (the pair rule)
@@ -692,7 +693,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered", "proof_held")
+                "undelivered", "proof_held", "held")
 
 
 def _resume_queue_path() -> Path:
@@ -1148,10 +1149,9 @@ def member_argv(run: str, task: dict, *, session: str = "", cfg: dict | None = N
            "--isolate", "--max-run-seconds", str(int(task.get("seconds", cfg["seconds"]))),
            "--max-run-turns", str(int(task.get("turns", cfg["turns"]))),
            "--output-format", "stream-json"]
-    if task.get("provider"):
-        cmd += ["--provider", str(task["provider"])]
-    if task.get("model"):
-        cmd += ["--model", str(task["model"])]
+    for k in ("provider", "model", "effort"):  # effort: a known level only
+        if task.get(k) and (k != "effort" or task[k] in ("low", "medium", "high", "xhigh")):
+            cmd += [f"--{k}", str(task[k])]
     if session:
         cmd += ["--session", session]
     # Read-only folders outside the worktree (a language environment the
@@ -1310,6 +1310,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    refuse_launch(run)                # a held staged rework wave launches nothing
     _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
@@ -1367,9 +1368,9 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         env.setdefault(_name, str(_pin))
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
-        from delfin.agent.credentials import load_credential
+        from delfin.agent.credential_read import read_credential
         from .realrun import PROVIDER_KEYS
-        value = load_credential(key) or ""
+        value = read_credential(key)
         canonical = PROVIDER_KEYS.get(str(task.get("provider") or ""), "")
         if value and canonical:
             # The member's client reads the canonical name; the environment
@@ -1553,6 +1554,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
+    refuse_launch(run)                       # the one start path, every caller
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
@@ -1570,10 +1572,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
-    if not (d / "tasks.json").exists() and cfg.get("harness"):
-        record_harness = refresh_harness(cfg)        # a new run: the harness on main
-    else:
-        record_harness = None
+    record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main
     with _state_lock(run):
         st = load_state(run)
         _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
@@ -1731,13 +1730,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
 def add_tasks(run: str, tasks: list[dict]) -> dict:
     """Append tasks to a run that exists -- a later stage the orchestrator
     decides on once it has seen the first (reviewers after a lander, a fixer
-    after the reviewers). An id the run already has is refused; the tick
-    starts the new tasks when they are ready."""
+    after the reviewers). A known id, or an APPROVED run (``refuse_append``),
+    is refused; the tick starts the new tasks when they are ready."""
     d = run_dir(run)
     # Read, check and write under the one lock ``start`` holds too: read
     # outside it, a concurrent start's write between the read and this
     # write was lost.
     with _state_lock(run):
+        refuse_append(run)
         try:
             current = json.loads((d / "tasks.json").read_text())
         except (OSError, ValueError):
@@ -2263,7 +2263,6 @@ def _size_view() -> dict:
         return autoscale.view()
     except Exception as exc:      # a size view must never break status
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
 
 
 # -- events ------------------------------------------------------------------------

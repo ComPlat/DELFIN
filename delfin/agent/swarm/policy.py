@@ -144,6 +144,40 @@ SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
 )
 
 
+#: The plumbing commands that BUILD A COMMIT (or its objects or refs) without
+#: going through ``git commit``: ``commit-tree`` writes a commit object,
+#: ``update-ref`` moves a branch onto any object, ``hash-object -w`` stores a
+#: loose object (``-w`` is the writing form; bare ``hash-object <path>`` prints
+#: a hash and stores nothing, and stays allowed -- ``read_only_shapes.py``).
+#: A member that used them sidestepped DELFIN's commit path and with it the
+#: trailer, the signers check and every stage that reads the message
+#: (measured: night-recall zz-fix, SQC engine-spike, night-sec-refs built
+#: commits this way because the commit path appended what the checkers
+#: refused -- package cpl fixes the producer too). ``git am`` was already
+#: refused for the same reason below: patch application "writes files the
+#: write-scope check cannot see"; plumbing writes refs the ref cage cannot
+#: see. The shapes mirror SECOND_TREE_DENY_PATTERNS and its measurement:
+#: anchored at a command position, git's own options read through, quoted and
+#: path-qualified program words caught, a MENTION in prose left alone, the
+#: same behind a same-command-line alias and inside an interpreter payload.
+GIT_PLUMBING_DENY_PATTERNS: tuple[str, ...] = (
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"commit-tree\b",
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"update-ref\b",
+    # only the writing form stores an object; the read stays available.
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS
+    + r"hash-object\b(?=[^;|&]*(?:\s-w\b|\s--write\b))",
+    # The same verbs behind an alias defined on the SAME command line.
+    _AT_A_CALL + _GIT + r"[ \t]+[^;|&]*-c[ \t]+[\"']?alias\.[\w.-]+="
+    r"(?:commit-tree|update-ref)\b",
+    # A program that RUNS the string handed to it; the text is the only
+    # place this shape is visible (see SECOND_TREE_DENY_PATTERNS).
+    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php"
+    r"|sh|bash|zsh|dash|lua|tclsh)\b"
+    r"[^|&]*?\bgit\b[^|&]*?\b(?:commit-tree\b|update-ref\b"
+    r"|hash-object\b[^|&]*(?:-w\b|--write\b))",
+)
+
+
 # ---------------------------------------------------------------------------
 # Member-wide COMMON patterns. Every role refuses all of these.
 #
@@ -184,6 +218,9 @@ COMMON_DENY_PATTERNS: tuple[str, ...] = (
     r"git\s+apply\b(?![^;|&]*--check(?:\s|$|[;&|]))",
     r"git\s+am\b",
     r"(?:^|[;&`(>\{\}]\s*)patch\s",
+    # git plumbing that assembles a commit (or its objects/refs) beside the
+    # commit path: named above with the measurement behind each shape.
+    *GIT_PLUMBING_DENY_PATTERNS,
     # tests only through the project's test entry; a bare `pytest` is a
     # command only when it stands on its own (not inside `pytest.ini` or
     # `pytest-results.txt`)

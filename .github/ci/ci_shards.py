@@ -31,6 +31,18 @@ Semantics
     selected test finished and nothing else did, and pytest exited 0 in
     every shard. A missing report, file or field is a failure.
 
+    A pull request may run a SELECTION instead (select_tests.py): the test
+    files its change can reach. Every shard reads the same selection.json,
+    keeps the collected tests of the selected files, plans them over the
+    first ``active`` shards and copies the document into its report with
+    its digest in meta.json; a shard past ``active`` runs nothing and
+    writes an idle report (``idle``) without installing or collecting. Then
+    ``verify`` also requires one selection digest across all reports, a
+    union equal to the collected tests of the selected files (not the whole
+    universe), and nothing selected past ``active``. A selection is refused
+    unless the caller allows it (``--event pull_request``): on main, in the
+    merge queue and on the nightly the full suite is the only valid result.
+
     ``durations`` (the command that regenerates the weights) fails closed:
     the reports go through the same ``verify`` the CI job runs, so a missing
     report, a shard whose pytest exited non-zero, or a test that did not
@@ -57,14 +69,26 @@ Commands
         (default 130: checkout 8 s, install 65 s, collection 52 s and the
         upload, from job 116555067461); --list prints the files of
         shard K.
-    verify ROOT --shards N [--sha SHA]
+    verify ROOT --shards N [--sha SHA] [--event NAME]
         the aggregator check over downloaded shard reports; exit 1 on any
         problem, and a summary appended to $GITHUB_STEP_SUMMARY when set.
+        A selected run passes only with --event pull_request.
+    idle --shard K --shards N --selection FILE --out DIR [--sha SHA]
+        the report of shard K when the selection leaves it nothing to run
+        (K > active); refuses (exit 1) when the selection gives K work.
     durations ROOT
-        a new test-durations.json from the reports of a green run:
-            gh run download <run-id> -p 'tests-shard-*' -D /tmp/shards
-            python3 .github/ci/ci_shards.py durations /tmp/shards \\
+        a new test-durations.json from the reports of green runs, one
+        ROOT per run (several allowed): each file is booked at the MEDIAN
+        of its seconds over the runs that measured it:
+            gh run download <run-id> -p 'tests-shard-*' -D /tmp/shards/<run-id>
+            python3 .github/ci/ci_shards.py durations /tmp/shards/* \\
                 > .github/ci/test-durations.json
+        Why several: one run's seconds per file carry that run's noise, and
+        the greedy fill packs files to the second. Measured over six green
+        runs on main (2026-12-21..23), single files moved 2-3.5x between
+        runs (the slowest 166-578 s), and a plan from one run put its worst
+        shard at 1.06-1.50x the mean on the others; the median of five put
+        it at 1.03-1.27x on the run left out, 1.11x on the newest.
 
 Standard library only: the aggregator runs it on the runner's python3
 without installing anything.
@@ -85,6 +109,7 @@ HERE = Path(__file__).resolve().parent
 DURATIONS = HERE / "test-durations.json"
 
 REPORT_FILES = ("meta.json", "universe.txt", "selected.txt", "ran.txt")
+SELECTION_FILE = "selection.json"
 
 #: The rule a file with no measured duration is booked by: the nearest-rank
 #: quantile of the durations of the files being planned (see
@@ -145,6 +170,43 @@ def plan_digest(assignment: dict[str, int]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def load_selection(path: Path | str | None) -> tuple[dict | None, str]:
+    """(selection, digest) from a selection.json; (None, "") for none.
+
+    No file, or a document in full mode, is the full suite. A document
+    that is present but unreadable or malformed raises: a shard must not
+    guess what it was asked to run.
+    """
+    if path is None or not Path(path).is_file():
+        return None, ""
+    raw = Path(path).read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if doc.get("mode") == "full":
+        return None, ""
+    if doc.get("mode") != "selected":
+        raise ValueError(f"{path}: unknown selection mode {doc.get('mode')!r}")
+    files, active = doc["files"], int(doc["active"])
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise ValueError(f"{path}: files is not a list of paths")
+    if active < 1:
+        raise ValueError(f"{path}: active must be >= 1, got {active}")
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
+def plan_selection(universe, durations: dict[str, float], shards: int,
+                   selection: dict | None) -> dict[str, int]:
+    """file -> shard for a run: the whole universe, or the selected files
+    over the selection's first ``active`` shards (never more than
+    ``shards``)."""
+    files = {file_of(n) for n in universe}
+    if selection is None:
+        return plan(files, durations, shards)
+    chosen = files & set(selection["files"])
+    if not chosen:
+        return {}
+    return plan(chosen, durations, min(int(selection["active"]), shards))
+
+
 def _lines(path: Path) -> list[str]:
     return [l for l in path.read_text(encoding="utf-8").splitlines() if l]
 
@@ -163,6 +225,8 @@ def _read_report(d: Path, problems: list[str]) -> dict | None:
             "sha": str(meta["sha"]),
             "exitstatus": int(meta["exitstatus"]),
             "plan": str(meta["plan_digest"]),
+            "idle": bool(meta.get("idle", False)),
+            "selection": str(meta.get("selection", "")),
             "universe": _lines(d / "universe.txt"),
             "selected": _lines(d / "selected.txt"),
             "ran": _lines(d / "ran.txt"),
@@ -178,11 +242,27 @@ def _read_report(d: Path, problems: list[str]) -> dict | None:
         except (ValueError, AttributeError, TypeError):
             pass
     rep["seconds"] = seconds
+    rep["doc"] = None
+    if rep["selection"]:
+        try:
+            rep["doc"], digest = load_selection(d / SELECTION_FILE)
+        except (KeyError, TypeError, ValueError) as exc:
+            problems.append(f"{d.name}: unreadable selection ({exc!r})")
+            return None
+        if digest != rep["selection"]:
+            problems.append(f"{d.name}: selection.json does not match the "
+                            "digest its meta.json names")
+            return None
     return rep
 
 
-def verify(root: Path | str, shards: int, sha: str | None = None):
-    """Return (problems, summary lines) for the reports under root."""
+def verify(root: Path | str, shards: int, sha: str | None = None,
+           allow_selection: bool = False):
+    """Return (problems, summary lines) for the reports under root.
+
+    ``allow_selection``: a selected run (a pull request's) may pass;
+    without it every report must have run the full suite.
+    """
     root = Path(root)
     problems: list[str] = []
     if not root.is_dir():
@@ -225,17 +305,45 @@ def verify(root: Path | str, shards: int, sha: str | None = None):
     if not reports:
         return problems or ["no readable shard report"], []
 
-    universe = set(reports[0]["universe"])
+    digests = {r["selection"] for r in reports}
+    if len(digests) != 1:
+        problems.append("the shards ran different selections "
+                        f"({len(digests)} distinct)")
+    doc = next((r["doc"] for r in reports if r["doc"] is not None), None)
+    if doc is not None and not allow_selection:
+        problems.append("a selection ran where the full suite is required "
+                        "(only a pull request may run a selection)")
+    active = min(int(doc["active"]), shards) if doc is not None else shards
+    for r in reports:
+        if r["idle"] and doc is None:
+            problems.append(f"{r['dir']}: idle in a full run")
+        if r["idle"] and r["shard"] <= active:
+            problems.append(f"{r['dir']}: idle although the selection gives "
+                            f"shards 1..{active} work")
+        if r["idle"] and (r["selected"] or r["ran"] or r["universe"]):
+            problems.append(f"{r['dir']}: an idle report that lists tests")
+        if r["shard"] > active and r["selected"]:
+            problems.append(f"{r['dir']}: selected tests past the "
+                            f"{active} active shard(s)")
+
+    collecting = [r for r in reports if not r["idle"]]
+    if not collecting:
+        problems.append("no shard collected the suite")
+        return problems, []
+    first = collecting[0]
+    universe = set(first["universe"])
     if not universe:
-        problems.append(f"{reports[0]['dir']}: empty universe")
-    for r in reports[1:]:
+        problems.append(f"{first['dir']}: empty universe")
+    for r in collecting[1:]:
         if set(r["universe"]) != universe:
             diff = set(r["universe"]) ^ universe
             problems.append(f"{r['dir']}: collected a different suite than "
-                            f"{reports[0]['dir']} ({len(diff)} node ids "
+                            f"{first['dir']} ({len(diff)} node ids "
                             f"differ, e.g. {sorted(diff)[0]})")
-    if len({r["plan"] for r in reports}) != 1:
+    if len({r["plan"] for r in collecting}) != 1:
         problems.append("the shards computed different plans")
+    expected = universe if doc is None else {
+        n for n in universe if file_of(n) in set(doc["files"])}
 
     owner: dict[str, str] = {}
     file_owner: dict[str, str] = {}
@@ -251,13 +359,13 @@ def verify(root: Path | str, shards: int, sha: str | None = None):
                                 f"and {r['dir']}")
             file_owner.setdefault(f, r["dir"])
     union = set(owner)
-    if universe - union:
-        problems.append(f"{len(universe - union)} collected test(s) ran in "
-                        f"no shard, e.g. {sorted(universe - union)[0]}")
-    if union - universe:
-        problems.append(f"{len(union - universe)} selected test(s) are not "
-                        f"in the collected suite, e.g. "
-                        f"{sorted(union - universe)[0]}")
+    if expected - union:
+        problems.append(f"{len(expected - union)} collected test(s) ran in "
+                        f"no shard, e.g. {sorted(expected - union)[0]}")
+    if union - expected:
+        problems.append(f"{len(union - expected)} selected test(s) are not "
+                        f"in the {'collected suite' if doc is None else 'selection'}"
+                        f", e.g. {sorted(union - expected)[0]}")
 
     summary = ["| shard | files | tests | finished | exit | seconds |",
                "|---|---|---|---|---|---|"]
@@ -265,11 +373,51 @@ def verify(root: Path | str, shards: int, sha: str | None = None):
         files = len({file_of(n) for n in r["selected"]})
         summary.append(f"| {r['shard']}/{r['shards']} | {files} | "
                        f"{len(r['selected'])} | {len(set(r['ran']))} | "
-                       f"{r['exitstatus']} | {r['seconds']:.0f} |")
+                       f"{r['exitstatus']} | {r['seconds']:.0f} |"
+                       + (" idle: nothing selected" if r["idle"] else ""))
     summary.append(f"\nuniverse: {len(universe)} tests in "
                    f"{len({file_of(n) for n in universe})} files; "
                    f"union of shards: {len(union)}")
+    if doc is None:
+        summary.append("\n**Full suite**: every collected test ran.")
+    else:
+        summary.append(
+            f"\n**Selection** (pull request): {len(expected)} of "
+            f"{len(universe)} collected tests "
+            f"({len({file_of(n) for n in expected})} of "
+            f"{len({file_of(n) for n in universe})} files) on {active} of "
+            f"{shards} shards; {doc.get('reason', '')}. "
+            f"{len(doc.get('changed', []))} changed files. The full suite "
+            "runs on main after the merge.")
     return problems, summary
+
+
+def write_idle_report(out: Path | str, shard: int, shards: int,
+                      selection_path: Path | str, sha: str) -> list[str]:
+    """The report of a shard the selection leaves without work; problems
+    (and nothing written) when it is not idle."""
+    try:
+        doc, digest = load_selection(selection_path)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return [f"unreadable selection ({exc!r})"]
+    if doc is None:
+        return ["the selection is the full suite: no shard is idle"]
+    if not 1 <= shard <= shards:
+        return [f"shard {shard} is outside 1..{shards}"]
+    if shard <= min(int(doc["active"]), shards):
+        return [f"shard {shard} has work: the selection uses shards "
+                f"1..{doc['active']}"]
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("universe.txt", "selected.txt", "ran.txt"):
+        (out / name).write_text("", encoding="utf-8")
+    (out / "durations.json").write_text("{}", encoding="utf-8")
+    (out / SELECTION_FILE).write_bytes(Path(selection_path).read_bytes())
+    (out / "meta.json").write_text(json.dumps({
+        "shard": shard, "shards": shards, "sha": sha, "exitstatus": 0,
+        "plan_digest": "", "idle": True, "selection": digest}, indent=1),
+        encoding="utf-8")
+    return []
 
 
 def _declared_shards(root: Path | str):
@@ -303,6 +451,19 @@ def _declared_shards(root: Path | str):
     return declared.pop(), []
 
 
+def median_durations(roots) -> dict[str, float]:
+    """Seconds per file: the median over the runs (one ROOT each) that
+    measured it. One run gives that run's seconds unchanged."""
+    runs = [merged_durations(r) for r in roots]
+    out: dict[str, float] = {}
+    for f in sorted(set().union(*runs)):
+        seen = sorted(run[f] for run in runs if f in run)
+        mid = len(seen) // 2
+        out[f] = (seen[mid] if len(seen) % 2
+                  else (seen[mid - 1] + seen[mid]) / 2.0)
+    return out
+
+
 def merged_durations(root: Path | str) -> dict[str, float]:
     out: dict[str, float] = {}
     for d in sorted(Path(root).iterdir()):
@@ -331,8 +492,18 @@ def main(argv=None) -> int:
     v.add_argument("root")
     v.add_argument("--shards", type=int, required=True)
     v.add_argument("--sha", default=None)
+    v.add_argument("--event", default="",
+                   help="the triggering event; pull_request allows a "
+                        "selected run")
+    i = sub.add_parser("idle")
+    i.add_argument("--shard", type=int, required=True)
+    i.add_argument("--shards", type=int, required=True)
+    i.add_argument("--selection", required=True)
+    i.add_argument("--out", required=True)
+    i.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""))
     d = sub.add_parser("durations")
-    d.add_argument("root")
+    d.add_argument("root", nargs="+",
+                   help="one directory of shard reports per green run")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
@@ -362,7 +533,8 @@ def main(argv=None) -> int:
         return 0
 
     if a.cmd == "verify":
-        problems, summary = verify(a.root, a.shards, a.sha)
+        problems, summary = verify(a.root, a.shards, a.sha,
+                                   allow_selection=a.event == "pull_request")
         text = "\n".join(summary)
         if problems:
             text += "\n\n**Incomplete:**\n" + "\n".join(
@@ -374,20 +546,32 @@ def main(argv=None) -> int:
                 fh.write("### Fast suite shards\n\n" + text + "\n")
         return 1 if problems else 0
 
+    if a.cmd == "idle":
+        problems = write_idle_report(a.out, a.shard, a.shards, a.selection,
+                                     a.sha)
+        for p in problems:
+            print(f"refusing an idle report: {p}", file=sys.stderr)
+        if not problems:
+            print(f"shard {a.shard} of {a.shards}: idle, the selection "
+                  "gives it nothing to run")
+        return 1 if problems else 0
+
     if a.cmd == "durations":
-        shards, declared_problems = _declared_shards(a.root)
-        if shards is None:
-            print("refusing to write durations: "
-                  + "; ".join(declared_problems[:10]), file=sys.stderr)
-            return 1
-        problems, _summary = verify(a.root, shards)
-        if problems:
-            print("refusing to write durations: "
-                  + "; ".join(problems[:10]), file=sys.stderr)
-            return 1
-        merged = merged_durations(a.root)
+        for root in a.root:
+            shards, declared_problems = _declared_shards(root)
+            if shards is None:
+                print(f"refusing to write durations ({root}): "
+                      + "; ".join(declared_problems[:10]), file=sys.stderr)
+                return 1
+            problems, _summary = verify(root, shards)
+            if problems:
+                print(f"refusing to write durations ({root}): "
+                      + "; ".join(problems[:10]), file=sys.stderr)
+                return 1
+        merged = median_durations(a.root)
         if not merged:
-            print("no durations.json under " + a.root, file=sys.stderr)
+            print("no durations.json under " + ", ".join(a.root),
+                  file=sys.stderr)
             return 1
         json.dump({
             "about": "Seconds per test file of the fast suite (pytest -m "

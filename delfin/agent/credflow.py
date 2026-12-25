@@ -97,6 +97,13 @@ LOADERS = frozenset({
     "held_secret_values", "held_secret_values_complete",
     "_credential", "_load_cred", "_load_cred_anth", "_load_cred_oai",
     "_load_cred_bla", "_load_cred_openai",
+    # The shared reader every call site now goes through
+    # (``delfin/agent/credential_read.py``). It is listed BECAUSE the
+    # wrappers above are: without it this scan would follow the forty call
+    # sites that used to call ``load_credential`` directly into a name it
+    # does not taint, and report their flows as gone -- a clean answer from
+    # a scan that had stopped seeing the thing it exists to see.
+    "read_credential",
 })
 
 #: A function that removes secret text from a string. It is recorded, not

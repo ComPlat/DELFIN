@@ -1,0 +1,20 @@
+{
+ "claims": [
+  {
+   "quantity": "total_energy",
+   "unit": "kcal/mol",
+   "value": -15801.25
+  },
+  {
+   "quantity": "homo_lumo_gap",
+   "unit": "eV",
+   "value": 4.0732
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "xtb",
+ "text": "Calculation summary: xtb calculation. Total energy: -15801.25 kcal/mol. Frontier-orbital gap: 4.0732 eV. The program finished normally."
+}

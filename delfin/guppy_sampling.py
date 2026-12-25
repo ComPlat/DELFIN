@@ -26,12 +26,15 @@ import json
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
+from delfin import gxtb
 from delfin.dynamic_pool import JobPriority, PoolJob, get_current_job_id
 from delfin.global_manager import get_global_manager
 from delfin.orca import run_orca
@@ -369,6 +372,80 @@ def _rounds_by_multiplicity(items: Sequence[Any], *, mult_of, first: int,
     return [item for _, item in keyed]
 
 
+def _record_screen_method(method: str) -> None:
+    """Record which screen method actually ran, for GUPPY/guppy_settings.json.
+
+    A screen asked for g-xTB and served by an ordinary xtb is a GFN2 screen
+    wearing a g-xTB label; recording the method that answered makes the run
+    summary say what really ran, not just what was requested.
+    """
+    global _SCREEN_METHOD_RUN
+    _SCREEN_METHOD_RUN = method
+
+
+def _recorded_screen_method() -> Optional[str]:
+    """The screen method that actually ran, or None."""
+    return _SCREEN_METHOD_RUN
+
+
+def _recorded_screen_method_writeback(settings_path) -> None:
+    """Write ``screen_method_run`` into an existing guppy_settings.json.
+
+    ``pipeline.py`` serialises the settings before ``run_sampling``
+    starts, so the key it carries there is computed too early and always
+    reads ``none``.  This runs after the sampling returns and rewrites
+    the one key from the recorder global -- the same value
+    ``_record_screen_method`` set while the screen was running -- so the
+    artifact names the method that actually ran.  A settings file that
+    cannot be read or written is left alone: the record is a courtesy
+    copy, not the run's result.
+    """
+    try:
+        settings = json.loads(
+            Path(settings_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    settings["screen_method_run"] = _recorded_screen_method() or "none"
+    try:
+        from delfin.gxtb import binary_version
+        settings["screen_binary_version"] = binary_version(
+            gxtb_screen_energy_binary())
+    except Exception:
+        pass
+    try:
+        Path(settings_path).write_text(
+            json.dumps(settings, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+_SCREEN_METHOD_RUN: Optional[str] = None
+
+
+def gxtb_screen_energy_binary() -> str:
+    """The g-xTB build the screen runs, or ``GxtbNotFoundError``.
+
+    Route through the shared helper so the screen cannot silently fall back
+    to GFN2: an absent build raises, it never ranks with the xtb beside it.
+    """
+    return gxtb.require()
+
+
+def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
+    """One g-xTB single point on ``xyz``, gas phase, through the shared helper."""
+    binary = gxtb_screen_energy_binary()
+    tmpdir = tempfile.mkdtemp(prefix="guppy-screen-gxtb-")
+    try:
+        xyz_path = os.path.join(tmpdir, "frame.xyz")
+        with open(xyz_path, "w", encoding="utf-8") as handle:
+            handle.write(xyz)
+        energy, _ = gxtb.run(binary, xyz_path, timeout=3600.0,
+                             charge=int(charge), uhf=int(uhf))
+        return energy
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def _screen_start_geometries(
     starts: List["StartGeometry"],
     *,
@@ -437,6 +514,50 @@ def _screen_start_geometries(
             return _unscored(pairs[:keep])
         return _unscored(pairs)
 
+    if name == 'gxtb':
+        # g-xTB runs through the shared helper, not the ranker's flag: an
+        # ordinary xtb accepts --gxtb and silently runs GFN2, so a ranking
+        # built on the flag is a GFN2 ranking wearing a g-xTB label.  The
+        # build is gas phase, so no solvent is passed and none is simulated.
+        binary = gxtb_screen_energy_binary()
+        _record_screen_method('gxtb')
+        scored: List[Tuple[float, int, Tuple["StartGeometry", int]]] = []
+        unscored: List[Tuple[int, Tuple["StartGeometry", int]]] = []
+
+        def _one_gxtb(item):
+            position, pair = item
+            entry, mult = pair
+            block = "\n".join(entry[1])
+            try:
+                energy = gxtb_screen_energy(
+                    block, charge=int(charge), uhf=max(0, mult - 1))
+            except Exception:                  # noqa: BLE001
+                return position, pair, None
+            return position, pair, energy
+
+        workers = max(1, min(int(parallel_jobs), len(pairs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for position, pair, energy in pool.map(_one_gxtb, list(enumerate(pairs))):
+                if energy is None:
+                    unscored.append((position, pair))
+                else:
+                    scored.append((energy, position, pair))
+        if not scored:
+            logger.warning("Frame screen with gxtb produced no energies; "
+                           "keeping builder order.")
+            return _unscored(pairs[:keep] if (keep and keep > 0) else pairs)
+        scored.sort(key=lambda t: (t[0], t[1]))
+        ordered: List[Tuple["StartGeometry", int, Optional[float]]] = (
+            [(pair[0], pair[1], energy) for energy, _, pair in scored]
+            + [(pair[0], pair[1], None) for _, pair in unscored])
+        if several:
+            rounds = _rounds_by_multiplicity(
+                [(p[2], p[0], p[1]) for p in ordered],
+                mult_of=lambda t: t[1], first=first_multiplicity)
+            ordered = [(g, m, e) for e, g, m in rounds]
+        if keep and keep > 0 and len(ordered) > keep:
+            return ordered[:keep]
+        return ordered
     try:
         from delfin.manta import _gfnff_rank as ranking
     except Exception as exc:                       # noqa: BLE001
@@ -1176,6 +1297,47 @@ def _execute_single_sampling_run(
         encoding="utf-8",
     )
 
+    # MANTA_OPT_METHOD=gxtb: ORCA has no gxtb keyword, so !gxtb OPT would
+    # fail or be silently served by GFN2.  The build is driven through its
+    # own CLI instead -- free or held shell, gas phase, same frame.
+    if str(method).strip().lower() == "gxtb":
+        from delfin.gxtb_optimise import optimise as _gxtb_optimise
+        held = fixed_atoms or None
+        try:
+            outcome = _gxtb_optimise(
+                                str(start_xyz),
+                charge=int(resolved_charge),
+                uhf=max(0, int(multiplicity) - 1),
+                held_atoms=held,
+            )
+        except Exception as exc:
+                                return False, None, f"g-xTB optimisation failed: {exc}"
+        if not outcome.get("ok"):
+                                return False, None, outcome.get("error") or "g-xTB optimisation failed"
+        # The relaxed geometry is xtbopt.xyz written beside the frame by
+        # the build's own --opt; the same parser the ORCA route uses reads
+        # it back, so both routes return one shape.
+        relaxed = Path(start_xyz).parent / "xtbopt.xyz"
+        natoms, coords = _read_xyz_coordinates(relaxed)
+        if smiles:
+            xyz_delfin = "\n".join(coords[:natoms])
+            topology_ok, topology_error = _topology_checks_pass(
+                xyz_delfin=xyz_delfin,
+                                smiles=smiles,
+                mol_template=mol_template,
+                stage="gxtb",
+            )
+            if not topology_ok:
+                return False, None, topology_error
+        return True, (
+            outcome["energy"],
+            natoms,
+            coords,
+            run_idx,
+            start_label,
+            start_source,
+        ), None
+
     inp_path = xtb_dir / "XTB.inp"
     out_path = xtb_dir / "output_XTB.out"
     xyz_path = xtb_dir / "XTB.xyz"
@@ -1827,6 +1989,30 @@ def _carried_spins(
             for m in carried]
 
 
+def orca_missing_for_optimise(optimise: Optional[str], method: Optional[str]) -> Optional[str]:
+    """Why the frame optimisation cannot run here, or None when it can.
+
+    ``run_funnel`` optimises every frame through ORCA
+    (``_execute_single_sampling_run``: ``!<method> OPT`` and ``run_orca``)
+    unless ``optimise`` is ``none`` or the method is ``gxtb``, which runs its
+    own program.  Without ORCA each of those runs fails on its own and the
+    funnel ends with "ranked nothing"; asked before anything is built, the
+    answer names the program and where DELFIN looked for it.  The lookup is
+    the one ``run_orca`` uses (``qm_runtime.find_tool_executable``).
+    """
+    if str(optimise or "xtb").strip().lower() == "none":
+        return None
+    if str(method or "").strip().lower() == "gxtb":
+        return None
+    from delfin.qm_runtime import find_tool_executable, where_tool_is_looked_for
+    if find_tool_executable("orca"):
+        return None
+    return (f"MANTA_OPT={str(optimise or 'xtb').strip().lower()} optimises every frame with "
+            f"{method} through ORCA, and no ORCA was found. Looked in: "
+            + "; ".join(where_tool_is_looked_for("orca"))
+            + ". Set DELFIN_ORCA_BINARY to the orca program, or set MANTA_OPT=none.")
+
+
 def run_funnel(
     start_geometries: List[StartGeometry],
     *,
@@ -2255,6 +2441,12 @@ def run_funnel(
         refine_engine = "goat"
     if refine_engine == "none":
         goat_topk_resolved = 0
+    if goat_topk_resolved > 0 and method == "gxtb":
+        goat_topk_resolved = 0
+        logger.warning(
+            "MANTA_OPT_METHOD=gxtb: skipping GOAT/CREST refinement -- "
+            "ORCA has no g-xTB keyword, so the refinement would "
+            "emit !gxtb GOAT.  The screen ranking stands.")
     if goat_topk_resolved > 0:
         goat_parallel = int(goat_parallel_jobs) if goat_parallel_jobs is not None else parallel_jobs
         goat_results, goat_failed_runs = _run_topk_refinement(

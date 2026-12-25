@@ -424,15 +424,11 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         return widget
 
     _agent_backend_available = bool(shutil.which("claude"))
-    try:
-        from delfin.agent.credentials import load_credential as _lc_anth
-        _agent_backend_available = bool(
-            shutil.which("claude") or _lc_anth("ANTHROPIC_API_KEY")
-        )
-    except Exception:
-        _agent_backend_available = bool(
-            shutil.which("claude") or os.environ.get("ANTHROPIC_API_KEY", "")
-        )
+    from delfin.agent.credential_read import read_credential as _read_cred
+    _agent_backend_available = bool(
+        shutil.which("claude")
+        or _read_cred("ANTHROPIC_API_KEY", env_fallback=True)
+    )
 
     def _clone_of_browser(tab_id, build, refs):
         """The lazy build lambda for a browser clone.

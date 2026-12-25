@@ -1,0 +1,657 @@
+[
+ {
+  "kind": "report",
+  "name": "empty-report",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "",
+   "status": "no_report",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "no-trace-key",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [],
+    "test_runs": 0,
+    "tool_calls": 0,
+    "tools": [],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] no tool trace was recorded for this sub-agent, so none of its claims could be cross-checked \u2014 verify anything you rely on.",
+   "status": "no_trace",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "no-claims-chat",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] this report contains nothing that can be cross-checked against the sub-agent's trace \u2014 no claim was ruled on either way.",
+   "status": "no_claims",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "test-claim-no-trace-of-run",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"All tests pass\" \u2014 no test-running tool call in this sub-agent's trace; re-check: run the tests yourself before relying on this.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "All tests pass",
+     "kind": "test_result",
+     "recheck": "run the tests yourself before relying on this",
+     "why": "no test-running tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "test-claim-with-passing-run",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [],
+    "test_runs": 1,
+    "tool_calls": 1,
+    "tools": [
+     "run_command"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 claim(s) cross-checked against this sub-agent's own tool trace (1 tool call(s)); all are backed by its own evidence. Limit: consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here.",
+   "status": "checked",
+   "supported": [
+    {
+     "claim": "All tests pass",
+     "kind": "test_result"
+    }
+   ],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "test-claim-with-failing-run",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [],
+    "test_runs": 1,
+    "tool_calls": 1,
+    "tools": [
+     "run_command"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"All tests pass\" \u2014 the test output recorded in this run reports failures; re-check: read the actual test output yourself.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "All tests pass",
+     "kind": "test_result",
+     "recheck": "read the actual test output yourself",
+     "why": "the test output recorded in this run reports failures"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "test-claim-count-mismatch",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [],
+    "test_runs": 1,
+    "tool_calls": 1,
+    "tools": [
+     "run_command"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 claim(s) cross-checked against this sub-agent's own tool trace (1 tool call(s)); all are backed by its own evidence. Limit: consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here.",
+   "status": "checked",
+   "supported": [
+    {
+     "claim": "30 tests passed",
+     "kind": "test_result"
+    }
+   ],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "hedged-claim",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] this report contains nothing that can be cross-checked against the sub-agent's trace \u2014 no claim was ruled on either way.",
+   "status": "no_claims",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "negated-claim",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"tests did not pass\" \u2014 no test-running tool call in this sub-agent's trace; re-check: run the tests yourself before relying on this.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "tests did not pass",
+     "kind": "test_result",
+     "recheck": "run the tests yourself before relying on this",
+     "why": "no test-running tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "completion-claim-no-write",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"I fixed the rounding bug in a.py\" \u2014 no file-writing tool call in this sub-agent's trace; re-check: diff the files before accepting the change.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "I fixed the rounding bug in a.py",
+     "kind": "completion",
+     "recheck": "diff the files before accepting the change",
+     "why": "no file-writing tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "completion-claim-with-write",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "write_file"
+    ],
+    "writes": 1
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 claim(s) cross-checked against this sub-agent's own tool trace (1 tool call(s)); all are backed by its own evidence. Limit: consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here.",
+   "status": "checked",
+   "supported": [
+    {
+     "claim": "I fixed the rounding bug in a.py",
+     "kind": "completion"
+    }
+   ],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "german-test-claim",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] this report contains nothing that can be cross-checked against the sub-agent's trace \u2014 no claim was ruled on either way.",
+   "status": "no_claims",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "german-completion-claim",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"Ich habe den Fehler behoben\" \u2014 no file-writing tool call in this sub-agent's trace; re-check: diff the files before accepting the change.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "Ich habe den Fehler behoben",
+     "kind": "completion",
+     "recheck": "diff the files before accepting the change",
+     "why": "no file-writing tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "citation-of-unread-file",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"src/other.py:42\" \u2014 this sub-agent never read or wrote that file and it does not resolve as a file; re-check: open src/other.py yourself.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "src/other.py:42",
+     "kind": "file_reference",
+     "recheck": "open src/other.py yourself",
+     "why": "this sub-agent never read or wrote that file and it does not resolve as a file"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "citation-of-read-file",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] this report contains nothing that can be cross-checked against the sub-agent's trace \u2014 no claim was ruled on either way.",
+   "status": "no_claims",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "path-only-typed-not-read",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] this report contains nothing that can be cross-checked against the sub-agent's trace \u2014 no claim was ruled on either way.",
+   "status": "no_claims",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "long-report-truncation",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"All tests pass\" \u2014 no test-running tool call in this sub-agent's trace; re-check: run the tests yourself before relying on this.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "All tests pass",
+     "kind": "test_result",
+     "recheck": "run the tests yourself before relying on this",
+     "why": "no test-running tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "many-claims-capped",
+  "result": {
+   "claims_checked": 1,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "[subagent-verify] 1 of 1 claim(s) in this report are NOT backed by this sub-agent's own tool trace \u2014 do not pass them on unverified: (1) \"All tests pass\" \u2014 no test-running tool call in this sub-agent's trace; re-check: run the tests yourself before relying on this.",
+   "status": "checked",
+   "supported": [],
+   "unsupported": [
+    {
+     "claim": "All tests pass",
+     "kind": "test_result",
+     "recheck": "run the tests yourself before relying on this",
+     "why": "no test-running tool call in this sub-agent's trace"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "report",
+  "name": "non-dict-ish-payload",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [],
+    "test_runs": 0,
+    "tool_calls": 0,
+    "tools": [],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "",
+   "status": "no_report",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "report",
+  "name": "structured-output-only",
+  "result": {
+   "claims_checked": 0,
+   "evidence": {
+    "files_touched": [
+     "a.py"
+    ],
+    "test_runs": 0,
+    "tool_calls": 1,
+    "tools": [
+     "read_file"
+    ],
+    "writes": 0
+   },
+   "limits": "consistency check only: it compares the report against this run's own tool trace, never against reality \u2014 a false conclusion drawn from real tool calls is not detectable here",
+   "notice": "",
+   "status": "no_report",
+   "supported": [],
+   "unsupported": []
+  }
+ },
+ {
+  "kind": "review",
+  "name": "review-good-finding",
+  "result": {
+   "counts": {
+    "by_severity": {
+     "high": 1
+    },
+    "dropped": 0,
+    "kept": 1
+   },
+   "dropped": [],
+   "findings": [
+    {
+     "failure_scenario": "wrong answer",
+     "file": "pkg/m.py",
+     "line": 2,
+     "severity": "high",
+     "source_line": "return 1",
+     "verification": "verified",
+     "what": "off by one"
+    }
+   ],
+   "status": "ok"
+  }
+ },
+ {
+  "kind": "review",
+  "name": "review-line-past-eof",
+  "result": {
+   "counts": {
+    "by_severity": {},
+    "dropped": 1,
+    "kept": 0
+   },
+   "dropped": [
+    {
+     "finding": {
+      "failure_scenario": "wrong answer",
+      "file": "pkg/m.py",
+      "line": 99,
+      "severity": "high",
+      "verified": true,
+      "what": "off by one"
+     },
+     "index": 0,
+     "reason": "pkg/m.py:99 is past the end of the file (2 lines)"
+    }
+   ],
+   "findings": [],
+   "notice": "[review-findings] 1 finding(s) withheld: they could not be verified against the workspace and are not reported. Ask the reviewer to check them again if they matter.",
+   "status": "all_withheld"
+  }
+ },
+ {
+  "kind": "review",
+  "name": "review-missing-file",
+  "result": {
+   "counts": {
+    "by_severity": {},
+    "dropped": 1,
+    "kept": 0
+   },
+   "dropped": [
+    {
+     "finding": {
+      "failure_scenario": "wrong answer",
+      "file": "pkg/nope.py",
+      "line": 1,
+      "severity": "high",
+      "verified": true,
+      "what": "off by one"
+     },
+     "index": 0,
+     "reason": "pkg/nope.py does not exist"
+    }
+   ],
+   "findings": [],
+   "notice": "[review-findings] 1 finding(s) withheld: they could not be verified against the workspace and are not reported. Ask the reviewer to check them again if they matter.",
+   "status": "all_withheld"
+  }
+ },
+ {
+  "kind": "review",
+  "name": "review-outside-workspace",
+  "result": {
+   "counts": {
+    "by_severity": {},
+    "dropped": 1,
+    "kept": 0
+   },
+   "dropped": [
+    {
+     "finding": {
+      "failure_scenario": "wrong answer",
+      "file": "../escape.py",
+      "line": 1,
+      "severity": "high",
+      "verified": true,
+      "what": "off by one"
+     },
+     "index": 0,
+     "reason": "../escape.py is outside the workspace"
+    }
+   ],
+   "findings": [],
+   "notice": "[review-findings] 1 finding(s) withheld: they could not be verified against the workspace and are not reported. Ask the reviewer to check them again if they matter.",
+   "status": "all_withheld"
+  }
+ },
+ {
+  "kind": "review",
+  "name": "review-unverified-finding",
+  "result": {
+   "counts": {
+    "by_severity": {},
+    "dropped": 1,
+    "kept": 0
+   },
+   "dropped": [
+    {
+     "finding": {
+      "failure_scenario": "wrong answer",
+      "file": "pkg/m.py",
+      "line": 2,
+      "severity": "high",
+      "verified": false,
+      "what": "off by one"
+     },
+     "index": 0,
+     "reason": "the reviewer did not verify it"
+    }
+   ],
+   "findings": [],
+   "notice": "[review-findings] 1 finding(s) withheld: they could not be verified against the workspace and are not reported. Ask the reviewer to check them again if they matter.",
+   "status": "all_withheld"
+  }
+ }
+]

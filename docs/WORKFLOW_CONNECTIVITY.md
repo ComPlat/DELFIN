@@ -13,7 +13,7 @@ step before it, and where its result goes. It is generated from the code
 so it cannot drift: a renamed entry point or an unlisted template key
 fails the test named above.
 
-`delfin/define.TEMPLATE` writes **173 keys**. All of them are
+`delfin/define.TEMPLATE` writes **141 keys**. All of them are
 central: the last table lists every one with the modules that read it.
 
 ## 1. Modules a CONTROL file switches on
@@ -89,31 +89,24 @@ would miss it, which is how two of these were once reported as unused.
 
 | Key | Read as | Modules that read it |
 |---|---|---|
-| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+36 more) |
-| `NAME` | own name | `delfin/agent/hooks.py`, `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_report.py` (+7 more) |
+| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+37 more) |
+| `NAME` | own name | `delfin/agent/hooks.py`, `delfin/agent/workflow_builder.py`, `delfin/chemdarwin/cli.py`, `delfin/cli.py` (+8 more) |
 | `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+20 more) |
-| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+116 more) |
-| `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+17 more) |
-| `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+66 more) |
-| `XTB_SOLVATOR` | own name | `delfin/cli.py`, `delfin/cli_recalc.py`, `delfin/recalc_control.py`, `delfin/workflows/engine/occupier.py` (+2 more) |
-| `number_explicit_solv_molecules` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
+| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+119 more) |
+| `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+18 more) |
+| `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+68 more) |
+| `PRESET` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/pipeline.py` |
 | `smiles_converter` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+11 more) |
-| `xTB_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py` (+9 more) |
-| `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
+| `SELECTION` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/constructor_funnel.py` (+2 more) |
+| `SELECTION_SCOPE` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/workflows/selection.py` |
+| `SELECTION_TOP_K` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/selection.py` |
+| `SELECTION_CONFORMERS_PER_ISOMER` | own name | `delfin/common/control_validator.py`, `delfin/workflows/selection.py` |
+| `GUPPY_METHOD` | own name | `delfin/common/control_validator.py`, `delfin/config.py` |
+| `GUPPY_OPT` | own name | `delfin/common/control_validator.py`, `delfin/config.py` |
+| `GUPPY_KEEP` | own name | `delfin/common/control_validator.py` |
 | `global_optimizer` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+8 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `global_opt_mlip_model` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/recalc_control.py`, `delfin/workflow_connectivity.py` (+2 more) |
-| `global_opt_time_limit` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/gpu_stage.py` |
-| `multiplicity_global_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py` (+10 more) |
-| `IMAG` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_imag.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+10 more) |
-| `IMAG_scope` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_imag.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+4 more) |
-| `IMAG_option` | own name | `delfin/common/control_validator.py`, `delfin/tools/workflows.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/engine/occupier.py` |
-| `allow_imaginary_freq` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_imag.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+5 more) |
-| `IMAG_sp_energy_window` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py`, `delfin/tools/workflows.py` (+1 more) |
-| `IMAG_optimize_candidates` | own name | `delfin/imag.py`, `delfin/workflow_connectivity.py` |
-| `IMAG_max_rounds` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py` (+3 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+108 more) |
-| `calc_initial` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+8 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+112 more) |
 | `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
@@ -144,60 +137,60 @@ would miss it, which is how two of these were once reported as unused.
 | `clean_quality_improvement` | own name | `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/reporting/occupier_selection.py` |
 | `clean_quality_good` | own name | `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/reporting/occupier_selection.py` |
 | `maxiter_occupier` | own name | `delfin/cli.py`, `delfin/common/control_validator.py`, `delfin/occupier.py`, `delfin/tools/occupier_opi.py` |
-| `geom_opt_OCCUPIER` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier.py`, `delfin/reporting/occupier_reports.py` (+3 more) |
+| `geom_opt_OCCUPIER` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_orca_names.py`, `delfin/common/control_validator.py`, `delfin/occupier.py` (+4 more) |
 | `pass_wavefunction` | own name | `delfin/common/control_validator.py`, `delfin/occupier.py`, `delfin/occupier_flat_extraction.py`, `delfin/tools/adapters/occupier_opi.py` (+1 more) |
 | `approximate_spin_projection_APMethod` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/occupier.py` (+2 more) |
 | `even_seq` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+4 more) |
 | `odd_seq` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+4 more) |
 | `keyword:basename` | own name | **none by name** — see the note below |
 | `additions:basename` | own name | **none by name** — see the note below |
-| `calc_prop_of_interest` | own name | `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+3 more) |
+| `calc_prop_of_interest` | own name | `delfin/common/control_advisory_keys.py`, `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+4 more) |
 | `properties_of_interest` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+5 more) |
 | `reorganisation_energy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
-| `ESD_modul` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+8 more) |
-| `ESD_modus` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py` (+7 more) |
+| `ESD_modul` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py` (+9 more) |
+| `ESD_modus` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+8 more) |
 | `ESD_T1_opt` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_input_generator.py`, `delfin/tools/workflows.py` (+1 more) |
-| `ESD_frequency` | own name | `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/esd_opi.py`, `delfin/workflow_connectivity.py` |
-| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py`, `delfin/agent/office.py` (+20 more) |
+| `ESD_frequency` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/esd_opi.py` (+1 more) |
+| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py`, `delfin/agent/office.py` (+21 more) |
 | `ISCs` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `ICs` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `emission_rates` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_help.py` (+5 more) |
-| `phosp_IROOT` | own name | `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
-| `phosp_keywords` | own name | `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
-| `fluor_keywords` | own name | `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
-| `TROOTSSL` | own name | `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/esd_results.py`, `delfin/recalc_control.py` (+1 more) |
-| `addition_S0` | own name | `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
-| `DOHT` | own name | `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
-| `ESD_LINES` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `ESD_LINEW` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `ESD_INLINEW` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `ESD_NPOINTS` | own name | `delfin/esd_input_generator.py` |
-| `ESD_MAXTIME` | own name | `delfin/esd_input_generator.py` |
-| `hybrid1_geom_MaxIter` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `elprop_Dipole` | own name | `delfin/esd_input_generator.py` |
-| `elprop_Quadrupole` | own name | `delfin/esd_input_generator.py` |
-| `elprop_Hyperpol` | own name | `delfin/esd_input_generator.py` |
-| `elprop_Polar` | own name | `delfin/esd_input_generator.py` |
-| `elprop_PolarVelocity` | own name | `delfin/esd_input_generator.py` |
-| `elprop_PolarDipQuad` | own name | `delfin/esd_input_generator.py` |
-| `elprop_PolarQuadQuad` | own name | `delfin/esd_input_generator.py` |
-| `deltaSCF_DOMOM` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_PMOM` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_keepinitialref` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `phosp_IROOT` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
+| `phosp_keywords` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/control_orca_names.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+1 more) |
+| `fluor_keywords` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/control_orca_names.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+1 more) |
+| `TROOTSSL` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/esd_results.py` (+2 more) |
+| `addition_S0` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/control_orca_names.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+1 more) |
+| `DOHT` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/tools/esd_opi.py` |
+| `ESD_LINES` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `ESD_LINEW` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `ESD_INLINEW` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `ESD_NPOINTS` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `ESD_MAXTIME` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `hybrid1_geom_MaxIter` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `elprop_Dipole` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_Quadrupole` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_Hyperpol` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_Polar` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_PolarVelocity` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_PolarDipQuad` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `elprop_PolarQuadQuad` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` |
+| `deltaSCF_DOMOM` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_PMOM` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_keepinitialref` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
 | `deltaSCF_SOSCFHESSUP` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_keywords` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_maxiter` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_SOSCFConvFactor` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
-| `deltaSCF_SOSCFMaxStep` | own name | `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_keywords` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/control_orca_names.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_maxiter` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_SOSCFConvFactor` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
+| `deltaSCF_SOSCFMaxStep` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/tools/esd_opi.py` |
 | `TDDFT_nroots` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py` (+5 more) |
 | `TDDFT_maxdim` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py`, `delfin/common/tddft_settings.py` (+1 more) |
 | `TDDFT_maxiter` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py`, `delfin/common/tddft_settings.py` (+2 more) |
 | `TDDFT_TDA` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py` (+5 more) |
 | `TDDFT_followiroot` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py`, `delfin/common/tddft_settings.py` (+2 more) |
 | `TDDFT_SOC` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/orca_input.py`, `delfin/common/tddft_settings.py` (+3 more) |
-| `TDDFT_additions` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/tddft_settings.py`, `delfin/config.py` (+1 more) |
-| `functional` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/generate_fact_tasks.py` (+55 more) |
-| `disp_corr` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+15 more) |
+| `TDDFT_additions` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_orca_names.py`, `delfin/common/control_validator.py`, `delfin/common/tddft_settings.py` (+2 more) |
+| `functional` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/generate_fact_tasks.py` (+57 more) |
+| `disp_corr` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+16 more) |
 | `ri_jkx` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+12 more) |
 | `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/common/control_allowed_values.py` (+13 more) |
 | `aux_jk` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_allowed_values.py` (+4 more) |
@@ -206,55 +199,30 @@ would miss it, which is how two of these were once reported as unused.
 | `main_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/lookup/providers.py`, `delfin/doc_server/calc_indexer.py` (+1 more) |
 | `metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py`, `delfin/co2/CO2_Coordinator6.py` (+23 more) |
 | `metal_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/reporting/occupier_reports.py` (+1 more) |
-| `first_coordination_sphere_metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/esd_input_generator.py` (+4 more) |
-| `first_coordination_sphere_scale` | own name | `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/esd_input_generator.py`, `delfin/occupier.py` (+3 more) |
-| `geom_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+9 more) |
+| `first_coordination_sphere_metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py` (+5 more) |
+| `first_coordination_sphere_scale` | own name | `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` (+4 more) |
+| `geom_opt` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_orca_names.py` (+10 more) |
 | `freq_type` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py` (+4 more) |
 | `initial_guess` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+6 more) |
-| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+21 more) |
-| `maxiter` | own name | `delfin/agent/generate_fact_tasks.py`, `delfin/agent/job_fix.py`, `delfin/casscf_active_space.py`, `delfin/cli.py` (+17 more) |
-| `qmmm_option` | own name | `delfin/occupier.py`, `delfin/tools/occupier_opi.py`, `delfin/xyz_io.py` |
-| `print_MOs` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
-| `print_Loewdin_population_analysis` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
+| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+22 more) |
+| `maxiter` | own name | `delfin/agent/generate_fact_tasks.py`, `delfin/agent/job_fix.py`, `delfin/casscf_active_space.py`, `delfin/cli.py` (+18 more) |
+| `qmmm_option` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/control_orca_names.py`, `delfin/occupier.py`, `delfin/tools/occupier_opi.py` (+1 more) |
+| `print_MOs` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
+| `print_Loewdin_population_analysis` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
 | `PAL` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_holdout_glue.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+41 more) |
 | `maxcore` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_budget.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+68 more) |
-| `parallel_workflows` | own name | `delfin/cli.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py`, `delfin/occupier.py` (+7 more) |
-| `pal_jobs` | own name | `delfin/cli.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py`, `delfin/occupier.py` (+7 more) |
+| `parallel_workflows` | own name | `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py` (+8 more) |
+| `pal_jobs` | own name | `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py` (+8 more) |
 | `orca_parallel_strategy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier.py`, `delfin/recalc_control.py` |
-| `enable_job_timeouts` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `job_timeout_hours` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `opt_timeout_hours` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `frequency_timeout_hours` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `sp_timeout_hours` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `enable_auto_recovery` | own name | `delfin/occupier_flat_extraction.py`, `delfin/orca.py`, `delfin/recalc_control.py`, `delfin/tools/adapters/orca.py` |
-| `max_recovery_attempts` | own name | `delfin/orca.py`, `delfin/recalc_control.py` |
-| `enable_adaptive_parallelism` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `enable_performance_metrics` | own name | `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
-| `MANTA_QUALITY` | own name | `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_SEEDS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_NUM_CONFS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_CONSTRUCTION` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_MAX_ISOMERS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflows/pipeline.py` |
-| `MANTA_BINDING_MODES` | own name | `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_HAPTO` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_UFF` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_DETERMINISTIC` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_ENV` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_CLEAN_GATE` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_TOPOLOGY_GATE` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_DEDUP` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_SCREEN` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_SCREEN_ABOVE` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_SCREEN_KEEP` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_OPT` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py`, `delfin/workflows/pipeline.py` |
-| `MANTA_OPT_METHOD` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_MULTIPLICITIES` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_REFINE` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_REFINE_TOPK` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_RMSD_CUTOFF` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py`, `delfin/workflows/pipeline.py` |
-| `MANTA_ENERGY_WINDOW` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py`, `delfin/workflows/pipeline.py` |
-| `MANTA_PARALLEL_JOBS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `MANTA_TIME_BUDGET` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
+| `enable_job_timeouts` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `job_timeout_hours` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `opt_timeout_hours` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `frequency_timeout_hours` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `sp_timeout_hours` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `enable_auto_recovery` | own name | `delfin/common/control_advisory_keys.py`, `delfin/occupier_flat_extraction.py`, `delfin/orca.py`, `delfin/recalc_control.py` (+1 more) |
+| `max_recovery_attempts` | own name | `delfin/common/control_advisory_keys.py`, `delfin/orca.py`, `delfin/recalc_control.py` |
+| `enable_adaptive_parallelism` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
+| `enable_performance_metrics` | own name | `delfin/common/control_advisory_keys.py`, `delfin/recalc_control.py`, `delfin/workflows/scheduling/pool.py` |
 | `thermodynamics` | read as `stability_constant` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
 | `thermodynamics_mode` | read as `stability_constant_mode` (alias) | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/stability_constant.py` (+2 more) |
 | `thermodynamics_reaction` | read as `stability_reaction` (alias) | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/stability_constant.py` (+1 more) |

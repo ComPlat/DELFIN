@@ -1,7 +1,7 @@
 ---
 name: web-cross-check
 description: Before reporting a research result, cross-check it against a second independent source and record any conflict.
-domains: research
+domains: general
 ---
 # Web: cross-check
 

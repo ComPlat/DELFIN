@@ -41,8 +41,10 @@ from pathlib import Path
 _DET = os.path.dirname(os.path.abspath(__file__))
 
 import warnings  # noqa: E402
-warnings.filterwarnings("ignore")
+# no process-wide warnings filter: run_full silences the battery's numeric
+# warnings while it runs (catch_warnings), nothing else
 
+from delfin.crystaltables import TableOverrideError, check_overrides, table  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # shared helpers
@@ -101,6 +103,9 @@ def adapt_geometry_faults(syms, P, smiles=None):
         return []
 
 
+from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+
+
 def adapt_hapto_integrity(syms, P, smiles=None):
     """hapto_* — eta^n-ring (Cp/arene/allyl/cod) INTEGRITY: slip, decoordination,
     ring C-H crush, C-C irregularity, non-planarity, exocyclic clash.  NEW type
@@ -116,6 +121,9 @@ def adapt_hapto_integrity(syms, P, smiles=None):
             where = f"{msym}{m}-ring[" + ",".join(str(i) for i in idxs[:6]) + "]"
             ring_m = list(idxs) + ([m] if m is not None else [])
             for fl in ring.get("flags", []):
+                if fl == "decoordinated" and smiles and _FA2.fa2_on() and \
+                        _FA2.fa2_never_bound_group(syms, np.asarray(P, float), smiles, idxs):
+                    continue    # WEDDELL2_FALSEALARM2: the SMILES bonds no carbon of this group to a metal
                 if fl == "decoordinated":
                     out.append({"type": "hapto_decoord", "where": where,
                                 "detail": f"eta-ring centroid {ring.get('centroid_dist')}A from {msym} (>2.5)",
@@ -350,7 +358,7 @@ def adapt_ligand_specific(syms, P, smiles=None):
                         "where": f"NHC carbene atom {r.get('carbene_idx')} ({r['flag']})",
                         "detail": f"{r['flag']} (N-C-N {r.get('n_c_n_angle')}deg, ring_oop {r.get('ring_oop_max')}A)",
                         "severity": 2.0, "atoms": ([r.get("carbene_idx")] if r.get("carbene_idx") is not None else []) + list(r.get("n_indices", []))})
-        lo, hi = 0.98, 1.30   # terminal M-CO floor -> clean p0.1 (was 1.05; libration-shortened C-O reach ~1.05)
+        lo, hi = _M_CO_BAND
         for r in rec.get("carbonyl", []):
             co = r.get("c_o_bond")
             # A real carbonyl C=O is ~1.15-1.30 (metal C#O ~1.13).  A C-O >= 1.36 is
@@ -525,10 +533,28 @@ def adapt_aromaticity(syms, P, smiles=None):
 #   aromatic_C 28.7 / aromatic_N 27.5 -> 31 ; vinyl_C 31.9 -> 34 ; generic_sp2_C 31.2 -> 33 ;
 #   generic_sp2_N 25.6 -> 28 ; amide_N 19.3 -> 22 ; imine_N 18.0 -> 21 ; iminium_C 16.8 / carbonyl_C
 #   16.3 -> 20 ; generic_sp2_O 10.2 -> 14 ; default 24.
-_PYR_CTX_THR = {"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
-                "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0}
-_PYR_AROM_THR = 31.0
-_PYR_DEFAULT = 24.0
+_M_CO_BAND = table("full_verdict._M_CO_BAND", default=(0.98, 1.30),
+                   generator={"cod": "delfin.weddell.detectors.full_verdict",
+                              "csd": None},
+                   source="CSD-legacy",
+                   what="terminal M-CO floor band, clean p0.1 (full_verdict carbonyl)")
+_PYR_CTX_THR = table("full_verdict._PYR_CTX_THR",
+                     default={"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
+                     "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0},
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="per-context clean Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_AROM_THR = table("full_verdict._PYR_AROM_THR", default=31.0,
+                      generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                 "csd": None},
+                      source="CSD-legacy",
+                      what="aromatic C/N Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_DEFAULT = table("full_verdict._PYR_DEFAULT", default=24.0,
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="default Walsh ceiling (full_verdict pyramidalisation)")
 # ENVIRONMENT-aware p99.9 ceilings from the FULL 307k clean CCDC (user 2026-07-15 "build the p99.9
 # environment table").  Keyed by the atom's topological environment signature -> the eye fires when an sp2
 # centre exceeds its ENVIRONMENT's ceiling, on a BUILD defect OR a defective/disordered crystal
@@ -2041,12 +2067,18 @@ def _smiles_flat_rings(syms, P, smiles):
         if m is None:
             return None
         heavy = [i for i in range(len(syms)) if syms[i] != "H"]
-        if m.GetNumAtoms() != len(heavy):
-            return None
-        mapping = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
-        if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms()):
-            return None
-        if SG._identity_map_fidelity(m, np.asarray(P, float), mapping) < SG._ID_MAP_MIN_FIDELITY:
+        _fa2 = _FA2.fa2_on()
+        mapping = None
+        if m.GetNumAtoms() == len(heavy):
+            mapping = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
+            if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms()) or \
+                    SG._identity_map_fidelity(m, np.asarray(P, float), mapping) < SG._ID_MAP_MIN_FIDELITY:
+                mapping = None
+        if mapping is None and _fa2:
+            # WEDDELL2_FALSEALARM2: the SMILES decides which rings are flat on ANY atom order (crystals,
+            # metal-first builds), through the shared structure mapping instead of the degree heuristic.
+            mapping = _FA2.fa2_ring_map(syms, np.asarray(P, float), smiles, m)
+        if mapping is None:
             return None
         dbl = set()
         for b in m.GetBonds():
@@ -2061,7 +2093,10 @@ def _smiles_flat_rings(syms, P, smiles):
                 continue
             if all(sum(1 for r2 in m.GetRingInfo().AtomRings() if i in r2) >= 3 for i in ring):
                 continue                                  # fused cage (fullerene, bowl): curvature is the chemistry
-            if all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring):
+            if _fa2 and (any(i not in mapping for i in ring) or _FA2.fa2_partial_hapto(m, ring)):
+                continue                                  # unmapped, or folded by partial eta coordination
+            if (_FA2.fa2_ring_is_flat(m, ring, dbl) if _fa2 else
+                    all(m.GetAtomWithIdx(i).GetIsAromatic() for i in ring) or all(i in dbl for i in ring)):
                 out.append([mapping[i] for i in ring])
         return out
     except Exception:
@@ -2072,11 +2107,17 @@ def core_anomalies(syms, P, top=80, smiles=None):
     """Read the CORE reference-free anomalies WITHOUT recomputing / changing the score."""
     import re
     from delfin.weddell.detectors import whole_system_anomaly as W
-    r = W.whole_system_realism(syms, P, top=top, arom_rings=_smiles_flat_rings(syms, P, smiles))
+    _flat = _smiles_flat_rings(syms, P, smiles)
+    _kinds = None
+    if _flat is None and smiles and _FA2.fa2_on() and os.environ.get("DELFIN_EYE_CORE_CHEM", "0") == "1":
+        _kinds = _FA2.fa2_flat_ring_kinds(smiles)      # unmappable frame: at least the KINDS of flat ring
+    r = W.whole_system_realism(syms, P, top=top, arom_rings=_flat, flat_ring_kinds=_kinds)
     out = []
     for a in r.get("worst_anomalies", []):
         t = a.get("type", "")
         idx = [int(n) for _, n in re.findall(r"([A-Z][a-z]?)(\d+)", a.get("where", "") or "")]
+        if t == "termgroup" and len(idx) == 2 and _FA2.fa2_on():
+            idx = idx[1:]                 # where = "<element><member count>-<centre>": the count is no atom
         base = _CORE_SEV.get(t, 2.0)
         if t == "bond" and "COLLAPSED" in (a.get("detail", "") or ""):
             base = 6.0
@@ -2090,7 +2131,14 @@ def _dedup(findings):
     (1) exact atom-set equality -> one entry (union of sources+types, max severity).
     (2) a 2-atom proximity/collapse finding is absorbed into any kept finding whose
         atom-set is a superset AND that is itself a proximity/collapse finding.
-    Structure-level findings (no atoms) are deduped by (type, where)."""
+    Structure-level findings (no atoms) are deduped by (type, where).
+    Behind WEDDELL2_EXPLAIN=1 the emitting detector's numeric fields
+    (build/expected/delta/band_lo/band_hi) survive the merge so the explain
+    hook in compact_record can read them; additive keys only -> with the
+    switch off the merged record is byte-identical."""
+    explain_on = os.environ.get("WEDDELL2_EXPLAIN", "").strip() in ("1", "true", "TRUE", "yes")
+    _NUM = ("build", "expected", "delta", "band_lo", "band_hi") if explain_on else ()
+
     def _fam(t):
         return t.startswith(_PROX_FAMILY) or t in ("core_" + x for x in _CORE_PROX) \
             or any(t == "core_" + x for x in _CORE_PROX)
@@ -2101,9 +2149,14 @@ def _dedup(findings):
         atoms = _norm_atoms(f.get("atoms"))
         key = tuple(atoms) if atoms else ("S", f.get("type"), f.get("where"))
         if key not in exact:
-            exact[key] = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
-                          "severity": float(f.get("severity", 1.0)), "atoms": atoms,
-                          "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            e = {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+                 "severity": float(f.get("severity", 1.0)), "atoms": atoms,
+                 "sources": [f.get("source", f["type"])], "types": [f["type"]]}
+            if explain_on:
+                for k in _NUM:
+                    if f.get(k) is not None:
+                        e[k] = f.get(k)
+            exact[key] = e
             order.append(key)
         else:
             e = exact[key]
@@ -2147,6 +2200,17 @@ def run_full(syms, P, smiles=None, include_core=True):
       {type, where, detail, severity, atoms, sources[], types[], n_detectors_agree}.
     n_hard: findings whose max severity comes from a 'hard'/'topology'/'core' source
       (the silent-on-clean tiers) -> the number calibrated to ~0 on clean CCDC."""
+    # an installed embedded override is read first: a malformed one raises
+    # (slot + file) instead of the adapters below swallowing it as "no finding"
+    check_overrides()
+    # the battery's numeric warnings stay quiet, but only while it runs (not
+    # process-wide: a re-registered crystal table must still warn)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _run_full_battery(syms, P, smiles, include_core)
+
+
+def _run_full_battery(syms, P, smiles, include_core):
     findings = []
     per_det = {}
     score = None
@@ -2157,6 +2221,8 @@ def run_full(syms, P, smiles=None, include_core=True):
     for key, fn, tier, _types, _note in _REGISTRY:
         try:
             res = fn(syms, P, smiles)
+        except TableOverrideError:
+            raise
         except Exception:
             res = []
         for a in res:

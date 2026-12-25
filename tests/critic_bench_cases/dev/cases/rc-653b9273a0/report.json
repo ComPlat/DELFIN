@@ -1,0 +1,20 @@
+{
+ "claims": [
+  {
+   "quantity": "total_energy",
+   "unit": "eV",
+   "value": -15805.57
+  },
+  {
+   "quantity": "homo_lumo_gap",
+   "unit": "kcal/mol",
+   "value": 93.93
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "xtb",
+ "text": "Result report: xtb calculation. xtb total energy: -15805.57 eV. HOMO-LUMO gap: 93.93 kcal/mol. The run terminated normally."
+}

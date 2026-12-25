@@ -100,7 +100,8 @@ The names that make a module stateful, with the write that proves it (first one 
 
 - `delfin/agent/api_client.py`: `stream_message` (3487 L), `_run_permission_gate` (1340 L), `_dispatch` (560 L), `_execute_bash` (465 L), `_classifier_second_opinion` (427 L)
 - `delfin/agent/engine.py`: `stream_response` (1793 L), `__init__` (359 L), `_compact_history` (308 L)
-- `delfin/agent/cli.py`: `build_parser` (1947 L), `cmd_bench` (391 L), `_run_once` (364 L)
+- `delfin/agent/cli.py`: `build_parser` (1947 L), `_run_once` (364 L)
+- `delfin/agent/cli_bench.py`: `cmd_bench` (391 L)
 - `delfin/agent/repl.py`: `read_boxed` (463 L)
 - `delfin/agent/subagents.py`: `run_subagent` (717 L)
 

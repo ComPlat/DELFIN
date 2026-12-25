@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "eV",
+   "value": -2733.0412
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "kcal/mol",
+   "value": -2732.769
+  },
+  {
+   "quantity": "charge",
+   "value": 0
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 1
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "minimum"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Result report: ORCA calculation (wB97X-D4 def2-SVP Opt Freq TightSCF). Electronic energy (final): -2733.0412 eV. Gibbs free energy (298.15 K): -2732.769 kcal/mol. Charge 0, spin multiplicity 1. The SCF and the geometry optimisation converged. All vibrational frequencies are real: the structure is a minimum. The run terminated normally."
+}

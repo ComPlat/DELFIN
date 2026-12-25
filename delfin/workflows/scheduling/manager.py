@@ -222,9 +222,13 @@ class GlobalJobManager:
         self._signal_handler_installed: bool = False
         self._sigterm_handler_installed: bool = False
         self._previous_sigint_handler: Optional[Callable] = None
+        self._previous_sigterm_handler: Optional[Callable] = None
         self._previous_wakeup_fd: Optional[int] = None
         self._wakeup_fd: Optional[int] = None
         self._shutdown_requested = threading.Event()
+        # Set by reset() and never cleared: this instance is no longer the
+        # process's manager. Not _shutdown_requested, which shutdown() clears.
+        self._retired = threading.Event()
         self._stdin_monitor_started = False
         self._sig_watchdog_started = False
         self._tracked_lock = threading.RLock()
@@ -482,13 +486,34 @@ class GlobalJobManager:
     def reset(cls) -> None:
         """Reset the singleton instance (mainly for testing).
 
+        The instance's pool is shut down, its SIGINT watchdog ends, and the
+        SIGINT/SIGTERM handlers it replaced are put back.
+
         WARNING: This should only be used in tests or when reinitializing
         the entire application.
         """
         with cls._lock:
-            if cls._instance is not None and cls._instance.pool is not None:
-                cls._instance.pool.shutdown()
-            cls._instance = None
+            instance, cls._instance = cls._instance, None
+        if instance is None or not instance._initialized:
+            return  # made by __new__ alone: __init__ set nothing up
+        instance._retired.set()
+        instance._restore_signal_handlers()
+        if instance.pool is not None:
+            instance.pool.shutdown()
+
+    def _restore_signal_handlers(self) -> None:
+        """Put back the handlers this instance replaced, where still its own."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for signum, own, previous in (
+            (signal.SIGINT, self._handle_sigint, self._previous_sigint_handler),
+            (signal.SIGTERM, self._handle_sigterm, self._previous_sigterm_handler),
+        ):
+            if signal.getsignal(signum) == own:
+                # None: the previous handler was not installed from Python.
+                signal.signal(signum, signal.SIG_DFL if previous is None else previous)
+        self._signal_handler_installed = False
+        self._sigterm_handler_installed = False
 
     @staticmethod
     def _config_signature_value(config: Dict[str, Any]) -> Tuple[int, int, int, str]:
@@ -591,6 +616,7 @@ class GlobalJobManager:
         if threading.current_thread() is not threading.main_thread():
             return
         try:
+            self._previous_sigterm_handler = signal.getsignal(signal.SIGTERM)
             signal.signal(signal.SIGTERM, self._handle_sigterm)
             self._sigterm_handler_installed = True
             logger.info("Registered SIGTERM handler for tmux/screen Ctrl+C compatibility")
@@ -637,7 +663,9 @@ class GlobalJobManager:
                 logger.warning("stdin monitor: no attachable fd (stdin/tty) – Ctrl+C bytes may not be detected")
                 return
 
-            while True:
+            # Ends with the manager: reset() retires it, and a retired
+            # manager's monitor must not keep reading stdin for the next one.
+            while not manager_self._retired.is_set():
                 try:
                     rlist, _, _ = select.select(fds, [], [], 1.0)
                     if not rlist:
@@ -667,7 +695,7 @@ class GlobalJobManager:
                 except Exception:
                     pass
 
-        t = threading.Thread(target=_monitor, daemon=True)
+        t = threading.Thread(target=_monitor, name="delfin-stdin-monitor", daemon=True)
         t.start()
         self._stdin_monitor_started = True
 
@@ -717,7 +745,11 @@ class GlobalJobManager:
             import sys
             desired = manager_self._handle_sigint
             last_reported = None
-            while not manager_self._shutdown_requested.is_set():
+            # Waits on the event, not in time.sleep: reset() ends the thread at
+            # once, and code that replaces time.sleep cannot turn it into a
+            # busy loop.
+            while not (manager_self._shutdown_requested.is_set()
+                       or manager_self._retired.is_set()):
                 try:
                     current = signal.getsignal(signal.SIGINT)
                     if not _same_handler(current, desired):
@@ -738,16 +770,16 @@ class GlobalJobManager:
                                 sys.stderr.flush()
                             except Exception:
                                 pass
-                    time.sleep(1.0)
+                    manager_self._retired.wait(1.0)
                 except Exception:
                     logger.debug("Signal watchdog loop error", exc_info=True)
-                    time.sleep(2.0)
+                    manager_self._retired.wait(2.0)
 
         if os.environ.get("DELFIN_DISABLE_SIGINT_WATCHDOG"):
             logger.debug("DELFIN_DISABLE_SIGINT_WATCHDOG set – skipping SIGINT handler watchdog")
             return
 
-        t = threading.Thread(target=_watch, daemon=True)
+        t = threading.Thread(target=_watch, name="delfin-sigint-watchdog", daemon=True)
         t.start()
         self._sig_watchdog_started = True
 

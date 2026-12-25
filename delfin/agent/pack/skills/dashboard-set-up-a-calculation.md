@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Set up a calculation in the dashboard
 > From the person's chemistry request to a checked CONTROL, person confirms, submit.

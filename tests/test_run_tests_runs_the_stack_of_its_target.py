@@ -157,7 +157,7 @@ def _bash_double(monkeypatch, answer):
             return json.dumps(answer(arguments))
         return real(name, arguments, permissions)
 
-    monkeypatch.setattr(ex, "execute", fake)
+    monkeypatch.setitem(vars(ex), "execute", fake)
     return seen
 
 

@@ -65,58 +65,118 @@ def test_search_matches_alias_for_known_entry():
     assert hits
 
 
+def _synthetic_key_provider(n: int):
+    """A provider of ``n`` synthetic CONTROL-key entries."""
+    from delfin.dashboard.lookup import Entry
+
+    names = [f"synth_key_{i:05d}" for i in range(n)]
+    return lambda: [
+        Entry(kind="key", name=nm, summary=f"test entry {nm}",
+              details="synthetic help text for the performance probe",
+              where="test", source="tests")
+        for nm in names
+    ]
+
+
+def _best_of(repeats: int, fn) -> float:
+    """Shortest of ``repeats`` timed calls of ``fn``.
+
+    The minimum is the cost of the code itself: a neighbour on a shared
+    runner only ever adds time, and adds it to single calls.  The cyclic
+    garbage collector is off while a call is timed (as ``timeit`` does):
+    a pass over the heap the rest of the suite left behind is a cost of
+    that heap, not of the code measured.
+    """
+    import gc
+    import time
+
+    best = float("inf")
+    for _ in range(repeats):
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            t0 = time.perf_counter()
+            fn()
+            best = min(best, time.perf_counter() - t0)
+        finally:
+            if enabled:
+                gc.enable()
+    return best
+
+
 def test_search_stays_under_50ms_with_10k_entries():
     """Task 3's budget: < 50 ms per keystroke at 10,000 entries.
 
-    Registers a synthetic provider under a test-only kind, clears the
-    registry cache so the measurement covers a cold index build plus a
-    warm keystroke, and asserts both: build under 2 s (one-time) and a
-    warm query under 50 ms.
-    """
-    import time
+    The index build is a one-time cost (budget 2 s at 10,000 entries).
+    It is measured as a SLOPE, not as one wall-clock figure: the cold
+    build (``_index``) is timed at 1,000 and at 10,000 synthetic entries,
+    best of three each, and
 
+    * the growth must stay linear -- ten times the entries may cost at
+      most 30 times the time (a quadratic build costs about 100 times);
+    * the cost per added entry, extrapolated to 10,000 entries, must stay
+      under the 2 s budget.
+
+    The build is timed with the synthetic provider alone in the registry
+    (the real providers are put back before the keystroke check), so the
+    fixed cost of the real providers -- about 60 ms, larger than the whole
+    synthetic build at 1,000 entries -- cannot hide a quadratic term.
+
+    One wall-clock figure measured inside a long CI shard missed the 2 s
+    bound by a few tenths of a second although the build takes a few
+    milliseconds: it measured the collector and the runner, not the
+    build. Best-of-three timings and their ratio do not carry that noise.
+    """
     from delfin.dashboard.lookup import (
         _PROVIDERS,
-        Entry,
         _index,
         register_provider,
         search,
     )
 
-    # 10,000 synthetic entries registered under the real "key" kind (the
+    # Synthetic entries are registered under the real "key" kind (the
     # registry refuses unknown kinds by design -- the contract test
-    # guards that).  The real key provider is saved and restored so no
-    # other test sees the synthetic entries.
-    original = _PROVIDERS["key"]
-    names = [f"synth_key_{i:05d}" for i in range(10_000)]
-    register_provider("key", lambda: [
-        Entry(kind="key", name=n, summary=f"test entry {n}",
-              details="synthetic help text for the performance probe",
-              where="test", source="tests")
-        for n in names
-    ])
-    try:
-        t0 = time.perf_counter()
-        _index.cache_clear()
-        entries_by_kind("key")
-        build_s = time.perf_counter() - t0
-        assert build_s < 2.0, f"index build took {build_s:.2f}s"
+    # guards that).  The real registry is saved and restored so no other
+    # test sees the synthetic entries or misses a real provider.
+    saved = dict(_PROVIDERS)
 
-        # Warm keystroke: the cached path the widget hits per character.
+    def cold_build():
+        _index.cache_clear()
+        _index()
+
+    try:
+        _PROVIDERS.clear()
+        register_provider("key", _synthetic_key_provider(1_000))
+        small_s = _best_of(3, cold_build)
+        register_provider("key", _synthetic_key_provider(10_000))
+        large_s = _best_of(3, cold_build)
+        _PROVIDERS.update({k: v for k, v in saved.items() if k != "key"})
+        assert large_s < 30 * small_s, (
+            f"index build grows faster than linear: {small_s * 1000:.1f} ms "
+            f"at 1,000 entries, {large_s * 1000:.1f} ms at 10,000")
+        per_entry_s = max(large_s - small_s, 0.0) / 9_000
+        assert per_entry_s * 10_000 < 2.0, (
+            f"index build costs {per_entry_s * 1e6:.1f} us per entry, "
+            f"{per_entry_s * 10_000:.2f} s at 10,000 entries")
+
+        # Warm keystroke: the cached index the widget hits per character.
         # The 50 ms design budget is machine-dependent, so the assertion
         # uses a generous CI-safe ceiling and reports the measured figure;
-        # a median over several queries absorbs one GC pause.
+        # a median over several queries absorbs one GC pause.  The search
+        # cache is cleared so every query really scans the 10k index.
+        _index()
+        search.cache_clear()
         times = []
         for q in ("synth", "synth_key_09", "key_05", "zzz_no_match",
                   "synth_key_1", "key", "synthetic", "nope"):
-            t0 = time.perf_counter()
-            search(q)
-            times.append(time.perf_counter() - t0)
+            times.append(_best_of(1, lambda: search(q)))
         times.sort()
         median_ms = times[len(times) // 2] * 1000
         assert median_ms < 250, (
             f"median keystroke {median_ms:.1f} ms at 10k entries; "
             f"per-query ms: {[round(t*1000, 1) for t in times]}")
     finally:
-        register_provider("key", original)
+        _PROVIDERS.clear()
+        _PROVIDERS.update(saved)
         _index.cache_clear()
+        search.cache_clear()

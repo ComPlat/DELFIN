@@ -1,7 +1,7 @@
 ---
 name: web-primary-sources
 description: For a research claim, prefer and name the primary source; a secondary page restates, it does not prove.
-domains: research
+domains: general
 ---
 # Web: primary sources
 

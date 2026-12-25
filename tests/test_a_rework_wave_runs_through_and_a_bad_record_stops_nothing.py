@@ -1,4 +1,5 @@
-"""The tick's rework start runs a wave through every stage, on the operator's
+"""The tick stages the operator's rework wave; a person's approval starts it.
+The tick runs on the operator's
 repository, never while the swarm is stopped -- and no record, however
 malformed, stops the tick. Closing stays a person's act and posts its text.
 
@@ -97,35 +98,57 @@ def _events(run: str) -> list[dict]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
 
-def test_the_tick_starts_a_driven_wave_in_the_operators_repository(world):
-    """Fails if the started run is not driven with its stages on (no stage
-    after the arms would ever start), or if it is started anywhere but
-    ``agent.swarm.rework_repo``."""
+def test_the_tick_stages_a_wave_for_the_operators_repository(world):
+    """Fails if the tick STARTS the staged rework wave (it must not: the
+    person approves first), if the staged wave is not the composed one, or
+    if it is staged for a repository other than ``agent.swarm.rework_repo``.
+    The driving of the started wave (driven, stages, priority) is asserted
+    where the person's approval is in play, below."""
+    from delfin.agent.swarm import approval
     rec = _record(world, verdicts=["REWORK"])
-    out = guard._rework_wave_starts()
-    assert out and out[0].get("started") is True, out
+    out = guard._rework_wave_stagings()
+    assert out and out[0].get("staged") is True and out[0]["started"] is False, out
+    assert world["starts"] == [], "the tick started the wave itself"
+    run = rework._rework_run(rec["pr"])
+    staged = json.loads((wave.run_dir(run) / "staged.json").read_text())
+    assert staged["repo"] == str(world["repo"])
+    assert approval.hold_reason(run), "an unapproved staged run must be held"
+    # The person's own command, at a terminal, starts it and drives it.
+    approval.approve(run, tty=True)
+    started = rework.start_approved(run)
+    assert started["started"] is True
     assert world["starts"][0]["repo"] == str(world["repo"])
-    st = wave.load_state(rework._rework_run(rec["pr"]))
+    st = wave.load_state(run)
     assert st["driven"] is True and st["stages"] is True
     assert st["priority"] == rework.priority_for(rec)
 
 
-def test_a_stopped_swarm_starts_no_rework_wave(world):
-    """Fails if a rework wave starts while EMERGENCY_STOPPED is set -- from
-    the tick or from the person's verb."""
+def test_a_stopped_swarm_starts_no_rework_wave(world, monkeypatch, capsys):
+    """Fails if a rework wave starts while EMERGENCY_STOPPED is set -- even
+    through the person's approve verb at a terminal (staging is inert, so it
+    may still happen; starting may not)."""
+    import sys
     _record(world, verdicts=["REWORK"])
+    guard._rework_wave_stagings()
     guard._flag().write_text("stopped\n")
-    out = guard._rework_wave_starts()
-    assert world["starts"] == [] and "EMERGENCY_STOPPED" in out[0]["error"]
-    rc = cli.main(["swarm", "wave", "rework", str(_RECORD["pr"]),
+
+    class _TTY:
+        @staticmethod
+        def isatty():
+            return True
+
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    rc = cli.main(["swarm", "wave", "approve", str(_RECORD["pr"]),
                    "--repo", str(world["repo"])])
+    out = capsys.readouterr().out
     assert rc != 0 and world["starts"] == []
+    assert "EMERGENCY_STOPPED" in out, out
 
 
 def test_no_operator_repository_starts_nothing_and_says_which_key(world):
     world["cfg"]["repo"] = ""
     _record(world, verdicts=["REWORK"])
-    out = guard._rework_wave_starts()
+    out = guard._rework_wave_stagings()
     assert world["starts"] == []
     assert "agent.swarm.rework_repo" in out[0]["error"]
 
@@ -137,7 +160,7 @@ def test_an_empty_dot_git_is_not_the_operators_repository(world, tmp_path):
     (fake / ".git").mkdir(parents=True)
     world["cfg"]["repo"] = str(fake)
     _record(world, verdicts=["REWORK"])
-    out = guard._rework_wave_starts()
+    out = guard._rework_wave_stagings()
     assert world["starts"] == []
     assert "is not a git repository" in out[0]["error"]
 
@@ -152,12 +175,13 @@ def test_an_empty_dot_git_is_not_the_operators_repository(world, tmp_path):
 ])
 def test_a_malformed_record_never_stops_the_tick(world, bad):
     """Fails if one malformed record raises out of the tick, or keeps the
-    valid record beside it from starting its wave."""
+    valid record beside it from being staged (and nothing is ever STARTED
+    by the tick, malformed records or not)."""
     (world["root"] / "reviews" / "0bad.json").write_text(json.dumps(bad))
     _record(world, verdicts=["REWORK"])
-    out = guard._rework_wave_starts()
-    assert [o for o in out if o.get("started")], out
-    assert len(world["starts"]) == 1
+    out = guard._rework_wave_stagings()
+    assert [o for o in out if o.get("staged")], out
+    assert world["starts"] == []
 
 
 def test_the_close_comment_is_the_text_and_the_forge_is_never_guessed(
@@ -200,20 +224,20 @@ def test_a_reviewer_not_independent_of_every_author_is_refused(world, role, mode
         rework.roster_or_refuse(roster)
 
 
-def test_a_second_rework_after_a_started_wave_is_announced_once(world):
-    """The usual order: the first REWORK starts a wave, the second arrives
+def test_a_second_rework_after_a_staged_wave_is_announced_once(world):
+    """The usual order: the first REWORK stages a wave, the second arrives
     later. Fails if the close recommendation never reaches the run's log, or
-    reaches it on every tick."""
+    reaches it on every tick -- and the tick still starts nothing."""
     rec = _record(world, verdicts=["REWORK"])
-    first = guard._rework_wave_starts()
-    assert first and first[0].get("started") is True, first
+    first = guard._rework_wave_stagings()
+    assert first and first[0].get("staged") is True, first
     _record(world, verdicts=["REWORK", "REWORK"])
-    guard._rework_wave_starts()
-    guard._rework_wave_starts()
+    guard._rework_wave_stagings()
+    guard._rework_wave_stagings()
     run = rework._rework_run(rec["pr"])
     announced = [e for e in _events(run) if e.get("kind") == "close_recommended"]
     assert len(announced) == 1, _events(run)
-    assert len(world["starts"]) == 1
+    assert world["starts"] == []
     assert rework.pending_verdicts() == []
 
 

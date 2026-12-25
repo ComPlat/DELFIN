@@ -1,0 +1,18 @@
+# Test files a pull request's selected run always includes
+# (.github/ci/select_tests.py), whatever it changed: fnmatch patterns on the
+# repository-relative path, `*` crossing `/`. A test whose subject no
+# import names belongs here: security, sandbox and secret guards, ledgers,
+# size budgets. Tests that walk the repository's own tree are added
+# automatically (select_tests.TREE_SCAN).
+tests/*secur*
+tests/*guard*
+tests/*ledger*
+tests/*budget*
+tests/*size*
+tests/*secret*
+tests/*sandbox*
+tests/*cage*
+tests/*egress*
+tests/*licen*
+tests/*hygiene*
+tests/*must_run*

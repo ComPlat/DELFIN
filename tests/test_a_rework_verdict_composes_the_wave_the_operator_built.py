@@ -287,7 +287,7 @@ def test_a_second_rework_verdict_recommends_closing_and_closes_nothing(
 
     second = dict(_RECORD, verdicts=["REWORK", "REWORK"])
     _write_record(waves_root, second)
-    out = rework.start_from_record("rework-1042", second, repo=str(waves_root))
+    out = rework.stage_from_record("rework-1042", second, repo=str(waves_root))
     assert out["started"] is False, "a second REWORK starts no wave"
     assert out["closed"] is False, "the tick closes nothing"
     assert calls == [], f"a PR was closed without a person: {calls}"

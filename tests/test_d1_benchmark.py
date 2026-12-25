@@ -24,13 +24,14 @@ def test_four_d1_skills_ship_and_stay_within_their_brief():
     for name in ("data-inspect-first", "data-sanity-checks",
                  "data-uncertainty", "data-figures"):
         text = _skill(name)
-        if name == "data-inspect-first":
-            # declares office too: it calls read_document, an office
-            # tool (test_skills_match_the_workspace enforces that)
-            assert text.startswith(
-                "---\ndomains: data, office\n---\n"), name
-        else:
-            assert text.startswith("---\ndomains: data\n---\n"), name
+        # The domain each declares since the skill router (the legacy
+        # ``data`` tag folds to ``general``): data-inspect-first calls
+        # read_document, an office tool (test_skills_match_the_workspace
+        # enforces that); data-figures is declared for the technical
+        # half; the other two apply everywhere.
+        domain = {"data-inspect-first": "office",
+                  "data-figures": "code"}.get(name, "general")
+        assert text.startswith(f"---\ndomains: {domain}\n---\n"), name
         assert len(text.splitlines()) <= 40, f"{name} longer than 40 lines"
         # a skill must not widen permissions or point at credentials
         assert "permission" not in text.lower() or "never" in text.lower()

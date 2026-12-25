@@ -93,6 +93,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import audit_ownership, audit_snapshot
+from .lab_tools_registry import DEVICE_WRITE_TOOLS as _LAB_DEVICE_WRITES
 
 _LOG_LOCK = threading.Lock()
 
@@ -1148,7 +1149,7 @@ def make_record(
 
 _WRITE_TOOLS = frozenset({
     "write_file", "edit_file", "multi_edit", "notebook_edit",
-    "apply_patch", "publish_report",
+    "apply_patch", "publish_report", *_LAB_DEVICE_WRITES,   # path=device.channel
     # Document writes. The fillers record the blank form/template as
     # their ``path``; the file they produced is named in the result, so
     # the report shows what was worked on either way.
@@ -1176,11 +1177,10 @@ _WRITE_TOOLS = frozenset({
 #   indistinguishable in the record from a native write; the journal
 #   lookup below is what separates them.
 #
-# ``bash`` came OFF this list on 2026-09-10. The stated reason for it
-# being here — "the write targets are not known before the command runs"
-# — was not true: ``_bash_write_targets`` is what the write GATE decides
-# on, so the targets are known, and the foreground executor now reads
-# each one before running and journals the ones whose bytes moved.
+# ``bash`` came OFF this list on 2026-09-10. The stated reason — "the
+# write targets are not known before the command runs" — was not true:
+# ``_bash_write_targets`` is what the write GATE decides on, so targets
+# are known and the foreground executor journals bytes that moved.
 #
 # What the target scanner cannot see -- a program the shell RUNS that
 # writes files of its own (``python3 build.py``) -- is journalled from a
@@ -1200,7 +1200,7 @@ _WRITE_TOOLS = frozenset({
 _UNJOURNALLED_WRITE_TOOLS = frozenset({
     "fill_series", "publish_report", "cluster_fetch",
     "cluster_run", "cluster_submit", "cluster_cancel", "cluster_upload",
-})
+    *_LAB_DEVICE_WRITES})   # a setpoint has no pre-image to keep
 # The cluster tools act on another machine: their rows carry a command line
 # that says what was done there (cluster_tools._audit).
 _COMMAND_TOOLS = frozenset({"bash", "bash_background", "cluster_run", "cluster_submit",

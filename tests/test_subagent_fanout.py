@@ -41,7 +41,7 @@ def sleeping_executor(monkeypatch):
         time.sleep(0.3)
         return json.dumps({"ran": args.get("description")})
 
-    monkeypatch.setattr(ac._doc_executor, "execute", fake_exec)
+    monkeypatch.setitem(vars(ac._doc_executor), "execute", fake_exec)
     return seen
 
 
@@ -84,7 +84,7 @@ def test_malformed_arguments_default_to_empty(monkeypatch):
         captured.append(args)
         return "{}"
 
-    monkeypatch.setattr(ac._doc_executor, "execute", fake_exec)
+    monkeypatch.setitem(vars(ac._doc_executor), "execute", fake_exec)
     bad = {"id": "idX", "function": {"name": "subagent", "arguments": "{not json"}}
     futures, executor = ac._fan_out_subagents([bad, _tc(2)], permissions=None)
     for f in futures.values():

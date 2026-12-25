@@ -1072,7 +1072,13 @@ class AutoController:
         for path, digest in after.items():
             if path in it.before:
                 continue                  # dirty before: not this iteration's
-            if path.startswith(".delfin/") and not path.startswith(".delfin/loops/"):
+            # FOUNDATION B5: loop files moved OUT of the repository, so a
+            # ``.delfin/loops/`` path no longer appears in git status and
+            # the exception that kept it out of this loop is dead — the
+            # agent's own state files under ``.delfin/`` are what remains
+            # (legacy directories still migrate on the writer's next call,
+            # one path at a time).
+            if path.startswith(".delfin/"):
                 continue                  # the agent's own state files
             known = it.head and self.git.run(
                 "cat-file", "-e", f"{it.head}:{path}")[0] == 0

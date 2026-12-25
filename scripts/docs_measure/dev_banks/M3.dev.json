@@ -1,0 +1,88 @@
+{
+ "metric": "M3",
+ "reader": "doc",
+ "batch": 25,
+ "documents": [
+  "README.md",
+  "docs/USER_MANUAL.md",
+  "website"
+ ],
+ "frame": {
+  "system": "Answer only from the document you are given. Do not use outside knowledge or guess. If the document does not state the answer, write NOT STATED.",
+  "instructions": "Reply with one line per question: `A<number>: <answer, at most 25 words>`."
+ },
+ "items": [
+  {
+   "category": "agent",
+   "q": "In which interfaces is the agent's `research` mode available?",
+   "variants": {
+    "terminal_only": "terminal only|only (in )?the terminal",
+    "both": "(?s)(?=.*dashboard)(?=.*terminal)|\\bboth\\b"
+   },
+   "truth": "both",
+   "key_from": {
+    "py": "'both: dashboard and terminal' if ('\"research\"' in grep1('delfin/dashboard/tab_agent.py', r'_SINGLE_AGENT_MODES = (\\(.*?\\))') and 'research' in __import__('delfin.agent.cli', fromlist=['_'])._mode_list_help()) else ''"
+   },
+   "id": "m3-01",
+   "split": "dev"
+  },
+  {
+   "category": "dashboard",
+   "q": "Which command starts the dashboard?",
+   "variants": {
+    "delfin-voila": "delfin-voila",
+    "other": "delfin[- ]dashboard|delfin-app|jupyter"
+   },
+   "truth": "delfin-voila",
+   "key_from": {
+    "py": "next(k for k, v in toml('project', 'scripts').items() if v.startswith('delfin.cli_voila'))"
+   },
+   "id": "m3-14",
+   "split": "dev"
+  },
+  {
+   "category": "agent",
+   "q": "Can the agent use Helmholtz Blablador as a model provider?",
+   "variants": {
+    "yes": "^\\W*yes\\b|blablador (is|can)",
+    "no": "^\\W*no\\b"
+   },
+   "truth": "yes",
+   "key_from": {
+    "py": "'yes' if 'blablador' in __import__('delfin.agent.swarm.realrun', fromlist=['_']).PROVIDER_KEYS else 'no'"
+   },
+   "id": "m3-18",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "What is the default of `TDDFT_nroots`?",
+   "variants": {
+    "15": "^\\W*15\\b",
+    "10": "^\\W*10\\b",
+    "20": "^\\W*20\\b",
+    "5": "^\\W*5\\b"
+   },
+   "truth": "15",
+   "key_from": {
+    "py": "ctl('TDDFT_nroots')"
+   },
+   "id": "m3-21",
+   "split": "dev"
+  },
+  {
+   "category": "mlp",
+   "q": "Which ML potentials need a trained model of your own (no pre-trained weights shipped)?",
+   "variants": {
+    "schnet_nequip": "(?is)(?=.*schnet)(?=.*nequip)",
+    "other": "(?i)mace|ani|aimnet|chgnet"
+   },
+   "truth": "schnet_nequip",
+   "key_from": {
+    "py": "' '.join(re.findall(r'def _create_(\\w+)\\([^)]*model_path[^)]*\\)[^\\n]*\\n(?:(?!\\ndef ).)*?requires a trained model', text('delfin/mlp_tools/calculators.py'), re.S | re.I))"
+   },
+   "id": "m3-24",
+   "split": "dev"
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 ---
 name: pipeline-build
-domains: code
+domains: chemistry
 ---
 # Build a computational-chemistry pipeline
 > Assemble, validate, persist and run a pipeline (Bausteine) through the delfin-tools MCP server.

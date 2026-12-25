@@ -476,6 +476,9 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
     for note in plan.notes:
         logger.info("Constructor funnel: %s", note)
     funnel_cfg = settings["selection"]
+    missing = sampling.orca_missing_for_optimise(funnel_cfg["optimise"], settings["method"])
+    if missing:
+        raise RuntimeError(missing)
 
     candidates, build_log = build_pool(smiles, plan, settings, config)
     if not candidates:
@@ -601,6 +604,8 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
             outcome=outcome)
         if ret != 0:
             raise RuntimeError("the constructor funnel ranked nothing (see GUPPY/)")
+        sampling._recorded_screen_method_writeback(
+                                                job / "guppy_settings.json")
         origin = outcome.get("origin_of_run", {})
         survivors = []
         for item in outcome.get("survivors", []):

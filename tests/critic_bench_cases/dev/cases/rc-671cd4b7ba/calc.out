@@ -1,0 +1,32 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+                        Program Version 6.1.1  -  RELEASE   -
+
+Number of atoms                         ....    3
+
+Total Charge           Charge          ....    0
+Multiplicity           Mult            ....    2
+
+         *                GEOMETRY OPTIMIZATION CYCLE   1            *
+
+               *           SCF CONVERGED AFTER  31 CYCLES          *
+
+         *                GEOMETRY OPTIMIZATION CYCLE   7            *
+
+        THE OPTIMIZATION HAS CONVERGED
+
+Total Wall time : 900.00s
+
+
+----------------------
+UHF SPIN CONTAMINATION
+----------------------
+
+Warning: in a DFT calculation there is little theoretical justification to
+         calculate <S**2> as in Hartree-Fock theory. Consider it only as a
+         diagnostic tool!
+
+Expectation value of <S**2>     :   0.777035
+Ideal value S*(S+1) for S=0.5   :   0.750000
+Deviation                       :   0.027035
+
+ORCA TERMINATED NORMALLY

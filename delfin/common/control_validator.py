@@ -8,6 +8,7 @@ import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
+from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
 from delfin.common.tddft_settings import (
     coerce_additions as coerce_tddft_additions,
     coerce_bool as coerce_tddft_bool,
@@ -944,7 +945,31 @@ ORCA_BASIS_SETS = (
     "aug-cc-pwCVTZ-PP-OptRI",
     "aug-cc-pwCVQZ-PP-OptRI",
     "aug-cc-pwCV5Z-PP-OptRI",
+    # The ORCA 6.1 catalog's basis sets this list lacked (the keyword catalog
+    # of the pre-start input check, delfin/orca_knowledge/opi_keywords.json;
+    # spelled as the ORCA 6.1.1 manual spells them where it names them):
+    # Jensen's pcH sets, the older Ahlrichs def- sets, the 7Z Dunning sets,
+    # and the small/projection sets.  Each one ran through ORCA 6.1.1 on
+    # water.  Left out: pcX-n, aug-pcX-n and cc-pV8Z, which ORCA 6.1.1 has
+    # no functions of for H and O ("not available for this element").
+    "pcH-1", "pcH-2", "pcH-3", "pcH-4",
+    "aug-pcH-1", "aug-pcH-2", "aug-pcH-3", "aug-pcH-4",
+    "def-SV(P)", "def-SVP", "def-TZVPP",
+    "cc-pV7Z", "aug-cc-pV7Z",
+    "ANO-RCC-MB", "ano-pc-0", "ano-pc-0-pol", "ano-sz-dkh-small",
+    "CRENBL", "MINAO", "MINAO-AUTO-PP", "gfn1basis", "gfn2basis",
 )
+
+#: Other spellings the catalog knows for sets of the list above (OPI writes
+#: zora-ma-def2-svp for ma-ZORA-def2-SVP, havtz(+d) for haV(T+d)Z).  Accepted
+#: as written, never offered in a dropdown.
+_ORCA_BASIS_SET_SPELLINGS = frozenset({
+    "zora-ma-def2-sv(p)", "zora-ma-def2-svp", "zora-ma-def2-tzvp", "zora-ma-def2-tzvp(-f)",
+    "zora-ma-def2-tzvpp", "zora-ma-def2-qzvpp",
+    "dkh-ma-def2-sv(p)", "dkh-ma-def2-svp", "dkh-ma-def2-tzvp", "dkh-ma-def2-tzvp(-f)",
+    "dkh-ma-def2-tzvpp", "dkh-ma-def2-qzvpp",
+    "havtz(+d)", "havqz(+d)", "hav5z(+d)",
+})
 
 _BASIS_SETS_LOWER = {name.lower(): name for name in ORCA_BASIS_SETS}
 
@@ -971,6 +996,10 @@ class FieldSpec:
     #: in ``KEY=?`` output.  Empty means "no simpler statement than the help
     #: text" -- do not leave it empty for a key that has a fixed value set.
     allowed: str = ""
+    #: Check only (delfin/common/control_advisory_keys.py): ``coerce`` is
+    #: asked, a value it refuses is a warning, the value stays as parsed, and
+    #: an unset key is not filled with ``default`` (which only documents it).
+    advisory: bool = False
 
 
 def _as_int(value: Any) -> int:
@@ -1341,11 +1370,71 @@ def _as_solvent(value: Any) -> str:
     key = text.lower()
     if key in _SOLVENTS_LOWER:
         return _SOLVENTS_LOWER[key]
+    if _catalog_knows_solvent(text):
+        # A solvent of the ORCA 6.1 catalog (or the manual's Table 2.56)
+        # this list does not carry, spelled as the catalog spells it (case-
+        # blind, every space kept) and not one ORCA 6.1.1 refuses: with this
+        # catalog these are ethyl ethanoate, ocresol and phenylether, each one
+        # run through ORCA 6.1.1 with CPCM and SMD.  Written as given.
+        return text
     suggestions = _suggest_from_options(key, _SOLVENTS_LOWER.keys())
     if suggestions:
         formatted = ", ".join(_SOLVENTS_LOWER[s] for s in suggestions)
         raise ValueError(f"unknown solvent '{text}'. Did you mean: {formatted}")
     raise ValueError(f"unknown solvent '{text}'")
+
+
+def _catalog_knows_solvent(name: str) -> bool:
+    """The ORCA 6.1 catalog's answer (delfin.common.orca_input_checks); False when it cannot be read."""
+    try:
+        from delfin.common.orca_input_checks import known_orca_solvent
+        return known_orca_solvent(name)
+    except Exception:  # noqa: BLE001 - no catalog: the curated list alone decides
+        return False
+
+
+def _catalog_knows_aux_basis(name: str) -> bool:
+    """Whether ``name`` is an auxiliary basis of the ORCA 6.1 catalog.
+
+    Only what ORCA 6.1.1 takes as the AuxJ basis of DELFIN's ``!`` line
+    (_aux_basis_kind is "j" or "jk").
+    """
+    return bool(_aux_basis_kind(name))
+
+
+#: Catalog words of an AuxJ shape that are no AuxJ basis for DELFIN's line:
+#: def/J, which ORCA 6.1.1 refuses (UNRECOGNIZED), and RI-BUPO/J, an RI
+#: approximation keyword.
+_NOT_AN_AUX_J = frozenset({"def/j", "ri-bupo/j"})
+
+
+def _aux_basis_kind(name: str) -> str:
+    """What kind of auxiliary basis of the ORCA 6.1 catalog ``name`` is, as ORCA 6.1.1 uses it.
+
+    "j": a Coulomb fitting set ``<basis>/J`` or AutoAux and its variants,
+    which ORCA 6.1.1 takes as the AuxJ basis with any RI method.  "jk": a
+    ``/JK`` or ``/JKsmall`` set, which it takes only with RIJK (with RIJCOSX
+    it stops: "no AuxJ basis set").  "" for everything else, among it the
+    ``/C`` and ``-MP2Fit`` correlation sets (ORCA 6.1.1 does not use them as
+    AuxJ and runs on its default instead), the SARC2 ``/JK`` sets (they have
+    no functions for H to Ba, so as the one aux basis of the line they stop
+    the run), and words the catalog does not know.  Measured: one water (and
+    one AgH) input per set through ORCA 6.1.1 with RIJCOSX and with RIJK.
+    """
+    low = str(name or "").strip().lower()
+    if not low or low in _NOT_AN_AUX_J:
+        return ""
+    if low.endswith("/j") or low.startswith("autoaux"):
+        kind = "j"
+    elif low.endswith(("/jk", "/jksmall")) and not low.startswith("sarc2-"):
+        kind = "jk"
+    else:
+        return ""
+    try:
+        from delfin.common.orca_input_checks import known_orca_keyword
+        return kind if known_orca_keyword(low) else ""
+    except Exception:  # noqa: BLE001 - no catalog: the curated values alone decide
+        return ""
 
 
 def _resolve_functional_name(text: str) -> str | None:
@@ -1390,6 +1479,8 @@ def _as_basis_set_optional(value: Any) -> str:
     key = text.lower()
     if key in _BASIS_SETS_LOWER:
         return _BASIS_SETS_LOWER[key]
+    if key in _ORCA_BASIS_SET_SPELLINGS:
+        return text
     suggestions = _suggest_from_options(key, _BASIS_SETS_LOWER.keys())
     if suggestions:
         formatted = ", ".join(_BASIS_SETS_LOWER[s] for s in suggestions)
@@ -1572,7 +1663,10 @@ def _as_aux_jk(value: Any) -> str:
         return "def2/JK"
     if upper == "AUTOAUX":
         return "AutoAux"
-    raise ValueError("must be def2/J, def2/JK, AutoAux, or empty")
+    if _catalog_knows_aux_basis(text):
+        return text
+    raise ValueError("must be def2/J, def2/JK, AutoAux, a Coulomb fitting set ORCA 6.1.1 uses as "
+                     "AuxJ (e.g. def2-mTZVP/J; a /JK set with ri_jkx=RIJK), or empty")
 
 
 def _as_aux_jk_rel(value: Any) -> str:
@@ -1591,7 +1685,10 @@ def _as_aux_jk_rel(value: Any) -> str:
         return "cc-pVTZ/C"
     if upper == "AUTOAUX":
         return "AutoAux"
-    raise ValueError("must be SARC/J, x2c/J, cc-pVTZ/C, AutoAux, or empty")
+    if _catalog_knows_aux_basis(text):
+        return text
+    raise ValueError("must be SARC/J, x2c/J, cc-pVTZ/C, AutoAux, a Coulomb fitting set ORCA 6.1.1 "
+                     "uses as AuxJ (e.g. def2/J; a /JK set with ri_jkx=RIJK), or empty")
 
 
 _GEOM_OPT_BASES = {
@@ -1656,7 +1753,6 @@ _RI_JKX_KEYWORDS = {
     "NORI",
     "SPLITRIJ",
     "NOSPLITRIJ",
-    "NOSPLITRIJK",
     "RIJONX",
     "RIJDX",
     "RIJCOSX",
@@ -1665,6 +1761,9 @@ _RI_JKX_KEYWORDS = {
     "RIJK",
     "NOSFITTING",
 }
+# NOSPLITRIJK, listed in Table 2.44 of the ORCA 6.1.1 manual, is not here:
+# ORCA 6.1.1 stops on it ("UNRECOGNIZED OR DUPLICATED KEYWORD",
+# delfin/orca_knowledge/cards/ri.json), alone and with RIJK.
 
 
 def _as_ri_jkx(value: Any) -> str:
@@ -1672,17 +1771,32 @@ def _as_ri_jkx(value: Any) -> str:
     if value is None or value == "":
         return ""
     text = str(value).strip()
-    normalized = re.sub(r"[-_\\s]", "", text).upper()
-    if normalized in _RI_JKX_KEYWORDS:
+    if text.upper().replace("-", "").replace("_", "") == "NOSPLITRIJK":
+        raise ValueError("NoSplitRIJK is a keyword ORCA 6.1.1 stops on (UNRECOGNIZED); "
+                         "write NoSplitRIJ, which it reads")
+    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  The pattern
+    # used to be r"[-_\\s]", which in a raw string removes '-', '_', a
+    # backslash and the LETTER s (not whitespace), so every lower-case
+    # spelling with an s (rijcosx, nosfitting, splitrij) was refused; what
+    # that reading accepted is still accepted.  A space inside the word is
+    # not removed: ORCA reads "RIJ COSX" as two words and stops.
+    candidates = {re.sub(r"[-_\\s]", "", text).upper()}
+    if not re.search(r"\s", text):
+        candidates.add(re.sub(r"[-_]", "", text).upper())
+    if candidates & _RI_JKX_KEYWORDS:
         return text
     raise ValueError(
-        "must be one of: RI, NORI, SplitRIJ, NoSplitRIJ/NoSplitRIJK, RIJONX, RIJDX, "
+        "must be one of: RI, NORI, SplitRIJ, NoSplitRIJ, RIJONX, RIJDX, "
         "RIJCOSX, NORIJCOSX, NOCOSX, RIJK/RI-JK, NoSFitting"
     )
 
 
-# Dispersion correction: valid values and functional compatibility
-DISP_CORR_VALUES = {"D2", "D3", "D3BJ", "D3ZERO", "D30", "D3TZ", "D4", "ABC", "ATM", "NOVDW", ""}
+# Dispersion correction: valid values and functional compatibility.  NL and
+# SCNL (the VV10 non-local correction, post-SCF / self-consistent) are the
+# dispersion keywords of the ORCA 6.1 catalog this list lacked; D30 and
+# NOVDW are manual keywords the catalog lacks
+# (delfin/common/orca_input_checks.py _MANUAL_KEYWORDS).
+DISP_CORR_VALUES ={"D2", "D3", "D3BJ", "D3ZERO", "D30", "D3TZ", "D4", "ABC", "ATM", "NOVDW", "NL", "SCNL", ""}
 
 # Functionals compatible with D4
 D4_FUNCTIONALS = {
@@ -1720,13 +1834,13 @@ D3ZERO_FUNCTIONALS = {
 
 
 def _as_disp_corr(value: Any) -> str:
-    """Coerce disp_corr: accepts D2, D3, D3BJ, D3ZERO, D30, D3TZ, D4, ABC, ATM, NOVDW or empty."""
+    """Coerce disp_corr: accepts D2, D3, D3BJ, D3ZERO, D30, D3TZ, D4, ABC, ATM, NOVDW, NL, SCNL or empty."""
     if value is None or value == "":
         return ""
     text = str(value).strip().upper()
     if text in DISP_CORR_VALUES:
         return text
-    raise ValueError("must be D2, D3, D3BJ, D3ZERO, D30, D3TZ, D4, ABC, ATM, NOVDW, or empty")
+    raise ValueError("must be D2, D3, D3BJ, D3ZERO, D30, D3TZ, D4, ABC, ATM, NOVDW, NL, SCNL (VV10), or empty")
 
 
 def validate_disp_corr_functional_combo(disp_corr: str, functional: str) -> list[str]:
@@ -2452,7 +2566,7 @@ def _bounded_count(lo: int, hi: int, name: str):
 #: CONTROL file leaves unset (absent, empty or a [placeholder]).  A key the file
 #: sets keeps the file's value.  STANDARD is the agreed default funnel; it goes
 #: into new templates only after the acceptance test on a fresh set.  THOROUGH
-#: is STANDARD with the larger numbers below.  The GOAT counts are not measured.
+#: is STANDARD with the larger numbers below.  No preset starts GOAT (measured, see STANDARD).
 FUNNEL_PRESETS = {
     "FAST": {
         "smiles_converter": "AUTO",
@@ -2467,8 +2581,12 @@ FUNNEL_PRESETS = {
         "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
         "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
         "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
-        "MANTA_BRANCHES": "1", "global_optimizer": "GOAT",
-        "global_opt_method": "XTB2",
+        "MANTA_BRANCHES": "1",
+        # GOAT is a choice, not the default: ranker study part B (23.12.2026,
+        # n 53) measured GOAT on the funnel winner at +4 pt crystal isomer
+        # [-4; +12], p 0.62, for 14.4 core-hours per run (9 of 53 runs hit the
+        # 6 h limit).  A CONTROL file that names global_optimizer keeps it.
+        "global_optimizer": "none", "global_opt_method": "XTB2",
     },
 }
 FUNNEL_PRESETS["THOROUGH"] = dict(
@@ -2640,7 +2758,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # The funnel: screen -> optimise -> refine.  Each stage is switchable on
     # its own because they cost three different amounts.
     FieldSpec("MANTA_SCREEN", _as_manta_rank, default="",
-             help="The single point that puts the frames in an energy order: none, clash, gfnff, gfn0, gfn1, gfn2, gxtb. This is the cheap stage -- one energy per (frame, multiplicity) pair, no geometry change -- and it exists so the expensive stage can be pointed at the frames worth optimising. none leaves the builder's own order, which is least-steric-clash and largely tied. gxtb needs the separate g-xTB build; an ordinary xtb accepts the flag and silently runs GFN2, so DELFIN verifies the binary before using it."),
+               help="The single point that puts the frames in an energy order: none, clash, gfnff, gfn0, gfn1, gfn2, gxtb. This is the cheap stage -- one energy per (frame, multiplicity) pair, no geometry change -- and it exists so the expensive stage can be pointed at the frames worth optimising. none leaves the builder's own order, which is least-steric-clash and largely tied. gxtb runs through the separate g-xTB build in gas phase -- no solvent model, no CPCM -- and DELFIN verifies the binary before using it; an ordinary xtb accepts the flag and silently runs GFN2."),
     FieldSpec("MANTA_SCREEN_ABOVE", _as_int, default="",
              help="Frame count above which the single-point screen runs even though MANTA_SCREEN is unset. Measured over 5810 builds at champion/extreme with max_isomers=0, the ensemble is p50 14 frames, p75 33, p90 64, p95 90, p99 190, max 399 -- so optimising everything is right for the median system and wrong for its tail, where every extra frame is an ORCA optimisation. Above this many, the run screens with gfn2 and optimises the best this many instead. An explicit MANTA_SCREEN always wins over it. 0 switches the rule off and optimises whatever the builder returned."),
     FieldSpec("MANTA_SCREEN_KEEP", _as_manta_keep, default="",
@@ -2648,7 +2766,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("MANTA_OPT", _as_manta_opt, default="",
              help="Whether the surviving frames get a real geometry optimisation (xtb), one with the metal and its donor atoms held in place (xtb_held_shell: every metal-donor distance stays as built; a free GFN2 optimisation measured MANTA2 frames with all M-L within 0.05 A drop from 20.9 to 12.6 %), or none at all. With none, the screen is the entire ranking: nothing is optimised and the winner is the lowest single point. That is a deliberate mode for a cheap first look at a large ensemble, not a way to skip work by accident."),
     FieldSpec("MANTA_OPT_METHOD", _as_str, default="",
-             help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method."),
+             help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method. gxtb runs the separate g-xTB build in gas phase -- no solvent model, no CPCM -- and DELFIN verifies the binary before using it; an ordinary xtb accepts the flag and silently runs GFN2."),
     FieldSpec("MANTA_MULTIPLICITIES", _as_manta_multiplicities, default="",
              help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several builds and optimises every frame at each of them, but frames are ranked only within one multiplicity, never across: plain GFN2 puts a too-low spin state first in about half of all metal complexes. The job continues with the best frame at the auto multiplicity (or MANTA_RANK_MULTIPLICITY) when it is listed, else at the lowest listed one; the best frame of every multiplicity is written as GUPPY/best_coordniation_M<m>.xyz, and a refinement runs each frame at its own multiplicity. GUPPY hands on geometry only; OCCUPIER decides the spin."),
     FieldSpec("MANTA_REFINE", _as_manta_refine, default="",
@@ -2773,7 +2891,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
              help="Geometry-optimisation keyword inside the OCCUPIER stages, same form as geom_opt."),
     FieldSpec("freq_type", _as_freq_type, default="FREQ",
-             help="ORCA frequency-calculation keyword, e.g. FREQ or FREQ(Hess=Restart)."),
+             help="ORCA frequency keyword the frequency jobs get: FREQ (analytic) or numFREQ (numerical)."),
     FieldSpec("orca_parallel_strategy", _as_parallel_strategy, default="auto",
              help="How ORCA is started on the node: auto (MPI, ORCA's own choice), threads (OpenMP only), or serial (one core)."),
     FieldSpec("IMAG_scope", _as_imag_scope, default="all",
@@ -3066,6 +3184,10 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
                    "geometry is a starting guess, every final energy comes "
                    "from DFT.",
               allowed="none (default), ani2x, aimnet2, mace_off, chgnet or m3gnet (also no/false/off/0 = none)"),
+    # Keys the templates write and the ORCA writers read that had no spec:
+    # checked, never changed (delfin/common/control_advisory_keys.py).
+    *(FieldSpec(_name, _check, default=_default, help=_help, allowed=_allowed, advisory=True)
+      for _name, _check, _default, _help, _allowed in _ADVISORY_KEYS),
 )
 
 
@@ -3300,6 +3422,88 @@ def _manta_funnel_notes(validated: Mapping[str, Any]) -> list[str]:
     return notes
 
 
+def _advisory_note(spec: FieldSpec, raw: Any) -> str:
+    """The warning for an advisory key whose value its reader would not take as meant; "" if it fits."""
+    if raw is None or (isinstance(raw, str) and raw.strip() in ("", "?", "??", "help")):
+        return ""
+    try:
+        spec.coerce(raw)
+    except Exception as exc:  # noqa: BLE001 - every refusal is the same warning
+        shown = ",".join(str(v) for v in raw) if isinstance(raw, (list, tuple)) else raw
+        return f"{spec.name}={shown}: {exc}; the value is used as written"
+    return ""
+
+
+def _orca_value_notes(config: Mapping[str, Any]) -> list[str]:
+    """The words of ``config`` ORCA 6.1 would not know (delfin/common/control_orca_names.py)."""
+    try:
+        from delfin.common.control_orca_names import orca_name_notes
+        return orca_name_notes(config)
+    except Exception:  # noqa: BLE001 - a note never breaks validation
+        logger.debug("ORCA name notes unavailable", exc_info=True)
+        return []
+
+
+def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """(errors, notes) for an auxiliary basis ORCA 6.1.1 stops on.
+
+    ORCA 6.1.1 takes a /JK set as the AuxJK basis of RIJK only; with any
+    other RI keyword, and with none, it has no AuxJ basis and stops ("no
+    AuxJ basis set", measured for def2/JK with RIJCOSX, RIJONX, RI,
+    NoSplitRIJ and without an RI keyword, and for every /JK set of the
+    catalog with RIJCOSX).  def2/JK has always been accepted in aux_jk, so
+    there it is a warning; every other /JK set is accepted only with
+    ri_jkx=RIJK.  aux_jk_rel=cc-pVTZ/C, also accepted since before, is a
+    warning too: DELFIN writes aux_jk_rel only for a 4d/5d/4f/5f metal, and
+    there ORCA 6.1.1 stops on it ("There are no AuxC basis functions on
+    atom ... (Ag)", with PBE and with B2PLYP).
+    """
+    ri = re.sub(r"[-_\s]", "", str(config.get("ri_jkx") or "")).upper()
+    errors: list[str] = []
+    notes: list[str] = []
+    if str(config.get("aux_jk_rel") or "").strip().upper() == "CC-PVTZ/C":
+        notes.append("aux_jk_rel=cc-pVTZ/C: DELFIN writes aux_jk_rel for a 4d/5d/4f/5f metal, and "
+                     "with one ORCA 6.1.1 stops on it ('There are no AuxC basis functions on "
+                     "atom ...'); write aux_jk_rel=SARC/J")
+    if ri == "RIJK":
+        return errors, notes
+    shown = config.get("ri_jkx") or "(no RI keyword)"
+    for key in ("aux_jk", "aux_jk_rel"):
+        value = str(config.get(key) or "").strip()
+        if value.upper() == "DEF2/JK" and key == "aux_jk":
+            notes.append(f"aux_jk=def2/JK with ri_jkx={shown}: ORCA 6.1.1 stops on this "
+                         f"('no AuxJ basis set'): a /JK set is the AuxJK basis of RIJK; "
+                         f"write aux_jk=def2/J, or ri_jkx=RIJK")
+        elif _aux_basis_kind(value) == "jk":
+            errors.append(f"Invalid value for {key}: {value} is a /JK set, which ORCA 6.1.1 uses "
+                          f"only with ri_jkx=RIJK (with ri_jkx={shown} it has no AuxJ basis "
+                          f"and stops); write a /J set such as def2/J, or set ri_jkx=RIJK")
+    return errors, notes
+
+
+def control_value_notes(config: Mapping[str, Any]) -> list[str]:
+    """The warnings validate_control_config logs about values it does not refuse.
+
+    The advisory keys' misfits (delfin/common/control_advisory_keys.py),
+    def2/JK without RIJK, and the words ORCA 6.1 would not know
+    (delfin/common/control_orca_names.py), for a CONTROL as parsed or as
+    validated: the Submit tab and the agent show them as hints
+    (delfin.config.get_orca_name_hints); a run logs them at its start.
+    Keys of a module this CONTROL leaves off (ESD, deltaSCF) get no note.
+    """
+    from delfin.common.control_advisory_keys import inert_keys
+
+    inert = inert_keys(config)
+    notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
+             if spec.advisory and spec.name not in inert]
+    return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
+
+
+#: Notes this process has logged: a run validates its CONTROL more than once
+#: (CLI, OCCUPIER, ESD readers), and a note is said once.
+_LOGGED_NOTES: set[str] = set()
+
+
 def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     """Validate and coerce CONTROL configuration values."""
     if "sc_smiles_converter" in config and "thdy_smiles_converter" not in config:
@@ -3358,8 +3562,17 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         if isinstance(raw, str) and raw.strip() in ("?", "??", "help"):
             explanations.append((spec.name, spec.help or
                                  "no explanation has been written for this key yet"))
+            if spec.advisory:
+                # Answered, and otherwise left exactly as it was before the
+                # key had a spec: the value "?" stays in the configuration.
+                continue
             raw = None
             config[spec.name] = ""
+        if spec.advisory:
+            # Checked, never changed (control_advisory_keys): the parsed value
+            # stays, an unset key stays unset; a misfit is a warning only
+            # (control_value_notes, after the loop).
+            continue
         if raw is None or raw == "":
             if spec.required and spec.default is None:
                 errors.append(f"Missing required key: {spec.name}")
@@ -3587,6 +3800,14 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     for note in cross_key_consistency_notes(validated):
         logger.warning("CONTROL validation: %s", note)
+
+    errors.extend(_aux_ri_findings(validated)[0])
+    # Values the checks above do not refuse but a reader or ORCA would not
+    # take as meant: warnings, each one once per process.
+    for note in control_value_notes(validated):
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
 
     if errors:
         raise ValueError("; ".join(errors))

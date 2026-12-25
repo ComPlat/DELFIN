@@ -51,8 +51,15 @@ _WATER = "3\nwater\nO 0.0 0.0 0.0\nH 0.96 0.0 0.0\nH -0.24 0.93 0.0\n"
 _needs_xtb = pytest.mark.usefixtures("xtb_on_path")
 #: A test of xtb's RESULTS: a real xtb or a named skip (conftest.real_xtb).
 _needs_real_xtb = pytest.mark.usefixtures("real_xtb")
-_needs_mopac = pytest.mark.skipif(mopac.find_mopac() is None,
-                                  reason="MOPAC not installed")
+def _needs_mopac(test):
+    """Run *test* only where MOPAC is, and with that build."""
+    # The skip is decided at collection, outside the autouse fixture that
+    # keeps the host's ~/.delfin/qm_tools out of a test, where MOPAC may be
+    # installed; inside, the run would look in the test's empty root and
+    # fail instead of skipping. The test wants the build the skip saw, so
+    # it says so with the marker the fixture provides for that.
+    return pytest.mark.real_qm_tools_root(pytest.mark.skipif(
+        mopac.find_mopac() is None, reason="MOPAC not installed")(test))
 
 
 # ---------------------------------------------------------------------------

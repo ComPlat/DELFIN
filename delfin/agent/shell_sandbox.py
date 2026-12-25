@@ -104,14 +104,27 @@ _PRIVATE_TMP: Optional[str] = None
 
 
 def _private_tmp_dir() -> str:
-    """A temp directory only this process's commands use, 0700."""
+    """A temp directory only this process's commands use, 0700.
+
+    Made through ``scratch.owned_dir``: the directory carries a stamp
+    naming this process, and the first call of the next session sweeps
+    the stamped ones whose owner is gone. The atexit half alone was not
+    enough -- a killed kernel or agent runs no handler, and each death
+    left this directory (with the session scratch dir inside it) in the
+    temp root forever: 78 ``delfin-cmd-tmp-*`` left on the login node by
+    2026-12-24. The sweep is the half that covers those deaths; the exit
+    handler owned_dir registers stays the tidy half for normal ends.
+    The sweep never takes a live owner's directory.
+    """
     global _PRIVATE_TMP
     if _PRIVATE_TMP and Path(_PRIVATE_TMP).is_dir():
         return _PRIVATE_TMP
-    import atexit
-    import tempfile
-    _PRIVATE_TMP = tempfile.mkdtemp(prefix="delfin-cmd-tmp-")
-    atexit.register(shutil.rmtree, _PRIVATE_TMP, True)
+    from . import scratch
+    # Sessions before this one that were killed left theirs behind. The
+    # sweep is a listing and a stat per match, once per process, and it
+    # never raises (scratch.sweep).
+    scratch.sweep("delfin-cmd-tmp-")
+    _PRIVATE_TMP = str(scratch.owned_dir("delfin-cmd-tmp-"))
     return _PRIVATE_TMP
 
 
@@ -145,9 +158,9 @@ def _session_scratch_dir() -> str:
     global _SESSION_SCRATCH
     if _SESSION_SCRATCH and Path(_SESSION_SCRATCH).is_dir():
         return _SESSION_SCRATCH
-    # Created the way _private_tmp_dir is: tempfile.mkdtemp, mode 0700,
-    # inside this process's private tmp dir -- private per-process state,
-    # never a user path.
+    # tempfile.mkdtemp, mode 0700, inside this process's private tmp dir
+    # -- private per-process state, never a user path. It dies with that
+    # parent: the stamp on _private_tmp_dir is the one a sweep reads.
     import tempfile
     _SESSION_SCRATCH = tempfile.mkdtemp(prefix="scratch-",
                                         dir=_private_tmp_dir())
@@ -415,7 +428,7 @@ def _refusal_argv(reason: str) -> list[str]:
 
 
 def _landlock_argv(plain: list[str], perms, extra_write=(), *,
-                   strict: bool = False) -> list[str]:
+                   strict: bool = False, git_reach=None) -> list[str]:
     """``plain`` under Landlock: writes only in the workspace roots, a
     private temp directory and /dev; the home credential locations
     unreadable. The helper refuses to run the command if the policy
@@ -426,9 +439,12 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     except Exception:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
+    # A swarm member writes only its own part of the shared git directory
+    # (``git_reach``, api_client._member_git_reach); its siblings' refs
+    # cannot be held here.
     argv = [sys.executable, "-I", str(Path(_ll.__file__).resolve())]
     write_roots = (list(roots) + [str(Path(p).resolve()) for p in extra_write]
-                   + git_roots)
+                   + (git_roots if git_reach is None else git_reach[0]))
     for r in write_roots:
         argv += ["--write", r]
     for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
@@ -448,7 +464,8 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     # carve a subpath out of a writable tree without also blocking the new
     # files git creates beside it (index.lock, config.lock), so on a
     # Landlock-only host the shell-command hook deny (_bash_denied_path) is
-    # what stops a planted hook.
+    # what stops a planted hook -- except for a swarm member, whose write
+    # roots never include the common directory (``git_reach`` above).
     # strict: where not even a filter can keep the command from the user's
     # sessions (tmux, the SSH agent, systemd), a locked or forced isolation
     # refuses the command; an unattended run proceeds on Landlock alone.

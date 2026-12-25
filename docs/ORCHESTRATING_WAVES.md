@@ -34,6 +34,7 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `model_caps` | members at once per model, across all runs, e.g. `{"<model id>": 8}`. The endpoint limits per key **and** per model, so this is the cap a provider cap cannot express. Enforced where members start, as `provider_caps` is: a model at its cap queues its starts. A cap belongs to a **(provider, model) pair**: two keys serving one model id draw on two separate allowances | none |
 | `model_siblings` | other deployments of the same model: `{"<model id>": ["<sibling id>"]}`. A start queued for a model at its cap goes to a sibling that has room, and the run records a `rerouted` event naming both ids. A person's statement, never inferred from a name | none |
 | `capacity` | decide each model's cap from what its members measured: `{"min": 1, "max": 100, "interval_s": 300}`. The refused share is refusals over **requests** (request records plus the retries the members logged), not over tool calls. Above 12.5 % it lowers the model's cap to one step below the LIVE count, and a cap already at or under the live count is not lowered again -- so a cap can sit BELOW its live count (the members that are running are not killed to meet it). A model with no live member keeps its cap. Below 8 %, with the cap actually binding (`live >= cap`), it raises one step on trial, and a raise is kept only if it pays x1.1 in `calls + 20 * finals`; a model's trial and its two-hour hold apply to that model alone. Unset is off, and off means the caps a decision left behind stop binding | none |
+| `autoscale` | decide the swarm-wide live allowance from what the members measured: `{"min": 1, "max": 100, "interval_s": 300, "per_key": 8, "slow_s": 120, "stall_share_max": 0.10, "min_records": 20}`. Each provider is judged on its own evidence and the worst provider decides. Stalls count once per **member** and are divided by that provider's live members (the members seen only when none of its members is live); slow answers are divided by its answers (request records, plus the turn records of a member that wrote none). The larger share is the provider's: at or under `stall_share_max` it is clean; above twice that, or with a third of its members (at least 2) stalled -- the bound `capacity` uses -- it takes one step down (-4 below 24 live, -8 at or above); in between it holds and resets the clean streak. A provider with fewer than `min_records` records is no sample: any stall or slow answer there is bad. A provider with live members and no record holds. A clean interval with fewer than `min_records` records in all holds with the streak kept and carries its records into the next interval; the interval that brings the carried total to `min_records` counts clean, and anything not clean drops the carry (`carried_records` in the audit row). A rate-limit error is bad at any share. Two clean intervals in a row, with the allowance in use, raise one step, up to `max`, the provider caps and `per_key` members per key; a host outside the guard's envelope holds. `stall_share_max` is clamped to [0, 0.25] (a `5` meant as 5 % reads as 0.25); `0` is the rule that any stall is bad. Every decision is a row in `<waves_root>/autoscale.jsonl` with its counts, `bad_share` and each provider's `judged` evidence. Unset is off: `max_live` alone decides | none |
 | `member_cpu`, `member_memory`, `member_tasks` | each member's scope ceilings | 200 %, 6G, 1024 |
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |
@@ -42,6 +43,7 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `github_repo`, `land_base` | where PRs are opened | the repository's own, `main` |
 | `rework_roster` | the models a rework wave runs on: `arms` (a list, default two from the roles), `integrator`, `lander`, `reviewer`, `fixer`, each `{provider, model}` | none; a rework wave is refused until this is set. The reviewer's model family must be known and differ from every author's (arms, integrator, lander, fixer) |
 | `rework_repo` | the repository the tick starts a rework wave in (the tick's own working directory is never used) | none; the tick starts no rework wave until this is set |
+| `land_hold_deadline_h` | how many hours a **held lander** stays silent before a person is told, once per hold. The hold itself is recorded once, in `<tid>.held`, however many ticks pass; at the deadline one attention item says which run and member is held, on how many findings, and offers release after a waiver, rework or close. A clean result, a new HEAD or a different findings set ends the hold and records `land_selfcheck_released` once. `0` turns the telling off | `6` |
 
 ## The shape of a wave
 
@@ -180,15 +182,36 @@ Merging stays with a person.
 
 ## A review verdict: the rework wave
 
-A review that answers REWORK starts its own wave. The review is written where
-the harness owns it, and the recipe reads it from there:
+A review that answers REWORK has its wave composed and STAGED -- by the minute
+tick, or by the verb below -- and nothing starts until a person approves the
+wave they read. The review is written where the harness owns it, and the
+recipe reads it from there:
 
 ```bash
 delfin-agent swarm wave review-record 1058 --verdict REWORK \
     --branch land/w163 --findings review.json
-delfin-agent swarm wave rework 1058 --dry-run   # compose it, start nothing
-delfin-agent swarm wave rework 1058             # compose and start it
+delfin-agent swarm wave rework 1058 --dry-run   # compose it, write nothing
+delfin-agent swarm wave rework 1058             # compose and STAGE it
+delfin-agent swarm wave approve 1058            # a person, at a terminal: it starts
 ```
+
+**Why a person and not the tick.** A rework wave is DELFIN reworking its own
+work, and starting one unattended is the self-requeue the operator rule
+forbids. `approve` writes the decision under the waves root's `.operator/`
+directory -- dot-prefixed, so no run name can reach it, and outside every
+member-writable tree -- 0600, bound to the staged
+`tasks.json` by sha256, and refuses without a terminal (there is no person
+behind a pipe or a service). A task file edited after the approval no longer
+matches its digest, so the approval is stale and the run is held again.
+`wave.start` itself refuses a staged run that is held, so no other caller --
+the MCP `wave_start`, a script, a resume -- can start it either.
+
+**A later stage on an approved wave is a re-composition.** `wave add` /
+`wave_add_tasks` append to a run's task list, which is what the approval
+digests. Appending to an already-approved wave would make that approval stale
+and hold every launch of it, which is why `wave.add_tasks` refuses an approved
+run and names the act: re-stage the wave and have its approval given again.
+A staged-but-unapproved run is still a draft and takes the append as before.
 
 The record is `<waves_root>/reviews/<pr>.json`, written 0600 through a
 temporary and renamed, validated by the reader. Its shape:

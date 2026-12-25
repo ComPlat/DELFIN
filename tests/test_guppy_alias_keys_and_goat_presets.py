@@ -134,10 +134,13 @@ def test_presets_no_longer_set_manta_refine_or_topk():
         assert "MANTA_REFINE_TOPK" not in table, name
 
 
-def test_standard_and_thorough_set_goat_with_xtb2():
+def test_standard_and_thorough_leave_goat_off():
+    # Ranker study part B (23.12.2026): GOAT on the funnel winner is not worth
+    # its cost as a default; it stays a choice the CONTROL file makes.
     for name in ("STANDARD", "THOROUGH"):
         table = FUNNEL_PRESETS[name]
-        assert table["global_optimizer"] == "GOAT", name
+        assert table["global_optimizer"] == "none", name
+        # the method a CONTROL file that turns GOAT on gets by default
         assert table["global_opt_method"] == "XTB2", name
 
 
@@ -148,14 +151,14 @@ def test_fast_sets_no_goat():
 
 
 def test_preset_still_only_fills_unset_keys():
-    # A key the file sets keeps the file's value -- the goat/xtb2 fill must
-    # not override an explicit global_opt_method the user wrote.
-    config = {"PRESET": "STANDARD", "global_opt_method": ""}
+    # A key the file sets keeps the file's value -- the preset's "none"
+    # must not override a GOAT the user wrote.
+    config = {"PRESET": "STANDARD", "global_optimizer": ""}
     filled = preset_fills(config)
-    assert filled["global_opt_method"] == "XTB2"
-    config2 = {"PRESET": "STANDARD", "global_opt_method": "mlip:uma"}
+    assert filled["global_optimizer"] == "none"
+    config2 = {"PRESET": "STANDARD", "global_optimizer": "GOAT"}
     filled2 = preset_fills(config2)
-    assert "global_opt_method" not in filled2
+    assert "global_optimizer" not in filled2
 
 
 # ---------------------------------------------------------------- point 4

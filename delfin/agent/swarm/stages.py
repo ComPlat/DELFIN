@@ -51,7 +51,8 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import builder_proof, gitrefs, landcheck, landline, realrun, wave
+from . import builder_proof, gitrefs, land_stale, landcheck, landline, realrun, wave
+from .land_hold import _land_hold, _land_hold_release  # noqa: F401
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1097,6 +1098,7 @@ def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict |
     held, text = builder_proof.gate(run, tid, wt, text)   # R1: proof before final
     if held:
         return held
+    _land_hold_release(run, tid, "the lander reached its final mark")
     _mark(run, tid, "final", text)
     return None
 
@@ -1774,10 +1776,10 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
                         error="the duty process ended without writing a result")
             n = _bump(d / f"{tid}.landtest_failed")
             if n > MAX_RESUMES:
-                wave.record(run, "land_selfcheck_held", tid, attempts=n)
+                log = d / f"{tid}.landtest.log"
+                _land_hold(run, tid, "duty_failing", "attempts", attempts=n, result=str(log))
                 return {"id": tid, "did": "held: the duty keeps failing",
-                        "why": f"{n} duty runs without a result; a person decides "
-                               f"({d / f'{tid}.landtest.log'})"}
+                        "why": f"{n} duty runs without a result; a person decides ({log})"}
             return {"id": tid, "did": "land-test failed",
                     "why": "the duty process ended without a result; it runs again"}
     got = _measured(run, tid)
@@ -1919,11 +1921,9 @@ def _ask_for_self_check(run: str, tid: str) -> dict:
     asked = d / f"{tid}.landtest_asked"
     n = int(asked.read_text().strip() or 0) if asked.exists() else 0
     if n >= MAX_RESUMES:
-        wave.record(run, "land_selfcheck_held", tid, asked=n,
-                    why="asked for the request this many times")
+        _land_hold(run, tid, "not_asked", "asked", attempts=n, result=landcheck.REQUEST_REL)
         return {"id": tid, "did": "held: no self-check requested",
-                "why": (f"asked {n}x and the lander still wrote no "
-                        f"{landcheck.REQUEST_REL}; a person decides")}
+                "why": f"asked {n}x, still no {landcheck.REQUEST_REL}; a person decides"}
     try:
         got = wave.resume(run, tid, _ASK_FOR_SELF_CHECK, wait_max_s=_stage_wait_s())
     except wave.WaitTimeout:
@@ -2070,34 +2070,12 @@ def _note_served(run: str, tid: str, got: dict) -> bool:
     return True
 
 
-def _main_can_change(got: dict) -> bool:
-    """Whether a new main could change this held result.
+_main_can_change = land_stale.main_can_change
 
-    A failure only the merge shows, a conflict, a stale base or a run that
-    gave no verdict for a reason other than its budget: each is about (this
-    HEAD, that main). What the bundle's
-    own diff decides -- shipped test configuration, a removed invariant suite,
-    a branch that changes nothing, a run that ran out of budget -- a new main
-    cannot clear, and re-running it would spend a duty of up to hours on
-    every merge (review of #1107).
-    """
-    if got.get("config_files") or got.get("removed_invariants"):
-        return False
-    if got.get("truncated") or got.get("skipped_steps"):
-        return False               # out of budget: a new main will not fix it
-    merged = got.get("merged") or {}
-    if merged and (not merged.get("ok") or merged.get("conflicts")):
-        return True
-    if (merged.get("refreshed") or {}).get("ok") is False:
-        return True
-    # A failure only the merge shows is about main. A test that is green on
-    # the base ("not red") rarely turns red on a newer main, so it is not
-    # re-measured: an hour of duty per merge for a near-certain repeat.
-    if got.get("own"):
-        return True
-    said = str(got.get("not_measured") or "")
-    return bool(said) and "did not finish within" not in said \
-        and "changes nothing beyond its base" not in said
+
+def _report_moved(run: str, tid: str, wt: Path, got: dict) -> bool:
+    """Whether the landing worktree's report changed since ``got`` read it."""
+    return land_stale.report_moved(landline.landing(wt, run=run, tid=tid)[0], got)
 
 
 def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
@@ -2109,7 +2087,9 @@ def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
     after the result was served (:func:`_note_served` comes first there): a
     record finished while main moved on is heard before anything is measured
     again, or a new duty starts on every tick (review of #1107: 6 ticks, 6
-    duties, 0 resumes). Re-measured when ALL of:
+    duties, 0 resumes). Re-measured when the landing worktree's
+    ``scratch/PR.md`` changed since the record read it (``land_stale``), or
+    when ALL of:
 
     * a new main could change it (:func:`_main_can_change`);
     * the operator repository's base is no longer the record's ``base_sha``
@@ -2120,17 +2100,22 @@ def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
     The cap (``land_check_max_parallel``) is asked where the duty starts,
     ``builder_proof.duty_wait``, as for every other duty.
     """
-    if not got.get("findings") or not _main_can_change(got):
+    if not got.get("findings"):
         return False
     d = wave.run_dir(run)
-    was = str(got.get("base_sha") or "")
-    try:
-        base = landcheck.check_base(str(got.get("base") or "origin/main"))
-        now = landcheck.base_commit(landcheck.operator_repo(run, wt), base)
-    except (ValueError, RuntimeError, OSError):
-        return False
-    if not (was and now and now != was):
-        return False
+    # The report the findings were judged on changed since (land_stale): due
+    # whatever main did, under the same per-HEAD cap.
+    if not _report_moved(run, tid, wt, got):
+        if not _main_can_change(got):
+            return False
+        was = str(got.get("base_sha") or "")
+        try:
+            base = landcheck.check_base(str(got.get("base") or "origin/main"))
+            now = landcheck.base_commit(landcheck.operator_repo(run, wt), base)
+        except (ValueError, RuntimeError, OSError):
+            return False
+        if not (was and now and now != was):
+            return False
     head = str(got.get("head") or "")
     log = d / f"{tid}.landtest_remeasured"
     return (log.read_text().split() if log.exists() else []).count(head) < MAX_RESUMES
@@ -2161,6 +2146,7 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
     d = wave.run_dir(run)
     clean, why = _clean_for_head(run, tid, wt)
     if clean:
+        _land_hold_release(run, tid, why)       # a clean result ends the hold, once
         return None
     got = _measured(run, tid)
     findings = list((got or {}).get("findings") or [])
@@ -2172,7 +2158,7 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         failed.write_text(str(n) + "\n")
         wave.record(run, "land_selfcheck_missing", tid, attempt=n, why=why[:200])
         if n > MAX_RESUMES:
-            wave.record(run, "land_selfcheck_held", tid, why=why[:200], attempts=n)
+            _land_hold(run, tid, "no_result", "attempts", attempts=n)
             return {"id": tid, "did": "held: no clean self-check result",
                     "why": f"{why}; {n} attempts. A person decides "
                            f"(scratch/landtest/result.json holds the last report)"}
@@ -2185,28 +2171,36 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
             return {"id": tid, "did": "self-check resume wait",
                     "why": "no room; the find held next pass"}
         return {"id": tid, "did": "self-check missing", "why": why}
+    if _report_moved(run, tid, wt, got) and _remeasure_due(run, tid, wt, got):
+        # Judged on a report text the lander has since answered: not counted,
+        # the gate measures it again (land_stale; cd-w5, 2026-12-21).
+        return {"id": tid, "did": "self-check re-measure due",
+                "why": "scratch/PR.md changed after the result was measured"}
     seen_p = d / f"{tid}.landtest_seen"
     seen = seen_p.read_text().split() if seen_p.exists() else []
-    # Findings only, not the base: identical findings on a main that moved
-    # still count toward the hold (with the base in the key, every merge reset
-    # it -- 16 resumes in 16 ticks, review of #1107).
-    key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+    # Findings and the report text they were judged on, not the base:
+    # identical findings on a main that moved still count toward the hold
+    # (with the base in the key, every merge reset it -- review of #1107).
+    key = hashlib.sha256("\n".join([*findings, str(got.get("report_sha") or "")])
+                         .encode()).hexdigest()[:16]
     seen.append(key)
     seen_p.write_text(" ".join(seen[-10:]) + "\n")
     n = seen.count(key)
     if n > MAX_RESUMES:
         _note_served(run, tid, got or {})
-        wave.record(run, "land_selfcheck_held", tid, findings=len(findings))
+        _land_hold(run, tid, "findings", key, findings=len(findings))
         return {"id": tid, "did": "held on its self-check",
                 "why": (f"the same {len(findings)} finding(s) {n}x; a person "
                         f"decides (scratch/landtest/result.json)")}
     try:
-        wave.resume(run, tid, _YOUR_SELF_CHECK.format(
+        res = wave.resume(run, tid, _YOUR_SELF_CHECK.format(
             findings="\n".join(f"- {x}" for x in findings)),
             wait_max_s=_stage_wait_s())
     except wave.WaitTimeout:
         return {"id": tid, "did": "self-check resume wait",
                 "why": "no room; the find held next pass"}
+    if not (isinstance(res, dict) and res.get("resumed") is False):   # a rework round,
+        wave.record(run, "land_selfcheck_resume", tid, findings=len(findings))  # as 1881
     _note_served(run, tid, got or {})
     return {"id": tid, "did": "self-check again",
             "why": f"{len(findings)} finding(s) on the branch it leaves, "

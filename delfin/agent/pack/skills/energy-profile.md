@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Energy profile (PES / HPES)
 > Build a reaction energy diagram (PES, HPES, free-energy profile) in the group's fixed layout with make_plot kind energy_profile -- from given values or from outputs of any program it finds itself.

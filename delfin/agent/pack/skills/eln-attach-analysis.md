@@ -1,7 +1,7 @@
 ---
 name: eln-attach-analysis
 description: Attach an analysis file (spectrum, run export) to an ELN sample or reaction -- correct element, refused path respected, the upload filed for the person's approval.
-domains: code
+domains: chemistry
 ---
 # ELN: attach an analysis to an element
 > Land one file (a spectrum, a run's export) on ONE ELN element, through the approval-gated path only.

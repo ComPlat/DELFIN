@@ -1,7 +1,7 @@
 """Mid-session memory nudges — triggered by work, never by message count.
 
-Package 7, phase 3. Hermes keeps its long-term memory small by curating
-it DURING the session: at intervals the agent is prompted to ask itself
+Package 7, phase 3. Long-term memory stays small when it is curated
+DURING the session: at intervals the agent is prompted to ask itself
 whether what it just learned is worth keeping, instead of everything
 piling up until the session-end distill. DELFIN adopts the nudge with
 its own hard rule carried over from a measured failure: the trigger is

@@ -33,7 +33,23 @@ _RUNNER: Optional[Callable[[Path], str]] = None
 
 
 def _cache_path() -> Path:
-    return Path.home() / ".delfin" / "knowledge" / "visibility.json"
+    """``<state root>/knowledge/visibility.json``, resolved per call.
+
+    Through ``state_paths.state_root()``, the one function that decides where
+    DELFIN's state lives, so ``DELFIN_STATE`` moves it with every other store
+    (measured on the base: with the variable set, a probe's answer was still
+    cached in the real home). Registered in ``state_paths.
+    USER_STATE_RESOLVERS`` under this name, which is how the suite and a
+    benchmark attempt point it at their own copy -- a test that probes a
+    fixture repository must not write its answer into the store a real run
+    reads, where it would decide which rules apply to that path for good.
+
+    Imported inside the function, as the sibling memory stores do: the
+    question here is a path, and the answer must be read at call time, not
+    frozen at import.
+    """
+    from .state_paths import state_root
+    return state_root() / "knowledge" / "visibility.json"
 
 
 def _read_cache() -> dict:

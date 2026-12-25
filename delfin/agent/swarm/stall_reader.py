@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from . import stages, wave
+from .claim_gate import CLAIMS_HOLD
 
 
 #: The events ``stages.advance`` writes when it DECIDES to stop working a
@@ -19,7 +20,7 @@ from . import stages, wave
 #: keeps failing), and a final mark the land hold refused. Both are the
 #: stage's own words, so the tick reads them rather than re-deriving the
 #: counts that produced them.
-_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held",
+_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held", "claims_held",
                       "builder_proof_blocked", "builder_proof_held")
 
 #: The ``<tid>.<mark>`` markers that say a STEP the stage took about a member:
@@ -43,6 +44,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
+                "held", "claims_resumed", "claims_unsupported", "ceiling_resumed",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen", "proof_held")
 
@@ -106,8 +108,8 @@ def _held_by_its_stage(stream: list[tuple[str, str]], tid: str) -> str:
         if kind in _STAGE_HOLD_EVENTS:
             return (f"its stage held it ({kind}) and nothing started it again: a "
                     "person decides")
-        if kind == _RESUME_EVENT:
-            return ""                       # the stage started it again after that
+        if kind == _RESUME_EVENT or kind == "land_selfcheck_released":
+            return ""                       # the stage started it again (or ended the hold)
     return ""
 
 
@@ -151,10 +153,20 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
         # with no commit. ``final_guard`` owns it; a person or the
         # mass-failure alarm decides whether it goes on.
         return "held as undelivered"
+    if "held" in marks:
+        # The land stage's own hold (``<tid>.held``, land_hold): a held lander
+        # waits on a person, and its hold is a step the stage stopped at.
+        return "held on its self-check"
     if "no_deliverable" in marks or "empty_resumed" in marks:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:
         return "held as dirty after its one dirty resume"
+    if CLAIMS_HOLD in marks:
+        # claim_gate's hold: the integrator was resumed once with the PR.md
+        # claims nothing shows and ended still carrying them. It is re-derived
+        # from PR.md on every pass, so a member that fixes its report clears
+        # it on the next tick -- the report here is the hold's own reason.
+        return "held after its one claim resume"
     # A run whose log was collected away cannot be shown to have a step left,
     # so it answers "" (a late report beats a false alarm). A stat answers the
     # same question as the read that used to sit here: the log's CONTENT was

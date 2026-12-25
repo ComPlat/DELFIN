@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "Eh",
+   "value": -115.000157
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "kJ/mol",
+   "value": -301871.6
+  },
+  {
+   "quantity": "charge",
+   "value": 1
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 1
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "minimum"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Calculation summary: ORCA calculation (wB97X-D4 def2-TZVP CPCM(water) Opt Freq). Final single-point energy: -115.000157 Eh. Gibbs free energy (298.15 K): -301871.6 kJ/mol. Charge 1, spin multiplicity 1. The SCF and the geometry optimisation converged. All vibrational frequencies are real: the structure is a minimum. The run terminated normally."
+}

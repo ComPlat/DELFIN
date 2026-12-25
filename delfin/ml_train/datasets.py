@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, unquote
@@ -68,8 +69,20 @@ ALLOWED_LICENCES = frozenset(
     }
 )
 
-#: Tokens that mark CSD/CCDC-derived data (refused whatever the licence).
-_CSD_TOKENS = ("csd", "ccdc")
+#: What marks CSD/CCDC-derived data (refused whatever the licence): "csd"
+#: anywhere except as the tail of "ccsd" -- CCSD(T), DLPNO-CCSD and
+#: EOM-CCSD name a reference method, not the Cambridge Structural
+#: Database -- plus "ccdc" and the database's name.
+_CSD_MARK = re.compile(r"(?<!c)csd|ccdc|cambridge\s+structural")
+
+
+def is_csd_derived(text: str) -> bool:
+    """True when ``text`` (a source, provenance or path) names CSD/CCDC.
+
+    The one test of the ml_train licence guards (``guard_source`` here,
+    ``mlip_data.check_source_licence``, ``architectures.check_licence``).
+    """
+    return bool(_CSD_MARK.search(str(text or "").lower()))
 
 
 class LicenceRefused(ValueError):
@@ -148,8 +161,7 @@ class Record:
 
 def guard_source(source: str, licence: str, identifier: str = "?") -> None:
     """Refuse CSD/CCDC-derived sources and unknown licences."""
-    src = (source or "").lower()
-    if any(tok in src for tok in _CSD_TOKENS):
+    if is_csd_derived(source):
         raise LicenceRefused(
             f"record {identifier!r}: source {source!r} is CSD/CCDC-derived "
             "and is refused (no licence permits its use)"

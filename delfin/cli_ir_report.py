@@ -17,6 +17,8 @@ logger = get_logger(__name__)
 
 def main():
     """Main entry point for delfin_IR command."""
+    from delfin import native_windows
+    native_windows.printable_output()
     parser = argparse.ArgumentParser(
         description="Generate IR spectrum Word report from ORCA frequency output file",
         formatter_class=argparse.RawDescriptionHelpFormatter,

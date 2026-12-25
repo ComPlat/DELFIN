@@ -27,11 +27,16 @@ on:
   push:
     branches: [main]
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
+# Superseded runs: the expression and flag of ci.yml (see the comment there).
 concurrency:
-  group: packaging-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: packaging-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
@@ -39,6 +44,8 @@ permissions:
 jobs:
   distribution:
     name: distribution contents
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -86,6 +93,8 @@ jobs:
 
   dependency-licences:
     name: dependency licences
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The licences of what `pip install "delfin-complat[full]"` puts into an
@@ -100,7 +109,11 @@ jobs:
     # exact licence string. dependency-review.yml cannot do this: the
     # dependency graph records no licence for pymupdf or openbabel-wheel.
     # The dependency set is resolved fresh on every run, so a new transitive
-    # dependency is judged the day it arrives.
+    # dependency is judged the day it arrives. `--extras full` must name the
+    # extras installed above: a requirement of them missing from the report
+    # is a finding. Extras this job does not install are declared in the
+    # allow-list ([[unchecked_extra]]); tests/test_every_extra_is_licence_checked.py
+    # fails for a package of an extra that is neither.
 
     steps:
       - name: Checkout
@@ -125,10 +138,12 @@ jobs:
       - name: Check the licences
         run: |
           pip-licenses --from=mixed --format=json --output-file deps.json
-          python scripts/check_dependency_licences.py deps.json
+          python scripts/check_dependency_licences.py deps.json --extras full
 
   reuse:
     name: REUSE compliance
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Every file has an SPDX licence and a copyright line, through the bulk

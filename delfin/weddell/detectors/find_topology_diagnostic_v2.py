@@ -125,6 +125,13 @@ def analyze_frame(syms, coords, smiles):
     heavy_xyz_idx = [i for i,s in enumerate(syms) if s != 'H']
     heavy_syms = [syms[i] for i in heavy_xyz_idx]
     heavy_coords = [coords[i] for i in heavy_xyz_idx]
+    import os as _os
+    if _os.environ.get("WEDDELL2_INVARIANT", "0") == "1":
+        from delfin.weddell.detectors.invariant_topology import analyze_frame_invariant
+        _mol, _syms, _bonds = parse_smiles_heavy(smiles)
+        if _mol is None:
+            return {"error": "SMI_PARSE"}
+        return analyze_frame_invariant(_syms, _bonds, heavy_syms, heavy_coords)
     if len(smi_syms) != len(heavy_syms):
         return {'error': f'HEAVY_COUNT_MISMATCH smi={len(smi_syms)} xyz={len(heavy_syms)}'}
     mismatch = [(k, ss, xs) for k,(ss,xs) in enumerate(zip(smi_syms, heavy_syms))

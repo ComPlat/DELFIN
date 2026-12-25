@@ -5,7 +5,9 @@ covalent-sum _ideal_bond (which is systematically too long for aromatic/conjugat
 Only well-populated, reliable pairs (n>=200, use=True) are included; others fall back to
 _ideal_bond.  CCDC-ready: a CSD/Mogul provider can replace/extend this dict (see
 docs/plans/CCDC_ACTIVATION.md).  Generated from bond_pair_ideals_full.json."""
-_COD_P50 = {
+from delfin.crystaltables import table
+
+_COD_P50 = table("cod_p50", default={
     'Al-C': 1.988,
     'Al-N': 1.918,
     'Al-O': 1.828,
@@ -53,7 +55,8 @@ _COD_P50 = {
     'P-Se': 2.17,
     'S-S': 2.054,
     'Si-Si': 2.354,
-}
+}, source="COD",
+            what="COD p50 bond-length ideal per element pair (cod_ideal_bond)")
 
 
 def cod_ideal_bond(a, b):

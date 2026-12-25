@@ -64,8 +64,12 @@ PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
 #: caller and :func:`helper_available` checks.
 RENDER_HELPER = "tests/support/render_equality.py"
 RENDER_MODULE = "tests.support.render_equality"
-#: The two public entry points a test can call.
-RENDER_CALLS = frozenset({"assert_renders_identical", "renders_identical"})
+#: The public entry points a test can call. ``render`` builds one tree's page;
+#: it proves a page that is MEANT to change (2026-12-22: a bundle adding
+#: defaults to a tab could not prove them with the two equality calls), and is
+#: accepted only as a before/after pair whose results are asserted.
+RENDER_CALLS = frozenset({"assert_renders_identical", "renders_identical",
+                          "render"})
 #: The normalisation anchors an intact helper is made of: the IPY_MODEL
 #: reference matcher and the get_state trait walk. A same-named stub without
 #: them compares nothing.
@@ -310,6 +314,29 @@ def _result_checked(call: ast.Call, parent: dict) -> bool:
     return False
 
 
+def _render_asserted(call: ast.Call, parent: dict, test: ast.AST) -> bool:
+    """Whether ``render(...)``'s page reaches an ``assert`` of *test*: inside
+    the assert itself, or through one name it is bound to (``page = render(..)``
+    and later ``assert ... page ...``). A page built and never asserted proves
+    nothing."""
+    node = call
+    while node in parent and node is not test:
+        node = parent[node]
+        if isinstance(node, ast.Assert):
+            return True
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {t.id for t in targets if isinstance(t, ast.Name)}
+            return bool(names) and any(
+                isinstance(a, ast.Assert) and any(
+                    isinstance(n, ast.Name) and n.id in names
+                    for n in ast.walk(a.test))
+                for a in ast.walk(test))
+        if isinstance(node, ast.stmt):
+            return False
+    return False
+
+
 def _proof_calls(tree: ast.AST, parent: dict) -> list[ast.Call]:
     """The helper calls that can prove a move: in a collected, unskipped test."""
     from . import landcheck
@@ -325,6 +352,8 @@ def _proof_calls(tree: ast.AST, parent: dict) -> list[ast.Call]:
             if kind is None:
                 continue
             if kind == "renders_identical" and not _result_checked(call, parent):
+                continue
+            if kind == "render" and not _render_asserted(call, parent, test):
                 continue
             out.append(call)
     return out
@@ -399,10 +428,20 @@ def compares_renders(text: str, *, helper_shipped: bool, base: str = "",
         return False
     parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
     paths = list(changed or ())
+    bare, modules, _ = _helper_bindings(tree)
+    renders: dict[str, int] = {}
     for call in _proof_calls(tree, parent):
+        if _call_kind(call, bare, modules) == "render":
+            # A page meant to change: a before/after pair of asserted renders
+            # of the same changed dashboard module (the base side renders an
+            # extracted base tree, so it carries no ref this file could check).
+            path = _module_path(_literal_kwarg(call, "module"))
+            if path in paths and path.startswith("delfin/dashboard/"):
+                renders[path] = renders.get(path, 0) + 1
+            continue
         if _call_targets_base_and_changed(call, wt, base, paths):
             return True
-    return False
+    return any(n >= 2 for n in renders.values())
 
 
 def is_ui_path(path: str) -> bool:

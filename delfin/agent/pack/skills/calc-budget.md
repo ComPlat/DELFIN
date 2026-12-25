@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 name: calc-budget
 description: Estimate a job's core-hours, memory, wall time and queue wait from system size and method before submitting, run it against the session budget (go, or ask the person), report the wait honestly as "unknown" when the scheduler throttle is closed, and let the estimate learn from finished jobs.
 ---

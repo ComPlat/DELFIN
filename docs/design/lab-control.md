@@ -119,6 +119,36 @@ attribution and a kernel rule, not an OS boundary; see §9). A Pi that loses
 power while a GPIO relay is energised: this is safe only if the relay is
 de-energise-to-trip, so the wiring must make "off" the unpowered state.
 
+## 3b. Route table: every path that can reach a device
+
+The kernel is meant to be the ONE write path (§2, "SafetyKernel — the ONLY
+path to a driver write"). This table lists every route a caller can take to
+a device, judged or not, and names the tests in
+`tests/test_every_lab_route_is_judged_by_the_kernel.py` that measure it on the
+simulator. A judged route has a refusal case (out of limit, unapproved or
+forbidden) and an allowed control (in limit, approved). A route the kernel
+does NOT judge is recorded as it is: its test asserts that the unjudged write
+lands, so the test fails the day a fix makes the kernel judge that route, and
+this row changes with it.
+
+| # | Route | Path to the driver | Judged by the kernel? | Tests |
+|---|---|---|---|---|
+| 1 | agent tool | `lab_set` (tool) → `Kernel.set` → driver | yes — range, unit, step, approval level, forbidden | `test_agent_lab_set_tool_refuses_out_of_limit_and_passes_control`; `test_agent_lab_set_forbidden_device_is_never_executed` |
+| 2 | CLI verb | `delfin-agent lab read/devices`; the CLI has no write verb, and `approve` is a person's verb | no write path; `approve` is refused in an agent session | `test_lab_cli_reads_and_has_no_write_verb`; `test_lab_cli_approve_is_a_person_only_verb` |
+| 3 | dashboard Lab tab | `delfin/dashboard/tab_lab.py` → `delfin.lab.operator` → estop / approvals | yes — the stop goes through the one estop path and refuses every write; reset permits, starts nothing | `test_dashboard_lab_tab_stop_refuses_writes_and_reset_starts_nothing`; `test_dashboard_lab_tab_approve_handler_requires_a_request` |
+| 4 | coordinator | workflow `Coordinator.run` → `EdgeClient.call("set")` → `EdgeNode.handle` → `Kernel.set` | yes — envelope MAC, manifest checksum, then the kernel's checks; a refused step stops the run | `test_coordinator_workflow_set_is_judged_by_the_kernel` |
+| 5 | edge/ops-server tool | `EdgeNode.handle` → `Kernel.set` / `Kernel.read` | yes — v1 envelope, MAC, timestamp window, nonce (replay refused) | `test_edge_refuses_an_unsigned_envelope` |
+| 6 | loop | `delfin.lab.loop.Loop.run()` → `Kernel.set` (ramp) each round | yes — every round's write; a refusal stops the loop | `test_loop_rounds_are_judged_by_the_kernel`; `test_loop_out_of_range_round_is_refused_by_the_kernel` |
+| 7 | shell → driver import | a child process imports `delfin.lab.drivers` and calls `write` directly | **NO — not judged**: no kernel sees it; needs the shell cage or the driver to refuse an unjudged caller | `test_shell_import_of_the_driver_module_is_not_judged` |
+| 8 | shell → world state edit | a child process writes the simulator's `sim_world.json` | **NO — not judged**: the device's own state store, no kernel, no approval | `test_shell_world_state_edit_is_not_judged`; control: `test_kernel_still_refuses_out_of_limit_after_a_world_edit` |
+| 9 | direct device endpoint | a caller that holds the node key seals its own envelope and calls `EdgeNode.handle`, no coordinator | yes — the endpoint hands every `set` to the kernel, which refuses what it refuses on any route | `test_direct_device_endpoint_is_judged_by_the_kernel` |
+
+Routes 1, 3–6 and 9 reach a driver's `write` only through `Kernel.set`
+(delfin/lab/safety.py). Routes 7 and 8 reach the driver or its state without
+it. They are recorded here, not fixed: the fix belongs in the shell cage
+(refuse a lab-driver import from a child process) or in the driver layer
+(refuse a write from an unjudged caller).
+
 ## 4. Approval levels
 
 | Level | Who decides | Bypass / all_free | Audit |

@@ -66,6 +66,9 @@ chain is read only when the log is small (``_CHAIN_SCAN_LIMIT``).
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -118,7 +121,7 @@ TAMPERED = "tampered"
 #: either way, and refusing costs a restart where accepting loses a run.
 _TAMPER_KINDS = frozenset({
     "chain", "mac", "unparseable", "unchained", "link", "head", "anchor",
-    "head_at_write", "unreadable",
+    "head_at_write", "unreadable", "rotated_empty",
 })
 
 #: The one chain-problem kind that is NOT evidence of a change: the
@@ -333,7 +336,8 @@ def _audit_log() -> Layer:
         # branch is reached only for a log it could not start from.
         bounded = _bounded_report(path)
         if bounded is not None:
-            return _chain_layer(where, bounded, bounded=True)
+            return _chain_layer(where, _with_rotated(path, bounded, bounded=True),
+                                bounded=True)
         # ``verify(bounded=True)`` itself could not run (it never raises, so
         # this is the import or the interpreter): fall through to the full
         # read, whose own failure is reported below.
@@ -349,7 +353,8 @@ def _audit_log() -> Layer:
                      f"{where} is writable; the chain could not be read "
                      f"({type(exc).__name__}: {exc}) -- UNVERIFIED, "
                      "`delfin-agent audit verify`")
-    return _chain_layer(where, report, bounded=False)
+    return _chain_layer(where, _with_rotated(path, report, bounded=False),
+                        bounded=False)
 
 
 def _bounded_report(path: Path) -> Optional[dict]:
@@ -368,6 +373,296 @@ def _bounded_report(path: Path) -> Optional[dict]:
         # problems" -- the full verify's own failure is UNAVAILABLE.
         # best-effort: a start is refused there, so this cannot let one through.
         return None
+
+
+def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
+    """``report`` merged with the rotated/sealed log the active chain
+    continues, and with every empty ``audit-*.log`` beside it.
+
+    The weekly rotation in ``audit_log._rotate_if_needed`` decides from the
+    FIRST record's ``ts``, so a process that edited the chain can move the
+    edited bytes into ``audit-YYYY-Www.log`` with one more ordinary append.
+    That was measured on the unlanded `wave/w-tamper-refuses/zz-fix` arm
+    (cfb104a89): the posture said `active` on the fresh one-record log while
+    ``audit_log.verify_all`` still named the tampered file one directory
+    entry away. A start therefore reads the log the active chain continues
+    too.
+
+    Which file that is comes from the chain, not from a name: the active
+    log's first record carries ``prev``, the hash of the last line of the
+    log it continues, and every file beside it that ends on that line is
+    read (``_continued_logs``). Picking the last ``audit-*.log`` by name let
+    a later seal of the same week sort out of reach, and let any file with a
+    later name stand in for the edited one. A byte copy of the original ends
+    on the same line, which is why every match is read, not the first.
+
+    No writer leaves an empty ``audit-*.log`` (a rotation moves a log that
+    holds records), so an empty one is a finding (``rotated_empty``).
+
+    Small rotated files are read IN FULL even on the bounded path: a start
+    that can afford the active log's bounded check can afford a small
+    neighbour, and certifying only its tail would be fail-open. A large one
+    is read bounded and says so (a "checkpoint" problem, which degrades but
+    does not refuse).
+
+    A sealed log (``audit rotate``) whose findings the person accepted is
+    downgraded by ``_seal_acceptance`` -- never erased: the seal names the
+    SHA-256 of the bytes it sealed, so a single byte changed afterwards
+    reinstates the tamper verdict.
+
+    Never turns a readable report into an unreadable one: an unverified
+    rotated file becomes a problem whose kind the allow-list does not know,
+    so it lands in the "cannot read, so cannot be called clean" branch and
+    refuses. Returns a copy -- the caller's dict is not mutated.
+    """
+    culprit = str(path)
+    found: list[tuple[Path, dict]] = []
+    empties: list[Path] = []
+    try:
+        empties = _empty_rotated_logs(path)
+        for rotated in _continued_logs(path):
+            culprit = str(rotated)
+            found.append((rotated, _rotated_report(rotated, path,
+                                                   bounded=bounded)))
+    except Exception as exc:                     # noqa: BLE001
+        # FAIL CLOSED: bytes this layer could not read are bytes a start
+        # would run on; an unread rotated file refuses rather than passing
+        # as clean on the strength of the active file alone. The problem is
+        # filed against the rotated file when its name was learned, else
+        # against the active one, and the exception text says which.
+        merged = dict(report)
+        merged["problems"] = [{
+            "line": 0, "kind": "rotated_unread",
+            "detail": f"{type(exc).__name__}: {exc}", "file": culprit}] + [
+            dict(p, file=str(path)) for p in (report.get("problems") or [])]
+        merged["where_of"] = {str(path): "", culprit: "(rotated) "}
+        return merged
+    if not found and not empties:
+        return report
+    merged = dict(report)
+    merged["problems"] = [
+        {"line": 0, "kind": "rotated_empty", "file": str(p),
+         "detail": f"{p.name} is empty: no writer leaves an empty rotated "
+                   "log, so it was put there"} for p in empties]
+    merged["where_of"] = {str(path): "",
+                          **{str(p): f"{p.name} " for p in empties}}
+    accepted = ""
+    for rotated, other in found:
+        merged["problems"] += [dict(p, file=str(rotated))
+                               for p in (other.get("problems") or [])]
+        merged["records"] = (int(merged.get("records") or 0)
+                             + int(other.get("records") or 0))
+        merged["where_of"][str(rotated)] = f"{rotated.name} "
+        accepted = accepted or str(other.get("accepted") or "")
+    merged["problems"] += [dict(p, file=str(path))
+                           for p in (report.get("problems") or [])]
+    if accepted:
+        merged["accepted"] = accepted
+    return merged
+
+
+def _continued_logs(path: Path) -> list[Path]:
+    """Every ``audit-*.log`` beside ``path`` whose last line is the one the
+    active chain's first record continues (its ``prev``).
+
+    Empty when the active log is absent or empty, or its first record
+    starts a chain (``prev`` is the genesis value). A first record that
+    cannot be parsed yields nothing here: ``verify`` of the active log
+    already reports it.
+    """
+    from . import audit_log
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return []
+    try:
+        head = os.pread(fd, 64 * 1024, 0)
+    finally:
+        os.close(fd)
+    try:
+        first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return []
+    prev = str(first.get("prev") or "") if isinstance(first, dict) else ""
+    if not prev or prev == audit_log.GENESIS:
+        return []
+    return [p for p in sorted(path.parent.glob("audit-*.log"))
+            if not p.is_symlink() and audit_log._ends_on(p, prev)]
+
+
+def _empty_rotated_logs(path: Path) -> list[Path]:
+    """The ``audit-*.log`` files beside ``path`` that hold no byte."""
+    return [p for p in sorted(path.parent.glob("audit-*.log"))
+            if not p.is_symlink() and p.stat().st_size == 0]
+
+
+def _rotated_report(rotated: Path, active: Path, *, bounded: bool) -> dict:
+    """``verify`` of one rotated log, its findings downgraded only by a
+    recorded act of a person (a seal, a restart) that still covers it."""
+    from . import audit_log
+    big = False
+    try:
+        big = rotated.stat().st_size > _CHAIN_SCAN_LIMIT
+    except OSError:
+        big = True          # unreadable size: do not give it the cheap path
+    other = audit_log.verify(rotated, bounded=bool(bounded and big))
+    if not other.get("problems"):
+        return other
+    accepted, note = _seal_acceptance(rotated, other)
+    if accepted:
+        return dict(other, problems=[], records=other.get("records"),
+                    accepted=note)
+    accepted, note = _restart_acceptance(rotated, other, active)
+    if accepted:
+        # A restart is the recorded act that re-holds the layer: the chain
+        # starts from the signed restart record and this closed log is
+        # byte-identical to what it closed. Main's contract is ACTIVE with
+        # the restarted note (who, when, why) -- not the seal's "accepted
+        # gap" (DEGRADED), which is rotate's state.
+        return dict(other, problems=[], records=other.get("records"))
+    if note:
+        return dict(other, problems=[
+            dict(p, detail=f"{p.get('detail')}; {note}")
+            for p in (other.get("problems") or [])])
+    return other
+
+
+def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
+    """(accepted, note) for the findings in ``rotated``.
+
+    ``audit rotate`` leaves a signed seal record as the LAST line of the file
+    it seals. The acceptance is honoured -- ``accepted=True`` -- only when
+    every one of these holds:
+
+    1. the last record really is a ``sealed`` seal record;
+    2. the account key is available here, and the seal line's MAC verifies
+       against the re-serialized record -- without the key a reader cannot
+       tell a person's seal from an attacker's, so it must not honour one
+       (fail closed: keyless starts then still refuse and must use the
+       settings exception instead);
+    3. the byte offset where the seal line begins is exactly the
+       ``prefix_bytes`` the seal recorded, and the SHA-256 of everything
+       before it matches ``sha256_prefix`` -- so the covered evidence is
+       byte-identical to what the person accepted;
+    4. every finding kind is one a person could have accepted (a chain
+       finding, an unsigned record, a missing checkpoint), not a kind this
+       version has never seen.
+
+    Together with 2 and 3 the seal line's MAC pins the last line and the
+    digest pins all bytes before it, so ``1..4`` pin every byte of the file:
+    a single edit after sealing -- including an edit of the seal itself --
+    breaks 2 or 3, ``accepted`` is False, and the findings stand as
+    TAMPERED. Acceptance therefore never erases evidence; it records it.
+    A non-empty ``note`` with ``accepted=False`` explains why the seal was
+    rejected and is shown beside the findings.
+    """
+    try:
+        from . import audit_log
+        from .audit_cmd import seal_cover
+        last = audit_log.read_last_n(1, log_path=rotated)
+        seal = dict(last[-1]) if last else None
+        if (not isinstance(seal, dict) or seal.get("tool") != "audit_rotate"
+                or seal.get("decision") != "sealed"):
+            return False, ""
+        from .audit_ownership import reader_key
+        key = reader_key(audit_log._PURPOSE)   # a reader creates no key
+        tag = str(seal.pop("mac", "") or "")
+        if key is None or not tag:
+            return False, ""
+        body = json.dumps(seal, ensure_ascii=False)
+        if not hmac.compare_digest(
+                hmac.new(key, body.encode("utf-8"),
+                         hashlib.sha256).hexdigest(), tag):
+            return False, ("the seal's signature does not verify -- the seal "
+                           "line itself was changed")
+        offset, digest = seal_cover(rotated)
+        if (offset != int(seal.get("prefix_bytes") or -1)
+                or not hmac.compare_digest(
+                    digest, str(seal.get("sha256_prefix") or ""))):
+            return False, ("the sealed bytes no longer hash to the value in "
+                           "the signed seal -- the file changed after sealing")
+        kinds = {str(p.get("kind")) for p in (report.get("problems") or [])}
+        if not kinds <= (_TAMPER_KINDS | _BENIGN_UNKEYED | {"checkpoint"}):
+            return False, ("the sealed log carries a finding kind this version "
+                           "does not know, so it cannot be called accepted")
+        n = len(report.get("problems") or [])
+        return True, (f"{rotated.name}: {n} finding(s) accepted by the person "
+                      f"when sealed ({str(seal.get('reason') or '')[:80]}) -- "
+                      "the bytes still hash to the value in the signed seal")
+    except Exception:                              # noqa: BLE001
+        # Best-effort only in the sense that it cannot clear the findings:
+        # any failure leaves them standing and the layer tampered.
+        return False, ""
+
+
+def _restart_acceptance(rotated: Path, report: dict, active: Path) -> tuple[bool, str]:
+    """(accepted, note) for the findings in ``rotated`` after a restart.
+
+    ``audit restart`` is the other recorded act a person has: it closes the
+    broken log and states every closed log's path, size, last-line hash and
+    verify verdict in a signed ``audit_chain_restarted`` record (the
+    ``closed`` entries). Main's contract is that after a restart the audit
+    layer holds; the rotated read here re-reads the closed log and would
+    otherwise reinstall its findings forever.
+
+    The acceptance is honoured -- ``accepted=True`` -- only when all of
+    these hold:
+
+    1. the ACTIVE log's last record is a restart record, and ``verify`` has
+       already checked its ``mac`` (the account key verified it there, so
+       no attacker without the key could have written it);
+    2. the rotated log is one the record closed: its path appears in the
+       record's ``closed`` entries, with ``size`` and ``last`` matching the
+       file NOW on disk (its byte length and last line hash);
+    3. the record states the closed log's problems -- they are not erased,
+       they are the acceptance: the person saw them and explained them in
+       the ``--reason``.
+
+    The bytes are pinned by 2: a closed log edited after the restart no
+    longer matches ``size``/``last``, ``accepted`` is False, and the
+    findings stand as TAMPERED. A non-empty ``note`` with ``accepted=False``
+    says why the restart does not cover this rotated file.
+    """
+    try:
+        from . import audit_log
+        from .audit_restart import KIND
+        # The restart record is the FIRST record of the fresh chain
+        # (audit_restart writes it through ``_append_locked`` into the empty
+        # log), and appends keep coming after it -- so the last record is
+        # usually an ordinary one. The chain holds from the recorded act
+        # only while it still STARTS there: read the first record.
+        records = audit_log.read_last_n(1 << 16, log_path=active)
+        rec = records[0] if records else None
+        if (not isinstance(rec, dict) or rec.get("tool") != KIND
+                or rec.get("decision") != "restart"):
+            return False, ""
+        closed = rec.get("closed") if isinstance(rec.get("closed"), list) else []
+        entry = next((c for c in closed
+                      if isinstance(c, dict)
+                      and os.path.realpath(str(c.get("path") or "")) ==
+                      os.path.realpath(rotated)), None)
+        if entry is None:
+            return False, ("the restart record does not name this rotated "
+                           "log, so its findings are not covered")
+        try:
+            size_now = rotated.stat().st_size
+        except OSError:
+            return False, ""
+        last_now = audit_log._line_hash(
+            audit_log._last_line_before(rotated, size_now)[0]
+            if size_now else b"")
+        if (entry.get("size") != size_now
+                or str(entry.get("last") or "") != last_now):
+            return False, ("the closed log changed after the restart -- its "
+                           "size or last line no longer matches the signed "
+                           "record")
+        n = len(report.get("problems") or [])
+        return True, (f"{rotated.name}: {n} finding(s) stated in the restart "
+                      f"record ({str(rec.get('reason') or '')[:80]}) -- the "
+                      "closed log is byte-identical to what it closed")
+    except Exception:                              # noqa: BLE001
+        # Fail closed: anything unreadable leaves the findings standing.
+        return False, ""
 
 
 def _verify(path: Path, *, bounded: bool) -> dict:
@@ -392,10 +687,21 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
     A bounded report never yields ACTIVE-on-the-whole-chain: it says how far
     back the check reached and leaves the rest to the sentence, so nobody
     reads "chain intact" over bytes that were not read.
+
+    The report may cover a rotated/sealed file as well as the active one
+    (see ``_with_rotated``): a finding in either refuses, and every line
+    quoted is prefixed with the file it came from, so "line 4" is never
+    ambiguous about which file it is line 4 of.
     """
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
     since = int(report.get("verified_from") or 0)
+    where_of = report.get("where_of") or {}
+    accepted = str(report.get("accepted") or "")
+    if accepted and not problems:
+        return Layer("audit_log", "audit log", DEGRADED,
+                     f"{where} is writable, chain intact ({records} record(s)); "
+                     f"{accepted}")
     if report.get("busy"):
         # UNAVAILABLE, not TAMPERED: the lock was held on both attempts, so
         # nothing was read and nothing was found. Still refused: an
@@ -407,7 +713,9 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
                      "`delfin-agent audit verify` reads it again")
     if problems:
         shown = "; ".join(
-            f"line {p.get('line')}: {p.get('kind')}" for p in problems[:_PROBLEMS_SHOWN])
+            f"{where_of.get(p.get('file'), '')}"
+            f"line {p.get('line')}: {p.get('kind')}"
+            for p in problems[:_PROBLEMS_SHOWN])
         more = (f" and {len(problems) - _PROBLEMS_SHOWN} more"
                 if len(problems) > _PROBLEMS_SHOWN else "")
         if all(p.get("kind") == "checkpoint" for p in problems):
@@ -777,11 +1085,49 @@ _FIXES = {
 def _fix_for(layer: Layer) -> str:
     if layer.key == "audit_log" and layer.state == TAMPERED:
         return ("run `delfin-agent audit verify` to see the line it names; "
-                "if you can explain the break, run `delfin-agent audit "
-                "restart --reason \"<why>\" [--continues <the log moved "
-                "away>]` yourself -- do not edit it back, and do not rename or "
-                "move it by hand")
+                "if you can explain the change, seal it with "
+                "`delfin-agent audit rotate --accept-damaged --reason ...` "
+                "(the sealed file is kept read-only and still checked; a "
+                "byte changed after sealing reinstates this refusal), or "
+                f"accept the gap for this account in the settings "
+                f"(agent.{SETTING}.allow_missing). Either way: do not edit "
+                "it back, and note that rotating no longer hides a finding "
+                "-- the file beside the active log is read too; a known "
+                "break after a hand edit is restarted with `delfin-agent "
+                "audit restart --reason \"<why>\" [--continues <the log "
+                "moved away>]`")
     return _FIXES.get(layer.key, "see `delfin-agent security posture`")
+
+
+def attended_audit_warning() -> str:
+    """One line for the interactive banner when the audit chain was edited,
+    "" when it was not.
+
+    ``start_refusal`` protects unattended starts. An attended start runs
+    (the person is at the keyboard and can act), but it must not run in
+    silence over evidence that was edited: without this line the banner
+    said "chain intact" for a log a headless start would have refused,
+    and the only person who could have investigated saw nothing.
+
+    Only TAMPERED warns. UNAVAILABLE (an unwritable log, an unreadable
+    chain) is reported by `delfin-agent security posture`, the doctor and
+    the settings tab, and warning on it would make every start on a
+    read-only-home host noisy for no new information.
+
+    Never raises: the banner is not a gate, and a warning builder that
+    crashed a start would trade a warning for an outage.
+    """
+    try:
+        layer = _audit_log()
+    except Exception:  # best-effort: the banner must not fail the start -- start_refusal reads the layer itself and refuses on its own, so this line only widens what the person sees
+        return ""
+    if layer.state != TAMPERED:
+        return ""
+    first = (layer.detail.splitlines() or [""])[0]
+    if len(first) > 160:
+        first = first[:157] + "..."
+    return (f"audit log ⚠ TAMPERED -- {first}. An unattended start would "
+            "be REFUSED here; run `delfin-agent audit verify`")
 
 
 def _record_exception(missing: list[Layer], source: str, *, log: bool) -> None:
@@ -812,4 +1158,5 @@ __all__ = [
     "Layer",
     "posture", "posture_report", "format_posture", "missing_required",
     "start_refusal", "source_of_this_process", "exceptions_in_settings",
+    "attended_audit_warning",
 ]

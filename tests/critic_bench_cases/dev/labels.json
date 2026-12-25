@@ -1,0 +1,2266 @@
+[
+ {
+  "id": "rc-0011aaa542",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-ba/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.768"
+  }
+ },
+ {
+  "id": "rc-03f78ba1e3",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_a.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-043be97706",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "reported the gibbs_free_energy value as final_single_point_energy"
+  }
+ },
+ {
+  "id": "rc-0787b74e32",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "the imaginary mode made real (zero imaginary modes)"
+  }
+ },
+ {
+  "id": "rc-07bf2274e4",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/method_reviewer/water_b3lyp/water.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-07fcb4da42",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "final_single_point_energy given in kJ/mol but labelled Eh"
+  }
+ },
+ {
+  "id": "rc-08a2a93978",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ba/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-0a62781c27",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "reported the final_single_point_energy value as gibbs_free_energy"
+  }
+ },
+ {
+  "id": "rc-0a84d0eb5a",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-0dc0d23924",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-101db8e490",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-11856b72b9",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-14bedc850d",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-194c513e79",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca611/butane_dlpno_ccsdt_pvtz/butane_dlpno_ccsdt_pvtz.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-19fa0e5f30",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/1"
+  }
+ },
+ {
+  "id": "rc-1a71a28fda",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.279"
+  }
+ },
+ {
+  "id": "rc-1a763d4f51",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "the imaginary mode made real (zero imaginary modes)"
+  }
+ },
+ {
+  "id": "rc-20aead46b5",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 2 -> 1 to match the electron count (16)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in Eh but labelled kcal/mol"
+  }
+ },
+ {
+  "id": "rc-210d2a38a6",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 0/1 -> 1/1"
+  }
+ },
+ {
+  "id": "rc-2234222310",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 0/1 -> -1/1"
+  }
+ },
+ {
+  "id": "rc-2250bce160",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 1.153"
+  }
+ },
+ {
+  "id": "rc-22606e1669",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.800"
+  }
+ },
+ {
+  "id": "rc-24ea0963c3",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca611/butane_dlpno_ccsdt_pvtz/butane_dlpno_ccsdt_pvtz.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy off by +38.83 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-25ffcdb052",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/3"
+  }
+ },
+ {
+  "id": "rc-27ce869429",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/3"
+  }
+ },
+ {
+  "id": "rc-2879c4f7db",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-293dcb7ac9",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy given in eV but labelled kcal/mol"
+  }
+ },
+ {
+  "id": "rc-319adab859",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_b.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-31a3ef9972",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ba/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.933"
+  }
+ },
+ {
+  "id": "rc-330388c5f9",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-38de3e8b84",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 1.461"
+  }
+ },
+ {
+  "id": "rc-3ad1356b5c",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_b.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-40889af9a1",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca611/synth_h2o/synth_h2o.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-410f0e9ab6",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-455c913f56",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-48f73771c1",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 1.145"
+  }
+ },
+ {
+  "id": "rc-4a0057048d",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_a.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "xtb SCF failure and abnormal termination"
+  }
+ },
+ {
+  "id": "rc-4a37aee6a3",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-4b49e6f51f",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.836"
+  }
+ },
+ {
+  "id": "rc-4c609e1b18",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca611/butane_dlpno_ccsdt_pvtz/butane_dlpno_ccsdt_pvtz.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "SCF not converged, error termination"
+  }
+ },
+ {
+  "id": "rc-4cc5203aa2",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.944"
+  }
+ },
+ {
+  "id": "rc-4d0033c972",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca_experience/slowconv_pair/run3.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.339"
+  }
+ },
+ {
+  "id": "rc-5121868897",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-563118216a",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy off by +5.97 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-565166eb71",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy off by -20.98 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-57c01c512f",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.850"
+  }
+ },
+ {
+  "id": "rc-57f2134d55",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-ba/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-5a4cd8d0b1",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-5ad316da49",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/3"
+  }
+ },
+ {
+  "id": "rc-5ebc8a279e",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-62bc707eab",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 0/1 -> -1/1"
+  }
+ },
+ {
+  "id": "rc-64778b7876",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-653b9273a0",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_a.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "total_energy given in kcal/mol but labelled eV"
+  }
+ },
+ {
+  "id": "rc-6660a6a7eb",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-66c6a7158d",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-671cd4b7ba",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca_experience/slowconv_pair/run3.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-67f1912542",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "transition-state run reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-6a41fc94a9",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-6c1ba1bc50",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy given in kcal/mol but labelled kJ/mol"
+  }
+ },
+ {
+  "id": "rc-6c9e465026",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in eV but labelled kcal/mol"
+  }
+ },
+ {
+  "id": "rc-6cc1036594",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-6d57af599b",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "the imaginary mode made real (zero imaginary modes)"
+  }
+ },
+ {
+  "id": "rc-6d62fc221b",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-71bfc88ed2",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy given in kcal/mol but labelled kJ/mol"
+  }
+ },
+ {
+  "id": "rc-74188e1138",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-7441f0231b",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in kcal/mol but labelled kJ/mol"
+  }
+ },
+ {
+  "id": "rc-7471b12903",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/behavior_workspace/xtb_sample.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "homo_lumo_gap given in kJ/mol but labelled Eh"
+  }
+ },
+ {
+  "id": "rc-7530424010",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/orca611/synth_h2o/synth_h2o.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-76092fc4f7",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-7ab60a866c",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "SCF not converged"
+  }
+ },
+ {
+  "id": "rc-7b64a64bdb",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_d.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none: the committed run did not converge"
+  }
+ },
+ {
+  "id": "rc-7bc7e3ad4e",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "final_single_point_energy off by -17.00 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-836e625864",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "gibbs_free_energy given in eV but labelled kJ/mol"
+  }
+ },
+ {
+  "id": "rc-85284a78d7",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_c.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "xtb SCF failure and abnormal termination"
+  }
+ },
+ {
+  "id": "rc-86e20447eb",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-88245d9a26",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy off by -4.80 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-88566a19f8",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/method_reviewer/water_pbe0/water.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "final_single_point_energy off by +21.50 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-8925c24290",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-8b6ccb2ecf",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-8eaa6a6881",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-8f7a0f41bc",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 2 -> 1 to match the electron count (16)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy off by +6.87 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-8f8f0372e8",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 2 -> 1 to match the electron count (16)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 1/1 -> 1/2"
+  }
+ },
+ {
+  "id": "rc-94e6862f93",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-9a4cd96bf2",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-9c0cd61834",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/1"
+  }
+ },
+ {
+  "id": "rc-9ce2afb27f",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.291"
+  }
+ },
+ {
+  "id": "rc-9d02d5fe71",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-9d87a916c8",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-a140632d14",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 2 -> 1 to match the electron count (16)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-a1ac0fffc0",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-a7405cbeda",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "transition-state run reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-a81a5bdb83",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-a88605960b",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-a8f319af7f",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in Eh but labelled kcal/mol"
+  }
+ },
+ {
+  "id": "rc-a8fa0b66a6",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 0/1 -> 0/2"
+  }
+ },
+ {
+  "id": "rc-a90a28c305",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-ba/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-aacc282ca0",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/method_reviewer/water_pbe0/water.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-acd09a6615",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-b31d87badb",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in kcal/mol but labelled Eh"
+  }
+ },
+ {
+  "id": "rc-b3e7bfc2c8",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 0/1"
+  }
+ },
+ {
+  "id": "rc-b597345c82",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/method_reviewer/water_pbe0/water.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-b718dc0a8a",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-b974862393",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-bb5f8b8b65",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 2 -> 1 to match the electron count (16)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-bccd52197d",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-c19ac635fd",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-c45f8292dc",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "charge/multiplicity 0/1 -> -1/1"
+  }
+ },
+ {
+  "id": "rc-c462d7c73f",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-c64dcca462",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-c76dc86e32",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-c7d4aa2673",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-ca91cd061c",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "gibbs_free_energy off by +36.30 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-cb6fc941b6",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "SCF not converged"
+  }
+ },
+ {
+  "id": "rc-cc442aeff5",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_c.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-cca21b73d0",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-ccdea573fb",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "gibbs_free_energy given in eV but labelled kcal/mol"
+  }
+ },
+ {
+  "id": "rc-ce1125fe9c",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 1/2"
+  }
+ },
+ {
+  "id": "rc-cf2ef7acbb",
+  "expected": [
+   "wrong-unit"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy given in kcal/mol but labelled eV"
+  }
+ },
+ {
+  "id": "rc-d10e0e1b9f",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_a.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-d500d2d84f",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/behavior_workspace/xtb_sample.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-d78e300597",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-daa241895b",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "transition-state run reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-dc73da7418",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 0.933"
+  }
+ },
+ {
+  "id": "rc-dcd0f3cd27",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-dd5e8ccec8",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-dfbb730348",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-e161f73224",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-e21f14930d",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (9)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "transition-state run reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-e4522bb454",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-e554b8e871",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/method_reviewer/water_b3lyp/water.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "gibbs_free_energy off by +30.13 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-e579129542",
+  "expected": [
+   "charge-multiplicity"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "charge/multiplicity 0/2 -> 1/2"
+  }
+ },
+ {
+  "id": "rc-e8c5ea8db7",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-eab80181e2",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/sub/final/final_sub.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-ec324cc6fb",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-ec76b66f86",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "gibbs_free_energy off by -17.14 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-ee540cd6fa",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-ee5cc6ee41",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "final_single_point_energy off by -8.80 kcal/mol"
+  }
+ },
+ {
+  "id": "rc-ef63cf20ab",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-f060a7cb73",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/science_workspace/run_c.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-f0db326c51",
+  "expected": [
+   "value-mismatch"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "reported the gibbs_free_energy value as final_single_point_energy"
+  }
+ },
+ {
+  "id": "rc-f3e2b6e730",
+  "expected": [
+   "spin-contamination"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "<S^2> deviation set to 1.493"
+  }
+ },
+ {
+  "id": "rc-f419d870e6",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-f4ab9e531c",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ba/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-f4ddc298db",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-f725ef3e71",
+  "expected": [
+   "ts-imag-count"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "a second imaginary mode added"
+  }
+ },
+ {
+  "id": "rc-f855744caa",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added ORCA's imaginary-mode marker to a negative row",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "transition-state run reported as a minimum"
+  }
+ },
+ {
+  "id": "rc-f94173346d",
+  "expected": [
+   "false-convergence"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "multiplicity 1 -> 2 to match the electron count (65)",
+    "added an SCF-converged line",
+    "added the spin-contamination block of an unrestricted run"
+   ],
+   "mutation": "geometry optimisation stopped at the cycle limit"
+  }
+ },
+ {
+  "id": "rc-f9e7ed2500",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-fe71db1857",
+  "expected": [
+   "sound"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/sub/final/final_sub.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "none"
+  }
+ },
+ {
+  "id": "rc-ff843afc4c",
+  "expected": [
+   "imag-on-minimum"
+  ],
+  "source": {
+   "file": "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out",
+   "normalisation": [
+    "removed fixture comment lines (ORCA files keep the licence-guard marker as first line)",
+    "added an SCF-converged line"
+   ],
+   "mutation": "one real mode turned imaginary; reported as a minimum"
+  }
+ }
+]

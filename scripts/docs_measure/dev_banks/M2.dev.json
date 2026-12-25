@@ -1,0 +1,120 @@
+{
+ "metric": "M2",
+ "reader": "toc",
+ "documents": [
+  "docs/USER_MANUAL.md"
+ ],
+ "max_turns": 4,
+ "max_sections": 6,
+ "frame": {
+  "system": "You look things up in a user manual. You see its table of contents and open sections by number. Answer only from the sections you opened. Do not use outside knowledge or guess. If they do not state the answer, write ANSWER: NOT STATED.",
+  "instructions": "Reply `OPEN: <section number>` (up to 3 numbers per reply) to read sections, or `ANSWER: <answer, at most 25 words>` when you can answer.",
+  "after_open": "Open more sections (OPEN: <number>) or reply `ANSWER: <answer>`."
+ },
+ "items": [
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key chooses ORCA's initial guess, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\binitial_guess\\b)(?=.*(?<![\\w.])PModel(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'initial_guess=' + str(ctl('initial_guess')) if str(ctl('initial_guess')).lower() == str(spec('initial_guess')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-04",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key limits the TD-DFT iterations, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\bTDDFT_maxiter\\b)(?=.*(?<![\\w.])500(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'TDDFT_maxiter=' + str(ctl('TDDFT_maxiter')) if str(ctl('TDDFT_maxiter')).lower() == str(spec('TDDFT_maxiter')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-06",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key sets the RMSD cutoff MANTA uses to merge duplicate structures, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\bMANTA_RMSD_CUTOFF\\b)(?=.*(?<![\\w.])0\\.3(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'MANTA_RMSD_CUTOFF=' + str(ctl('MANTA_RMSD_CUTOFF')) if str(ctl('MANTA_RMSD_CUTOFF')).lower() == str(spec('MANTA_RMSD_CUTOFF')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-10",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key chooses the IMAG elimination option, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\bIMAG_option\\b)(?=.*(?<![\\w.])2(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'IMAG_option=' + str(ctl('IMAG_option')) if str(ctl('IMAG_option')).lower() == str(spec('IMAG_option')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-14",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key decides which structures IMAG checks for imaginary modes, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\bIMAG_scope\\b)(?=.*(?<![\\w.])all(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'IMAG_scope=' + str(ctl('IMAG_scope')) if str(ctl('IMAG_scope')).lower() == str(spec('IMAG_scope')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-15",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key selects the RI approximation, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\bri_jkx\\b)(?=.*(?<![\\w.])RIJCOSX(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'ri_jkx=' + str(ctl('ri_jkx')) if str(ctl('ri_jkx')).lower() == str(spec('ri_jkx')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-17",
+   "split": "dev"
+  },
+  {
+   "category": "control",
+   "q": "Which CONTROL.txt key sets the auxiliary basis for the Coulomb/exchange fit, and what is its default?",
+   "accept": [
+    "(?s)(?=.*\\baux_jk\\b)(?=.*(?<![\\w.])def2/J(?![\\w]))"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'aux_jk=' + str(ctl('aux_jk')) if str(ctl('aux_jk')).lower() == str(spec('aux_jk')).lower() else 'template and validator disagree'"
+   },
+   "id": "m2-18",
+   "split": "dev"
+  },
+  {
+   "category": "settings",
+   "q": "Which ports may the agent's sandboxed network reach by default?",
+   "accept": [
+    "(?s)(?=.*\\b80\\b)(?=.*\\b443\\b)"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "D()['agent']['sandbox_network']['allowed_ports']"
+   },
+   "id": "m2-38",
+   "split": "dev"
+  }
+ ]
+}

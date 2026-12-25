@@ -1,7 +1,7 @@
 ---
 name: eln-create-sample
 description: Create a sample in a Chemotion ELN from a name, SMILES, collection and amount -- structure checked before drafting, the write filed for the person's approval, never claimed as created before it.
-domains: code
+domains: chemistry
 ---
 # ELN: create a sample
 > Put a new sample (name, SMILES, collection, amount) into a Chemotion ELN the only legal way: checked structure, approved draft.

@@ -1,0 +1,41 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+                       *****************
+                       * O   R   C   A *
+                       *****************
+
+  ***********************************
+  ***********************************
+
+Number of atoms ...
+----------------
+ORCA SCF
+----------------
+
+Total Energy       :         -156.147016710961 Eh
+
+      ******************************************
+      *                                        *
+      *      #  DLPNO-CCSD(T1)   -  ENERGIES   #
+      *                                        *
+      ******************************************
+
+Total Correlation Energy                          :       -0.135127589041 Eh
+Initial CCSD correlation energy                   :       -0.131507699353 Eh
+Final CCSD correlation energy                     :       -0.131507699353 Eh
+Final correlation energy                          :       -0.135127589041 Eh
+E(SCF)                                    :    -156.147016711  Eh
+E(CCSD)                                   :    -156.278524410  Eh
+E(CCD(T))                                 :    -156.282144300  Eh
+Final Single Point Energy       -156.282144300174
+Maximal memory used                       :         605.4 MiB
+
+T1(DLPNO) : 0.0104
+T1(DLPNO): 0.0104
+
+       ******************************************************
+       *         Total Energy       :    -156.282144300 Eh  *
+       ******************************************************
+
+
+               *           SCF CONVERGED AFTER  14 CYCLES          *
+****ORCA TERMINATED NORMALLY****

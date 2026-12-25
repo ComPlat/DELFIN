@@ -523,7 +523,15 @@ def test_a_real_scan_leaves_its_profile_on_the_page():
     began = time.time()
     while state.get('scan_run') and time.time() - began < 240:
         time.sleep(0.05)
-    time.sleep(0.3)
+    # The picture follows the verdict in a turn of its own: it is drawn after
+    # the walk has ended (structure_editor, "the answer goes first; the
+    # picture follows it"), so the switch is waited for, not slept for. A
+    # fixed 0.3 s raced it: measured 0.15 s alone and 0.41 s after the agent
+    # tab of test_a_rested_delegate_opens_from_the_archive.py had run in the
+    # same process, which is how the two met in one CI shard.
+    shown_by = time.time() + 60
+    while not _shown(part.submit_scan_plot_btn) and time.time() < shown_by:
+        time.sleep(0.05)
 
     said = ' '.join(state.get('mol_status_lines') or ())
     assert 'points' in said, said

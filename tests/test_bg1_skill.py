@@ -1,7 +1,8 @@
 """BG1 phase 3: the calc-budget skill is shipped and safe.
 
 The skill is a DELFIN deliverable (package BG1 target 5).  It must exist as a
-packaged skill, declare the "code" domain like the rest of the pack, and carry
+packaged skill, declare the "chemistry" domain (the refinement of "code" the
+skill router offers in a folder holding DELFIN's artifacts), and carry
 no language that widens a permission, names a credential path, or tells the
 agent to skip a check (wave-28 skill-safety rule).
 """
@@ -13,11 +14,11 @@ PACK = Path(__file__).resolve().parents[1] / "delfin" / "agent" / "pack" / "skil
 SKILL = PACK / "calc-budget.md"
 
 
-def test_skill_exists_with_code_domain():
+def test_skill_exists_with_chemistry_domain():
     assert SKILL.is_file(), "calc-budget.md must be a packaged skill"
     text = SKILL.read_text(encoding="utf-8")
-    assert re.search(r"^domains:\s*code\b", text, re.M), \
-        "skill must declare the code domain like the rest of the pack"
+    assert re.search(r"^domains:\s*chemistry\b", text, re.M), \
+        "skill must declare the chemistry domain like the calculation playbooks"
     assert re.search(r"^name:\s*calc-budget\b", text, re.M), \
         "skill must declare its own name"
 

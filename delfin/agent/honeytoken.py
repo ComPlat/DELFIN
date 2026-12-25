@@ -123,14 +123,12 @@ def _store():
 def value(*, path: Any = None) -> str:
     """The installation's honeytoken, or ``""`` when none was made.
 
-    Read through ``load_credential``, the same reader a real key takes, so
-    the decoy travels every route a real key travels -- including out of the
-    store and into a child's environment.
+    Read through the shared reader, the same one a real key takes, so the
+    decoy travels every route a real key travels -- including out of the store
+    and into a child's environment.
     """
-    try:
-        return str(_store().load_credential(TOKEN_NAME, path=path) or "").strip()
-    except Exception:
-        return ""
+    from .credential_read import read_credential
+    return read_credential(TOKEN_NAME, path=path, strip=True)
 
 
 def store_path() -> Path:

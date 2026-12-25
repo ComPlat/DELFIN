@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +64,10 @@ def test_the_description_and_the_tool_now_agree():
 @pytest.mark.parametrize("spelling", ["no-such-skill", "/no-such-skill"])
 def test_an_unknown_name_still_says_so_and_lists_the_real_ones(
         spelling, perms):
+    # The listing is the session's advertised half (skill router): a folder
+    # holding a DELFIN run is offered the chemistry playbooks, so the name
+    # this file is about is among the real ones listed.
+    (Path(perms.workspace) / "CONTROL.txt").write_text("", encoding="utf-8")
     out = _skill(spelling, perms)
     assert "not found" in out["error"]
     assert "freq-thermochemistry" in out["available"]

@@ -1,0 +1,40 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "Eh",
+   "value": -100.603439
+  },
+  {
+   "quantity": "gibbs_free_energy",
+   "unit": "kJ/mol",
+   "value": -264186.8
+  },
+  {
+   "quantity": "charge",
+   "value": 0
+  },
+  {
+   "quantity": "multiplicity",
+   "value": 2
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "geometry_converged",
+   "value": true
+  },
+  {
+   "quantity": "stationary_point",
+   "value": "transition_state"
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Calculation summary: ORCA calculation (wB97X-D4 def2-SVP OptTS Freq TightSCF). Final single-point energy: -100.603439 Eh. Gibbs free energy (298.15 K): -264186.8 kJ/mol. Charge 0, spin multiplicity 2. The SCF and the geometry optimisation converged. The frequency analysis confirms a first-order saddle point (transition state). The program finished normally."
+}

@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .config import OCCUPIER_parser
+from .config import OCCUPIER_parser, shift_control_charge
 from .common.paths import ensure_relative_link
 from .smart_recalc import first_configuration_finished
 from .occupier import run_OCCUPIER
@@ -257,7 +257,8 @@ def prepare_occ_folder_only_setup(folder_name, charge_delta=0, parent_dir: Optio
     # Update CONTROL.txt
     control_txt = folder / "CONTROL.txt"
     with control_txt.open("r", encoding="utf-8") as f:
-        control_lines = f.readlines()
+        control_text, _, new_charge = shift_control_charge(f.read(), charge_delta)
+    control_lines = control_text.splitlines(keepends=True)
 
     input_set = False
     for i, line in enumerate(control_lines):
@@ -268,15 +269,6 @@ def prepare_occ_folder_only_setup(folder_name, charge_delta=0, parent_dir: Optio
 
     if not input_set:
         control_lines.insert(0, "input_file=input.xyz\n")
-
-    for i, line in enumerate(control_lines):
-        if "charge=" in line:
-            match = re.search(r"charge=([+-]?\d+)", line)
-            if match:
-                current_charge = int(match.group(1))
-                new_charge = current_charge + charge_delta
-                control_lines[i] = re.sub(r"charge=[+-]?\d+", f"charge={new_charge}", line)
-            break
 
     with control_txt.open("w", encoding="utf-8") as f:
         f.writelines(control_lines)
@@ -318,7 +310,7 @@ def prepare_occ_folder_only_setup(folder_name, charge_delta=0, parent_dir: Optio
 
     msg_parts = ["input_file=input.xyz"]
     if charge_delta != 0:
-        msg_parts.append("charge adjusted")
+        msg_parts.append(f"charge={new_charge}")
     print(f"[{folder_name}] Updated CONTROL.txt ({', '.join(msg_parts)}).")
 
     return folder
@@ -394,7 +386,8 @@ def prepare_occ_folder_2(folder_name, source_occ_folder, charge_delta=0, config=
     _ensure_xyz_header(Path("input.xyz"))
     control_path = Path("CONTROL.txt")
     with control_path.open("r", encoding="utf-8") as f:
-        control_lines = f.readlines()
+        control_text, _, new_charge = shift_control_charge(f.read(), charge_delta)
+    control_lines = control_text.splitlines(keepends=True)
     input_idx = None
     for i, line in enumerate(control_lines):
         if line.strip().startswith("input_file="):
@@ -405,14 +398,6 @@ def prepare_occ_folder_2(folder_name, source_occ_folder, charge_delta=0, config=
         control_lines.insert(0, "input_file=input.xyz\n")
         input_idx = 0
 
-    for i, line in enumerate(control_lines):
-        if "charge=" in line:
-            m = re.search(r"charge=([+-]?\d+)", line)
-            if m:
-                current_charge = int(m.group(1))
-                new_charge = current_charge + charge_delta
-                control_lines[i] = re.sub(r"charge=[+-]?\d+", f"charge={new_charge}", line)
-            break
     with control_path.open("w", encoding="utf-8") as f:
         f.writelines(control_lines)
     write_species_delta_marker(Path.cwd(), charge_delta)
@@ -426,7 +411,7 @@ def prepare_occ_folder_2(folder_name, source_occ_folder, charge_delta=0, config=
             append_sequence_overrides(control_path, seq_bundle)
     msg_parts = ["input_file=input.xyz"]
     if charge_delta != 0:
-        msg_parts.append("charge adjusted")
+        msg_parts.append(f"charge={new_charge}")
     print(f"Updated CONTROL.txt ({', '.join(msg_parts)}).")
     with ExitStack() as stack:
         stack.enter_context(_temporary_env_var("DELFIN_OCCUPIER_DELTA", str(charge_delta)))

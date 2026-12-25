@@ -424,7 +424,12 @@ def test_a_real_failure_line_still_fails_the_check(tmp_path):
 
 
 def test_the_shipped_template_lists_the_choices_and_reads_as_xtb():
-    assert "global_optimizer=[none|GOAT|CREST]" in _SHIPPED
-    assert "global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in _SHIPPED
-    assert gm.read_method(_SHIPPED)[0] == gm.XTB
-    assert gm.read_method(_with_method(_SHIPPED, "mlip:orb"))[0] == "mlip:orb"
+    from delfin.define import OLD_TEMPLATE
+
+    # The shipped head (23.12.2026) and the head shipped before it.
+    assert "global_opt_method=[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in _SHIPPED
+    assert "global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in OLD_TEMPLATE
+    for head in (_SHIPPED, OLD_TEMPLATE):
+        assert "global_optimizer=[none|GOAT|CREST]" in head
+        assert gm.read_method(head)[0] == gm.XTB
+        assert gm.read_method(_with_method(head, "mlip:orb"))[0] == "mlip:orb"
