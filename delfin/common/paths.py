@@ -5,7 +5,7 @@ import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Union
+from typing import Iterator, Optional, Union
 
 SCRATCH_ENV = "DELFIN_SCRATCH"
 
@@ -77,6 +77,36 @@ def scratch_path(*parts: Union[str, Path], create: bool = False) -> Path:
     return path
 
 
+def contained_path(root: Union[str, Path], relative: Union[str, Path]) -> Optional[Path]:
+    """``root / relative`` when it stays strictly inside *root*, else ``None``.
+
+    The single containment check for a caller-supplied name or relative path
+    that is joined under a fixed directory before a read or a write. Both
+    sides are resolved before the comparison, so a ``..`` segment, an
+    absolute *relative* (which ``pathlib`` lets replace *root*) and a
+    symlink inside *root* that points elsewhere are all refused. An
+    absolute path that does lie inside *root* is accepted. *root* itself is
+    not "inside". A path that cannot be resolved (an embedded NUL byte, a
+    symlink loop) counts as outside.
+
+    The unresolved join is returned, so a caller that displays the path or
+    compares it with other paths under *root* sees the spelling it chose.
+    """
+    text = str(relative) if relative is not None else ""
+    if not text.strip():
+        return None
+    base = Path(root)
+    candidate = base / text
+    try:
+        top = base.resolve()
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == top or top not in resolved.parents:
+        return None
+    return candidate
+
+
 def ensure_relative_link(src: Union[str, Path], dest: Union[str, Path]) -> bool:
     """Create a relative symlink (or hardlink fallback) at dest pointing to src.
 
@@ -111,4 +141,5 @@ __all__ = [
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",
+    "contained_path",
 ]

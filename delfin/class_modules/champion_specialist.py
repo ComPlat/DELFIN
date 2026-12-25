@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Tuple
 
+from delfin.common.paths import contained_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,10 +79,14 @@ class ChampionSpecialist:
         Returns XYZ string if file exists and non-empty, else None.
         Strips DELFIN's multi-frame header — returns first frame only for now.
         """
-        if not name:
+        if not name or not isinstance(name, str) or "/" in name or "\\" in name:
             return None
+        # The name comes from a pool file line: a '..' or a symlink in the
+        # archive must not turn the lookup into a read outside it.
         archive_dir = self.archive_base / self.archive_subdir
-        candidate = archive_dir / f"{name}.xyz"
+        candidate = contained_path(archive_dir, f"{name}.xyz")
+        if candidate is None:
+            return None
         if not candidate.exists() or candidate.stat().st_size == 0:
             return None
         try:
