@@ -684,7 +684,8 @@ def _orca_binary(orca: str | Path | None) -> Optional[str]:
     return str(path / "orca") if path.is_dir() else str(path)
 
 
-def orca_version_output(orca: str | Path | None = None) -> Optional[str]:
+def orca_version_output(orca: str | Path | None = None, *,
+                        timeout: float = 20.0) -> Optional[str]:
     """What ``orca -v`` prints (stdout and stderr), ``None`` when there is
     no ORCA or it cannot be started.
 
@@ -692,14 +693,14 @@ def orca_version_output(orca: str | Path | None = None) -> Optional[str]:
     starts no calculation (measured on ORCA 6.1.1 and 7.0.0: 0.1 s).
     Input: an ORCA binary or its directory; default the ORCA DELFIN runs
     (``find_tool_executable("orca")``). Not cached: a long-running process
-    sees an ORCA installed or upgraded under it.
+    sees an ORCA installed or upgraded under it. *timeout* in seconds.
     """
     binary = _orca_binary(orca)
     if not binary:
         return None
     try:
         proc = subprocess.run([binary, "-v"], capture_output=True, text=True,
-                              timeout=20, stdin=subprocess.DEVNULL,
+                              timeout=timeout, stdin=subprocess.DEVNULL,
                               errors="replace", check=False)
     except (OSError, subprocess.SubprocessError):
         return None

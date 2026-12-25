@@ -383,7 +383,7 @@ def _version_of(name: str, path: str, probe: Mapping[str, Any],
     if probe.get('version_output') == 'orca':
         from delfin.qm_runtime import orca_version_output
 
-        text = orca_version_output(path)
+        text = orca_version_output(path, timeout=timeout)
         # No answer: the job decides whether it runs, as without a probe.
         answer = {'exit': 0 if text is not None else None,
                   'stderr': '', 'stdout': text or ''}
