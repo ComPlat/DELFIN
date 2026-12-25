@@ -482,7 +482,7 @@ _STATIC_PREFIX: tuple[tuple[str, dict[str, Any]], ...] = (
 # The ONE definition lives in delfin/agent/model_families.py (moved 2026-12-24
 # so the landing review gate and this gate read the same table); these are
 # bindings, not a second copy.
-from delfin.agent.model_families import _base_name, remember_listing as _alias_targets
+from delfin.agent.model_families import _base_name, remember_listing
 
 
 def _static_spec(model: str) -> dict[str, Any] | None:
@@ -1163,7 +1163,7 @@ def _remember_served(base_url: str, entries: list[dict]) -> None:
         mid = str((info or {}).get("id") or e.get("id") or "")
         if mid and not nonchat_reason(mid):
             served.add(mid)
-    _alias_targets(base_url or _KIT_BASE_URL, entries)   # model_families.checked_family
+    remember_listing(base_url or _KIT_BASE_URL, entries)   # model_families.checked_family
     if served:
         _SERVED_CACHE[base_url or _KIT_BASE_URL] = (time.time(), served)
 
