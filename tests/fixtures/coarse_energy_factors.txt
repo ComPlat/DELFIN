@@ -37,7 +37,6 @@ coarse	delfin/agent/pack/benchmark/accept/pipeline_weights_the_ensemble.py	2625.
 coarse	delfin/analysis_tools/conformer_fragment_recognition.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
 coarse	delfin/analysis_tools/geometry_classification_tools.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
 coarse	delfin/analysis_tools/pre_gxtb_sp_workflow/prescreen.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
-coarse	delfin/dashboard/energy_labels.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
 coarse	delfin/dashboard/gfn_optimize.py	627.5095	HARTREE_TO_KCAL_MOL	coarse: 7-digit form used for display, differs by 4.1e-8 relative
 coarse	delfin/guppy_sampling.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
 coarse	delfin/reporting/delfin_collector.py	2625.499639	HARTREE_TO_KJ_MOL	coarse: 10-digit form, differs by 1.8e-10 relative; this is the third copy units.py's own docstring complains about, and the one to migrate first once measured
