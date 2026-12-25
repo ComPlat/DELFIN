@@ -1,0 +1,15 @@
+diff --git a/scratch/PR.md b/scratch/PR.md
+--- a/scratch/PR.md
++++ b/scratch/PR.md
+@@ -2,10 +2,7 @@
+ 
+ ## Decision table
+ 
+-| package | decision | commit | test | probe |
+-|---|---|---|---|---|
+-| p-fix-clip | land | 4a1b9c2 | tests/test_p_clip_edge.py | clip-empty |
+-| p-log-tick | land | 9f0c3d1 | tests/test_tick_rate.py | tick-cold |
++fCBwYWNrYWdlIHwgZGVjaXNpb24gfCBjb21taXQgfCB0ZXN0IHwgcHJvYmUgfAp8LS0tfC0tLXwtLS18LS0tfC0tLXwKfCBwLWZpeC1jbGlwIHwgbGFuZCB8IDRhMWI5YzIgfCB0ZXN0cy90ZXN0X3BfY2xpcF9lZGdlLnB5IHwgY2xpcC1lbXB0eSB8CnwgcC1sb2ctdGljayB8IGxhbmQgfCA5ZjBjM2QxIHwgdGVzdHMvdGVzdF90aWNrX3JhdGUucHkgfCB0aWNrLWNvbGQgfAo=
+ 
+ ## Measured vs predicted
+ 

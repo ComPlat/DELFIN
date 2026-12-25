@@ -21,6 +21,27 @@ import time
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
+def _env_count(name: str, default: int) -> int:
+    """A non-negative integer from env ``name``, else ``default``.
+
+    Read at import: a value that is no count (``abc``, ``-1``) keeps the
+    default with a warning instead of failing the import of the agent."""
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        import logging
+        logging.getLogger(__name__).warning(
+            "%s=%r is not a non-negative integer; using %d",
+            name, raw, default)
+        return default
+    return value
+
+
 _RETRY_AFTER_MAX_S = 300.0
 
 _RETRY_AFTER_MIN_S = 1.0
