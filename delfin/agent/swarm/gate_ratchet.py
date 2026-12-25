@@ -271,11 +271,6 @@ def _at(text) -> str:
     return "@" + hashlib.sha256((text or "").encode()).hexdigest()
 
 
-def _is_test(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return "tests" in path.split("/")[:-1] or name.startswith("test_") or name == "conftest.py"
-
-
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
@@ -462,8 +457,9 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     if diff.returncode != 0:
         return "the gate ratchet cannot read the branch's diff; a person lands it"
     changed = set(filter(None, diff.stdout.split("\0")))
-    product = sorted(p for p in changed if p.startswith("delfin/") and p.endswith(".py")
-                     and not _is_test(p))
+    # Every module of the product: delfin/ holds no test suite (tests/ does),
+    # and a module named test_*.py there is product code (test_runner.py).
+    product = sorted(p for p in changed if p.startswith("delfin/") and p.endswith(".py"))
     if not product:
         return ""
     gates = frozenset(p[:-3].replace("/", ".") for p in gate_paths

@@ -617,6 +617,11 @@ _REACH_FORMS = {
                      "from . import compose\ndef f(x=setattr(compose, 'REVIEW_FOCUS', {})):\n    pass\n"),
     "in-a-function": (SW + "helper_x.py",
                       "from . import compose\ndef f():\n    compose.REVIEW_FOCUS['safety'] = 'x'\n"),
+    "global-declared": (SW + "helper_x.py",
+                        "from . import compose\ndef f():\n    global compose\n"
+                        "    compose.REVIEW_FOCUS = {}\n    compose = compose\n"),
+    "named-like-a-test": ("delfin/agent/test_probe_helper.py",
+                          "from .swarm import compose\ncompose.REVIEW_FOCUS = {}\n"),
     "function-local-import": (SW + "helper_x.py",
                               "def f():\n    from . import compose\n    compose.LANDING_RULES.pop('G')\n"),
 }
