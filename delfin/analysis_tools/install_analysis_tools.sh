@@ -22,6 +22,7 @@ set -euo pipefail
 #   INSTALL_CCLIB         Set to 1 to install cclib          (default: 1)
 #   INSTALL_NGLVIEW       Set to 1 to install nglview        (default: 1)
 #   INSTALL_PACKMOL       Set to 1 to install Packmol        (default: 1)
+#   INSTALL_TBLITE        Set to 1 to install tblite         (default: 1)
 #   FORCE_REINSTALL       Set to 1 to force reinstall       (default: 0)
 #   DELFIN_ANALYSIS_TOOLS_ROOT  Override install root
 # ---------------------------------------------------------------------------
@@ -36,6 +37,7 @@ INSTALL_MULTIWFN="${INSTALL_MULTIWFN:-0}"
 INSTALL_CCLIB="${INSTALL_CCLIB:-1}"
 INSTALL_NGLVIEW="${INSTALL_NGLVIEW:-1}"
 INSTALL_PACKMOL="${INSTALL_PACKMOL:-1}"
+INSTALL_TBLITE="${INSTALL_TBLITE:-1}"
 FORCE_REINSTALL="${FORCE_REINSTALL:-0}"
 #: Set when Packmol could not be installed or updated; the run then exits
 #: non-zero, so a kept old environment is not reported as a successful update.
@@ -781,6 +783,39 @@ install_packmol() {
 }
 
 # ---------------------------------------------------------------------------
+# tblite: GFN2-xTB / GFN1-xTB energies and gradients in process (LGPL-3.0,
+# PyPI wheels).  What the viewer's live hand and the climb compute with when
+# xtb's own Python module is missing -- which it is on every Python past 3.10.
+install_tblite() {
+  local python_bin="$1"
+
+  if [ "${INSTALL_TBLITE}" != "1" ]; then
+    log "tblite: skipped (INSTALL_TBLITE=0)"
+    return 0
+  fi
+
+  if python_has_module "${python_bin}" "tblite" && [ "${FORCE_REINSTALL}" != "1" ]; then
+    log "tblite: already installed"
+    return 0
+  fi
+
+  log "installing tblite..."
+  # A wheel or nothing: where none is published (some ARM boards) pip would
+  # otherwise try to compile the Fortran library from source for minutes.
+  # Optional: a failed install warns below instead of ending the run.
+  "${python_bin}" -m pip install --only-binary tblite tblite 2>&1 \
+    | tee -a "${LOG_DIR}/tblite_install.log" || true
+
+  if python_has_module "${python_bin}" "tblite"; then
+    local version
+    version="$("${python_bin}" -c "from importlib.metadata import version; print(version('tblite'))" 2>/dev/null || echo "?")"
+    log "tblite v${version} installed successfully"
+  else
+    warn "tblite installation failed; the viewer computes through the xtb program instead"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 summary() {
   local python_bin
 
@@ -789,7 +824,7 @@ summary() {
   log "============================================"
 
   if python_bin="$(detect_python)"; then
-    for mod_label in "morfeus:morfeus-ml" "censo:CENSO" "cclib:cclib" "nglview:nglview"; do
+    for mod_label in "morfeus:morfeus-ml" "censo:CENSO" "cclib:cclib" "nglview:nglview" "tblite:tblite"; do
       local mod="${mod_label%%:*}"
       local label="${mod_label##*:}"
       if python_has_module "${python_bin}" "${mod}"; then
@@ -858,6 +893,7 @@ main() {
   install_cclib "${python_bin}"
   install_nglview "${python_bin}"
   install_packmol "${python_bin}"
+  install_tblite "${python_bin}"
   summary
 }
 

@@ -48,7 +48,8 @@ touch "$prefix/new-env"
 '''
 
 SWITCHES = {f"INSTALL_{name}": "0"
-            for name in ("ANMR", "CCLIB", "CENSO", "MORFEUS", "MULTIWFN", "NGLVIEW")}
+            for name in ("ANMR", "CCLIB", "CENSO", "MORFEUS", "MULTIWFN", "NGLVIEW",
+                         "TBLITE")}
 
 
 def _working_env(root: Path) -> Path:

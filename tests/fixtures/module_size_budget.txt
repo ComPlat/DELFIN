@@ -83,7 +83,7 @@ function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
 function	344	delfin/dashboard/saddle.py::optimise_to_saddle
-function	21586	delfin/dashboard/structure_editor.py::build
+function	21510	delfin/dashboard/structure_editor.py::build
 function	386	delfin/dashboard/structure_editor.py::build._climb_now
 function	1343	delfin/dashboard/structure_editor.py::build._gfn_follow_step
 function	1259	delfin/dashboard/structure_editor.py::build._gfn_follow_step._work
@@ -119,7 +119,7 @@ module	1571	delfin/dashboard/agent_tab/style.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
-module	4843	delfin/dashboard/gfn_optimize.py
+module	4760	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
@@ -127,7 +127,7 @@ module	6843	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
-module	22786	delfin/dashboard/structure_editor.py
+module	22718	delfin/dashboard/structure_editor.py
 module	23563	delfin/dashboard/tab_agent.py
 module	15296	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py
