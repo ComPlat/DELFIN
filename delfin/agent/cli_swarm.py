@@ -504,11 +504,11 @@ def run_args(args: argparse.Namespace) -> int:
     """Run the swarm subcommand *args* names (parsed by a parser that
     :func:`configure_parser` set up).
 
-    The stdout flush at the end is what tells a lost answer from a delivered
-    one; it lives here because BOTH entry points reach it -- ``main`` above and
-    ``cli.main``, which dispatches straight to this function through the
-    parser's ``func`` -- so a caller with a closed pipe is answered the same
-    way whichever door it came through.
+    The closed-pipe guard around the verb (a reader like ``head -1`` that
+    stopped reading ends the verb quietly) lives here because BOTH entry
+    points reach it -- ``main`` above and ``cli.main``, which dispatches
+    straight to this function through the parser's ``func`` -- so a closed
+    pipe is answered the same way whichever door it came through.
     """
     return G.stdout_reaches_the_reader(lambda: _dispatch(args))
 
@@ -811,7 +811,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     else:
         print("delfin-agent swarm wave VERB -- see --help")
         return 2
-    print(out)
+    G.say(out)
     # PARSE the answer rather than search its first 40 characters: a success
     # whose JSON merely mentions error (a member's log can) is not a refusal,
     # and a refusal's reason belongs on stderr as well as in the JSON, so a

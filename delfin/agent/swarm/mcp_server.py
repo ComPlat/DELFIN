@@ -29,7 +29,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, landing_state, resume_refusal, wave
+from . import friction, guard, landing_state, resume_refusal, run_gate, wave
 
 
 def _dumps(obj: Any) -> str:
@@ -82,6 +82,7 @@ def h_status(run: str) -> str:
     refused.
     """
     def status():
+        run_gate.require_started(run)    # an unknown run is not an empty one
         report = wave.status(run)
         land = landing_state.landing_state(run, report=report)
         by_id = {r["id"]: r for r in land["members"]}
@@ -123,7 +124,10 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
 
 
 def h_priority(run: str, n: int) -> str:
-    return _answer(wave.set_priority, run, n)
+    def priority():
+        run_gate.require_started(run)
+        return wave.set_priority(run, n)
+    return _answer(priority)
 
 
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
@@ -147,7 +151,11 @@ def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: di
 
 
 def h_add_tasks(run: str, tasks: list) -> str:
-    return _answer(wave.add_tasks, run, tasks)
+    def add():
+        run_gate.require_started(run)
+        run_gate.refuse_add_to_closed(run)
+        return wave.add_tasks(run, tasks)
+    return _answer(add)
 
 
 def h_watch(runs: list, timeout_s: float = 600, cursors: dict | None = None) -> str:
@@ -180,7 +188,10 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
 
 
 def h_stop(run: str, member: str = "") -> str:
-    return _answer(wave.stop, run, member)
+    def stop():
+        run_gate.require_started(run)
+        return wave.stop(run, member)
+    return _answer(stop)
 
 
 def h_tick() -> str:

@@ -88,7 +88,8 @@ def check_ids(args: argparse.Namespace) -> int | None:
                     f"a run or member id is letters, digits, '.', '_' and '-' "
                     f"and holds no '..' (got {v!r}); nothing was created")
     pr = getattr(args, "pr", None)
-    if pr not in (None, "") and not PR.match(str(pr)):
+    # Surrounding blanks are stripped, as ``rework._pr_number`` does.
+    if pr not in (None, "") and not PR.match(str(pr).strip()):
         return refuse(f"a PR number is an integer (got {pr!r})")
     return None
 
@@ -96,24 +97,17 @@ def check_ids(args: argparse.Namespace) -> int | None:
 def run_or_refuse(run: str) -> int | None:
     """Refuse a run that was never started, before a verb answers about it.
 
-    The shape of the check is deliberate: :func:`swarm.wave.run_dir` only
-    BUILDS the path (it raises the grammar error, which is reused here), and
-    existence is read with ``exists()`` -- no lock, no directory created. A
-    run counts as started when it holds any of the files the run itself
-    writes: ``state.json`` or ``tasks.json``, or the operator's
-    ``zz-land.closed`` marker (a closed run EXISTS -- its verb must answer
-    "closed", which the tests pin, not "no such run").
+    The rule is ``swarm.run_gate.require_started`` -- the same one the MCP
+    handlers ask, so the CLI and the MCP tools refuse a misuse alike. Asked
+    here as well because several handlers take the run's state lock (which
+    creates the directory) before they reach an ``h_*`` handler.
     """
-    from .swarm import wave
+    from .swarm import run_gate, wave
 
     try:
-        d = wave.run_dir(run)
+        run_gate.require_started(run)
     except wave.WaveError as exc:
         return refuse(str(exc))
-    if not any((d / name).exists() for name in
-               ("state.json", "tasks.json", "zz-land.closed")):
-        return refuse(f"no run {run!r} under {d}; `swarm wave runs` lists the "
-                      "runs that were started")
     return None
 
 
@@ -131,56 +125,21 @@ NEEDS_A_RUN = {
 
 
 def run_named_by_wave_verb(args: argparse.Namespace, verb: str) -> int | None:
-    """The run a ``wave`` verb is asked about, refused when it is not there.
+    """The run(s) a ``wave`` verb is asked about, refused when one is not there.
 
-    ``friction``, ``watch`` and ``land`` declare a LIST of runs: the first
-    named one is asked about, and an empty list ("every run") is not a
-    misuse. ``land`` is one of them since its traceback was measured:
+    ``friction``, ``watch`` and ``land`` declare a LIST of runs: EVERY named
+    one is checked, and an empty list ("every run") is not a misuse. ``land`` is one of them since its traceback was measured:
     land.main reads ``<run>/state.json`` directly (land.py:4268), so a named
     run that was never started crashed the verb instead of being refused.
     """
     if verb not in NEEDS_A_RUN:
         return None
-    named = getattr(args, "run", "") or ""
-    if not named:
-        listed = getattr(args, "runs", None) or []
-        named = str(listed[0]) if listed else ""
-    if named:
-        refused = run_or_refuse(str(named))
+    one = getattr(args, "run", "") or ""
+    named = [one] if one else list(getattr(args, "runs", None) or [])
+    for run in named:
+        refused = run_or_refuse(str(run))
         if refused is not None:
             return refused
-        if verb == "add":
-            return finished_run_refuse(str(named))
-    return None
-
-
-def finished_run_refuse(run: str) -> int | None:
-    """Refuse ``wave add`` to a run whose tasks every carry ``.final``.
-
-    ``wave.add_tasks`` appends without asking whether the run is finished
-    (wave.py:1731 -- the defect the misuse row ``add-finished`` measures), so
-    the boundary asks it instead: the run's own task list says the run is
-    finished when every task has its ``<tid>.final`` marker, and ``add`` is
-    refused before the handler takes the lock. A run with no task list or an
-    unreadable one is left to ``add_tasks`` (it owns that refusal).
-    """
-    from .swarm import wave
-
-    d = wave.run_dir(run)
-    tasks = d / "tasks.json"
-    if not tasks.exists():
-        return None
-    try:
-        listed = json.loads(tasks.read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(listed, list) or not listed:
-        return None
-    if all((d / f"{t.get('id', '')}.final").exists() for t in listed
-           if isinstance(t, dict)):
-        return refuse(f"run {run!r} is finished: every task carries its "
-                      "'.final' marker, so `wave add` would add to a run "
-                      "that already ended")
     return None
 
 
@@ -232,9 +191,19 @@ def answer_refusal(out: str) -> int:
     The JSON stays on stdout because that is the answer an orchestrator
     reads; the reason goes to stderr because that is what a person reads.
     """
-    print(out)
+    say(out)
     print(f"ERROR: {error_reason(out)}", file=sys.stderr)
     return 1
+
+
+def say(out: str) -> None:
+    """Print an answer on stdout; a reader that already went away is not an
+    error of the verb, and the verb's exit code is decided by its caller."""
+    try:
+        print(out)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        silence_stdout()
 
 
 def say_read_failure(where: str, exc: Exception) -> int:
@@ -248,44 +217,34 @@ def say_read_failure(where: str, exc: Exception) -> int:
 
 
 def stdout_reaches_the_reader(verb) -> int:
-    """Run *verb* (a zero-argument callable returning an exit code) and answer
-    whether its stdout reached the caller.
+    """Run *verb* (a zero-argument callable returning an exit code); a reader
+    that closed stdout early ends it quietly.
 
-    A verb piped into ``head`` writes into a pipe with no reader. Two things
-    follow, and both were measured on the base: a large answer raises
-    ``BrokenPipeError`` inside the handler's own ``print``, and a small one
-    fails only at the interpreter's shutdown flush, where Python prints
-    ``Exception ignored`` and still exits with the verb's status (exit 0,
-    answer lost). Either way the caller was told the verb succeeded while
-    receiving nothing.
+    ``swarm wave runs | head -1`` closes the pipe once it has its line. That
+    is the reader's choice, not a failure of the verb: git, gh and the
+    coreutils end quietly there, and so does this. Without the guard a large
+    answer raised ``BrokenPipeError`` out of the handler's ``print`` (a
+    traceback), and a small one printed ``Exception ignored`` at the
+    interpreter's shutdown flush (both measured on the base).
 
-    So the whole verb runs inside the guard, not only its final flush, and the
-    loss is answered the way every other refusal here is: a reason on stderr
-    and a non-zero exit.
+    The verb's own exit code is kept when it had returned one; a pipe that
+    closed in the middle of the answer exits 0 (the reader stopped reading).
     """
+    rc = 0
     try:
         rc = verb()
         sys.stdout.flush()
     except BrokenPipeError:
-        _answer_went_nowhere()
-        return 1
+        silence_stdout()
     return rc
 
 
-def _answer_went_nowhere() -> None:
-    """Say that stdout was closed, and stop the interpreter complaining twice.
-
-    The stream is pointed at devnull before anything else is written: Python
-    flushes ``sys.stdout`` again at shutdown, and without this that second
-    flush prints a second ``Exception ignored`` for a loss already reported.
-    stderr is still open -- the reader closed stdout, not this.
-    """
+def silence_stdout() -> None:
+    """Point stdout at devnull, so the interpreter's shutdown flush does not
+    print ``Exception ignored`` for a reader that went away."""
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
     except (OSError, ValueError):
         pass
-    print("ERROR: stdout was closed before the answer was written "
-          "(a reader like `head` exited); the output was lost",
-          file=sys.stderr)

@@ -152,10 +152,10 @@ def test_a_pipe_to_a_closed_reader_is_not_a_traceback(home):
     err = producer.stderr.read()
     producer.wait(timeout=120)
     assert "Traceback (most recent call last)" not in err, err
-    # Whatever it says about the pipe, it must say it on stderr and exit
-    # non-zero; it never reports success for an answer nobody read.
-    if producer.returncode == 0:
-        assert not err, err
+    # The reader chose to stop: exit 0 and nothing on stderr, as git, gh and
+    # the coreutils do.
+    assert producer.returncode == 0, err
+    assert "Exception ignored" not in err and not err.strip(), err
 
 
 def test_an_id_never_creates_a_waves_directory(home):

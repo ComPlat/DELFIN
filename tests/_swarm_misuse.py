@@ -384,6 +384,11 @@ class Rig:
         self.started_run(run, tid)
         (self.waves / run / f"{tid}.final").write_text("done\n")
 
+    def closed_run(self, run: str = "c", tid: str = "m") -> None:
+        """A finished run a person closed (``zz-land.closed``)."""
+        self.finished_run(run, tid)
+        (self.waves / run / "zz-land.closed").write_text("closed\n")
+
     # -- the closed-pipe child -----------------------------------------------
 
     def closed_pipe_child(self, report: Path, argv: list[str]) -> subprocess.CompletedProcess:

@@ -22,7 +22,7 @@ Classes:
   bad-spec       ``compose`` with a missing or malformed spec
   bad-findings   ``review-record`` with a missing or malformed findings file
   bad-stdin      ``triage`` with stdin that is not JSON
-  add-finished   ``add`` to a run whose every task is final
+  add-closed     ``add`` to a run a person closed (``zz-land.closed``)
 
 Every case must end non-zero, with a one-line explanation on stderr naming the
 problem, no traceback, and the run's state directory unchanged (see
@@ -49,6 +49,7 @@ from tests._swarm_misuse import (
     name_dest,
     placeholders,
     takes_variadic,
+    tree,
     verbs,
 )
 
@@ -80,7 +81,7 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     # -- wave verbs ----------------------------------------------------------
     "wave start": ("arguments", "start-tasks", "twice"),
     "wave compose": ("arguments", "bad-spec"),
-    "wave add": ("arguments", "add-finished", "twice"),
+    "wave add": ("arguments", "add-closed", "twice"),
     "wave status": _PRECOND,
     "wave runs": _NO_HANDLER,
     "wave priority": ("precondition", "bad-id", "arguments", "twice"),
@@ -135,8 +136,8 @@ _XFAIL = {
     # The integrated branch now refuses at the CLI boundary (_run_or_refuse
     # in cli_swarm) BEFORE the verb reaches wave.py, so the cases pass and
     # the pins are lifted. Measured: XPASS(strict) on first integration.
-    # `wave add|add-finished` was pinned here too, but the boundary now
-    # refuses a finished run itself (finished_run_refuse in cli_swarm_guard),
+    # `wave add|add-closed` was pinned here too, but a closed run is now
+    # refused by swarm/run_gate.py, which the CLI and the MCP tool share,
     # so its pin was lifted rather than renewed: the test runs and passes.
     "wave stop|twice":
         "wave.stop marks EVERY agent it was named, whether or not it was "
@@ -193,7 +194,7 @@ def test_every_verb_has_a_misuse_row():
 def test_every_row_is_a_class_or_a_reason():
     """A row is either a tuple of known classes or a reason for not driving it."""
     known = {"precondition", "bad-id", "arguments", "twice", "start-tasks",
-             "bad-spec", "bad-findings", "bad-stdin", "add-finished"}
+             "bad-spec", "bad-findings", "bad-stdin", "add-closed"}
     bad = []
     for verb, row in ROWS.items():
         if isinstance(row, str):
@@ -399,14 +400,26 @@ def test_triage_refuses_a_queue_file_that_is_not_json(tmp_path):
         f"{outcome.stderr!r}")
 
 
-@pytest.mark.parametrize("verb", [_case(["wave", "add"], "add-finished")])
-def test_add_to_a_finished_run_is_refused(verb, tmp_path):
+@pytest.mark.parametrize("verb", [_case(["wave", "add"], "add-closed")])
+def test_add_to_a_closed_run_is_refused(verb, tmp_path):
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        rig.closed_run("c", "m")
+        more = rig.tasks_file("more.json",
+                              [{"id": "late", "brief": "more", "base": "main"}])
+        outcome = rig.run(["wave", "add", "c", str(more)])
+    _report(judge_misuse(outcome, what="swarm wave add (closed run)"))
+
+
+def test_a_follow_up_member_joins_a_finished_run_that_is_not_closed(tmp_path):
+    """Every task final is not closed: a fixer or a late lander may still
+    join. Only the person's close marker refuses ``wave add``."""
     with Rig(child_env=child_env(tmp_path)) as rig:
         rig.finished_run("f", "m")
         more = rig.tasks_file("more.json",
                               [{"id": "late", "brief": "more", "base": "main"}])
         outcome = rig.run(["wave", "add", "f", str(more)])
-    _report(judge_misuse(outcome, what="swarm wave add (finished run)"))
+    assert outcome.rc == 0, outcome.stderr
+    assert json.loads(outcome.stdout)["added"] == ["late"]
 
 
 # -- the pipe ----------------------------------------------------------------
@@ -416,12 +429,12 @@ _PIPE_VERBS = (["wave", "runs"], ["wave", "status", "x"],
 
 
 @pytest.mark.parametrize("verb", _PIPE_VERBS, ids=_norm)
-def test_a_verb_reports_failure_when_stdout_is_a_closed_pipe(verb, tmp_path):
-    """``swarm wave runs | head`` must not report success after losing its answer.
-
-    A closed pipe discards the verb's whole output. The exit code is what a
-    script reads, so it has to say the answer did not reach the reader instead
-    of reporting the verb's own success.
+def test_a_closed_stdout_ends_the_verb_quietly(verb, tmp_path):
+    """``swarm wave runs | head -1``: the reader stopped reading, which is its
+    choice and not the verb's failure. Like git, gh and the coreutils the verb
+    ends without a traceback or an ``Exception ignored`` line, and keeps the
+    exit code it had: 0 for an answer, 1 with its reason for a refusal
+    (``wave status x`` names a run that does not exist).
 
     ``child_env`` is the suite's helper for a child a test starts: the child
     imports DELFIN, so its ``~/.delfin`` sinks must resolve in the tmp home
@@ -436,13 +449,20 @@ def test_a_verb_reports_failure_when_stdout_is_a_closed_pipe(verb, tmp_path):
     what = f"swarm {_norm(verb)} (stdout a closed pipe)"
     if not got:
         _report([f"{what}: the child wrote no report (stderr {proc.stderr[-300:]!r})"])
-    if got.get("traceback"):
-        problems.append(f"{what}: a traceback reached the user ({got['traceback']})")
-    if got.get("rc") == 0:
-        problems.append(f"{what}: the verb returned 0 although its whole answer "
-                        f"was lost")
-    if not (got.get("stderr") or "").strip():
-        problems.append(f"{what}: nothing was said on stderr")
+    stderr = (got.get("stderr") or "").strip()
+    if got.get("raised") or "Traceback" in stderr or "Exception ignored" in stderr:
+        problems.append(f"{what}: the closed pipe was not quiet ({stderr[-300:]!r})")
+    refusal = verb == ["wave", "status", "x"]
+    if refusal:
+        if got.get("rc") != 1 or "no run 'x'" not in stderr:
+            problems.append(f"{what}: the refusal lost its exit or its reason "
+                            f"(rc {got.get('rc')}, stderr {stderr!r})")
+    else:
+        if got.get("rc") != 0:
+            problems.append(f"{what}: exit {got.get('rc')} for a reader that "
+                            f"stopped reading")
+        if stderr:
+            problems.append(f"{what}: stderr was not quiet ({stderr!r})")
     _report(problems)
 
 
@@ -457,3 +477,51 @@ def test_a_verb_piped_to_a_file_carries_no_terminal_escapes(tmp_path):
         problems.append("swarm wave runs (stdout not a tty): the answer does not "
                         "end with a newline")
     _report(problems)
+
+
+# -- one rule, both doors ------------------------------------------------------
+# The MCP tools the orchestrator calls (wave_status, wave_add_tasks, wave_stop,
+# wave_priority) answer a misuse the way the CLI does: the rule lives in
+# swarm/run_gate.py and both doors ask it.
+
+def test_the_mcp_tools_refuse_a_run_that_was_never_started(tmp_path):
+    from delfin.agent.swarm import mcp_server as MS
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        before = tree(rig.waves)
+        answers = {"status": MS.h_status("nosuchrun"),
+                   "stop": MS.h_stop("nosuchrun"),
+                   "priority": MS.h_priority("nosuchrun", 3),
+                   "add": MS.h_add_tasks("nosuchrun", [
+                       {"id": "late", "brief": "more", "base": "main"}])}
+        after = tree(rig.waves)
+    for name, out in answers.items():
+        assert "no run 'nosuchrun'" in json.loads(out).get("error", ""), (name, out)
+    assert after == before, "a refused MCP call created state"
+
+
+def test_the_mcp_add_refuses_a_closed_run_and_takes_a_finished_one(tmp_path):
+    from delfin.agent.swarm import mcp_server as MS
+    task = [{"id": "late", "brief": "more", "base": "main"}]
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        rig.closed_run("c", "m")
+        rig.finished_run("f", "m")
+        closed = json.loads(MS.h_add_tasks("c", task))
+        finished = json.loads(MS.h_add_tasks("f", task))
+    assert "zz-land.closed" in closed.get("error", ""), closed
+    assert finished.get("added") == ["late"], finished
+
+
+def test_every_run_named_to_land_is_checked(tmp_path):
+    """`wave land goodrun nosuchrun` used to check only the first name."""
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        rig.started_run("good", "m")
+        outcome = rig.run(["wave", "land", "good", "nosuchrun"])
+    _report(judge_misuse(outcome, what="swarm wave land (second run unknown)"))
+    assert "nosuchrun" in outcome.stderr, outcome.stderr
+
+
+def test_a_pr_number_with_surrounding_blanks_is_a_pr_number():
+    import argparse
+    from delfin.agent import cli_swarm_guard as G
+    assert G.check_ids(argparse.Namespace(pr=" 123 ")) is None
+    assert G.check_ids(argparse.Namespace(pr="12a")) == 1
