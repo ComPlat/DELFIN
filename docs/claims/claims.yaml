@@ -13,7 +13,7 @@
   status: built
   used_in: [README.md]
   text: |-
-    The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined, and DELFIN says so at start ([Tools, MCP and safety](#tools-mcp-and-safety)).
+    The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined; the interactive start banner and `/status` say so, and a one-shot run (`delfin-agent -p`) says so when it runs in `acceptEdits` or `bypassPermissions` ([Tools, MCP and safety](#tools-mcp-and-safety)).
   evidence:
     - test: "tests/test_an_unisolated_session_says_so_and_asks_before_bypass.py::test_a_working_layer_is_named"
     - test: "tests/test_an_unisolated_session_says_so_and_asks_before_bypass.py::test_no_layer_reads_as_not_isolated_and_says_why"
