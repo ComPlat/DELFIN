@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """geometry_reference.py — pluggable geometry-reference backend so the fragment-fit
-metric is SOURCE-AGNOSTIC: COD (open, now) today, CCDC/CSD Mogul the moment an API key
-arrives — same interface, no metric change.
+metric is SOURCE-AGNOSTIC: COD (open) by default, CCDC/CSD Mogul when explicitly requested
+(DELFIN_GEOM_REF=ccdc) — same interface, no metric change.
 
 Interface (a backend answers "how usual is this geometry in real crystals?"):
     feature_density(kind, key, value) -> float | None
@@ -13,12 +13,12 @@ Interface (a backend answers "how usual is this geometry in real crystals?"):
 Backends:
   * CODFragmentLibrary  — reads cod_fragment_library.json (density histograms over the
     disorder-cleaned COD corpus; the open full-corpus Mogul equivalent).  Active now.
-  * CCDCMogulReference   — wraps the CSD Python API (ccdc.mogul).  Activates AUTOMATICALLY
-    when the `ccdc` package + a valid CSD licence are present (env CSD_LICENCE_FILE /
-    CCDC_API_KEY).  Until then it reports unavailable and we fall back to COD.
+  * CCDCMogulReference   — wraps the CSD Python API (ccdc.mogul).  EXPLICIT OPT-IN only:
+    it is chosen when DELFIN_GEOM_REF=ccdc is set, never because a `ccdc` package or a
+    CSD licence happens to be found.  While its feature_density is not implemented (or
+    the API is missing) the request falls back to COD with a one-time warning.
 
-get_reference() returns the best available backend (CCDC if licensed, else COD).  Set
-DELFIN_GEOM_REF=cod|ccdc to force one.
+get_reference() returns COD unless DELFIN_GEOM_REF=ccdc asks for the Mogul backend.
 """
 import json
 import math
@@ -82,6 +82,11 @@ class CCDCMogulReference(GeometryReference):
     """
     name = "ccdc"
 
+    #: Mogul queries are not wired yet (no CSD API key provisioned): the stub
+    #: below raises.  The selection gate reads this flag and falls back to the
+    #: shipped COD reference when a requested backend cannot answer.
+    implemented = False
+
     def __init__(self):
         self._ok = False
         try:
@@ -109,6 +114,24 @@ class CCDCMogulReference(GeometryReference):
 _REF = None
 
 
+def _fallback_warning(text):
+    """Say once (per process: the backend is cached) that a requested backend fell back to COD.
+
+    A warning, not a field of the verdict: the reference answers only the
+    per-frame fragment metric of run_all_detectors (metric_fragment_fit), never
+    the judge's verdict, and a default run never reaches this line.
+    """
+    import warnings
+    warnings.warn(f"geometry reference: {text} — the shipped COD reference answered instead.",
+                  RuntimeWarning, stacklevel=3)
+
+
+def reset():
+    """Forget the cached backend (used by tests)."""
+    global _REF
+    _REF = None
+
+
 def get_reference():
     global _REF
     if _REF is not None:
@@ -117,10 +140,24 @@ def get_reference():
     if force == "cod":
         _REF = CODFragmentLibrary()
         return _REF
-    ccdc = CCDCMogulReference()
-    if force == "ccdc" or ccdc.available():
-        _REF = ccdc
+    if force == "ccdc":
+        # EXPLICIT opt-in only: automatic detection of a CCDC installation never
+        # selects this backend (a found install must not change one byte of a
+        # verdict on a licence machine).  And while Mogul queries are not
+        # implemented, a requested-but-unanswered backend falls back to the
+        # shipped COD reference and says so once — no exception escapes.
+        mogul = CCDCMogulReference()
+        if mogul.available() and mogul.implemented:
+            _REF = mogul
+            return _REF
+        _fallback_warning(
+            "DELFIN_GEOM_REF=ccdc requested the Mogul backend, but "
+            + ("Mogul queries are not implemented yet" if mogul.available()
+               else "no CCDC installation/licence is present"))
+        _REF = CODFragmentLibrary()
         return _REF
+    # No explicit request: the open COD reference, exactly as shipped.  A found
+    # CCDC installation is never consulted here.
     _REF = CODFragmentLibrary()
     return _REF
 

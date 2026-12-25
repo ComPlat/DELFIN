@@ -84,6 +84,18 @@ import delfin.manta._bond_decollapse as bd  # _geometric_bonds, _is_metal, _idea
 _IDEAL = {"O": 111.0, "S": 101.5, "Se": 98.4, "Te": 96.7, "N": 119.4}
 _LINEAR_FLAG = {"O": 135.0, "S": 125.0, "Se": 122.0, "Te": 120.0, "N": 140.0}
 _SHARP_FLAG = {"O": 92.0, "S": 84.0, "Se": 84.0, "Te": 82.0, "N": 95.0}
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_IDEAL = _ct_table("metric_two_coord_angle._IDEAL", _IDEAL,
+                   generator=None, source="CSD-legacy",
+                                 what="bent 2-coordinate ideal angles per element (deg)")
+_LINEAR_FLAG = _ct_table("metric_two_coord_angle._LINEAR_FLAG", _LINEAR_FLAG,
+                         generator=None, source="CSD-legacy",
+                         what="linearisation flag per element (deg)")
+_SHARP_FLAG = _ct_table("metric_two_coord_angle._SHARP_FLAG", _SHARP_FLAG,
+                        generator=None, source="CSD-legacy",
+                        what="sharp-angle flag per element (deg)")
 # elements handled (bent free 2-coordinate main-group centres)
 _BENT_ELEMENTS = ("O", "S", "Se", "Te", "N")
 

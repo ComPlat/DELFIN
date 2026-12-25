@@ -69,6 +69,7 @@ from delfin.weddell.detectors.find_pyramidalization import (          # noqa: E4
     _COV_R, _conj_cutoff, _bond_class, _env_signature, _build_heavy_adj,
 )
 from delfin.weddell.detectors._pyramid_table import PYRAMID_ENV_CEILING   # noqa: E402  (DELFIN_EYE_PYRAMID_TABLE_REBUILT selects)
+from delfin.crystaltables import table                                    # noqa: E402
 
 # ---------------------------------------------------------------------------------------------------
 # FIRST-PRINCIPLES atomic data -- valence electrons by periodic GROUP (like covalent radii, a universal
@@ -117,16 +118,40 @@ _PERIOD2 = frozenset("Li Be B C N O F".split())
 
 # ---- thresholds (calibrated to fire on real defects, silent on clean CCDC crystal-vs-itself) --------
 # PLANARITY (sp2/sp3) -- reuse the smiles_geometry_check p99.9 band so the two axes agree.
-_PYR_BUILD_MIN = 12.0     # only judge a build centre actually bent past this Walsh (deg)
-_PYR_OVER = 12.0          # build Walsh exceeds the reference by more than this -> over-pyramidalised (sp2 built pyramidal)
-_PYR_CEIL_FLOOR = 17.0    # planar-expected ceiling for the NO-crystal theory path (deg; a hair above the p99.9 clean band)
-_PYR_REF_PYR = 22.0       # crystal Walsh above this -> the crystal holds the centre PYRAMIDAL (sp3)
-_FLAT_MAX = 6.0           # build Walsh below this while the reference is pyramidal -> over-planarised (sp3 flattened)
+_PYR_BUILD_MIN = table("find_graph_geometry._PYR_BUILD_MIN", default=12.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="min Walsh bend on a build centre before it is judged pyramidal (deg)")     # only judge a build centre actually bent past this Walsh (deg)
+_PYR_OVER = table("find_graph_geometry._PYR_OVER", default=12.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="Walsh excess over the crystal reference that fires over-pyramidal (deg)")          # build Walsh exceeds the reference by more than this -> over-pyramidalised (sp2 built pyramidal)
+_PYR_CEIL_FLOOR = table("find_graph_geometry._PYR_CEIL_FLOOR", default=17.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="planar-expected ceiling for the NO-crystal theory path (deg; hair above the p99.9 clean band)")    # planar-expected ceiling for the NO-crystal theory path (deg; a hair above the p99.9 clean band)
+_PYR_REF_PYR = table("find_graph_geometry._PYR_REF_PYR", default=22.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="crystal Walsh above which the crystal holds the centre pyramidal (deg)")       # crystal Walsh above this -> the crystal holds the centre PYRAMIDAL (sp3)
+_FLAT_MAX = table("find_graph_geometry._FLAT_MAX", default=6.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="build Walsh below which a pyramidal reference reads over-planarised (deg)")           # build Walsh below this while the reference is pyramidal -> over-planarised (sp3 flattened)
 _PYR_SEV = 12.0           # severity scale for Walsh excess (deg)
 # ANGLE -- crystal-anchored worst matched-angle deviation, and theory-fallback ideals.
-_ANG_CRYST = 28.0         # crystal-anchored: |build angle - matched crystal angle| beyond this fires (deg)
-_ANG_LINEAR = 25.0        # sp-linear theory fallback: bend from 180 beyond this (no crystal)
-_ANG_TET = 30.0           # tetrahedral / trigonal-planar theory fallback: worst dev from ideal (no crystal)
+_ANG_CRYST = table("find_graph_geometry._ANG_CRYST", default=28.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="crystal-anchored angle deviation that fires (deg)")         # crystal-anchored: |build angle - matched crystal angle| beyond this fires (deg)
+_ANG_LINEAR = table("find_graph_geometry._ANG_LINEAR", default=25.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="sp-linear theory fallback bend from 180 that fires (deg)")        # sp-linear theory fallback: bend from 180 beyond this (no crystal)
+_ANG_TET = table("find_graph_geometry._ANG_TET", default=30.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="tetrahedral/trigonal-planar theory fallback worst deviation that fires (deg)")           # tetrahedral / trigonal-planar theory fallback: worst dev from ideal (no crystal)
 _ANG_SEV = 12.0           # severity scale for angle deviation (deg)
 _REPORT_MIN = 8.0         # inspect surfaces smaller deviations too (informational, deg)
 # LINEAR CENTRE (sp / cumulated-double or triple: azide N=N=N central N, allene/cumulene =C=,
@@ -136,8 +161,14 @@ _REPORT_MIN = 8.0         # inspect surfaces smaller deviations too (information
 # sibling angle axes; the two thresholds here are the crystal RECOGNITION bands (which crystal signature
 # counts as "held linear"), calibrated to the clean-CCDC linear tail (real sp centres sit 170-180deg;
 # packing/strain bends the softest to ~165deg, so 165 admits them and 150 vetoes a genuinely-bent sig).
-_LIN_BAND = 165.0         # a crystal 2-heavy centre at/above this angle is held LINEAR (its signature is linear)
-_LIN_BENT_MAX = 150.0     # any crystal exemplar of a signature below this -> the signature is NOT unambiguously linear (drop it)
+_LIN_BAND = table("find_graph_geometry._LIN_BAND", default=165.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="crystal 2-heavy angle at/above which the signature is held linear (deg)")         # a crystal 2-heavy centre at/above this angle is held LINEAR (its signature is linear)
+_LIN_BENT_MAX = table("find_graph_geometry._LIN_BENT_MAX", default=150.0,
+            generator={"cod": "delfin.weddell.detectors.find_graph_geometry", "csd": None},
+            source="CSD-legacy",
+            what="crystal exemplar angle below which the signature is not unambiguously linear (deg)")     # any crystal exemplar of a signature below this -> the signature is NOT unambiguously linear (drop it)
 
 
 # ===================================================================================================
