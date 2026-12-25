@@ -184,36 +184,6 @@ def _loss_shares(records: Iterable[dict]) -> dict:
 # (b) budget and (c) overflow from the session records
 # ---------------------------------------------------------------------------
 
-def _session_model(sid: str, metrics: dict, sessions: dict,
-                   events: dict) -> str:
-    recs, _ = _jsonl(metrics[sid]) if sid in metrics else ([], 0)
-    counts: dict[str, int] = {}
-    for r in recs:
-        m = str(r.get("model") or "").strip()
-        if m:
-            counts[m] = counts.get(m, 0) + 1
-    if counts:
-        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-    if sid in sessions:
-        try:
-            doc = json.loads(sessions[sid].read_text(encoding="utf-8"))
-            if isinstance(doc, dict):
-                m = str(doc.get("model") or "").strip()
-                if m:
-                    return m
-        except (OSError, ValueError):
-            pass
-    if sid in events:
-        found = ""
-        for _, ev in _safe_events(events[sid]):
-            if ev.get("type") == "session.info":
-                m = str(ev.get("model") or "").strip()
-                if m:
-                    found = m
-        return found
-    return ""
-
-
 def _safe_events(path: Path) -> list[tuple[int, dict]]:
     try:
         if path.stat().st_size > _MAX_FILE_BYTES:
@@ -348,12 +318,19 @@ def _event_model(events: dict, sid: str) -> str:
 
 
 def _event_turns(path: Path) -> list[str]:
-    """The ``error`` of each ``turn.ended`` event (empty when it ended clean)."""
-    out: list[str] = []
-    for _, ev in _safe_events(path):
-        if ev.get("type") == "turn.ended":
-            out.append(str(ev.get("error") or ""))
-    return out
+    """The ``error`` of each ``turn.ended`` event (empty when it ended clean).
+
+    Reuses ``session_audit.event_turns`` -- the one parser of the durable
+    event log -- rather than reading ``turn.ended`` lines a second time.
+    """
+    try:
+        if path.stat().st_size > _MAX_FILE_BYTES:
+            return []
+    except OSError:
+        return []
+    from .session_audit import event_turns
+    turns, _ = event_turns(path)
+    return [str((t.end or {}).get("error") or "") for t in turns]
 
 
 def _add_session_span(sessions: dict, sid: str, label: str,
@@ -447,8 +424,6 @@ def collect(logs: str | Path, sessions: str | Path | None = None) -> dict:
 
     # -- (b) budget --------------------------------------------------------
     models_needed = set(session_models.values())
-    models_needed |= {str(r.get("session") or "") for r in records
-                      if False}
     models_needed.discard("")
     windows = _windows(models_needed)
 

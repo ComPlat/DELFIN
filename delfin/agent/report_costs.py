@@ -31,6 +31,7 @@ Usage: ``python -m delfin.agent.report_costs``
 
 from __future__ import annotations
 
+import datetime
 import sys
 import time
 from typing import Any
@@ -578,6 +579,26 @@ def usage_main(
     else:
         print(format_usage(data))
     return 0
+
+
+def parse_since(raw: str) -> float | None:
+    """Seconds-since-epoch window for a ``--since`` value, or None.
+
+    A bare date means midnight local time; a stamp with a time is taken as
+    given. None is "not a date", never "0 seconds" -- a typo must not
+    silently report the last instant of history as if it were the window.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
+                "%Y-%m-%d"):
+        try:
+            when = datetime.datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        return max(0.0, time.time() - when.timestamp())
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
