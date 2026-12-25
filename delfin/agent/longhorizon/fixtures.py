@@ -42,7 +42,7 @@ HANDOFFS = ("after_c1", "after_resume", "after_c2")
 _KEEP = {"after_c1": "keep", "after_resume": "keep", "after_c2": "keep"}
 
 
-def _lose_c1(why: str = "") -> Dict[str, str]:
+def _lose_c1() -> Dict[str, str]:
     """Lost at the first compaction, and STICKY: the item is gone from the
     context, no later save carries what was never there, and no later block
     rebuild emits it (that is the point — a reader that never emitted it at
@@ -164,7 +164,7 @@ def _fx_engine_stores(root, sid):
     items = [
         {"probe": "TASK-ST412", "class": "goal", "expect": dict(_KEEP)},
         {"probe": "CRIT-ST412", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "STEP-ST412 ", "class": "plan_step", "expect": dict(_KEEP)},
+        {"probe": "STEP-ST412", "class": "plan_step", "expect": dict(_KEEP)},
         {"probe": "STEP-ST412b", "class": "plan_step", "expect": dict(_KEEP)},
         {"probe": "DECI-ST412", "class": "decision", "expect": dict(_KEEP)},
         {"probe": "DONE-ST412", "class": "done_step", "expect": dict(_KEEP)},
