@@ -714,9 +714,9 @@ _DELFIN_ENV_BEFORE_TEST: dict[str, dict[str, str]] = {}
 # so the session can name them once instead of failing them one at a time.
 _DELFIN_ENV_LEAKS: list[tuple[str, str, str, str]] = []
 
-# Tests after which ``os.environ`` was another object (named once at the end).
-# delfin.opi_environ.reconnect puts the process environment back; OPI's
-# Runner.run is wrapped with it in the product, this catches anything else.
+# Tests after which ``os.environ`` was another object: each fails, and the
+# session names them once more at the end. OPI's Runner.run is wrapped in the
+# product (delfin/opi_environ.py); this catches anything else.
 _ENVIRON_REBOUND: list[str] = []
 
 
@@ -807,13 +807,16 @@ def pytest_runtest_teardown(item, nextitem):
     import os
 
     # ---- os.environ itself -------------------------------------------
-    # Rebound to a plain dict (OPI's ORCA runner did this before delfin
+    # Rebound to another object (OPI's ORCA runner did this before delfin
     # wrapped it, delfin/opi_environ.py), every later setenv would stop
-    # reaching child processes. Reconnected first, so the DELFIN_*
-    # comparison below reads the environment children get.
+    # reaching child processes. With OPI wrapped, a rebind left behind is a
+    # bug of the test or of the code it ran: reconnected here, so the
+    # DELFIN_* comparison below and the next test see the real environment,
+    # and the test fails at the end of this hook.
     from delfin.opi_environ import reconnect
 
-    if reconnect():
+    rebound = reconnect()
+    if rebound:
         _ENVIRON_REBOUND.append(item.nodeid)
 
     # ---- DELFIN_* environment ----------------------------------------
@@ -847,16 +850,19 @@ def pytest_runtest_teardown(item, nextitem):
                     os.environ[key] = was
 
     before = _CWD_BEFORE_TEST.pop(item.nodeid, None)
-    if before is None:
-        return
     after = os.getcwd()
-    if after != before:
+    if before is not None and after != before:
         os.chdir(before)
         raise AssertionError(
             f"this test left the process in {after} instead of {before}; "
             "a chdir from a test must be undone (monkeypatch.chdir, or a "
             "try/finally), or every later relative path reads a "
             "different file")
+    if rebound:
+        raise AssertionError(
+            f"{item.nodeid} left os.environ bound to another object; every "
+            "later setenv would miss child processes (use monkeypatch.setattr "
+            "for a private mapping, or wrap the call like delfin/opi_environ.py)")
 
 
 #: Module singletons that accumulate across a process and are read back
@@ -1278,16 +1284,9 @@ def _a_test_stops_the_mcp_servers_it_started():
     one chunk of the suite, 62 under another long run). Registries created
     during the test are stopped after it; ones that existed before are kept."""
     from delfin.agent import mcp_client as _mcp
-    before = set(_mcp._REGISTRIES)
+    before = _mcp.registry_keys()
     yield
-    for key in [k for k in list(_mcp._REGISTRIES) if k not in before]:
-        with _mcp._REGISTRY_LOCK:
-            registry = _mcp._REGISTRIES.pop(key, None)
-        if registry is not None:
-            try:
-                registry.shutdown()
-            except Exception:  # noqa: BLE001 - a stuck server must not fail the test
-                pass
+    _mcp.stop_registries(lambda key: key not in before)
 
 
 @pytest.fixture(autouse=True)
@@ -2480,8 +2479,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_sep(
             "=", f"{len(_ENVIRON_REBOUND)} test(s) left os.environ rebound to another object")
         terminalreporter.write_line(
-            "Reconnected to the process environment after each, so the run is "
-            "unaffected; a dict in its place stops setenv reaching child processes:")
+            "Each failed and was reconnected to the process environment; a dict "
+            "in its place stops setenv reaching child processes:")
         for nodeid in _ENVIRON_REBOUND[:40]:
             terminalreporter.write_line(f"  {nodeid}")
     if not _DELFIN_ENV_LEAKS:
