@@ -3085,16 +3085,12 @@ def write_run(
     for d in candidates:
         path = d / f"{rid}.jsonl"
         try:
-            # Owner-only from the moment it exists, through the state
-            # tree's own ensure_dir: a run holds the prompts it sent and
-            # the text the model answered, and the last resort here is
-            # the system temp dir, which on a shared login node is
-            # everybody's. Stepping over a refused directory must never
-            # trade the file's privacy for its survival. Measured: the
-            # defaults are 0775 and 0664.
-            # ensure_dir_strict, not ensure_dir: the OSError from a
-            # refused mkdir is the reason this candidate is stepped over,
-            # so it must reach this try block unchanged.
+            # Owner-only from the moment it exists: a run holds the prompts
+            # it sent and the model's answers, and the last resort is the
+            # system temp dir, everybody's on a shared login node (measured
+            # defaults: 0775 and 0664), so stepping over a refused directory
+            # never trades privacy for survival. Strict, not ensure_dir: the
+            # refused mkdir's OSError is why a candidate is stepped over.
             _state_paths.ensure_dir_strict(d)
             with path.open("w", encoding="utf-8") as f:
                 try:
