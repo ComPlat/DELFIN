@@ -350,7 +350,8 @@ def test_a_band_streams_and_the_same_press_stops_it():
     editor = EDITOR_SOURCE
     assert "if state.get('band_run'):" in editor
     assert "state['band_stop'] = True" in editor
-    assert "should_stop=lambda: bool(state.get('band_stop'))" in editor
+    assert "halt = lambda: bool(state.get('band_stop'))" in editor
+    assert editor.count('should_stop=halt') >= 2   # the band and the push band
     assert "state['band_frame_run']" in editor
 
 
