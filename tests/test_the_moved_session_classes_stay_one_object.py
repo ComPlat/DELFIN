@@ -123,6 +123,59 @@ def test_patching_the_backlog_constant_bites_at_the_reads_in_client(monkeypatch)
     assert gone == [stuck]
 
 
+def test_the_backlog_watch_schedules_at_the_backlog_bound_not_the_stuck_seconds():
+    """The two constants feed different decisions: ``CLIENT_BACKLOG_BYTES``
+    decides WHEN a slow window's check is scheduled, ``CLIENT_STUCK_S`` how
+    long it waits before aborting. Swapping them at the read (a mutant that
+    compares the buffer against the seconds, or the hard bound) changes one
+    boundary. With the real values, a buffer between the seconds and the
+    backlog bytes must schedule NOTHING, and one between the backlog bytes
+    and the hard bound must schedule the check."""
+    assert SS.CLIENT_STUCK_S < SS.CLIENT_BACKLOG_BYTES < SS.CLIENT_BACKLOG_HARD_BYTES
+
+    class Transport:
+        def __init__(self):
+            self.size = 0
+
+        def get_write_buffer_size(self):
+            return self.size
+
+        def abort(self):
+            pass
+
+    class Writer:
+        def __init__(self):
+            self.transport = Transport()
+
+        def write(self, data):
+            self.transport.size += len(data)
+
+        def close(self):
+            pass
+
+    async def run():
+        sup = SimpleNamespace(client_gone=lambda c: None)
+        mid = SS.Client(sup, None, Writer(), True, 1)     # backlog bytes only
+        big = SS.Client(sup, None, Writer(), True, 2)
+        # A backlog above CLIENT_STUCK_S seconds-as-number but below the
+        # backlog bound: the seconds must not schedule a check.
+        mid.writer.transport.size = int(SS.CLIENT_STUCK_S) + 1
+        mid.send_bytes(b"")
+        big.writer.transport.size = SS.CLIENT_BACKLOG_BYTES + 1
+        big.send_bytes(b"")
+        scheduled_mid, scheduled_big = mid._stuck_check, big._stuck_check
+        for c in (mid, big):
+            if c._stuck_check is not None:
+                c._stuck_check.cancel()
+        return scheduled_mid, scheduled_big
+
+    scheduled_mid, scheduled_big = asyncio.run(run())
+    assert scheduled_mid is None, \
+        "a backlog under CLIENT_BACKLOG_BYTES scheduled a stuck check"
+    assert scheduled_big is not None, \
+        "a backlog over CLIENT_BACKLOG_BYTES scheduled no stuck check"
+
+
 def test_patching_a_gist_helper_bites_where_the_session_formats_events(monkeypatch):
     """``Session.on_event`` formats a tool line through ``_tool_gist``, read
     from the new module's globals: a patch there is what the session uses."""
