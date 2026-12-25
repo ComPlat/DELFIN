@@ -1,0 +1,600 @@
+"""A stored pid is a number the system hands out again.
+
+``LocalJobBackend`` keeps RUNNING jobs in ``jobs.json`` across dashboard
+restarts. On origin/main (3d5d8a2c6) two paths trusted the stored number
+alone:
+
+* ``_update_job_status`` (:194-207) — after ``waitpid`` answered
+  ``ChildProcessError`` (the dashboard is not the job's parent any more),
+  a plain ``os.kill(pid, 0)`` success said "still RUNNING". A reboot that
+  handed the number to an unrelated process keeps that job RUNNING for
+  ever;
+* ``cancel_job`` (:585-611) — ``os.killpg(stored pgid, SIGTERM)`` or
+  ``os.kill(pid, SIGTERM)`` straight from the record, with no check that
+  the number still names the job. After a restart this SIGTERMs an
+  unrelated process group of the same user.
+
+The fix records ``proc_identity.process_start`` beside pid/pgid at launch,
+asks ``proc_identity.not_the_process`` (the signal-grade check the owner's
+own docstring assigns to acts that cannot be taken back) before status or
+cancel believes the record, and ends a genuinely-owned group through
+``contained_run.end_group`` — the SIGTERM-then-SIGKILL owner. The
+precedent for exactly this guard already runs in ``swarm/wave.py`` (:2007,
+member stop).
+
+Every test spawns REAL processes and signals nothing it did not vouch for.
+The restart is simulated where the component asks its own parentage
+(``os.waitpid`` raising ``ChildProcessError`` is exactly the state a
+restarted dashboard is in); cancel never asks parentage, so the cancel
+tests are end-to-end.
+
+Red-on-main map (each test names its reason in its docstring):
+* cancel-of-stranger tests: main's blind killpg kills the stranger;
+* the status test: main keeps every stale record RUNNING on the probe,
+  and its positive half (our own vouched process stays RUNNING) is the
+  mutation hook for the vouch branch;
+* the fingerprint test: main records no ``proc_start`` at all;
+* the vouched-cancel test: its record needs the launch hook's
+  fingerprint, and its no-pgid form pins the ``elif pid`` signal;
+* the two holder tests: main ends nothing in the job directory and
+  answers 'already finished, marked cancelled';
+* the ladder test: main sends one bare SIGTERM and stops;
+* the bookkeeping test: its stale witness record takes main's blind
+  ``killpg``.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import time
+from datetime import datetime, timedelta
+
+import pytest
+
+from delfin.agent import proc_identity
+from delfin.dashboard.backend_local import LocalJobBackend
+
+
+@pytest.fixture
+def backend(monkeypatch, tmp_path):
+    # The queue worker thread would rewrite the job file every 30 s and
+    # race the test's monkeypatched loaders; the dashboard path under test
+    # is the direct call, so the thread stays unstarted (as every other
+    # suite in test_backend_local.py does).
+    import delfin.dashboard.backend_local as bl
+    monkeypatch.setattr(bl.threading.Thread, "start", lambda self: None)
+    b = LocalJobBackend(jobs_file=tmp_path / "jobs.json")
+    b._root = tmp_path
+    return b
+
+
+def _spawn_sleep(tmp_path, cwd=None):
+    """A REAL unrelated process leading its own group, like whatever a
+    reboot may hand the job's old number to. Returns (proc, pgid)."""
+    proc = subprocess.Popen(
+        ["sleep", "60"],
+        cwd=str(cwd if cwd is not None else tmp_path),
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc, os.getpgid(proc.pid)
+
+
+def _reap(proc):
+    try:
+        proc.send_signal(signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _alive(proc):
+    return proc.poll() is None
+
+
+def _one_hour_ago():
+    return (datetime.now() - timedelta(hours=1)).isoformat()
+
+
+def _kill_and_wait(proc):
+    """Kill our own child and reap it: the number goes fully away, which
+    is what a stale record looks like when the wrapper is gone."""
+    try:
+        proc.send_signal(signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(proc.pid, 0)
+    except ChildProcessError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# The real bug: cancel must not signal a number the record can no longer vouch
+# ---------------------------------------------------------------------------
+
+def test_cancel_of_a_reused_pid_never_signals_the_stranger(backend, monkeypatch, tmp_path):
+    """jobs.json says a job is RUNNING under pid/pgid X; the dashboard was
+    restarted and X now belongs to an unrelated process (here a fresh
+    sleep that began an hour AFTER the record's launch). cancel_job must
+    not signal it and must say the record was ended without a signal.
+
+    Red on origin/main: ``killpg(stored pgid, SIGTERM)`` went out blind —
+    the stranger died and the answer was 'Job 7001 cancelled'.
+    """
+    stranger, stranger_pgid = _spawn_sleep(tmp_path)
+    try:
+        job_dir = tmp_path / "calc_job"
+        job_dir.mkdir()
+        job = {
+            "job_id": 7001, "name": "stale", "mode": "delfin",
+            "status": "RUNNING",
+            "pid": stranger.pid, "pgid": stranger_pgid,
+            "proc_start": "1",           # fingerprint of some other life
+            "start_time": _one_hour_ago(),
+            "job_dir": str(job_dir),     # empty dir: no directory witness
+            "pal": 1, "maxcore": 100,
+        }
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+        ok, msg = backend.cancel_job(7001)
+
+        assert ok is True
+        assert job["status"] == "CANCELLED"
+        time.sleep(0.3)
+        assert _alive(stranger), \
+            f"cancel_job SIGTERMed a process the record cannot vouch: {msg}"
+        assert "without a signal" in msg.lower(), \
+            f"a doubted record was ended in the signalled voice: {msg}"
+    finally:
+        _reap(stranger)
+
+
+def test_cancel_of_a_reused_pid_without_a_fingerprint_is_also_refused(
+        backend, monkeypatch, tmp_path):
+    """Records written before the fingerprint existed carry no proc_start.
+    The wall-clock witness in the owner (a process that began after the
+    record's launch cannot be the record's process) must refuse the
+    signal for those too — the upgrade path cannot be left unprotected.
+
+    Red on origin/main: there is no owner check at all, so this record
+    took the blind group SIGTERM as always.
+    """
+    stranger, stranger_pgid = _spawn_sleep(tmp_path)
+    try:
+        job_dir = tmp_path / "calc_job"
+        job_dir.mkdir()
+        job = {
+            "job_id": 7002, "name": "old", "mode": "delfin",
+            "status": "RUNNING",
+            "pid": stranger.pid, "pgid": stranger_pgid,
+            "start_time": _one_hour_ago(),
+            "job_dir": str(job_dir), "pal": 1, "maxcore": 100,
+        }
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+        ok, msg = backend.cancel_job(7002)
+
+        assert ok is True
+        assert job["status"] == "CANCELLED"
+        time.sleep(0.3)
+        assert _alive(stranger), \
+            f"a fingerprint-less record was signalled: {msg}"
+        assert "without a signal" in msg.lower(), \
+            f"a wall-clock-doubted record was signalled anyway: {msg}"
+    finally:
+        _reap(stranger)
+
+
+def test_status_doubts_a_reused_number_and_trusts_our_own(
+        backend, monkeypatch, tmp_path):
+    """_update_job_status after a restart (waitpid -> ChildProcessError)
+    must ask the owner about the stored number — both directions:
+
+    a) a stranger holds the number (fresh sleep, record an hour older):
+       neither the ``kill(pid, 0)`` probe nor a process-TABLE match on
+       the doubted number may keep the job RUNNING (main trusts both:
+       probe at :205, table at :184-187) — FAILED;
+    b) an EMPTY job_dir record: no directory may vouch for it, and an
+       empty string must not match every command line — FAILED. (main's
+       guard keeps this witness False, but its probe answers RUNNING
+       before any witness is consulted.)
+    c) our own live process, fingerprint matching: the vouched answer
+       KEEPS it RUNNING (this half is the mutation hook for the vouch
+       branch — without it a stale record, and with a broken vouch our
+       own survivor, both fall to FAILED);
+    d) the upgrade path: a fingerprint-less record whose launch moment
+       encloses the process's own start is vouched by the owner's
+       wall-clock witness and likewise kept RUNNING;
+    e) the directory witness behind the doubt: number doubted, but a
+       process of the job lives INSIDE the job directory — the witness
+       that does not depend on the number keeps it RUNNING (dropping
+       that witness, or gating it away for every real job_dir, drops
+       this half to FAILED).
+
+    Red on origin/main: (a) and (b) stay RUNNING on the blind probe.
+    """
+    stranger, stranger_pgid = _spawn_sleep(tmp_path)
+    ours = subprocess.Popen(["sleep", "60"], start_new_session=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    old_record_proc = subprocess.Popen(["sleep", "60"],
+                                       start_new_session=True,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+    evidenced_dir = tmp_path / "evidenced_job"
+    evidenced_dir.mkdir()
+    witness = subprocess.Popen(["sleep", "60"], cwd=str(evidenced_dir),
+                               start_new_session=True,
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    try:
+        monkeypatch.setattr(
+            os, "waitpid",
+            lambda *a, **k: (_ for _ in ()).throw(ChildProcessError()))
+        table = [(stranger.pid, stranger_pgid, "sleep 60", str(tmp_path))]
+
+        job_a = {
+            "job_id": 7003, "status": "RUNNING",
+            "pid": stranger.pid, "pgid": stranger_pgid,
+            "start_time": _one_hour_ago(),
+            "job_dir": str(tmp_path / "gone_job"),   # missing: no evidence
+            "pal": 1, "maxcore": 100,
+        }
+        updated = backend._update_job_status(job_a, process_table=table)
+        assert updated["status"] == "FAILED", \
+            "a reused number kept the stale record RUNNING via the table"
+
+        job_b = {
+            "job_id": 7005, "status": "RUNNING",
+            "pid": stranger.pid, "pgid": stranger_pgid,
+            "start_time": _one_hour_ago(),
+            "job_dir": "",                           # nothing can vouch
+            "pal": 1, "maxcore": 100,
+        }
+        updated = backend._update_job_status(job_b, process_table=table)
+        assert updated["status"] == "FAILED", \
+            "an empty job_dir matched every process: stale record RUNNING"
+
+        job_c = {
+            "job_id": 7103, "status": "RUNNING",
+            "pid": ours.pid, "pgid": os.getpgid(ours.pid),
+            "proc_start": proc_identity.process_start(ours.pid),
+            "start_time": datetime.now().isoformat(),
+            "job_dir": str(tmp_path / "no_such_dir"),
+            "pal": 1, "maxcore": 100,
+        }
+        updated = backend._update_job_status(job_c, process_table=[])
+        assert updated["status"] == "RUNNING", \
+            "the fingerprint vouch did not keep our own survivor RUNNING"
+
+        job_d = {
+            "job_id": 7004, "status": "RUNNING",
+            "pid": old_record_proc.pid,
+            "pgid": os.getpgid(old_record_proc.pid),
+            # no proc_start: written before it existed
+            "start_time": datetime.now().isoformat(),
+            "job_dir": str(tmp_path / "no_such_dir_either"),
+            "pal": 1, "maxcore": 100,
+        }
+        updated = backend._update_job_status(job_d, process_table=[])
+        assert updated["status"] == "RUNNING", (
+            "the wall-clock witness failed closed on a record whose own "
+            "launch time vouches for the process")
+
+        job_e = {
+            "job_id": 7006, "status": "RUNNING",
+            "pid": stranger.pid, "pgid": stranger_pgid,   # doubted number
+            "proc_start": "1",
+            "start_time": _one_hour_ago(),
+            "job_dir": str(evidenced_dir),                # holder lives here
+            "pal": 1, "maxcore": 100,
+        }
+        updated = backend._update_job_status(job_e)       # real process table
+        assert updated["status"] == "RUNNING", (
+            "the directory witness did not keep the job RUNNING behind a "
+            "doubted number")
+
+        assert _alive(stranger)
+    finally:
+        _reap(stranger)
+        _reap(ours)
+        _reap(old_record_proc)
+        _reap(witness)
+
+
+# ---------------------------------------------------------------------------
+# The vouch path's own preconditions and duties.
+# ---------------------------------------------------------------------------
+
+def test_launch_records_the_process_fingerprint(backend, monkeypatch):
+    """_start_job must write the owner's fingerprint beside pid/pgid —
+    without it every later check has nothing to compare against.
+
+    Red on origin/main: the key does not exist there.
+    """
+    monkeypatch.setattr(backend, "_build_launch_command",
+                        lambda timeout_secs: ["sleep", "60"])
+    job = {"job_id": 7101, "job_dir": str(backend._root),
+           "name": "fp", "mode": "delfin", "time_limit": "0:05:00"}
+    assert backend._start_job(job, {}) is True
+    try:
+        assert job.get("proc_start"), (
+            "_start_job recorded no process fingerprint beside pid/pgid")
+        assert job["proc_start"] == proc_identity.process_start(job["pid"])
+    finally:
+        from delfin.agent.contained_run import end_group
+        end_group(job["pgid"])
+        try:
+            os.waitpid(job["pid"], 0)
+        except ChildProcessError:
+            pass
+
+
+def test_cancel_of_a_vouched_job_still_ends_its_group(backend, monkeypatch):
+    """The ordinary cancel — same dashboard, live job, matching
+    fingerprint — keeps its exact result: True, 'Job N cancelled', and
+    the process really ends — even when the record carries no pgid, so
+    the signal must go to the recorded PID. This is what must not
+    regress.
+
+    Red on origin/main: the fingerprint the vouch reads is written by the
+    fix at launch; main records none, so the first assertion already
+    fails there. The no-pgid form below is the mutation hook for the
+    vouch path's ``elif pid`` signal: drop or invert it and the sleep
+    survives its own cancel.
+    """
+    monkeypatch.setattr(backend, "_build_launch_command",
+                        lambda timeout_secs: ["sleep", "60"])
+    job = {"job_id": 7102, "job_dir": str(backend._root),
+           "name": "own", "mode": "delfin", "time_limit": "0:05:00"}
+    assert backend._start_job(job, {}) is True
+    assert job.get("proc_start") == proc_identity.process_start(job["pid"]), \
+        "no fingerprint at launch: the vouch path has no precondition"
+    job.pop("pgid", None)          # a record from before process groups
+    data = {"jobs": [job]}
+    monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+    monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+    ok, msg = backend.cancel_job(7102)
+    assert ok is True, msg
+    assert msg == f"Job {7102} cancelled"
+    assert "without a signal" not in msg.lower(), \
+        f"our own live job was NOT signalled: {msg}"
+    assert job["status"] == "CANCELLED"
+    deadline = time.monotonic() + 5
+    # proc_identity.alive, not kill(pid,0): an unreaped zombie of OURS
+    # still answers kill(0), but the owner names it ended (state Z).
+    while time.monotonic() < deadline and proc_identity.alive(
+            job["pid"], job.get("proc_start") or ""):
+        time.sleep(0.05)
+    assert not proc_identity.alive(
+        job["pid"], job.get("proc_start") or ""), \
+        "the job process survived its own cancel (pid signal missing?)"
+    try:
+        os.waitpid(job["pid"], 0)
+    except ChildProcessError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# The doubt path's own duties: end what the DIRECTORY vouches for, at the
+# scope the directory vouches for, and nothing else.
+# ---------------------------------------------------------------------------
+
+def _wait_gone(pid, s=8.0):
+    end = time.monotonic() + s
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                if fh.read().split(")")[-1].split()[0] == "Z":
+                    return True
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_doubted_record_still_ends_its_group_when_the_job_runs_in_it(
+        backend, monkeypatch, tmp_path):
+    """The wrapper (the group's leader) is gone, so no number can vouch for
+    the record -- but a process of that very group still runs in the job
+    directory. Two witnesses that do not share a doubt: the group is ended,
+    as main ended it.
+    """
+    job_dir = tmp_path / "calc_job"
+    job_dir.mkdir()
+    child_pid_file = tmp_path / "child.pid"
+    wrapper = subprocess.Popen(
+        ["bash", "-c", f"(exec sleep 60) & echo $! > '{child_pid_file}'; "
+                       "while :; do sleep 0.5; done"],
+        cwd=str(job_dir), start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 5
+    while not child_pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int(child_pid_file.read_text().strip())
+    wrapper_pid, wrapper_pgid = wrapper.pid, os.getpgid(wrapper.pid)
+    os.kill(wrapper_pid, signal.SIGKILL)  # the leader alone dies
+    wrapper.wait(timeout=10)
+    try:
+        job = {
+            "job_id": 7104, "status": "RUNNING",
+            "pid": wrapper_pid, "pgid": wrapper_pgid,
+            "proc_start": "1",            # the leader is gone: no match
+            "start_time": _one_hour_ago(),
+            "job_dir": str(job_dir), "pal": 1, "maxcore": 100,
+        }
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+        ok, msg = backend.cancel_job(7104)
+        assert ok is True and msg == "Job 7104 cancelled", msg
+        assert job["status"] == "CANCELLED"
+        assert _wait_gone(child), "the job's process survived its cancel"
+    finally:
+        try:
+            os.killpg(wrapper_pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_a_doubted_record_never_signals_a_process_that_only_sits_in_its_folder(
+        backend, monkeypatch, tmp_path):
+    """A process whose only link to the job is the job directory -- a
+    person's shell or editor in the calc folder -- is not the job's to
+    end, and neither is the stranger that now holds the recorded number.
+    With the record doubted and no process of the recorded group in the
+    folder, the cancel signals nobody.
+    """
+    job_dir = tmp_path / "calc_job"
+    job_dir.mkdir()
+    bystander = subprocess.Popen(["sleep", "60"], cwd=str(job_dir),
+                                 start_new_session=True,
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+    stranger = subprocess.Popen(["sleep", "60"], cwd="/",
+                                start_new_session=True,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    try:
+        job = {
+            "job_id": 7107, "status": "RUNNING",
+            "pid": stranger.pid, "pgid": os.getpgid(stranger.pid),
+            "proc_start": "1",            # not the stranger's life
+            "start_time": _one_hour_ago(),
+            "job_dir": str(job_dir), "pal": 1, "maxcore": 100,
+        }
+        data = {"jobs": [job]}
+        monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+        monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+        ok, msg = backend.cancel_job(7107)
+        assert ok is True and job["status"] == "CANCELLED", msg
+        time.sleep(0.5)
+        assert _alive(bystander), "a process in the job folder was signalled"
+        assert _alive(stranger), "the stranger holding the number was signalled"
+    finally:
+        _reap(bystander)
+        _reap(stranger)
+
+
+# ---------------------------------------------------------------------------
+# The vouched path must use the END owner, not one bare SIGTERM:
+# contained_run.end_group's ladder is what a job that ignores TERM runs into.
+# ---------------------------------------------------------------------------
+
+def test_cancel_ends_a_group_that_ignores_sigterm(backend, monkeypatch):
+    """A vouched cancel goes through contained_run.end_group: a process
+    that ignores SIGTERM is SIGKILLed after the grace, not left running.
+
+    Red on origin/main: cancel sent one bare SIGTERM and stopped there,
+    so a term-ignoring group leader of a cancelled job ran on. The trap
+    must sit on the GROUP LEADER itself (the loop) — 'trap; sleep 60'
+    would only trap bash while the group's sleep still dies on the
+    group-SIGTERM, and a bare killpg would pass the test for the wrong
+    reason. The leader marks the file only AFTER the trap is installed:
+    cancelling a bash that has not executed its trap yet races the test
+    into a default-TERM death and proves nothing either way.
+    """
+    ready = backend._root / "trap_installed"
+    monkeypatch.setattr(
+        backend, "_build_launch_command",
+        lambda timeout_secs:
+            ["bash", "-c", f'trap "" TERM; touch {ready}; while :; '
+                           'do sleep 0.1; done'])
+    job = {"job_id": 7106, "job_dir": str(backend._root),
+           "name": "stubborn", "mode": "delfin", "time_limit": "0:05:00"}
+    assert backend._start_job(job, {}) is True
+    data = {"jobs": [job]}
+    monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+    monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists(), \
+            "the leader never got as far as installing its trap"
+
+        ok, msg = backend.cancel_job(7106)
+        assert ok is True and msg == "Job 7106 cancelled"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and proc_identity.alive(
+                job["pid"], job.get("proc_start") or ""):
+            time.sleep(0.1)
+        assert not proc_identity.alive(
+            job["pid"], job.get("proc_start") or ""), \
+            "a SIGTERM-ignoring job survived its cancel: no KILL ladder"
+    finally:
+        # The trap-holding loop is immortal by design; if the assertion
+        # above failed (origin/main: no KILL ladder) the group is ours
+        # to end here, never to leave running behind a red test.
+        from delfin.agent.contained_run import end_group
+        if job.get("pgid"):
+            end_group(job["pgid"])
+        try:
+            os.waitpid(job["pid"], 0)
+        except ChildProcessError:
+            pass
+
+
+def test_pending_cancel_and_not_found_keep_their_results(backend, monkeypatch, tmp_path):
+    """Bookkeeping paths keep their exact text, and the guard does not
+    touch them: a PENDING cancel answers 'Pending job N cancelled', a
+    COMPLETED cancel answers 'is not running', an unknown id answers
+    'not found'. A stale RUNNING record sits in the same table as the
+    witness that these paths stay separate from the live-signal path.
+
+    Red on origin/main: that stale record (a fingerprint-less number now
+    held by a fresh sleep) takes main's blind ``killpg`` — the stranger
+    dies; on the branch it is ended without a signal and stays alive.
+    """
+    stranger, stranger_pgid = _spawn_sleep(tmp_path)
+    job_dir = tmp_path / "calc_job"
+    job_dir.mkdir()
+    stale = {"job_id": 7105, "status": "RUNNING", "name": "stale",
+             "mode": "delfin",
+             "pid": stranger.pid, "pgid": stranger_pgid,
+             "start_time": _one_hour_ago(), "job_dir": str(job_dir),
+             "pal": 1, "maxcore": 100}
+    pending = {"job_id": 7106, "status": "PENDING"}
+    data = {"jobs": [stale, pending]}
+    monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+    monkeypatch.setattr(backend, "_save_jobs", lambda d: None)
+
+    ok, msg = backend.cancel_job(7106)
+    assert ok is True and msg == "Pending job 7106 cancelled"
+    assert pending["status"] == "CANCELLED"
+
+    ok, msg = backend.cancel_job(9999)
+    assert ok is False and msg == "Job 9999 not found"
+
+    done = {"job_id": 7108, "status": "COMPLETED"}
+    monkeypatch.setattr(backend, "_load_jobs", lambda: {"jobs": [done]})
+    ok, msg = backend.cancel_job(7108)
+    assert ok is False
+    assert msg == "Job 7108 is not running (status: COMPLETED)"
+
+    monkeypatch.setattr(backend, "_load_jobs", lambda: data)
+    ok, msg = backend.cancel_job(7105)
+    assert ok is True and stale["status"] == "CANCELLED"
+    time.sleep(0.3)
+    assert _alive(stranger), \
+        f"the bookkeeping table's stale record got signalled: {msg}"
+    assert "without a signal" in msg.lower(), msg
+    _reap(stranger)
