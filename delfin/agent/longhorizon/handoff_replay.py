@@ -355,6 +355,12 @@ def _run_chain(name: str, fixture_dir: Path, spec: Dict[str, Any],
         errors.append("restore_state never ran: no restore report was left")
     elif not rep.complete:
         errors.append(f"restore incomplete: {rep.summary()}")
+    # THE resumed engine becomes the measured one: from here every snapshot
+    # must read engine2's context — snapshotting engine1 here would measure
+    # the pre-save session again and report it as the resumed one (measured:
+    # the crash-recovery note lands only in engine2, and a stale closure
+    # scored it lost while the resumed context carried it).
+    engine = engine2
     snapshot("after_resume")
 
     # the resumed session's first turn ends at the context ceiling; the
@@ -377,7 +383,6 @@ def _run_chain(name: str, fixture_dir: Path, spec: Dict[str, Any],
         "compaction_records": len(records),
         "restore_report": (rep.summary() if rep is not None else ""),
         "restore_complete": (bool(rep.complete) if rep is not None else False),
-        "errors": errors,
         "chain_errors": errors,
     }
 
