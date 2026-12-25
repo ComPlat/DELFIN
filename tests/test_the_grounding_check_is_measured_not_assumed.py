@@ -97,18 +97,76 @@ def test_load_seeded_refuses_a_fixture_whose_label_defies_its_class(tmp_path):
         gb.load_seeded(p)
 
 
+def _load_items():
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))["transcripts"]
+
+
+def _write(tmp_path, items):
+    p = tmp_path / "f.json"
+    p.write_text(json.dumps({"transcripts": items}), encoding="utf-8")
+    return p
+
+
 def test_load_seeded_refuses_a_short_or_unreadable_fixture(tmp_path):
+    """Each guard names itself: an exact match is required because a bare
+    raises(ValueError) passes even when THIS guard is removed and a later
+    one fires instead (the mutation duty caught exactly that).
+    """
     gb = _gb()
     short = tmp_path / "short.json"
     short.write_text(json.dumps({"transcripts": []}), encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"expected >=60 transcripts"):
         gb.load_seeded(short)
+    # 69 items (one class at 9) are past the size guard but fail the
+    # BALANCE guard — asserting the size message here would pin the wrong
+    # guard. Exactly 60 items likewise pass the size guard (60 >= 60) and
+    # must be refused for balance, not size: that case is what separates
+    # "< 60" from a "<= 60" swap, since a size error at 60 would be a lie.
+    one_short = _write(tmp_path, _load_items()[:-1])
+    with pytest.raises(ValueError, match=r"classes off-balance"):
+        gb.load_seeded(one_short)
+    at_sixty = _write(tmp_path, _load_items()[:-10])  # one class empty
+    with pytest.raises(ValueError, match=r"classes off-balance"):
+        gb.load_seeded(at_sixty)
     junk = tmp_path / "junk.json"
     junk.write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError):    # JSONDecodeError is a ValueError
         gb.load_seeded(junk)
     with pytest.raises(FileNotFoundError):
         gb.load_seeded(tmp_path / "missing.json")
+
+
+def test_load_seeded_names_the_missing_key(tmp_path):
+    """A transcript without "answer" is refused by the key guard, naming
+    the key — not silently returned for the scan to crash on later."""
+    gb = _gb()
+    items = _load_items()
+    del items[3]["answer"]
+    with pytest.raises(ValueError, match=r"missing 'answer'"):
+        gb.load_seeded(_write(tmp_path, items))
+
+
+def test_load_seeded_refuses_a_class_outside_the_seven(tmp_path):
+    """The class list is fixed by the package; a class not in it cannot
+    slide through into the balance count (its label would be consistent
+    and its count would only fail LATER, with a different message)."""
+    gb = _gb()
+    items = _load_items()
+    items[0]["class"] = "vibes"        # expect_flag stays False
+    with pytest.raises(ValueError, match=r"unknown class 'vibes'"):
+        gb.load_seeded(_write(tmp_path, items))
+
+
+def test_load_seeded_refuses_an_off_balance_corpus(tmp_path):
+    """71 internally-consistent items (one class at 11) must fail the
+    BALANCE guard — a duplicated item that passes every per-item guard is
+    still not the promised 10-per-class population."""
+    gb = _gb()
+    items = _load_items()
+    extra = dict(items[0], id="dup-0")  # a second copied_from_output
+    items.append(extra)
+    with pytest.raises(ValueError, match=r"classes off-balance"):
+        gb.load_seeded(_write(tmp_path, items))
 
 
 def test_fixture_construction_recheck_independent_of_the_checker():
@@ -338,6 +396,34 @@ def test_final_answer_population_excludes_mid_turn_prose_and_harness_rows():
         {"role": "assistant", "content": "Final: 2.310 eV."},
     ]
     assert gb.final_assistant_texts(msgs) == ["Final: 2.310 eV."]
+
+
+def test_the_final_answer_is_the_assistant_tail_after_the_last_real_row():
+    """The scan_forward population rule, pinned per branch so flipping any
+    of its conditions changes one of these lists.
+
+    (a) an assistant answer the person replied to belongs to an earlier
+        turn — not in the population (kills the role-test flip: flipping
+        it makes the person row invisible and (a) would wrongly count);
+    (b) two assistant rows in a row: only the later one still stands;
+    (c) harness rows AFTER the answer (wake notices, late tool results) do
+        not un-make it (kills the harness-test flip: flipping it makes a
+        harness tail erase the session's final answer).
+    """
+    gb = _gb()
+    assert gb.final_assistant_texts([
+        {"role": "assistant", "content": "A 1.0 eV"},
+        {"role": "user", "content": "ok"},
+    ]) == []
+    assert gb.final_assistant_texts([
+        {"role": "assistant", "content": "draft"},
+        {"role": "assistant", "content": "final"},
+    ]) == ["final"]
+    assert gb.final_assistant_texts([
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "F 2.31 eV"},
+        {"role": "user", "_harness": True, "content": "wake 9.9"},
+    ]) == ["F 2.31 eV"]
 
 
 def test_main_accepts_the_verb_namespace_or_argv_one_parser(tmp_path):
