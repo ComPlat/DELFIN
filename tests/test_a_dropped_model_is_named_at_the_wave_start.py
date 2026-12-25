@@ -195,6 +195,57 @@ def test_the_classifier_never_gains_the_actors_family_from_the_fix(
         assert len({MC.model_family(m) for m in client.client.models}) >= 2
 
 
+def test_an_unknown_alias_is_an_unknown_family_not_alias():
+    """An alias the table does not list has NO family (""), never the
+    pseudo-family "alias" that would differ from every real one. The two
+    ids of one GLM deployment stay one family."""
+    assert MC.model_family("alias-qwen4-new") == ""
+    assert MC.model_family("alias.qwen4-new") == ""
+    assert MC.model_family("alias-glm-5.3-flash") == MC.model_family("kit.glm-5.3-flash")
+
+
+def test_an_unknown_alias_actor_gets_no_judge_and_a_person_is_asked(
+        monkeypatch, tmp_path):
+    """Review round 1: an actor whose alias the table does not know might be
+    served by any vendor -- also by the one a candidate judge belongs to. It
+    cannot be shown independent of anyone, so no judge is sent and the gate
+    asks. On main (every alias one family) it asks too; the earlier head of
+    this branch allowed it with alias-code (qwen) as the judge."""
+    roster = {"alias-code", "alias-large", "alias-fast", "alias-glm-5.3-flash",
+              "alias-huge", "alias-qwen4-new"}
+    client, perms = _client(monkeypatch, tmp_path, provider="blablador",
+                            actor="alias-qwen4-new", roster=roster)
+    r = _gate(perms)
+    assert client.client.models == [], client.client.models
+    assert r["asked"] and not r["allowed"], r
+
+
+def test_an_unknown_alias_is_never_chosen_as_a_judge():
+    """An unknown candidate is skipped as primary and as confirmation: with
+    only the actor's own family and an unknown alias served, there is no
+    judge at all."""
+    served = {"alias-fast", "alias-oss-next"}
+    assert MC.classifier_choice(served=served, session_model="alias-fast",
+                                cfg_model="", cfg_explicit=False) == ""
+    assert MC.classifier_confirmation(served=served | {"alias-glm-5.3-flash"},
+                                      primary="alias-glm-5.3-flash",
+                                      session_model="alias-fast",
+                                      cfg_model="") == ()
+
+
+def test_the_transport_refuses_an_unknown_family_on_either_side(
+        monkeypatch, tmp_path):
+    """The last check before the wire: an unknown judge, or an unknown actor,
+    raises ClassifierSelfJudgeError unsent, whatever path chose the model."""
+    client, _ = _client(monkeypatch, tmp_path, provider="blablador",
+                        actor="alias-fast", roster={"alias-fast"})
+    with pytest.raises(A.ClassifierSelfJudgeError):
+        client._classifier_complete("p", "alias-oss-next")
+    client.model = "alias-qwen4-new"
+    with pytest.raises(A.ClassifierSelfJudgeError):
+        client._classifier_complete("p", "alias-glm-5.3-flash")
+
+
 # ------------------------------------------------------------- roster check
 
 _MEMBER = r'''import json, sys

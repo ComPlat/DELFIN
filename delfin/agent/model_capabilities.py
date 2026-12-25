@@ -1276,7 +1276,11 @@ def classifier_choice(*, served: set, session_model: str,
     else any other served chat model in a stable order; a stale/empty roster
     keeps ``cfg_model``. "" when no candidate survives: the gate reads it as
     "no independent judge" and asks (refuses when nobody can be asked).
+    An unknown family ("", e.g. an unlisted alias) is never independent: an
+    unknown actor gets no judge, an unknown candidate is skipped.
     """
+    if (session_model or "").strip() and not model_family(session_model):
+        return ""
     avoid = {model_family(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
@@ -1285,7 +1289,8 @@ def classifier_choice(*, served: set, session_model: str,
     else:
         candidates = ([m for m in _CLASSIFIER_MODELS if m in served_ids]
                       + sorted(locals_) + ([] if locals_ else [cfg_model]))
-    return next((m for m in candidates if model_family(m) not in avoid), "")
+    return next((m for m in candidates
+                 if model_family(m) and model_family(m) not in avoid), "")
 
 
 def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
@@ -1300,15 +1305,18 @@ def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
     second family while a KIT chain stays the benchmarked one. Empty when
     no such family is served; the gate then asks instead of allowing on one
     vote. ``cfg_model`` is deliberately not appended: inventing a model the
-    endpoint does not serve would only fail in the confirmation.
+    endpoint does not serve would only fail in the confirmation. Empty when
+    the primary's or the actor's family is unknown; never an unknown one.
     """
+    if not model_family(primary) or (
+            (session_model or "").strip() and not model_family(session_model)):
+        return ()
     fams = {model_family(primary), model_family(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
-    chain = tuple(m for m in _CLASSIFIER_MODELS
-                  if model_family(m) not in fams and m in served_ids)
-    return chain or tuple(m for m in sorted(locals_)
-                          if model_family(m) not in fams)
+    _other = lambda m: bool(model_family(m)) and model_family(m) not in fams  # noqa: E731
+    chain = tuple(m for m in _CLASSIFIER_MODELS if _other(m) and m in served_ids)
+    return chain or tuple(m for m in sorted(locals_) if _other(m))
 
 
 def kit_best_model(base_url: str = "", api_key: str = "",

@@ -55,6 +55,9 @@ MODEL_FAMILY: dict[str, str] = {
     "alias-mistral-large": "mistral",
 }
 
+#: Server-side alias spellings: the name says nothing about what serves it.
+_ALIAS_PREFIXES = ("alias-", "alias.")
+
 #: Gateway prefixes that decorate an id without changing what serves it.
 _PROVIDER_PREFIXES = ("kit.", "azure.", "google.")
 
@@ -83,10 +86,12 @@ def family_of(model: str) -> str:
 
     A curated id returns its recorded family -- that is what makes two
     alias names of the same vendor agree and two of different vendors
-    differ (the measured collapse pinned here). An id the table has never
-    seen falls back to the old heuristic: strip a known gateway prefix and
-    the alias/standard spelling prefixes, then the leading alphabetic run.
-    Unrecognised vendors still return a sane first token.
+    differ (the measured collapse pinned here). An ``alias-*`` id the
+    table has never seen is unknown (""), and every gate that compares
+    families treats unknown as "not shown independent". Any other id falls
+    back to the old heuristic: strip a known gateway prefix and the
+    ``standard-`` spelling, then the leading alphabetic run, so an
+    unrecognised vendor still returns a sane first token.
     """
     known = lookup(model)
     if known:
@@ -94,10 +99,15 @@ def family_of(model: str) -> str:
     base = ((model or "").strip() or "").lower()
     if not base:
         return ""
+    if base.startswith(_ALIAS_PREFIXES):
+        # An alias the table does not know is UNKNOWN, never the token
+        # "alias": its spelling says nothing about what serves it, and a
+        # pseudo-family "alias" would read as different from every real
+        # family -- an unknown actor could then be judged by its own vendor.
+        return ""
     import re
     base = _base_name(model).lower()
-    for p in ("alias.", "standard-"):
-        if base.startswith(p):
-            base = base[len(p):]
+    if base.startswith("standard-"):
+        base = base[len("standard-"):]
     m = re.match(r"[a-z]+", base)
     return m.group(0) if m else ""

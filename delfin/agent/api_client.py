@@ -34206,11 +34206,11 @@ class OpenAIClient(_BaseClient):
         """
         wire = str(model or "")
         from .model_capabilities import model_family as _family
-        actor = _family(str(getattr(self, "model", "") or ""))
-        if not wire or (actor and _family(wire) == actor):
-            raise ClassifierSelfJudgeError(
-                "no classifier request is sent to the acting model's own "
-                f"family ({actor or 'no model named'}).")
+        actor_id = str(getattr(self, "model", "") or "")   # unknown family: not independent
+        actor, judge = _family(actor_id), _family(wire)
+        if not wire or not judge or (actor_id and not actor) or judge == actor:
+            raise ClassifierSelfJudgeError("no classifier request is sent to the acting model's "
+                                           f"own family or an unknown one ({actor or 'unknown'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
