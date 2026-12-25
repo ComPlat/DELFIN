@@ -48,7 +48,10 @@ ALLOWED = {
     "delfin/agent/pack/benchmark/accept/chem_opt_is_a_minimum.py",
     "delfin/cluster_utils.py",
     "delfin/dashboard/backend_slurm.py",
-    "delfin/dashboard/tab_calculations_browser.py",
+    # The browser's folder status (its squeue -o %i|%t|%Z read) moved out of
+    # tab_calculations_browser.py unchanged; routing it through
+    # scheduler_client is a later change, not part of the move.
+    "delfin/dashboard/calculations_browser/job_status.py",
     # mlp_tools/__init__.py migrated to scheduler_client.query (its sinfo
     # probe); removed from the list so the bloat check stays honest.
     "delfin/remote/slurm.py",
