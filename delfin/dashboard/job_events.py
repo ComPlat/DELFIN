@@ -61,7 +61,8 @@ def diff_job_states(
 
     Both ``before`` and ``after`` accept anything with ``status``,
     ``name``, ``job_dir`` attributes (real ``JobInfo``) OR plain dicts
-    with the same keys — handy for tests.
+    with the same keys — handy for tests. A ``before`` value may also be
+    the bare status string :func:`seen_statuses` keeps between polls.
 
     Returns events for:
       - new jobs (from_status == "")
@@ -75,7 +76,7 @@ def diff_job_states(
         if not new_status:
             continue
         prev_info = (before or {}).get(job_id)
-        old_status = _attr(prev_info, "status") if prev_info is not None else ""
+        old_status = _status_of(prev_info) if prev_info is not None else ""
         if old_status == new_status:
             continue
         out.append(JobEvent(
@@ -87,6 +88,20 @@ def diff_job_states(
             is_terminal=new_status in _TERMINAL_STATES,
         ))
     return out
+
+
+def _status_of(info) -> str:
+    """The status of a job record, or of the bare status string kept."""
+    if isinstance(info, str):
+        return info
+    return _attr(info, "status") or ""
+
+
+def seen_statuses(current: dict) -> dict:
+    """``{job_id: status}`` of a snapshot: what the poller keeps until the
+    next poll, so it pins no ``JobInfo`` in memory. ``diff_job_states``
+    reads it back as ``before``."""
+    return {str(jid): _status_of(info) for jid, info in (current or {}).items()}
 
 
 def _attr(obj, name: str):
@@ -162,5 +177,6 @@ __all__ = [
     "diff_job_states",
     "is_notable_event",
     "format_job_event_message",
+    "seen_statuses",
     "snapshot_jobs",
 ]
