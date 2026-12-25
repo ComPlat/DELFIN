@@ -232,7 +232,7 @@ _XTB_E_EH = _ELECTRONIC_LINES
 #: (``_GEOMETRY_DONE_PATTERNS`` / ``_GEOMETRY_FAILED_PATTERNS``), plus ORCA 6's
 #: gave-up sentence, which only appears in mixed case. Read from the LAST
 #: verdict in the text: a restarted run prints one per pass, and the last one
-#: decides (``orca_read`` takes any done-word as converged).
+#: decides, the rule ``orca_read._geometry_converged_text`` applies too.
 _GAVE_UP = "The optimization did not converge"
 _GEOM_CONVERGED = re.compile(
     "|".join(re.escape(p) for p in (*_GEOMETRY_DONE_PATTERNS,
