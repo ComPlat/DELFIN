@@ -83,3 +83,44 @@ def test_the_input_check_refuses_orca7_vocabulary_for_orca_611(orca):
     orca((7, 0, 0))
     codes = {i.code for i in check_all(text)}
     assert not {"unknown_keyword", "unknown_block"} & codes
+
+
+def _fake_orca(tmp_path, header):
+    import os
+    import stat
+
+    binary = tmp_path / "orca"
+    binary.write_text("#!/bin/sh\n"
+                      f"[ \"$1\" = \"-v\" ] && printf '%s\\n' '{header}' && exit 2\n"
+                      "exit 1\n")
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    assert os.access(binary, os.X_OK)
+    return binary
+
+
+def test_one_place_asks_an_orca_its_version(tmp_path, monkeypatch):
+    """qm_runtime.orca_version asks `orca -v` (a binary or its directory,
+    default the ORCA run_orca runs); qm_health and the run manifest read
+    the same answer."""
+    import sys
+
+    if sys.platform.startswith("win"):
+        pytest.skip("a shell-script stand-in for ORCA needs a POSIX shell")
+    from delfin import qm_health, qm_runtime
+    from delfin.agent import run_manifest
+
+    binary = _fake_orca(tmp_path, "   Program Version 7.0.0  -   RELEASE  -")
+    assert qm_runtime.orca_version(tmp_path) == (7, 0, 0)
+    assert qm_runtime.orca_version(binary) == (7, 0, 0)
+    assert qm_runtime.orca_version(tmp_path / "missing") is None
+    monkeypatch.setattr(qm_runtime, "find_tool_executable",
+                        lambda name: str(binary) if name == "orca" else None)
+    assert qm_runtime.orca_version() == (7, 0, 0)
+
+    told = qm_health._version_of("orca", str(binary), qm_health.PROBES["orca"], 20)
+    assert told["version"] == "7.0.0" and told["runnable"]
+
+    monkeypatch.setattr(run_manifest.shutil, "which",
+                        lambda name: str(binary) if name == "orca" else None)
+    engines = run_manifest._environment([])["engines"]
+    assert engines["orca"] == {"path": str(binary), "version": "7.0.0"}

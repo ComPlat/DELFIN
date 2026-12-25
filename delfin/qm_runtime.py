@@ -675,36 +675,45 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
     return ""
 
 
-_ORCA_VERSIONS: dict[str, Optional[tuple]] = {}
+def _orca_binary(orca: str | Path | None) -> Optional[str]:
+    """The ORCA binary: *orca* (a binary or its directory), else the one
+    :func:`run_orca <delfin.orca.find_orca_executable>` runs."""
+    if orca is None:
+        return find_tool_executable("orca")
+    path = Path(orca)
+    return str(path / "orca") if path.is_dir() else str(path)
 
 
-def orca_version(orca_dir: str | Path | None = None) -> Optional[tuple]:
-    """The version of the ORCA DELFIN uses, e.g. ``(6, 1, 1)``; ``None``
-    when there is no ORCA or it does not say.
+def orca_version_output(orca: str | Path | None = None) -> Optional[str]:
+    """What ``orca -v`` prints (stdout and stderr), ``None`` when there is
+    no ORCA or it cannot be started.
 
-    Input: an ORCA directory, default :func:`find_orca_dir`. ``orca -v``
-    prints the program header ("Program Version 6.1.1") and starts no
-    calculation; the answer is kept per directory for the process.
+    ``orca -v`` prints the program header ("Program Version 6.1.1") and
+    starts no calculation (measured on ORCA 6.1.1 and 7.0.0: 0.1 s).
+    Input: an ORCA binary or its directory; default the ORCA DELFIN runs
+    (``find_tool_executable("orca")``). Not cached: a long-running process
+    sees an ORCA installed or upgraded under it.
     """
+    binary = _orca_binary(orca)
+    if not binary:
+        return None
+    try:
+        proc = subprocess.run([binary, "-v"], capture_output=True, text=True,
+                              timeout=20, stdin=subprocess.DEVNULL,
+                              errors="replace", check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (proc.stdout or "") + (proc.stderr or "")
+
+
+def orca_version(orca: str | Path | None = None) -> Optional[tuple]:
+    """The version of an ORCA, e.g. ``(6, 1, 1)``; ``None`` when there is
+    no ORCA or it does not say. Input as :func:`orca_version_output`."""
     import re
 
-    directory = str(orca_dir) if orca_dir else find_orca_dir()
-    if not directory:
-        return None
-    if directory in _ORCA_VERSIONS:
-        return _ORCA_VERSIONS[directory]
-    version: Optional[tuple] = None
-    try:
-        proc = subprocess.run([str(Path(directory) / "orca"), "-v"],
-                              capture_output=True, text=True, timeout=20,
-                              stdin=subprocess.DEVNULL, errors="replace")
-        m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", proc.stdout or "")
-        if m:
-            version = tuple(int(g) for g in m.groups())
-    except (OSError, subprocess.SubprocessError):
-        version = None
-    _ORCA_VERSIONS[directory] = version
-    return version
+    text = orca_version_output(orca)
+    m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(g) for g in m.groups()) if m else None
 
 
 def check_tools(names: Optional[Sequence[str]] = None) -> list[tuple[str, Optional[ResolvedTool]]]:
