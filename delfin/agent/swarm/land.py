@@ -140,11 +140,10 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
-    # What a member may do and what the swarm proposes (spec scope, verdict,
-    # recall bar, weakness drafts) and the ratchet on them: 0 of the last 30
-    # landed swarm PRs touched one (compose.py, 3 of 30, has the ratchet only).
-    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/weakness.py",
-    "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/review_verdict.py",
+    # What a member may claim and do (spec scope, roles, modes), when a review
+    # blocks, and the ratchet itself; 0 of the last 30 landed swarm PRs changed
+    # one. compose/weakness/review_recall stay open to waves: ratchet only.
+    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/review_verdict.py",
     "delfin/agent/swarm/gate_ratchet.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads

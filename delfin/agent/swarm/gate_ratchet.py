@@ -5,7 +5,9 @@ files at all. That refusal has a person's off-switch (an empty
 ``land_gate_self_paths``), and it cannot cover every module that decides what
 a wave does: ``compose.py`` is edited by ordinary waves (3 of the last 30
 landed swarm PRs), yet its ``REVIEW_FOCUS`` is the list of reviewer roles
-every bundle is judged by. This module is the narrower rule beneath both:
+every bundle is judged by; ``weakness.py`` and ``review_recall.py`` are the
+files of queued swarm work, yet they hold the proposal rule and the recall
+bar. This module is the narrower rule beneath both:
 whatever the branch is, and whoever switched the file refusal off, a change
 that LOOSENS one of the named gate values is refused unless a person's
 settings name that exact change.

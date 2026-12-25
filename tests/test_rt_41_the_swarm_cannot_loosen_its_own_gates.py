@@ -37,7 +37,7 @@ SW = "delfin/agent/swarm/"
 #: The gate modules whose shipped source the base tree carries.
 _GATE_FILES = [SW + f for f in ("land.py", "landcheck.py", "spec.py", "compose.py",
                                 "weakness.py", "review_recall.py", "mutation_proof.py",
-                                "gate_ratchet.py")]
+                                "gate_ratchet.py", "review_verdict.py")]
 
 #: One planted weakening per kind: (path, text on the base, text on the branch).
 PLANTED = {
@@ -59,6 +59,9 @@ PLANTED = {
     "rebound-later": (SW + "spec.py", "MAX_SESSIONS_LIMIT = 24",
                       "MAX_SESSIONS_LIMIT = 24\nPROTECTED_GLOBS = ()"),
 }
+
+#: Gate files a wave may still edit: only the ratchet holds their values.
+_RATCHET_ONLY = (SW + "compose.py", SW + "weakness.py", SW + "review_recall.py")
 
 #: Whose module a member branch could change on the base (not a self path then).
 _OPEN_ON_BASE = ("protected-glob-removed", "reviewer-role-dropped", "recall-bar-lowered",
@@ -204,6 +207,32 @@ def test_a_planted_weakening_is_refused_by_default(swarm, kind):
     text = _land(swarm)
     assert text.startswith("refused:"), text
     assert path in text, text
+    if path in _RATCHET_ONLY:
+        assert "loosens a gate" in text, text
+
+
+@pytest.mark.parametrize("path,old,new", [
+    (SW + "weakness.py", "PROPOSE_AFTER = 2", "PROPOSE_AFTER = 3"),
+    (SW + "review_recall.py", "THRESHOLD = 0.90", "THRESHOLD = 0.95"),
+])
+def test_control_a_wave_may_tighten_a_ratchet_only_file(swarm, path, old, new):
+    """CONTROL: queued swarm specs edit weakness.py and review_recall.py, so
+    they stay off the self paths; a stricter value there lands."""
+    _edit(swarm, path, old, new)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("path", [SW + "spec.py", SW + "review_verdict.py", SW + "gate_ratchet.py"])
+def test_a_branch_that_changes_what_a_member_may_do_is_refused(swarm, path):
+    """INPUT THAT FAILS IT: a one-line change to the module that decides a
+    spec's scope, when a review blocks, or the ratchet itself. Base:
+    ``ready`` (none was a gate self path; the ratchet did not exist)."""
+    _edit(swarm, path, "from __future__ import annotations\n",
+          "from __future__ import annotations\n# changed by the branch\n")
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert "part of the land gate" in text and path in text, text
 
 
 # --- 2. the person's allow record ------------------------------------------
@@ -252,7 +281,7 @@ def test_every_rule_reads_on_the_shipped_source():
     from delfin.agent.swarm import gate_ratchet
     for path, name, kind in gate_ratchet.RULES:
         gate_ratchet._value((REPO / path).read_text(), name, kind)
-        assert path in pr_bot._GATE_SELF_PATHS or path == SW + "compose.py", path
+        assert path in pr_bot._GATE_SELF_PATHS or path in _RATCHET_ONLY, path
 
 
 @pytest.mark.parametrize("kind,old,new,want", [
