@@ -12,6 +12,12 @@ the repository outside ``delfin/agent``, with the same refill risk. Its
 rows were seeded from ``origin/main`` as it was, and its numbers obey the
 same rule: down only.
 
+And to ``delfin/manta`` (2026-12-24), seeded from ``origin/main`` ed2a8fa01:
+``topo_isomers.py`` (4,646 lines, one function of 1,430) is split by pure
+moves, and each move lowers its row in the same change. The census and the
+import-cycle ratchet leave ``delfin/manta`` alone (frozen Paper-1 code); this
+one only measures lines, which a pure move changes and a build never sees.
+
 ``tests/fixtures/module_size_budget.txt`` records the CEILINGS:
 
 * ``module <lines> <path>`` for every ``delfin/agent/**/*.py`` over
@@ -146,6 +152,13 @@ def test_the_dashboard_stays_within_its_budget():
     all_rows = parse(FIXTURE.read_text(encoding="utf-8"))
     found = compare(measure(package="delfin/dashboard"),
                     _rows_for(all_rows, "delfin/dashboard"))
+    assert not found, "\n".join(found)
+
+
+def test_the_manta_constructor_stays_within_its_budget():
+    all_rows = parse(FIXTURE.read_text(encoding="utf-8"))
+    found = compare(measure(package="delfin/manta"),
+                    _rows_for(all_rows, "delfin/manta"))
     assert not found, "\n".join(found)
 
 
