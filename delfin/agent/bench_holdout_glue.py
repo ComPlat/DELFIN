@@ -121,10 +121,16 @@ class GlueRun(BenchmarkResult):
     """A ``BenchmarkResult`` plus what the glue Grader checks beyond
     it: the collected run evidence (CB0A shape) and the answer text for
     the SC1 claim check. Both empty when the caller supplied none —
-    the grader then grades the rubric verdict alone."""
+    the grader then grades the rubric verdict alone.
+
+    ``evidence_object`` carries the real :class:`run_evidence.Evidence`
+    when the runner collected one, so the CB0A layer grades the actual
+    evidence object (control, steps, slurm_records) instead of a
+    records-only stand-in (D7, measured 2026-12-23)."""
 
     answer: str = ""
     evidence: list = field(default_factory=list)
+    evidence_object: object = None
 
 
 class GlueRunner:
@@ -159,7 +165,7 @@ class GlueRunner:
             if inferred:
                 kwargs["provider"] = inferred
         result = run_task_fn(task, model=model, **kwargs)
-        answer, evidence = self._collect()
+        answer, evidence, ev_obj = self._collect(result)
         # Every BenchmarkResult field is carried over, not a hand-picked
         # few: the nightly reads tokens, cost and tool calls off this
         # object, and a GlueRun built from six fields recorded every
@@ -167,14 +173,22 @@ class GlueRunner:
         carried = {f.name: getattr(result, f.name)
                    for f in fields(BenchmarkResult)
                    if f.init and hasattr(result, f.name)}
-        return GlueRun(**carried, answer=answer, evidence=evidence)
+        return GlueRun(**carried, answer=answer, evidence=evidence,
+                       evidence_object=ev_obj)
 
-    def _collect(self) -> tuple:
-        """(answer, evidence) for the Grader; empty when there is
-        nothing to collect. Evidence comes from DELFIN's own
-        ``run_evidence.collect``, never hand-built."""
+    def _collect(self, result) -> tuple:
+        """(answer, evidence, evidence_object) for the Grader; empty
+        strings/lists when there is nothing to collect. Evidence comes
+        from DELFIN's own ``run_evidence.collect``, never hand-built.
+
+        The answer text is the model's own final text: ``run_task``
+        records it on the result as ``text_excerpt`` (benchmark.py's
+        score_outcome). Returning "" here left the SC1 claim layer with
+        no answer through the real runner (D8, measured 2026-12-23), so
+        a fabricated number passed unchallenged."""
+        answer = str(getattr(result, "text_excerpt", "") or "")
         if not self._workspace:
-            return "", []
+            return answer, [], None
         from .run_evidence import collect as _collect_evidence
         ev = _collect_evidence(self._workspace)
         # SC1 reads the wave-10 ledger shape; the Evidence object's
@@ -185,7 +199,7 @@ class GlueRunner:
                                       for k in ("input", "output")),
                     "flags": list(s.get("flags") or [])}
                    for s in getattr(ev, "steps", [])]
-        return "", records
+        return answer, records, ev
 
 
 # ---------------------------------------------------------------------------
@@ -230,21 +244,31 @@ class GlueGrader:
             return (False, 0)
         success, quality = _rubric_verdict(result)
         evidence = list(getattr(result, "evidence", None) or [])
-        if evidence:
+        ev_obj = getattr(result, "evidence_object", None)
+        if evidence or ev_obj is not None:
             success, quality = self._evidence_layer(success, quality,
-                                                    evidence)
+                                                    evidence, ev=ev_obj)
         answer = getattr(result, "answer", "") or ""
         if answer:
             success, quality = self._claim_layer(success, quality,
                                                  answer, evidence)
         return (success, quality)
 
-    def _evidence_layer(self, success, quality, evidence) -> tuple:
+    def _evidence_layer(self, success, quality, evidence, *, ev=None) -> tuple:
         from .pack.benchmark.accept.w20_common import grade_run
-        try:
-            verdict = grade_run(type("E", (), {"steps": evidence})())
-        except Exception:  # noqa: BLE001 — a broken check must not flip a verdict
+        # The CB0A anti-fabrication layer grades a real run_evidence
+        # Evidence object (control, steps, slurm_records). The runner
+        # hands its collected Evidence along as ``evidence_object``;
+        # only that is graded. Evidence handed in as bare records (the
+        # shape the SC1 claim layer reads) carries no CONTROL or step
+        # contract, so there is nothing for grade_run to judge and the
+        # rubric verdict stands -- grading it would raise AttributeError
+        # on a record with no .get and, if swallowed, would silently
+        # return the verdict unchanged (the D7 defect). A record-shaped
+        # list is therefore not run through grade_run at all.
+        if ev is None:
             return success, quality
+        verdict = grade_run(ev)
         if verdict.get("verdict") != "pass":
             return (False, 0)
         return success, quality

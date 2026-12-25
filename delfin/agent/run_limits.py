@@ -60,6 +60,14 @@ _RAISING_FLAG = {
     "run_budget_turns": "--max-run-turns",
     "run_budget_tokens": "--max-run-tokens",
 }
+#: Ceilings that have NO command-line flag: they are raised through the
+#: agent settings (or the engine attribute of the same name). Printing a
+#: flag that does not exist told the user to raise a different ceiling
+#: (D6, measured 2026-12-23), so these name the setting instead.
+_SETTING_ONLY = {
+    "run_budget_requests": "agent.run_budget_requests",
+    "run_budget_subagents": "agent.run_budget_subagents",
+}
 
 
 def _agent_settings() -> dict:
@@ -225,10 +233,22 @@ def widen_for(engine, wall_seconds: float, iterations: int) -> str:
 def resume_hint(engine, setting: str) -> str:
     """The command that continues this session past ``setting``."""
     attr = str(setting or "").rsplit(".", 1)[-1]
-    flag = _RAISING_FLAG.get(attr, "--max-run-seconds")
     sid = str(getattr(engine, "session_id", "") or "<session id>")
-    return (f'delfin-agent -p "continue where the run stopped" --session {sid} '
-            f"{flag} <a higher value>")
+    flag = _RAISING_FLAG.get(attr)
+    if flag:
+        return (f'delfin-agent -p "continue where the run stopped" '
+                f"--session {sid} {flag} <a higher value>")
+    if attr in _SETTING_ONLY:
+        # No CLI flag exists for this ceiling (D6): name the setting that
+        # actually raises it instead of pointing at --max-run-seconds.
+        return (f"this ceiling has no command-line flag: raise "
+                f"{_SETTING_ONLY[attr]} in the agent settings (or set the "
+                f"engine attribute of the same name), then continue with "
+                f'delfin-agent -p "continue where the run stopped" '
+                f"--session {sid}")
+    # An unknown dimension: never print a flag that is not the binding one.
+    return (f'delfin-agent -p "continue where the run stopped" --session '
+            f"{sid} <raise the ceiling that stopped this run>")
 
 
 def ceiling_reason(engine) -> str:
