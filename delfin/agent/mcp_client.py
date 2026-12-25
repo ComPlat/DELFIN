@@ -672,7 +672,15 @@ class MCPServer:
                 if refusal:
                     self.last_error, self.proc = refusal, None
                     return
-            argv = [self.command, *self.args]
+            # Spawn the file the package preflight resolved on this same
+            # child PATH, not the bare name: a second PATH search at exec
+            # time could find another program than the one checked.
+            from .mcp_launch_line import resolve_program
+            program = self.command
+            if program and not any(sep and sep in program
+                                   for sep in (os.sep, os.altsep)):
+                program = resolve_program(program, env.get("PATH")) or program
+            argv = [program, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
                 # not run. Starting it anyway would leave the config file

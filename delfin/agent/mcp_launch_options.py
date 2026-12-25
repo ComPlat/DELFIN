@@ -199,8 +199,7 @@ NPM_INSTALL_COMMANDS = frozenset({"install", "ci", "install-test",
 #: switches, and the ones that change the index or add packages.
 UV_VALUE_OPTIONS = frozenset({
     "--from", "--with", "--with-editable", "--with-requirements",
-    "--constraints", "--constraint", "-c", "--overrides", "--override",
-    "--build-constraints", "--build-constraint", "-b", "--python", "-p",
+    "--overrides", "--override", "--python", "-p",
     "--index", "--default-index", "--index-url", "-i", "--extra-index-url",
     "--find-links", "-f", "--index-strategy", "--keyring-provider",
     "--resolution", "--prerelease", "--fork-strategy", "--exclude-newer",
@@ -228,7 +227,10 @@ UV_FETCH_OPTIONS = frozenset({
     "--index", "--default-index", "--index-url", "-i", "--extra-index-url",
     "--find-links", "-f", "--config-file", "--allow-insecure-host",
     "--trusted-host", "--env-file", "--overrides", "--override",
-    "--keyring-provider", "--with-editable", "--with-requirements"})
+    "--keyring-provider", "--with-editable", "--with-requirements",
+    # constraint files: their contents (a path, maybe a URL) pick releases
+    "--constraints", "--constraint", "-c", "--build-constraints",
+    "--build-constraint", "-b"})
 #: uv options that add a package to the run.
 UV_WITH_OPTIONS = frozenset({"--with", "-w"})
 

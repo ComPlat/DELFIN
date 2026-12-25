@@ -115,8 +115,6 @@ OUTAGE_RETRY_S = 60.0
 #: another version is discarded, not interpreted.
 CACHE_SCHEMA = 1
 
-import re as _re  # noqa: E402
-
 from .mcp_launch_line import PackageRef, package_ref  # noqa: E402  (the one launch-line reader)
 
 
@@ -633,7 +631,8 @@ def launch_refusal(server: Any) -> str:
     """
     package = package_ref(getattr(server, "command", ""),
                           list(getattr(server, "args", None) or []),
-                          getattr(server, "env", None))
+                          getattr(server, "env", None),
+                          path=_child_path(server), cwd=os.getcwd())
     section = _agent_settings()
     verdict = decide(package, settings=section,
                      already_pinned=_digest_pinned(server))
@@ -678,17 +677,28 @@ def _digest_pinned(server: Any) -> bool:
         return False
 
 
-#: ``NAME=VALUE`` (also ``--flag=VALUE`` and assignments inside a shell
-#: string): the value is replaced before a launch line is recorded.
-_ASSIGNMENT_RE = _re.compile(
-    r"""([^\s=;&|()'"]+)=("[^"]*"|'[^']*'|[^\s;&|()]*)""")
+def _child_path(server: Any) -> Optional[str]:
+    """The PATH the server's process gets (``mcp_client``'s own child
+    environment), which is where its program is looked up."""
+    try:
+        from .api_client import _configured_child_env
+        return _configured_child_env(getattr(server, "env", None) or {}
+                                     ).get("PATH")
+    except Exception:  # best-effort: an unbuildable env means this process's PATH is used, as the lookup default
+        return None
 
 
-def _redacted(word: str) -> str:
-    """A launch-line word with every assigned value replaced: an env
-    assignment or a ``--token=`` flag may carry a secret, and the audit
-    record and security events leave this process."""
-    return _ASSIGNMENT_RE.sub(r"\1=<redacted>", word)
+def _recorded_line(server: Any, package: Optional[PackageRef]) -> str:
+    """What the audit record says about the launch line: the program
+    and the coordinates read from it, never the other words. An argument
+    may be a token, a URL with a password, a header or a JSON blob; no
+    pattern list catches all of them, so none of them is written."""
+    from .mcp_launch_line import _base
+    program = _base(str(getattr(server, "command", "")))
+    program = program if program and "=" not in program else "?"
+    count = len(list(getattr(server, "args", None) or []))
+    return (f"{program} ({count} argument(s) withheld; reads as "
+            f"{package.coords if package else 'no package'})")
 
 
 def _record(server: Any, package: Optional[PackageRef],
@@ -702,9 +712,7 @@ def _record(server: Any, package: Optional[PackageRef],
     decision = ("denied" if not verdict.allow
                 else "allowed_by_person" if kind == "allowed_by_person"
                 else "allowed_with_warning")
-    command = " ".join(_redacted(str(w)) for w in [
-        getattr(server, "command", ""),
-        *(getattr(server, "args", None) or [])])[:500]
+    command = _recorded_line(server, package)[:500]
     audit_log.append(audit_log.make_record(
         tool="mcp_preflight", decision=decision,
         command=command,

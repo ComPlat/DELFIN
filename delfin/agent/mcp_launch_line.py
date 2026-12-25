@@ -95,7 +95,7 @@ _KNOWN = _RUNNER_NAMES | _POSIX_SHELLS | _OTHER_SHELLS | {"env", "cmd"}
 _SHELL_EXPANSION = frozenset("$`*?[]{}#\n\r")
 _SHELL_OPERATORS = ";&|<>()"
 #: ``cmd /c`` words are unwrapped only without these.
-_CMD_META = frozenset('&|<>^%!"()')
+_CMD_META = frozenset('&|<>^%!"(),;=')  # ``,;=`` delimit words as space does
 _ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir"})
 _ENV_FLAG_OPTS = frozenset({"-", "-i", "--ignore-environment", "-0",
                             "--null", "-v", "--debug"})
@@ -110,22 +110,32 @@ class _Ctx:
 
     env: dict[str, str] = field(default_factory=dict)
     depth: int = 0
+    #: The PATH the child resolves its program on (None: this process's).
+    path: Optional[str] = None
+    #: The working directory the child starts in, for its project config.
+    cwd: Optional[str] = None
+    #: An ``env -C`` moved that directory somewhere this check did not read.
+    moved_dir: bool = False
 
     def deeper(self) -> "_Ctx":
-        return _Ctx(dict(self.env), self.depth + 1)
+        return _Ctx(dict(self.env), self.depth + 1, self.path, self.cwd,
+                    self.moved_dir)
 
 
-def package_ref(command: str, args: list[str],
-                env: Any = None) -> Optional[PackageRef]:
+def package_ref(command: str, args: list[str], env: Any = None, *,
+                path: Optional[str] = None,
+                cwd: Optional[str] = None) -> Optional[PackageRef]:
     """The registry package this launch starts; see the module docstring.
 
     ``env`` is the server's own ``env`` setting. A mapping entry is a
     value the config chose and is checked. A list entry, or a value that
     is exactly ``${NAME}`` of its own name, passes the person's own
-    variable through and is not checked.
+    variable through and is not checked. ``path`` is the child's PATH
+    (the program is resolved on it, as the spawn resolves it); ``cwd``
+    the directory it starts in, whose project config files are read.
     """
     return _launch(str(command or ""), [str(a) for a in (args or [])],
-                   _Ctx(_written_env(env)))
+                   _Ctx(_written_env(env), path=path, cwd=cwd))
 
 
 def _written_env(env: Any) -> dict[str, str]:
@@ -148,18 +158,36 @@ def _base(word: str) -> str:
     return {"npx-cli": "npx", "npm-cli": "npm"}.get(name, name)
 
 
-def _program(word: str) -> str:
-    """``_base``, or the base of the file it resolves to when the name
-    itself is not one this parser knows (``~/bin/nx -> npx``)."""
+def resolve_program(word: str, path: Optional[str] = None) -> str:
+    """The file ``word`` runs as when spawned on ``path`` ("" if none):
+    the one lookup the check and the spawn share."""
+    try:
+        return shutil.which(word, path=path) or ""
+    except (OSError, ValueError):  # an unresolvable name runs nothing
+        return ""
+
+
+def _program(word: str, path: Optional[str] = None) -> str:
+    """``_base``, or the base of the file it resolves to on the child's
+    PATH when the name itself is not one this parser knows (``~/bin/nx
+    -> npx``)."""
     name = _base(word)
     if name in _KNOWN:
         return name
     try:
-        found = shutil.which(word)
+        found = resolve_program(word, path)
         real = _base(os.path.realpath(found)) if found else ""
     except (OSError, ValueError):  # an unresolvable name keeps its own base
         real = ""
     return real if real in _KNOWN else name
+
+
+def _shown(word: str) -> str:
+    """The name part of an option or variable word, for a reason text:
+    at most 40 name characters, never what follows (``--password:X``,
+    ``--//host/:_authToken=X`` carry their value without ``=``)."""
+    m = re.match(r"^-{0,2}[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}", str(word))
+    return m.group(0) if m else "?"
 
 
 def _unresolved(what: str, why: str) -> PackageRef:
@@ -171,14 +199,20 @@ def _unresolved(what: str, why: str) -> PackageRef:
 def _launch(command: str, tokens: list[str],
             ctx: _Ctx) -> Optional[PackageRef]:
     """``package_ref`` for one (possibly nested) launch line."""
-    base = _program(command)
-    if "=" in base:                 # an assignment read as a program name
-        base = "?"                  # (``sh -c 'A-B=secret npx ...'``)
+    base = _program(command, ctx.path)
+    if "=" in base:
+        # An assignment read as a program name (``sh -c 'A-B=secret npx'``,
+        # never repeated: it may hold a secret), or zsh's ``=npx``, which
+        # expands to the program's path.
+        return _unresolved("?", "a program word holding '=' (zsh expands "
+                                "'=name' to a program path)")
     if ctx.depth > _MAX_UNWRAP:
         return _unresolved(base, f"wrappers nested deeper than {_MAX_UNWRAP}")
     runner = _RUNNERS.get(base)
     if runner is not None:
-        return _with_env(runner(base, tokens), base, ctx)
+        seen: set = set()
+        ref = _with_env(runner(base, tokens, seen), base, ctx)
+        return _with_place(ref, base, seen, ctx)
     if base == "env":
         return _env_ref(tokens, ctx)
     if base in _POSIX_SHELLS:
@@ -189,7 +223,7 @@ def _launch(command: str, tokens: list[str],
         return _unresolved(base, f"a {base} command line, which this "
                                  "check does not parse")
     if _names_a_runner(tokens):
-        return _unresolved(base, f"an unknown wrapper '{base}' around a "
+        return _unresolved(base, f"an unknown wrapper '{_shown(base)}' around a "
                                  "package runner")
     return None
 
@@ -205,10 +239,105 @@ def _with_env(ref: Optional[PackageRef], base: str,
         if (low.startswith(O.FETCH_ENV_PREFIXES)
                 or low.endswith(O.FETCH_ENV_SUFFIXES)
                 or low in O.FETCH_ENV_NAMES):
-            return _unresolved(base, f"the environment sets '{name}', "
-                                     "which changes where the runner "
-                                     "fetches from or what runs with it")
+            return _unresolved(base, f"the environment sets "
+                                     f"'{_shown(name)}', which changes where "
+                                     "the runner fetches from or what runs "
+                                     "with it")
     return ref
+
+
+#: Options that start the runner in another directory, whose project
+#: config (``.npmrc``, ``.yarnrc.yml``, ``bunfig.toml``, ``uv.toml``) this
+#: check does not read; and the cache options that, offline, serve bytes
+#: from a directory instead of the registry.
+_DIR_FLAGS = frozenset({"--prefix", "-C", "--dir", "--cwd", "--directory",
+                        "--project"})
+_CACHE_FLAGS = frozenset({"--cache", "--cache-dir"})
+_OFFLINE_FLAGS = frozenset({"--offline", "--prefer-offline"})
+
+
+def _with_place(ref: Optional[PackageRef], base: str, seen: set,
+                ctx: _Ctx) -> Optional[PackageRef]:
+    """A runner's package, unless it runs from a directory or cache this
+    check did not read, or a project config file there moves its fetch."""
+    if ref is None or ref.unresolved:
+        return ref
+    moved = seen & _DIR_FLAGS
+    if moved or ctx.moved_dir:
+        flag = sorted(moved)[0] if moved else "env -C"
+        return _unresolved(base, f"'{flag}' starts the runner in another "
+                                 "directory, whose project config this check "
+                                 "does not read")
+    if seen & _CACHE_FLAGS and seen & _OFFLINE_FLAGS:
+        return _unresolved(base, "an offline run from a given cache serves "
+                                 "bytes the registry did not")
+    found = _project_config(base, ctx.cwd)
+    if found:
+        return _unresolved(base, f"the project config {found[0]} sets "
+                                 f"'{found[1]}', which changes where the "
+                                 "runner fetches from")
+    return ref
+
+
+#: Project config files each runner family reads from its working
+#: directory and its parents, and the keys that move a fetch there.
+_NPMRC = (".npmrc", re.compile(
+    r"^\s*(registry|@[^:=\s]+:registry|ca|cafile|cert|key|proxy|https-proxy|"
+    r"noproxy|strict-ssl|userconfig|globalconfig|replace-registry-host|"
+    r"script-shell|node-options)\s*=", re.IGNORECASE | re.MULTILINE))
+_UV_KEYS = (r"^\s*(index|index-url|extra-index-url|find-links|default-index|"
+            r"allow-insecure-host|no-index|python-install-mirror|"
+            r"pypy-install-mirror|index-strategy)\s*=|"
+            r"^\s*\[\[(tool\.uv\.)?index\]\]")
+_PROJECT_FILES = {
+    "npm": (_NPMRC,),
+    "yarn": ((".yarnrc.yml", re.compile(
+        r"^\s*(npmRegistryServer|npmScopes|httpProxy|httpsProxy|caFilePath|"
+        r"enableStrictSsl|unsafeHttpWhitelist|npmPublishRegistry)\s*:",
+        re.MULTILINE)),
+             (".yarnrc", re.compile(r"^\s*\"?registry", re.MULTILINE)),
+             _NPMRC),
+    "bun": (("bunfig.toml", re.compile(
+        r"^\s*(registry|cafile|ca)\s*=|^\s*\[install\.(scopes|registry)",
+        re.MULTILINE)), _NPMRC),
+    "uv": (("uv.toml", re.compile(_UV_KEYS, re.MULTILINE)),
+           ("pyproject.toml", re.compile(_UV_KEYS, re.MULTILINE))),
+}
+_FAMILY = {"npx": "npm", "pnpx": "npm", "npm": "npm", "pnpm": "npm",
+           "yarn": "yarn", "bunx": "bun", "bun": "bun", "uvx": "uv",
+           "uv": "uv"}
+
+
+def _project_config(base: str, cwd: Optional[str]):
+    """``(file, key)`` of the first project config file in ``cwd`` or a
+    parent that moves this runner's fetch, or None. The home directory
+    and above are the person's own config and are not read."""
+    files = _PROJECT_FILES.get(_FAMILY.get(base, ""), ())
+    if not cwd or not files:
+        return None
+    here = os.path.abspath(cwd)
+    home = os.path.abspath(os.path.expanduser("~"))
+    while True:
+        if here == home:
+            return None
+        for name, keys in files:
+            hit = _config_key(os.path.join(here, name), keys)
+            if hit:
+                return os.path.join(here, name), hit
+        parent = os.path.dirname(here)
+        if parent == here:
+            return None
+        here = parent
+
+
+def _config_key(path: str, keys) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(262144)
+    except OSError:  # absent or unreadable: the runner reads nothing there
+        return ""
+    m = keys.search(text)
+    return (m.group(1) or m.group(0).strip()) if m else ""
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +346,7 @@ def _with_env(ref: Optional[PackageRef], base: str,
 
 def _scan(base: str, tokens: list[str], *, values: frozenset,
           switches: frozenset, fetch: frozenset, carriers: frozenset,
-          withs: frozenset = frozenset()):
+          withs: frozenset = frozenset(), seen: Optional[set] = None):
     """Read options up to the first positional by one runner's table.
 
     Returns ``(carried, extra, rest)``: the carried package specs, the
@@ -235,18 +364,25 @@ def _scan(base: str, tokens: list[str], *, values: frozenset,
         if not tok.startswith("-") or tok == "-":
             return carried, extra, tokens[idx:]
         flag, eq, value = tok.partition("=")
+        if seen is not None:
+            seen.add(flag)
         if flag in fetch:
-            return _unresolved(base, f"'{flag}' changes where the runner "
-                                     "fetches from or what runs with it")
+            return _unresolved(base, f"'{_shown(flag)}' changes where the "
+                                     "runner fetches from or what runs "
+                                     "with it")
+        if (not eq and not tok.startswith("--") and len(tok) > 2
+                and all(f"-{ch}" in switches for ch in tok[1:])):
+            idx += 1                    # a group of short switches: -vv, -qU
+            continue
         takes = flag in values or flag in carriers or flag in withs
         if not takes and flag not in switches:
-            return _unresolved(base, f"'{flag}' is an option this check "
-                                     "does not read")
+            return _unresolved(base, f"'{_shown(flag)}' is an option this "
+                                     "check does not read")
         if takes and not eq:
             value = tokens[idx + 1] if idx + 1 < len(tokens) else ""
             idx += 1
         elif not takes and eq:
-            return _unresolved(base, f"'{flag}' takes no value")
+            return _unresolved(base, f"'{_shown(flag)}' takes no value")
         if flag in carriers and value.strip():
             carried.append(value)
         elif flag in withs:
@@ -267,11 +403,12 @@ def _one_package(base: str, ecosystem: str, specs: list[str]
 
 
 def _table_runner(base: str, ecosystem: str, tokens: list[str], tables,
-                  lead: tuple = ()) -> Optional[PackageRef]:
+                  lead: tuple = (), seen: Optional[set] = None
+                  ) -> Optional[PackageRef]:
     """A runner whose first positional is the package unless a carrier
     names it (``bunx``, ``pnpm dlx``, ``yarn dlx``, ``uvx``, ``pipx
     run``)."""
-    got = _scan(base, tokens, **tables)
+    got = _scan(base, tokens, **tables, seen=seen)
     if isinstance(got, PackageRef):
         return got
     carried, extra, rest = got
@@ -306,7 +443,8 @@ def _npm_option(key: str, npx: bool) -> str:
     return "value" if key in O.NPM_VALUE_OPTIONS else ""
 
 
-def _npx_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
+def _npx_ref(base: str, tokens: list[str],
+             seen: Optional[set] = None) -> Optional[PackageRef]:
     """``npx`` as ``bin/npx-cli.js`` reads it: options up to the first
     positional (or ``--``), which is the package unless ``-p`` names it."""
     toks = list(tokens)
@@ -329,12 +467,14 @@ def _npx_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
                 [value] if eq else [])
             continue
         kind = _npm_option(key, npx=True)
+        if seen is not None:
+            seen.add("--" + key)
         if kind == "fetch":
-            return _unresolved(base, f"'--{key}' changes where npm fetches "
-                                     "from or what runs with it")
+            return _unresolved(base, f"'--{_shown(key)}' changes where npm "
+                                     "fetches from or what runs with it")
         if not kind:
-            return _unresolved(base, f"'{arg.partition('=')[0]}' is an "
-                                     "option this check does not read")
+            return _unresolved(base, f"'{_shown(arg)}' is an option this "
+                                     "check does not read")
         nxt = toks[idx + 1] if idx + 1 < len(toks) else ""
         takes = (not eq and kind == "value"
                  and (key in O.NPX_VALUE_OPTIONS or not nxt.startswith("-")))
@@ -363,7 +503,7 @@ def _npm_command(word: str) -> str:
     return found
 
 
-def _npm_words(base: str, tokens: list[str]):
+def _npm_words(base: str, tokens: list[str], seen: Optional[set] = None):
     """``npm`` as nopt reads it: options anywhere before ``--``. Returns
     ``(positionals, carried, after)`` or an unresolved ref."""
     toks = list(tokens)
@@ -381,17 +521,19 @@ def _npm_words(base: str, tokens: list[str]):
         key, eq, value = arg.lstrip("-").partition("=")
         if not _npm_option(key, npx=False) and key in O.NPM_SHORTHANDS:
             if eq:
-                return _unresolved(base, f"'{arg.partition('=')[0]}' is "
-                                         "an option this check does not read")
+                return _unresolved(base, f"'{_shown(arg)}' is an option "
+                                         "this check does not read")
             toks[idx:idx + 1] = list(O.NPM_SHORTHANDS[key])
             continue
         kind = _npm_option(key, npx=False)
+        if seen is not None:
+            seen.add("--" + (key[3:] if key.startswith("no-") else key))
         if kind == "fetch":
-            return _unresolved(base, f"'--{key}' changes where npm fetches "
-                                     "from or what runs with it")
+            return _unresolved(base, f"'--{_shown(key)}' changes where npm "
+                                     "fetches from or what runs with it")
         if not kind:
-            return _unresolved(base, f"'{arg.partition('=')[0]}' is an "
-                                     "option this check does not read")
+            return _unresolved(base, f"'{_shown(arg)}' is an option this "
+                                     "check does not read")
         nxt = toks[idx + 1] if idx + 1 < len(toks) else None
         if kind == "switch":
             idx += 2 if (not eq and nxt in ("true", "false")) else 1
@@ -419,8 +561,9 @@ def _create_spec(token: str) -> str:
     return name + (f"@{ver}" if ver else "")
 
 
-def _npm_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
-    got = _npm_words(base, tokens)
+def _npm_ref(base: str, tokens: list[str],
+             seen: Optional[set] = None) -> Optional[PackageRef]:
+    got = _npm_words(base, tokens, seen)
     if isinstance(got, PackageRef):
         return got
     pos, carried, after = got
@@ -467,18 +610,19 @@ _VERBS = {
 }
 
 
-def _js_verb_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
+def _js_verb_ref(base: str, tokens: list[str],
+                 seen: Optional[set] = None) -> Optional[PackageRef]:
     """``pnpm|yarn|bun [opts] <verb> ...``. Another verb runs a local
     script or binary: no package."""
     tables, verbs = _VERBS[base]
-    got = _scan(base, tokens, **tables)
+    got = _scan(base, tokens, **tables, seen=seen)
     if isinstance(got, PackageRef):
         return got
     lead, _, rest = got
     verb = rest[0].lower() if rest else ""
     action = verbs.get(verb, "install" if verb in O.JS_INSTALL_VERBS else "")
     if action == "run":
-        return _table_runner(base, "npm", rest[1:], tables, tuple(lead))
+        return _table_runner(base, "npm", rest[1:], tables, tuple(lead), seen)
     if action == "create":
         spec = next((w for w in rest[1:] if not w.startswith("-")), "")
         return _one_package(base, "npm", [_create_spec(spec)] if spec else [])
@@ -488,19 +632,20 @@ def _js_verb_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
     return None
 
 
-def _uv_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
+def _uv_ref(base: str, tokens: list[str],
+            seen: Optional[set] = None) -> Optional[PackageRef]:
     """``uv [opts] tool run ...`` (as ``uvx``) and ``uv [opts] run --with
     <pkg> <cmd>``; other uv verbs start no registry package."""
-    got = _scan(base, tokens, **_UV_RUN)
+    got = _scan(base, tokens, **_UV_RUN, seen=seen)
     if isinstance(got, PackageRef):
         return got
     _, extra, rest = got
     if extra:
         return _unresolved(base, "'--with' before the uv verb")
     if [w.lower() for w in rest[:2]] == ["tool", "run"]:
-        return _table_runner(base, "PyPI", rest[2:], _UV_TOOL)
+        return _table_runner(base, "PyPI", rest[2:], _UV_TOOL, seen=seen)
     if rest[:1] == ["run"]:
-        got = _scan(base, rest[1:], **_UV_RUN)
+        got = _scan(base, rest[1:], **_UV_RUN, seen=seen)
         if isinstance(got, PackageRef):
             return got
         specs = [s for v in got[1] for s in v.split(",")]
@@ -510,23 +655,26 @@ def _uv_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
     return None
 
 
-def _uvx_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
-    return _table_runner(base, "PyPI", tokens, _UV_TOOL)
+def _uvx_ref(base: str, tokens: list[str],
+             seen: Optional[set] = None) -> Optional[PackageRef]:
+    return _table_runner(base, "PyPI", tokens, _UV_TOOL, seen=seen)
 
 
-def _bunx_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
-    return _table_runner(base, "npm", tokens, _BUN)
+def _bunx_ref(base: str, tokens: list[str],
+              seen: Optional[set] = None) -> Optional[PackageRef]:
+    return _table_runner(base, "npm", tokens, _BUN, seen=seen)
 
 
-def _pipx_ref(base: str, tokens: list[str]) -> Optional[PackageRef]:
+def _pipx_ref(base: str, tokens: list[str],
+              seen: Optional[set] = None) -> Optional[PackageRef]:
     """``pipx [opts] run [opts] <spec|app>`` (``--spec`` carries it)."""
-    got = _scan(base, tokens, **_PIPX)
+    got = _scan(base, tokens, **_PIPX, seen=seen)
     if isinstance(got, PackageRef):
         return got
     _, _, rest = got
     if rest[:1] != ["run"]:
         return None
-    return _table_runner(base, "PyPI", rest[1:], _PIPX)
+    return _table_runner(base, "PyPI", rest[1:], _PIPX, seen=seen)
 
 
 _RUNNERS = {"npx": _npx_ref, "pnpx": _npx_ref, "bunx": _bunx_ref,
@@ -553,17 +701,21 @@ def _env_ref(tokens: list[str], ctx: _Ctx) -> Optional[PackageRef]:
         flag, eq, value = tok.partition("=")
         if tok in ("-u", "--unset") and idx + 1 < len(tokens):
             ctx.env.pop(tokens[idx + 1].lower(), None)
+        if flag in ("-C", "--chdir"):
+            ctx.moved_dir = True
         if tok in _ENV_VALUE_OPTS:
             idx += 2
             continue
         if flag in _ENV_VALUE_OPTS or tok in _ENV_FLAG_OPTS:
             idx += 1
             continue
-        return _unresolved("env", f"the env option '{flag}' is not read "
+        return _unresolved("env", f"the env option '{_shown(flag)}' is not read "
                                   "by this check")
     while idx < len(tokens) and "=" in tokens[idx]:
-        name = tokens[idx].partition("=")[0]
+        name, _, value = tokens[idx].partition("=")
         ctx.env[name.lower()] = name
+        if name == "PATH":
+            ctx.path = value
         idx += 1
     if idx >= len(tokens):
         return None
@@ -573,9 +725,9 @@ def _env_ref(tokens: list[str], ctx: _Ctx) -> Optional[PackageRef]:
 def _shell_env(base: str, ctx: _Ctx) -> Optional[PackageRef]:
     for low, name in sorted(ctx.env.items()):
         if low.startswith(O.SHELL_ENV_PREFIXES) or low in O.SHELL_ENV_NAMES:
-            return _unresolved(base, f"the environment sets '{name}', "
-                                     "which a shell reads to define or run "
-                                     "commands")
+            return _unresolved(base, f"the environment sets "
+                                     f"'{_shown(name)}', which a shell reads "
+                                     "to define or run commands")
     return None
 
 
@@ -658,8 +810,10 @@ def _simple_command(words: list[str], ctx: _Ctx) -> Optional[PackageRef]:
     ctx = ctx.deeper()
     idx = 0
     while idx < len(words) and re.match(r"^[A-Za-z_]\w*=", words[idx]):
-        name = words[idx].partition("=")[0]
+        name, _, value = words[idx].partition("=")
         ctx.env[name.lower()] = name
+        if name == "PATH":
+            ctx.path = value
         idx += 1
     words = words[idx:]
     if len(words) > 1 and words[0] == "exec" and not words[1].startswith("-"):
@@ -725,8 +879,10 @@ def _parse_pkg_token(base: str, ecosystem: str,
     ``name@ver`` (PyPI). A name outside the registry's grammar is
     unresolved; its text is not repeated (it may be a URL or a token)."""
     tok = str(tok or "").strip()
-    if not tok or tok.startswith("-"):
+    if not tok:
         return None
+    if tok.startswith("-"):     # after ``--``: the runner reads it as a spec
+        return _unresolved(base, "a package spec starting with '-'")
     if ecosystem == "PyPI":
         m = re.match(r"^([^\[\]<>=!~@;\s]*)(\[[^\]]*\])?\s*(.*)$", tok)
         name, rest = (m.group(1), m.group(3).strip()) if m else ("", "")

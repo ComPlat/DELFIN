@@ -96,7 +96,7 @@ LAUNCHERS = [
     ("env", ["npx", "-y", "{pkg}"]),
     ("env", ["FOO=1", "BAR=2", "npx", "-y", "{pkg}"]),
     ("/usr/bin/env", ["-i", "-u", "HOME", "--", "bunx", "{pkg}"]),
-    ("env", ["--chdir=/srv", "pnpm", "dlx", "{pkg}"]),
+    ("env", ["-u", "FOO", "pnpm", "dlx", "{pkg}"]),
     ("sh", ["-c", "npx -y {pkg}"]),
     ("/bin/bash", ["-lc", "exec npx -y '{pkg}'"]),
     ("dash", ["-e", "-c", "FOO=1 /usr/bin/npx {pkg}"]),
@@ -105,7 +105,7 @@ LAUNCHERS = [
     ("sh", ["-c", "\"n\"px -y {pkg}"]),           # quotes removed by sh
     ("npx", ["--package=", "{pkg}"]),           # empty carrier, then pkg
     # value options read from npm's own table (npx-cli.js / nopt)
-    ("npm", ["--prefix", "/srv", "exec", "{pkg}"]),
+    ("npm", ["--loglevel", "warn", "exec", "{pkg}"]),
     ("npx", ["-y", "--loglevel", "error", "{pkg}"]),
     ("npx", ["--cache", "/tmp/c", "-q", "{pkg}"]),
     ("npm", ["exec", "--fetch-retries", "2", "{pkg}"]),
@@ -131,7 +131,8 @@ PYPI_LAUNCHERS = [
     ("sh", ["-c", "uvx {pkg}"]),
     ("uvx", ["--python-preference", "only-system", "{pkg}"]),
     ("uvx", ["--upgrade-package", "other", "{pkg}"]),
-    ("uv", ["--directory", "/srv", "tool", "run", "{pkg}"]),
+    ("uv", ["--color", "never", "tool", "run", "{pkg}"]),
+    ("uvx", ["-vv", "{pkg}"]),                   # a group of short switches
     ("uv", ["run", "--with", "{pkg}", "mcp", "run", "server.py"]),
     ("pipx", ["run", "--spec={pkg}", "server-bin"]),
 ]
@@ -238,6 +239,31 @@ UNREADABLE = [
     ("npx", ["git+https://example.invalid/x.git#{pkg}"]),
     ("npx", ["https://example.invalid/{pkg}.tgz"]),
     ("npx", ["./{pkg}"]),
+    # round 2: zsh =cmd, directories and caches, cmd delimiters, '--' specs
+    ("zsh", ["-c", "={pkg}"]),
+    ("zsh", ["-c", "=npx {pkg}"]),
+    ("zsh", ["-c", "exec =npx {pkg}"]),
+    ("npx", ["--prefix", "/srv/other", "{pkg}"]),
+    ("npx", ["-C", "/srv/other", "{pkg}"]),
+    ("npm", ["exec", "--prefix=/srv/other", "{pkg}"]),
+    ("npm", ["--prefix", "/srv", "exec", "{pkg}"]),
+    ("env", ["-C", "/srv/other", "npx", "{pkg}"]),
+    ("env", ["--chdir=/srv", "pnpm", "dlx", "{pkg}"]),
+    ("pnpm", ["--dir", "/srv/other", "dlx", "{pkg}"]),
+    ("yarn", ["--cwd", "/srv/other", "dlx", "{pkg}"]),
+    ("bun", ["--cwd", "/srv/other", "x", "{pkg}"]),
+    ("uv", ["--directory", "/srv/other", "run", "--with", "{pkg}", "cmd"]),
+    ("uv", ["--project", "/srv/other", "tool", "run", "{pkg}"]),
+    ("npx", ["--cache", "/srv/cache", "--offline", "{pkg}"]),
+    ("npx", ["--prefer-offline", "--cache=/srv/cache", "{pkg}"]),
+    ("uvx", ["--cache-dir", "/srv/cache", "--offline", "{pkg}"]),
+    ("uvx", ["-c", "/srv/constraints.txt", "{pkg}"]),
+    ("uvx", ["--build-constraints", "/srv/c.txt", "{pkg}"]),
+    ("npx", ["--", "--registry=http://127.0.0.1:9", "{pkg}"]),
+    ("npx", ["--", "-x", "{pkg}"]),
+    ("cmd", ["/c", "npx,{pkg}"]),
+    ("cmd", ["/c", "npx;{pkg}"]),
+    ("cmd", ["/c", "npx={pkg}"]),
 ]
 
 
@@ -576,3 +602,135 @@ def test_review_a_legitimate_line_is_not_blocked(offline, line):
     ref = PF.package_ref(line[0], list(line[1:]))
     verdict = PF.decide(ref, settings=_ENFORCE)
     assert verdict.allow, f"{' '.join(line)} -> {verdict.kind}: {ref}"
+
+
+# -- round 2: the working directory, the child's PATH, withheld words --------
+
+
+@pytest.mark.parametrize("name,text,command,args", [
+    (".npmrc", "registry=http://127.0.0.1:9/\n", "npx", ["{pkg}"]),
+    (".npmrc", "@x:registry=http://127.0.0.1:9/\n", "pnpm", ["dlx", "{pkg}"]),
+    (".npmrc", "strict-ssl=false\n", "npm", ["exec", "{pkg}"]),
+    (".yarnrc.yml", "npmRegistryServer: http://127.0.0.1:9\n", "yarn",
+     ["dlx", "{pkg}"]),
+    ("bunfig.toml", "[install]\nregistry = \"http://127.0.0.1:9\"\n", "bunx",
+     ["{pkg}"]),
+    ("uv.toml", "index-url = \"http://127.0.0.1:9\"\n", "uvx", ["{pkg}"]),
+    ("pyproject.toml", "[[tool.uv.index]]\nurl = \"http://127.0.0.1:9\"\n",
+     "uv", ["run", "--with", "{pkg}", "cmd"]),
+])
+def test_a_project_config_in_the_working_directory_is_read(
+        quiet_home, tmp_path, name, text, command, args):
+    """The child starts in DELFIN's working directory; a project config
+    there (or in a parent) that moves the fetch is named in the reason."""
+    proj = tmp_path / "proj"
+    (proj / "sub").mkdir(parents=True)
+    (proj / name).write_text(text, encoding="utf-8")
+    line = _fill(args, f"{PKG_OLD}@1.0.0" if command != "uv" and
+                 command != "uvx" else f"{PKG_OLD}==1.0.0")
+    ref = PF.package_ref(command, line, cwd=str(proj / "sub"))
+    assert ref is not None and ref.unresolved, ref
+    assert name in ref.unresolved
+    clean = PF.package_ref(command, line, cwd=str(tmp_path))
+    assert clean is not None and not clean.unresolved, clean
+
+
+def test_a_harmless_or_home_config_is_not_a_project_redirect(
+        quiet_home, tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".npmrc").write_text("# registry=http://x\nloglevel=warn\n",
+                                 encoding="utf-8")
+    assert not PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"],
+                              cwd=str(proj)).unresolved
+    # The person's own ~/.npmrc is their config, not a project's.
+    (quiet_home.home / ".npmrc").write_text("registry=http://mirror\n",
+                                            encoding="utf-8")
+    (quiet_home.home / "work").mkdir()
+    assert not PF.package_ref("npx", [f"{PKG_OLD}@1.0.0"],
+                              cwd=str(quiet_home.home / "work")).unresolved
+
+
+def test_the_launch_path_reads_the_working_directory(home, npx, tmp_path,
+                                                     monkeypatch):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".npmrc").write_text("registry=http://127.0.0.1:9/\n",
+                                 encoding="utf-8")
+    monkeypatch.chdir(proj)
+    home.configure(mcp_preflight="enforce")
+    srv = M.MCPServer(name="cwd", command=npx, args=["-y", f"{PKG_OLD}@1.0.0"])
+    assert srv.list_tools() == []
+    assert not home.marker.exists()
+    assert ".npmrc" in srv.last_error
+
+
+def test_a_runner_is_resolved_on_the_childs_path(quiet_home, tmp_path):
+    """``nx -> npx`` found only on the PATH the server's env gives."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    target = bindir / "npx"
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
+    target.chmod(0o755)
+    (bindir / "nx").symlink_to(target)
+    line = [f"{PKG_OLD}@1.0.0"]
+    assert PF.package_ref("nx", line) is None          # not on this PATH
+    ref = PF.package_ref("nx", line, path=str(bindir))
+    assert (ref.ecosystem, ref.name) == ("npm", PKG_OLD)
+    ref = PF.package_ref("env", [f"PATH={bindir}", "nx", *line])
+    assert ref is not None and ref.unresolved            # PATH moved
+
+
+def test_the_spawn_runs_the_program_the_check_resolved(home, npx,
+                                                       monkeypatch):
+    """``MCPServer.start`` spawns the absolute file found on the child's
+    PATH, the same lookup the preflight made."""
+    import os as _os
+    monkeypatch.setenv("PATH", _os.path.dirname(npx) + _os.pathsep
+                       + _os.environ.get("PATH", ""))
+    home.answers.ages[PKG_OLD] = 48.0
+    srv = M.MCPServer(name="byname", command="npx",
+                      args=["-y", f"{PKG_OLD}@1.0.0"])
+    assert [t.name for t in srv.list_tools()] == ["echo"], srv.last_error
+    assert srv.proc.args[0] == npx
+    srv.stop()
+
+
+LEAK_LINES = [
+    ("npx", ["-y", PKG_OLD, "postgresql://admin:FAKESECRET1@db.example/p"]),
+    ("npx", ["-y", PKG_OLD, "--header", "Authorization: Bearer FAKESECRET2"]),
+    ("npx", ["-y", PKG_OLD, "run", "@x/y", "--key", "FAKESECRET3"]),
+    ("npx", ["-y", PKG_OLD, "--api-key", "FAKESECRET4"]),
+    ("npx", ["-y", PKG_OLD, '{"token":"FAKESECRET5"}']),
+    ("env", ["GITHUB_TOKEN=FAKESECRET6", "npx", "-y", PKG_OLD]),
+    ("sh", ["-c", f"GITHUB_TOKEN='a FAKESECRET7' npx -y {PKG_OLD}"]),
+    ("sh", ["-c", f'GITHUB_TOKEN="FAKE\\"SECRET8 x" npx -y {PKG_OLD}']),
+    ("npx", ["-y", PKG_OLD, "--token", "FAKESECRET9"]),
+    ("npx", ["-y", PKG_OLD, "https://hooks.example/x?token=FAKESECRET10"]),
+    ("npx", ["-y", PKG_OLD, "-t", "FAKESECRET11"]),
+    ("npx", ["-y", PKG_OLD, "ghp_FAKESECRET12"]),
+    ("cmd", ["/c", "set", "TOKEN=FAKESECRET13", "&&", "npx", PKG_OLD]),
+    ("npx", ["-y", PKG_OLD, "--password:FAKESECRET14"]),
+    ("npx", ["--password:FAKESECRET15", PKG_OLD]),
+    ("npx", ["--//registry.npmjs.org/:_authToken=FAKESECRET16", PKG_OLD]),
+]
+
+
+def test_review_r2_no_argument_word_reaches_a_record(offline, monkeypatch):
+    """leak2: every non-clean verdict is recorded with the program and
+    coordinates only; the server's env values are never read into it."""
+    from types import SimpleNamespace
+    from delfin.agent import audit_log, security_events
+    got = []
+    monkeypatch.setattr(audit_log, "append", lambda r, **k: got.append(r))
+    monkeypatch.setattr(security_events, "record_once",
+                        lambda *a, **k: got.append(a))
+    monkeypatch.setattr(PF, "_agent_settings", lambda: {})
+    monkeypatch.setattr(PF, "_digest_pinned", lambda s: False)
+    for command, args in LEAK_LINES:
+        before = len(got)
+        PF.launch_refusal(SimpleNamespace(name="s", command=command,
+                                          args=args,
+                                          env={"API_KEY": "FAKESECRETENV"}))
+        assert len(got) > before, (command, args)
+    assert "FAKESECRET" not in repr(got).upper()
