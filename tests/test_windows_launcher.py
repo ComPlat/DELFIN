@@ -570,11 +570,11 @@ def test_the_account_without_people_mode_gets_no_settings_layer(tmp_path):
     assert 'DEFAULTS=-' in result.stdout
 
 
-def _run_bootstrap_with_key(env, home, payload_code, key):
+def _run_bootstrap_with_key(env, home, payload_code, key, retire='', role='dashboard'):
     import subprocess
     payload = _launcher_file(home.parent, payload_code)
     script = _ROOT / 'remote_bootstrap.sh'
-    return subprocess.run(['bash', str(script), '0', '', '', payload, 'dashboard', '', '0', '0', '', key],
+    return subprocess.run(['bash', str(script), '0', '', '', payload, role, '', '0', '0', '', key, retire],
                           env=env, text=True, capture_output=True, timeout=30, cwd=str(home))
 
 
@@ -610,6 +610,61 @@ def test_remember_login_refuses_anything_but_one_plain_ed25519_key(tmp_path, bad
     assert not (home / '.ssh/authorized_keys').exists()
 
 
+_CHIP_KEY = ('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAECAwQFBgcICQoLDA0ODxAREhMU'
+             ' delfin-launcher-anna')
+_OPTIONS = 'restrict,port-forwarding,pty '
+
+
+def _home_with_keys(tmp_path, *lines):
+    home = tmp_path / 'home'
+    (home / '.ssh').mkdir(parents=True)
+    keys = home / '.ssh/authorized_keys'
+    keys.write_text(''.join(line + '\n' for line in lines))
+    keys.chmod(0o600)
+    return home, keys, _bootstrap_env(tmp_path, home)[0]
+
+
+def test_a_key_in_the_pcs_security_chip_replaces_the_key_file(tmp_path):
+    import stat
+    body = _KEY.split()[1]
+    by_hand = 'from="10.0.0.1" ssh-ed25519 AAAAhand someone'
+    other = _OPTIONS + 'ssh-ed25519 ' + body[:-4] + 'AAAA other-pc'
+    # As the bootstrap and as delfin-people write it: same key, other comment.
+    home, keys, env = _home_with_keys(tmp_path, by_hand, _OPTIONS + _KEY, other)
+    first = _run_bootstrap_with_key(env, home, 'print("OK")', _CHIP_KEY)
+    assert 'DELFIN_LOGIN_KEY:known' in first.stdout and 'retired' not in first.stdout
+    assert keys.read_text().splitlines() == [by_hand, _OPTIONS + _KEY, other, _OPTIONS + _CHIP_KEY]
+    # Only when the app asks for it, and only that key's own line.
+    second = _run_bootstrap_with_key(env, home, 'print("OK")', _CHIP_KEY, 'ssh-ed25519 ' + body + ' renamed')
+    assert 'DELFIN_LOGIN_KEY:retired' in second.stdout and 'OK' in second.stdout, second.stderr
+    assert keys.read_text().splitlines() == [by_hand, other, _OPTIONS + _CHIP_KEY]
+    assert stat.S_IMODE(keys.stat().st_mode) == 0o600
+    assert [p.name for p in (home / '.ssh').iterdir()] == ['authorized_keys']
+
+
+@pytest.mark.parametrize('retire, role', [
+    (_KEY + '\nssh-ed25519 AAAAother x', 'dashboard'),   # a second line
+    (_CHIP_KEY, 'dashboard'),                            # the key just used
+    ('.*', 'dashboard'),
+    (_KEY, 'terminal'),                                  # not the app's dashboard connection
+])
+def test_the_server_drops_no_key_it_should_keep(tmp_path, retire, role):
+    home, keys, env = _home_with_keys(tmp_path, _OPTIONS + _KEY, _OPTIONS + _CHIP_KEY)
+    before = keys.read_text()
+    result = _run_bootstrap_with_key(env, home, 'print("OK")', _CHIP_KEY, retire, role)
+    assert 'DELFIN_LOGIN_KEY:retired' not in result.stdout
+    assert keys.read_text() == before
+
+
+def test_a_line_written_by_hand_is_not_reported_as_dropped(tmp_path):
+    # The old key also opens the account through a line the app did not write:
+    # it stays, and the PC keeps its key file.
+    home, keys, env = _home_with_keys(tmp_path, _KEY, _OPTIONS + _CHIP_KEY)
+    result = _run_bootstrap_with_key(env, home, 'print("OK")', _CHIP_KEY, _KEY)
+    assert 'DELFIN_LOGIN_KEY:retired' not in result.stdout
+    assert _KEY in keys.read_text().splitlines()
+
+
 def test_a_server_can_refuse_remembered_logins(tmp_path):
     home = tmp_path / 'home'
     (home / '.config/delfin').mkdir(parents=True)
@@ -628,7 +683,7 @@ def test_the_app_and_the_server_agree_on_the_login_key_argument():
     server = (root / 'remote_bootstrap.sh').read_text(encoding='utf-8')
     assert "(Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey)" in app
     assert 'person=${9:-}' in server and 'login_key=${10:-}' in server
-    assert "'-i',$loginKey.Key" in app
+    assert "'-i',$file.Key" in app and "'-i',$chipKey.PublicFile" in app
     # ...and ONLY that key. Without IdentitiesOnly, -i adds the launcher's
     # key to the agent's and every default ~/.ssh/id_*, and each one
     # offered spends one of the server's MaxAuthTries. Where that limit is
@@ -636,8 +691,8 @@ def test_the_app_and_the_server_agree_on_the_login_key_argument():
     # never reached, or the connection is cut with "Too many
     # authentication failures" -- indistinguishable, to the person typing,
     # from a password the server refused.
-    offers = [l for l in app.splitlines() if "$loginKey.Key" in l]
-    assert offers, "the login key is never offered to ssh"
+    offers = [l for l in app.splitlines() if "$file.Key" in l and "$login.Options = " in l or "$chipKey.PublicFile" in l]
+    assert len(offers) == 2, "the login key is never offered to ssh"
     for line in offers:
         assert line.count("IdentitiesOnly=yes") == line.count("'-i'"), line
     assert 'RememberLogin=$rememberToggle.Checked' in app and 'RememberLogin=$true' in app
@@ -829,6 +884,11 @@ def test_csharp_is_only_the_taskbar_identity():
         assert "$taskbarIdentity = 'DELFIN.SSHDashboard'" in block, name
         # Base64 appears only for the browser URL the server reports
         # (Get-BrowserUrl decodes it) and the test URLs Test-Launcher encodes.
+        # One encoding, by its line: an SSH public key is written that way.
+        if name == 'DELFIN.ps1':
+            line = "$line = 'ecdsa-sha2-nistp256 ' + [Convert]::ToBase64String($blob) + ' delfin-launcher-' + (Get-PersonName)"
+            assert text.count(line) == 1
+            text = text.replace(line, '')
         if name != 'Test-Launcher.ps1':
             assert 'ToBase64String' not in text, name
     for name in ('remote_bootstrap.sh', 'remote_launcher.py'):
@@ -927,3 +987,23 @@ def test_the_shortcut_still_asks_for_minimized_as_well():
     install = (_ROOT / 'Install.ps1').read_text(encoding='utf-8')
 
     assert '$shortcut.WindowStyle = 7' in install
+
+
+def test_an_update_runs_only_when_it_is_the_published_package():
+    """The checksums inside the package come from the same server as the
+    package: a changed package carried matching ones and was installed. The
+    id published on GitHub decides, before anything is unpacked."""
+    import re
+    app = (_ROOT / 'DELFIN.ps1').read_text(encoding='utf-8')
+    update = app.split("if ($Mode -eq 'Update') {", 1)[1].split('function Invoke-ServerRole', 1)[0]
+    steps = ['New-PrivateFolder $work', 'Invoke-OpenSSH $scp',
+             'Assert-PublishedPackage $zipPath (Get-PublishedPackageId)',
+             'Test-UpdatePackage $zipPath', 'Start-Process -FilePath $powershell']
+    at = [update.index(step) for step in steps]
+    assert at == sorted(at)
+    assert 'CreateDirectory($work)' not in update
+    # One address outside this PC is asked, for text; no file is fetched.
+    calls = re.findall(r'Invoke-(?:RestMethod|WebRequest)[^\n]*', app)
+    assert sorted(c.split()[2] for c in calls) == ['"http://127.0.0.1:$local/login"', '$listing']
+    assert "$listing = 'https://api.github.com/repos/ComPlat/DELFIN/contents/tools?ref=main'" in app
+    assert '-OutFile' not in app

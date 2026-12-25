@@ -50,16 +50,18 @@ function Get-PersonName {
     if ($name.Length -gt 32) { $name = $name.Substring(0, 32).TrimEnd('-') }
     return $name
 }
-function Get-LoginKey {
-    # Remember login: one ed25519 key per Windows user, without a passphrase,
-    # protected by the Windows account. remote_bootstrap.sh adds its public
+function Get-LoginKey([bool]$make = $true) {
+    # The login key as a file: one ed25519 key per Windows user, without a
+    # passphrase, protected by the Windows account. Used where Get-ChipKey
+    # finds no key store, and by servers that do not know the chip's key yet.
+    # remote_bootstrap.sh adds its public
     # half to the server on the first (password) login. $null when OpenSSH's
     # ssh-keygen is missing or the key cannot be made: the login stays as is.
     $folder = Join-Path $env:USERPROFILE '.ssh'
     $key = Join-Path $folder 'delfin_launcher_ed25519'
     if (-not (Test-Path -LiteralPath $key)) {
         $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
-        if (-not (Test-Path -LiteralPath $keygen)) { return $null }
+        if (-not $make -or -not (Test-Path -LiteralPath $keygen)) { return $null }
         [void][IO.Directory]::CreateDirectory($folder)
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $keygen
@@ -68,12 +70,262 @@ function Get-LoginKey {
         $made = [Diagnostics.Process]::Start($info)
         $made.WaitForExit()
         if ($made.ExitCode -ne 0) { return $null }
+        # Said where it happens: this key is a file, not held by a key store.
+        Write-Host ('The login key of this PC is kept as a file without a passphrase (' + $key + '): no key store of this PC could hold it.') -ForegroundColor Yellow
     }
     $public = $key + '.pub'
     if (-not (Test-Path -LiteralPath $public)) { return $null }
     $line = (Get-Content -LiteralPath $public -Raw).Trim()
     if ($line -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$') { return $null }
     return [pscustomobject]@{ Key=$key; Public=$line }
+}
+function Get-ChipKey([string]$name = 'DELFIN Launcher login key', [string]$publicFile = (Join-Path $store 'login-key.pub')) {
+    # Remember login: an ECDSA P-256 key made inside this PC's security chip
+    # (TPM), marked not exportable. There is no key file to copy: a login
+    # needs this PC and this Windows user. Where the chip offers no such key,
+    # Windows' own key store holds it, not exportable and encrypted for the
+    # user; that keeps a copied file useless but is not hardware. $null when
+    # neither works: the key file (Get-LoginKey) stays in use.
+    $chip = New-Object Security.Cryptography.CngProvider('Microsoft Platform Crypto Provider')
+    $software = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+    $key = $null
+    foreach ($provider in @($chip, $software)) {
+        try { if ([Security.Cryptography.CngKey]::Exists($name, $provider)) { $key = [Security.Cryptography.CngKey]::Open($name, $provider); break } } catch {}
+    }
+    if ($null -eq $key) {
+        # A chip that does not answer right now must not lead to a second key
+        # that no server knows: the key store is only for a PC without one.
+        $providers = if (Test-Path -LiteralPath $publicFile) { @($chip) } else { @($chip, $software) }
+        foreach ($provider in $providers) {
+            try {
+                $wanted = New-Object Security.Cryptography.CngKeyCreationParameters
+                $wanted.Provider = $provider
+                $wanted.ExportPolicy = [Security.Cryptography.CngExportPolicies]::None
+                $wanted.KeyUsage = [Security.Cryptography.CngKeyUsages]::Signing
+                # Opened again: a chip's key just made still says size 0.
+                [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $name, $wanted).Dispose()
+                $key = [Security.Cryptography.CngKey]::Open($name, $provider)
+                break
+            } catch { $key = $null }
+        }
+    }
+    if ($null -eq $key) { return $null }
+    try {
+        if ($key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None -or $key.KeySize -ne 256) { return $null }
+        # BCRYPT_ECCKEY_BLOB: 4 bytes magic, 4 bytes size, X, Y.
+        $point = [byte[]](@([byte]4) + $key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)[8..71])
+        $blob = [byte[]]@()
+        foreach ($part in @([Text.Encoding]::ASCII.GetBytes('ecdsa-sha2-nistp256'), [Text.Encoding]::ASCII.GetBytes('nistp256'), $point)) {
+            $blob += [byte[]](0, 0, 0, $part.Length) + $part
+        }
+        $provider = $key.Provider.Provider
+    } finally { $key.Dispose() }
+    $line = 'ecdsa-sha2-nistp256 ' + [Convert]::ToBase64String($blob) + ' delfin-launcher-' + (Get-PersonName)
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($publicFile))
+    [IO.File]::WriteAllText($publicFile, $line + "`n")
+    return [pscustomobject]@{ Name=$name; Provider=$provider; Blob=$blob; Public=$line; PublicFile=$publicFile; InChip=($provider -eq $chip.Provider) }
+}
+# Answers OpenSSH's agent questions (list keys, sign a login) for the one key
+# above, on a named pipe only this Windows user can open. It runs in this
+# process, beside the ssh it serves, and ends with it. It signs nothing but
+# an SSH login request (RFC 4252, section 7).
+$script:KeyAgent = {
+    param([string]$pipeName, [string]$keyName, [string]$providerName, [byte[]]$blob, $ready)
+    $ErrorActionPreference = 'Stop'
+    function Read-Bytes($stream, [int]$count) {
+        $buffer = New-Object byte[] $count
+        $have = 0
+        while ($have -lt $count) {
+            # Waiting in short steps, here and for the connection: a blocked
+            # call would keep this process open after its work is done.
+            $reading = $stream.ReadAsync($buffer, $have, $count - $have)
+            while (-not $reading.Wait(100)) {}
+            if ($reading.Result -eq 0) { return $null }
+            $have += $reading.Result
+        }
+        return ,$buffer
+    }
+    function Get-Number([byte[]]$bytes, [int]$at) {
+        # [int] first: Windows PowerShell shifts a byte within a byte.
+        return ([int]$bytes[$at] * 16777216) + ([int]$bytes[$at+1] * 65536) + ([int]$bytes[$at+2] * 256) + [int]$bytes[$at+3]
+    }
+    function Add-Length([byte[]]$bytes) {
+        $size = [BitConverter]::GetBytes([int]$bytes.Length)
+        [Array]::Reverse($size)
+        return ,[byte[]]($size + $bytes)
+    }
+    function Get-Mpint([byte[]]$bytes) {
+        $first = 0
+        while ($first -lt $bytes.Length - 1 -and $bytes[$first] -eq 0) { $first++ }
+        $number = [byte[]]$bytes[$first..($bytes.Length - 1)]
+        if ($number[0] -ge 128) { $number = [byte[]](@([byte]0) + $number) }
+        return ,(Add-Length $number)
+    }
+    function Get-Answer([byte[]]$message, $signer, [byte[]]$blob) {
+        $failure = [byte[]]@([byte]5)
+        if ($message[0] -eq 11) { return ,[byte[]](@([byte]12, [byte]0, [byte]0, [byte]0, [byte]1) + (Add-Length $blob) + (Add-Length ([Text.Encoding]::ASCII.GetBytes('DELFIN')))) }
+        if ($message[0] -ne 13 -or $message.Length -lt 9 + $blob.Length) { return ,$failure }
+        if ((Get-Number $message 1) -ne $blob.Length) { return ,$failure }
+        for ($i = 0; $i -lt $blob.Length; $i++) { if ($message[5 + $i] -ne $blob[$i]) { return ,$failure } }
+        $at = 5 + $blob.Length
+        $size = Get-Number $message $at
+        if ($size -lt 64 -or $at + 4 + $size -gt $message.Length) { return ,$failure }
+        $data = New-Object byte[] $size
+        [Array]::Copy($message, $at + 4, $data, 0, $size)
+        # string session id, then byte 50 (SSH_MSG_USERAUTH_REQUEST).
+        $session = Get-Number $data 0
+        if ($session -lt 16 -or $session -gt 64 -or $data[4 + $session] -ne 50) { return ,$failure }
+        $pair = $signer.SignData($data)
+        $signature = [byte[]]((Get-Mpint $pair[0..31]) + (Get-Mpint $pair[32..63]))
+        $signed = [byte[]]((Add-Length ([Text.Encoding]::ASCII.GetBytes('ecdsa-sha2-nistp256'))) + (Add-Length $signature))
+        return ,[byte[]](@([byte]14) + (Add-Length $signed))
+    }
+    $key = [Security.Cryptography.CngKey]::Open($keyName, (New-Object Security.Cryptography.CngProvider($providerName)))
+    $signer = New-Object Security.Cryptography.ECDsaCng($key)
+    $signer.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+    $access = New-Object IO.Pipes.PipeSecurity
+    $access.AddAccessRule((New-Object IO.Pipes.PipeAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-2')), 'FullControl', 'Deny')))
+    $access.AddAccessRule((New-Object IO.Pipes.PipeAccessRule([Security.Principal.WindowsIdentity]::GetCurrent().User, 'FullControl', 'Allow')))
+    while ($true) {
+        $pipe = New-Object IO.Pipes.NamedPipeServerStream($pipeName, 'InOut', 1, 'Byte', 'Asynchronous', 65536, 65536, $access)
+        try {
+            [void]$ready.Set()
+            $connecting = $pipe.WaitForConnectionAsync()
+            while (-not $connecting.Wait(100)) {}
+            while ($true) {
+                $head = Read-Bytes $pipe 4
+                if ($null -eq $head) { break }
+                $size = Get-Number $head 0
+                if ($size -lt 1 -or $size -gt 262144) { break }
+                $message = Read-Bytes $pipe $size
+                if ($null -eq $message) { break }
+                $answer = Add-Length (Get-Answer $message $signer $blob)
+                $pipe.Write($answer, 0, $answer.Length)
+                $pipe.Flush()
+            }
+        } catch { Start-Sleep -Milliseconds 50 } finally { $pipe.Dispose() }
+    }
+}
+$script:agentPipe = ''
+$script:agentShell = $null
+function Start-KeyAgent($chipKey) {
+    # The pipe's name for ssh's IdentityAgent; one agent per process.
+    if ($script:agentPipe) { return $script:agentPipe }
+    $name = 'delfin-login-' + [guid]::NewGuid().ToString()
+    $ready = New-Object Threading.ManualResetEventSlim($false)
+    $shell = [Management.Automation.PowerShell]::Create()
+    [void]$shell.AddScript($script:KeyAgent.ToString()).AddArgument($name).AddArgument($chipKey.Name).AddArgument($chipKey.Provider).AddArgument($chipKey.Blob).AddArgument($ready)
+    [void]$shell.BeginInvoke()
+    if (-not $ready.Wait(10000)) { $shell.Dispose(); return '' }
+    $script:agentShell = $shell
+    # With forward slashes: Windows' ssh does not find a pipe written with
+    # backslashes in this option.
+    $script:agentPipe = '//./pipe/' + $name
+    return $script:agentPipe
+}
+function Get-LoginStateFile([string]$target) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($target.ToLowerInvariant())) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+    return Join-Path $store ('login-' + $id.Substring(0,16) + '.state')
+}
+function Get-LoginState([string]$target, [string]$public) {
+    # How far this server has moved from the key file to the chip's key:
+    #   ''          not known to have it: both are offered
+    #   registered  the server has the chip's key: only that one is offered
+    #   proven      a login worked without the key file: the server is asked
+    #               to drop the file's key
+    #   moved       the server dropped it
+    # Bound to the chip's key: with a new one it starts over.
+    $file = Get-LoginStateFile $target
+    if (-not (Test-Path -LiteralPath $file)) { return '' }
+    $words = ([IO.File]::ReadAllText($file)).Trim() -split ' '
+    if ($words.Count -ne 2 -or $words[1] -cne $public.Split(' ')[1] -or @('registered','proven','moved') -cnotcontains $words[0]) { return '' }
+    return $words[0]
+}
+function Set-LoginState([string]$target, [string]$public, [string]$state) {
+    $file = Get-LoginStateFile $target
+    if ($state) { [IO.File]::WriteAllText($file, $state + ' ' + $public.Split(' ')[1]) }
+    elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+}
+function Get-NextLoginState([string]$state, [bool]$known, [bool]$retired) {
+    # After a dashboard connection that worked. $known, $retired: what the
+    # server said (DELFIN_LOGIN_KEY). A login in state "registered" was made
+    # without the key file, so the file is not needed there any more.
+    if ($state -eq '') { if ($known) { return 'registered' } else { return '' } }
+    if ($state -eq 'registered') { return 'proven' }
+    if ($state -eq 'proven' -and $retired) { return 'moved' }
+    return $state
+}
+function Get-LoginIdentity($p) {
+    # What to log in with: ssh's options, the public key the server should
+    # know, and the key file's public key it may drop.
+    $login = [pscustomobject]@{ Options=@(); Public=''; Retire=''; State=''; InChip=$false; FromChip=$false }
+    if (-not $p.RememberLogin) { return $login }
+    $chipKey = $null
+    try { $chipKey = Get-ChipKey } catch { $chipKey = $null }
+    $pipe = ''
+    if ($chipKey) { try { $pipe = Start-KeyAgent $chipKey } catch { $pipe = '' } }
+    $file = $null
+    # The key file is made only where there is no other way.
+    try { $file = Get-LoginKey (-not $pipe) } catch { $file = $null }
+    # IdentitiesOnly: offer these keys and no other. Without it, -i adds the
+    # launcher's key to the agent's keys and every default ~/.ssh/id_* , and
+    # each one offered is one of the server's MaxAuthTries. On a hardened
+    # server (the lab Pi allows 3) the password prompt is then never reached,
+    # or the connection is cut with "Too many authentication failures" --
+    # which reads exactly like a refused password. Measured 2026-11-19: that
+    # server offers publickey,password and allows three attempts.
+    if (-not $pipe) {
+        if ($file) { $login.Options = @('-o','IdentitiesOnly=yes','-i',$file.Key); $login.Public = $file.Public }
+        return $login
+    }
+    $login.FromChip = $true
+    $login.InChip = $chipKey.InChip
+    $login.Public = $chipKey.Public
+    $login.State = Get-LoginState ([string]$p.Target) $chipKey.Public
+    $login.Options = @('-o','IdentitiesOnly=yes','-o',('IdentityAgent=' + $pipe),'-i',$chipKey.PublicFile)
+    if ($file -and $login.State -eq '') { $login.Options += @('-i',$file.Key) }
+    if ($file -and $login.State -eq 'proven') { $login.Retire = $file.Public }
+    # No file any more: nothing is left to drop.
+    if (-not $file -and $login.State -eq 'proven') { $login.State = 'moved' }
+    return $login
+}
+function Remove-OldLoginKey {
+    # The key file goes once every saved connection that remembers its login
+    # works without it. $true when it was removed now.
+    $key = Join-Path $env:USERPROFILE '.ssh\delfin_launcher_ed25519'
+    if (-not (Test-Path -LiteralPath $key)) { return $false }
+    $chipKey = Get-ChipKey
+    if (-not $chipKey) { return $false }
+    foreach ($p in @(Read-Profiles)) {
+        if ($p.RememberLogin -and (Get-LoginState ([string]$p.Target) $chipKey.Public) -ne 'moved') { return $false }
+    }
+    # Someone uses it by hand as well.
+    $config = Join-Path $env:USERPROFILE '.ssh\config'
+    if ((Test-Path -LiteralPath $config) -and ([IO.File]::ReadAllText($config)).Contains('delfin_launcher_ed25519')) { return $false }
+    Remove-Item -LiteralPath $key -Force
+    if (Test-Path -LiteralPath ($key + '.pub')) { Remove-Item -LiteralPath ($key + '.pub') -Force }
+    return $true
+}
+function Send-Invitation([string]$ssh, [string]$inviteKeyFile, [string]$target, [string]$public) {
+    # One short connection with the invitation's key, whose only power on the
+    # server is to add this PC's own key (delfin-people --enroll).
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $ssh
+    $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + @('-o','BatchMode=yes','-o','IdentitiesOnly=yes','-i',$inviteKeyFile,$target)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.WriteLine($public)
+        $process.StandardInput.Close()
+        $said = $process.StandardOutput.ReadToEndAsync()
+        $complained = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) { $process.Kill() }
+        return [pscustomobject]@{ Done=($said.Result -match 'DELFIN_ENROLLED'); Detail=([string]$complained.Result).Trim() }
+    } finally { $process.Dispose() }
 }
 function Get-ScriptVersion {
     # The server half (remote_bootstrap.sh, remote_launcher.py) is kept as
@@ -131,7 +383,7 @@ function Get-ScriptInstallCommand($version, [int]$bootstrapSize) {
     if ($bootstrapSize -lt 1 -or $bootstrapSize -gt 16MB) { throw 'Invalid launcher script size.' }
     return 'bash -c ' + (Shell-Quote $installScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher + ' ' + $bootstrapSize
 }
-function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]$publicKey = '', $version) {
+function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]$publicKey = '', $version, [string]$retireKey = '') {
     # ONE SSH connection: the check of the server's copy, then -- only when
     # it is exact -- the login shell on the copied bootstrap. A separate
     # check connection cost one more password and OTP on every start; on a
@@ -146,7 +398,7 @@ function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]
     $check = Get-ScriptCheckCommand $version
     $bootstrap = '. ~/' + $version.Folder + '/remote_bootstrap.sh'
     $launcher = '~/' + $version.Folder + '/remote_launcher.py'
-    return $check + ' && ' + 'bash -ilc ' + (Shell-Quote $bootstrap) + ' delfin ' + [int]$p.Port + ' ' + (Shell-Quote $p.Directory) + ' ' + (Shell-Quote $p.Executable) + ' ' + (Shell-Quote $launcher) + ' ' + (Shell-Quote $role) + ' ' + (Shell-Quote $tunnelPath) + ' ' + $(if ($p.KeepSession) { '1' } else { '0' }) + ' ' + $(if ($p.OpenWorkingTerminal) { '1' } else { '0' }) + ' ' + (Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey)
+    return $check + ' && ' + 'bash -ilc ' + (Shell-Quote $bootstrap) + ' delfin ' + [int]$p.Port + ' ' + (Shell-Quote $p.Directory) + ' ' + (Shell-Quote $p.Executable) + ' ' + (Shell-Quote $launcher) + ' ' + (Shell-Quote $role) + ' ' + (Shell-Quote $tunnelPath) + ' ' + $(if ($p.KeepSession) { '1' } else { '0' }) + ' ' + $(if ($p.OpenWorkingTerminal) { '1' } else { '0' }) + ' ' + (Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey) + ' ' + (Shell-Quote $retireKey)
 }
 function Get-FreeLocalPort([int]$preferred) {
     $candidates = if ($preferred -eq 0) { @(0) } else { @($preferred..([Math]::Min(65535,$preferred+100))) + @(0) }
@@ -280,6 +532,62 @@ function Get-ScriptsKnownFile([string]$target, $version) {
     return Join-Path $store ('scripts-' + $id.Substring(0,16) + '-' + $version.Folder.Substring($version.Folder.Length - 32) + '.ok')
 }
 
+function Get-GitBlobId([string]$path) {
+    # The id git gives this file's content: SHA-1 over "blob <length>", a
+    # zero byte and the bytes. GitHub's folder listing names files by it.
+    $content = [IO.File]::ReadAllBytes($path)
+    $header = [Text.Encoding]::ASCII.GetBytes('blob ' + $content.Length + [char]0)
+    $all = New-Object byte[] ($header.Length + $content.Length)
+    [Array]::Copy($header, 0, $all, 0, $header.Length)
+    [Array]::Copy($content, 0, $all, $header.Length, $content.Length)
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { return -join ($sha.ComputeHash($all) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+function Get-PublishedPackageId {
+    # Which app package DELFIN's main branch publishes now: its id from
+    # GitHub's listing of the tools folder, over HTTPS. Text is read, no
+    # program is downloaded, and nothing about this PC or its servers is sent.
+    $listing = 'https://api.github.com/repos/ComPlat/DELFIN/contents/tools?ref=main'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $entries = Invoke-RestMethod -Uri $listing -TimeoutSec 20 -MaximumRedirection 0
+    } catch {
+        throw ('Not installed: GitHub could not be asked which DELFIN app is the published one (' + $_.Exception.Message + '). Try again with internet access.')
+    }
+    $ids = @($entries | Where-Object { $_.name -ceq 'delfin-windows-launcher.zip' } | ForEach-Object { [string]$_.sha })
+    if ($ids.Count -ne 1 -or $ids[0] -cnotmatch '^[0-9a-f]{40}$') { throw 'Not installed: GitHub''s answer does not name the published DELFIN app.' }
+    return $ids[0]
+}
+function Assert-PublishedPackage([string]$zipPath, [string]$publishedId) {
+    # The package comes from the server, and so do the checksums inside it:
+    # they show a damaged copy, not a changed one. Whoever can write to the
+    # server's copy -- an agent working in that checkout included -- would
+    # otherwise choose what runs on this PC. Only the package published NOW
+    # is taken; an older one that was published once would bring back
+    # mistakes fixed since.
+    if ($publishedId -cnotmatch '^[0-9a-f]{40}$' -or (Get-GitBlobId $zipPath) -cne $publishedId) {
+        throw ('Not installed: the package on this server is not the DELFIN app published now. ' +
+            'Usually the server''s DELFIN is older or newer than the published one; the file may also have been changed there. ' +
+            'The published app: https://github.com/ComPlat/DELFIN/blob/main/tools/delfin-windows-launcher.zip (Download, extract, Update.cmd).')
+    }
+}
+function New-PrivateFolder([string]$path) {
+    # A new folder only this Windows user can open, from its first moment.
+    # The temporary folder can grant another account write access, which a
+    # plain new folder inherits: what was checked could then be swapped
+    # before it runs. (SYSTEM and administrators can take any file anyway.)
+    if (Test-Path -LiteralPath $path) { throw 'The temporary folder exists already.' }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($me)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    [void][IO.Directory]::CreateDirectory($path, $acl)
+    $now = [IO.Directory]::GetAccessControl($path)
+    $others = @($now.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -ne $me })
+    if ($others.Count -gt 0 -or $now.GetOwner([Security.Principal.SecurityIdentifier]) -ne $me) { throw 'A private temporary folder could not be made.' }
+}
+
 if ($Mode -eq 'Validate') { return }
 
 function Get-ClaudeServerName([string]$target) {
@@ -361,8 +669,9 @@ function Test-UpdatePackage([string]$zipPath, [string]$into) {
 }
 if ($Mode -eq 'Update') {
     # "Update": the Windows package the connected server's DELFIN carries,
-    # over the same SSH login, checked, then installed by its own Install.ps1
-    # (saved connections kept). Nothing from the internet.
+    # over the same SSH login. It is installed (by its own Install.ps1, saved
+    # connections kept) only when it is the package DELFIN publishes on
+    # GitHub: the server delivers it, GitHub says whether it is the real one.
     $Host.UI.RawUI.WindowTitle = 'DELFIN - Update'
     $work = $null
     try {
@@ -381,11 +690,9 @@ if ($Mode -eq 'Update') {
         Check-Profile $p
         $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
         if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
-        $identity = @()
-        $loginKey = $null
-        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
-        $publicLogin = ''
-        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $login = Get-LoginIdentity $p
+        $identity = @($login.Options)
+        $publicLogin = $login.Public
         $version = Get-ScriptVersion
         Write-Host ('Asking ' + $p.Target + ' for the current DELFIN app...')
         Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
@@ -412,7 +719,7 @@ if ($Mode -eq 'Update') {
         }
         $remotePackage = $Matches[1]
         $work = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-' + [guid]::NewGuid().ToString())
-        [void][IO.Directory]::CreateDirectory($work)
+        New-PrivateFolder $work
         $zipPath = Join-Path $work 'package.zip'
         # Copied as the app copies its server scripts: scp over the same login.
         function Update-WorkerControls {}
@@ -421,8 +728,10 @@ if ($Mode -eq 'Update') {
         $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @(([string]$p.Target + ':' + $remotePackage), $zipPath))
         if ($code -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { throw "The package could not be copied from the server (exit code $code)." }
         if ((Get-Item -LiteralPath $zipPath).Length -gt 16MB) { throw 'The package is larger than any DELFIN app package.' }
+        # Before anything is unpacked.
+        Assert-PublishedPackage $zipPath (Get-PublishedPackageId)
         $folder = Test-UpdatePackage $zipPath (Join-Path $work 'unpacked')
-        Write-Host 'Package checked: every file matches its checksum.' -ForegroundColor Green
+        Write-Host 'Package checked: it is the DELFIN app published on GitHub.' -ForegroundColor Green
         $installed = Split-Path -Parent $PSCommandPath
         $changed = @($script:PackageFiles | Where-Object {
             $new = Join-Path $folder $_
@@ -462,11 +771,9 @@ function Invoke-ServerRole($p, [string]$role, [string]$stdinText = '') {
     # a first copy of the scripts when the server has none of this version.
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
-    $identity = @()
-    $loginKey = $null
-    if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
-    $publicLogin = ''
-    if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+    $login = Get-LoginIdentity $p
+    $identity = @($login.Options)
+    $publicLogin = $login.Public
     $version = Get-ScriptVersion
     $output = ''
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
@@ -525,11 +832,9 @@ if ($Mode -eq 'Claude') {
         $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
         if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
         $claudeKey = Get-ClaudeKey
-        $identity = @()
-        $loginKey = $null
-        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
-        $publicLogin = ''
-        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $login = Get-LoginIdentity $p
+        $identity = @($login.Options)
+        $publicLogin = $login.Public
         $version = Get-ScriptVersion
         Write-Host ('Registering Claude Code with DELFIN on ' + $p.Target)
         Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
@@ -639,19 +944,10 @@ if ($Mode -ne 'App') {
             $tunnelPath = '/tmp/delfin-win-tunnel-' + [guid]::NewGuid().ToString() + '/dashboard.sock'
         }
         $options = @(Get-SSHOptions $Mode $LocalPort $RemotePort $tunnelPath)
-        $loginKey = $null
-        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
-        $publicKey = ''
-        $identity = @()
-        # IdentitiesOnly: offer THIS key and no other. Without it, -i adds
-        # the launcher's key to the agent's keys and every default
-        # ~/.ssh/id_* , and each one offered is one of the server's
-        # MaxAuthTries. On a hardened server (the lab Pi allows 3) the
-        # password prompt is then never reached, or the connection is cut
-        # with "Too many authentication failures" -- which reads exactly
-        # like a refused password. Measured 2026-11-19: that server offers
-        # publickey,password and allows three attempts.
-        if ($loginKey) { $options += @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicKey = $loginKey.Public }
+        $login = Get-LoginIdentity $p
+        $identity = @($login.Options)
+        $options += $identity
+        $publicKey = $login.Public
         # An invitation (Install.ps1 kept its key as invite-<id>.key): one
         # short connection with that key, whose only power on the server is
         # to add this PC's own key (delfin-people --enroll). Afterwards the
@@ -659,32 +955,29 @@ if ($Mode -ne 'App') {
         # no password, and no fingerprint question (the server's keys came
         # with the invitation).
         $inviteKeyFile = Join-Path $store ('invite-' + $p.Id + '.key')
-        if ($loginKey -and (Test-Path -LiteralPath $inviteKeyFile)) {
+        if ($publicKey -and (Test-Path -LiteralPath $inviteKeyFile)) {
             Write-Host 'Registering this PC with the server (once, no password needed)...'
-            $enrollInfo = New-Object Diagnostics.ProcessStartInfo
-            $enrollInfo.FileName = $ssh
-            $enrollArgs = @('-T') + @(Get-SSHOptions 'Copy') + @('-o','BatchMode=yes','-o','IdentitiesOnly=yes','-i',$inviteKeyFile,[string]$p.Target)
-            $enrollInfo.Arguments = ($enrollArgs | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
-            $enrollInfo.UseShellExecute = $false
-            $enrollInfo.RedirectStandardInput = $true
-            $enrollInfo.RedirectStandardOutput = $true
-            $enrollInfo.RedirectStandardError = $true
-            $enrollProcess = [Diagnostics.Process]::Start($enrollInfo)
-            $enrollProcess.StandardInput.WriteLine($loginKey.Public)
-            $enrollProcess.StandardInput.Close()
-            $enrollOut = $enrollProcess.StandardOutput.ReadToEndAsync()
-            $enrollErr = $enrollProcess.StandardError.ReadToEndAsync()
-            if (-not $enrollProcess.WaitForExit(60000)) { $enrollProcess.Kill() }
-            if ($enrollOut.Result -match 'DELFIN_ENROLLED') {
+            $enrolled = Send-Invitation $ssh $inviteKeyFile ([string]$p.Target) $publicKey
+            if (-not $enrolled.Done -and $login.FromChip -and $enrolled.Detail -match 'not one ed25519 public key') {
+                # An older server takes only the key file's kind here and
+                # keeps the invitation. The file gets this PC in; the chip's
+                # key takes over from the first connection.
+                $file = Get-LoginKey
+                if ($file) {
+                    $enrolled = Send-Invitation $ssh $inviteKeyFile ([string]$p.Target) $file.Public
+                    $login = Get-LoginIdentity $p
+                    $identity = @($login.Options)
+                    $options = @(Get-SSHOptions $Mode $LocalPort $RemotePort $tunnelPath) + $identity
+                }
+            }
+            if ($enrolled.Done) {
                 Remove-Item -LiteralPath $inviteKeyFile -Force
                 Write-Host 'This PC is registered. From now on it logs in by itself.' -ForegroundColor Green
             } else {
-                $detail = ([string]$enrollErr.Result).Trim()
-                if ($detail) { Write-Host $detail }
+                if ($enrolled.Detail) { Write-Host $enrolled.Detail }
                 Write-Host 'The invitation could not be used (expired, used already, or the server is not reachable).' -ForegroundColor Yellow
                 Write-Host 'Ask whoever runs the server for a new one. Trying the normal login instead.'
             }
-            $enrollProcess.Dispose()
         }
         if ($Mode -eq 'Terminal') {
             Write-Host 'Working terminal. Password and OTP prompts are handled exclusively by OpenSSH.'
@@ -723,12 +1016,14 @@ if ($Mode -ne 'App') {
             Write-Host '  one question per connection, not a refusal.' -ForegroundColor Cyan
             Write-Host '  A one-time code (OTP) works only ONCE: for each new question, wait for the NEXT code.' -ForegroundColor Cyan
             Write-Host '  TYPE the password. Ctrl+V does not work here - paste with a RIGHT-CLICK.' -ForegroundColor Cyan
-            if ($loginKey) { Write-Host '  After this once, this PC is known and no password is asked again - except on servers that always ask (e.g. a cluster with one-time codes).' -ForegroundColor Cyan }
+            if ($publicKey) { Write-Host '  After this once, this PC is known and no password is asked again - except on servers that always ask (e.g. a cluster with one-time codes).' -ForegroundColor Cyan }
             Write-Host ''
             Write-Host 'Password and OTP are handled by OpenSSH itself; this app never sees them.'
             Write-Host 'On first login, compare the host fingerprint with the official server fingerprint.'
             $version = Get-ScriptVersion
-            $remote = Get-RemoteCommand $p 'dashboard' $tunnelPath $publicKey $version
+            $remote = Get-RemoteCommand $p 'dashboard' $tunnelPath $publicKey $version $login.Retire
+            $keyKnown = $false
+            $keyRetired = $false
             # Copy before the first start of a launcher version from this
             # PC: two logins (copy, start) instead of three (a start that
             # finds no copy, the copy, the start again). On a cluster every
@@ -774,6 +1069,8 @@ if ($Mode -ne 'App') {
                 $line = $readTask.Result
                 if ($null -eq $line) { break }
                 if ($line -eq 'DELFIN_SCRIPTS_MISSING') { $scriptsMissing = $true; continue }
+                if ($line -eq 'DELFIN_LOGIN_KEY:known') { $keyKnown = $true; continue }
+                if ($line -eq 'DELFIN_LOGIN_KEY:retired') { $keyRetired = $true; continue }
                 if ($line -match '^DELFIN_BROWSER:([A-Za-z0-9+/=]+)$') {
                     $url = Get-BrowserUrl $Matches[1] 0
                     $remoteUri = [Uri]$url
@@ -806,6 +1103,12 @@ if ($Mode -ne 'App') {
                     $opened = $true
                     # The scripts were there: the next start skips the copy.
                     try { [IO.File]::WriteAllText($knownFile, '') } catch {}
+                    if ($login.FromChip) {
+                        try {
+                            Set-LoginState ([string]$p.Target) $publicKey (Get-NextLoginState $login.State $keyKnown $keyRetired)
+                            if (Remove-OldLoginKey) { Write-Host 'The old login key file of this PC is no longer needed and was deleted.' -ForegroundColor Green }
+                        } catch {}
+                    }
                     break
                 }
                 [Console]::WriteLine($line)
@@ -860,7 +1163,19 @@ if ($Mode -ne 'App') {
             # folder is where that fails, so the line is put on their
             # desktop as a file they can attach to a mail. The PUBLIC half
             # only; the private key never leaves this PC.
-            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $loginKey) {
+            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $login.FromChip) {
+                # Offer the key file again next time, where there is one.
+                try { Set-LoginState ([string]$p.Target) $publicKey '' } catch {}
+            }
+            $loginKey = $null
+            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $publicKey) {
+                # The key this PC logs in with. A PC with a key store never
+                # gets a key file for this: a delfin-people that takes only
+                # ed25519 needs the server's DELFIN updated first.
+                if ($login.FromChip) { $loginKey = [pscustomobject]@{ Public=$publicKey } }
+                else { try { $loginKey = Get-LoginKey $false } catch {} }
+            }
+            if ($loginKey) {
                 try {
                     $note = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DELFIN-key-for-the-server-owner.txt'
                     $text = @(

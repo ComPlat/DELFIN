@@ -119,9 +119,14 @@ Two options are visible without opening Advanced settings:
 - **Working shell (Ctrl+B, then N)**: disabled by default for new saved
   connections. Enable it to open/reuse a tmux window named `DELFIN-work`.
 - **Remember login on this PC (SSH key)** (advanced settings, on by default):
-  the app makes one ed25519 key per Windows user
-  (`%USERPROFILE%\.ssh\delfin_launcher_ed25519`, no passphrase, protected by
-  the Windows account) and sends its public half with every connection. The
+  the app makes one key per Windows user inside the PC's security chip (TPM),
+  marked not exportable: there is no key file to copy, and a login needs this
+  PC and this Windows user. Without such a chip, Windows' own key store holds
+  it (not exportable, but not hardware). Only where neither works is it a file
+  (`%USERPROFILE%\.ssh\delfin_launcher_ed25519`, no passphrase). Software
+  running as this Windows user can still ask the chip to log in while it runs
+  here; it cannot take the key away. The app sends the public half with every
+  connection. The
   first connection still asks for the password; `remote_bootstrap.sh` then adds
   the key to the server's `~/.ssh/authorized_keys` as
   `restrict,port-forwarding,pty ...` (only the dashboard tunnel and a terminal:
@@ -129,6 +134,15 @@ Two options are visible without opening Advanced settings:
   A server that requires a password or OTP as well keeps asking for it. Revoke
   a PC by deleting its `delfin-launcher-<name>` line on the server; a server
   account with `~/.config/delfin/launcher-no-keys.conf` never adds keys.
+
+  A PC that already has the key file moves by itself, over three dashboard
+  connections per server: the first registers the chip's key, the second logs
+  in with it alone, the third has the server drop the file's key. The file is
+  deleted once every saved connection got that far and `~/.ssh/config` does
+  not name it. If a login fails on the way, the file is offered again. After
+  that, an older version of the app cannot log in without a password, and
+  neither can this PC after its chip was cleared or Windows was reinstalled:
+  a server that takes keys only then needs a new invitation.
 - **Keep dashboard after disconnect**: disabled by default for new saved connections.
   It is the same thing as the **Keep dashboard** switch in the dashboard (top
   right), and only its starting value: once the dashboard is open, that switch
@@ -440,9 +454,14 @@ Close the app window and SSH terminals. With Keep session off, this stops a
 new dashboard started by the connection. Enable Keep session before connecting
 if you want it to survive disconnecting; Ctrl+C stops the dashboard regardless.
 The simplest way: **Update** in the app, or **DELFIN Update** in the Start
-menu. It takes the newer app the connected server carries, checks every file
-against the package's checksums and installs it (see Connect Claude Code
-above for how the server is reached). With a new ZIP instead: extract it
+menu. It takes the app the connected server carries (see Connect Claude Code
+above for how the server is reached) and installs it only when it is exactly
+the package published on DELFIN's `main` branch. The PC asks GitHub for that
+package's fingerprint over HTTPS; the program itself comes from the server. A
+server whose DELFIN is older or newer than the published one, a changed
+package, or no internet access: nothing is unpacked and nothing is installed.
+The package is checked and run in a temporary folder only your Windows account
+can open. With a new ZIP instead: extract it
 into a new folder, then **double-click `Update.cmd`** (or `Install.cmd`, which
 does the same). It runs the checks and updates the installation. The
 PowerShell commands above remain available.

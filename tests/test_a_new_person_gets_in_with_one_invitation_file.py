@@ -153,7 +153,9 @@ def test_the_windows_side_imports_and_uses_the_invitation():
     assert "invite" not in copied
     # First Start: the invitation key, offered alone, without a prompt; deleted when used.
     assert "('invite-' + $p.Id + '.key')" in app
-    assert "@('-o','BatchMode=yes','-o','IdentitiesOnly=yes','-i',$inviteKeyFile,[string]$p.Target)" in app
-    assert "$enrollProcess.StandardInput.WriteLine($loginKey.Public)" in app
-    i_enrolled = app.index("if ($enrollOut.Result -match 'DELFIN_ENROLLED')")
+    assert "@('-o','BatchMode=yes','-o','IdentitiesOnly=yes','-i',$inviteKeyFile,$target)" in app
+    assert "$process.StandardInput.WriteLine($public)" in app
+    assert "Done=($said.Result -match 'DELFIN_ENROLLED')" in app
+    assert "Send-Invitation $ssh $inviteKeyFile ([string]$p.Target) $publicKey" in app
+    i_enrolled = app.index("if ($enrolled.Done) {")
     assert app.index("Remove-Item -LiteralPath $inviteKeyFile -Force", i_enrolled) - i_enrolled < 200

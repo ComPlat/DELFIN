@@ -121,6 +121,93 @@ foreach ($bad in @($valid.Replace('127.0.0.1','evil.example'), $valid.Replace('8
 Add-Type -AssemblyName System.Drawing
 $icon=New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
 $icon.Dispose()
+# An update is taken only when it is the published package, and is checked
+# and run in a folder no other account can write to. No network here.
+$updateTest = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-test-' + [guid]::NewGuid().ToString())
+New-PrivateFolder $updateTest
+try {
+    $sample = Join-Path $updateTest 'package.zip'
+    [IO.File]::WriteAllText($sample, "hello`n")
+    # git hash-object of "hello\n".
+    Assert-That ((Get-GitBlobId $sample) -ceq 'ce013625030ba8dba906f756967f9e9ca394464a') 'The package id must be the one git computes.'
+    Assert-PublishedPackage $sample 'ce013625030ba8dba906f756967f9e9ca394464a'
+    foreach ($id in @(('0' * 40), '', 'CE013625030BA8DBA906F756967F9E9CA394464A')) { Assert-Rejected { Assert-PublishedPackage $sample $id } }
+    [IO.File]::WriteAllText($sample, "hellO`n")
+    Assert-Rejected { Assert-PublishedPackage $sample 'ce013625030ba8dba906f756967f9e9ca394464a' }
+    $self = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($rules in @([IO.Directory]::GetAccessControl($updateTest), [IO.File]::GetAccessControl($sample))) {
+        $foreign = @($rules.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -ne $self })
+        Assert-That ($foreign.Count -eq 0) 'The update folder and its files must be open to this user only.'
+    }
+    Assert-Rejected { New-PrivateFolder $updateTest }
+} finally { Remove-Item -LiteralPath $updateTest -Recurse -Force }
+# The login key in the PC's key store: not exportable, and the agent beside
+# ssh signs an SSH login with it and nothing else. A key of its own name, so
+# the user's real one is never touched.
+$keyTest = Join-Path ([IO.Path]::GetTempPath()) ('delfin-key-test-' + [guid]::NewGuid().ToString())
+$keyTestName = 'delfin-test-' + [guid]::NewGuid().ToString()
+$bigEndian = { param([int]$n) $b = [BitConverter]::GetBytes($n); [Array]::Reverse($b); ,$b }
+New-PrivateFolder $keyTest
+try {
+    $first = Get-ChipKey $keyTestName (Join-Path $keyTest 'login-key.pub')
+    Assert-That ($null -ne $first) 'The key made on the first call must be usable at once.'
+    $again = Get-ChipKey $keyTestName (Join-Path $keyTest 'login-key.pub')
+    Assert-That ($first.Public -ceq $again.Public) 'The key must stay the same from start to start.'
+    Assert-That ($first.Public -match '^ecdsa-sha2-nistp256 [A-Za-z0-9+/]+={0,2} [A-Za-z0-9@._-]{1,64}$') 'The server must accept the public key line.'
+    $stored = [Security.Cryptography.CngKey]::Open($keyTestName, (New-Object Security.Cryptography.CngProvider($first.Provider)))
+    Assert-Rejected { $stored.Export([Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob) }
+    Assert-Rejected { $stored.Export([Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob) }
+    $pipeName = Start-KeyAgent $first
+    Assert-That ($pipeName -match '^//\./pipe/delfin-login-[0-9a-f-]{36}$') 'The agent must answer on a pipe of its own.'
+    $client = New-Object IO.Pipes.NamedPipeClientStream('.', $pipeName.Substring(9), 'InOut')
+    $client.Connect(5000)
+    $ask = {
+        param([byte[]]$message)
+        $frame = [byte[]]((& $bigEndian $message.Length) + $message)
+        $client.Write($frame, 0, $frame.Length)
+        $reader = New-Object IO.BinaryReader($client)
+        $head = $reader.ReadBytes(4)
+        ,$reader.ReadBytes(([int]$head[2] * 256) + [int]$head[3])
+    }
+    $signRequest = { param([byte[]]$blob, [byte[]]$data) ,[byte[]](@([byte]13) + (& $bigEndian $blob.Length) + $blob + (& $bigEndian $data.Length) + $data + @([byte]0, [byte]0, [byte]0, [byte]0)) }
+    $listed = & $ask ([byte[]]@([byte]11))
+    Assert-That ($listed[0] -eq 12 -and [Convert]::ToBase64String($listed, 9, $first.Blob.Length) -ceq $first.Public.Split(' ')[1]) 'The agent must list this one key.'
+    # A login request: session id (32 bytes), byte 50, then the rest.
+    $loginData = [byte[]]((& $bigEndian 32) + (1..32) + @(50) + (1..60))
+    $signed = & $ask (& $signRequest $first.Blob $loginData)
+    Assert-That ($signed[0] -eq 14) 'The agent must sign an SSH login.'
+    # byte 14, length, length + algorithm name (19), length, then r and s.
+    $at = 5 + 4 + 19 + 4
+    $pair = [byte[]]@()
+    foreach ($half in 1..2) {
+        $size = [int]$signed[$at + 3]
+        $number = [byte[]]$signed[($at + 4)..($at + 3 + $size)]
+        if ($size -gt 32) { $number = [byte[]]$number[($size - 32)..($size - 1)] }
+        if ($number.Length -lt 32) { $number = [byte[]]((New-Object byte[] (32 - $number.Length)) + $number) }
+        $pair += $number
+        $at += 4 + $size
+    }
+    $verifier = New-Object Security.Cryptography.ECDsaCng($stored)
+    $verifier.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+    Assert-That ($verifier.VerifyData($loginData, $pair)) 'The signature must be valid for the login key.'
+    $otherData = [byte[]]$loginData.Clone(); $otherData[36] = 51
+    $otherBlob = [byte[]]$first.Blob.Clone(); $otherBlob[60] = $otherBlob[60] -bxor 1
+    foreach ($refused in @((& $signRequest $first.Blob $otherData), (& $signRequest $otherBlob $loginData), [byte[]]@([byte]17), [byte[]]@([byte]13, [byte]0))) {
+        $answer = & $ask ([byte[]]$refused)
+        Assert-That ($answer.Length -eq 1 -and $answer[0] -eq 5) 'The agent must refuse everything but a login with this key.'
+    }
+    $client.Dispose()
+} finally {
+    foreach ($provider in @((New-Object Security.Cryptography.CngProvider('Microsoft Platform Crypto Provider')), [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider)) {
+        try { if ([Security.Cryptography.CngKey]::Exists($keyTestName, $provider)) { [Security.Cryptography.CngKey]::Open($keyTestName, $provider).Delete() } } catch {}
+    }
+    Remove-Item -LiteralPath $keyTest -Recurse -Force
+}
+# The move from the key file: never a step the server did not confirm.
+foreach ($step in @(@('',$false,$false,''), @('',$true,$false,'registered'), @('registered',$true,$false,'proven'), @('proven',$true,$false,'proven'), @('proven',$true,$true,'moved'), @('moved',$true,$false,'moved'))) {
+    Assert-That ((Get-NextLoginState $step[0] $step[1] $step[2]) -ceq $step[3]) ('Wrong step after "' + $step[0] + '".')
+}
+Assert-That ((Get-RemoteCommand $commandProfile 'dashboard' '' 'new key' $version 'old key').EndsWith("'new key' 'old key'")) 'The key to drop must follow the key to add.'
 Assert-That ((Quote-NativeArgument 'a "b" c') -eq '"a \"b\" c"') 'Native Windows arguments must escape quotation marks.'
 Write-Host 'Syntax, connections, SSH options, browser destination and icon checked. Test a real OTP connection separately.'
 
