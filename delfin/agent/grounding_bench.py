@@ -428,14 +428,23 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     Both modes at once is allowed (seeded table then live table); asking
     for neither is a usage error, not a clean empty answer — fail closed.
+
+    ``argv`` may also be an ``argparse.Namespace``: the ``bench grounding``
+    verb dispatches ``args.func(args)`` through cli.main, and parsing the
+    already-parsed flags again would be a second parser to keep in sync.
+    One ``configure_parser`` defines the flags for both roads here.
     """
-    ap = argparse.ArgumentParser(
-        prog="delfin-agent bench grounding",
-        description="Measure the answer-grounding check: precision/recall "
-                    "on the seeded labeled set, and the live flagged share "
-                    "per model over recorded sessions.")
-    configure_parser(ap)
-    args = ap.parse_args(argv)
+    if isinstance(argv, argparse.Namespace):
+        args = argv
+    else:
+        ap = argparse.ArgumentParser(
+            prog="delfin-agent bench grounding",
+            description="Measure the answer-grounding check: "
+                        "precision/recall on the seeded labeled set, and "
+                        "the live flagged share per model over recorded "
+                        "sessions.")
+        configure_parser(ap)
+        args = ap.parse_args(argv)
     if not args.seeded and not args.sessions:
         print("nothing to do: pass --seeded and/or --sessions DIR",
               file=sys.stderr)
