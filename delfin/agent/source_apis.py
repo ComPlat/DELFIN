@@ -154,16 +154,22 @@ class _HostSlot:
         return False
 
 
-def _fallback_fetch(url: str, *, timeout_s: int = 30) -> bytes:
+def _fallback_fetch(url: str, *, timeout_s: "float | None" = None,
+                    headers: "dict | None" = None) -> bytes:
     """Body bytes from web_tools' guarded stack (the pre-hook path).
 
     Used only while the operator has not yet built the public
-    ``web_tools.fetch_json`` hook; same deny-list, same opener.
+    ``web_tools.fetch_json`` hook; same deny-list, same opener. With no
+    explicit timeout it waits ``web_tools._DEFAULT_TIMEOUT_S`` — the one
+    generic-web default, read at call time so the owner stays the single
+    place that value lives.
     """
+    if timeout_s is None:
+        timeout_s = float(web_tools._DEFAULT_TIMEOUT_S)
     why = web_tools._check_url(url)
     if why:
         raise ValueError(f"refused to send this request: {why}")
-    body, _ctype = web_tools._fetch_bytes(url, timeout_s)
+    body, _ctype = web_tools._fetch_bytes(url, timeout_s, headers=headers)
     return body
 
 
@@ -174,21 +180,41 @@ def _fallback_fetch(url: str, *, timeout_s: int = 30) -> bytes:
 _GUARDED_FETCH = getattr(web_tools, "fetch_json", None) or _fallback_fetch
 
 
-def fetch_json(url: str, *, timeout_s: int = 30) -> dict:
+def _default_timeout_s() -> float:
+    """The one default timeout: web_tools' generic-web value, read live."""
+    return float(web_tools._DEFAULT_TIMEOUT_S)
+
+
+def fetch_json(url: str, *, timeout_s: "float | None" = None,
+               headers: "dict | None" = None) -> dict:
     """GET ``url`` through the guarded stack and parse the JSON.
+
+    With no explicit ``timeout_s`` the call waits
+    ``web_tools._DEFAULT_TIMEOUT_S`` — the one generic-web default, the
+    same value :func:`fetch_bytes` waits by default (they used to disagree,
+    30 s and 15 s). ``headers`` are added to the request for a service that
+    wants one (an ``Accept`` line, an optional API key); it travels in a
+    header, never in a URL.
 
     Raises ValueError with a clear message on a non-JSON body (a
     challenge page must never come back as an empty record).
     """
+    timeout_s = _default_timeout_s() if timeout_s is None else float(timeout_s)
     parsed = urllib.parse.urlsplit(url)
     host = parsed.hostname or ""
     why = web_tools._check_url(url)
     if why:
         raise ValueError(f"refused to ask {host!r}: {why}")
+    kwargs = {"timeout_s": timeout_s}
+    if headers:
+        # Only forwarded when set: the hook (and every recorded double of
+        # it) is asked with the timeout alone, and a bare None must not
+        # turn a working call into a TypeError.
+        kwargs["headers"] = headers
     try:
         with _HostSlot(host, timeout_s):
             _rate_limit(host)
-            data = _GUARDED_FETCH(url, timeout_s=timeout_s)
+            data = _GUARDED_FETCH(url, **kwargs)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise
@@ -205,17 +231,20 @@ def fetch_json(url: str, *, timeout_s: int = 30) -> dict:
         raise ValueError(f"{host} answered with non-JSON body: {exc}") from exc
 
 
-def fetch_bytes(url: str, *, timeout_s: float = 15,
+def fetch_bytes(url: str, *, timeout_s: "float | None" = None,
                 headers: "dict | None" = None) -> bytes:
     """GET ``url`` through web_tools' guarded stack; the raw body.
 
     The same deny-list, SSRF checks, per-host rate limit and connection
     cap as :func:`fetch_json`, for the services that answer in another
     format (arXiv's Atom) or need a request header (an optional API key
-    travels in a header, never in a URL). An HTTP error is re-raised as
+    travels in a header, never in a URL). With no explicit ``timeout_s``
+    the same :func:`_default_timeout_s` applies as for fetch_json — one
+    default, not one per function. An HTTP error is re-raised as
     ``urllib.error.HTTPError`` so a caller can tell 404 from 429; a body
     larger than web_tools' cap is an error, never a silently cut record.
     """
+    timeout_s = _default_timeout_s() if timeout_s is None else float(timeout_s)
     parsed = urllib.parse.urlsplit(url)
     host = parsed.hostname or ""
     why = web_tools._check_url(url)

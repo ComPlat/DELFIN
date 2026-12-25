@@ -603,12 +603,18 @@ _CI_OK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 def _default_fetch(url: str) -> Optional[dict]:
     """GET a GitHub API URL as JSON; None when it cannot be had.
 
-    A refusal comes back as GitHub's own error body, so the reason reaches
-    the user ("API rate limit exceeded"), with ``_retry_at`` (epoch seconds)
-    when GitHub says when the budget returns.
+    The GET itself is the public-API owner's (``source_apis.fetch_bytes``:
+    the guarded stack, its deny-list and redirect re-checks, its size cap)
+    — this function only adds GitHub's own semantics: the Accept header,
+    the optional bearer token, and a refusal body carried through so the
+    reason ("API rate limit exceeded") reaches the user, with
+    ``_retry_at`` (epoch seconds) when GitHub says when the budget
+    returns. The wait is the owner's default timeout — this call used to
+    hand ``urlopen`` a bare 15.
     """
     import urllib.error
-    import urllib.request
+
+    from delfin.agent import source_apis
 
     headers = {"Accept": "application/vnd.github+json",
                "User-Agent": "delfin-agent"}
@@ -616,25 +622,27 @@ def _default_fetch(url: str) -> Optional[dict]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+        body = source_apis.fetch_bytes(url, headers=headers)
     except urllib.error.HTTPError as exc:
         try:
-            body = json.loads(exc.read().decode("utf-8", "replace"))
+            payload = json.loads(exc.read().decode("utf-8", "replace"))
         except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-        body.setdefault("message", f"HTTP {exc.code}")
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        payload.setdefault("message", f"HTTP {exc.code}")
         reset = (exc.headers or {}).get("X-RateLimit-Reset")
         if (exc.code in (403, 429) and reset
                 and (exc.headers or {}).get("X-RateLimit-Remaining") == "0"):
             try:
-                body["_retry_at"] = float(reset)
+                payload["_retry_at"] = float(reset)
             except ValueError:
                 pass
-        return body
+        return payload
+    except Exception:
+        return None
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
     except Exception:
         return None
 
