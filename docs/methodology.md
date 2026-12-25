@@ -8,7 +8,7 @@ DELFIN (DFT-based automated prediction of preferred spin states and associated r
 
 ### 1. Density Functional Theory Framework
 
-DELFIN employs density functional theory (DFT) as implemented in ORCA 6.1.1 for all electronic structure calculations. The choice of exchange-correlation functional, basis sets, and computational parameters is systematically determined based on the molecular composition and user-defined requirements.
+DELFIN runs its density functional theory (DFT) calculations with ORCA; the installation instructions name ORCA 6.1.1, and the version found at run time is not checked. Global conformer searches and preoptimisations use xTB/CREST or machine-learned potentials. The basis sets and the relativistic treatment are chosen from the metals present (non-relativistic def2 basis sets for metal-free and pure 3d-metal systems, ZORA basis sets when 4d/5d or 4f/5f metals are present) unless CONTROL.txt sets them; the exchange-correlation functional is the one named in CONTROL.txt (`functional`, PBE0 in the template).
 
 ### 2. Spin State Prediction
 
@@ -52,11 +52,11 @@ DELFIN implements three primary calculation modes:
 
 #### OCCUPIER Method
 - **Purpose**: Systematic exploration of spin states with broken-symmetry DFT for transition metal complexes and systems with non-innocent ligands
-- **Implementation**: Sequential calculations with wavefunction passing between steps
+- **Implementation**: Calculations ordered by the `from` dependency of each sequence entry; independent entries may run in parallel. With `pass_wavefunction=yes` (default `no`) an entry starts from the wavefunction (`%moinp`) of the entry it depends on
 - **Theoretical Framework**: Based on broken-symmetry (BS) DFT approach widely used to describe antiferromagnetic coupling between metal-centered d electrons and ligand-centered π* electrons
 - **Features**:
   - Approximate spin projection using Noodleman/Ruiz/Yamaguchi methods
-  - Broken symmetry calculations for systems with ⟨S²⟩ ≈ 1 → BS(1,1), ⟨S²⟩ ≈ 2 → BS(1,2)
+  - Broken-symmetry entries in the shipped sequences: BS(1,1) and BS(2,2) for multiplicity 1, BS(3,1) and BS(4,2) for multiplicity 3 (ORCA `BrokenSym NA,NB` with NA ≥ NB)
   - Per-atom basis set assignment for metal centers and first coordination sphere
   - Automatic electronic state assignment using energy and spin contamination analysis
 
@@ -72,7 +72,7 @@ DELFIN implements three primary calculation modes:
 #### Manual Method
 - **Purpose**: User-defined calculation sequences
 - **Implementation**: Flexible workflow based on CONTROL.txt specifications
-  - Uses the same parallel orchestrator but honours explicit `multiplicity_*` and `additions_*` entries from `CONTROL.txt`
+  - Uses the same parallel orchestrator but honours explicit `multiplicity_ox<n>`/`multiplicity_red<n>` and `BrokenSym_ox<n>`/`BrokenSym_red<n>` entries from `CONTROL.txt`
 
 ### Input File Preparation
 
@@ -289,7 +289,7 @@ DELFIN implements sophisticated multi-level parallelization with a **global job 
 - **Singleton pattern**: A single `GlobalJobManager` instance coordinates all workflows throughout execution
 - **Centralized PAL management**: CPU cores (`PAL`) are read once from `CONTROL.txt` at startup and managed globally
 - **Thread-safe coordination**: All parallel workflows coordinate through a shared `DynamicCorePool` with proper locking
-- **Subprocess coordination**: OCCUPIER subprocesses receive their allocated PAL via environment variables (`DELFIN_CHILD_GLOBAL_MANAGER`)
+- **Subprocess coordination**: the pipeline's OCCUPIER and ESD adapters start the engine as a subprocess with the parent's environment; the child takes `PAL` from its folder's CONTROL.txt (OCCUPIER builds its own job manager from it), so its cores are not counted against the parent's pool
 - **No double allocation**: When oxidation and reduction workflows run in parallel, cores are automatically split (e.g., PAL=12 → 6 cores per workflow)
 
 #### Dynamic Core Pool Management
@@ -307,17 +307,17 @@ DELFIN implements sophisticated multi-level parallelization with a **global job 
 
 #### ORCA Integration
 - **PAL process management**: Configurable number of CPU cores per ORCA calculation (`PAL` parameter)
-- **Consistent PAL enforcement**: All ORCA jobs respect the globally managed PAL limits
+- **PAL enforcement**: ORCA jobs scheduled through the job manager receive their `%pal` from the pool allocation; ORCA jobs started directly (`delfin run_orca`, the Fukui and pKa commands, the dashboard submit tab) use the `%pal` of their own input
 - **Memory optimization**: Per-job memory allocation (`maxcore` specification)
 - **Cluster environment detection**: Automatic resource detection on SLURM/PBS/LSF systems via `cluster_utils.py`
 
 #### Implementation Details
 - **Main process**: Initializes global manager with full PAL from CONTROL.txt
-- **Parallel execution**: Calculates `reduced_pal = max(2, total_pal // 2)` when both workflows run
-- **CONTROL.txt propagation**: Each subprocess folder gets updated CONTROL.txt with correct PAL value
-- **Environment bootstrap**: Subprocesses initialize their global manager from `DELFIN_CHILD_GLOBAL_MANAGER` JSON payload
+- **Parallel execution**: when oxidation and reduction steps are both configured and `parallel_workflows` is not `disable`, the OCCUPIER engine targets `max(2, PAL // 2)` cores per workflow
+- **CONTROL.txt propagation**: each OCCUPIER subfolder receives a copy of CONTROL.txt with `input_file` and `charge` updated; `PAL` is not rewritten there, and the per-job core count reaches ORCA through the `%pal` block of each input
+- **Environment bootstrap**: `bootstrap_global_manager_from_env` can initialise a child's job manager from a `DELFIN_CHILD_GLOBAL_MANAGER` JSON payload, but the only helper that writes that payload (`thread_safe_helpers._run_occupier_in_directory`) has no caller
 
-This architecture ensures that the total CPU allocation (PAL) is never exceeded, regardless of how many workflows or subprocesses are running simultaneously.
+Within one DELFIN process, a job from the global pool starts only when its minimum core count fits the free cores, so the pool's allocation stays within PAL. The bound is per process and has gaps: a separate DELFIN process (a dashboard job, an engine subprocess started by a pipeline adapter) builds its own pool from its own PAL, and a nested workflow inside a running pool job uses a local pool that does not check the sum of its jobs' cores against the parent job's share. The CO2 coordinator's parallel orientation scan is an exception: each of its workers runs an ORCA job with PAL cores, and the number of workers (`max_workers`, 4 in the generated CO2 control file, otherwise `cpu_count // PAL`) is capped by the machine's core count, not by PAL.
 
 ### 3. Reproducibility
 
@@ -330,7 +330,7 @@ This architecture ensures that the total CPU allocation (PAL) is never exceeded,
 ### Benchmark Performance
 
 The repository holds four benchmark sets of calculated against experimental
-potentials, one CSV each under `examples/DELFIN_Paper_Calcualtions/statistics/`
+potentials, each as a raw `<SET>.csv` (with an `<SET>_adjusted.csv` beside it) under `examples/DELFIN_Paper_Calcualtions/statistics/<SET>/`
 (QCPAS, OROP, OMROP, PPRPP; 623 ground-state points with both values). Every
 number in this section is recomputed from those files by
 
@@ -390,15 +390,15 @@ repository's data, so none is claimed here.
 ## Computational Parameters and Convergence Criteria
 
 ### OCCUPIER Selection Parameters
-- **Tolerance threshold**: `occupier_epsilon = 5e-4` (default energy tolerance)
-- **Maximum iterations**: `maxiter_occupier = 100`
-- **Numerical precision**: `occupier_precision = 3-6` (configurable)
+- **Tolerance threshold**: `occupier_epsilon = 5e-4` (default tolerance on occupations for the tolerance selection method)
+- **Maximum iterations**: `maxiter_occupier = 125`
+- **Numerical precision**: `occupier_precision = 3` (default; integer 0-10, digits used by the rounding and truncation methods)
 - **Selection method**: `tolerance | truncation | rounding`
 
 ### State Selection Criteria
-- **Clean override window**: `0.004 Hartree` (energy window for clean state preference)
-- **Quality improvement threshold**: `0.05 Hartree` (minimum improvement for state ranking)
-- **Bias window**: `0.004 Hartree` (energy bias tolerance)
+- **Clean override window**: `clean_override_window_h = 0.002` Hartree (a user-specified configuration is preferred over the winner within this energy gap)
+- **Quality improvement threshold**: `clean_quality_improvement = 0.05` (a fraction, not an energy: how much lower a candidate's occupation deviation must be to replace the winner)
+- **Bias window**: `energy_bias_window_h = 0.001` Hartree (energy bias tolerance)
 - **Spin contamination tolerance**: System-dependent ⟨S²⟩ analysis
 
 ### ORCA Convergence Settings
@@ -407,7 +407,7 @@ repository's data, so none is claimed here.
 - **Frequency calculations**: Analytical Hessian when available
 
 ### Grid and Numerical Settings
-- **DFT integration grid**: ORCA defaults (Grid4 or Grid5 for heavy atoms)
+- **DFT integration grid**: DELFIN writes no grid keyword, so ORCA's default grid applies (DefGrid2 in ORCA 6)
 - **RI approximation**: RIJCOSX with def2/J or SARC/J auxiliary sets
 - **Memory allocation**: `maxcore` parameter (auto-detected or user-specified)
 
@@ -432,8 +432,8 @@ Recent benchmarks identify optimal functionals for spin-state energetics:
 For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ transition energies:
 
 #### S₁ State Optimization
-- **Method**: TD-DFT with multiple singlet roots (typically ~10)
-- **State tracking**: FOLLOWROOT keyword ensures consistent state tracking during optimization
+- **Method**: TD-DFT with `TDDFT_nroots` roots (15 by default)
+- **State tracking**: the `FollowIRoot` option (`TDDFT_followiroot=true` by default) follows the target state by overlap when roots reorder during the optimisation
 - **Vertical transitions**: Absorption/emission spectra calculated from optimized geometries
 
 #### Spin-Orbit Coupling
@@ -455,7 +455,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 
 ### Quality Metrics
 - **State assignment confidence**: Based on energy gaps and spin contamination analysis
-- **Wavefunction stability**: Automatic detection of wavefunction instabilities
+- **Wavefunction stability**: no general SCF stability analysis is run. One case is detected: a collapsed TD-DFT root (an excitation energy near zero or negative), the signature of a triplet instability of a closed-shell reference under full TD-DFT; with `enable_auto_recovery=yes` (the template default) the job is retried with the Tamm-Dancoff approximation (`tda true`)
 - **Convergence monitoring**: Systematic tracking of SCF and geometry convergence
 
 ### Error Propagation
@@ -467,7 +467,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 
 ### System Requirements
 - **Software dependencies**: ORCA 6.1.1+, optional xTB 6.7.1+ and CREST 3.0.2
-- **Operating systems**: Linux, macOS, Windows (with appropriate ORCA installation)
+- **Operating systems**: Linux and macOS; started directly on Windows (not in WSL), the calculation commands run, while the agent and the dashboard refuse to start
 
 ### Methodological Scope
 - **Redox steps**: Up to 3 sequential oxidation/reduction steps
@@ -483,7 +483,7 @@ For closed-shell species, DELFIN computes S₁/T₁ optimizations and E₀₀ tr
 
 ### Accuracy Expectations
 - **Ground-state redox potentials**: raw MAE 0.083-0.470 V per set and 0.248 V pooled (N = 623); see the table under *Benchmark Performance* for N, treatment and interval.
-- **E₀₀ and excited-state redox potentials**: PPRPP only (N = 59 raw), raw MAE 0.102-0.159 V; same table.
+- **E₀₀ and excited-state redox potentials**: PPRPP only (N = 59 raw), raw MAE 0.102 eV for E₀₀ and 0.123-0.159 V for E_red* and E_ox*; same table.
 - **Spin-state assignment** and **geometry accuracy**: no reference set is in the repository, so no success rate or RMSD is stated.
 
 ### Best Practice Recommendations

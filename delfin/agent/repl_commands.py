@@ -739,8 +739,8 @@ def _trust(ctx, args: str) -> CommandResult:
 
     Trusting a digest nobody has read is not consent, so the bare command
     only ever SHOWS. The grant still goes through hooks_editor /
-    mcp_editor / skills, the thin wrappers an existing test enumerates as
-    the only call sites of `workspace_trust.trust_workspace`; this
+    mcp_editor / skills / slash_commands / notify, the thin wrappers an
+    existing test enumerates as the only call sites of `workspace_trust.trust_workspace`; this
     command types the user's decision into them and adds no other. Naming a
     remedy the terminal cannot reach was the older failure: the text said
     "the hooks / MCP editors" and nothing here could open either.
@@ -751,8 +751,8 @@ def _trust(ctx, args: str) -> CommandResult:
         return _trust_change(ctx, action, kind)
     if action:
         return CommandResult(output=(
-            "usage: /trust  |  /trust grant hooks|mcp|skills|commands  |  "
-            "/trust revoke hooks|mcp|skills|commands"))
+            "usage: /trust  |  /trust grant hooks|mcp|skills|commands|webhook  |  "
+            "/trust revoke hooks|mcp|skills|commands|webhook"))
     try:
         from . import workspace_trust
         notices = workspace_trust.pending_notices(ctx.workspace)
@@ -761,7 +761,7 @@ def _trust(ctx, args: str) -> CommandResult:
         body = "\n".join(f"  {n}" for n in notices)
         return CommandResult(output=(
             f"{body}\n"
-            "  /trust grant hooks | mcp | skills | commands — only you can, "
+            "  /trust grant hooks | mcp | skills | commands | webhook — only you can, "
             "and only for what is listed above."))
     except Exception as exc:
         return CommandResult(output=f"trust state unavailable ({exc})")
@@ -782,9 +782,11 @@ def _trust_change(ctx, action: str, kind: str) -> CommandResult:
             from . import skills as editor
         elif kind == "commands":
             from . import slash_commands as editor
+        elif kind == "webhook":
+            from . import notify as editor
         else:
             return CommandResult(output=
-                                 "/trust grant|revoke hooks|mcp|skills|commands")
+                                 "/trust grant|revoke hooks|mcp|skills|commands|webhook")
     except Exception as exc:
         return CommandResult(output=f"{kind} trust is unavailable here ({exc})")
     try:

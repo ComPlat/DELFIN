@@ -934,6 +934,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.agent.bash_jobs", "_IN_USE_NOTES"),
     ("delfin.agent.bash_jobs", "_LOCK_TIMEOUTS"),
     ("delfin.agent.mcp_client", "_PIN_NOTED"),
+    ("delfin.agent.notify", "_WITHHELD_WARNED"),
     ("delfin.agent.context_guard", "_NOTED"),
     ("delfin.agent.container_exec", "_ANNOUNCED"),
     ("delfin.agent.exchange", "_ANNOUNCED"),
