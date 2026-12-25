@@ -11,6 +11,7 @@ import py3Dmol
 import ipywidgets as widgets
 from IPython.display import clear_output
 
+from delfin.common.units import BOHR_TO_ANGSTROM
 from .input_processing import smiles_to_xyz, is_smiles
 from .molecule_viewer import (
     _harden_py3dmol, apply_molecule_view_style, coord_to_xyz)
@@ -76,7 +77,7 @@ def _xyz_to_coord(xyz_text, smiles_cache):
         smiles_cache.update(smiles=None, xyz=None, method=None)
         return raw, f'SMILES conversion error: {e}'
 
-    bohr = 1.8897259886
+    bohr = 1.0 / BOHR_TO_ANGSTROM  # the factor coord_to_xyz reads back with
     coord_lines = []
     for line in lines:
         parts = line.split()

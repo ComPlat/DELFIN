@@ -100,6 +100,7 @@ RETRY_NAMES = [
     "_MODEL_UNAVAILABLE_PHRASES",
     "_CONTEXT_LENGTH_HINTS",
     "_is_context_length_error",
+    "_env_count",
 ]
 
 
