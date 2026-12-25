@@ -10,8 +10,9 @@ answered ``finding 'f1' is missing failure, fix`` and wrote nothing, so
 a sound review started no wave.
 
 ``validate_record`` now maps title->failure and how->fix before the
-checks (the canonical key wins when both are present; the alias is
-dropped so the record on disk carries one spelling). These tests drive
+checks. An alias moves only when it fills an empty canonical half; when
+the canonical key is there it wins and the alias stays as written. The
+caller's finding dicts are not changed: the mapped record is returned. These tests drive
 ``cli.main`` -- the same entry ``review-record`` reaches -- and read the
 record the verb wrote, then compose the package brief from it, because
 the claim is that a {title, how} review reaches the member's brief.
@@ -82,10 +83,11 @@ def test_the_composed_brief_carries_the_mapped_halves(tmp_path):
 
 
 def test_the_canonical_key_wins_when_both_spellings_are_present(tmp_path):
-    """A finding carrying both halves keeps the canonical words.
+    """A finding carrying both halves keeps the canonical words, and the
+    title the reviewer wrote next to them is kept, not silently dropped.
 
-    The reviewer wrote it in both spellings; the record must not mix
-    them, and the alias must not overwrite a real failure/fix.
+    On main such a finding kept every key; the alias must neither
+    overwrite a real failure/fix nor cost the record its title.
     """
     rc, dst = _verb(tmp_path, [
         _finding(failure="canonical failure", fix="canonical fix",
@@ -94,7 +96,35 @@ def test_the_canonical_key_wins_when_both_spellings_are_present(tmp_path):
     f = json.loads(dst.read_text())["findings"][0]
     assert f["failure"] == "canonical failure"
     assert f["fix"] == "canonical fix"
-    assert "title" not in f and "how" not in f
+    assert f["title"] == "alias title" and f["how"] == "alias how"
+
+
+def test_a_stored_title_survives_the_next_review(tmp_path):
+    """write_record re-validates the stored findings when a later verdict
+    is appended; a {title, failure, fix} finding must come out of that
+    second pass with its title."""
+    first = _finding(title="short name", failure="it breaks", fix="mend it")
+    rc, dst = _verb(tmp_path, [first])
+    assert rc == 0
+    rec = json.loads(dst.read_text())
+    again = rework.validate_record(rec)
+    assert again["findings"][0]["title"] == "short name"
+    assert again["findings"][0]["failure"] == "it breaks"
+
+
+def test_validate_record_does_not_change_the_callers_findings():
+    """The mapping works on copies: the dicts the caller passed in are the
+    same after the call, and the returned record carries the mapped ones."""
+    finding = _finding(title="the tick never looks", how="key it on the record")
+    rec = {"pr": 7, "branch": "wave/t/a1", "verdicts": ["REWORK"],
+           "findings": [finding]}
+    before = json.loads(json.dumps(rec))
+    out = rework.validate_record(rec)
+    assert rec == before, "validate_record changed the caller's record"
+    got = out["findings"][0]
+    assert got["failure"] == "the tick never looks"
+    assert got["fix"] == "key it on the record"
+    assert "title" not in got and "how" not in got
 
 
 def test_a_blank_canonical_half_is_filled_by_the_alias(tmp_path):
