@@ -19,7 +19,8 @@ Rules enforced here (the operator's own swarm practice, made declarative):
 
 from __future__ import annotations
 
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -100,31 +101,67 @@ def load_spec(path: Path | str) -> dict[str, Any]:
 def _glob_conflicts(a: str, b: str) -> bool:
     """Do two owned globs overlap?
 
-    Segment-wise: two globs are disjoint only when a position exists
-    where BOTH patterns have a literal segment that differs -- then no
-    path can match both. Everywhere else the answer is conservatively
-    "conflict": glob segments (``*`` crosses ``/`` in fnmatch, so
-    ``delfin/dashboard/*.py`` covers ``delfin/dashboard/sw/spec.py``),
-    nested ``**``, and a pattern exhausted before the other. Over-flag
-    is safe here: two packages sharing a contested file race; a false
-    "disjoint" is the dangerous direction.
+    Segment-wise, in the write gate's reading of a glob
+    (``api_client._write_glob_regex``): a ``**`` segment stands for ZERO
+    or more whole segments (``dir/**`` also names ``dir`` itself, and
+    ``a/**/b`` names ``a/b``), every other segment for exactly one. Two
+    globs are disjoint only when no alignment of their segments exists in
+    which every aligned pair can name the same segment. Where that is not
+    decidable the answer is conservatively "conflict": two glob segments
+    always may meet, and a glob segment at the end of its pattern may
+    cross into the rest (``*`` crosses ``/`` in fnmatch, so
+    ``delfin/dashboard/*.py`` covers ``delfin/dashboard/sw/spec.py``).
+    Over-flag is safe here: two packages sharing a contested file race; a
+    false "disjoint" is the dangerous direction.
     """
     if a == b:
         return True
-    segs_a, segs_b = a.split("/"), b.split("/")
-    for i in range(min(len(segs_a), len(segs_b))):
-        sa, sb = segs_a[i], segs_b[i]
-        glob_a = any(m in sa for m in "*?[")
-        glob_b = any(m in sb for m in "*?[")
-        if not glob_a and not glob_b and sa != sb:
-            return False  # a literal segment differs: disjoint
-    # No separating literal segment: the shorter pattern's last segment
-    # decides -- a glob there can cross into the rest, a literal one
-    # cannot (the path would have to end there).
-    shorter = segs_a if len(segs_a) <= len(segs_b) else segs_b
-    last = shorter[-1]
-    return bool(last) and any(m in last for m in "*?[") or \
-        len(segs_a) == len(segs_b)
+    return _segments_meet(tuple(a.split("/")), tuple(b.split("/")))
+
+
+def _deep(seg: str) -> bool:
+    """A segment that can stand for any number of segments, none included:
+    ``**`` itself, and conservatively any segment containing it (the gate
+    reads a bare ``**`` as ``.*``, which crosses ``/``)."""
+    return "**" in seg
+
+
+def _is_glob(seg: str) -> bool:
+    return any(m in seg for m in "*?[")
+
+
+def _segment_pair_meets(x: str, y: str) -> bool:
+    """Can one path segment match both ``x`` and ``y``?"""
+    gx, gy = _is_glob(x), _is_glob(y)
+    if not gx and not gy:
+        return x == y
+    if gx and gy:
+        return True
+    lit, pat = (y, x) if gx else (x, y)
+    return fnmatchcase(lit, pat) or lit == pat
+
+
+@lru_cache(maxsize=4096)
+def _segments_meet(sa: tuple[str, ...], sb: tuple[str, ...]) -> bool:
+    if not sa and not sb:
+        return True
+    if sa and _deep(sa[0]):
+        return _segments_meet(sa[1:], sb) or \
+            (bool(sb) and _segments_meet(sa, sb[1:]))
+    if sb and _deep(sb[0]):
+        return _segments_meet(sa, sb[1:]) or \
+            (bool(sa) and _segments_meet(sa[1:], sb))
+    if not sa or not sb:
+        return False  # one pattern ends where the other needs a segment
+    # A glob as a pattern's LAST segment may cross into the other's rest.
+    for last, rest in ((sa, sb), (sb, sa)):
+        if len(last) == 1 and _is_glob(last[0]) and len(rest) > 1:
+            if any(_is_glob(seg) for seg in rest):
+                return True
+            return fnmatchcase("/".join(rest), last[0])
+    if not _segment_pair_meets(sa[0], sb[0]):
+        return False  # a segment no path can match on both sides
+    return _segments_meet(sa[1:], sb[1:])
 
 
 def _check_protected(glob: str, pkg: str) -> None:
@@ -242,14 +279,14 @@ def validate_spec(spec: dict[str, Any]) -> None:
                     f"(valid: {sorted(VALID_ROLES)})")
         n_members += len(roles)
 
-    seen: dict[str, str] = {}
-    for name, glob in scopes:
-        for other_name, other in seen.items():
+    # Every glob against every earlier glob of another package: a
+    # package's scope is all of its globs, not its last one.
+    for i, (name, glob) in enumerate(scopes):
+        for other_name, other in scopes[:i]:
             if other_name != name and _glob_conflicts(glob, other):
                 raise SpecError(
                     f"write scopes overlap: package '{other_name}' ({other}) "
                     f"and package '{name}' ({glob})")
-        seen[name] = glob
 
     if n_members > max_sessions:
         raise SpecError(
