@@ -30,11 +30,11 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import shutil
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from . import mcp_launch_options as O
+from . import mcp_project_config
 
 #: Exact version: semver (optionally with prerelease/build), a PEP 440
 #: release, or a bare four-part number. No comparators, wildcards or
@@ -134,8 +134,11 @@ def package_ref(command: str, args: list[str], env: Any = None, *,
     (the program is resolved on it, as the spawn resolves it); ``cwd``
     the directory it starts in, whose project config files are read.
     """
-    return _launch(str(command or ""), [str(a) for a in (args or [])],
-                   _Ctx(_written_env(env), path=path, cwd=cwd))
+    command = str(command or "")
+    words = [str(a) for a in (args or [])]
+    return (_batch_refusal(command, words, path)
+            or _launch(command, words,
+                       _Ctx(_written_env(env), path=path, cwd=cwd)))
 
 
 def _written_env(env: Any) -> dict[str, str]:
@@ -158,13 +161,52 @@ def _base(word: str) -> str:
     return {"npx-cli": "npx", "npm-cli": "npm"}.get(name, name)
 
 
+#: Windows lookup rules (PATHEXT); a module flag so a test can set it.
+_WINDOWS = os.name == "nt"
+#: Characters cmd.exe acts on in a batch file's command line; Python's
+#: argument quoting does not escape them for cmd.
+_BATCH_META = frozenset('&|<>^%!"()')
+
+
 def resolve_program(word: str, path: Optional[str] = None) -> str:
-    """The file ``word`` runs as when spawned on ``path`` ("" if none):
-    the one lookup the check and the spawn share."""
-    try:
-        return shutil.which(word, path=path) or ""
-    except (OSError, ValueError):  # an unresolvable name runs nothing
-        return ""
+    """The absolute file ``word`` runs as when spawned on ``path`` ("" if
+    none): the one lookup the check and the spawn share. Only the PATH
+    entries, in order: never the current directory first, as Windows'
+    own search (and ``shutil.which`` there) puts it."""
+    if path is None:
+        path = os.environ.get("PATH", os.defpath)
+    names = [word]
+    if _WINDOWS:
+        exts = [e for e in os.environ.get(
+            "PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        if not any(word.lower().endswith(e.lower()) for e in exts):
+            names = [word + e for e in exts]
+    for folder in str(path).split(os.pathsep):
+        for name in names:
+            cand = os.path.join(folder, name)
+            try:
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return os.path.abspath(cand)
+            except (OSError, ValueError):  # an unusable entry holds nothing
+                continue
+    return ""
+
+
+def _batch_refusal(command: str, args: list[str],
+                   path: Optional[str]) -> Optional[PackageRef]:
+    """A ``.cmd``/``.bat`` program runs through cmd.exe, which acts on
+    ``& | < > ^ % ! " ( )`` in any argument: such a line is unresolved."""
+    program = command
+    if not re.search(r"[/\\]", command):
+        program = resolve_program(command, path) or command
+    if not program.lower().rstrip(". ").endswith((".cmd", ".bat")):
+        return None
+    if not any(ch in _BATCH_META for arg in args for ch in arg):
+        return None
+    base = _base(program)
+    return _unresolved("?" if "=" in base else base,
+                       "a batch file's arguments pass through cmd.exe, "
+                       "and one holds a character cmd acts on")
 
 
 def _program(word: str, path: Optional[str] = None) -> str:
@@ -271,73 +313,18 @@ def _with_place(ref: Optional[PackageRef], base: str, seen: set,
     if seen & _CACHE_FLAGS and seen & _OFFLINE_FLAGS:
         return _unresolved(base, "an offline run from a given cache serves "
                                  "bytes the registry did not")
-    found = _project_config(base, ctx.cwd)
-    if found:
-        return _unresolved(base, f"the project config {found[0]} sets "
-                                 f"'{found[1]}', which changes where the "
-                                 "runner fetches from")
-    return ref
+    why = mcp_project_config.finding(_FAMILY.get(base, ""), ctx.cwd,
+                                     uv_project=_UV_PROJECT in seen)
+    return _unresolved(base, why) if why else ref
 
 
-#: Project config files each runner family reads from its working
-#: directory and its parents, and the keys that move a fetch there.
-_NPMRC = (".npmrc", re.compile(
-    r"^\s*(registry|@[^:=\s]+:registry|ca|cafile|cert|key|proxy|https-proxy|"
-    r"noproxy|strict-ssl|userconfig|globalconfig|replace-registry-host|"
-    r"script-shell|node-options)\s*=", re.IGNORECASE | re.MULTILINE))
-_UV_KEYS = (r"^\s*(index|index-url|extra-index-url|find-links|default-index|"
-            r"allow-insecure-host|no-index|python-install-mirror|"
-            r"pypy-install-mirror|index-strategy)\s*=|"
-            r"^\s*\[\[(tool\.uv\.)?index\]\]")
-_PROJECT_FILES = {
-    "npm": (_NPMRC,),
-    "yarn": ((".yarnrc.yml", re.compile(
-        r"^\s*(npmRegistryServer|npmScopes|httpProxy|httpsProxy|caFilePath|"
-        r"enableStrictSsl|unsafeHttpWhitelist|npmPublishRegistry)\s*:",
-        re.MULTILINE)),
-             (".yarnrc", re.compile(r"^\s*\"?registry", re.MULTILINE)),
-             _NPMRC),
-    "bun": (("bunfig.toml", re.compile(
-        r"^\s*(registry|cafile|ca)\s*=|^\s*\[install\.(scopes|registry)",
-        re.MULTILINE)), _NPMRC),
-    "uv": (("uv.toml", re.compile(_UV_KEYS, re.MULTILINE)),
-           ("pyproject.toml", re.compile(_UV_KEYS, re.MULTILINE))),
-}
+#: Which project config files a runner reads (``mcp_project_config``).
 _FAMILY = {"npx": "npm", "pnpx": "npm", "npm": "npm", "pnpm": "npm",
            "yarn": "yarn", "bunx": "bun", "bun": "bun", "uvx": "uv",
            "uv": "uv"}
-
-
-def _project_config(base: str, cwd: Optional[str]):
-    """``(file, key)`` of the first project config file in ``cwd`` or a
-    parent that moves this runner's fetch, or None. The home directory
-    and above are the person's own config and are not read."""
-    files = _PROJECT_FILES.get(_FAMILY.get(base, ""), ())
-    if not cwd or not files:
-        return None
-    here = os.path.abspath(cwd)
-    home = os.path.abspath(os.path.expanduser("~"))
-    while True:
-        if here == home:
-            return None
-        for name, keys in files:
-            hit = _config_key(os.path.join(here, name), keys)
-            if hit:
-                return os.path.join(here, name), hit
-        parent = os.path.dirname(here)
-        if parent == here:
-            return None
-        here = parent
-
-
-def _config_key(path: str, keys) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read(262144)
-    except OSError:  # absent or unreadable: the runner reads nothing there
-        return ""
-    m = keys.search(text)
-    return (m.group(1) or m.group(0).strip()) if m else ""
+#: Marks a ``uv run`` launch in ``seen``: uv's tool commands read no
+#: project config, ``uv run`` does.
+_UV_PROJECT = ":uv-run"
 
 
 # ---------------------------------------------------------------------------
@@ -645,6 +632,8 @@ def _uv_ref(base: str, tokens: list[str],
     if [w.lower() for w in rest[:2]] == ["tool", "run"]:
         return _table_runner(base, "PyPI", rest[2:], _UV_TOOL, seen=seen)
     if rest[:1] == ["run"]:
+        if seen is not None:
+            seen.add(_UV_PROJECT)
         got = _scan(base, rest[1:], **_UV_RUN, seen=seen)
         if isinstance(got, PackageRef):
             return got

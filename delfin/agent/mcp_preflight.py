@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import hmac
 import json
 import os
 import time
@@ -701,6 +702,23 @@ def _recorded_line(server: Any, package: Optional[PackageRef]) -> str:
             f"{package.coords if package else 'no package'})")
 
 
+def _line_mac(server: Any) -> str:
+    """A keyed digest of the whole launch line (HMAC under the account's
+    derived key), so a later reader can tell whether the line that ran
+    is the one configured now without the record disclosing it; "" when
+    this process holds no key (no key is created for it)."""
+    try:
+        from . import trust_store
+        key = trust_store.derived_key("mcp_preflight_line", create=False)
+    except Exception:  # best-effort: the record is written without the digest
+        return ""
+    if key is None:
+        return ""
+    line = json.dumps([str(getattr(server, "command", "")),
+                       *map(str, getattr(server, "args", None) or [])])
+    return hmac.new(key, line.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _record(server: Any, package: Optional[PackageRef],
             verdict: Preflight) -> None:
     """One audit line + one security event for a verdict that was not a
@@ -720,7 +738,8 @@ def _record(server: Any, package: Optional[PackageRef],
         extra={"mcp_server": str(getattr(server, "name", "")),
                "kind": kind,
                "advisory_ids": list(verdict.advisory_ids),
-               "package": coords}))
+               "package": coords,
+               "line_mac": _line_mac(server)}))
     security_events.record_once(
         ("mcp_preflight", decision, kind, coords),
         ("mcp_preflight" if not verdict.allow else "mcp_preflight_" + kind),

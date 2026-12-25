@@ -702,7 +702,7 @@ class MCPServer:
                         self.name)
                 else:
                     argv = mcp_isolation.bwrap_argv(
-                        self.command, self.args, self.isolation)
+                        program, self.args, self.isolation)
             try:
                 # stderr is PIPED, not discarded. It used to be DEVNULL,
                 # which threw away the only account a dying server ever
