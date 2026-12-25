@@ -327,7 +327,7 @@ def reaches_into(tree, path: str, gates) -> list[str]:
     attr_alias: dict = {}
 
     def touches(dotted) -> bool:
-        return bool(dotted) and any(dotted == g or dotted.startswith((g + ".", g + "["))
+        return bool(dotted) and any(dotted == g or dotted.startswith(g + ".")
                                     for g in gates)
 
     def visit(scope, inherited: dict, emit: bool) -> None:
