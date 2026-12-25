@@ -144,6 +144,22 @@ def test_coord_to_xyz_converts_with_the_codata_bohr_radius():
     assert float(h[1]) == round(100.0 * units.BOHR_TO_ANGSTROM, 6)
 
 
+def test_coord_to_xyz_does_not_take_an_older_codata_bohr_radius():
+    """A 100-bohr axis separates the 1986 value (0.529177249) but not
+    ORCA's printed 1998 value (0.5291772083): 100 x 2.6e-9 A sits below
+    the 6th decimal. A 1000-bohr axis prints 529.177211 with CODATA 2018
+    and 529.177208 with the 1998 value, so a fork back to either fails
+    here. The 2014 value (0.52917721067) differs by 4.4e-10 relative and
+    prints the same digits at any plausible coordinate; that one is held
+    by the identity pins and the literal scan, not by printed output.
+    """
+    from delfin.dashboard.molecule_viewer import coord_to_xyz
+
+    xyz = coord_to_xyz("$coord\n 1000.0 0.0 0.0 h\n$end\n")
+    x = xyz.splitlines()[2].split()[1]
+    assert x == f"{1000.0 * CODATA_BOHR_ANGSTROM:.6f}" == "529.177211", xyz
+
+
 def test_coord_to_xyz_still_loads_and_runs_by_path_with_no_package():
     """The routed import must not break the by-path loader invariant
     (tests/test_molecule_viewer_loads_without_a_package.py): the call-time
