@@ -509,7 +509,6 @@ def _child_environment(binary: str, cores: Any) -> Dict[str, str]:
         for key, value in OMPI_ENVIRONMENT.items():
             room.setdefault(key, value)
     from delfin.common.paths import search_path
-
     room['PATH'] = search_path(*ahead, inherited=room.get('PATH'))
     return room
 

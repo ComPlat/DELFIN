@@ -1631,11 +1631,8 @@ def get_registry(workspace: Path | None = None) -> MCPRegistry:
 
 
 def reset_registry(workspace: Path | None = None) -> None:
-    """Stop and clear registries — one workspace's, or all of them.
-
-    Used by ``/mcp reload`` and by tests. Shutdown happens after the lock
-    is released: it terminates subprocesses and waits on them, which is
-    not work to hold a lock across.
+    """Stop and clear registries — one workspace's, or all of them — for
+    ``/mcp reload`` and tests (``stop_registries`` does the stopping).
 
     A reload also drops this process's pin decisions (answers, in-memory
     pins, withheld tools, one-per-process notes): they are verdicts about
@@ -1643,11 +1640,8 @@ def reset_registry(workspace: Path | None = None) -> None:
     discovered again, so a changed description is re-checked against the
     person instead of being answered from a stale in-memory verdict."""
     forget_pin_decisions()
-    if workspace is None:
-        stop_registries(lambda key: True)
-    else:
-        wanted = registry_key(workspace)
-        stop_registries(lambda key: key == wanted)
+    wanted = None if workspace is None else registry_key(workspace)
+    stop_registries(lambda key: wanted is None or key == wanted)
 
 
 def registry_keys() -> frozenset:
@@ -1657,18 +1651,10 @@ def registry_keys() -> frozenset:
 
 
 def stop_registries(select) -> int:
-    """Remove and stop every registry whose key ``select(key)`` accepts.
-
-    The one place registries are taken down: ``reset_registry`` uses it for
-    one workspace or all, the test harness for the registries a test
-    created (keys not in an earlier ``registry_keys()``). Removed under the
-    lock, stopped after it: stopping terminates subprocesses and waits on
-    them. Returns how many were stopped; a server that fails to stop is
-    skipped.
-    """
+    """The one take-down: remove each registry whose key ``select`` accepts
+    under the lock, stop it after (that waits on children); count them."""
     with _REGISTRY_LOCK:
-        keys = [key for key in _REGISTRIES if select(key)]
-        stopping = [_REGISTRIES.pop(key) for key in keys]
+        stopping = [_REGISTRIES.pop(k) for k in list(_REGISTRIES) if select(k)]
     for registry in stopping:
         try:
             registry.shutdown()
