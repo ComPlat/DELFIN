@@ -2653,32 +2653,15 @@ PATCH_COVERAGE_TIMEOUT = 3600
 #: of which the tail is the wave's shared delivery rules.
 MAX_REVIEW_BRIEF = 12_000
 
-#: Which family serves a model id. Independence has to be mechanical, so this
-#: is a lookup and not a guess: an id that is NOT here has an unknown family,
-#: and then every reviewer is refused, because a reviewer cannot be shown to
-#: differ from an author nobody can name.
-#: The blablador ids are server-side aliases; what each points at is recorded
-#: in delfin/agent/model_capabilities.py beside the measurement that ranked
-#: them (alias-code -> Qwen3.8-27B, alias-huge -> MiMo-V2.6-Pro,
-#: alias-fast -> GPT-OSS-120b, alias-large -> Qwen3.8-Flash).
-MODEL_FAMILY: dict[str, str] = {
-    "kit.glm-5.3-flash": "glm",
-    "kit.glm-5.3": "glm",
-    "kit.deepseek-v4-flash": "deepseek",
-    "kit.mistral-small-4-119b-a8b": "mistral",
-    "deepseek-v4.1-flash-at-hzdr": "deepseek",
-    "alias-code": "qwen",
-    "alias-large": "qwen",
-    "alias-qwen3.8-flash-next": "qwen",
-    "alias-huge": "mimo",
-    "alias-mimo-v2.6-pro": "mimo",
-    "alias-fast": "gpt-oss",
-    "alias-glm-5.3-flash": "glm",
-    "alias-kimi-k3-1m": "kimi",
-    "alias-muse-spark": "muse",
-    "alias-deepseek-v41-flash-booster": "deepseek",
-    "alias-mistral-large": "mistral",
-}
+#: Which family serves a model id. The ONE table lives in
+#: delfin/agent/model_families.py (moved 2026-12-24 so the classifier gate
+#: and this gate read the same mapping -- see that module's docstring for the
+#: measured alias collapse). This is a binding, not a copy: monkeypatching
+#: ``land.MODEL_FAMILY`` replaces only THIS module's name, which is what the
+#: review-gate tests rely on. Independence stays mechanical: an id NOT in the
+#: table has an unknown family, and then every reviewer is refused, because a
+#: reviewer cannot be shown to differ from an author nobody can name.
+from ..model_families import MODEL_FAMILY
 
 REVIEW_SYSTEM = """\
 You review one pull request written by another coding agent, independently.

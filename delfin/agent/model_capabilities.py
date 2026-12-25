@@ -479,16 +479,10 @@ _STATIC_PREFIX: tuple[tuple[str, dict[str, Any]], ...] = (
 # family name. The KIT gateway lists kit.*, azure.* AND google.* ids, so all
 # three must be stripped before family matching — otherwise a served id
 # silently falls through to the heuristic default and mis-gates tools.
-_PROVIDER_PREFIXES = ("kit.", "azure.", "google.")
-
-
-def _base_name(model: str) -> str:
-    """``model`` with a known gateway prefix removed (case-insensitive)."""
-    low = (model or "").lower()
-    for p in _PROVIDER_PREFIXES:
-        if low.startswith(p):
-            return model[len(p):]
-    return model
+# The ONE definition lives in delfin/agent/model_families.py (moved 2026-12-24
+# so the landing review gate and this gate read the same table); these are
+# bindings, not a second copy.
+from delfin.agent.model_families import _base_name
 
 
 def _static_spec(model: str) -> dict[str, Any] | None:
@@ -1233,21 +1227,19 @@ _CLASSIFIER_MODELS = (
 def model_family(model: str) -> str:
     """Vendor family of a served model id (lower-case).
 
-    ``kit.deepseek-v4-flash`` -> ``deepseek``, ``kit.glm-5.3-flash`` -> ``glm``,
-    ``kit.mistral-small-4-119b-a8b`` -> ``mistral``. Strips a known gateway
-    prefix (kit./azure./google.), then the leading alphabetic run. An
-    unrecognised vendor still returns its first token, so "different family"
-    stays a sane comparison.
+    ``kit.deepseek-v4-flash`` -> ``deepseek``, ``alias-glm-5.3-flash`` ->
+    ``glm``, ``alias-fast`` -> ``gpt-oss``. The curated table in
+    :mod:`delfin.agent.model_families` answers first -- the alias ids are
+    server-side names whose spelling says nothing about what serves them
+    (measured 2026-12-18/19: before the table every ``alias-*`` collapsed
+    to the family ``alias``, so the classifier gate could not tell two
+    vendors apart and refused independent judges it should have accepted).
+    An id the table has never seen falls back to the old heuristic: strip
+    a known gateway prefix, then the leading alphabetic run, so a new
+    vendor still returns a sane first token.
     """
-    base = ((model or "").strip() or "").lower()
-    if not base:
-        return ""
-    base = _base_name(model).lower()
-    for p in ("alias.", "standard-"):
-        if base.startswith(p):
-            base = base[len(p):]
-    m = _re.match(r"[a-z]+", base)
-    return m.group(0) if m else ""
+    from delfin.agent.model_families import family_of
+    return family_of(model)
 
 
 def _served_chat_kit_local(served: set) -> list:

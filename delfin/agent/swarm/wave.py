@@ -1711,6 +1711,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     st = load_state(run)
     out = {"run": run, "started": started,
            "waiting": [t["id"] for t in tasks if t["id"] not in st["agents"]]}
+    out["roster_gaps"] = _roster.self_check(run, tasks, listed)  # 2026-12-19
     if record_harness:
         out["harness"] = record_harness
     return out
@@ -2169,6 +2170,7 @@ def status(run: str) -> dict:
     from . import weakness  # lazy: weakness imports this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
+            "roster_gaps": (st.get("roster_gap") or {}),
             "rework_close_recommended": _rework_close_rows(),
             "weakness_open": weakness.open_count_for_status(),
             "model_holds": _model_holds_for_status(),
