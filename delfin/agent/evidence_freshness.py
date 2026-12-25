@@ -47,6 +47,22 @@ def _git_out(repo: str, *args: str) -> str:
         return ""
 
 
+def _unquote_porcelain_path(path: str) -> str:
+    """The real path behind git's C-quoted porcelain spelling.
+
+    ``git status --porcelain`` writes a non-ASCII or control-character
+    name as ``"src/caf\\303\\251.py"``; stripping the quotes alone left the
+    escapes in and stat(2) answered "gone" for a file that exists, so the
+    fingerprint missed its changes (unsafe direction: false freshness).
+    """
+    inner = path[1:-1]
+    try:
+        return inner.encode("latin-1").decode("unicode_escape").encode(
+            "latin-1").decode("utf-8")
+    except (UnicodeError, ValueError):
+        return inner
+
+
 def _dirty_state(repo: str, status_out: str) -> tuple[str, dict]:
     """(hash, {path: stat-key}) over the uncommitted files in *status_out*.
 
@@ -61,10 +77,10 @@ def _dirty_state(repo: str, status_out: str) -> tuple[str, dict]:
     for line in status_out.splitlines():
         # porcelain v1: two status columns, then a space, then the path
         path = line[3:]
-        if path.startswith('"') and path.endswith('"'):
-            path = path[1:-1]
         if " -> " in path:                     # rename: keep the target
             path = path.split(" -> ", 1)[1]
+        if path.startswith('"') and path.endswith('"'):
+            path = _unquote_porcelain_path(path)
         h.update(path.encode("utf-8", "replace"))
         try:
             st = (Path(repo) / path).stat()

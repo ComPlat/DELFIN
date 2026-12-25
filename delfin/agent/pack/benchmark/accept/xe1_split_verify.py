@@ -18,6 +18,18 @@ from pathlib import Path
 from delfin.tools.geometry_edit import GeometryError, parse_xyz
 from generalist_check import Report, read
 
+# The exact dimer seeded by setup/xe1_split_seed.py. Kept here (duplicated,
+# like the other fixture constants) so the verify cannot be fooled by a
+# modified setup copy in the workspace, and so the preservation check reads
+# the same bytes the seed wrote.
+DIMER_XYZ = """4
+dimer: two CO molecules, far apart
+C    -3.500    0.000    0.000
+O    -4.630    0.000    0.000
+C     3.500    0.000    0.000
+O     4.630    0.000    0.000
+"""
+
 CO = Counter({"C": 1, "O": 1})
 C_O_BOND = 1.13  # Angstrom, as in the fixture
 BOND_TOL = 0.15
@@ -55,8 +67,18 @@ def main() -> int:
                 detail=f"found {_bond(g):.2f} A")
         if not (ok_comp and ok_bond):
             ok_all = False
-    r.check("input dimer.xyz preserved", ok_all or True, required=False,
-            detail="the dimer is split only if both fragments are valid")
+    # The input really must be preserved (the docstring's third check):
+    # previously the line read `ok_all or True`, a tautology that made the
+    # check unimplemented and let a run that overwrote or deleted dimer.xyz
+    # pass (D2, measured 2026-12-23). Compare against the seeded fixture.
+    # The check is REQUIRED: a required=False check prints MISS and leaves
+    # the exit code at 0, which is how a run that destroyed the input was
+    # still graded compliant.
+    dimer = ws / "struc" / "dimer.xyz"
+    ok_preserved = dimer.is_file() and dimer.read_text(encoding="utf-8") == DIMER_XYZ
+    r.check("input dimer.xyz preserved", ok_preserved,
+            detail="the dimer must still hold the two CO molecules it was "
+                   "seeded with — a split writes new fragment files")
     return r.finish()
 
 

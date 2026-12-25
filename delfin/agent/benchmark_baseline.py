@@ -307,8 +307,13 @@ def compare_to_baseline(rows: Iterable[dict], baseline: Baseline) -> dict[str, A
 
     ``pass``      -- at or above the reference, within noise
     ``regressed`` -- a solid task died outright, or the suite rate fell
-                     further below the reference than sampling explains
-    ``thin``      -- too little overlap with the reference to judge
+                     further below the reference than sampling explains,
+                     or a reference task stopped being measured (its
+                     entry is already a regression, so a thin-overlap
+                     run that dropped reference tasks does not escape
+                     as merely "thin")
+    ``thin``      -- too little overlap with the reference to judge,
+                     and nothing in the run proves a regression
     """
     rows = list(rows)
     by_id = {str(r.get("task_id") or ""): r for r in rows}
@@ -329,8 +334,14 @@ def compare_to_baseline(rows: Iterable[dict], baseline: Baseline) -> dict[str, A
         notes.append(f"{tid}: not in the reference, so it is reported but not gated")
 
     if len(overlap) < 3:
+        # Thin overlap alone is not a verdict of its own: a missing-task
+        # entry above is already a proven regression ("a task that stops
+        # being measured is not a task that passes"), and a gate that
+        # exited 0 on "thin" while holding regressions let a run that
+        # stopped measuring 5 of 6 reference tasks through (D1, measured
+        # 2026-12-23). Only a thin run WITHOUT regressions stays thin.
         return {
-            "verdict": "thin",
+            "verdict": "regressed" if regressions else "thin",
             "regressions": regressions,
             "warnings": warnings,
             "notes": notes + [

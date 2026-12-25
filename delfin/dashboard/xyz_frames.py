@@ -10,6 +10,12 @@ def parse_xyz_frames(content):
     lines = content.strip().split('\n')
     i = 0
     while i < len(lines):
+        if not lines[i].strip():
+            # A blank line between frames is a legal separator (CREST/GOAT
+            # and relaxed-scan files carry one); skipping it keeps the next
+            # frame's atom count from aborting the parse.
+            i += 1
+            continue
         try:
             n_atoms = int(lines[i].strip())
         except (ValueError, IndexError):
