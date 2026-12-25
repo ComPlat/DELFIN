@@ -20,12 +20,14 @@ DELFIN uses one spelling, and a host that still carries 2.x keeps working:
   runs ORCA 6.1.1, so :func:`output_reader` switches OPI's gate off and
   keeps the 6.1.1 floor of OPI 2 itself (the same floor
   :mod:`delfin.orca_read` applies before it asks OPI);
-* OPI 3's energy, thermochemistry, charge, multiplicity and structure
-  getters fall back to the ``.out`` text when the property JSON lacks the
-  value (``fallback=True`` by default). Where OPI is DELFIN's second
-  witness next to its own text parsers, a value copied from the same text
-  would confirm nothing, so :func:`json_only` asks for the JSON alone, the
-  only source OPI 2 had.
+* OPI 3's energy, thermochemistry, charge, multiplicity, gradient and
+  structure getters fall back to the ``.out`` text when the property JSON
+  lacks the value (``fallback=True`` by default). OPI 2 read the JSON
+  alone and answered ``None``. DELFIN keeps that: a value OPI copies from
+  the text would "confirm" DELFIN's own text parsers with the same text,
+  and an adapter would report a number the structured output does not
+  carry. :func:`output_reader` hands out an ``Output`` whose getters read
+  the JSON only.
 
 Both versions render a keyword the same way: ``str(kw)`` is the keyword in
 lower case, which is what the ``.inp`` carries.
@@ -33,6 +35,8 @@ lower case, which is what the ``.inp`` carries.
 
 from __future__ import annotations
 
+import functools
+import inspect
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -91,36 +95,38 @@ def neb_keywords() -> type:
     return Neb
 
 
-def output_reader(base_name: str, work_dir: Path | str) -> Any:
-    """An unparsed OPI ``Output`` for ``<work_dir>/<base_name>``.
+def output_reader(base_name: str, work_dir: Path | str, *,
+                  min_version: tuple | None = MIN_ORCA_VERSION) -> Any:
+    """An unparsed OPI ``Output`` for ``<work_dir>/<base_name>``, strict.
 
     Raises ``RuntimeError`` when the ``.out`` header names an ORCA older
-    than :data:`MIN_ORCA_VERSION`, as OPI 2's own check did; an output with
-    no readable header is handed over (OPI 2 only warned there).
+    than *min_version* (default :data:`MIN_ORCA_VERSION`, OPI 2's own
+    check; ``None`` reads any version); an output with no readable header
+    is handed over (OPI 2 only warned there). Every getter that takes
+    ``fallback`` is bound to ``fallback=False``.
     """
     from opi.output.core import Output
 
-    from delfin.orca_read import _head_text, _out_header_version
-
     work_dir = Path(work_dir)
-    version = _out_header_version(_head_text(work_dir / f"{base_name}.out"))
-    if version is not None and version < MIN_ORCA_VERSION:
-        raise RuntimeError(
-            "Calculation was run with unsupported ORCA version: "
-            + ".".join(map(str, version)))
-    return Output(basename=base_name, working_dir=work_dir, version_check=False)
+    if min_version is not None:
+        from delfin.orca_read import _head_text, _out_header_version
+
+        version = _out_header_version(_head_text(work_dir / f"{base_name}.out"))
+        if version is not None and version < tuple(min_version):
+            raise RuntimeError(
+                "Calculation was run with unsupported ORCA version: "
+                + ".".join(map(str, version)))
+    out = Output(basename=base_name, working_dir=work_dir, version_check=False)
+    for name in _fallback_getters(Output):
+        setattr(out, name, functools.partial(getattr(out, name), fallback=False))
+    return out
 
 
-def json_only(getter: Any) -> Any:
-    """Call an OPI ``Output`` getter so that it reads the property JSON only.
-
-    OPI 3 getters with a ``.out`` fallback take ``fallback=False``; OPI 2
-    getters have no fallback and no such argument.
-    """
-    import inspect
-
-    try:
-        takes_fallback = "fallback" in inspect.signature(getter).parameters
-    except (TypeError, ValueError):
-        takes_fallback = False
-    return getter(fallback=False) if takes_fallback else getter()
+@functools.lru_cache(maxsize=None)
+def _fallback_getters(output_cls: type) -> tuple[str, ...]:
+    """Names of the ``Output`` getters that take ``fallback`` (none in OPI 2)."""
+    names = []
+    for name, member in inspect.getmembers(output_cls, inspect.isfunction):
+        if name.startswith("get_") and "fallback" in inspect.signature(member).parameters:
+            names.append(name)
+    return tuple(names)

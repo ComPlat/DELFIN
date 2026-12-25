@@ -271,20 +271,18 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     why ``read_gbw_json=False`` removes nothing the property half asks for.
     Measured 2026-11-26.
     """
-    from opi.output.core import Output
-
-    from delfin.opi_compat import json_only
+    from delfin.opi_compat import output_reader
 
     result: dict = {}
     try:
-        out = Output(base_name, working_dir=work_dir, version_check=False)
+        out = output_reader(base_name, work_dir)
         out.parse(read_gbw_json=False)
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
     def get(getter_name, kind=float):
         try:
-            v = json_only(getattr(out, getter_name))
+            v = getattr(out, getter_name)()
         except Exception:
             return None
         return None if v is None else kind(v)
@@ -302,7 +300,7 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
 
     result["geometry"] = None
     try:
-        structure = json_only(out.get_structure)
+        structure = out.get_structure()
         if structure is not None and structure.atoms:
             result["geometry"] = [
                 (a.element, float(a.coordinates.x), float(a.coordinates.y),

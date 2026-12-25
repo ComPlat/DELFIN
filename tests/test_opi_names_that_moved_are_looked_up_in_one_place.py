@@ -4,7 +4,7 @@ Keyword groups in OPI 3 inherit their keywords from subgroups, so a lookup
 that reads only the group's own ``vars()`` misses ``TIGHTSCF``; OPI 3
 refuses every ORCA 6.1.1 output unless its check is off, and DELFIN keeps
 OPI 2's 6.1.1 floor itself; OPI 3 getters fall back to the ``.out`` text,
-which DELFIN's second witness must not use.
+which DELFIN's readers must not use.
 """
 
 from __future__ import annotations
@@ -58,18 +58,29 @@ def test_an_orca_611_output_is_read_and_an_older_one_refused(tmp_path):
         opi_compat.output_reader("synth_h2o", work)
 
 
-def test_json_only_switches_the_text_fallback_off():
-    seen = {}
+def test_the_reader_never_takes_a_value_from_the_out_text(tmp_path):
+    """Without the property JSON, OPI 3's own getter would read the final
+    energy from the .out; DELFIN's reader answers None, as OPI 2 did."""
+    pytest.importorskip("opi")
+    from opi.output.core import Output
 
-    def opi3_getter(*, index=-1, fallback=True):
-        seen["fallback"] = fallback
-        return 1.0
-
-    def opi2_getter():
-        return 2.0
-
-    assert opi_compat.json_only(opi3_getter) == 1.0 and seen["fallback"] is False
-    assert opi_compat.json_only(opi2_getter) == 2.0
+    work = tmp_path / "synth_h2o"
+    shutil.copytree(SYN, work)
+    (work / "synth_h2o.property.json").unlink()
+    if not opi_compat._fallback_getters(Output):
+        pytest.skip("this OPI has no .out fallback")
+    loose = Output(basename="synth_h2o", working_dir=work, version_check=False)
+    loose.parse(read_prop_json=False, read_gbw_json=False)
+    assert loose.get_final_energy() is not None  # OPI 3's text fallback
+    strict = opi_compat.output_reader("synth_h2o", work)
+    strict.parse(read_prop_json=False, read_gbw_json=False)
+    for getter in ("get_final_energy", "get_free_energy", "get_structure", "get_charge"):
+        assert getter in opi_compat._fallback_getters(Output)
+        try:
+            value = getattr(strict, getter)()
+        except Exception:  # OPI 3: nothing parsed and no fallback allowed
+            value = None
+        assert value is None, getter
 
 
 def test_no_s2_reads_as_no_deviation_in_both_shapes():

@@ -302,13 +302,21 @@ def read_orca_output(work_dir: Path, base_name: str) -> OrcaSpResult:
         except Exception:
             logger.debug("OPI property read failed for %s", work_dir, exc_info=True)
         try:
-            result.hl_gap_eV = out.get_hl_gap()
             homo = out.get_homo()
             lumo = out.get_lumo()
             if homo is not None:
                 result.homo_energy_eh = homo.orbitalenergy
             if lumo is not None:
                 result.lumo_energy_eh = lumo.orbitalenergy
+            # The gap from the two orbitals above, in DELFIN's own unit:
+            # OPI 2's get_hl_gap() is this difference times its 27.2107 eV/Eh,
+            # OPI 3's a tuple per spin channel times 27.2113834 eV/Eh.
+            if (result.homo_energy_eh is not None
+                    and result.lumo_energy_eh is not None):
+                from delfin.common.units import HARTREE_TO_EV
+
+                result.hl_gap_eV = (
+                    (result.lumo_energy_eh - result.homo_energy_eh) * HARTREE_TO_EV)
         except Exception:
             logger.debug("OPI orbital read failed for %s", work_dir, exc_info=True)
     else:
