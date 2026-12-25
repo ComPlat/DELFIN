@@ -104,7 +104,7 @@ clone-size	92	delfin/occupier.py::_first_coordination_sphere_indices|delfin/occu
 clone-size	90	delfin/occupier.py::_parse_xyz_atoms_with_indices|delfin/occupier.py::run_OCCUPIER._parse_xyz_atoms_with_indices|delfin/xyz_io.py::_parse_xyz_atoms
 clone-size	90	delfin/occupier.py::find_FSPE|delfin/occupier.py::find_G
 clone-size	89	delfin/agent/scheduler.py::Scheduler.schedule_interval|delfin/agent/scheduler.py::Scheduler.schedule_once
-clone-size	88	delfin/agent/engine.py::AgentEngine._append_ambiguous_column_caveat|delfin/agent/engine.py::AgentEngine._append_functional_caveat
+clone-size	88	delfin/agent/engine_parts/answer_caveats.py::AnswerCaveatsMixin._append_ambiguous_column_caveat|delfin/agent/engine_parts/answer_caveats.py::AnswerCaveatsMixin._append_functional_caveat
 clone-size	88	delfin/analysis_tools/multiwfn_wrapper.py::bond_order_analysis|delfin/analysis_tools/multiwfn_wrapper.py::population_analysis
 clone-size	88	delfin/ssh_transfer_jobs.py::build_rsync_download_command|delfin/ssh_transfer_jobs.py::build_rsync_verify_download_command
 clone-size	85	delfin/dashboard/tab_calculations_browser.py::create_tab._collect_table_col_values|delfin/dashboard/tab_remote_archive.py::create_tab._collect_table_col_values
@@ -243,12 +243,12 @@ family	json_atomic_write	delfin/remote/jobs.py::_pending_locked
 family	json_atomic_write	delfin/remote/watch.py::_save
 family	json_atomic_write	delfin/tools/chain_index.py::_rewrite
 family	quote_state_scanner	delfin/agent/api_client.py::_blank_quoted
-family	quote_state_scanner	delfin/agent/api_client.py::_lang_line_segments
-family	quote_state_scanner	delfin/agent/api_client.py::_lang_scan_text
 family	quote_state_scanner	delfin/agent/api_client.py::_quoted_text_spans
 family	quote_state_scanner	delfin/agent/api_client.py::_rewrite_segments_for_trailer
 family	quote_state_scanner	delfin/agent/api_client.py::_shell_data_blanked
 family	quote_state_scanner	delfin/agent/api_client.py::_word_spans
+family	quote_state_scanner	delfin/agent/local_tools/code_language.py::_lang_line_segments
+family	quote_state_scanner	delfin/agent/local_tools/code_language.py::_lang_scan_text
 family	quote_state_scanner	delfin/agent/readonly_pipeline.py::_strip_quotes
 family	quote_state_scanner	delfin/agent/session_report.py::_extract_target
 family	quote_state_scanner	delfin/agent/shell_reach.py::_raw_words

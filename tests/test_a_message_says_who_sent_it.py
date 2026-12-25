@@ -55,7 +55,10 @@ def test_the_dashboard_hands_the_session_text_to_both_scans():
     correction, so the invariant holds on both surfaces."""
     assert TAB.count("named_in=_session_user_text()") == 1
     assert "def _session_user_text(" in TAB
-    engine_src = Path(inspect.getfile(
-        __import__("delfin.agent.engine", fromlist=["x"]))).read_text()
+    engine_py = Path(inspect.getfile(
+        __import__("delfin.agent.engine", fromlist=["x"])))
+    # The engine is engine.py plus the parts it inherits (engine_parts/).
+    engine_src = "".join(p.read_text() for p in (
+        engine_py, *sorted((engine_py.parent / "engine_parts").glob("*.py"))))
     assert engine_src.count("_person_texts()") >= 2
     assert "def _person_texts(self)" in engine_src
