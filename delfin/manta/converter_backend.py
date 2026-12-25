@@ -19,6 +19,7 @@ from delfin.manta import polya_isomer_count as PIC
 from delfin.manta import assemble_complex as AC
 from delfin.manta import polyhedra as PLY
 from delfin.manta import ligand_relax as LR
+from delfin.crystaltables import table
 from delfin.manta import backbone_reembed as _BR
 import delfin.manta._bond_decollapse as _bd
 
@@ -1026,7 +1027,14 @@ def _min_nonbonded_heavy(syms, P) -> float:
 #    affected systems falls from 0.0638 to 0.0512, so the appended frames are measurably
 #    cleaner while nothing in the stock is lost.  The reason the simulation above gave
 #    for 0.70 therefore holds under measurement, not only in the model.
-_IL_CLASH_FACTOR = float(os.environ.get("DELFIN_FFFREE_INTERLIG_PAIR_FACTOR", "0.70"))
+#    Order: the explicit DELFIN_FFFREE_INTERLIG_PAIR_FACTOR wins (read as
+#    before: an empty value raises), then an override of the crystal-tables
+#    slot, then the shipped 0.70; the slot's default and its export never
+#    carry the variable's value, and the record names the variable.
+_IL_CLASH_FACTOR = table("interlig_pair_factor", default=0.70,
+                         source="COD",
+                         what="interligand pair gate factor (converter_backend; DELFIN_FFFREE_INTERLIG_PAIR_FACTOR wins)",
+                         env_first="DELFIN_FFFREE_INTERLIG_PAIR_FACTOR")
 _IL_VDW = {"H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47, "P": 1.80,
            "S": 1.80, "Cl": 1.75, "Br": 1.85, "I": 1.98, "B": 1.92, "Si": 2.10,
            "Se": 1.90, "As": 1.85, "Te": 2.06}

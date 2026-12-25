@@ -39,7 +39,7 @@ MANTA_DATA = ROOT / "delfin" / "manta" / "data"
 WEDDELL_CAL = ROOT / "delfin" / "weddell" / "calibration"
 EX1 = ROOT / "examples" / "manta_constructions" / "structures" / "ex_0001.xyz"
 SMI1 = "C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31"
-TABLE_VARS = [s.env for s in CT.SLOTS] + [CT.WEDDELL_DIR_ENV, CT.ROOT_ENV]
+TABLE_VARS = [s.env for s in CT.SLOTS if s.env] + [CT.WEDDELL_DIR_ENV, CT.ROOT_ENV]
 
 
 @pytest.fixture
@@ -242,7 +242,10 @@ def test_a_manta_build_without_a_folder_equals_the_build_with_the_folder_off(tmp
     c = _ct_build(tmp_path, {"DELFIN_CRYSTAL_TABLES_DIR": str(empty)})
     assert a["frames"] == b["frames"] == c["frames"]
     assert a["tables"]["root"] is None and b["tables"]["root"] is None
-    assert set(a["tables"]["tables"].values()) <= {"shipped", "none"}
+    # no table from a folder or a variable: shipped COD, none, or an embedded
+    # constant's own default (default:<label>)
+    assert all(v in ("shipped", "none") or v.startswith("default:")
+               for v in a["tables"]["tables"].values())
     assert a["tables"] == b["tables"]
 
 

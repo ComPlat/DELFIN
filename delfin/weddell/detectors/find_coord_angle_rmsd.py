@@ -120,6 +120,26 @@ WATCH_DEG = 7.0     # global upper-natural band (~CCDC median..p55); rank-only
 CCDC_MEDIAN_REF = 8.36   # CCDC ALL median (reference for aggregate gating)
 CCDC_P95_REF = 24.24     # CCDC ALL p95 (reference for aggregate gating)
 
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+PER_SHAPE_FLAG = _ct_table("find_coord_angle_rmsd.PER_SHAPE_FLAG", PER_SHAPE_FLAG,
+                           generator=None, source="CSD-legacy",
+                           what="per-shape angle-RMSD flag thresholds (deg)")
+PER_SHAPE_FLAG_DEFAULT = _ct_table("find_coord_angle_rmsd.PER_SHAPE_FLAG_DEFAULT",
+                                   PER_SHAPE_FLAG_DEFAULT,
+                                   generator=None, source="CSD-legacy",
+                                   what="unknown-shape flag threshold (deg)")
+WATCH_DEG = _ct_table("find_coord_angle_rmsd.WATCH_DEG", WATCH_DEG,
+                      generator=None, source="CSD-legacy",
+                      what="global upper-natural watch band (deg, rank-only)")
+CCDC_MEDIAN_REF = _ct_table("find_coord_angle_rmsd.CCDC_MEDIAN_REF", CCDC_MEDIAN_REF,
+                       generator=None, source="CSD-legacy",
+                                      what="CCDC ALL median reference (deg)")
+CCDC_P95_REF = _ct_table("find_coord_angle_rmsd.CCDC_P95_REF", CCDC_P95_REF,
+                         generator=None, source="CSD-legacy",
+                         what="CCDC ALL p95 reference (deg)")
+
 
 def _flag_threshold(shape: Optional[str]) -> float:
     return PER_SHAPE_FLAG.get(shape or "", PER_SHAPE_FLAG_DEFAULT)
@@ -486,7 +506,8 @@ def scan(target: Path, out_fp) -> Dict:
 
 # ---- CCDC calibration -------------------------------------------------------
 
-def calibrate(ccdc_dir: Path, sample: int = 600, seed: int = 42) -> None:
+def calibrate(ccdc_dir: Path, sample: int = 600, seed: int = 42,
+              tsv_out: Optional[Path] = None, source: Optional[str] = None) -> None:
     files = sorted(p for p in ccdc_dir.iterdir()
                    if p.suffix == ".xyz" and p.stat().st_size > 0)
     rng = random.Random(seed)
@@ -509,6 +530,25 @@ def calibrate(ccdc_dir: Path, sample: int = 600, seed: int = 42) -> None:
         print(f"{sh:<22} {len(v):>5} {_percentile(v,50):>8.2f} "
               f"{_percentile(v,90):>8.2f} {_percentile(v,95):>8.2f} "
               f"{_percentile(v,99):>8.2f} {max(v):>8.2f}")
+    if tsv_out is not None:
+        # The slot's generator: the per-shape p95 printed above, for the
+        # shapes PER_SHAPE_FLAG knows (a shape outside it has no reader and
+        # is reported, not written). Mode extend: a shape this corpus did not
+        # measure keeps its default.
+        known = [sh for sh in sorted(by_shape) if sh in PER_SHAPE_FLAG]
+        other = [sh for sh in sorted(by_shape) if sh not in PER_SHAPE_FLAG]
+        rows = [f"{sh}\t{_percentile(by_shape[sh], 95):.2f}\n" for sh in known]
+        tsv_out = Path(tsv_out)
+        if tsv_out.is_dir() or not tsv_out.suffix:
+            tsv_out.mkdir(parents=True, exist_ok=True)
+            tsv_out = tsv_out / "find_coord_angle_rmsd.PER_SHAPE_FLAG.tsv"
+        tsv_out.write_text(
+            f"# source: {source or f'measured on {len(files)} files'}\n"
+            f"# generator: find_coord_angle_rmsd --calibrate --sample {sample} (per-shape p95)\n"
+            "# mode: extend\n" + "".join(rows), encoding="utf-8")
+        print(f"wrote {tsv_out} ({len(rows)} rows)")
+        if other:
+            print(f"  not written (no PER_SHAPE_FLAG entry): {', '.join(other)}")
     if allv:
         print(f"{'ALL':<22} {len(allv):>5} {_percentile(allv,50):>8.2f} "
               f"{_percentile(allv,90):>8.2f} {_percentile(allv,95):>8.2f} "
@@ -529,10 +569,16 @@ def main() -> int:
                     help="CCDC dir to calibrate thresholds against")
     ap.add_argument("--sample", type=int, default=600,
                     help="sample size for --calibrate")
+    ap.add_argument("--tsv-out", type=str, default=None,
+                    help="with --calibrate: write the measured PER_SHAPE_FLAG override (a folder or a .tsv path)")
+    ap.add_argument("--source-label", type=str, default=None,
+                    help="with --tsv-out: the corpus the file says it was measured on")
     args = ap.parse_args()
 
     if args.calibrate:
-        calibrate(Path(args.calibrate), sample=args.sample)
+        calibrate(Path(args.calibrate), sample=args.sample,
+                  tsv_out=Path(args.tsv_out) if args.tsv_out else None,
+                  source=args.source_label)
         return 0
 
     rows: List[Dict] = []

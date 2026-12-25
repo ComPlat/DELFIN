@@ -47,6 +47,8 @@ import numpy as np
 
 import delfin.manta._bond_decollapse as bd  # _is_metal, _ideal_bond, _COV
 
+from delfin.crystaltables import table
+
 # ---------------------------------------------------------------------------
 # Calibrated tolerance (deg). Set from the valid CCDC worst-deviation
 # distribution in calibrate() below: clean crystal structures must pass with
@@ -58,7 +60,8 @@ import delfin.manta._bond_decollapse as bd  # _is_metal, _ideal_bond, _COV
 # FP while still catching true broken geometry (collapsed/linear-from-tetra).
 # COD-refit 2026-05-27: clean-COD angle_worst_dev p99.9=44.7deg (40.0 gave 1.5%
 # file-FP on the n=1000 gold sample); 45.0 -> ~0 FP, gross anomalies (~170deg) intact.
-ANGLE_TOL_DEG = 45.0
+ANGLE_TOL_DEG = table("angle_tol_deg", default=45.0, source="COD",
+                      what="bond-angle-vs-VSEPR tolerance, COD-refit 2026-05-27 (metric_angles)")
 
 # Neutral-atom lone-pair count when the atom uses ALL its bonds (sigma) — the
 # table is "free electron pairs not involved in sigma bonds at full valence".
