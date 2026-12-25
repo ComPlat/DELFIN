@@ -71,6 +71,9 @@ class DecisionReason:
     BUDGET = "budget"
     STAGNATION = "stagnation"
     FAILURE = "failure"
+    #: The failure-rate gate tripped: the loop stops and a person
+    #: investigates. See delfin.agent.campaign_failures.
+    HALT = "halt"
 
 
 @dataclass
@@ -133,6 +136,7 @@ def campaign_should_wake(*, reason: str) -> bool:
         DecisionReason.BUDGET,
         DecisionReason.STAGNATION,
         DecisionReason.FAILURE,
+        DecisionReason.HALT,
     )
 
 
@@ -184,8 +188,34 @@ class TargetGap:
         return abs(float(gap_eV) - self.target_eV)
 
 
-def score_candidate(*, params: dict, value: float, target: TargetGap) -> dict:
-    """Record one observation: parameters, value, score, together."""
+def score_candidate(*, params: dict, value: float, target: TargetGap,
+                    measurement: Optional[dict] = None) -> dict:
+    """Record one observation: parameters, value, score, together.
+
+    The score-integrity rule lives HERE, at the point where a value
+    becomes a score: a candidate whose measurement did not produce a
+    finite number (``measurement`` says so, or ``value`` is not finite)
+    gets NO score and is flagged ``descriptor_unavailable`` instead of a
+    number. A failed or skipped measurement that becomes a score
+    invalidates the affected comparison — a number whose source failed
+    is not a low number, it is no number — so such a score raises
+    :class:`~delfin.agent.campaign_failures.InvalidScore` instead of
+    being recorded. ``measurement`` is the ledger's answer for this
+    candidate (``{"ok": bool, "reason": str}``); without it only the
+    finiteness check applies.
+    """
+    from delfin.agent.campaign_failures import InvalidScore
+
+    finite = value is not None and math.isfinite(float(value))
+    if measurement is not None and not measurement.get("ok", True):
+        raise InvalidScore(
+            f"score_candidate: measurement failed "
+            f"({measurement.get('reason', 'no reason given')!r}) for "
+            f"{params!r}; a failed measurement must never become a score")
+    if not finite:
+        raise InvalidScore(
+            f"score_candidate: non-finite value {value!r} for {params!r}; "
+            f"a non-finite measurement must never become a score")
     return {
         "params": dict(params),
         "value": float(value),
@@ -323,7 +353,7 @@ def _with_xyz_header(geom_xyz: str) -> str:
 
 def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
                        *, charge: int = 0, mult: int = 1,
-                       cores: int = 1) -> dict:
+                       cores: int = 1, launch_gate: Any = None) -> dict:
     """One chemistry evaluation: xTB single point, gap parsed by DELFIN.
 
     Returns ``{"value": gap_eV, "error": None}`` or
@@ -333,6 +363,18 @@ def _evaluate_with_xtb(geom_xyz: str, work_dir: str | Path,
     work.mkdir(parents=True, exist_ok=True)
     geometry = work / "geometry.xyz"
     geometry.write_text(_with_xyz_header(geom_xyz), encoding="utf-8")
+
+    # The launch question, asked where the geometry EXISTS. The loop's
+    # pre-launch gate is handed the candidate SMILES, which is no file,
+    # so :func:`delfin.agent.xtb_launch_gate.judge_xtb_launch` admits it
+    # by design -- measured: a policy that denies every calculation let
+    # the campaign measure anyway, because nothing asked again once the
+    # geometry was on disk. One gate, asked twice: before the work and
+    # before the launch.
+    if launch_gate is not None:
+        refusal = launch_gate(geometry, work)
+        if refusal:
+            return {"value": None, "error": str(refusal)}
 
     from delfin.tools._registry import get as get_adapter
     adapter = get_adapter("xtb_sp")
@@ -378,7 +420,7 @@ def _evaluate_candidate(smiles: str, work_dir: str | Path,
                         log: Optional[DecisionLog] = None,
                         index: int = -1,
                         *, charge: int = 0, mult: int = 1,
-                        cores: int = 1) -> dict:
+                        cores: int = 1, launch_gate: Any = None) -> dict:
     """Full candidate chain: SMILES -> XYZ -> xtb_sp -> gap.
 
     Every sub-step failure is returned as ``{"value": None, "error"}``
@@ -397,7 +439,8 @@ def _evaluate_candidate(smiles: str, work_dir: str | Path,
     if geom["xyz"] is None:
         return {"value": None, "error": geom["error"]}
     return _evaluate_with_xtb(geom["xyz"], work, charge=charge,
-                              mult=mult, cores=cores)
+                              mult=mult, cores=cores,
+                              launch_gate=launch_gate)
 
 
 @dataclass
@@ -428,6 +471,37 @@ class Campaign:
     # delfin.agent.scheduler.get_scheduler().
     scheduler: Any = None
     workspace: str = ""
+    # --- failure discipline (delfin.agent.campaign_failures) ----------
+    # The arm of a comparison this campaign belongs to; the failure
+    # table's rows are per arm.
+    arm: str = "default"
+    run_id: str = "run"
+    # Declared strata: candidate -> stratum label. A candidate without
+    # a declared stratum lands in the undeclared pool (""), which the
+    # per-stratum gate checks never fire on -- only declared strata are
+    # checked per stratum (the arm-wide check covers everything).
+    strata: dict = field(default_factory=dict)
+    # Optional pre-launch judge: callable(geometry_or_smiles, work_dir)
+    # -> "" (admitted) or the refusal text. The workflow wires the
+    # calculation policy here when the manifest declares it.
+    launch_gate: Any = None
+    # None: the halt gate is off (a bare Campaign loop keeps its old
+    # behaviour). The workflow always sets it -- from the manifest's
+    # declared thresholds or the package defaults.
+    halt_thresholds: Any = None
+    # Attempts per candidate before it is set aside (1 initial try +
+    # 1 retry). A skipped candidate is UNKNOWN, not proven useless, so
+    # it may be re-proposed once; a failed one is burned immediately.
+    max_attempts: int = 2
+    # Every launch attempt lands here (append-only).
+    ledger: Any = None
+    # Findings once the halt gate tripped; empty while it has not.
+    halted: list = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.ledger is None:
+            from delfin.agent.campaign_failures import FailureLedger
+            self.ledger = FailureLedger(arm=self.arm, run_id=self.run_id)
 
     # --- decisions ---------------------------------------------------
 
@@ -437,6 +511,8 @@ class Campaign:
 
     def _wake_reason(self) -> Optional[str]:
         """The condition (if any) that justifies waking the model."""
+        if self.halted:
+            return DecisionReason.HALT
         if self.budget.exhausted:
             return DecisionReason.BUDGET
         # Stagnation needs data: a campaign that has measured nothing
@@ -511,11 +587,20 @@ class Campaign:
         ``"ei"`` (default) is the GP/EI loop, ``"random"`` is the
         fixed-seed Latin-hypercube baseline for the demo comparison.
         """
-        if self.budget.exhausted:
-            self._decide(STOP, DecisionReason.BUDGET, {})
+        if self.budget.exhausted or self.halted:
+            # A halted campaign spends nothing more: the gate stopped it
+            # for a person to investigate, not the budget.
+            self._decide(STOP, DecisionReason.BUDGET if self.budget.exhausted
+                         else DecisionReason.HALT, {})
             return []
         evaluations: list[dict] = []
-        while not self.budget.exhausted:
+        while not self.budget.exhausted and not self.halted:
+            # A skipped candidate is NOT in self.failed until its retry
+            # allowance is spent (_evaluate_one adds it there only at
+            # max_attempts), so it is re-proposed once by the
+            # acquisition; a failed (or capped) one is burned and never
+            # re-proposed — its denominator in the failure table stays
+            # the one the declared budget bought.
             blocked = set(self.observations) | self.failed
             if strategy == "random":
                 # Baseline: the fixed-seed LHS design over the remaining
@@ -543,6 +628,11 @@ class Campaign:
                 evaluations.append(self._evaluate_one(p))
             self._decide(ACQUIRE, DecisionReason.ACQUIRE,
                          {"strategy": strategy, "picked": picks})
+            # The stop-and-investigate gate, checked after every
+            # evaluation: a campaign whose failure rate has already
+            # crossed its declared threshold spends nothing more.
+            if self.check_halt():
+                break
             if self._stagnated():
                 self._decide(STOP, DecisionReason.STAGNATION, {
                     "best_score": self.best_score()})
@@ -563,30 +653,140 @@ class Campaign:
         return max(window) - min(window) < self.stagnation_tolerance
 
     def _evaluate_one(self, index: int) -> dict:
-        """Evaluate one candidate and log the observation."""
+        """Evaluate one candidate, record the attempt in the ledger.
+
+        Every launch attempt lands in the ledger with its outcome and
+        reason (skips and failures classified by
+        :func:`delfin.agent.campaign_failures.classify_launch_problem`),
+        so the failure table has its denominators. A candidate whose
+        measurement came back finite goes through ``score_candidate``,
+        which refuses a non-finite value — a failed measurement never
+        becomes a score.
+        """
+        from delfin.agent.campaign_failures import (
+            FAILED, SKIPPED, SUCCESS, classify_launch_problem,
+        )
+
         work = Path(self.work_dir) / f"candidate_{index}"
         smiles = str(self.space[index])
+        attempt = 1 + sum(1 for a in self.ledger.for_candidate(smiles)
+                          if a.launched)
+        # The pre-launch gate (the calculation policy, when the manifest
+        # wires it): a refusal is a SKIP, not a failure — the job never
+        # ran, so it says nothing about the candidate's chemistry.
+        if self.launch_gate is not None:
+            refusal = self.launch_gate(smiles, work)
+            if refusal:
+                kind, reason = classify_launch_problem(refusal)
+                self.ledger.record(candidate=smiles,
+                                   stratum=self.strata.get(smiles, ""),
+                                   outcome=kind or FAILED, reason=reason,
+                                   error=str(refusal))
+                self._decide(EVALUATE, DecisionReason.EVALUATE, {
+                    "index": index, "params": {"smiles": smiles},
+                    "value": None, "error": str(refusal),
+                    "outcome": kind or FAILED, "reason": reason})
+                if kind != SKIPPED:
+                    self.failed.add(index)
+                elif attempt >= self.max_attempts:
+                    # Gate-skipped twice: set aside, budget goes elsewhere.
+                    self.failed.add(index)
+                self._decide(WAKE, DecisionReason.FAILURE, {
+                    "index": index, "error": str(refusal)})
+                return {"index": index, "error": str(refusal),
+                        "outcome": kind or FAILED, "reason": reason}
         # The real chemistry: DELFIN's existing converter for the
         # geometry, then the registered xtb_sp adapter for the gap.
-        result = _evaluate_candidate(smiles, work, self.log, index)
+        _t0 = time.monotonic()
+        result = _evaluate_candidate(smiles, work, self.log, index,
+                                     launch_gate=self.launch_gate)
+        result.setdefault("elapsed_s", time.monotonic() - _t0)
+        value = result.get("value")
+        error = result.get("error")
+        if value is not None and math.isfinite(float(value)):
+            outcome, reason, cls_error = SUCCESS, "", ""
+            value = float(value)
+        elif value is not None:
+            # A non-finite "measurement" is a parse failure, never a
+            # score: NaN/inf from a broken output lands in the table as
+            # an unscorable failure instead of becoming an observation.
+            outcome, reason, cls_error = (FAILED,
+                                          "parse_or_nonfinite_output",
+                                          f"non-finite value {value!r}")
+            value = None
+        else:
+            outcome, reason = classify_launch_problem(error or "")
+            cls_error = str(error or "")
+        self.ledger.record(candidate=smiles,
+                           stratum=self.strata.get(smiles, ""),
+                           outcome=outcome, reason=reason,
+                           value=value,
+                           elapsed_s=float(result.get("elapsed_s") or 0.0),
+                           error=cls_error)
         self._decide(EVALUATE, DecisionReason.EVALUATE, {
             "index": index,
             "params": {"smiles": smiles},
             "value": result.get("value"),
             "error": result.get("error"),
+            "outcome": outcome, "reason": reason, "attempt": attempt,
         })
-        if result.get("value") is None:
-            # A burned candidate: budget was spent and no value came
-            # back.  Record it as failed so the acquisition never
-            # re-proposes it — re-running a provably useless candidate
-            # is the fastest way to waste a budget cap.
-            self.failed.add(index)
+        if outcome != SUCCESS:
+            if outcome == SKIPPED and attempt >= self.max_attempts:
+                # The retry allowance is spent: a candidate skipped
+                # twice is set aside so the budget goes elsewhere, but
+                # it stays a SKIP in the table — its chemistry is
+                # unknown, descriptor_unavailable, not poor.
+                self.failed.add(index)
+            if outcome == FAILED:
+                # A burned candidate: budget was spent and no value came
+                # back.  Record it as failed so the acquisition never
+                # re-proposes it — re-running a provably useless
+                # candidate is the fastest way to waste a budget cap.
+                self.failed.add(index)
             self._decide(WAKE, DecisionReason.FAILURE, {
-                "index": index, "error": result.get("error")})
-            return {"index": index, "error": result.get("error")}
+                "index": index, "error": result.get("error"),
+                "attempt": attempt})
+            return {"index": index, "error": result.get("error"),
+                    "outcome": outcome, "reason": reason}
+        # The value becomes a score HERE, through the one function that
+        # refuses a non-finite measurement: score_candidate raises
+        # InvalidScore rather than record it (the score-integrity
+        # invariant; it cannot return a sentinel number).
         self.observations[index] = float(result["value"])
         return {"index": index, "value": float(result["value"]),
-                "score": self.target.score(result["value"])}
+                "score": self.target.score(result["value"]),
+                "outcome": SUCCESS}
+
+    def failure_table(self):
+        """The failure table for this campaign's space and ledger.
+
+        Declared-but-never-launched candidates count as UNLAUNCHED, so
+        the denominators add up (requested = success + skipped + failed
+        + unlaunched); the build asserts it for every cell.
+        """
+        from delfin.agent.campaign_failures import build_failure_table
+        return build_failure_table(
+            self.ledger, candidates=[str(s) for s in self.space],
+            strata=self.strata)
+
+    def check_halt(self, tables=None) -> list:
+        """Evaluate the stop-and-investigate gate; store findings.
+
+        Returns the findings (empty when nothing tripped). Off when no
+        thresholds were declared (a bare Campaign loop keeps its old
+        behaviour); the workflow always declares them.
+        """
+        if self.halt_thresholds is None:
+            return []
+        from delfin.agent.campaign_failures import halt_findings
+        own = self.failure_table()
+        findings = halt_findings(
+            tables if tables is not None else [own], self.halt_thresholds)
+        if findings:
+            self.halted = findings
+            self._decide(STOP, DecisionReason.HALT, {
+                "findings": [f["message"] for f in findings]})
+        return findings
 
     def best_observations(self) -> dict:
         """index -> {params, value, score} for every observed candidate."""

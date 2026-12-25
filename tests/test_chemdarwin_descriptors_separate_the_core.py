@@ -313,7 +313,11 @@ def test_the_s3_s4_pair_is_not_reported_as_a_twist_separation():
     """
     v3 = _twists(S3)
     v4 = _twists(S4)
-    diff = min(v4) - max(v3)
+    # The gap between the two sets in WHICHEVER direction they separate:
+    # min(v4) - max(v3) alone passed for any separation the other way,
+    # so S3 at 60 deg against S4 at 10 deg would have read as "not
+    # separated" with a gap of -50.
+    diff = max(min(v4) - max(v3), min(v3) - max(v4))
     assert D.conjugated_span(S3).value == D.conjugated_span(S4).value == 13
     assert diff < 5.0, (
         f"the S3/S4 pair now separates by twist by {diff:.3f} deg; if that "
@@ -596,7 +600,10 @@ def test_a_difluoro_carbon_is_an_ewg_so_the_f_count_comparison_is_exact():
     m_two = _Chem.MolFromSmiles("FC(F)C")
     assert D._is_ewg(m_two.GetAtomWithIdx(1)) is True
     m_one = _Chem.MolFromSmiles("FCC")
-    assert D._is_ewg(m_one.GetAtomWithIdx(0)) is False
+    # Atom 1, the carbon carrying the single F -- atom 0 of "FCC" is the
+    # FLUORINE, and asking about it left the rule untested: changing the
+    # EWG rule from two fluorines to one kept both assertions passing.
+    assert D._is_ewg(m_one.GetAtomWithIdx(1)) is False
 
 
 def test_a_carbonyl_adjacent_pi_atom_is_an_ewg_so_the_c_equals_o_branch_fires():

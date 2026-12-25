@@ -8063,33 +8063,11 @@ def build_parser() -> argparse.ArgumentParser:
     dur.set_defaults(func=_cmd_durable)
 
     def _cmd_chemdarwin(args):
-        from delfin.agent.chemdarwin import benchmark as _bench
-        action = getattr(args, "chemdarwin_action", "") or ""
-        if action != "bench":
-            print("usage: delfin-agent chemdarwin bench [options]",
-                  file=sys.stderr)
-            return 2
-        # `--seed` is repeatable and defaults to None, so an absent flag means
-        # the declared default list rather than an empty sweep that would
-        # print a header and no rows.
-        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
-                                                    7, 8, 9, 10, 11, 12)
-        report = _bench.run_benchmark(
-            budget=args.budget,
-            seeds=seeds,
-            problem=_bench.Onemax(length=args.length),
-        )
-        if args.json:
-            import json as _json
-            print(_json.dumps({
-                "problem": report.problem,
-                "budget": report.budget,
-                "seeds": list(report.seeds),
-                "records": [r.as_dict() for r in report.records],
-            }, indent=2))
-        else:
-            print(_bench.format_report(report))
-        return 0
+        # The body lives in delfin/agent/chemdarwin/bench_cli.py beside the
+        # seam it drives: build_parser is under a line budget, and this verb
+        # grew (the four-arm mode), so the growth went there, not here.
+        from delfin.agent.chemdarwin.bench_cli import bench_command
+        return bench_command(args)
 
     # chemdarwin — the seams another team's swarm extends (package cf2).
     # One subcommand, two actions: `oracle` measures one candidate with xTB
@@ -8139,7 +8117,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="A seed to run; repeatable. Default: 1..12")
     chem_bench.add_argument(
         "--length", type=int, default=20,
-        help="onemax bit length (default 20)")
+        help="onemax bit length (default 20; pair mode only)")
+    chem_bench.add_argument(
+        "--arms", choices=("pair", "four"), default="pair",
+        help="'pair': the built-in GA-vs-random onemax comparison "
+             "(default). 'four': the four comparison arms (archive-driven, "
+             "its matched ablation, random neighbourhood, the GB_GA port) "
+             "interleaved at equal budget on one chemical domain, with "
+             "paired per-seed differences (default pair)")
     chem_bench.add_argument(
         "--json", action="store_true",
         help="Print the records as JSON")
