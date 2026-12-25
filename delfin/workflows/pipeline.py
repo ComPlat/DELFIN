@@ -196,7 +196,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     metals_list = list(ctx.metals) if isinstance(ctx.metals, (list, tuple, set)) else ([ctx.metals] if ctx.metals else [])
 
@@ -555,7 +555,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -709,7 +709,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
