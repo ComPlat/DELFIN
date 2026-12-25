@@ -115,3 +115,35 @@ def test_two_per_element_basis_blocks_are_both_written(tmp_path):
     newgto = [line.split()[1] for line in (tmp_path / "x.inp").read_text().splitlines()
               if line.strip().lower().startswith("newgto")]
     assert sorted(newgto) == ["H", "Sm"]
+
+
+class _FakeOutput:
+    def __init__(self, s2, hftype=None, raises=False):
+        self._s2, self._hftype, self._raises = s2, hftype, raises
+        if hftype is not None:
+            self.get_hftype = lambda: self._hftype
+
+    def get_s2(self):
+        if self._raises:
+            raise RuntimeError("not parsed")
+        return self._s2
+
+
+class _Hftyp:
+    def __init__(self, name):
+        self.name = name
+
+
+@pytest.mark.parametrize("out, expected", [
+    (_FakeOutput(None), None),                                  # OPI 2, closed shell
+    (_FakeOutput((0.752415, 0.75)), (0.752415, 0.75)),          # OPI 2, UHF
+    (_FakeOutput((None, None), _Hftyp("UHF")), None),           # OPI 3, unknown
+    (_FakeOutput((0.0, 0.0), _Hftyp("RHF")), None),             # OPI 3, RHF ideal
+    (_FakeOutput((2.0, 2.0), _Hftyp("ROHF")), None),            # OPI 3, ROHF ideal
+    (_FakeOutput((0.752415, 0.75), _Hftyp("UHF")), (0.752415, 0.75)),
+    (_FakeOutput(None, raises=True), None),
+])
+def test_s2_reads_as_opi_2_did(out, expected):
+    from delfin.opi_compat import s2
+
+    assert s2(out) == expected

@@ -292,11 +292,9 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     result["charge"] = get("get_charge", int)
     result["mult"] = get("get_mult", int)
 
-    try:
-        s2 = out.get_s2()
-    except Exception:
-        s2 = None
-    result["s2"] = s2
+    from delfin.opi_compat import s2
+
+    result["s2"] = s2(out)
 
     result["geometry"] = None
     try:
@@ -797,9 +795,9 @@ def _geometries_agree(text_geom, opi_geom) -> bool:
 def _opi_s2_deviation(s2) -> Optional[float]:
     """OPI's (expected, ideal) tuple as DELFIN's deviation value.
 
-    OPI 2 answers ``None`` when the run has no S**2; OPI 3 answers
-    ``(None, None)`` (measured on a closed-shell HF-3c run, ORCA 6.1.1,
-    where the property-only parse leaves it without the HF type).
+    ``_opi_values`` reads it through :func:`delfin.opi_compat.s2`, which
+    answers ``None`` for a restricted run or an unknown value on both OPI
+    versions; a pair with a missing component also reads as no deviation.
     """
     if not s2:
         return None

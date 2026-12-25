@@ -32,8 +32,14 @@ DELFIN uses one spelling, and a host that still carries 2.x keeps working:
   alone and answered ``None``. DELFIN keeps that: a value OPI copies from
   the text would "confirm" DELFIN's own text parsers with the same text,
   and an adapter would report a number the structured output does not
-  carry. :func:`output_reader` hands out an ``Output`` whose getters read
-  the JSON only.
+  carry. :func:`output_reader` hands out an ``Output`` whose getters that
+  take ``fallback`` read the JSON only. ``get_s2`` has no such switch: for
+  UHF, OPI 3 still reads S**2 from the ``.out`` when the JSON has none,
+  as OPI 2 always did, so nothing regresses there;
+* ``get_s2`` answered ``None`` in OPI 2 when the ``.out`` had no S**2 line
+  (every RHF/ROHF run). OPI 3 answers the ideal value for RHF/ROHF
+  (``(0.0, 0.0)`` for a closed shell) and ``(None, None)`` when nothing is
+  known. :func:`s2` gives OPI 2's answer on both.
 
 Both versions render a keyword the same way: ``str(kw)`` is the keyword in
 lower case, which is what the ``.inp`` carries.
@@ -117,6 +123,31 @@ def add_blocks(inp: Any, blocks: Iterable[Any]) -> None:
         else:
             inp.add_blocks(block)
             seen.add(kind)
+
+
+def s2(out: Any) -> tuple[float, float] | None:
+    """``(expectation, ideal)`` S**2 of a UHF/UKS run, else ``None`` (OPI 2).
+
+    ``None`` for a restricted run (OPI 3 hands out the ideal value there,
+    which ORCA never printed) and when either value is unknown; any OPI
+    error also reads as ``None``.
+    """
+    try:
+        value = out.get_s2()
+    except Exception:
+        return None
+    if value is None or any(v is None for v in value):
+        return None
+    get_hftype = getattr(out, "get_hftype", None)
+    if get_hftype is not None:
+        try:
+            hftype = get_hftype()
+        except Exception:
+            hftype = None
+        name = str(getattr(hftype, "name", hftype) or "").upper()
+        if name in ("RHF", "ROHF"):
+            return None
+    return (float(value[0]), float(value[1]))
 
 
 def output_reader(base_name: str, work_dir: Path | str, *,

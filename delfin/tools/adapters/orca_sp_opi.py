@@ -267,7 +267,7 @@ def read_orca_output(work_dir: Path, base_name: str) -> OrcaSpResult:
     ``scf_converged()`` both return true; a failed run keeps them ``None`` and
     instead fills :attr:`failure_lines` from the ``.out`` text.
     """
-    from delfin.opi_compat import output_reader
+    from delfin.opi_compat import output_reader, s2
 
     out_path = work_dir / f"{base_name}.out"
     try:
@@ -298,7 +298,7 @@ def read_orca_output(work_dir: Path, base_name: str) -> OrcaSpResult:
     if meaningful:
         try:
             result.energy_Eh = out.get_final_energy()
-            result.s2 = tuple(out.get_s2()) if out.get_s2() is not None else None
+            result.s2 = s2(out)
         except Exception:
             logger.debug("OPI property read failed for %s", work_dir, exc_info=True)
         try:
