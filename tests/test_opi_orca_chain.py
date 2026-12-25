@@ -160,7 +160,9 @@ class TestBuildInput:
         # The manual's top-level %moinp (section 2.20.5): ORCA reads guess
         # orbitals from a .gbw named in %moinp.
         assert "%moinp" in text
-        assert '"freq.gbw"' in text
+        # Never the job's own name: ORCA overwrites freq.gbw at start.
+        assert '"freq_guess.gbw"' in text
+        assert '"freq.gbw"' not in text
 
     def test_moread_refused_when_gbw_missing(self, tmp_path):
         self._needs_opi()
