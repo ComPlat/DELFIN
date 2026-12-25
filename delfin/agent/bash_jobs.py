@@ -544,7 +544,7 @@ def _lease_is_stale(lease_path: Path) -> tuple[bool, str]:
         info = json.loads(raw)
     except ValueError:
         # Being written this instant, or torn: judged by its age alone, and
-        # broken only against that same content (see _break_lease).
+        # broken only against that same content (see break_stale_lock).
         return (time.time() - mtime) > _LEASE_S, "torn:" + raw
     nonce = str(info.get("nonce") or "")
     if time.time() - float(info.get("ts") or 0) > _LEASE_S and time.time() - mtime > _LEASE_S:
@@ -574,7 +574,7 @@ def _take_lease(lease_path: Path, deadline: float):
         except FileExistsError:
             stale, stale_nonce = _lease_is_stale(lease_path)
             if stale:
-                _break_lease(lease_path, stale_nonce)
+                break_stale_lock(lease_path, stale_nonce)
                 continue
         except OSError:
             return None
@@ -583,32 +583,32 @@ def _take_lease(lease_path: Path, deadline: float):
         time.sleep(0.005)
 
 
-def _break_lease(lease_path: Path, judged_nonce: str) -> None:
-    """Remove a stale lease without removing a fresh one that replaced it
-    between the judgement and the removal."""
-    aside = lease_path.with_name(f"{lease_path.name}.broken-{secrets.token_hex(4)}")
+def break_stale_lock(lock_path: Path, judged: str, token_of=None) -> str:
+    """Remove a lock judged stale, never one that replaced it since: rename
+    aside, re-read, put back unless still *judged*. The one break step (job
+    lease, git index.lock); ``token_of(raw, aside)`` names the holder
+    (default: lease nonce or "torn:"+raw). -> broken|reclaimed|gone|busy"""
+    aside = lock_path.with_name(f"{lock_path.name}.broken-{secrets.token_hex(4)}")
     try:
-        os.rename(lease_path, aside)
+        os.rename(lock_path, aside)
     except OSError:
-        return
+        return "gone" if not lock_path.exists() else "busy"
     try:
         raw = aside.read_text(encoding="utf-8")
+        taken = token_of(raw, aside) if token_of else "torn:" + raw \
+            if judged.startswith("torn:") else str(json.loads(raw or "{}").get("nonce") or "")
     except OSError:
-        raw = None
-    try:
-        taken = "torn:" + raw if judged_nonce.startswith("torn:") else \
-            str(json.loads(raw or "{}").get("nonce") or "")
+        taken = None
     except ValueError:
-        taken = "torn:" + (raw or "")
-    if raw is None or taken != judged_nonce:
-        try:
-            os.link(aside, lease_path)          # put the fresh one back
-        except OSError:
-            pass
+        taken = "torn:" + raw
+    if taken != judged:
+        with contextlib.suppress(OSError):
+            os.link(aside, lock_path)          # put the fresh one back
     try:
         aside.unlink()
     except OSError:
-        pass
+        return "busy"
+    return "broken" if taken == judged else "reclaimed"
 
 
 def _release_lease(lease) -> None:
