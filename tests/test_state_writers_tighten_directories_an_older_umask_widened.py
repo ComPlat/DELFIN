@@ -272,3 +272,39 @@ def test_the_strict_variant_refuses_a_directory_owned_by_another_user(
         state_paths.ensure_dir_strict(d)
     # the never-raising wrapper still answers (its callers step over)
     assert state_paths.ensure_dir(d) == d
+
+
+def test_a_kept_session_record_is_written_with_a_warning_on_a_chmod_ignoring_share(
+        group_umask, fresh_home, tmp_path, monkeypatch, capsys):
+    # A group share at 0770 whose filesystem ignores chmod: the kept-session
+    # record (no originals) is still written, with a warning; the trash
+    # store on such a directory keeps refusing (test above).
+    from delfin.dashboard import kept_agent_sessions as K
+    share = tmp_path / "share"
+    share.mkdir()
+    os.chmod(share, 0o770)
+    real_chmod = os.chmod
+
+    def _ignored(path, mode, *a, **k):
+        return None          # the filesystem accepts the call, changes nothing
+
+    monkeypatch.setattr(K.os, "chmod", _ignored)
+    try:
+        K._write(share / "s1.json", {"session_id": "s1"})
+    finally:
+        monkeypatch.setattr(K.os, "chmod", real_chmod)
+    assert (share / "s1.json").is_file()
+    assert "stays wider than 0700" in capsys.readouterr().err
+    assert _mode(share) == 0o770
+
+
+def test_a_kept_session_record_still_refuses_another_users_directory(
+        fresh_home, tmp_path, monkeypatch):
+    from delfin.agent import state_paths
+    from delfin.dashboard import kept_agent_sessions as K
+    d = tmp_path / "theirs"
+    d.mkdir(mode=0o700)
+    monkeypatch.setattr(state_paths.os, "geteuid", lambda: os.stat(d).st_uid + 1)
+    with pytest.raises(PermissionError):
+        K._write(d / "s1.json", {"session_id": "s1"})
+    assert not (d / "s1.json").exists()

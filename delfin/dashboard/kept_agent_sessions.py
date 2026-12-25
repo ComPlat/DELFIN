@@ -101,8 +101,32 @@ def _write(path: Path, payload: dict) -> None:
     # (a plain mkdir leaves an existing 0775 one alone) and tightens the
     # levels above it inside ~/.delfin. It raises exactly where mkdir
     # raised, so a refused directory still reaches the caller.
-    ensure_dir_strict(path.parent)
+    #
+    # One step-over: a directory of this user's that stays wider than 0700
+    # because its filesystem ignores chmod (a group share, a CIFS mount
+    # with a fixed dir_mode) is written with a warning. A kept-session
+    # record holds no originals, unlike the trash store, which keeps the
+    # strict refusal. Another user's directory still refuses.
+    try:
+        ensure_dir_strict(path.parent)
+    except PermissionError:
+        if not _ours(path.parent):
+            raise
+        print(f"kept sessions: {path.parent} stays wider than 0700 (its "
+              "filesystem ignores chmod); the record is written there",
+              file=sys.stderr)
     write_json_atomic(path, payload, ensure_ascii=True, indent=1)
+
+
+def _ours(directory: Path) -> bool:
+    """An existing directory owned by this user."""
+    try:
+        st = os.stat(directory)
+    except OSError:
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    return (os.path.isdir(directory)
+            and (geteuid is None or st.st_uid == geteuid()))
 
 
 def arm(session_id: str, workspace: str, settings: Optional[dict] = None, *,
