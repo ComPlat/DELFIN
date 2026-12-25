@@ -24,7 +24,13 @@ a region is touched. ``--check`` is what CI runs, after the pattern of
   ``file`` + ``match`` (the file exists in the repository and contains the
   text; the line is resolved and printed, so it cannot drift unseen),
   ``test`` (``tests/x.py::test_name``: the file defines that test) or
-  ``artifact`` (a measured record in the repository, not empty),
+  ``artifact`` (a measured record in the repository, not empty) or
+  ``count`` + ``value`` (a number the text states, derived from the code:
+  ``glob`` counts the files a pattern matches, ``file`` + ``literal``
+  counts the entries of a dict, list, tuple or set literal assigned to that
+  name at the top of a Python file; the derived number must equal
+  ``value``, and ``value`` must appear in the claim text as a numeral or
+  a number word, so a change to the code that makes the text false fails),
 * ``status`` is not ``measured``, ``built`` or ``planned``; a ``measured``
   claim names no artifact; a ``planned`` claim is not worded as a goal.
 
@@ -61,7 +67,7 @@ TARGETS = ("README.md", "docs/USER_MANUAL.md", "website/index.html",
            "website/framework.html")
 STATUSES = ("measured", "built", "planned")
 _KEYS = {"id", "text", "status", "evidence", "used_in"}
-_EVIDENCE_KINDS = ("file", "test", "artifact")
+_EVIDENCE_KINDS = ("file", "test", "artifact", "count")
 _ID_RE = re.compile(r"[\w.\-]+")
 _GOAL_RE = re.compile(r"\b(being built|planned|aims? to|goal|not yet)\b", re.I)
 #: The files the D0 scanner reads for R3 and W1.
@@ -104,10 +110,82 @@ def _test_defined(path: Path, name: str) -> bool:
     return isinstance(hit, (ast.FunctionDef, ast.AsyncFunctionDef))
 
 
-def resolve(root: Path, ev: object) -> "tuple[str, str]":
-    """``(where, problem)`` of one evidence item; ``problem`` is "" when it holds."""
+_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
+                 "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+                 "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+                 "nineteen", "twenty")
+
+
+def _literal_len(path: Path, name: str) -> "int | None":
+    """Entries of the dict/list/tuple/set literal bound to ``name`` at the
+    top level of ``path``; None when there is no such literal. Read with
+    ``ast``, so the check needs no import of the package (CI runs it with
+    pyyaml alone)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            continue
+        if isinstance(value, ast.Dict):
+            return len(value.keys)
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            return len(value.elts)
+    return None
+
+
+def count_of(root: Path, spec: object) -> "tuple[int | None, str]":
+    """``(number, problem)`` for a ``count`` evidence item's spec."""
+    if not isinstance(spec, dict):
+        return None, "count names glob, or file + literal"
+    if set(spec) == {"glob"}:
+        pattern = str(spec["glob"])
+        if not pattern or Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+            return None, "count glob must stay inside the repository"
+        return sum(1 for p in root.glob(pattern) if p.is_file()), ""
+    if set(spec) == {"file", "literal"}:
+        p = _inside(root, spec["file"])
+        if p is None or not p.is_file() or p.suffix != ".py":
+            return None, f"count file {spec['file']!r} not found"
+        n = _literal_len(p, str(spec["literal"]))
+        if n is None:
+            return None, f"{spec['file']} binds no literal {spec['literal']!r}"
+        return n, ""
+    return None, "count names glob, or file + literal"
+
+
+def _states(text: str, value: int) -> bool:
+    words = [rf"(?<![\w.,]){value}(?![\w]|[.,]\d)"]
+    if 0 <= value < len(_NUMBER_WORDS):
+        words.append(rf"\b{_NUMBER_WORDS[value]}\b")
+    return any(re.search(w, text, re.I) for w in words)
+
+
+def resolve(root: Path, ev: object, text: str = "") -> "tuple[str, str]":
+    """``(where, problem)`` of one evidence item; ``problem`` is "" when it holds.
+
+    ``text`` is the claim's text, which a ``count`` item must state."""
     if not isinstance(ev, dict) or len(set(ev) & set(_EVIDENCE_KINDS)) != 1:
-        return repr(ev), "an evidence item names exactly one of file, test, artifact"
+        return repr(ev), "an evidence item names exactly one of file, test, artifact, count"
+    if "count" in ev:
+        spec = ev["count"]
+        where = (f"count {spec.get('glob') or spec.get('file', '?') + ':' + str(spec.get('literal', '?'))}"
+                 if isinstance(spec, dict) else f"count {spec!r}")
+        value = ev.get("value")
+        if not isinstance(value, int) or isinstance(value, bool):
+            return where, "a count evidence names the number the text states (value)"
+        n, problem = count_of(root, spec)
+        if problem:
+            return where, problem
+        if n != value:
+            return where, f"the code counts {n}, the text states {value}"
+        if not _states(text, value):
+            return where, f"the claim text does not state {value}"
+        return where, ""
     if "test" in ev:
         rel, _, name = str(ev["test"]).partition("::")
         p = _inside(root, rel)
@@ -164,7 +242,7 @@ def ledger_problems(root: Path, claims: list) -> list[str]:
             out.append(f"{tag}: no evidence")
             continue
         for ev in evidence:
-            where, problem = resolve(root, ev)
+            where, problem = resolve(root, ev, str(c.get("text", "")))
             if problem:
                 out.append(f"{tag}: evidence {where}: {problem}")
         if status == "measured" and not any(
