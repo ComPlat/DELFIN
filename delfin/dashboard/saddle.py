@@ -510,7 +510,7 @@ def _child_environment(binary: str, cores: Any) -> Dict[str, str]:
             room.setdefault(key, value)
     from delfin.common.paths import search_path
 
-    room['PATH'] = search_path(*ahead, room.get('PATH'))
+    room['PATH'] = search_path(*ahead, inherited=room.get('PATH'))
     return room
 
 

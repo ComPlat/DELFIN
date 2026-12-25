@@ -466,8 +466,9 @@ def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
                    MPI_ROOT=ompi)
         from delfin.common.paths import search_path
 
-        out["PATH"] = search_path(os.path.join(ompi, "bin"), out.get("PATH"))
-        out["LD_LIBRARY_PATH"] = search_path(os.path.join(ompi, "lib"), out.get("LD_LIBRARY_PATH"))
+        out["PATH"] = search_path(os.path.join(ompi, "bin"), inherited=out.get("PATH"))
+        out["LD_LIBRARY_PATH"] = search_path(os.path.join(ompi, "lib"),
+                                             inherited=out.get("LD_LIBRARY_PATH"))
     return out, ("builds use the system GNU compilers; set aside from this shell: " + " ".join(changed)
                  + " (DELFIN_KEEP_COMPILER_ENV=1 keeps them)")
 
@@ -487,7 +488,7 @@ def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> 
     if scripts:
         from delfin.common.paths import search_path
 
-        run_env["PATH"] = search_path(scripts, run_env.get("PATH"))
+        run_env["PATH"] = search_path(scripts, inherited=run_env.get("PATH"))
     for variable in _SCRIPTS[group][2]:
         run_env[variable] = str(root)
     constraints = _core_constraints(root)

@@ -904,7 +904,7 @@ def run_metallogen(spec, work, options=None):
     _mg_check_path("working directory", os.path.abspath(work))
     from delfin.common.paths import search_path
 
-    os.environ["PATH"] = search_path(os.path.dirname(orca), os.environ.get("PATH"))
+    os.environ["PATH"] = search_path(os.path.dirname(orca), inherited=os.environ.get("PATH"))
     import random
 
     import numpy as np

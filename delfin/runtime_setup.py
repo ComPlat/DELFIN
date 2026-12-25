@@ -1493,11 +1493,11 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
 def _prepend_path_env_once(path_entry: str) -> None:
     from delfin.common.paths import search_path
 
-    normalized = str(Path(path_entry).expanduser())
+    normalized = os.path.abspath(os.path.expanduser(path_entry))
     current_entries = [item for item in os.environ.get("PATH", "").split(os.pathsep) if item]
     if normalized in current_entries:
         return
-    os.environ["PATH"] = search_path(normalized, os.environ.get("PATH"))
+    os.environ["PATH"] = search_path(normalized, inherited=os.environ.get("PATH"))
 
 
 def apply_runtime_environment(*, qm_tools_root: str = "", orca_base: str = "", csp_tools_root: str = "", mlp_tools_root: str = "", tool_binaries: dict[str, str] | None = None) -> None:

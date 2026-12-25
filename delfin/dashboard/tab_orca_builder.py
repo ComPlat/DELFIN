@@ -2512,7 +2512,7 @@ def create_tab(ctx):
         from delfin.common.paths import search_path
 
         for name in ('PATH', 'LD_LIBRARY_PATH'):
-            environment[name] = search_path(here, environment.get(name))
+            environment[name] = search_path(here, inherited=environment.get(name))
         environment.setdefault('ORCA_DIR', here)
         return environment
 

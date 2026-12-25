@@ -190,7 +190,7 @@ def _without_empty_entries(add_to_env):
                 env = kwargs.get("env")
                 target = os.environ if env is None else env
                 if variable in target:
-                    target[variable] = search_path(target[variable])
+                    target[variable] = search_path(inherited=target[variable])
         except Exception:  # noqa: BLE001 - never fails OPI's call
             pass
         return result

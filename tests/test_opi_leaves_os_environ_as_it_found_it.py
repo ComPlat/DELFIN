@@ -415,17 +415,28 @@ def _unsafe(value: str) -> list[str]:
     return [e for e in value.split(os.pathsep) if not e or not os.path.isabs(e)]
 
 
-@pytest.mark.parametrize("parts, expected", [
-    (("/opt/orca/lib", ""), "/opt/orca/lib"),
-    (("/opt/orca/lib", None), "/opt/orca/lib"),
-    (("/opt/orca/lib:",), "/opt/orca/lib"),
-    (("/a", "::/b:.:bin:./x:/a:/c"), "/a:/b:/c"),
-    (("",), ""),
+@pytest.mark.parametrize("own, inherited, expected", [
+    (("/opt/orca/lib",), "", "/opt/orca/lib"),
+    (("/opt/orca/lib",), None, "/opt/orca/lib"),
+    ((), "/opt/orca/lib:", "/opt/orca/lib"),
+    (("/a",), "::/b:.:bin:./x:/a:/c", "/a:/b:/c"),
+    ((None, ""), "", ""),
 ])
-def test_a_search_path_keeps_absolute_entries_in_order_and_nothing_else(parts, expected):
+def test_a_search_path_keeps_absolute_inherited_entries_in_order_and_nothing_else(
+        own, inherited, expected):
     from delfin.common.paths import search_path
 
-    assert search_path(*parts) == expected
+    assert search_path(*own, inherited=inherited) == expected
+
+
+def test_an_own_relative_folder_is_made_absolute_not_dropped(tmp_path, monkeypatch):
+    from delfin.common.paths import search_path
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    got = search_path("orca", "~/xtb/bin", inherited="bin:/usr/bin")
+    assert got.split(os.pathsep) == [str(tmp_path / "orca"),
+                                     str(tmp_path / "home" / "xtb" / "bin"), "/usr/bin"]
 
 
 def test_an_unset_library_path_gives_the_orca_child_no_empty_entry(monkeypatch):

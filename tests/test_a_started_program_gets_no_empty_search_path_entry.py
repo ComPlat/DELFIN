@@ -85,6 +85,33 @@ def test_a_tool_folder_put_on_the_process_path(inherited, tmp_path):
     assert _unsafe(os.environ["PATH"]) == []
 
 
+def test_a_relative_orca_base_reaches_the_path_as_its_absolute_form(inherited, tmp_path,
+                                                                   monkeypatch):
+    """DELFIN's own folders are made absolute; only inherited relative
+    entries are dropped."""
+    from delfin import runtime_setup
+
+    (tmp_path / "orca").mkdir()
+    monkeypatch.chdir(tmp_path)
+    for name in ("DELFIN_ORCA_BASE", "ORCA_PATH", "ORCA_PLOT"):
+        # setenv first: delenv of an unset name records nothing to undo,
+        # and the call below sets these.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    runtime_setup.apply_runtime_environment(orca_base="orca")
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path / "orca")
+    assert _unsafe(os.environ["PATH"]) == []
+
+
+def test_the_folder_of_a_relative_orca_is_kept_absolute(inherited, tmp_path, monkeypatch):
+    from delfin.dashboard import saddle
+
+    monkeypatch.chdir(tmp_path)
+    env = saddle._child_environment("bin/orca", 1)
+    assert env["PATH"].split(os.pathsep)[0] == str(tmp_path / "bin")
+    assert _unsafe(env["PATH"]) == []
+
+
 def test_the_written_env_file_adds_no_empty_entry(inherited, tmp_path):
     from delfin import runtime_setup
 
