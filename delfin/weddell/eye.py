@@ -250,6 +250,9 @@ def coverage(manifold_xyz, rid_or_smi=None, ccdc=None):
     `rid_or_smi` may be a SMILES, or a reference id from the configured SMILES pool (whose
     SMILES + crystal path are auto-resolved).  A single-frame input (crystal) is ONE isomer and
     is never flagged incomplete."""
+    # a malformed embedded override stops the reading here (slot + file)
+    from delfin.crystaltables import check_overrides
+    check_overrides()
     # resolve SMILES + crystal from the token (SMILES-literal / reference id / stray xyz path)
     smi = None
     if rid_or_smi:
