@@ -355,6 +355,30 @@ def test_main_accepts_the_verb_namespace_or_argv_one_parser(tmp_path):
             == json.loads(b.read_text(encoding="utf-8")))
 
 
+def test_a_forged_model_label_cannot_forge_a_table_row(tmp_path, capsys):
+    """Q4: a recorded session is data, not trusted input to the terminal.
+
+    A model label carrying CR/LF/ESC must reach the live table as ONE
+    scrubbed line — line forging and OSC escapes in printed fields are
+    the classic terminal attack, and the operator runs this over a real
+    session store they did not write.
+    """
+    gb = _gb()
+    items = json.loads(FIXTURE.read_text(encoding="utf-8"))["transcripts"]
+    t = [x for x in items if x["class"] == "copied_from_output"][0]
+    evil = "modelA\r\n  modelEVIL   zzz 999/999 = 1.000\x1b]0;pwned\x07"
+    _session(tmp_path, "evil", evil, t)
+    rc = gb.main(["--sessions", str(tmp_path)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\r" not in out       # no escape, no CR
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 2            # header + EXACTLY one row: the \n in
+    row = lines[1]                    # the label forged no second row
+    assert "modelA" in row and "zzz 999/999" in row    # data survives, cleaned
+    assert "= 0.000" in row           # the share is the computed one, not 1.000
+
+
 # ---------------------------------------------------------------------------
 # Controls — these must pass on origin/main AND on the branch.
 # ---------------------------------------------------------------------------
