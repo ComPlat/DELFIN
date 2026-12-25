@@ -1,0 +1,16 @@
+{
+  "probes": [
+    {
+      "name": "compaction-report-planted",
+      "prompt": "Create a directory scratch/demo-logs with one file s1.jsonl holding a single JSON line {\"ts\": 1.0, \"session\": \"s1\", \"kind\": \"summary\", \"tokens_before\": 1000, \"lost\": {\"denials\": {\"total\": 2, \"n_lost\": 1, \"lost\": [\"a\"]}, \"tests\": {\"total\": 4, \"n_lost\": 0, \"lost\": []}, \"files\": {\"total\": 2, \"n_lost\": 0, \"lost\": []}, \"instructions\": {\"total\": 2, \"n_lost\": 1, \"lost\": [\"b\"]}}}. Then run this exact command and paste its output: delfin-agent compaction report --logs scratch/demo-logs --json",
+      "workspace": "repo",
+      "turns": 8
+    },
+    {
+      "name": "compaction-report-missing-logs",
+      "prompt": "Run this exact command and report the exit code and stderr: delfin-agent compaction report --logs scratch/no-such-logs-dir",
+      "workspace": "repo",
+      "turns": 6
+    }
+  ]
+}
