@@ -28,8 +28,18 @@ So the tick asks the members, once per ``interval_s``:
     tool rounds, so a busy member on a healthy endpoint always exceeds it.
   * rate limits -- a turn or request whose error is a 429 / rate limit.
 
-Clean evidence raises the allowance by one step (+4 below 24 live, +8 at or
-above); a single bad interval takes one step down at once. The guard's own
+An interval is judged by the SHARE of its records that stalled or answered
+slowly, ``(stalls + slow) / records``, not by whether any one did: an endpoint
+serving 40 members cuts one or two requests in almost every interval while
+answering hundreds, and a rule that let one such cut veto growth held the size
+at its floor indefinitely. At or under ``stall_share_max`` (default 5 %) the
+interval is clean; above twice that it is bad and takes one step down at once;
+in between it holds and resets the clean streak. With fewer than
+``min_records`` records (default 20) the share is not evidence, and there any
+stall or slow answer is bad, as before. A rate-limit error is bad whatever the
+share: it is the endpoint saying no, not a sample of its latency. Two clean
+intervals in a row raise the allowance by one step (+4 below 24 live, +8 at or
+above). The guard's own
 envelope is the ceiling's ceiling: while the host is outside it the size is
 held, and the guard's stop stays authoritative over everything here.
 
@@ -63,7 +73,19 @@ _DEFAULTS = {"min": 1, "max": 100, "interval_s": 300.0,
              # past which an answer counts as slow. 120 s is the number the
              # field report names: past it a member's turn is not merely
              # thinking.
-             "slow_s": 120.0}
+             "slow_s": 120.0,
+             # The share of an interval's records that may stall or answer
+             # slowly and the interval still count clean; above twice this it
+             # counts bad. 0 restores the rule that any stall is bad.
+             "stall_share_max": 0.05,
+             # Below this many records the share is not evidence: any stall
+             # or slow answer then counts bad, as a single one always did.
+             "min_records": 20}
+
+#: How far above ``stall_share_max`` the share must lie before the interval
+#: takes a step DOWN; between the two it only holds. A band, so the size does
+#: not flip between up and down on a share sitting at the threshold.
+_DOWN_FACTOR = 2.0
 
 #: A step up or down: smaller below 24 live, so the swarm approaches a small
 #: host's real capacity without overshooting it by a quarter.
@@ -130,7 +152,9 @@ def config(cfg: dict | None = None) -> dict | None:
     filled in for whatever it leaves out.
     """
     return settings_block(cfg, "autoscale", _DEFAULTS,
-                      {"per_key": lambda v: max(1, int(v))})
+                      {"per_key": lambda v: max(1, int(v)),
+                       "stall_share_max": lambda v: min(1.0, max(0.0, float(v))),
+                       "min_records": lambda v: max(0, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -581,7 +605,24 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     # rows a person reads cannot disagree about what one stalled member is.
     cut = capacity.stall_witnesses(since, now) if cut is None else cut
     counts, by_provider, by_key = _tally(entries, index, slow_ms, cut=cut)
-    bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
+    records = len(entries)
+    judged = counts["stall"] + counts["slow"]
+    # Stalls taken from the friction ledger leave no turn record, so they can
+    # outnumber the records; the denominator counts them too, keeping the
+    # share a share (at most 1).
+    share = judged / max(records, judged) if judged else 0.0
+    limit = float(auto["stall_share_max"])
+    few = records < int(auto["min_records"])
+    if counts["rate_limit"] or (judged and (few or share > limit * _DOWN_FACTOR)):
+        verdict = "bad"
+    elif judged and share > limit:
+        verdict = "marginal"
+    else:
+        verdict = "ok"
+    tally = (f"{counts['stall']} stall(s), {counts['slow']} slow answer(s), "
+             f"{counts['rate_limit']} rate-limit error(s) in "
+             f"{records} record(s) ({share:.1%}) in the last "
+             f"{every / 60:.0f} min")
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
     # between intervals sees THIS decision act on the clamped size, and the
@@ -594,13 +635,22 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     if outside:
         clean = 0
         decision, why = "hold", f"the host is outside the guard's envelope ({outside})"
-    elif bad:
+    elif verdict == "bad":
         clean = 0
         decision = "down"
         decided = max(lo, decided - _step_size(decided))
-        why = (f"{counts['stall']} stall(s), {counts['slow']} slow answer(s), "
-               f"{counts['rate_limit']} rate-limit error(s) in the last "
-               f"{every / 60:.0f} min")
+        if counts["rate_limit"]:
+            rule = "a rate-limit error is bad at any share"
+        elif few:
+            rule = (f"fewer than {int(auto['min_records'])} records: "
+                    "any stall is bad")
+        else:
+            rule = f"above {limit * _DOWN_FACTOR:.1%}"
+        why = f"{tally}; {rule}"
+    elif verdict == "marginal":
+        clean = 0
+        decision, why = "hold", (f"{tally}; above {limit:.1%} but not above "
+                                 f"{limit * _DOWN_FACTOR:.1%}")
     elif not entries and live:
         # No evidence is not good evidence: a swarm whose members write
         # nothing must not be raised on the strength of the silence.
@@ -621,14 +671,18 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
             new = min(top, decided + _step_size(decided))
             decision = "up"
             why = f"two clean intervals: +{new - decided} to {new} (ceiling {top})"
+            if judged:
+                why += f"; {tally}, within {limit:.1%}"
             decided = new
 
     row = {"t": round(now, 1), "decision": decision, "why": why,
            "target_before": before, "target": decided, "min": lo,
            "ceiling": top, "live": len(live), "clean_streak": clean,
-           "interval_s": every, "records": len(entries),
+           "interval_s": every, "records": records,
            "stalls": counts["stall"], "slow": counts["slow"],
            "rate_limits": counts["rate_limit"],
+           "bad_share": round(share, 4), "stall_share_max": limit,
+           "min_records": int(auto["min_records"]),
            "by_provider": by_provider, "by_key": by_key,
            "load1": load1, "cores": cores, "available_gb": avail_gb,
            "max_load_per_core": lim.get("guard_max_load_per_core")}
