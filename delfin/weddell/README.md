@@ -271,7 +271,8 @@ Turn one on with `export NAME=1`. The best judge configuration
 is `paper_2026.env` with `WEDDELL2_DCOUNT_POLY` and `WEDDELL_METHYL_BY_GRAPH` on: both were
 measured better than the paper's judge. `WEDDELL2_FAST_PREFILTER` (same verdicts, faster) and
 `WEDDELL2_ORIENT_INVARIANT` (verdicts independent of the frame's orientation) are on there too,
-as is `WEDDELL2_FALSEALARM2` (fewer false alarms on real crystal structures, no crystal made hard).
+as are `WEDDELL2_FALSEALARM2` (fewer false alarms on real crystal structures, no crystal made hard)
+and `WEDDELL2_SP2N` (the nitrogen pyramidality ceiling of the N's chemical class, no crystal made hard).
 
 | Switch | What it does |
 |--------|--------------|
