@@ -32,6 +32,7 @@ import time
 from typing import Optional
 
 from delfin.agent.state_file import write_json_atomic
+from delfin.agent.state_paths import ensure_dir
 
 #: Where a running turn announces itself.
 RECORD_DIR = os.environ.get("DELFIN_TURN_RECORD_DIR") or os.path.join(
@@ -65,15 +66,13 @@ def _own_directory(directory: str) -> None:
     """Make the directory, and keep it to its owner.
 
     A home directory on a shared machine is often readable by others,
-    and this one says which sessions are working. The mode is set after
-    the fact as well as at creation: a directory made by an older
-    DELFIN, or by a umask that widened it, is narrowed here.
+    and this one says which sessions are working. The owner is the state
+    tree's own :func:`state_paths.ensure_dir`: it makes the directory,
+    narrows an older one an earlier umask widened, and tightens the
+    levels above it inside ``~/.delfin``. It never raises -- and neither
+    does this, whatever the caller does with the OSError from the write.
     """
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    try:
-        os.chmod(directory, 0o700)
-    except OSError:
-        pass
+    ensure_dir(directory)
 
 
 def _write(kid: str, root: str) -> str:

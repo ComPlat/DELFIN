@@ -80,6 +80,19 @@ _QUICK_SUCCESS_S = 10.0
 #: again (measured 2026-10: KIT AIMD sat at 1 for hours).
 _QUIET_RECOVER_S = 120.0
 
+#: How long a halved shared limit counts as "this endpoint is congested"
+#: without a fresh congestion signal. The limit only climbs again when a
+#: REQUEST comes back (quick-run or quiet-period climb in _note_result), so
+#: an endpoint that goes idle after a 429 burst kept its halved limit -- and
+#: is_congested kept answering True for it -- indefinitely (measured
+#: 2026-12-20, PR #1323: silent-round recovery stayed switched off on an
+#: endpoint that had answered nothing for hours). Two quiet-recovery spells:
+#: a busy endpoint re-stamps the window on every halve and on every +1
+#: recovery, so only an endpoint nobody has used since the burst decays out.
+#: Stated window, chosen from the module's own recovery cadence, not
+#: measured against the provider's reset interval (which it does not expose).
+_CONGESTION_DECAY_S = 2 * _QUIET_RECOVER_S
+
 #: The halving floor of ONE (endpoint, model) limit. 2, not 1: a limit of 1
 #: makes a whole model nearly unusable (one slow request queues everything
 #: behind it) and the model never produces the quick success that climbs
@@ -799,10 +812,22 @@ def is_congested(base_url: str, model: str = "") -> bool:
     """Whether this (endpoint, model) is CURRENTLY signalling congestion.
 
     Read-only, and it reads only what :meth:`EndpointGate._note_result`
-    already wrote: the shared limit sits below the configured maximum, or
-    a congestion signal (429, 503, no first byte within the stall
-    deadline) arrived less than one quiet-recovery period ago. No new
-    threshold, no new state, nothing written.
+    already wrote: the shared limit sits below the configured maximum
+    AND the last congestion signal is younger than
+    :data:`_CONGESTION_DECAY_S`, or a congestion signal (429, 503, no
+    first byte within the stall deadline) arrived less than one
+    quiet-recovery period ago. No new state, nothing written.
+
+    The stamp bound on the halved limit is the decay (2026-12-20, PR
+    #1323 follow-up): the limit only climbs again when requests come
+    back, so an endpoint that stays idle after a 429 burst kept its
+    halved limit forever, and without the bound is_congested kept
+    answering True for an endpoint that had answered nothing for hours
+    — which silently switched off the silent-round recovery whose
+    measured failure is transient. A busy endpoint is never decayed
+    out: _note_result re-stamps ``last_congestion_ts`` on every halve
+    and on every +1 recovery, so the window only lapses on an idle
+    endpoint, where the next request's own 429 halves again at once.
 
     It exists for the callers that would otherwise ADD requests to an
     endpoint already at capacity — the retry of a round that answered
@@ -832,12 +857,24 @@ def is_congested(base_url: str, model: str = "") -> bool:
             limit = int(state.get("limit", config))
         except (TypeError, ValueError):
             limit = config
-        if 0 < limit < config:
-            return True
+        halved = 0 < limit < config
         try:
             last = float(state.get("last_congestion_ts", 0.0) or 0.0)
+            stamped = True
         except (TypeError, ValueError):
-            return False
-        return last > 0.0 and (time.monotonic() - last) < _QUIET_RECOVER_S
+            stamped = False
+        if stamped and last > 0.0:
+            age = time.monotonic() - last
+            if age < _QUIET_RECOVER_S:
+                return True                      # a signal this fresh congests at any limit
+            # The stamp says WHEN, so it can also say "too long ago": decay
+            # the halved limit out of congestion once no request has touched
+            # the endpoint for the whole decay window (see above).
+            return halved and age < _CONGESTION_DECAY_S
+        # No usable stamp: a halved limit is itself the evidence of a
+        # congestion signal, and with no stamp to prove it old the read stays
+        # on the safe side (an extra held retry costs a round, adding one to
+        # a congested endpoint is the failure this module exists to prevent).
+        return halved
     except Exception:
         return False

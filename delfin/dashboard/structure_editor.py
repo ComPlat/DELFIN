@@ -3414,7 +3414,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     # outside both tabs and so outside the tab sheets that used to be the only
     # thing keeping a control inside its column. The shared sheet is where
     # those rules live; see the toolbar section of
-    # :data:`~delfin.dashboard.molecule_viewer.STRUCTURE_VIEWER_FULLSCREEN_CSS`.
+    # :data:`~delfin.dashboard.structure_viewer_fullscreen.STRUCTURE_VIEWER_FULLSCREEN_CSS`.
     submit_manip_toolbar.add_class('delfin-structure-toolbar')
 
     #: Reporting what just went wrong, in the shape the DELFIN Agent tab

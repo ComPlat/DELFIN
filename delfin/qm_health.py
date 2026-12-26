@@ -126,9 +126,10 @@ PROBES: Dict[str, Dict[str, Any]] = {
     'orca': {
         'label': 'ORCA',
         # It has no --version: given one it tries to open it as an input file
-        # and exits 2. Reading the version out of the binary with `strings`
-        # costs longer than running a job, so a job is run.
-        'version_args': [],
+        # and exits 2. `orca -v` prints the program header and starts no
+        # calculation; qm_runtime.orca_version_output is DELFIN's one way to
+        # ask, so it is asked there. The job below still proves it runs.
+        'version_output': 'orca',
         'version_re': re.compile(r'Program Version\s+([0-9][0-9.]*)'),
         'answers': [
             {'args': ['h2.inp'], 'energy': -1.1168,
@@ -379,11 +380,21 @@ def _run(command: Sequence[str], *, cwd: Optional[str] = None,
 
 def _version_of(name: str, path: str, probe: Mapping[str, Any],
                 timeout: float) -> Dict[str, Any]:
-    args = list(probe.get('version_args') or [])
-    if not args:
-        return {'version': '', 'runnable': True, 'why': ''}
-    answer = _run([path] + args, timeout=timeout)
-    text = (answer.get('stdout') or '') + (answer.get('stderr') or '')
+    if probe.get('version_output') == 'orca':
+        from delfin.qm_runtime import orca_version_output
+
+        text = orca_version_output(path, timeout=timeout)
+        # No answer: the job decides whether it runs, as without a probe.
+        answer = {'exit': 0 if text is not None else None,
+                  'stderr': '', 'stdout': text or ''}
+        if text is None:
+            return {'version': '', 'runnable': True, 'why': ''}
+    else:
+        args = list(probe.get('version_args') or [])
+        if not args:
+            return {'version': '', 'runnable': True, 'why': ''}
+        answer = _run([path] + args, timeout=timeout)
+        text = (answer.get('stdout') or '') + (answer.get('stderr') or '')
     pattern = probe.get('version_re')
     found = pattern.search(text) if pattern else None
     if answer.get('exit') is None:

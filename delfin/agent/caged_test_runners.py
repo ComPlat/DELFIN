@@ -63,6 +63,8 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within
+
 _SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\n|\|)\s*")
 # Inside one runner segment (``&&``, ``||``, ``;`` and ``|`` already split
 # off, ``2>&1`` removed): quoting, substitution, redirects, background.
@@ -103,11 +105,9 @@ def _find_up(start: Path, workspace: Path, name: str) -> Optional[Path]:
 
 
 def _inside(path: Path, workspace: Path) -> bool:
-    try:
-        p, w = path.resolve(), workspace.resolve()
-    except OSError:
-        return False
-    return p == w or w in p.parents
+    # One check, in one place (delfin.common.paths). Same reading, plus the
+    # link-loop case this used to LEAK as a RuntimeError out of resolve().
+    return is_within(path, workspace)
 
 
 def _flags_ok(words: list[str], plain: set, valued: set,

@@ -86,7 +86,7 @@ EXPECT = {
 
 def _opi_status(name: str):
     """OPI's three status booleans for a fixture; reads the .out directly."""
-    out = Output(basename=name, working_dir=_fixture(name))
+    out = Output(basename=name, working_dir=_fixture(name), version_check=False)
     return (
         out.terminated_normally(),
         out.scf_converged(),
