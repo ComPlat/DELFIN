@@ -50,23 +50,6 @@ class FailurePattern:
     examples: list[str] = field(default_factory=list)   # sample task texts
 
 
-def _int_setting(value: Any, default: int) -> int:
-    """An int setting, or *default* when the stored value is not one.
-
-    A hand-edited settings file can hold ``window: "soon"``. ``int("soon")``
-    raised ValueError out of eval_settings and out of maybe_run_scheduled,
-    whose docstring promises "Never raises" (finding F5, x2-11). A non-numeric
-    value is a setting that cannot be honoured; fall back to the default.
-    """
-    if value is None or value == "":
-        return default
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return default
-    return parsed if parsed > 0 else default
-
-
 def eval_settings(settings: dict | None = None) -> dict:
     if settings is None:
         try:
@@ -77,10 +60,9 @@ def eval_settings(settings: dict | None = None) -> dict:
     cfg = ((settings or {}).get("agent") or {}).get("eval_loop") or {}
     return {
         "enabled": bool(cfg.get("enabled", True)),
-        "window": _int_setting(cfg.get("window", 200), 200),
-        "threshold": _int_setting(
-            cfg.get("threshold", _RECURRENCE_THRESHOLD),
-            _RECURRENCE_THRESHOLD),
+        "window": int(cfg.get("window", 200) or 200),
+        "threshold": int(cfg.get("threshold", _RECURRENCE_THRESHOLD)
+                         or _RECURRENCE_THRESHOLD),
     }
 
 
