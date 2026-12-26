@@ -3457,6 +3457,8 @@ from .cli_bench import (  # noqa: F401  re-exported: old import paths
     _BENCH_SCHEDULE_HINT,
     _bench_schedule_hint,
     _cmd_bench_ab,
+    _configure_bench_ab_parser,
+    _configure_bench_grounding_parser,
     _cmd_bench_baseline,
     _cmd_bench_compare_history,
     _cmd_bench_nightly,
@@ -6565,122 +6567,8 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
-    bench_ab = bench_sub.add_parser(
-        "ab",
-        help=("A before/after measurement with its own error bar: run the same "
-              "tasks N times on each of two refs, each side in its own "
-              "worktree and a fresh HOME, and report the pass-rate difference "
-              "with an interval — saying 'no measurable difference' when the "
-              "interval contains zero"),
-        description=(
-            "Paired comparison. The same task set is run --repeat times on "
-            "--base and on --head; the sides differ in the code and in nothing "
-            "else. For each task the report gives the pass rate per side, the "
-            "difference, and a Newcombe (method 10) interval on that "
-            "difference built from the two Wilson intervals, with the reason "
-            "it was chosen. A task is called improved or regressed only when "
-            "the interval EXCLUDES zero; otherwise it says 'no measurable "
-            "difference'.\n\n"
-            "Refused (exit 2, nothing measured) when the sides did not use "
-            "the same model, when a task's text differs between the refs, or "
-            "when a side's attempt could not be attributed to that side's "
-            "tree. Budget-gated by the nightly round's own daily core-hour "
-            "limit."),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    bench_ab.add_argument("--base", default="origin/main",
-                          help="The ref the change is measured against "
-                               "(default: origin/main)")
-    bench_ab.add_argument("--head", default="HEAD",
-                          help="The ref carrying the change (default: HEAD)")
-    bench_ab.add_argument("--model", required=True,
-                          help=("The model BOTH sides run (required: two "
-                                "models measured against each other is not an "
-                                "A/B of the code)"))
-    bench_ab.add_argument("--provider", default="",
-                          help="claude / openai / kit / blablador")
-    bench_ab.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_ab.add_argument(
-        "--repeat", type=int, default=3,
-        help=("Samples per task PER SIDE (default: 3). The interval is built "
-              "from these, so this is the noise knob: 1 cannot separate an "
-              "improvement from noise at all"))
-    bench_ab.add_argument(
-        "--task", default=[], action="append", dest="ab_task",
-        help=("Task ids or globs. Comma-separated and repeatable, like "
-              "`bench run --task`"))
-    bench_ab.add_argument(
-        "--tags", default=[], action="append",
-        help=("Select by capability word: a task's `behavior` tag (verify, "
-              "plan, scout, ask, act) or its `task_class` (chemistry, office, "
-              "generalist, ...). Comma-separated, repeatable"))
-    bench_ab.add_argument(
-        "--changes", default="",
-        help=("Select by the files a ref changed against --base: each file is "
-              "mapped to the capabilities whose tools/specialists/skills it "
-              "implements, and the report names the rule that selected each "
-              "task. e.g. --changes HEAD~3"))
-    bench_ab.add_argument(
-        "--budget", type=float, default=None,
-        help=("Daily core-hour limit (default: the nightly round's own "
-              "DEFAULT_DAILY_BUDGET_CORE_HOURS). An attempt that would push "
-              "the day past it is refused and named"))
-    bench_ab.add_argument(
-        "--seed", default="",
-        help=("Sampling seed asked of BOTH sides (default: the session's "
-              "configured seed, else the provider's default — the report says "
-              "which)"))
-    bench_ab.add_argument(
-        "--temperature", default="",
-        help="Sampling temperature asked of BOTH sides")
-    bench_ab.add_argument(
-        "--noise-from", default="", dest="noise_from",
-        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
-              "--head X --json > noise.json): its measured flip rate is "
-              "reported beside the verdict, and the file is refused unless it "
-              "matches this run's model, repeat, seed, temperature and task "
-              "set"))
-    bench_ab.add_argument(
-        "--switch", default=[], action="append", dest="ab_switch",
-        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
-              "with this environment key set (e.g. --switch "
-              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
-              "sides differ in the switch and in nothing else, so both sides "
-              "must resolve to ONE commit. The name must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused"))
-    bench_ab.add_argument(
-        "--profile", default="", dest="ab_profile",
-        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
-              "same-commit pair runs this named set of agent settings on the "
-              "head side and none of them on the base side, so the sides "
-              "differ in the profile and in nothing else. Several settings "
-              "move together under ONE name, and the report credits the "
-              "difference to that name; --switch is the single-key form, and "
-              "the two cannot be combined. Every setting must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused. Example: --profile "
-              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
-    bench_ab.add_argument("--json", action="store_true",
-                          help=("Print ONLY the raw measurement as JSON on "
-                                "stdout: the human report is suppressed and the "
-                                "progress log goes to stderr, so `bench ab ... "
-                                "--json > noise.json` saves a file "
-                                "--noise-from can read"))
-    bench_ab.add_argument("--gate", action="store_true",
-                          help=("Let the acceptance DECISION drive the exit "
-                                "code: a measured 'worse' exits 3, 'better' "
-                                "and 'not shown' stay 0, and a same-commit run "
-                                "refuses with 2 (it cannot decide). Without "
-                                "this flag the exit codes are 0/1/2 and the "
-                                "decision is a report line only"))
-    bench_ab.set_defaults(bench_action="ab")
+    _configure_bench_ab_parser(bench_sub)
+    _configure_bench_grounding_parser(bench_sub)
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
