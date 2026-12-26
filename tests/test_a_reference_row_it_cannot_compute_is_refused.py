@@ -172,28 +172,42 @@ def test_a_missing_workspace_refuses_the_uncloseable_row(tmp_path):
 
 
 def test_a_reference_file_without_quantity_still_compares(workspace, tmp_path):
-    """CONTROL, green on the base: a row that omits quantity keeps the
-    default (vertical excitation) — existing reference files keep their
-    verdicts; the refusal must not swallow the rows that work."""
+    """A row that omits quantity keeps the default (vertical excitation)
+    — existing reference files keep their verdicts; the refusal must not
+    swallow the rows that work. Red on the base through the SECOND row:
+    there a gibbs_kcal row sitting next to a working row is compared
+    against the excitation energy and comes out AGREES (value 4.0 vs the
+    computed 4.0 eV — the coincidence the gap is about); here it is
+    refused, and the un-quantitied row's AGREES is pinned unchanged."""
     refs = tmp_path / "refs.json"
     refs.write_text(json.dumps({"references": [
         {"key": "pna_pbe0", "value": 4.0, "tolerance": 0.1,
-         "source": "fixture"}]}), encoding="utf-8")
+         "source": "fixture"},
+        {"key": "gibbs_row", "quantity": "gibbs_kcal", "value": 4.0,
+         "tolerance": 0.1, "source": "fixture"}]}), encoding="utf-8")
     rep = ro.compare_file(workspace, refs)
     assert _by_key(rep, "pna_pbe0").verdict == ro.AGREES
+    assert _by_key(rep, "gibbs_row").verdict == ro.REFUSED
 
 
 def test_the_excitation_verdicts_are_unchanged(workspace):
-    """CONTROL, green on the base: agrees, differs and not_measured all
-    still come out for the quantity the oracle does compute."""
+    """agrees, differs and not_measured all still come out for the
+    quantity the oracle does compute, and an uncomputed quantity mixed
+    into the SAME report changes none of them. Red on the base on the
+    fourth row: there the gibbs_kcal row (value 4.0) is answered with
+    the 4.0 eV excitation energy — AGREES, the coincidence the gap
+    names — instead of a refusal."""
     rep = ro.compare(workspace, [
         _ref(value=4.00, tolerance=0.10),
         _ref(value=3.20, tolerance=0.10),
-        _ref(key="never_computed")])
+        _ref(key="never_computed"),
+        _ref(key="gibbs_row", quantity="gibbs_kcal", value=4.00,
+             tolerance=0.10)])
     assert _by_key(rep, "pna_pbe0").verdict == ro.AGREES
     rep2 = ro.compare(workspace, [_ref(value=3.20, tolerance=0.10)])
     assert _by_key(rep2, "pna_pbe0").verdict == ro.DIFFERS
     assert _by_key(rep, "never_computed").verdict == ro.NOT_MEASURED
+    assert _by_key(rep, "gibbs_row").verdict == ro.REFUSED
 
 
 def test_the_oracle_verb_refuses_on_the_command_line(workspace, tmp_path):
@@ -296,16 +310,26 @@ def test_a_seed_differs_reaches_the_turn_findings_through_a_real_turn(tmp_path):
 
 
 def test_a_clean_oracle_run_adds_no_finding(tmp_path):
-    """CONTROL for the caveat's silence: the same turn with an AGREES
-    output gets no oracle sentence — the guard fires on disagreement,
-    not on every oracle run."""
+    """CONTROL for the caveat's silence: a run with an AGREES row and a
+    REFUSED row gets no oracle sentence — the guard fires on
+    disagreement, not on every oracle run, and a refusal (a question
+    about the reference set, not about the run) must not masquerade as
+    one either. Red on the base through the report half: there the
+    gibbs_kcal row is compared against the excitation energy and
+    renders "differs" (value -43.2 vs computed 4.0), not "refused"."""
     workspace = tmp_path / "ws"
     d = workspace / "pna_pbe0"
     d.mkdir(parents=True)
     (d / "pna_pbe0.out").write_text(_OUT, encoding="utf-8")
-    rep = ro.compare(workspace, [_ref(value=4.00, tolerance=0.10)])
+    rep = ro.compare(workspace, [
+        _ref(value=4.00, tolerance=0.10),
+        _ref(key="gibbs_row", quantity="gibbs_kcal", value=-43.2,
+             tolerance=0.5)])
+    rendered = ro.render(rep)
+    assert "refused" in rendered and "gibbs_row" in rendered, rendered
+    assert "differs" not in rendered.lower(), rendered
     es.note_command(S, "bash delfin-agent oracle refs.json --workspace ws",
-                    ro.render(rep) + "\nexit code 0")
+                    rendered + "\nexit code 0")
     assert es.turn_caveat(S, "run the reference check", "Agrees, all good.") == ""
 
 
@@ -367,3 +391,35 @@ def test_the_reader_finds_rows_in_both_output_shapes(tmp_path):
         assert row["source"] == "J. Fix. Chem. 2026, 9, 1"
         assert row["reference"] == pytest.approx(3.2)
         assert row["computed"] == pytest.approx(4.0)
+
+
+def test_the_differs_ledger_stops_at_the_cap_and_says_so(tmp_path):
+    """The ledger is bounded like every other list in the turn: a tool
+    that repeats the oracle 22 times (20 rows each, the reader's own
+    per-report cap) must fill it to EXACTLY _MAX_EVENTS and no further —
+    the caveat prints the overflow as ``(+N more)``, so the count the
+    person sees is the real length, not one more than it. The input
+    that makes this fail hollowly: one small run, where `<` and `<=`
+    behave identically — the cap boundary is the only place the
+    off-by-one shows, so the test crosses it and pins the number.
+    Red on the base: there no oracle run reaches the ledger at all, the
+    caveat stays empty and ``(+400 more)`` is never said."""
+    workspace = tmp_path / "ws"
+    d = workspace / "pna_pbe0"
+    d.mkdir(parents=True)
+    (d / "pna_pbe0.out").write_text(_OUT, encoding="utf-8")
+    _rendered, js = _differs_output(workspace)
+    report = json.loads(js)
+    row = report["verdicts"][0]             # a real vars(Verdict) row
+    report["verdicts"] = [dict(row, key=f"pna_pbe0_{i:03d}")
+                          for i in range(20)]   # the reader's per-call cap
+    payload = json.dumps(report) + "\nexit code 1"
+    n_calls = -(-es._MAX_EVENTS // 20) + 2  # overshoot: 22 for cap 400
+    for _ in range(n_calls):
+        es.note_command(S, "bash delfin-agent oracle refs.json --json",
+                        payload)
+    cav = es.turn_caveat(S, "summarise", "done")
+    assert "pna_pbe0" in cav
+    expected = f"(+{es._MAX_EVENTS - 4} more)"
+    assert expected in cav, cav
+    assert f"(+{es._MAX_EVENTS - 3} more)" not in cav, cav
