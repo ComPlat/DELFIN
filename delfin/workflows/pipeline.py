@@ -357,12 +357,18 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                 config.get("calc_initial"),
             )
 
-        if config.get("oxidation_steps", "").strip() or config.get("reduction_steps", "").strip():
-            def _extract_steps(raw: str) -> List[int]:
-                if not raw:
-                    return []
-                return [int(token) for token in re.findall(r"\d+", str(raw)) if token.strip()]
+        def _extract_steps(raw: str) -> List[int]:
+            if not raw:
+                return []
+            return [int(token) for token in re.findall(r"\d+", str(raw)) if token.strip()]
 
+        # The initial OCCUPIER run (need_occ_workflows set above) does not
+        # depend on redox steps: with none requested it still runs, so the
+        # solvator below receives the multiplicity it selected.
+        has_redox_steps = bool(
+            config.get("oxidation_steps", "").strip()
+            or config.get("reduction_steps", "").strip())
+        if has_redox_steps:
             # Check if we need to run ox/red workflows
             if not need_occ_workflows:
                 for step in _extract_steps(config.get("oxidation_steps", "")):
@@ -380,56 +386,56 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                         need_occ_workflows = True
                         break
 
-            if need_occ_workflows:
-                logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
+        if need_occ_workflows:
+            logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
 
-                from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
-                from delfin.workflows.engine.classic import _WorkflowManager
+            from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
+            from delfin.workflows.engine.classic import _WorkflowManager
 
-                # Build ALL OCCUPIER FoBs as flat top-level jobs
-                # This avoids nested managers and deadlocks!
-                all_jobs = build_flat_occupier_fob_jobs(config)
+            # Build ALL OCCUPIER FoBs as flat top-level jobs
+            # This avoids nested managers and deadlocks!
+            all_jobs = build_flat_occupier_fob_jobs(config)
 
-                if all_jobs:
-                    manager = _WorkflowManager(config, label="occupier_all")
-                    try:
-                        # Check if sequential execution is requested
-                        parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
-                        if parallel_mode == 'disable':
-                            logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
-                            manager.enforce_sequential_allocation()
-                            if manager.pool.max_concurrent_jobs != 1:
-                                manager.pool.max_concurrent_jobs = 1
-                                manager.max_jobs = 1
-                                manager._sync_parallel_flag()
+            if all_jobs:
+                manager = _WorkflowManager(config, label="occupier_all")
+                try:
+                    # Check if sequential execution is requested
+                    parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
+                    if parallel_mode == 'disable':
+                        logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
+                        manager.enforce_sequential_allocation()
+                        if manager.pool.max_concurrent_jobs != 1:
+                            manager.pool.max_concurrent_jobs = 1
+                            manager.max_jobs = 1
+                            manager._sync_parallel_flag()
 
-                        for job in all_jobs:
-                            manager.add_job(job)
+                    for job in all_jobs:
+                        manager.add_job(job)
 
-                        manager.run()
+                    manager.run()
 
-                        if manager.failed_jobs:
-                            logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
-                    finally:
-                        manager.shutdown()
+                    if manager.failed_jobs:
+                        logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                finally:
+                    manager.shutdown()
 
-                # Mark that we used combined execution
-                config['_used_combined_occupier'] = True
+            # Mark that we used combined execution
+            config['_used_combined_occupier'] = True
 
-                # Stamp the freshly produced results so the NEXT run can
-                # judge their freshness against its own control file.
-                _stamp_occupier_control(ctx.control_file_path,
-                                        Path("initial_OCCUPIER"))
-                for step in _extract_steps(config.get("oxidation_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"ox_step_{step}_OCCUPIER"))
-                for step in _extract_steps(config.get("reduction_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"red_step_{step}_OCCUPIER"))
-            else:
-                logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
+            # Stamp the freshly produced results so the NEXT run can
+            # judge their freshness against its own control file.
+            _stamp_occupier_control(ctx.control_file_path,
+                                    Path("initial_OCCUPIER"))
+            for step in _extract_steps(config.get("oxidation_steps", "")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"ox_step_{step}_OCCUPIER"))
+            for step in _extract_steps(config.get("reduction_steps", "")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"red_step_{step}_OCCUPIER"))
+        elif has_redox_steps:
+            logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
 
         multiplicity_0, broken_sym_0, _, gbw_initial = read_occupier_file(
             "initial_OCCUPIER", "OCCUPIER.txt", None, None, None, config

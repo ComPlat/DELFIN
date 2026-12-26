@@ -1,0 +1,94 @@
+"""With XTB_SOLVATOR=yes the initial OCCUPIER runs even when no redox step is asked for.
+
+The OCCUPIER scheduler block of the solvator branch sat inside ``if
+oxidation_steps or reduction_steps``.  With both empty (the CONTROL template
+default) and calc_initial=yes, ``need_occ_workflows`` was set but never acted
+on: initial_OCCUPIER was not produced, ``read_occupier_file`` returned None
+and XTB_SOLVATOR received multiplicity None (its ORCA input then reads
+``*xyz 0 None``).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from delfin.workflows import pipeline
+from delfin.workflows.engine import classic, occupier
+
+
+class _FakeManager:
+    instances: list = []
+
+    def __init__(self, config, label=""):
+        self.jobs = []
+        self.ran = False
+        self.failed_jobs = {}
+        _FakeManager.instances.append(self)
+
+    def add_job(self, job):
+        self.jobs.append(job)
+
+    def run(self):
+        self.ran = True
+
+    def shutdown(self):
+        pass
+
+
+def _ctx(tmp_path: Path, **config_over) -> pipeline.PipelineContext:
+    config = {
+        "XTB_OPT": "no", "XTB_GOAT": "no", "CREST": "no",
+        "XTB_SOLVATOR": "yes", "calc_initial": "yes",
+        "oxidation_steps": "", "reduction_steps": "",
+        "method": "OCCUPIER", "parallel_workflows": "auto",
+    }
+    config.update(config_over)
+    control = tmp_path / "CONTROL.txt"
+    control.write_text("", encoding="utf-8")
+    return pipeline.PipelineContext(
+        config=config, control_file_path=control, input_file="input.txt",
+        charge=0, PAL=2, multiplicity=1, solvent="water", metals=["Fe"],
+        main_basisset="def2-SVP", metal_basisset="def2-TZVP",
+        number_explicit_solv_molecules=2, total_electrons_txt=10,
+        start_time=0.0, name="t",
+    )
+
+
+@pytest.fixture
+def run(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _FakeManager.instances = []
+    solvator = {}
+    monkeypatch.setattr(occupier, "build_flat_occupier_fob_jobs",
+                        lambda config: ["initial_fob_1"])
+    monkeypatch.setattr(classic, "_WorkflowManager", _FakeManager)
+    monkeypatch.setattr(pipeline, "_keep_built_structure", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline.gpu_stage, "stop_after_global_opt", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_stamp_occupier_control", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "resolve_occupier_compare", lambda config: "E")
+
+    def fake_read(folder, *args, **kwargs):
+        # what the OCCUPIER run would have left behind
+        ran = any(m.ran for m in _FakeManager.instances)
+        return (3, None, None, None) if ran else (None, None, None, None)
+
+    monkeypatch.setattr(pipeline, "read_occupier_file", fake_read)
+    monkeypatch.setattr(pipeline, "XTB_SOLVATOR",
+                        lambda src, mult, *a, **k: solvator.setdefault("mult", mult))
+    return tmp_path, solvator
+
+
+def test_the_initial_occupier_runs_without_redox_steps(run):
+    tmp_path, solvator = run
+    assert pipeline.run_occuper_phase(_ctx(tmp_path)) is True
+    assert [m.ran for m in _FakeManager.instances] == [True]
+    assert solvator["mult"] == 3
+
+
+def test_with_redox_steps_the_run_is_as_before(run):
+    tmp_path, solvator = run
+    assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps="1")) is True
+    assert [m.ran for m in _FakeManager.instances] == [True]
+    assert solvator["mult"] == 3
