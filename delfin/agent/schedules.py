@@ -586,6 +586,9 @@ def _zone_of(entry: dict, spec: dict | None = None) -> str:
     catches ``ScheduleError``, stopping every other due schedule on the
     host. A missing zone is therefore a ``ScheduleError`` -- unless the
     entry's ``when`` names one itself (``daily 7:30 tz=Europe/Berlin``).
+    A zone name that names no real zone is the same: ``spent_today``
+    resolves it later in the loop, outside the ``try``, so validating it
+    here keeps a bad name inside the handler that pauses that one entry.
     ``spec`` is the already-parsed ``_spec(entry)`` when the caller has it.
     """
     tz_name = entry.get("tz") or (spec if spec is not None
@@ -593,6 +596,7 @@ def _zone_of(entry: dict, spec: dict | None = None) -> str:
     if not tz_name:
         raise ScheduleError("the schedule has no time zone recorded "
                             "(its 'tz' is missing)", "zone")
+    zone(tz_name)                       # unknown name -> ScheduleError
     return tz_name
 
 
@@ -997,7 +1001,11 @@ def describe_next(entry: dict, now: float | None = None) -> str:
     ts = float(entry.get("next_fire_at") or 0)
     if not ts:
         return "-"
-    return datetime.fromtimestamp(ts, zone(entry["tz"])).strftime("%a %d.%m. %H:%M")
+    try:
+        tz_info = zone(entry.get("tz") or local_zone())
+    except ScheduleError:
+        tz_info = zone("UTC")
+    return datetime.fromtimestamp(ts, tz_info).strftime("%a %d.%m. %H:%M")
 
 
 __all__ = [

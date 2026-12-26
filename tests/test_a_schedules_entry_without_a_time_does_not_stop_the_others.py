@@ -79,6 +79,35 @@ def test_the_broken_entry_is_paused_with_a_recorded_reason(store, key):
     assert key in rows[-1]["text"] or "no time" in rows[-1]["text"]
 
 
+def test_an_unknown_time_zone_name_also_pauses_only_that_entry(store):
+    """A tz that names no real zone is the same class of bad entry as a
+    missing one: spent_today resolves it AFTER the try block, so one bad
+    name used to raise out of take_due for every schedule on the host."""
+    healthy = _add_due(store, "alle 1h healthy")
+    broken = _add_due(store, "alle 1h broken")
+    path = schedules._file()
+    data = json.loads(path.read_text())
+    data["entries"][str(broken["id"])]["tz"] = "Nowhere/Olympus"
+    path.write_text(json.dumps(data))
+    schedules.confirm(broken["id"], now=T0)
+
+    due = schedules.take_due("here", now=T0 + 7200)
+
+    assert [d["id"] for d in due] == [healthy["id"]]
+    assert schedules.get(broken["id"])["paused"] is True
+
+
+def test_the_schedule_view_still_renders_an_entry_without_a_tz(store):
+    """``schedules.describe_next`` (the /schedule next-run text) used a
+    bare tz index and raised KeyError on an entry that lost it."""
+    broken = _add_due(store, "alle 1h broken")
+    _break_key(broken["id"], "tz")
+    entry = schedules.get(broken["id"])
+
+    assert schedules.spent_today(entry) == 0.0
+    assert schedules.describe_next(entry) != ""
+
+
 def test_a_healthy_store_still_runs_as_before(store):
     """Control: with both keys present the ordinary answer is unchanged."""
     entry = _add_due(store, "alle 1h healthy")
