@@ -93,11 +93,11 @@ from .molecule_viewer import (
     parse_xyz_frames,
     patch_viewer_mouse_controls_js,
     render_fukui_panel,
-    structure_viewer_fullscreen_bootstrap_js,
-    structure_viewer_fullscreen_css,
-    structure_viewer_fullscreen_kind_js,
     viewer_disabled_html,
 )
+from .structure_viewer_fullscreen import (
+    structure_viewer_fullscreen_bootstrap_js, structure_viewer_fullscreen_css,
+    structure_viewer_fullscreen_kind_js)
 
 def _orca_plot_binary():
     """``delfin_docx_report._orca_plot_binary``, imported on first use: the
