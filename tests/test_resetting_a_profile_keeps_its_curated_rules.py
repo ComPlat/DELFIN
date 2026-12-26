@@ -88,6 +88,22 @@ def test_reset_without_learned_state_writes_nothing(profile_copy):
     assert not local.exists()
 
 
+def test_reset_through_a_provider_alias_clears_the_canonical_state(profile_copy):
+    """`codex` is the alias of `openai`; a reset must clear the canonical
+    block's learned state, not write a stray `codex` entry."""
+    from delfin.agent.provider_profile import reset_profile
+
+    repo, local = profile_copy
+    local.write_text(
+        json.dumps({"openai": {"total_cycles": 5}}), encoding="utf-8")
+
+    reset_profile("codex", repo, local)
+
+    state = json.loads(local.read_text(encoding="utf-8"))
+    assert "openai" not in state
+    assert "codex" not in state
+
+
 def test_the_ordinary_save_path_still_writes_curated_rules(tmp_path):
     """Control, green on both: a curated rule saved normally still lands in
     the repo block -- the reset fix did not break the save path."""
