@@ -37,10 +37,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from delfin.agent.longhorizon import handoff_replay as hr
+
+@pytest.fixture
+def hr():
+    """The measurement module, imported per test — never at module top.
+
+    The land gate's mutation proof negates the module's ``__main__`` guard;
+    a top-level import would then run ``main()`` at collection time with
+    pytest's argv, and the SystemExit turns the whole run into
+    ``INTERNALERROR`` (exit 3) — no verdict. Imported inside the test, the
+    same mutant yields a normal FAILED test (exit 1): a kill, not a crash.
+    """
+    from delfin.agent.longhorizon import handoff_replay
+    return handoff_replay
 
 
-def test_home_patch_exit_returns_false_propagates_exceptions():
+def test_home_patch_exit_returns_false_propagates_exceptions(hr):
     """Line 112 ``return False``: an exception inside the ``with`` body
     must propagate. ``_HomePatch.__exit__`` returning True would swallow it
     and a chain error would be silenced."""
@@ -50,7 +62,7 @@ def test_home_patch_exit_returns_false_propagates_exceptions():
             raise RuntimeError("chain error inside the redirect")
 
 
-def test_stub_client_stream_message_raises():
+def test_stub_client_stream_message_raises(hr):
     """Line 140: the deterministic stub raises — the chain must never
     reach the model transport. A stub that answers would change what the
     measurement measures."""
@@ -59,7 +71,7 @@ def test_stub_client_stream_message_raises():
         client.stream_message(messages=[], system="", max_tokens=0)
 
 
-def test_failing_client_raises_connectionerror_and_counts():
+def test_failing_client_raises_connectionerror_and_counts(hr):
     """Line 184: ``_FailingClient`` raises ``ConnectionError`` after
     counting the call — the summary path was entered and failed, which is
     the documented fallback's precondition."""
@@ -69,7 +81,7 @@ def test_failing_client_raises_connectionerror_and_counts():
     assert client.calls == 1  # counted BEFORE the raise
 
 
-def _compact_raises_when_dispatch_is_unhandled(monkeypatch):
+def _compact_raises_when_dispatch_is_unhandled(hr, monkeypatch):
     """Line 250: an unhandled ``/compact`` raises ``ChainError`` — a
     compaction that did not happen is a chain error, never a clean zero."""
     from delfin.agent import repl_commands as rc
@@ -84,11 +96,11 @@ def _compact_raises_when_dispatch_is_unhandled(monkeypatch):
         hr._compact(engine, workspace, "mutant-250")
 
 
-def test_compact_raises_when_dispatch_is_unhandled(monkeypatch):
-    _compact_raises_when_dispatch_is_unhandled(monkeypatch)
+def test_compact_raises_when_dispatch_is_unhandled(hr, monkeypatch):
+    _compact_raises_when_dispatch_is_unhandled(hr, monkeypatch)
 
 
-def test_replay_chain_refuses_an_existing_fixture_dir(tmp_path):
+def test_replay_chain_refuses_an_existing_fixture_dir(hr, tmp_path):
     """Line 399: replaying into a populated fixture dir raises ``ValueError``
     — a second run would measure a mix of two chains."""
     name = "engine_nothinglost"
@@ -98,7 +110,7 @@ def test_replay_chain_refuses_an_existing_fixture_dir(tmp_path):
         hr.replay_chain(name, tmp_path)
 
 
-def _fake_report():
+def _fake_report(hr):
     """A minimal measurement report for driving ``main`` without a run."""
     return {"n_fixtures": 1, "population": "replaying transcripts",
             "lost_by_handoff": {h: 0 for h in hr.HANDOFFS},
@@ -106,10 +118,11 @@ def _fake_report():
             "fixtures": {}, "class_handoff": {}, "lost_items": []}
 
 
-def test_main_writes_the_json_report(tmp_path, monkeypatch):
+def test_main_writes_the_json_report(hr, tmp_path, monkeypatch):
     """Line 556 ``if opts.json:`` negated — the ``--json`` flag must write
     the report; without it the measurement has no machine-readable record."""
-    monkeypatch.setattr(hr, "measure_population", lambda *a, **k: _fake_report())
+    monkeypatch.setattr(hr, "measure_population",
+                        lambda *a, **k: _fake_report(hr))
     out = tmp_path / "report.json"
     rc = hr.main(["--root", str(tmp_path / "root"), "--json", str(out)])
     assert rc == 0
@@ -118,20 +131,21 @@ def test_main_writes_the_json_report(tmp_path, monkeypatch):
     assert report["population"] == "replaying transcripts"
 
 
-def test_main_without_json_flag_writes_nothing(tmp_path, monkeypatch):
+def test_main_without_json_flag_writes_nothing(hr, tmp_path, monkeypatch):
     """The negative half of line 556: without ``--json`` no file appears —
     proves the flag is what gates the write, not an accident."""
-    monkeypatch.setattr(hr, "measure_population", lambda *a, **k: _fake_report())
+    monkeypatch.setattr(hr, "measure_population",
+                        lambda *a, **k: _fake_report(hr))
     out = tmp_path / "report.json"
     rc = hr.main(["--root", str(tmp_path / "root")])
     assert rc == 0
     assert not out.exists()
 
 
-def test_main_reports_chain_errors(tmp_path, monkeypatch, capsys):
+def test_main_reports_chain_errors(hr, tmp_path, monkeypatch, capsys):
     """Line 566 ``if summary["chain_errors"]:`` negated — a chain error must
     reach stderr and exit 2; a broken chain must never read as clean."""
-    broken = _fake_report()
+    broken = _fake_report(hr)
     broken["fixtures"] = {
         "engine_x": {"chain_errors": ["compact did not dispatch"]}}
     monkeypatch.setattr(hr, "measure_population", lambda *a, **k: broken)
@@ -141,3 +155,30 @@ def test_main_reports_chain_errors(tmp_path, monkeypatch, capsys):
     assert "CHAIN ERRORS" in out  # the header prints to stdout (line 567)
     assert "engine_x" in err  # the named errors go to stderr (line 570)
     assert "compact did not dispatch" in err
+
+
+def test_main_guard_runs_the_cli_and_exits_zero(hr, tmp_path, monkeypatch,
+                                                capsys):
+    """Line 575 ``if __name__ == \"__main__\":`` negated (negate_condition).
+
+    The guard is the module's CLI entry: ``run_name=\"__main__\"`` drives the
+    real product path (argparse -> main), which must exit 0 on a clean
+    one-fixture measurement and print the per-class table. If the guard is
+    flipped, an ``import`` of the module runs ``main()`` with the import
+   -time argv — under pytest that is the collector's argv, whose
+    SystemExit turns the whole run into ``INTERNALERROR`` (exit 3): the
+    gate records no verdict. This test pins the guard's behaviour on its
+    own merit, so the mutant is a killed run (exit 1), not a crash.
+    """
+    import runpy
+    import sys
+    monkeypatch.setattr(sys, "argv",
+                        ["handoff_replay", "--root", str(tmp_path / "r"),
+                         "--fixtures", "engine_baseline"])
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_module("delfin.agent.longhorizon.handoff_replay",
+                         run_name="__main__")
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "fixtures: 1" in out
+    assert "population:" in out  # the population line of the report

@@ -37,24 +37,38 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.longhorizon import handoff_replay as hr
 from delfin.agent.longhorizon import fixtures as fx
 
 ROOT = Path(__file__).resolve().parents[1]
 RATCHET = ROOT / "tests" / "fixtures" / "handoff_loss.txt"
 
 
+@pytest.fixture
+def hr():
+    """The measurement module, imported per test — never at module top.
+
+    The land gate's mutation proof negates the module's ``__main__`` guard;
+    a top-level import would then run ``main()`` at collection time with
+    pytest's argv, and the SystemExit turns the whole run into
+    ``INTERNALERROR`` (exit 3) — no verdict. Imported inside the test, the
+    same mutant yields a normal FAILED test (exit 1): a kill, not a crash.
+    """
+    from delfin.agent.longhorizon import handoff_replay
+    return handoff_replay
+
+
 @pytest.fixture(scope="module")
 def population():
     """The full-chain measurement over all twelve transcripts, once."""
+    from delfin.agent.longhorizon import handoff_replay
     root = Path(tempfile.mkdtemp(prefix="handoff-pop-"))
-    return hr.measure_population(root)
+    return handoff_replay.measure_population(root)
 
 
 # --------------------------------------------------------------------------
 # 1. zero-loss control (and the counter can see a loss)
 
-def test_the_zero_loss_transcript_measures_zero_lost():
+def test_the_zero_loss_transcript_measures_zero_lost(hr):
     """Every fixture named ZERO_LOSS measures exactly zero lost at every
     handoff — a product-path change may not add loss to these transcripts
     without editing ZERO_LOSS and this line together."""
@@ -70,7 +84,7 @@ def test_the_zero_loss_transcript_measures_zero_lost():
         assert lost == [], f"{name} lost items: {lost}"
 
 
-def test_the_counter_is_not_hardwired_to_zero(tmp_path, monkeypatch):
+def test_the_counter_is_not_hardwired_to_zero(hr, tmp_path, monkeypatch):
     """Forcing the block to emit nothing makes the SAME transcript lose items.
 
     If a zero from the control above were the counter always answering
@@ -95,7 +109,7 @@ def test_the_counter_is_not_hardwired_to_zero(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 # 2. planted drops counted exactly (count derived from the message)
 
-def test_planted_machine_prose_drops_are_counted_exactly():
+def test_planted_machine_prose_drops_are_counted_exactly(hr):
     """Numbers planted only in compacted machine prose are lost, and exactly
     those — the expected set is derived from the transcript, not the contract.
 
@@ -243,7 +257,7 @@ def test_the_nothinglost_class_intervals_start_at_zero(population):
 # --------------------------------------------------------------------------
 # 5. determinism: no model call, and the LLM path is named as a stub path
 
-def test_the_deterministic_chain_makes_no_model_call():
+def test_the_deterministic_chain_makes_no_model_call(hr):
     """A 'null' fixture must never reach the transport; the stub client
     raises if it does, so a completed chain attests zero calls."""
     for name in ("engine_baseline", "engine_stores", "engine_long"):
@@ -255,7 +269,7 @@ def test_the_deterministic_chain_makes_no_model_call():
         assert set(res["kinds"]) == {"summary", "summary"}, res["kinds"]
 
 
-def test_the_llm_fixture_drives_the_summariser_and_the_fallback():
+def test_the_llm_fixture_drives_the_summariser_and_the_fallback(hr):
     """The LLM-path fixture actually calls the summariser; the failing-client
     fixture enters it and falls back — both attested by call counts, so the
     fallback is not measured against a path that was never entered."""
@@ -275,7 +289,7 @@ def test_the_llm_fixture_drives_the_summariser_and_the_fallback():
 # --------------------------------------------------------------------------
 # 6. crash-resume: the surviving mid-turn checkpoint yields its note
 
-def test_a_crash_between_turns_restores_the_recovery_note():
+def test_a_crash_between_turns_restores_the_recovery_note(hr):
     """With a checkpoint newer than the save, the resumed context carries the
     [recovered] note naming the interrupted turn."""
     root = Path(tempfile.mkdtemp(prefix="handoff-crash-"))
@@ -288,7 +302,7 @@ def test_a_crash_between_turns_restores_the_recovery_note():
         "the recovery note survived the resume but not the next compaction")
 
 
-def test_the_crash_population_skips_the_unplanted_handoff_count():
+def test_the_crash_population_skips_the_unplanted_handoff_count(hr):
     """measure_population's n/a skip is real: crash_recovery is planted only
     from the resume handoff on, so it carries no count at after_c1, and the
     note must not be lost at resume or c2. Without the skip an item that was
