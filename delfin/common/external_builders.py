@@ -1515,7 +1515,9 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
         cut = res.get("deadline_cut")
         if res.get("error") and not frames:
             if cut:
-                # Every shape / geometry was stopped by its time share.
+                # No frame, and the time limit cut at least one shape or
+                # geometry (the others may have failed for other reasons):
+                # the build failed, and the report says the limit had a part.
                 _deadline_report(report, key, timeout, [], cut=cut)
             return [], f"{info['display']}: {res['error']}"
         if (frames and not info.get("keep_order")

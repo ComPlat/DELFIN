@@ -466,6 +466,17 @@ def test_molsimplify_within_its_budget_records_no_cut(monkeypatch, tmp_path):
 # A cut that leaves no frame at all
 # ---------------------------------------------------------------------------
 
+def test_a_build_that_failed_without_a_cut_leaves_the_report_empty(tmp_path, monkeypatch):
+    """No frame and an error, but no time limit had a part: an ordinary
+    failure, exactly as before -- the report stays empty."""
+    _dl_patch_child(monkeypatch, {"frames": [], "error": "Molassembler returned no structure"})
+    report = {}
+    frames, error = eb.build_frames("molassembler", CISPLATIN, timeout=600.0,
+                                    workdir=str(tmp_path), report=report)
+    assert frames == [] and error == "Molassembler: Molassembler returned no structure"
+    assert report == {}
+
+
 def test_every_shape_stopped_reports_the_cut_with_no_frame(tmp_path, monkeypatch):
     cut = {"unit": "isomers", "shape_combinations_cut": 1, "shape_combinations_total": 1,
            "shape_combinations_without_result": 1, "isomers_embedded_in_cut_shapes": 0,
