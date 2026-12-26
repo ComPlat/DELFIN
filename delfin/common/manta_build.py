@@ -97,9 +97,12 @@ def process_tree_cpu_seconds(pid, proc_root="/proc"):
     the read of its parent's ``stat`` and the read of its own drops out of
     both for that one reading (its time is neither in the parent's ``cutime``
     yet nor in a line of its own); the next reading has it again, in the
-    parent's ``cutime``.  A dip can only delay a limit by one reading, never
-    stop a child early: the judge keeps the largest reading so far (``max``),
-    the crystal key child compares each reading with its fixed start.
+    parent's ``cutime``.  A dip shifts a limit by at most one reading: the
+    judge keeps the largest reading so far (``max``), so a dip mostly delays
+    it; only when a dip coincides with an answer can the reset mark be up to
+    one poll interval low, and the limit then fires at most that much early.
+    The crystal key child compares each reading with its fixed start, so a
+    dip there only delays.
     """
     tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
     total, seen, todo = 0, set(), [int(pid)]
