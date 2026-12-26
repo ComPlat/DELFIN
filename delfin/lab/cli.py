@@ -294,10 +294,13 @@ def _load_workflow(path: str) -> dict:
     import yaml
     text = open(path, encoding="utf-8").read()
     wf = json.loads(text) if path.endswith(".json") else yaml.safe_load(text)
-    if not isinstance(wf, dict) or not wf.get("steps"):
+    if (not isinstance(wf, dict) or not isinstance(wf.get("steps"), list)
+            or not wf["steps"]):
         raise ValueError(f"{path}: a workflow needs a `steps` list")
     seen = set()
-    for st in wf["steps"]:
+    for i, st in enumerate(wf["steps"]):
+        if not isinstance(st, dict):
+            raise ValueError(f"{path}: step {i} is not an object")
         sid = st.get("id")
         if not sid or sid in seen:
             raise ValueError(f"{path}: every step needs a unique id "
