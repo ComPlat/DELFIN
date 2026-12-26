@@ -83,9 +83,8 @@ def floor_files(base_dir) -> list[str]:
 
 
 def interpreter_id(python: str) -> dict:
-    """What identifies the test interpreter: the path it was named by, its
-    resolved path and file, and each ``site-packages`` directory of both
-    prefixes (an install or removal of a package changes that directory).
+    """What identifies the test interpreter: its resolved path and file, and
+    each ``site-packages`` directory of both prefixes (an install or removal of a package changes that directory).
     Raises OSError when it cannot be read.
 
     Both prefixes, because a venv's ``bin/python`` is a link to its base
@@ -101,8 +100,8 @@ def interpreter_id(python: str) -> dict:
     sites = [[str(s), s.stat().st_mtime_ns]
              for prefix in prefixes
              for s in sorted(prefix.glob("lib/python3*/site-packages"))]
-    return {"named": named, "path": real, "size": st.st_size,
-            "mtime_ns": st.st_mtime_ns, "site": sites}
+    return {"path": real, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+            "site": sites}
 
 
 def cache_key(base_sha: str, files, python: str, cage: dict) -> str:

@@ -62,14 +62,18 @@ def test_the_duty_records_the_class_as_not_measured(repo, monkeypatch):
 
 
 def test_a_deleted_invariant_suite_is_still_named(repo):
-    """Control: an honest diff names the removed suite, and only that one."""
+    """Control: an honest diff names the removed suite, and only that one --
+    not a plain suite removed beside it, not an invariant suite changed."""
     repo.change("tests/test_every_thing_holds.py", "def test_x():\n    pass\n")
+    repo.change("tests/test_every_other_holds.py", "def test_z():\n    pass\n")
     repo.change("tests/test_plain.py", "def test_y():\n    pass\n")
     _git("add", "-A", cwd=repo.wt)
     _git("commit", "-qm", "suites", cwd=repo.wt)
     _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo.wt)
     _git("rm", "-q", "tests/test_every_thing_holds.py", "tests/test_plain.py",
          cwd=repo.wt)
-    _git("commit", "-qm", "drop both", cwd=repo.wt)
+    repo.change("tests/test_every_other_holds.py",
+                "def test_z():\n    assert True\n")
+    repo.commit("drop two, change one")
     assert landcheck.removed_invariants(repo.wt, repo.base) == [
         "tests/test_every_thing_holds.py"]
