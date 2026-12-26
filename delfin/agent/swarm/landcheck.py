@@ -1273,22 +1273,16 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
     that lacks a suite -- and silently drops one the bundle removes. So the
     base's listing is what the harness compares against: a suite main HAS and
     the branch does not is a removal, and a removal is a person's decision.
+
+    The deleted paths come from :func:`changed_paths`, so a diff git refused
+    RAISES (its caller in ``run`` records the class as NOT MEASURED) instead
+    of reading as "the bundle removes no invariant".
     """
     from . import land
-    try:
-        got = _git(["diff", "--name-status", f"{base}...{rev}"], wt).stdout.splitlines()
-    except Exception:
-        return []
-    out = []
-    for line in got:
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].startswith("D"):
-            continue
-        path = parts[-1].strip()
+    return sorted(
+        path for path in changed_paths(wt, base, rev, diff_filter="D")
         if path in land.INVARIANT_SUITES or (
-                path.startswith("tests/test_every_") and path.endswith(".py")):
-            out.append(path)
-    return sorted(out)
+            path.startswith("tests/test_every_") and path.endswith(".py")))
 
 
 # ---------------------------------------------------------------------------
