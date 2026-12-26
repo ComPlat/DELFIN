@@ -93,3 +93,31 @@ Prior art: scratch/EXISTING.md (merged from a1, 14 definitions with file:line).
 4. **Does every text from a member, web page or file that reaches a terminal carry its control characters stripped?** The measurement CLI writes plain ASCII lines (class names and counts); the probes' outputs pass through the harness's notice channel, which strips ESC/OSC — no member text in this bundle embeds raw model output into a terminal stream.
 5. **Name the product caller that makes each rule FIRE:** the ratchet fires on every `pytest tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py` run because it reads the measurement module and the fixture — both on the product path (`delfin/agent/longhorizon/handoff_replay.py` is reached by `python -m delfin.agent.longhorizon.handoff_replay`, the CLI the measure-handoff-loss probe runs). The renumbering check is not applicable — no geometry tools in this bundle.
 6. **Bounds for every parser of heavy input, and two concurrent callers?** The measurement is bounded by construction: 12 fixtures × 4 handoffs, no external input, no network, deterministic — the "hostile input" class does not reach it. Two concurrent callers write separate scratch JSON files (unique per run, no shared mutable state) and the fixture read is read-only, so they cannot collide; the ratchet reads only the committed fixture, which no runner writes.
+
+## Real runs — judged against the predictions
+
+Runs made outside the cage on origin/main (892d55cc) and branch HEAD (2e3b44ac8), same prompt and model, fresh HOME each. Logs: `scratch/realrun/*.jsonl`, `scratch/realrun/summary.md`.
+
+| probe | side | stop | what it showed | prediction met? |
+|---|---|---|---|---|
+| measure-handoff-loss | base | done, 19 tool calls, no error | `delfin/agent/longhorizon/handoff_replay` **does not exist** on main — 0 grep hits for the module name, the agent reports the absence and reasons from the pre-branch machinery | **yes** — the base cannot run the measurement |
+| measure-handoff-loss | branch | done, 13 tool calls, no error | ran `python -m delfin.agent.longhorizon.handoff_replay` (exit 0) and reported the per-class table: open_item 4/4, key_number 4/4, standing_note 2/2, all other classes 0 | **yes** — matches the pinned fixture rows (`tests/fixtures/handoff_loss.txt`) |
+| ratchet-check | base | done, 36 tool calls, no error | names the loss classes and carrier lines from `session_store.py` / `compaction_log.py` but **cannot name the fixture or the ratchet test** — neither exists on main | **yes** — the answer cannot name the pinned rows on the base |
+| ratchet-check | branch | done, 24 tool calls, no error | names `tests/fixtures/handoff_loss.txt`, the ratchet test's growth refusal (lines 178–195) and reader-gap assertion (lines 142–149), and the measurement module | **yes** — touches the change on both sides |
+
+**Verdict: the branch is better where the task requires it.** Each probe's answer differs between base and branch exactly at the change: on the base the measurement does not exist; on the branch it runs and its numbers match the pinned fixture.
+
+**Number reconciliation (prediction vs. probe):** my prediction said "standing_note 2/4" (lost/planted rate); the probe paraphrased the measurement's own cell as "standing_note 2/2". Both name the same measured cell — the CLI's class rows print lost fixtures per handoff (`handoff_replay.py:502`, `lost_fixtures`), and the header's "lost at {h}: 11 of 60 planted" counts lost **items** (`:479-484`), not fixtures — so 11 items vs. per-class rows summing to 10 fixture-cells is a unit difference, not a miscount. The oracle is the measurement itself; the ratchet pins the fixture rows against a live re-measurement.
+
+**Probe caveats, judged and kept:** the branch ratchet-check answer carried an unverified "12 fixtures" figure that the harness flagged (⚠ in the log) — the fixture count is 12 and is pinned in `tests/fixtures/handoff_loss.txt`, so the figure is correct but was not tool-grounded in that turn; the harness's caveat is quoted verbatim in `scratch/realrun/summary.md`. The base ratchet-check cited a "410 builds" figure whose source was truncated — also flagged, and irrelevant to the landing decision (the base has no measurement to check against).
+
+**Suites run (on the finished tree, commands and counts):**
+
+- `$ python -m pytest -q <control selection> --junitxml=scratch/control.xml` → 25 passed
+- `$ python -m pytest -q <branch new tests>` → 15 passed; on the `git archive origin/main` copy → exit 2, `ImportError: handoff_replay` (red for the stated reason)
+- `$ python -m pytest -q <consumers>` → 37 passed
+- `python -m delfin.agent.longhorizon.handoff_replay` → exit 0, per-class table matches the pinned fixture rows
+- 3 mutants killed — `scratch/mutant2.log`, `scratch/mutant3.log`
+- Full not-slow suite: PARTIAL, stated plainly above — three cap-killed attempts, deepest 52%, no junit written, both failure clusters triaged as pre-existing on main
+
+**Should this land: yes.** The measurement exists only on the branch, is red on the base for the stated reason, is pinned by a ratchet that re-measures against committed fixtures, and the real-run pair shows the product answering differently because the change works.
