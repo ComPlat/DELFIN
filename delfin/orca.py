@@ -1345,23 +1345,37 @@ def _run_orca_isolated(
                 modified = True
                 logger.debug(f"Rewrote {n} %moinp reference(s) to absolute path")
 
-            # Rewrite "* xyzfile charge mult file.xyz" (only first job, not after $new_job)
-            new_job_match = re.search(r'\$new_job', iso_inp_content, re.IGNORECASE)
-            first_job_end = new_job_match.start() if new_job_match else len(iso_inp_content)
-            first_job = iso_inp_content[:first_job_end]
-            rest = iso_inp_content[first_job_end:]
-
-            def rewrite_xyzfile(m):
-                prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
-                if filename.startswith('/'):
-                    return m.group(0)
-                abs_path = str(parent_dir / filename)
-                return f'{prefix}xyzfile {charge} {mult} {abs_path}'
-            new_first_job, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, first_job, flags=re.IGNORECASE)
-            if n > 0:
-                iso_inp_content = new_first_job + rest
+            # Rewrite "* xyzfile charge mult file.xyz" to an absolute path
+            # in every job.  ORCA runs with cwd=iso_dir, where only the input
+            # was copied, so a relative name there resolves to nothing.  The
+            # exception is a later job that reads the geometry an EARLIER
+            # job of the same input wrote into iso_dir: ORCA names it after
+            # the input stem, or after that job's %base (an OPT followed by
+            # "* xyzfile ... <stem>.xyz").  Such a name stays relative.
+            job_texts = re.split(r'(?im)^(?=[ \t]*\$new_job)', iso_inp_content)
+            produced_here = {f"{input_path.stem}.xyz"}
+            rewritten_jobs = []
+            n_xyz = 0
+            for job_index, job_text in enumerate(job_texts):
+                def rewrite_xyzfile(m, _later=job_index > 0):
+                    prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
+                    if filename.startswith('/'):
+                        return m.group(0)
+                    if _later and filename in produced_here:
+                        return m.group(0)
+                    abs_path = str(parent_dir / filename)
+                    return f'{prefix}xyzfile {charge} {mult} {abs_path}'
+                new_job_text, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, job_text, flags=re.IGNORECASE)
+                n_xyz += n
+                rewritten_jobs.append(new_job_text)
+                job_base = _extract_base_label(job_text.splitlines())
+                if job_base:
+                    produced_here.add(f"{job_base}.xyz")
+            new_content = "".join(rewritten_jobs)
+            if n_xyz > 0 and new_content != iso_inp_content:
+                iso_inp_content = new_content
                 modified = True
-                logger.debug(f"Rewrote {n} xyzfile reference(s) to absolute path")
+                logger.debug("Rewrote xyzfile reference(s) to absolute path")
 
             # Rewrite "file.hess" -> absolute path
             def rewrite_hess(m):
