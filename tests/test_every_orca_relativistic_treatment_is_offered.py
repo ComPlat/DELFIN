@@ -348,7 +348,7 @@ def test_spin_orbit_coupling_with_an_ecp_atom_is_refused_early():
     errors, _warnings = _findings("Pt", config)
     assert errors == [
         "ESD ISC S1>T1 needs spin-orbit integrals, which ORCA does not have for ECPs; it would "
-        "stop (or, with forceecp, drop the spin-orbit coupling of Pt). Pt carry an ECP "
+        "stop (or, with forceecp, drop the spin-orbit coupling of Pt). Pt carries an ECP "
         "(relativity=none with Pt). Choose relativity=ZORA, DKH or X2C so every atom is "
         "all-electron."]
     assert _findings("Pt", _config("ZORA", ESD_modul="yes", ISCs="S1>T1")) == ([], [])
@@ -362,14 +362,51 @@ def test_spin_orbit_coupling_on_an_organic_iodide_is_refused_with_a_route_that_w
     errors, _ = rt.system_findings(elements, metals, _config("none", TDDFT_SOC="true"))
     assert errors == [
         "TDDFT_SOC=true needs spin-orbit integrals, which ORCA does not have for ECPs; it "
-        "would stop (or, with forceecp, drop the spin-orbit coupling of I). I carry an ECP "
-        "(def2 main basis on I). Give I an all-electron basis: main_basisset=x2c-SVPall "
-        "(H-Rn) is the route today; relativity applies only to systems with a 4d/5d/4f/5f "
-        "metal."]
+        "would stop (or, with forceecp, drop the spin-orbit coupling of I). I carries an ECP "
+        "(def2 main basis on I). Give I an all-electron basis: main_basisset=x2c-SVPall with "
+        "aux_jk=x2c/J (H-Rn) is the route today; relativity applies only to systems with a "
+        "4d/5d/4f/5f metal."]
     assert "Choose relativity" not in errors[0]
-    followed = _config("none", TDDFT_SOC="true", main_basisset="x2c-SVPall")
+    followed = _config("none", TDDFT_SOC="true", main_basisset="x2c-SVPall", aux_jk="x2c/J")
     assert rt.system_findings(elements, metals, followed) == ([], [])
     assert rt.system_findings(elements, metals, _config("none")) == ([], [])
+
+
+#: hydrogen iodide, the molecule of review probe P7
+_HI = ("H    0.000000   0.000000   0.000000\nI    0.000000   0.000000   1.609000", 0, 1, [])
+
+
+def test_half_of_the_route_is_refused_because_def2_j_is_fitted_for_ecp_cores():
+    # review probe P7 (HI, x2c-SVPall, RKS PBE0): -6910.8657 Eh with def2/J against
+    # -6728.9541 Eh with x2c/J, 182 Eh of RI-J error, and ORCA only warns
+    half = _config("none", TDDFT_SOC="true", main_basisset="x2c-SVPall")
+    errors, warnings = rt.system_findings(["H", "I"], [], half)
+    assert errors == [
+        "aux_jk=def2/J is fitted for ECP cores; with all-electron I (x2c-SVPall) the RI-J "
+        "energy is wrong by about 180 Eh (HI, probe P7; ORCA only warns). Use x2c/J or "
+        "AutoAux."] and warnings == []
+    # the check needs no spin-orbit job and no Hamiltonian
+    assert rt.system_findings(["H", "I"], [], _config("none", main_basisset="x2c-SVPall")) \
+        == (errors, [])
+    assert rt.system_findings(["H", "I"], [], dict(half, aux_jk="AutoAux")) == ([], [])
+    # the default none runs carry def2 + ECP and stay silent
+    assert rt.system_findings(["H", "I"], [], _config("none")) == ([], [])
+    assert _findings("Pt", _config("none")) == ([], [])
+    assert _findings("RuI", _config("none")) == ([], [])
+
+
+def test_the_route_for_an_organic_iodide_runs_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setitem(rg.SYSTEMS, "HI", _HI)
+    route = {"main_basisset": "x2c-SVPall", "aux_jk": "x2c/J"}
+    validated, error = _validate(relativity="none", ESD_modul="yes", ISCs="S1>T1",
+                                 emission_rates="", **route)
+    assert error == ""
+    assert rt.system_findings(["H", "I"], [], validated) == ([], [])
+    for writer in ("esd_isc", "classic_opt"):
+        text = next(iter(_in_dir(tmp_path / writer, writer, "HI", validated).values()))
+        bang = _bang(text)
+        assert "x2c-SVPall" in bang and "x2c/J" in bang, (writer, bang)
+        assert "def2/J" not in bang and "ECP" not in text.upper().replace("FORCEECP", ""), writer
 
 
 def test_spin_orbit_coupling_with_ecp_on_a_metal_and_an_iodide_names_x2c():
@@ -502,6 +539,17 @@ def test_the_relspin_adapter_refuses_what_orca_does_not_run_as_asked():
     ("ZORA", {"order": 2},
      "rel: order sets the order of the DKH transformation; with ZORA it means nothing. "
      "Use hamiltonian DKH2 or drop order."),
+    # the keyword already sets the level; an order that says otherwise leaves the input
+    # self-contradictory, so it is refused (order 0 is no DKH at all)
+    ("DKH1", {"order": 2},
+     "rel: order 2 contradicts DKH1, which is DKH to order 1. Drop order, or set "
+     "hamiltonian DKH1 for order 1 and DKH2 for order 2."),
+    ("DKH2", {"order": 1},
+     "rel: order 1 contradicts DKH2, which is DKH to order 2. Drop order, or set "
+     "hamiltonian DKH1 for order 1 and DKH2 for order 2."),
+    ("DKH", {"order": 0},
+     "rel: order 0 contradicts DKH, which is DKH to order 2. Drop order, or set "
+     "hamiltonian DKH1 for order 1 and DKH2 for order 2."),
 ])
 def test_the_relspin_adapter_refuses_a_dkh_order_orca_does_not_run(hamiltonian, options, text):
     from delfin.tools.adapters.orca_relspin_opi import validate_method
@@ -510,9 +558,10 @@ def test_the_relspin_adapter_refuses_a_dkh_order_orca_does_not_run(hamiltonian, 
                                 basis="DKH-def2-SVP" if "DKH" in hamiltonian
                                 else "ZORA-def2-SVP", rel_options=options)
     assert text in errors, errors
-    ok, _ = validate_method(job="rel_sp", functional="PBE0", hamiltonian="DKH2",
-                            basis="DKH-def2-SVP", rel_options={"order": 2})
-    assert not any("order" in e for e in ok), ok
+    for keyword, order in (("DKH2", 2), ("DKH", 2), ("DKH1", 1)):
+        ok, _ = validate_method(job="rel_sp", functional="PBE0", hamiltonian=keyword,
+                                basis="DKH-def2-SVP", rel_options={"order": order})
+        assert not any("order" in e for e in ok), (keyword, ok)
 
 
 def test_soc_tddft_on_an_open_shell_is_refused_before_orca_stops_on_it(tmp_path):
@@ -530,6 +579,11 @@ def test_soc_tddft_on_an_open_shell_is_refused_before_orca_stops_on_it(tmp_path)
                                  hamiltonian="ZORA", elements=["H", "I"], charge=0, mult=1,
                                  nroots=3)
     assert not any("closed-shell" in e for e in errors), errors
+    # an explicit UKS on a singlet is the same open-shell reference
+    errors, _ = validate_relspin(job="soc_tddft", functional="BP86", basis="ZORA-def2-SVP",
+                                 hamiltonian="ZORA", elements=["H", "I"], charge=0, mult=1,
+                                 nroots=3, extra_keywords=["UKS"])
+    assert text in errors, errors
     with pytest.raises(ValueError, match=r"needs a closed-shell \(RKS\) reference"):
         build_soc_tddft_input(tmp_path, functional="BP86", basis="ZORA-def2-SVP",
                               hamiltonian="ZORA", nroots=3, elements=["H", "I"],

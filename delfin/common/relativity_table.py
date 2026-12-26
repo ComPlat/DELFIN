@@ -538,6 +538,24 @@ def system_findings(elements: Iterable[str], metals: Sequence[str],
                 f"{hamiltonian.value}: {el} has no basis: {basis} does not cover {el}, and no "
                 f"per-atom basis covers it. Bases of the {hamiltonian.family} family that do: "
                 f"{_family_bases_for(hamiltonian.family, z)}.")
+    else:
+        # the same RI-J error without a Hamiltonian (review probe P7: HI with
+        # x2c-SVPall, -6910.8657 Eh with def2/J against -6728.9541 Eh with x2c/J).
+        # Only atoms whose basis is known to be all-electron are judged, so the
+        # default none run (def2 + ECP) and a -PP basis stay silent.
+        aux = utils.select_rel_and_aux(metals, dict(config))[1]
+        heavy_ae = [el for el in elements if (_z(el) or 0) > 36
+                    and basis_family(bases.get(el)) in ("ZORA", "DKH", "X2C")]
+        if str(aux).strip().upper() in ECP_FITTED_AUX and heavy_ae:
+            key = ("aux_jk_rel" if utils._should_use_rel(metals)
+                   and not utils.relativity_none_uses_def2_ecp(metals, dict(config))
+                   else "aux_jk")
+            x2c = any(basis_family(bases.get(el)) == "X2C" for el in heavy_ae)
+            names = ", ".join(f"{el} ({bases[el]})" for el in heavy_ae)
+            errors.append(
+                f"{key}={aux} is fitted for ECP cores; with all-electron {names} the RI-J "
+                f"energy is wrong by about 180 Eh (HI, probe P7; ORCA only warns). Use "
+                f"{'x2c/J' if x2c else 'SARC/J'} or AutoAux.")
     requests = soc_requests(config)
     if requests and ecp_atoms:
         heavy = [m for m in metals if m in ecp_atoms]
@@ -555,13 +573,15 @@ def system_findings(elements: Iterable[str], metals: Sequence[str],
         elif heavy:
             route = "Choose relativity=ZORA, DKH or X2C so every atom is all-electron."
         else:
-            route = (f"Give {atoms} an all-electron basis: main_basisset=x2c-SVPall (H-Rn) is "
-                     f"the route today; relativity applies only to systems with a 4d/5d/4f/5f "
-                     f"metal.")
+            # x2c-SVPall needs its own fitting set: def2/J is fitted for ECP cores
+            # (review probe P7, about 182 Eh on HI), see the check above
+            route = (f"Give {atoms} an all-electron basis: main_basisset=x2c-SVPall with "
+                     f"aux_jk=x2c/J (H-Rn) is the route today; relativity applies only to "
+                     f"systems with a 4d/5d/4f/5f metal.")
         errors.append(
             f"{what} needs spin-orbit integrals, which ORCA does not have for ECPs; it would "
-            f"stop (or, with forceecp, drop the spin-orbit coupling of {atoms}). {atoms} carry "
-            f"an ECP ({why}). {route}")
+            f"stop (or, with forceecp, drop the spin-orbit coupling of {atoms}). {atoms} "
+            f"{'carries' if len(ecp_atoms) == 1 else 'carry'} an ECP ({why}). {route}")
     note = none_without_def2_note(metals, config)
     if note:
         warnings.append(note)

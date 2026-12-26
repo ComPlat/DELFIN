@@ -237,9 +237,14 @@ def validate_relspin(
     rel_options: Optional[Mapping[str, Any]] = None,
     tddft_options: Optional[Mapping[str, Any]] = None,
     allow_nonrel_basis: bool = False,
+    extra_keywords: Optional[Sequence[str]] = None,
 ) -> tuple[list[str], list[dict]]:
     """Validate one ``relspin`` job end to end, refusing what is physically
     wrong before any input is written.
+
+    ``extra_keywords`` are the further ``!`` keywords the job would carry
+    (as for the builders); an explicit UKS/UHF there makes the SOC-TDDFT
+    reference open-shell even for a singlet.
 
     Checks, in order: the job name is one of the three modes; every keyword
     and block option is in DELFIN's ORCA knowledge store
@@ -268,6 +273,7 @@ def validate_relspin(
         rel_options=rel_options,
         epr_options=epr_options,
         tddft_options=tddft_options,
+        extra_keywords=extra_keywords,
     )
     errors.extend(kw_errors)
     warnings.extend(kw_warnings)
@@ -289,7 +295,7 @@ def validate_relspin(
             "excited-state list rather than silently running a ground state."
         )
     if job == "soc_tddft":
-        reference_error = _soc_reference_error(mult, ())
+        reference_error = _soc_reference_error(mult, extra_keywords or ())
         if reference_error:
             errors.append(reference_error)
     rel = _relativity_requested((hamiltonian,) if hamiltonian else ())
@@ -336,6 +342,14 @@ def _rel_option_errors(hamiltonian: str, rel_options: Optional[Mapping[str, Any]
             errors.append(
                 f"rel: order {order}: ORCA implements DKH to second order only and stops "
                 f"('DKH with Order>2 is not available').")
+        elif int(order) != (1 if keyword == "DKH1" else 2):
+            # the keyword already sets the level (DKH1: first order, DKH/DKH2:
+            # second); an order that says otherwise, or order 0 (no DKH at all),
+            # leaves the input contradicting itself, so it is refused
+            errors.append(
+                f"rel: order {order} contradicts {keyword}, which is DKH to order "
+                f"{1 if keyword == 'DKH1' else 2}. Drop order, or set hamiltonian DKH1 for "
+                f"order 1 and DKH2 for order 2.")
     hamiltonian_entry = next((h for h in relativity_table.HAMILTONIANS.values()
                               if h.keyword == keyword), None)
     one_center = str(options.get("onecenter", "")).strip().lower()

@@ -650,15 +650,18 @@ IORA inputs are the same as before.
 Refused before any input is written, each with its reason: values ORCA 6.1.1
 does not run (`DKH3`, `IORAMM`, `NESC`, `RESC`, the removed `ZORA/RI` variants),
 `relativity_one_center=on` with X2C, a def2 (ECP) basis on any atom under a
-Hamiltonian, `def2/J` as `aux_jk_rel` with all-electron heavy atoms (about
-190 Eh error in the RI-J energy), an element without a basis of the
+Hamiltonian, `def2/J` or `def2/JK` as the Coulomb fitting set with all-electron
+heavy atoms (`aux_jk_rel` under a Hamiltonian, `aux_jk` without one: about
+180-190 Eh error in the RI-J energy, ORCA only warns), an element without a basis of the
 Hamiltonian's family (an iodide or stannane next to a 4d metal under ZORA or
 DKH, an actinide under X2C), and spin-orbit coupling (`TDDFT_SOC=true`, ESD
 ISC, phosphorescence with `ESD_PHOSP_DOSOC=true`) while any atom carries an
 ECP: ORCA has no spin-orbit integrals for ECPs. For a heavy metal, choose ZORA,
 DKH or X2C so every atom is all-electron. A metal-free molecule (an organic
 iodide) runs without a Hamiltonian whatever `relativity` says, so the route
-there is an all-electron main basis such as `main_basisset=x2c-SVPall` (H-Rn).
+there is an all-electron main basis with its own fitting set:
+`main_basisset=x2c-SVPall` with `aux_jk=x2c/J` (H-Rn). With the template's
+`def2/J` the RI-J energy of HI is off by 182 Eh, and the start check refuses it.
 
 `relativity=none` with an actinide is a warning, not a refusal: def2 has
 neither a basis nor an ECP for it, so the run keeps the ZORA-contracted bases
