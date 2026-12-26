@@ -115,7 +115,10 @@ def funnel_plan(config: Mapping[str, Any], converter: str, smiles: str = "") -> 
             plan.best = best_construction(smiles)
         installed = auto_builder.installed_tools()
         plan.tools = auto_builder.route(smiles, installed, thorough=plan.thorough,
-                                        note=plan.notes.append)
+                                        note=plan.notes.append,
+                                        environ={key: _key_text(config, key)
+                                                 for key in ("AUTO_ORGANIC_ROUTE",
+                                                             "ETKDG_CONFORMERS")})
         plan.substitutable = True
         plan.notes.append(f"AUTO ({auto_builder.RULE_TABLE_VERSION}): "
                           f"{' + '.join(plan.tools)} build; installed: {', '.join(installed)}")
@@ -216,6 +219,8 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
     options = None
     if tool == "mecobi" and _key_text(config, "MECOBI_RELAX").lower() in ("no", "false", "0", "off"):
         options = {"relax": False}
+    if tool == "etkdg" and _key_text(config, "ETKDG_CONFORMERS"):
+        options = {"conformers": _key_text(config, "ETKDG_CONFORMERS")}
     frames, error = external_builders.build_frames(tool, smiles, options=options)
     out = [(_coord_rows_of(body), label) for body, _n, label in frames or []
            if _coord_rows_of(body)]
@@ -249,6 +254,10 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
         if frames:
             built[tool] = frames
             log.append(f"{tool}: {len(frames)} frame(s)")
+            from delfin.common.external_builders import partial_ensemble_note
+            note = partial_ensemble_note(label for _rows, label in frames)
+            if note:
+                log.append(f"{tool}: {note}")
             logger.info("Constructor funnel: %s built %d frame(s).", tool, len(frames))
             continue
         log.append(f"{tool} failed: {error}")

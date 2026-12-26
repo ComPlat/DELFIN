@@ -91,7 +91,12 @@ def _get_colors(n: int) -> List[str]:
     """Return *n* distinct colors as hex strings."""
     if not MATPLOTLIB_AVAILABLE:
         return ["#000000"] * n
-    cmap = plt.cm.get_cmap("tab20", max(n, 1))
+    try:
+        # matplotlib >= 3.6 (pyplot.cm.get_cmap was removed in 3.9).
+        cmap = matplotlib.colormaps["tab20"].resampled(max(n, 1))
+    except AttributeError:
+        # matplotlib 3.3-3.5, still admitted by pyproject.
+        cmap = matplotlib.cm.get_cmap("tab20", max(n, 1))
     return [to_hex(cmap(i)) for i in range(n)]
 
 

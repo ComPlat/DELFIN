@@ -154,6 +154,15 @@ def learn_at_session_end(messages, *, session_id: str = "",
     # are switched on, and here because this is the one hook the CLI run,
     # the CLI chat and the dashboard all call when a session ends.
     resolve_pending_session_uses(session_id)
+    # The session's closing usage row (child-process core-seconds for the
+    # per-agent-hour ledger, delfin/agent/usage.py): same hook, same
+    # best-effort rule — a metrics write never breaks the session it
+    # describes, and it runs whatever skill learning decides.
+    try:
+        from .usage import record_session_end
+        record_session_end(str(session_id or ""))
+    except Exception:
+        pass
     try:
         cfg = skill_learning_settings(settings)
         if not cfg["enabled"]:
