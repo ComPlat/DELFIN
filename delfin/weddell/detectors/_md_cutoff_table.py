@@ -225,6 +225,14 @@ IDEAL_MD: Dict[Tuple[str, str], float] = {
     ('Zr', 'P'): 2.6, ('Zr', 'S'): 2.55, ('Zr', 'Se'): 2.65, ('Zr', 'Si'): 2.75,
 }
 
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+IDEAL_MD = _ct_table("_md_cutoff_table.IDEAL_MD", IDEAL_MD,
+                     generator=None, source="CSD-legacy",
+                     what="ideal M-D bond lengths, CSD-derived (" +
+                          "delfin/weddell/detectors/_md_cutoff_table)")
+
 # -----------------------------------------------------------------------------
 # Welle-5f-O extension (2026-05-16): Lanthanide + Main-group + Hapto-centroid
 # -----------------------------------------------------------------------------
@@ -340,6 +348,12 @@ IDEAL_MD_MG_EXT: Dict[Tuple[str, str], float] = {
     # Bi missing: Sb, Te, B
     ('Bi', 'Sb'): 2.90, ('Bi', 'Te'): 2.85, ('Bi', 'B'): 2.45,
 }
+IDEAL_MD_LN_EXT = _ct_table("_md_cutoff_table.IDEAL_MD_LN_EXT", IDEAL_MD_LN_EXT,
+                            generator=None, source="CSD-legacy",
+                            what="lanthanide expansion of the ideal M-D table")
+IDEAL_MD_MG_EXT = _ct_table("_md_cutoff_table.IDEAL_MD_MG_EXT", IDEAL_MD_MG_EXT,
+                            generator=None, source="CSD-legacy",
+                            what="main-group expansion of the ideal M-D table")
 
 # Merge extensions into master table (extensions never overwrite existing
 # entries; existing CSD-derived values win).
@@ -380,6 +394,9 @@ HAPTO_CENTROID: Dict[Tuple[str, str], float] = {
     ('Pd', 'allyl'): 2.05, ('Pt', 'allyl'): 2.10, ('Ni', 'allyl'): 1.98,
     ('Rh', 'allyl'): 2.05, ('Ir', 'allyl'): 2.08, ('Mo', 'allyl'): 2.15,
 }
+HAPTO_CENTROID = _ct_table("_md_cutoff_table.HAPTO_CENTROID", HAPTO_CENTROID,
+                           generator=None, source="CSD-legacy",
+                           what="M-to-ring-centroid distances for eta-bound polyhapto ligands")
 
 # Hapto-centroid acceptance window factors (tighter than per-vertex because
 # centroid distances vary less than per-vertex distances).

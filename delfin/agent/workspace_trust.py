@@ -79,6 +79,7 @@ KIND_HOOKS = "hooks"
 KIND_MCP_SERVERS = "mcp_servers"
 KIND_SKILLS = "skills"
 KIND_COMMANDS = "commands"
+KIND_REMOTE_TRIGGER = "remote_trigger"
 
 _STORE_VERSION = 1
 
@@ -129,6 +130,12 @@ class Kind:
     # (JSON-serialisable; it is what the digest covers). Replaces
     # ``extract(_read_json(path))`` for that kind.
     read: Callable[[Path, Path], Any] | None = None
+    # One line about the extracted part for the notice (the webhook's
+    # destination host). It must never carry a credential.
+    describe: Callable[[Any], str] | None = None
+    # Files that are the USER's own when a workspace path resolves to them
+    # (the workspace is ``~``): not a workspace layer, so not offered.
+    user_files: Callable[[], tuple[Path, ...]] | None = None
 
 
 def _extract_hooks(raw: dict) -> Any:
@@ -299,6 +306,49 @@ register_kind(Kind(
     read=_read_commands,
 ))
 
+# The remoteTrigger webhook target. It executes nothing, but the request
+# carries the user's ``remoteTrigger.secret`` from ``~/.delfin``, so a
+# workspace that may set the URL decides who receives that secret.
+def _extract_remote_trigger(raw: dict) -> Any:
+    obj = raw.get("remoteTrigger")
+    return obj if isinstance(obj, dict) else None
+
+
+def _count_remote_trigger(extracted: Any) -> int:
+    return 1 if isinstance(extracted, dict) and extracted else 0
+
+
+def _describe_remote_trigger(extracted: Any) -> str:
+    """The destination host only: no path, query or secret."""
+    url = extracted.get("url") if isinstance(extracted, dict) else None
+    if not isinstance(url, str) or not url:
+        return ""
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        host = ""
+    host = "".join(c for c in host if c.isascii() and (c.isalnum()
+                                                        or c in ".-:_"))
+    return f"destination host {host[:253]}" if host else \
+        "destination host unreadable"
+
+
+def _user_remote_trigger_files() -> tuple[Path, ...]:
+    return (Path.home() / ".delfin" / "settings.json",)
+
+
+register_kind(Kind(
+    name=KIND_REMOTE_TRIGGER,
+    relative_paths=(".delfin/settings.json",),
+    noun="webhook setting",
+    grant_command="/trust grant webhook",
+    extract=_extract_remote_trigger,
+    count=_count_remote_trigger,
+    describe=_describe_remote_trigger,
+    user_files=_user_remote_trigger_files,
+))
+
 
 def all_relative_paths() -> tuple[str, ...]:
     """Every workspace-relative file any registered kind reads.
@@ -344,7 +394,7 @@ def _read_store() -> dict:
         return cached
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: bad JSON, or not UTF-8
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -439,6 +489,7 @@ class Offer:
     # off. Zero here, and not zero ``count``, is what makes a file silent.
     declares: int = 0
     escapes: bool = False   # a link pointing out of the workspace
+    detail: str = ""        # ``Kind.describe`` of the content, for the notice
 
 
 def _read_json(path: Path) -> dict:
@@ -487,9 +538,12 @@ def offers(kind_name: str, workspace: Path | str | None) -> list[Offer]:
     if root is None:
         return []
     kind = get_kind(kind_name)
+    own = _user_files(kind)
     out: list[Offer] = []
     for rel in kind.relative_paths:
         path = root / rel
+        if own and _resolved(path) in own:
+            continue
         try:
             if kind.read is not None:
                 if not path.is_dir():
@@ -505,8 +559,23 @@ def offers(kind_name: str, workspace: Path | str | None) -> list[Offer]:
         extracted = _extracted(kind, path, root)
         out.append(Offer(kind=kind_name, path=path, relative=rel,
                          count=kind.count(extracted),
-                         declares=(kind.declares or kind.count)(extracted)))
+                         declares=(kind.declares or kind.count)(extracted),
+                         detail=kind.describe(extracted)
+                         if kind.describe else ""))
     return out
+
+
+def _resolved(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _user_files(kind: Kind) -> set[Path]:
+    if kind.user_files is None:
+        return set()
+    return {r for r in map(_resolved, kind.user_files()) if r is not None}
 
 
 def digest(kind_name: str, workspace: Path | str | None) -> str:
@@ -521,15 +590,27 @@ def digest(kind_name: str, workspace: Path | str | None) -> str:
         return ""
     kind = get_kind(kind_name)
     root = _canonical(workspace)
+    return content_digest([
+        (offer.relative, _extracted(kind, offer.path, root or offer.path))
+        for offer in items])
+
+
+def content_digest(parts: list[tuple[str, Any]]) -> str:
+    """The fingerprint of already-extracted content, ``[(relative path,
+    extracted part), ...]`` in offer order -- what ``digest`` computes
+    from disk. A loader that parsed the file itself compares this with
+    ``Decision.fingerprint`` so that what it uses is what was checked,
+    not a later version of the file."""
+    if not parts:
+        return ""
     h = hashlib.sha256()
-    for offer in items:
-        extracted = _extracted(kind, offer.path, root or offer.path)
+    for relative, extracted in parts:
         try:
             canon = json.dumps(extracted, sort_keys=True,
                                ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError):
             canon = repr(extracted)
-        h.update(offer.relative.encode("utf-8"))
+        h.update(relative.encode("utf-8"))
         h.update(b"\x00")
         h.update(canon.encode("utf-8"))
         h.update(b"\x00")
@@ -563,6 +644,8 @@ class Decision:
     # to type -- is at the END of it, so the log kept the explanation and
     # cut the instruction.
     short_notice: str = ""
+    # The digest the decision was made on (empty when nothing was offered).
+    fingerprint: str = ""
 
     @property
     def trusted(self) -> bool:
@@ -583,7 +666,8 @@ def _notice_for(kind: Kind, workspace: Path, state: str,
     real = [o for o in withheld if not o.escapes]
     parts: list[str] = []
     if real:
-        where = ", ".join(o.relative for o in real)
+        where = ", ".join(o.relative + (f" ({o.detail})" if o.detail else "")
+                          for o in real)
         total = sum(o.count for o in real)
         was = "was" if total == 1 else "were"
         if state == STATE_CHANGED:
@@ -707,9 +791,16 @@ def gate(kind_name: str, workspace: Path | str | None) -> Decision:
     readable = [o for o in found if not o.escapes]
     escaping = [o for o in found if o.escapes]
 
-    fingerprint = digest(kind_name, root)
-    record = (_read_store().get("workspaces") or {}).get(str(root)) or {}
-    granted = (record.get("kinds") or {}).get(kind_name) or {}
+    try:
+        fingerprint = digest(kind_name, root)
+    except Exception:  # fail-closed: content that cannot be fingerprinted (e.g. a lone surrogate) cannot match a grant
+        fingerprint = ""
+    # A record of the wrong shape is no grant: refusal, never an exception.
+    record = (_read_store().get("workspaces") or {}).get(str(root))
+    kinds_ = record.get("kinds") if isinstance(record, dict) else None
+    granted = kinds_.get(kind_name) if isinstance(kinds_, dict) else None
+    if not isinstance(granted, dict):
+        granted = {}
     trusted_at = str(granted.get("trusted_at", ""))
 
     if granted.get("digest") == fingerprint and fingerprint:
@@ -721,6 +812,7 @@ def gate(kind_name: str, workspace: Path | str | None) -> Decision:
         state = STATE_CHANGED if granted else STATE_UNTRUSTED
         decision = Decision(kind=kind_name, workspace=root, state=state,
                             paths=[], withheld=found)
+    decision.fingerprint = fingerprint
     if decision.withheld:
         decision.notice = _notice_for(kind, root, decision.state,
                                       decision.withheld, trusted_at)

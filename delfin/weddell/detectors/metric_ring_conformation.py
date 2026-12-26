@@ -105,6 +105,15 @@ _BRIDGE_MAX_DEPTH = 4
 # chairs / half-chairs, NOT boats.  So:
 CHAIR_MAX_DEV = 33.0         # <= this from a pole (0/180) -> "chair" (> clean p99.9=29)
 BOAT_MIN_DEV = 55.0          # >= this from a pole (theta in ~55..125) AND
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+CHAIR_MAX_DEV = _ct_table("metric_ring_conformation.CHAIR_MAX_DEV", CHAIR_MAX_DEV,
+                          generator=None, source="CSD-legacy",
+                          what="chair cut, deviation from a pole (deg)")
+BOAT_MIN_DEV = _ct_table("metric_ring_conformation.BOAT_MIN_DEV", BOAT_MIN_DEV,
+                         generator=None, source="CSD-legacy",
+                         what="boat entry cut from a pole (deg)")
 #                              saturated+unconstrained -> HIGH-ENERGY flag.
 #                              55 sits ABOVE the clean unconstrained MAX (49.6) so
 #                              the flag is 0/30k clean-silent, while a genuine

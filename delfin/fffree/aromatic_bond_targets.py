@@ -29,14 +29,22 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
+from delfin.crystaltables import table
+
 # Keyed by tuple(sorted((element_1, element_2))) -> delocalised aromatic length (A).
-AROMATIC_BOND_TARGETS: Dict[Tuple[str, str], float] = {
-    ("C", "C"): 1.387,
-    ("C", "N"): 1.360,
-    ("C", "O"): 1.374,
-    ("C", "S"): 1.729,
-    ("N", "N"): 1.352,
-}
+AROMATIC_BOND_TARGETS: Dict[Tuple[str, str], float] = table(
+    "aromatic_bond_targets",
+    pair_keys="sorted",          # aromatic_target looks pairs up as (min, max)
+    default={
+        ("C", "C"): 1.387,
+        ("C", "N"): 1.360,
+        ("C", "O"): 1.374,
+        ("C", "S"): 1.729,
+        ("N", "N"): 1.352,
+    },
+    source="COD",
+    what="delocalised aromatic bond-length target per element pair (aromatic_target)",
+)
 
 
 def aromatic_target(e1: str, e2: str) -> Optional[float]:

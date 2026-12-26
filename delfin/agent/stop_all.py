@@ -509,11 +509,11 @@ def status() -> dict:
         result["active_schedules"] = []
         result["schedules_error"] = f"{type(exc).__name__}: {exc}"
     daemons = {}
+    from .pid_lock import pid_lock_pid
     for name in ("scheduler_daemon", "job_monitor", "bug_watcher"):
         pid_file = delfin_dir / f"{name}.pid"
-        try:
-            pid = int(pid_file.read_text().strip() or 0)
-        except (OSError, ValueError):
+        pid = pid_lock_pid(pid_file)   # the lock record's pid (bare-pid files
+        if not pid:                    # and JSON records both read here)
             continue
         try:
             running = f"delfin.agent.{name}".encode() in Path(

@@ -60,6 +60,29 @@ def test_written_principles_come_first_in_every_role(tmp_path, role_id,
     assert prompt.index("PRINCIPLES-MARKER") < prompt.index("HONESTY-MARKER")
 
 
+def _shipped_roles() -> list[str]:
+    return sorted(p.stem for p in (_PACK / "agents").glob("*.md")
+                  if p.stem != "README" and not p.stem.startswith("_"))
+
+
+def test_every_shipped_role_is_covered():
+    # The parametrised test below reads the role list from the pack, so a
+    # role added later is covered without editing this file; an empty list
+    # would make it pass on nothing.
+    assert len(_shipped_roles()) >= 20
+
+
+@pytest.mark.parametrize("role_id", _shipped_roles())
+def test_the_shipped_principles_come_first_in_every_shipped_role(role_id):
+    prompt = PromptLoader().build_system_prompt(
+        role_id=role_id, mode_id="solo", mode_description="solo",
+        route=[role_id], role_index=0)
+    at = prompt.find("# Principles")
+    assert at >= 0, f"{role_id}: the principles are missing"
+    assert at < prompt.find("# Honesty & grounding"), (
+        f"{role_id}: the principles do not come before the honesty contract")
+
+
 def test_a_body_is_text_outside_heading_and_comments():
     assert not _has_body("# P\n\n<!-- a\nb -->\n")
     assert _has_body("# P\n\nSomething.\n")
