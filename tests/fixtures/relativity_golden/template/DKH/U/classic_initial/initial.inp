@@ -1,0 +1,16 @@
+! PBE0 DKH ZORA-def2-SVP D4 RIJCOSX SARC/J OPT FREQ PModel
+%maxcore 1000
+%pal nprocs 4 end
+%scf maxiter 125 end
+%freq
+  Temp 298.15
+end
+* xyz 0 1
+U    0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+F    2.000000   0.000000   0.000000
+F   -2.000000   0.000000   0.000000
+F    0.000000   2.000000   0.000000
+F    0.000000  -2.000000   0.000000
+F    0.000000   0.000000   2.000000
+F    0.000000   0.000000  -2.000000
+*

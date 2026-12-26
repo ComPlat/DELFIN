@@ -1,0 +1,34 @@
+! PBE0 RKS DKH ZORA-def2-SVP D4 RIJCOSX SARC/J OPT FREQ
+%base "S0"
+%pal nprocs 4 end
+%maxcore 1000
+
+* xyz 0 1
+Fe   0.000000   0.000000   0.000000   NewGTO "DKH-def2-TZVP" end
+Ru   2.800000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Cl   1.400000   1.600000   0.000000
+Cl   1.400000  -1.600000   0.000000
+Cl  -2.200000   0.000000   0.000000
+Cl   5.050000   0.000000   0.000000
+*
+
+$new_job
+! PBE0 RKS DKH ZORA-def2-SVP D4 RIJCOSX SARC/J
+%base "S0_TDDFT"
+%pal nprocs 4 end
+%maxcore 1000
+%tddft
+  nroots 15
+  maxdim 10
+  tda true
+  maxiter 500
+  triplets true
+  dosoc false
+end
+
+%basis
+  NewGTO Fe "DKH-def2-TZVP" end
+  NewGTO Ru "SARC-ZORA-TZVP" end
+end
+
+* xyzfile 0 1 S0.xyz

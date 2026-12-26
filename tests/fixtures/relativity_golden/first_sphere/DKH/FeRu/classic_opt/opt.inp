@@ -1,0 +1,12 @@
+! PBE0 DKH ZORA-def2-SVP D4 RIJCOSX SARC/J OPT PModel
+%maxcore 1000
+%pal nprocs 4 end
+%scf maxiter 125 end
+* xyz 0 1
+Fe   0.000000   0.000000   0.000000   NewGTO "DKH-def2-TZVP" end
+Ru   2.800000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Cl   1.400000   1.600000   0.000000
+Cl   1.400000  -1.600000   0.000000
+Cl  -2.200000   0.000000   0.000000
+Cl   5.050000   0.000000   0.000000
+*
