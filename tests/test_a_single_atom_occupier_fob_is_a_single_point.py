@@ -196,7 +196,7 @@ def test_a_bare_ion_run_never_reuses_the_reference_of_an_earlier_solvated_run(tm
     (solv_dir / "start.txt").write_text("Cu 0 0 0\nO 2 0 0\nH 2.5 0.8 0\nH 2.5 -0.8 0\n", encoding="utf-8")
     monkeypatch.setattr(occupier, "run_OCCUPIER", lambda work_dir=None: None)
     blocker = sc.stale_reference_folder_blocker(solv_dir, analysis)
-    assert "holds another species (2 heavy atoms, CuO)" in blocker
+    assert "holds another species (H2CuO)" in blocker
     assert "the bare Cu ion (Cu)" in blocker
     with pytest.raises(RuntimeError, match="holds another species"):
         sc._run_solv_complex_occupier(solv_dir, analysis, {}, "QUICK", [], "toluene", 2, threading.RLock())
@@ -221,16 +221,37 @@ def test_a_solvated_run_never_reuses_the_bare_ion_of_an_earlier_run(tmp_path, mo
     (solv_dir / "start.txt").write_text("Cu   0.000000   0.000000   0.000000\n", encoding="utf-8")
     monkeypatch.setattr(occupier, "run_OCCUPIER", lambda work_dir=None: None)
     blocker = sc.stale_reference_folder_blocker(solv_dir, water)
-    assert "holds another species (1 heavy atoms, Cu)" in blocker and "(CuO6)" in blocker
+    assert "holds another species (Cu)" in blocker and "(H12CuO6)" in blocker
     with pytest.raises(RuntimeError, match="holds another species"):
         sc._run_solv_complex_occupier(solv_dir, water, {}, "QUICK", [], "water", 2, threading.RLock())
-    # its own [Cu(H2O)6] (H placed by the converter, not compared) is fine ...
+    # its own [Cu(H2O)6], every H as the reference SMILES states it, is fine ...
     aqua = "Cu 0 0 0\n" + "".join(f"O {i} 2 0\nH {i} 2.5 0.8\nH {i} 2.5 -0.8\n" for i in range(6))
     (solv_dir / "start.txt").write_text(aqua, encoding="utf-8")
     assert sc.stale_reference_folder_blocker(solv_dir, water) is None
     # ... but not for m = 4 or for methanol
     assert sc.stale_reference_folder_blocker(solv_dir, sc.analyze_complex(_CU_AMMINE, "water", 4))
     assert sc.stale_reference_folder_blocker(solv_dir, sc.analyze_complex(_CU_AMMINE, "methanol", 6))
+
+
+def test_a_hydroxide_build_is_not_taken_for_the_aqua_reference(tmp_path):
+    # Re-review 2026-12-26: main built the aqua reference as [Cu(OH)6]
+    # (6 H instead of 12, another electron count).  Its heavy atoms are those
+    # of [Cu(H2O)6]2+; the H count tells them apart, and the guard refuses.
+    pytest.importorskip("rdkit")
+    import delfin.stability_constant as sc
+
+    water = sc.analyze_complex(_CU_AMMINE, "water", 6)
+    solv_dir = tmp_path / "thermodynamics" / "solv_complex"
+    solv_dir.mkdir(parents=True)
+    hydroxide = "Cu 0 0 0\n" + "".join(f"O {i} 2 0\nH {i} 2.5 0.8\n" for i in range(6))
+    (solv_dir / "start.txt").write_text(hydroxide, encoding="utf-8")
+    blocker = sc.stale_reference_folder_blocker(solv_dir, water)
+    assert str(solv_dir / "start.txt") in blocker
+    assert "holds another species (H6CuO6)" in blocker
+    assert "[M(Solv)_6] = [Cu+2]([OH2])([OH2])([OH2])([OH2])([OH2])([OH2]) (H12CuO6)" in blocker
+    assert f"Delete or rename {solv_dir} and run again" in blocker
+    with pytest.raises(ValueError, match=r"holds another species \(H6CuO6\)"):
+        _stability_plan_in(tmp_path, "water")
 
 
 def test_the_plan_refuses_a_stale_reference_folder(tmp_path):

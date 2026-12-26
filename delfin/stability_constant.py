@@ -2020,8 +2020,8 @@ def _write_bare_ion_start(solv_dir: Path, analysis: StabilityAnalysis) -> Path:
     return start_path
 
 
-def _heavy_atoms_of_start(start_path: Path) -> Counter:
-    """Element counts (H left out) of the coordinate lines of a start.txt."""
+def _elements_of_start(start_path: Path) -> Counter:
+    """Element counts (H included) of the coordinate lines of a start.txt."""
     counts: Counter = Counter()
     for line in start_path.read_text(encoding="utf-8", errors="replace").splitlines():
         parts = line.split()
@@ -2031,51 +2031,55 @@ def _heavy_atoms_of_start(start_path: Path) -> Counter:
             [float(x) for x in parts[1:4]]
         except ValueError:
             continue
-        symbol = parts[0].capitalize()
-        if symbol != "H":
-            counts[symbol] += 1
+        counts[parts[0].capitalize()] += 1
     return counts
 
 
-def _heavy_atoms_of_smiles(smiles: str) -> Optional[Counter]:
+def _elements_of_smiles(smiles: str) -> Optional[Counter]:
+    """Element counts of a reference SMILES, every H it states included."""
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles(smiles, sanitize=False)
     if mol is None:
         return None
-    return Counter(a.GetSymbol() for a in mol.GetAtoms() if a.GetSymbol() != "H")
+    mol.UpdatePropertyCache(strict=False)
+    return +_count_atoms_in_mol(mol)
 
 
 def stale_reference_folder_blocker(solv_dir: Path, analysis: StabilityAnalysis) -> Optional[str]:
     """Why ``solv_dir`` cannot hold this run's reference species, or None.
 
     The reference of every run lives in thermodynamics/solv_complex.  An
-    earlier run with another solvent, another n_explicit_solvent, or the
-    other kind of reference ([M(Solv)_m] against the bare ion) left its
-    start.txt, OCCUPIER folder and FREQ job there; none of it may be reused.
-    A start.txt whose heavy atoms differ from the reference SMILES (H are
-    left out, the converter places them) means another species.
+    earlier run with another solvent, another n_explicit_solvent, the other
+    kind of reference ([M(Solv)_m] against the bare ion), or another build of
+    the same formula (main wrote [Cu(OH)6] for [Cu(H2O)6]2+: 6 H instead of
+    12, another electron count) left its start.txt, OCCUPIER folder and FREQ
+    job there; none of it may be reused.  The reference SMILES states every
+    H, and the converters write exactly those atoms (checked for QUICK and
+    NORMAL), so a start.txt with other element counts, H included, means
+    another species.
     """
     start_path = Path(solv_dir) / "start.txt"
     if not start_path.exists():
         return None
-    expected = _heavy_atoms_of_smiles(analysis.solv_complex_smiles)
+    expected = _elements_of_smiles(analysis.solv_complex_smiles)
     if expected is None:
         return None
-    found = _heavy_atoms_of_start(start_path)
+    found = +_elements_of_start(start_path)
     if found == expected:
         return None
 
     def _formula(counts: Counter) -> str:
-        return "".join(f"{el}{n if n > 1 else ''}" for el, n in sorted(counts.items())) or "nothing"
+        # Hill order: C, H, then the other elements alphabetically
+        order = [el for el in ("C", "H") if el in counts] + sorted(el for el in counts if el not in ("C", "H"))
+        return "".join(f"{el}{counts[el] if counts[el] > 1 else ''}" for el in order) or "nothing"
 
     reference = ("the bare " + analysis.metals[0][0] + " ion" if _is_bare_ion_reference(analysis)
                  else f"[M(Solv)_{analysis.n_explicit_solvent}] = {analysis.solv_complex_smiles}")
     return (
-        f"{start_path} holds another species ({sum(found.values())} heavy atoms, "
-        f"{_formula(found)}), left by an earlier run; the reference here is {reference} "
-        f"({_formula(expected)}). Remove {Path(solv_dir)} and run again, so no result "
-        "of the other species is reused."
+        f"{start_path} holds another species ({_formula(found)}), left by an earlier run; "
+        f"the reference here is {reference} ({_formula(expected)}). Delete or rename "
+        f"{Path(solv_dir)} and run again, so no result of the other species is reused."
     )
 
 
