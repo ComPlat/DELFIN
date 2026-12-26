@@ -45,6 +45,11 @@ NOT_AN_INSTALL = [
     "yarn --silent dlx create-video",
 ]
 
+#: An install that names a path, a URL or a flag outside the list: refused
+#: before and after (control; it pins the spec check on `yarn add`).
+ELSEWHERE = ["yarn add ../other", "yarn add https://example.org/x.tgz",
+             "yarn add -g x", "yarn install --modules-folder /tmp/x"]
+
 #: Installs into the project: admitted before and after (control).
 AN_INSTALL = [
     "yarn", "yarn install", "yarn install --frozen-lockfile",
@@ -68,3 +73,9 @@ def test_a_yarn_install_into_the_project_is_still_admitted(project, perms, cmd):
     assert _admitted(cmd, project), cmd
     assert ctr.is_project_install(cmd), cmd
     assert _stays(perms, cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ELSEWHERE)
+def test_a_yarn_install_elsewhere_is_not_admitted(project, cmd):
+    assert not _admitted(cmd, project), cmd
+    assert not ctr.is_project_install(cmd), cmd

@@ -165,16 +165,13 @@ def _walk(root: str, other_roots: tuple[str, ...], deadline: float,
                         break
         except OSError:
             continue
+        # The root too: its listing stopped at the cap, so what was listed
+        # is not the root. Exempting it took the partial listing as the
+        # whole root and left every file past the cap unjournalled with no
+        # note at all; skipped, it is untracked and said like any other.
         if len(entries) > MAX_ENTRIES_PER_DIR:
             reason = (f"too many files to track (more than "
                       f"{MAX_ENTRIES_PER_DIR} entries in one directory)")
-            # The root itself: its listing stopped at the cap, so what was
-            # listed is not the root. The whole root is untracked (the
-            # caller says so and remembers it); taking the partial listing
-            # as complete left every file past the cap unjournalled with
-            # no note at all.
-            if d == root:
-                return {}, reason
             skipped[d] = reason
             _remember_over(d, reason)
             continue

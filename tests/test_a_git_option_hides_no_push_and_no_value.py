@@ -41,6 +41,8 @@ PUSH_REFUSED = [
     f"git -C -x {_PUSH}",
     f"git -c alias.p={_PUSH} p origin",
     f"sh -c 'git -C . {_PUSH} origin main'",
+    f"python3 -c \"import subprocess; subprocess.run(['git', '-C', '.', "
+    f"'{_PUSH}'])\"",
     f"git commit -q -m a && git --no-pager {_PUSH}",
     f"git {_PUSH} origin main",
 ]

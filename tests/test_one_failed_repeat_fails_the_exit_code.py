@@ -37,8 +37,10 @@ def _population(tmp_path, defects, controls=2):
     return cases
 
 
-def _scripted(per_repeat):
-    """Per role, repeat by repeat: the defect indices NOT caught."""
+def _scripted(per_repeat, only_role=None):
+    """Per role, repeat by repeat: the defect indices NOT caught. With
+    ``only_role`` the misses apply to that role alone; every other role
+    catches everything."""
     epoch: dict[str, int] = {}
     first: dict[str, str] = {}
 
@@ -51,7 +53,8 @@ def _scripted(per_repeat):
         if "sound" in diff:
             return {"verdict": "pass", "findings": [], "notes": [], "calls": 1}
         idx = int(diff.split("case")[1].split(".py")[0])
-        if idx in per_repeat[min(epoch[role], len(per_repeat) - 1)]:
+        if (only_role in (None, role)
+                and idx in per_repeat[min(epoch[role], len(per_repeat) - 1)]):
             return {"verdict": "pass", "findings": [], "notes": [], "calls": 1}
         return {"verdict": "refuse",
                 "findings": [{"file": f"case{idx}.py", "line": 1,
@@ -91,6 +94,14 @@ def test_one_good_and_one_bad_repeat_exits_1(corpus):
     stored = _stored_meets()
     assert stored and not any(stored.values()), stored
     assert rc == 1, f"the store says failed {stored}, the exit code said {rc}"
+
+
+def test_one_role_failing_one_repeat_exits_1(corpus):
+    """Every other role met in both repeats; one role missed in one."""
+    rc = _main(_scripted([set(), set(range(corpus))], only_role="behaviour"))
+    stored = _stored_meets()
+    assert stored["behaviour"] is False and any(stored.values()), stored
+    assert rc == 1, f"the store says {stored}, the exit code said {rc}"
 
 
 def test_every_repeat_met_exits_0(corpus):
