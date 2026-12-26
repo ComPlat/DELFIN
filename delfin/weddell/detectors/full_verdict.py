@@ -104,6 +104,7 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+from delfin.weddell.detectors import n_environment as _NENV  # noqa: E402  (WEDDELL2_SP2N: N band per class)
 
 
 def adapt_hapto_integrity(syms, P, smiles=None):
@@ -617,6 +618,9 @@ def adapt_pyramidalization(syms, P, smiles=None):
             except Exception:
                 _force = None
         r = _m.analyze_pyramidalization(_atoms_T(syms, P), force_sp2=_force)
+        # WEDDELL2_SP2N: a nitrogen is judged against the COD band of its chemical environment class
+        # (conjugation partner, metal, N-H; n_environment), not against the band of its neighbour list.
+        _ncls = _NENV.classify_n(syms, P) if _NENV.sp2n_on() else None
         for sp in r.get("sp2_centers", []):
             if _METALS_R3:
                 _nbm = sum(1 for _i in sp.get("neighbor_idxs", [])
@@ -629,12 +633,15 @@ def adapt_pyramidalization(syms, P, smiles=None):
             thr = _PYR_ENV.get(env)
             if thr is None:
                 thr = _PYR_AROM_THR if ctx.startswith("aromatic") else _PYR_CTX_THR.get(ctx, _PYR_DEFAULT)
+            band = f"env[{env}] p99.9 ceiling"
+            if _ncls is not None and sp.get("atom_idx") in _ncls:
+                thr, band = _NENV.n_ceiling(_ncls[sp.get("atom_idx")], thr, band)
             if w <= thr:
                 continue
             idx, nb = sp.get("atom_idx"), sp.get("neighbor_idxs", [])
             out.append({"type": "pyramidal_sp2", "where": _lab(syms, [idx]),
                         "detail": f"{ctx} sp2 centre pyramidalized: Walsh {w:.0f} deg "
-                                  f"(planar sp2 ~0; env[{env}] p99.9 ceiling {thr:.0f})",
+                                  f"(planar sp2 ~0; {band} {thr:.0f})",
                         "severity": round(1.0 + (w - thr) / 20.0, 3),
                         "atoms": ([idx] if idx is not None else []) + list(nb)})
         return out
