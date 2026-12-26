@@ -229,8 +229,11 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
         betaconf = "0"
         logger.info(f"{state}: Singlet config - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     else:
-        # Beta excitation (fallback for other cases)
-        alphaconf = "0,1"  # Still promote alpha
+        # Beta excitation: the beta electron is the one promoted; the alpha
+        # channel stays in its ground configuration ("0", as BETACONF "0" in
+        # the alpha branch).  "0,1" here promoted an alpha electron as well:
+        # two excitations instead of one.
+        alphaconf = "0"
         betaconf = _single_excitation_conf(n, m)
         logger.info(f"{state}: Beta excitation - ALPHACONF {alphaconf}, BETACONF {betaconf}")
 
