@@ -20,6 +20,7 @@ import time
 import pytest
 
 from delfin.agent import turn_metrics as tm
+from conftest import child_env
 
 
 @pytest.fixture()
@@ -116,7 +117,7 @@ print(_mine())
 """
 
 
-def _spawn_child_burn(seconds: float) -> float:
+def _spawn_child_burn(seconds: float, env: dict) -> float:
     """Burn >= ``seconds`` of CPU in one child; return what the CHILD
     reports of its own utime+stime, read from proc's per-PID stat line.
 
@@ -126,19 +127,19 @@ def _spawn_child_burn(seconds: float) -> float:
     keeps the assertion machine-speed independent, per the timing rule.
     """
     p = subprocess.run([sys.executable, "-c", _BURN_CHILD % seconds],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     assert p.returncode == 0, p.stderr
     return float(p.stdout.strip())
 
 
-def test_a_known_childs_core_seconds_match_the_kernels_accounting(ledger):
+def test_a_known_childs_core_seconds_match_the_kernels_accounting(ledger, tmp_path):
     """The ledger's core-seconds agree with the child's own /proc
     accounting within 5 % (best of 3 repeats)."""
     from delfin.agent.usage import usage_child_seconds
     best = None
     for _ in range(3):
         before = usage_child_seconds()
-        burn = _spawn_child_burn(1.5)
+        burn = _spawn_child_burn(1.5, child_env(tmp_path))
         after = usage_child_seconds()
         assert before is not None and after is not None
         delta = after - before
@@ -149,10 +150,10 @@ def test_a_known_childs_core_seconds_match_the_kernels_accounting(ledger):
         f"best of 3: ledger and /proc differ by {best:.1%} (> 5 %)")
 
 
-def test_the_session_end_row_lands_in_the_same_ledger(ledger):
+def test_the_session_end_row_lands_in_the_same_ledger(ledger, tmp_path):
     """Driven through the product's session-end hook, not the helper."""
     from delfin.agent import session_end
-    _spawn_child_burn(0.2)
+    _spawn_child_burn(0.2, child_env(tmp_path))
     session_end.learn_at_session_end([], session_id="sess-x")
     rows = [r for r in tm.read_requests("sess-x")
             if r.get("purpose") == "session_end"]
@@ -306,13 +307,13 @@ def test_ten_digit_columns_do_not_run_together(ledger, tmp_path):
                                 "2822601600"], row
 
 
-def test_two_sessions_ended_by_one_process_each_own_their_children(ledger):
+def test_two_sessions_ended_by_one_process_each_own_their_children(ledger, tmp_path):
     """A process that ends several sessions (the dashboard) writes each
     session's own children, not the running total of the process."""
     from delfin.agent import session_end
-    _spawn_child_burn(0.2)
+    _spawn_child_burn(0.2, child_env(tmp_path))
     session_end.learn_at_session_end([], session_id="first")
-    burn = _spawn_child_burn(0.3)
+    burn = _spawn_child_burn(0.3, child_env(tmp_path))
     session_end.learn_at_session_end([], session_id="second")
     first, second = (
         [r for r in tm.read_requests(s) if r.get("purpose") == "session_end"]
@@ -366,17 +367,17 @@ def test_two_threads_ending_sessions_together_count_each_second_once(
     assert total == pytest.approx(12.0), total
 
 
-def test_a_forked_child_counts_its_own_children(ledger):
+def test_a_forked_child_counts_its_own_children(ledger, tmp_path):
     """A fork inherits the parent's baseline, but its own children
     counters start at 0: without the reset its first row clamps to 0."""
     import os
     from delfin.agent import session_end
-    _spawn_child_burn(0.3)
+    _spawn_child_burn(0.3, child_env(tmp_path))
     session_end.learn_at_session_end([], session_id="parent")
     pid = os.fork()
     if pid == 0:                                  # the child
         try:
-            _spawn_child_burn(0.2)
+            _spawn_child_burn(0.2, child_env(tmp_path))
             session_end.learn_at_session_end([], session_id="forked")
         finally:
             os._exit(0)
