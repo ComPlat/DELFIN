@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Optional
 import re
 
-from .verify_guard_keywords import _BACKTICK_SPAN
+from .verify_guard_keywords import _BACKTICK_SPAN, _FENCED_BLOCK
 
 from .verify_guard_scoping import _is_hedged
 
@@ -58,7 +58,16 @@ _EVIDENCE_TOOL_SHAPE = re.compile(r"(?i)(read|grep|search|fetch|docs|glob)")
 # Number token for unit-anchored claims. The lookbehind stops mid-token
 # matches (dotted version strings like 6.0.1 can never contribute their
 # tail digits); the sign class includes the Unicode minus.
-_QTY_NUM = r"(?<![\w.])[-+−]?\d+(?:[.,]\d+)?"
+#
+# The first alternative admits GROUPED THOUSANDS — "1.650,4 cm-1"
+# (German) and "1,650.4 cm-1" (English), the same class of token
+# _claim_readings already resolves for one separator. Without it the
+# token could not match whole: "1.650,4" has no admissible start except
+# the "4" after the comma (the lookbehind blocks starts after a digit
+# or a dot), so the scanner judged the claim "4 cm-1" — a digit the
+# answer never states — and flagged a correct, grounded 1650.4.
+_QTY_NUM = (r"(?<![\w.])[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?!\d)"
+            r"|\d+(?:[.,]\d+)?)")
 
 
 # A number that LOOKS like a measurement rather than a count: it carries a
@@ -122,10 +131,6 @@ _QUANTITY_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
         ("au",       rf"{_QTY_MEASURED}\s?au(?=$|[\s.,;:)\]!?*_])"),
     )
 )
-
-
-# Fenced code blocks (``` ... ``` or ~~~ ... ~~~): never claims.
-_FENCED_BLOCK = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -233,7 +238,8 @@ def _grounded_in_observations(value: float, pool: list[float]) -> bool:
 MAX_DERIVATION_BASE = 24
 
 
-_CLAIM_VALUE_RE = re.compile(r"[-+−]?\d+(?:[.,]\d+)?")
+_CLAIM_VALUE_RE = re.compile(
+    r"[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?!\d)|\d+(?:[.,]\d+)?)")
 
 
 def _claim_readings(quantity: str) -> list[tuple[float, float]]:
@@ -249,6 +255,14 @@ def _claim_readings(quantity: str) -> list[tuple[float, float]]:
     and a wrong one can be excused by whatever the fragment happens to
     match.
 
+    The same disagreement mirrored on THOUSANDS GROUPING was the second
+    half of the defect, measured on the frequency "1.650,4 cm-1" (and
+    its mirror "1,650.4 cm-1" in English): only the last separator group
+    could start a match, so the claim was read as "4 cm-1". A token with
+    more than one separator is read whole: everything before the last
+    separator is the integer part with its grouping removed, the rest
+    the decimal part.
+
     Three digits after the separator is the ambiguous case and yields BOTH
     readings; one or two digits can only be a decimal. A claim grounded
     under either reading is left alone, because a guard that has to guess
@@ -258,13 +272,17 @@ def _claim_readings(quantity: str) -> list[tuple[float, float]]:
     if not match:
         return []
     token = match.group(0).replace("−", "-")
-    sep = "," if "," in token else ("." if "." in token else "")
-    if not sep:
+    if not any(ch in token for ch in ".,"):
         try:
             return [(float(token), 0.5)]
         except ValueError:
             return []
-    head, _, tail = token.partition(sep)
+    # The LAST separator is the decimal separator under the reading that
+    # matches the answer's own language; everything before it is the
+    # integer part, whose earlier separators are thousands grouping.
+    sep = max((c for c in token if c in ".,"), key=token.rindex)
+    head_raw, _sep, tail = token.rpartition(sep)
+    head = head_raw.replace(",", "").replace(".", "")
     out: list[tuple[float, float]] = []
     try:
         out.append((float(f"{head}.{tail}"), 0.5 * (10.0 ** -len(tail))))
