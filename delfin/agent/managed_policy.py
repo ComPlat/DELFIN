@@ -48,12 +48,15 @@ Semantics:
   ``only_allow`` matches narrowly (``permission_rules.within_only_allow``)
   and bounds the auto-allow list, the user's allow rules and the caged
   admission alike: outside it, none of them answers a question.
-* A disallowed mode is replaced by ``default`` (``plan`` when ``default``
-  is disallowed too) wherever a mode is set: the permissions object, a
-  mode adopted inside a call, ``/permissions``. An interactive session
-  started with the mode named explicitly on the command line refuses to
-  start instead; an unattended run, and a mode read from a settings file,
-  fall back and say so.
+* A disallowed mode is replaced by ``default`` (when ``default`` is
+  disallowed too: ``plan``, then the remaining modes in :data:`MODES`
+  order; a permitted mode is never replaced) wherever a mode is set: the
+  permissions object, a mode adopted inside a call, ``/permissions``.
+  When the policy disallows every mode, ``coerce_mode`` stays fail-closed
+  at ``plan`` and ``launch_decision`` refuses to start the session. An
+  interactive session started with the mode named explicitly on the
+  command line refuses to start instead; an unattended run, and a mode
+  read from a settings file, fall back and say so.
 * ``require_isolation``: a shell command never runs unsandboxed (the
   ``off``/``auto`` settings are treated as ``bwrap``, whose fallbacks are
   Landlock, Seatbelt or a refusal). On a host without a working layer an
@@ -547,14 +550,27 @@ def backend_refusal(backend: str, provider: str = "") -> Optional[str]:
 
 
 def coerce_mode(mode: str) -> str:
-    """``mode``, or the fallback when the policy disallows it."""
+    """``mode``, or a permitted fallback when the policy disallows it.
+
+    The fallback ladder is ``default``, then the remaining modes in
+    :data:`MODES` order (``plan`` first), so the returned mode is never
+    one the policy disallows -- the old ``default if ... else plan``
+    ladder returned ``plan`` even when ``plan`` was disallowed too. When
+    the policy disallows every mode there is no permitted mode to choose;
+    ``plan`` is kept fail-closed and ``launch_decision`` refuses to start
+    a session instead.
+    """
     pol = load()
     if not pol.active:
         return mode
     banned = disallowed_modes(pol)
     if mode not in banned:
         return mode
-    return "default" if "default" not in banned else "plan"
+    ladder = ("default",) + tuple(m for m in MODES if m != "default")
+    for candidate in ladder:
+        if candidate not in banned:
+            return candidate
+    return "plan"
 
 
 def mode_refusal(mode: str) -> Optional[str]:
@@ -577,7 +593,9 @@ def launch_decision(requested: str, *, explicit: bool,
 
     An attended session refuses to start when the person named a
     disallowed mode on the command line, or when isolation is required and
-    missing; anything else falls back with a note."""
+    missing, and every session refuses when the policy disallows every
+    mode (no permitted fallback exists); anything else falls back with a
+    note."""
     pol = load()
     if not pol.active:
         return requested, "", False
@@ -594,6 +612,14 @@ def launch_decision(requested: str, *, explicit: bool,
     if explicit and attended:
         return requested, f"refused --permission-mode {refusal}", True
     fallback = coerce_mode(requested)
+    banned = disallowed_modes(pol)
+    if fallback in banned:
+        # Every mode is disallowed: there is no permitted mode to start
+        # the session in, so refusing is the only honest answer.
+        return fallback, (f"managed policy disallows every mode "
+                          f"({_first_source(pol)}): {requested} cannot be "
+                          "replaced with a permitted mode; "
+                          + refusal), True
     return fallback, (f"managed policy: {requested} -> {fallback}; "
                       + refusal), False
 
