@@ -611,6 +611,24 @@ def _invalidate_stage_files(base_name: str, workspace_root: Path) -> None:
                 logger.warning("[recalc] Could not remove %s: %s", path.name, exc)
 
 
+def _write_occuper_or_classic_failure_line(workspace_root: Path, failed_desc: str) -> None:
+    """One line in DELFIN.txt naming why the run had no result.
+
+    A classic ORCA job that failed (or an OCCUPIER stage without a finished
+    FoB) leaves nothing to report; without this line the report of the run
+    reads as a finished one.
+    """
+    line = f"Run failed: no result; first error: {failed_desc}"
+    logger.error(line)
+    target = Path(workspace_root) / "DELFIN.txt"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as exc:  # noqa: BLE001 - the report is written, not the failure
+        logger.warning("Could not write failure line to DELFIN.txt: %s", exc)
+
+
 def _parse_occupier_overrides(raw_tokens: list[str]) -> dict[str, int]:
     """Parse --occupier-override tokens into a mapping of folder -> preferred index."""
     overrides: dict[str, int] = {}
@@ -2330,7 +2348,28 @@ def main(argv: list[str] | None = None) -> int:
     
         # ------------------- classic --------------------
         if method_token == "classic":
-            run_classic_phase(pipeline_ctx)
+            classic_outcome = run_classic_phase(pipeline_ctx)
+            classic_result = classic_outcome.get("result") if isinstance(classic_outcome, dict) else None
+            failed_jobs = getattr(classic_result, "failed", None) or {}
+            # Item (3) is about a classic run whose SINGLE ORCA job failed: the
+            # main result is then gone and the run must exit non-zero. The
+            # gate fires on any failed scheduler job except the auxiliary ESD
+            # side-jobs (esd_*), because the scheduler also injects
+            # 'scheduler_error' itself when the whole scheduler crashes
+            # (engine/classic.py) — that must not exit 0 either. The main
+            # job is 'classic_initial'.
+            main_failed = {
+                job_id: reason
+                for job_id, reason in failed_jobs.items()
+                if not job_id.startswith("esd_")
+            }
+            if main_failed:
+                failed_desc = ", ".join(
+                    f"{job_id} ({reason})" for job_id, reason in main_failed.items()
+                )
+                logger.error("ORCA job failed: %s", failed_desc)
+                _write_occuper_or_classic_failure_line(workspace_root, failed_desc)
+                return _finalize(1)
     
     
         # ------------------- manually --------------------
