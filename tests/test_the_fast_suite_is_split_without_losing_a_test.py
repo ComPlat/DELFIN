@@ -642,6 +642,10 @@ def test_a_shard_runs_what_the_unsharded_job_ran():
 
     install = _step(shard_job, "Install package + test deps")["run"]
     assert 'pip install -e ".[full,dev]" "numpy<2"' in install
+    # Bytecode is written in parallel after the install, before the tests
+    # (a caged test cannot write it into a read-only site-packages).
+    assert install.index("--no-compile") < install.index("compileall")
+    assert "-j 0" in install and 'get_path("purelib")' in install
     checkout = _step(shard_job, "Checkout")
     assert checkout["with"]["fetch-depth"] == 0
     assert "3.11" in str(_step(shard_job, "Set up Python")["with"])

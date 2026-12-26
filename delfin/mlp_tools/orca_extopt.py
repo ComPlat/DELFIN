@@ -417,11 +417,11 @@ def _build_with_opi(keywords, elements, coordinates, charge, mult,
     from opi.core import Calculator
     from opi.input import Input
     from opi.input.blocks.block_method import BlockMethod
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import make_keyword
 
     def _kw(name: str) -> str:
         # OPI stores simple keywords lower-case; pass the canonical form.
-        return str(SimpleKeyword(name.lower()))
+        return str(make_keyword(name.lower()))
 
     inp = Input()
     for kw in keywords:
@@ -432,8 +432,13 @@ def _build_with_opi(keywords, elements, coordinates, charge, mult,
 
     method = BlockMethod()
     # Manual 4.1.10 (structurereactivity/optimizations.txt lines 1571-1577):
-    # ProgExt takes the wrapper path quoted.
-    method.ProgExt = f'"{wrapper_path}"'  # type: ignore[assignment]
+    # ProgExt takes the wrapper path quoted. OPI models it as an
+    # InputFilePath, which writes the quotes itself; OPI 3 validates the
+    # assignment and would quote a pre-quoted string a second time
+    # (``ProgExt ""path""``), OPI 2 wrote a bare string as given.
+    from opi.input.blocks.util import InputFilePath
+
+    method.ProgExt = InputFilePath.from_string(str(wrapper_path))  # type: ignore[assignment]
     # Ext_Params is a quoted string as well (manual 4.1.10 writes
     # ``Ext_Params "optional command line arguments"``); ORCA 6.1.1 refuses
     # the unquoted form ("Invalid assignment in METHOD block").

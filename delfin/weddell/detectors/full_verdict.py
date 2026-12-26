@@ -104,6 +104,7 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL, register slots cod_recal.*)
 
 
 def adapt_hapto_integrity(syms, P, smiles=None):
@@ -358,7 +359,7 @@ def adapt_ligand_specific(syms, P, smiles=None):
                         "where": f"NHC carbene atom {r.get('carbene_idx')} ({r['flag']})",
                         "detail": f"{r['flag']} (N-C-N {r.get('n_c_n_angle')}deg, ring_oop {r.get('ring_oop_max')}A)",
                         "severity": 2.0, "atoms": ([r.get("carbene_idx")] if r.get("carbene_idx") is not None else []) + list(r.get("n_indices", []))})
-        lo, hi = _M_CO_BAND
+        lo, hi = _MCO_LO, _M_CO_BAND[1]   # _MCO_LO = _M_CO_BAND[0] unless WEDDELL_COD_RECAL "angle" is on
         for r in rec.get("carbonyl", []):
             co = r.get("c_o_bond")
             # A real carbonyl C=O is ~1.15-1.30 (metal C#O ~1.13).  A C-O >= 1.36 is
@@ -555,6 +556,19 @@ _PYR_DEFAULT = table("full_verdict._PYR_DEFAULT", default=24.0,
                                 "csd": None},
                      source="CSD-legacy",
                      what="default Walsh ceiling (full_verdict pyramidalisation)")
+# WEDDELL_COD_RECAL (family "angle", register slots cod_recal.mco_lo / cod_recal.pyr_ctx_thr):
+# * the terminal / bridging M-CO C-O floor (adapt_ligand_specific) = p0.1 of the per-crystal shortest M-CO
+#   C-O on the COD (crystal quota), never above the floor of _M_CO_BAND;
+# * the same clean maximum + margin per pyramidalisation context measured on the COD; aromatic C and N
+#   merged into one ceiling as above; a context the COD table lacks keeps its ceiling, and no ceiling
+#   becomes lower (a new context: than _PYR_DEFAULT).
+_MCO_LO = _CR.recal_scalar("mco_lo", "angle", _M_CO_BAND[0])
+_PYR_COD = _CR.recal_dict("pyr_ctx_thr", "angle",
+                          dict(_PYR_CTX_THR, aromatic_C=_PYR_AROM_THR, aromatic_N=_PYR_AROM_THR),
+                          default=_PYR_DEFAULT)
+if _PYR_COD:
+    _PYR_AROM_THR = max(v for k, v in _PYR_COD.items() if k.startswith("aromatic"))
+    _PYR_CTX_THR = {k: v for k, v in _PYR_COD.items() if not k.startswith("aromatic")}
 # ENVIRONMENT-aware p99.9 ceilings from the FULL 307k clean CCDC (user 2026-07-15 "build the p99.9
 # environment table").  Keyed by the atom's topological environment signature -> the eye fires when an sp2
 # centre exceeds its ENVIRONMENT's ceiling, on a BUILD defect OR a defective/disordered crystal
