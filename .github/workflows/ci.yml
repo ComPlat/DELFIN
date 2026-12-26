@@ -135,9 +135,11 @@ jobs:
     # files it names, the tests that read the repository's own tree, and
     # the always-run set in .github/ci/always-run.txt). Anything the
     # selection cannot trust runs the full suite instead: a conftest.py,
-    # a build or dependency file, .github/, tests/support/, a non-Python
-    # file no Python file names, a selection that would carry most of the
-    # suite anyway, or any error while selecting. The selected files are
+    # a build or dependency file, this workflow or a file it names,
+    # .github/ci/, a non-Python file no Python file names, a selection that
+    # would carry most of the suite anyway, or any error while selecting
+    # (MANIFEST.in and a package-data-only pyproject.toml change select
+    # the tests that name them or build a distribution). The selected files are
     # planned over as few shards as their measured seconds need; the rest
     # write an idle report after the checkout and release their runner.
     # Measured on the 30 pull requests merged before 2026-12-22, see the
