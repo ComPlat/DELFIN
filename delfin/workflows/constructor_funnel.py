@@ -171,8 +171,9 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
     """``([(coord_rows, label), ...], error, deadline_cut)`` for one tool's full ensemble.
 
     ``deadline_cut`` is ``None`` unless a time limit cut the ensemble short
-    (an external builder's report, :func:`external_builders.build_frames`);
-    the frames it did build come back either way."""
+    (an external builder's report, :func:`external_builders.build_frames`),
+    also when the limit left no frame; the frames it did build come back
+    either way."""
     from delfin import guppy_sampling as sampling
 
     if tool == "manta":
@@ -225,8 +226,8 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
     out = [(_coord_rows_of(body), label) for body, _n, label in frames or []
            if _coord_rows_of(body)]
     if error and not out:
-        return [], str(error), None
-    return out, (None if out else f"{tool} built no frame"), (cut if out and cut else None)
+        return [], str(error), (cut or None)
+    return out, (None if out else f"{tool} built no frame"), (cut or None)
 
 
 def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
@@ -236,7 +237,9 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
     Returns ``(candidates, log)``: selection :class:`Candidate` objects in pool
     order (tool preference, then each tool's emitted order) and one line per
     build, failure and substitution.  A build a time limit cut short keeps its
-    frames, logs one WARNING and is appended to *deadline_cuts* (when given).
+    frames (if any), logs one WARNING and is appended to *deadline_cuts* (when
+    given); one the limit left without a frame also fails and is substituted
+    as before.
     """
     from delfin.common.auto_builder import TOOL_PREFERENCE, installed_tools, substitute_for
     from delfin.workflows.selection import Candidate, deadline_cut_line
@@ -258,10 +261,15 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
             built[tool] = frames
             log.append(f"{tool}: {len(frames)} frame(s)")
             logger.info("Constructor funnel: %s built %d frame(s).", tool, len(frames))
-            if cut:
-                logger.warning("Constructor funnel: %s", deadline_cut_line(cut))
-                if deadline_cuts is not None:
-                    deadline_cuts.append(dict(cut))
+        if cut:
+            # A cut build is recorded whether it kept frames or the limit left
+            # none (then it failed because of the limit, said below too).
+            # deadline_truncated is the run's flag, not part of an entry.
+            entry = {k: v for k, v in cut.items() if k != "deadline_truncated"}
+            logger.warning("Constructor funnel: %s", deadline_cut_line(entry))
+            if deadline_cuts is not None:
+                deadline_cuts.append(entry)
+        if frames:
             continue
         log.append(f"{tool} failed: {error}")
         logger.warning("Constructor funnel: %s failed on this molecule: %s", tool, error)

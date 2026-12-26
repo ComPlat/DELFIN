@@ -524,7 +524,7 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
     frames, per, n_iso, n_err = [], {}, 0, 0
     # What the time shares cut: the isomers each stopped shape had enumerated
     # and embedded, and the stopped shapes that left no result at all.
-    cut = {"shapes": 0, "enumerated": 0, "embedded": 0, "no_result": 0}
+    cut = {"shapes": 0, "enumerated": 0, "embedded": 0, "no_result": 0, "share": 0.0}
     for idx, (label, setting) in enumerate(combos):
         out_path = os.path.join(work, "masm_shape%d.json" % idx)
         share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
@@ -555,6 +555,7 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
             if stopped and not error:
                 cut["shapes"] += 1
                 cut["no_result"] += 1
+                cut["share"] = max(cut["share"], share)
             continue
         frames.extend(res["frames"])
         n_iso += res["n_isomers"]
@@ -567,6 +568,7 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
                 cut["shapes"] += 1
                 cut["enumerated"] += res["n_isomers"]
                 cut["embedded"] += res["embedded"]
+                cut["share"] = max(cut["share"], share)
         if opts.get("partial_xyz") and res["frames"]:
             _mg_append_partial(opts["partial_xyz"], res["frames"])
     extra = {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
@@ -577,6 +579,8 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
         extra["deadline_cut"] = {
             "unit": "isomers",
             "cut_by": "time share of the build deadline (shape stopped)",
+            # The limit that stopped a shape: its share, not the whole deadline.
+            "share_deadline_s": round(cut["share"], 1),
             "shape_combinations_cut": cut["shapes"],
             "shape_combinations_total": len(combos),
             "shape_combinations_without_result": cut["no_result"],

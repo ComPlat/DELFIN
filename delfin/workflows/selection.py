@@ -298,14 +298,32 @@ JudgeFn = Callable[[List["Candidate"], str], None]
 
 
 def deadline_cut_line(cut: Mapping[str, Any]) -> str:
-    """The one log line for a stage a time limit cut short, and what it reached."""
-    where = f"{cut.get('tool')} ({cut.get('stage')}) stopped at its {cut.get('deadline_s')} s limit"
+    """The one log line for a stage a time limit cut short, and what it reached.
+
+    It names the limit that actually stopped the work: a Molassembler shape's
+    time share, molSimplify's wall budget, else the stage's own limit."""
+    tool, stage, limit = cut.get("tool"), cut.get("stage"), cut.get("deadline_s")
+    if cut.get("share_deadline_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its time share of up to "
+                 f"{cut['share_deadline_s']} s per shape combination ({limit} s build limit)")
+    elif cut.get("wall_budget_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its wall budget of "
+                 f"{cut['wall_budget_s']} s ({limit} s build limit)")
+    else:
+        where = f"{tool} ({stage}) stopped at its {limit} s limit"
     if cut.get("unit") == "isomers":
         reached = (f"{cut.get('isomers_embedded_in_cut_shapes')} of "
                    f"{cut.get('isomers_enumerated_in_cut_shapes')} isomers embedded in the "
                    f"{cut.get('shape_combinations_cut')} of "
                    f"{cut.get('shape_combinations_total')} shape combinations it cut")
-    elif cut.get("stage") == "judge":
+        if cut.get("shape_combinations_without_result"):
+            reached += (f" ({cut['shape_combinations_without_result']} of them stopped "
+                        "before any result, their isomers not counted)")
+    elif cut.get("unit") == "geometries":
+        reached = (f"{cut.get('geometries_built')} of {cut.get('geometries_total')} "
+                   f"geometries built ({cut.get('geometries_not_started')} not started, "
+                   f"{cut.get('geometries_stopped')} stopped)")
+    elif stage == "judge":
         reached = (f"{cut.get('frames_judged')} of {cut.get('frames_total')} frames judged; "
                    "a frame not judged is never dropped by the hard gate")
     else:

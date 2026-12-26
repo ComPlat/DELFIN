@@ -990,9 +990,14 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     # budget used' -- it is never attempted.
     deadline = (time.time() + float(options["wall_s"])
                 if options.get("wall_s") else None)
+    # What the wall budget cut: geometries never started, and geometries whose
+    # last attempt the budget (not the per-attempt cap) stopped.
+    n_geo, not_started, stopped = 0, 0, 0
     for geo, d in molsimplify_inputs(spec):
+        n_geo += 1
         if deadline is not None and time.time() >= deadline:
             per_geo[geo] = "not started: wall budget used"
+            not_started += 1
             continue
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
@@ -1058,6 +1063,8 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 # what the child tried to say, the signal is how it ended.
                 if rtimeout:
                     per_geo[geo] = f"timed out after {timed_out_text(rbound)}"
+                    if deadline is not None and rbound < DEFAULT_TIMEOUT:
+                        stopped += 1
                 elif rerr is not None:
                     # The exception the child left in its rundir, with how the
                     # attempt ended: by signal, or with its exit code.  An
@@ -1086,7 +1093,20 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 syms.append(p[0])
                 xyz.append([float(p[1]), float(p[2]), float(p[3])])
             frames.append({"label": geo, "symbols": syms, "coords": xyz, "energy": None})
-    return frames, {"per_geometry": per_geo}
+    extra = {"per_geometry": per_geo}
+    if not_started or stopped:
+        # Only a cut run carries this key.
+        extra["deadline_cut"] = {
+            "unit": "geometries",
+            "cut_by": "wall budget of the build deadline",
+            "wall_budget_s": round(float(options["wall_s"]), 1),
+            "geometries_built": sum(1 for v in per_geo.values() if v == "ok"),
+            "geometries_total": n_geo,
+            "geometries_not_started": not_started,
+            "geometries_stopped": stopped,
+            "frames_returned": len(frames),
+        }
+    return frames, extra
 
 
 def _run_mace(spec: dict, work: str, options: dict) -> tuple:
@@ -1305,11 +1325,12 @@ def _wait_watching(proc, timeout):
 def _deadline_report(report, key, timeout, frames, cut=None):
     """Fill *report* (a caller's dict, or None) with what a time limit cut off.
 
-    The frames still come back as they are; the report only says the ensemble
-    is incomplete: the builder, its limit in seconds, the frames returned and
-    the builder's own counts of what it reached (``cut``: Molassembler's
-    isomers embedded of those enumerated in the shapes its time shares
-    stopped).  Nothing is written when no limit cut the build.
+    The frames still come back as they are (none, when the limit left none);
+    the report only says the ensemble is incomplete: the builder, its limit in
+    seconds, the frames returned and the builder's own counts of what it
+    reached (``cut``: Molassembler's isomers embedded of those enumerated in
+    the shapes its time shares stopped, molSimplify's geometries built of
+    those it had).  Nothing is written when no limit cut the build.
     """
     if report is None:
         return
@@ -1470,7 +1491,11 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                         return out, (f"partial: deadline; {info['display']} did not finish "
                                      f"within {int(timeout)} s; finished frames read from "
                                      f"{partial_path}")
+                    _deadline_report(report, key, timeout, [])
                     return [], f"{info['display']} did not finish within {int(timeout)} s"
+                # No frame comes back, but the time limit, not the molecule,
+                # ended the build: the caller's report says so.
+                _deadline_report(report, key, timeout, [])
                 if os.path.exists(partial_path) and os.path.getsize(partial_path):
                     keep = True
                     return [], (f"{info['display']} did not finish within {int(timeout)} s; "
@@ -1487,7 +1512,11 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
         frames = res.get("frames") or []
         if res.get("traceback"):
             keep = True
+        cut = res.get("deadline_cut")
         if res.get("error") and not frames:
+            if cut:
+                # Every shape / geometry was stopped by its time share.
+                _deadline_report(report, key, timeout, [], cut=cut)
             return [], f"{info['display']}: {res['error']}"
         if (frames and not info.get("keep_order")
                 and any(f.get("energy") is not None for f in frames)):
@@ -1502,8 +1531,8 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                 # MetalloGen: GFN2-xTB through ORCA, Hartree.
                 label += f" (E = {e:.4f} {info.get('energy_unit', 'eV')})"
             out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
-        if res.get("deadline_cut") and out:
-            _deadline_report(report, key, timeout, out, cut=res["deadline_cut"])
+        if cut:
+            _deadline_report(report, key, timeout, out, cut=cut)
         return out, None
     finally:
         lock.close()
