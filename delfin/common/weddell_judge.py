@@ -941,7 +941,7 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
             wait = 0.2
             if cpu_now is not None and now - cpu_read_at >= CPU_POLL_SECONDS:
                 cpu_read_at = now
-                cpu_now = process_tree_cpu_seconds(proc.pid) or cpu_now
+                cpu_now = max(cpu_now, process_tree_cpu_seconds(proc.pid) or 0.0)
             over = _idle_over(now) if idle is not None and not finished[0] else ""
             if finished[0]:
                 # Every answer is in: end of file is a formality, not worth a limit.
@@ -977,7 +977,7 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
             if (len(answers), ready[0]) != before:
                 last = time.monotonic()     # the idle limit counts from the last word
                 if cpu_now is not None:
-                    cpu_at_last = cpu_now = process_tree_cpu_seconds(proc.pid) or cpu_now
+                    cpu_at_last = cpu_now = max(cpu_now, process_tree_cpu_seconds(proc.pid) or 0.0)
                     cpu_read_at = last
     except BaseException:
         # Ctrl-C or anything else: the child is in a session of its own and

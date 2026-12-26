@@ -71,6 +71,8 @@ sys.stdout.flush()
 for j, (k, path) in enumerate(zip(ks, request["files"])):
     if j == 0 and k in plan.get("stall", []) and ("f%d" % k) not in seen:
         time.sleep(plan.get("stall_s", 2.5))
+    if k in plan.get("work", []):
+        spin(plan.get("work_s", 0.6))     # honest work: CPU, then an answer
     if k in plan.get("spin", []):
         spin(300)
     if k in plan.get("sleep", []):
@@ -305,6 +307,82 @@ def test_start_info_names_the_cut_and_the_winning_frame_only_when_cut(tmp_path):
     # an uncut run carries none of the three keys
     uncut = _write_start_info_for(tmp_path / "uncut", _ex0004_like_pool()[2], [])
     assert not {"deadline_truncated", "deadline_cuts", "winner_frame"} & set(uncut)
+
+
+# ---------------------------------------------------------------------------
+# The clock itself: the whole process tree, reset at every answer
+# ---------------------------------------------------------------------------
+
+_SLEEPING_PARENT = '''
+import subprocess, sys, time
+spin = "import time\\nend = time.monotonic() + 20\\nwhile time.monotonic() < end:\\n    pass\\n"
+child = subprocess.Popen([sys.executable, "-c", spin])
+time.sleep(30)
+'''
+
+
+def test_the_cpu_clock_counts_a_spinning_grandchild_under_a_sleeping_child(tmp_path):
+    """The judge child may start work of its own; that work is the child's
+    CPU time too. Here the child sleeps and its own child spins."""
+    import subprocess
+    import sys
+    from delfin.common.manta_build import kill_process_group, process_tree_cpu_seconds
+    script = tmp_path / "sleeping_parent.py"
+    script.write_text(_SLEEPING_PARENT, encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(script)], start_new_session=True)
+    try:
+        time.sleep(3.0)
+        own = process_tree_cpu_seconds(proc.pid)
+        assert own is not None and own > 1.0, own
+    finally:
+        kill_process_group(proc)
+
+
+def test_honest_work_over_several_frames_is_never_stopped(monkeypatch, stub_judge):
+    """One child judges five frames at 0.6 s of CPU each -- 3 s together, three
+    times the 1 s limit, each frame under it. The limit counts from the last
+    answer, so nothing is stopped: one child, every frame judged, no note."""
+    _quick_cpu_limits(monkeypatch, idle=1.0, backstop=60.0)
+    log = stub_judge({"work": [0, 1, 2, 3, 4], "work_s": 0.6})
+    record = wj.judge_xyz(_candidate_frames_text(5), "O", frames="all", workers=1)
+    assert not any(f.get("error") for f in record["frames"])
+    assert record["notes"] == [] and "deadline_cut" not in record
+    assert len(log.read_text().splitlines()) == 1
+
+
+def _judged(k, *, hard=False, judged=True):
+    cand = sel.Candidate(index=k, coords=_water_rows(k), label=f"frame {k}", tool="manta2",
+                         tool_rank=0, emitted=k)
+    cand.judge = ({"n_hard": 1 if hard else 0, "n_findings": 1 if hard else 0,
+                   "gate_score": 1.0 if hard else 0.1, "hard_types": ["stub_hard"] if hard else []}
+                  if judged else {"error": "the judge gave no answer on this frame"})
+    return cand
+
+
+def test_the_hard_gate_never_lets_an_unchecked_frame_win(monkeypatch):
+    """Every judged frame has a hard finding, one frame was not judged: dropping
+    the hard ones would make the unchecked frame the winner. The gate keeps
+    them all, as when every frame is hard: judged hard frames first."""
+    cands = [_judged(0, judged=False), _judged(1, hard=True), _judged(2, hard=True)]
+    ordered = sel.rank_candidates(cands, table=None, pattern=None)
+    kept, drops, note = sel.hard_gate(ordered, keep_hard=False)
+    assert [c.index for c in kept] == [1, 2, 0] and drops == []
+    assert "rather than let an unchecked frame win" in note
+    # unchanged: every frame hard -> all kept, the old note
+    ordered = sel.rank_candidates([_judged(1, hard=True), _judged(2, hard=True)],
+                                  table=None, pattern=None)
+    kept, drops, note = sel.hard_gate(ordered, keep_hard=False)
+    assert [c.index for c in kept] == [1, 2] and note.startswith("every frame has a hard")
+    # unchanged: a judged clean frame -> the hard one dropped, the unjudged one last
+    ordered = sel.rank_candidates([_judged(0, judged=False), _judged(1, hard=True),
+                                   _judged(2)], table=None, pattern=None)
+    kept, drops, _note = sel.hard_gate(ordered, keep_hard=False)
+    assert [c.index for c in kept] == [2, 0] and [d["index"] for d in drops] == [1]
+    # unchanged: nothing judged and nothing hard -> all kept, nothing dropped
+    ordered = sel.rank_candidates([_judged(0, judged=False), _judged(1, judged=False)],
+                                  table=None, pattern=None)
+    kept, drops, note = sel.hard_gate(ordered, keep_hard=False)
+    assert [c.index for c in kept] == [0, 1] and drops == [] and note.startswith("0 frame(s)")
 
 
 # ---------------------------------------------------------------------------

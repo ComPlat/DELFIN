@@ -441,9 +441,13 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     A frame without a reading is unchecked: it is kept (the hard gate never
     drops it), but it never goes before a frame WEDDELL has read -- otherwise
     which frame wins would follow which frames a time limit happened to cut
-    (user decision, 26.12.).  Among themselves the frames without a reading
-    keep the order above.  When every frame was judged, the order is the one
-    of :func:`order_key`, unchanged."""
+    (user decision, 26.12.).  :func:`hard_gate` keeps that true after the
+    gate: it drops a judged hard frame only while a judged clean frame stays
+    ahead of every unjudged one, and when no judged frame is free of hard
+    findings it drops none, so a judged frame still comes first and wins.
+    Among themselves the frames without a
+    reading keep the order above.  When every frame was judged, the order is
+    the one of :func:`order_key`, unchanged."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
     class _Freq:
@@ -467,7 +471,9 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
 
 def hard_gate(ordered: List[Candidate], keep_hard: bool
               ) -> Tuple[List[Candidate], List[Dict[str, Any]], str]:
-    """Drop frames with a hard WEDDELL finding -- never all of them.
+    """Drop frames with a hard WEDDELL finding -- never all of them, and never
+    all the judged ones while unjudged frames remain (those would then win
+    unchecked: the gate keeps every frame instead, judged ones first).
 
     Returns ``(kept, drops, note)``; every dropped frame is in *drops* with the
     hard finding types that dropped it.
@@ -478,6 +484,16 @@ def hard_gate(ordered: List[Candidate], keep_hard: bool
     if not clean:
         return list(ordered), [], ("every frame has a hard finding: the gate keeps "
                                    "them all rather than drop the whole ensemble")
+    if len(clean) < len(ordered) and not any(c.has_reading for c in clean):
+        # Every frame WEDDELL read has a hard finding; the rest were not
+        # judged.  Dropping the hard ones would let an unchecked frame win over
+        # every frame WEDDELL read (user decision 26.12.: an unjudged frame is
+        # kept but never beats a checked one).  So the gate keeps them all, as
+        # when every frame is hard, in the ranked order: judged hard frames,
+        # then the frames without a reading.
+        return list(ordered), [], ("every judged frame has a hard finding and the rest "
+                                   "were not judged: the gate keeps them all, the judged "
+                                   "frames first, rather than let an unchecked frame win")
     drops = [{"index": c.index, "tool": c.tool, "label": c.label,
               "reason": "hard WEDDELL finding",
               "hard_types": c.judge.get("hard_types", [])}

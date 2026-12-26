@@ -91,6 +91,15 @@ def process_tree_cpu_seconds(pid, proc_root="/proc"):
     no CPU time, so it cannot run out of it.  ``None`` when ``/proc`` cannot
     say (not Linux, or the child is gone): the caller then has only the wall
     clock.
+
+    Not counted: a descendant re-parented away from the tree (its parent
+    exited without reaping it).  A transient dip: a descendant reaped between
+    the read of its parent's ``stat`` and the read of its own drops out of
+    both for that one reading (its time is neither in the parent's ``cutime``
+    yet nor in a line of its own); the next reading has it again, in the
+    parent's ``cutime``.  A dip can only delay a limit by one reading, never
+    stop a child early: the judge keeps the largest reading so far (``max``),
+    the crystal key child compares each reading with its fixed start.
     """
     tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
     total, seen, todo = 0, set(), [int(pid)]
