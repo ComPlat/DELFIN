@@ -154,6 +154,7 @@ TOOLS = {
         "managed_env": ".mamba_env/molassembler",
         "install": "python -m delfin.installer --install molassembler",
         "smiles_input": True,
+        "partial_frames": True,
     },
     "metallogen": {
         "display": "MetalloGen",
@@ -1396,6 +1397,7 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
         # geometry, and the outer kill must not fire mid-retry and lose
         # every geometry built so far.
         run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
+        run_options["deadline"] = time.time() + timeout - 60.0
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
          "spec": spec}))
@@ -1432,6 +1434,20 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
             except subprocess.TimeoutExpired:
                 from delfin.common.manta_build import kill_process_group
                 kill_process_group(proc)
+                if key == "molassembler":
+                    # Molassembler returns the frames it finished; the other
+                    # partial-frames builders keep them on disk and name the file.
+                    if os.path.exists(partial_path) and os.path.getsize(partial_path):
+                        keep = True
+                        from delfin.cluster_bench.tool_workers.smiles_tools import st_read_xyz_frames
+                        out = []
+                        for _c, syms, coords in st_read_xyz_frames(partial_path):
+                            lbl = "%s frame %d" % (info['display'], len(out) + 1)
+                            out.append((_xyz_body(syms, coords), len(syms), lbl))
+                        return out, (f"partial: deadline; {info['display']} did not finish "
+                                     f"within {int(timeout)} s; finished frames read from "
+                                     f"{partial_path}")
+                    return [], f"{info['display']} did not finish within {int(timeout)} s"
                 if os.path.exists(partial_path) and os.path.getsize(partial_path):
                     keep = True
                     return [], (f"{info['display']} did not finish within {int(timeout)} s; "
