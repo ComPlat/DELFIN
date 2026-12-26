@@ -134,9 +134,7 @@ def make(root) -> None:
     for d in (state, trash_dir(root), undo_dir(root), layers_dir(root)):
         if os.path.islink(d):
             raise OSError(errno.ELOOP, f"{d} is a symbolic link")
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        if d != state:
-            os.chmod(d, 0o700)
+        _sp.ensure_dir_strict(d)
     if not _sound(root):
         raise OSError(errno.ELOOP, f"{state} does not resolve to itself")
 

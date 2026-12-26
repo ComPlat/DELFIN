@@ -52,6 +52,39 @@ def resolve_path(path: Union[str, Path]) -> Path:
         return candidate
 
 
+def is_within(path: Union[str, Path], root: Union[str, Path], *,
+              include_root: bool = True) -> bool:
+    """Whether ``path`` lies inside ``root``, links followed — one check.
+
+    * the root itself counts as inside, unless ``include_root=False`` (a
+      write-target gate that must refuse a target AT the workspace root);
+    * a question that cannot be answered is answered ``False``: an empty
+      path or root (an empty path would resolve to the process cwd), a NUL
+      byte, and a symlink loop. On Python 3.10-3.12 ``resolve()`` raises on
+      a loop and the loop reads outside; from 3.13 on ``resolve(strict=False)``
+      no longer raises and a loop resolves lexically, where it sits
+      (``requires-python`` is ``<3.13`` today).
+    * ``False`` is the safe answer for a gate where inside GRANTS something
+      (an exemption, a containment check before a read). A gate where inside
+      REFUSES (``audit_ownership``) must treat an unresolvable path itself,
+      as inside, before asking here.
+
+    A caller whose relative words mean "relative to the workspace, not the
+    cwd" joins them onto the root BEFORE calling, as ``workspace_selfservice``
+    and ``read_only_shapes`` do. ``~`` is expanded by the caller.
+    """
+    if not path or not root:
+        return False
+    try:
+        p = Path(path).resolve(strict=False)
+        base = Path(root).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    # One expression, so the containment idiom is the answer itself (the
+    # structural test reads this shape as the mechanism living here).
+    return include_root if p == base else base in p.parents
+
+
 def get_runtime_dir() -> Path:
     """Return the working directory for DELFIN runs (respects DELFIN_SCRATCH)."""
     env_path = os.getenv(SCRATCH_ENV)
@@ -108,6 +141,7 @@ __all__ = [
     "GLOBAL_CWD_LOCK",
     "pushd",
     "resolve_path",
+    "is_within",
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",
