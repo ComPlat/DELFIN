@@ -297,8 +297,28 @@ def load_crystal_table() -> Tuple[Optional[CrystalTable], str]:
 JudgeFn = Callable[[List["Candidate"], str], None]
 
 
+def deadline_cut_line(cut: Mapping[str, Any]) -> str:
+    """The one log line for a stage a time limit cut short, and what it reached."""
+    where = f"{cut.get('tool')} ({cut.get('stage')}) stopped at its {cut.get('deadline_s')} s limit"
+    if cut.get("unit") == "isomers":
+        reached = (f"{cut.get('isomers_embedded_in_cut_shapes')} of "
+                   f"{cut.get('isomers_enumerated_in_cut_shapes')} isomers embedded in the "
+                   f"{cut.get('shape_combinations_cut')} of "
+                   f"{cut.get('shape_combinations_total')} shape combinations it cut")
+    elif cut.get("stage") == "judge":
+        reached = (f"{cut.get('frames_judged')} of {cut.get('frames_total')} frames judged; "
+                   "a frame not judged is never dropped by the hard gate")
+    else:
+        reached = "how many frames it would have built is not known"
+    frames = cut.get("frames_returned")
+    return (f"DEADLINE CUT: {where}: {reached}"
+            + (f"; {frames} frame(s) returned" if frames is not None else "")
+            + ". The result is incomplete: an uncut run may pick another frame.")
+
+
 def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: str,
-                     workers: int = 4) -> List[str]:
+                     workers: int = 4,
+                     deadline_cuts: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """Fill ``candidate.judge`` with WEDDELL's full reading of every frame; the notes.
 
     ``n_hard``, ``gate_score``, ``realism_score``, ``n_findings`` and the types
@@ -313,7 +333,8 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     found by that label, so a frame the xyz reader drops (malformed
     coordinates) is that candidate's error and never shifts the others. The
     wrapper's notes (how many frames were not judged, and why) come back for
-    the selection report.
+    the selection report. Frames its time limit left unjudged are a deadline
+    cut: one WARNING, and an entry appended to *deadline_cuts* when given.
     """
     from delfin.common.weddell_judge import judge_xyz
 
@@ -328,6 +349,12 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     by_label = {str(f.get("label")): f for f in record.get("frames") or []}
     notes = [f"WEDDELL judge: {n}" for n in record.get("notes") or []
              if not str(n).startswith("no SMILES given")]
+    cut = record.get("deadline_cut")
+    if cut:
+        entry = {"stage": "judge", "tool": "weddell", **cut}
+        logger.warning("WEDDELL selection: %s", deadline_cut_line(entry))
+        if deadline_cuts is not None:
+            deadline_cuts.append(entry)
     unread = 0
     for label, cand in zip(labels, candidates):
         reading = by_label.get(label)
@@ -488,13 +515,22 @@ class SelectionResult:
 def run_selection(candidates: List[Candidate], *, smiles: str, settings: SelectionSettings,
                   workdir: Path, versions: Optional[Mapping[str, Any]] = None,
                   weddell_config: str = "default", judge: Optional[JudgeFn] = None,
-                  notes: Sequence[str] = ()) -> SelectionResult:
-    """Judge, rank, gate and scope *candidates*; write SELECT/selection_report.json."""
+                  notes: Sequence[str] = (),
+                  deadline_cuts: Optional[List[Dict[str, Any]]] = None) -> SelectionResult:
+    """Judge, rank, gate and scope *candidates*; write SELECT/selection_report.json.
+
+    *deadline_cuts*: the stages a time limit already cut short (the builds);
+    a judge the time limit stopped on some frames is appended to it, and the
+    report carries ``deadline_truncated`` and the cuts only when there is one.
+    """
     workdir.mkdir(parents=True, exist_ok=True)
     report_notes = list(notes)
+    if deadline_cuts is None:
+        deadline_cuts = []
     if judge is None:
         report_notes.extend(judge_candidates(candidates, smiles, config_name=weddell_config,
-                                             workers=settings.judge_workers))
+                                             workers=settings.judge_workers,
+                                             deadline_cuts=deadline_cuts))
     else:
         judge(candidates, smiles)
     identity, identity_name = isomer_identity()
@@ -570,6 +606,10 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         ],
         "selected": [c.index for c in selected],
     }
+    if deadline_cuts:
+        # Only a run a time limit cut carries these keys.
+        report["deadline_truncated"] = True
+        report["deadline_cuts"] = [dict(c) for c in deadline_cuts]
     report_path = workdir / "selection_report.json"
     report_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     with (workdir / "selected.xyz").open("w", encoding="utf-8") as handle:

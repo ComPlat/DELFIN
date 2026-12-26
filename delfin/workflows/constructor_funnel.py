@@ -167,8 +167,12 @@ def _coord_rows_of(body: str) -> List[str]:
 
 def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
                config: Mapping[str, Any], best: Optional[Mapping[str, Any]]
-               ) -> Tuple[List[Tuple[List[str], str]], Optional[str]]:
-    """``([(coord_rows, label), ...], error)`` for one tool's full ensemble."""
+               ) -> Tuple[List[Tuple[List[str], str]], Optional[str], Optional[Dict[str, Any]]]:
+    """``([(coord_rows, label), ...], error, deadline_cut)`` for one tool's full ensemble.
+
+    ``deadline_cut`` is ``None`` unless a time limit cut the ensemble short
+    (an external builder's report, :func:`external_builders.build_frames`);
+    the frames it did build come back either way."""
     from delfin import guppy_sampling as sampling
 
     if tool == "manta":
@@ -178,7 +182,7 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
             start_strategy=settings["start_strategy"], max_isomers=settings["max_isomers"],
             builder_options=settings["build_options"])
         frames = [(list(s[1]), s[2] or s[3]) for s in starts if s[1]]
-        return frames, (None if frames else "MANTA built no frame")
+        return frames, (None if frames else "MANTA built no frame"), None
     if tool == "manta2":
         from delfin.cli_manta import construction_env
         from delfin.common.manta_build import build_isomers_isolated
@@ -202,38 +206,40 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
         frames = [(_coord_rows_of(x), f"MANTA2 {label or ''}".strip())
                   for x, label in results or [] if _coord_rows_of(x)]
         if error and not frames:
-            return [], str(error)
-        return frames, (None if frames else "MANTA2 built no frame")
+            return [], str(error), None
+        return frames, (None if frames else "MANTA2 built no frame"), None
     if tool in ("quick", "normal"):
         from delfin.smiles_converter import smiles_to_xyz, smiles_to_xyz_quick
         xyz, error = (smiles_to_xyz_quick(smiles) if tool == "quick" else smiles_to_xyz(smiles))
         if error and tool == "normal":
             xyz, error = smiles_to_xyz_quick(smiles)
         if error or not xyz:
-            return [], str(error or f"{tool.upper()} built no frame")
-        return [(_coord_rows_of(xyz), tool.upper())], None
+            return [], str(error or f"{tool.upper()} built no frame"), None
+        return [(_coord_rows_of(xyz), tool.upper())], None, None
     from delfin.common import external_builders
     options = None
     if tool == "mecobi" and _key_text(config, "MECOBI_RELAX").lower() in ("no", "false", "0", "off"):
         options = {"relax": False}
-    frames, error = external_builders.build_frames(tool, smiles, options=options)
+    cut: Dict[str, Any] = {}
+    frames, error = external_builders.build_frames(tool, smiles, options=options, report=cut)
     out = [(_coord_rows_of(body), label) for body, _n, label in frames or []
            if _coord_rows_of(body)]
     if error and not out:
-        return [], str(error)
-    return out, (None if out else f"{tool} built no frame")
+        return [], str(error), None
+    return out, (None if out else f"{tool} built no frame"), (cut if out and cut else None)
 
 
 def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
-               config: Mapping[str, Any]):
+               config: Mapping[str, Any], deadline_cuts: Optional[List[Dict[str, Any]]] = None):
     """Every planned tool's ensemble, pooled; substitutes a failed tool under AUTO.
 
     Returns ``(candidates, log)``: selection :class:`Candidate` objects in pool
     order (tool preference, then each tool's emitted order) and one line per
-    build, failure and substitution.
+    build, failure and substitution.  A build a time limit cut short keeps its
+    frames, logs one WARNING and is appended to *deadline_cuts* (when given).
     """
     from delfin.common.auto_builder import TOOL_PREFERENCE, installed_tools, substitute_for
-    from delfin.workflows.selection import Candidate
+    from delfin.workflows.selection import Candidate, deadline_cut_line
 
     log: List[str] = []
     planned = list(plan.tools)
@@ -242,14 +248,20 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
     installed = installed_tools() if plan.substitutable else []
     while queue:
         tool = queue.pop(0)
+        cut = None
         try:
-            frames, error = _build_one(tool, smiles, settings, config, plan.best)
+            frames, error, *more = _build_one(tool, smiles, settings, config, plan.best)
+            cut = more[0] if more else None
         except Exception as exc:                    # noqa: BLE001 - logged, substituted
             frames, error = [], f"{type(exc).__name__}: {exc}"
         if frames:
             built[tool] = frames
             log.append(f"{tool}: {len(frames)} frame(s)")
             logger.info("Constructor funnel: %s built %d frame(s).", tool, len(frames))
+            if cut:
+                logger.warning("Constructor funnel: %s", deadline_cut_line(cut))
+                if deadline_cuts is not None:
+                    deadline_cuts.append(dict(cut))
             continue
         log.append(f"{tool} failed: {error}")
         logger.warning("Constructor funnel: %s failed on this molecule: %s", tool, error)
@@ -265,7 +277,7 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
         log.append("no tool built a frame -> normal (last resort)")
         logger.warning("Constructor funnel: no constructor built a frame; NORMAL is the "
                        "last resort.")
-        frames, error = _build_one("normal", smiles, settings, config, plan.best)
+        frames, error, *_more = _build_one("normal", smiles, settings, config, plan.best)
         if frames:
             built["normal"] = frames
             log.append(f"normal: {len(frames)} frame(s)")
@@ -353,7 +365,7 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
 # --------------------------------------------------------------------------
 
 def _write_funnel_start_info(smiles, start_path, *, survivors,
-                            isomer_rank, settings, versions) -> None:
+                            isomer_rank, settings, versions, deadline_cuts=None) -> None:
     """Write start_info.json beside the winner frame (best-effort, never raises).
 
     Every value comes from what actually ran: the tool that built the winner,
@@ -428,6 +440,11 @@ def _write_funnel_start_info(smiles, start_path, *, survivors,
             "point_group": _frame_point_group(start_path),
             "smiles": smiles,
         }
+        if deadline_cuts:
+            # Only a run a time limit cut carries these keys: an uncut run's
+            # file is byte-identical to before.
+            payload["deadline_truncated"] = True
+            payload["deadline_cuts"] = [dict(c) for c in deadline_cuts]
         write_start_info_json(start_path, payload)
     except Exception as exc:                          # noqa: BLE001
         logger.warning("Constructor funnel: start_info.json not written (%s).",
@@ -480,7 +497,11 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
     if missing:
         raise RuntimeError(missing)
 
-    candidates, build_log = build_pool(smiles, plan, settings, config)
+    # Every stage a time limit cut short (a build, the WEDDELL judge): empty
+    # unless one was, and then it goes into start_info.json and the report.
+    deadline_cuts: List[Dict[str, Any]] = []
+    candidates, build_log = build_pool(smiles, plan, settings, config,
+                                       deadline_cuts=deadline_cuts)
     if not candidates:
         raise RuntimeError("no constructor built a frame: " + "; ".join(build_log))
 
@@ -494,7 +515,7 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
         result = run_selection(candidates, smiles=smiles, settings=plan.selection,
                                workdir=job / "SELECT", versions=versions,
                                weddell_config=versions.get("weddell_config", "default"),
-                               notes=plan.notes + build_log)
+                               notes=plan.notes + build_log, deadline_cuts=deadline_cuts)
         chosen = result.selected
     else:
         chosen = list(candidates)
@@ -630,7 +651,8 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
                 len(coord_lines))
     _write_funnel_start_info(smiles, start_path,
                              survivors=survivors, isomer_rank=isomer_rank,
-                             settings=settings, versions=versions)
+                             settings=settings, versions=versions,
+                             deadline_cuts=deadline_cuts)
 
     if plan.branches > 1:
         rows = []

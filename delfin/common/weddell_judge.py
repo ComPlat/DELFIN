@@ -1100,6 +1100,8 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     copies = collections.Counter(keys)
     readings: Dict[str, Dict[str, Any]] = {}
     failed: Dict[str, str] = {}
+    # Frames a child hung on until the time limit stopped it (deadline_cut).
+    at_limit: set = set()
     if cache is not None:
         for key in first_of:
             hit = cache.get(_reading_cache_key(fingerprint, "full", geometry[first_of[key]]))
@@ -1196,6 +1198,7 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                             # (An answer that came in late, while the child was
                             # being stopped, already moved pos past it.)
                             lost[chunk[pos]] = str(error)
+                            at_limit.add(chunk[pos])
                             pos += 1
                             _tick_to(pos)
                         continue
@@ -1250,6 +1253,15 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                "were never tried")
     else:
         why = next(iter(failed.values()), "")
+    # A time limit, not the frame, ended these: the ones a child hung on until
+    # it was stopped, and the ones never tried because the judge processes did
+    # not start in time.  Only a run with such frames carries the key.
+    n_cut = sum(copies[key] for key in failed if key in at_limit or failed[key] == NOT_TRIED)
+    if n_cut:
+        record["deadline_cut"] = {"unit": "frames", "deadline_s": int(frame_timeout(seconds_per_frame)),
+                                  "frames_judged": len(chosen) - n_failed,
+                                  "frames_not_judged_at_time_limit": n_cut,
+                                  "frames_total": len(chosen)}
     if failed and not readings:
         record["error"] = (f"no frame was judged: {why}" if stopped_answering
                            else next(iter(failed.values())))

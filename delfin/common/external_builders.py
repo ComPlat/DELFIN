@@ -1302,8 +1302,28 @@ def _wait_watching(proc, timeout):
                 raise
 
 
+def _deadline_report(report, key, timeout, frames, cut=None):
+    """Fill *report* (a caller's dict, or None) with what a time limit cut off.
+
+    The frames still come back as they are; the report only says the ensemble
+    is incomplete: the builder, its limit in seconds, the frames returned and
+    the builder's own counts of what it reached (``cut``: Molassembler's
+    isomers embedded of those enumerated in the shapes its time shares
+    stopped).  Nothing is written when no limit cut the build.
+    """
+    if report is None:
+        return
+    # Without the builder's counts the outer limit killed the build process:
+    # only the frames it had finished are known, not how many it would have built.
+    entry = {"stage": "build", "tool": key, "deadline_s": int(timeout),
+             **(cut or {"unit": "frames",
+                        "cut_by": "outer time limit (build process stopped)"}),
+             "frames_returned": len(frames)}
+    report.update({"deadline_truncated": True, **entry})
+
+
 def build_frames(tool: str, smiles: str, *, options=None, python=None,
-                 timeout=None, workdir=None, environ=None):
+                 timeout=None, workdir=None, environ=None, report=None):
     """Build *smiles* with *tool*; ``([(xyz_body, n_atoms, label), ...], error)``.
 
     Frames come back lowest energy first when the tool gives energies (it is
@@ -1320,7 +1340,9 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     ``num_confs``, ``max_attempts``).  For rxembed, Molassembler and MetalloGen:
     ``RXEMBED_DEFAULTS`` / ``MOLASSEMBLER_DEFAULTS`` / ``METALLOGEN_DEFAULTS``
     of :mod:`delfin.cluster_bench.tool_workers.smiles_tools`; MetalloGen gets
-    the ORCA that DELFIN finds (``orca`` overrides it).
+    the ORCA that DELFIN finds (``orca`` overrides it).  *report*, when a dict is
+    given, receives ``deadline_truncated`` and the counts when a time limit cut
+    the ensemble short (:func:`_deadline_report`); it stays empty otherwise.
     """
     key = tool_key(tool)
     info = TOOLS[key]
@@ -1444,6 +1466,7 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                         for _c, syms, coords in st_read_xyz_frames(partial_path):
                             lbl = "%s frame %d" % (info['display'], len(out) + 1)
                             out.append((_xyz_body(syms, coords), len(syms), lbl))
+                        _deadline_report(report, key, timeout, out)
                         return out, (f"partial: deadline; {info['display']} did not finish "
                                      f"within {int(timeout)} s; finished frames read from "
                                      f"{partial_path}")
@@ -1479,6 +1502,8 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                 # MetalloGen: GFN2-xTB through ORCA, Hartree.
                 label += f" (E = {e:.4f} {info.get('energy_unit', 'eV')})"
             out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
+        if res.get("deadline_cut") and out:
+            _deadline_report(report, key, timeout, out, cut=res["deadline_cut"])
         return out, None
     finally:
         lock.close()
