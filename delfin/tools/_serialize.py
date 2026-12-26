@@ -252,8 +252,9 @@ def from_dict(data: Dict[str, Any]):
     is_template = bool(data.get("template", False) or data.get("kind") == "template")
     name = data["name"]
     defaults = data.get("defaults", {})
-    pipe = (PipelineTemplate(name, defaults=defaults) if is_template
-            else Pipeline(name, defaults=defaults))
+    pipe = (PipelineTemplate(name, defaults=defaults,
+                             param_defaults=data.get("param_defaults") or {})
+            if is_template else Pipeline(name, defaults=defaults))
 
     for spec in data["steps"]:
         if not isinstance(spec, dict):
@@ -377,6 +378,8 @@ def to_dict(pipeline, *, strict: bool = True) -> Dict[str, Any]:
     }
     if kind == "template":
         out["template"] = True
+        if pipeline._param_defaults:
+            out["param_defaults"] = dict(pipeline._param_defaults)
     if branches:
         out["branches"] = branches
     if unserializable and not strict:

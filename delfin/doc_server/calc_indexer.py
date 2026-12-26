@@ -572,7 +572,11 @@ def method_parts_of_folder(d) -> dict:
             parts["functional"] = rec.get("functional") or None
             parts["basis"] = rec.get("basis_set") or None
             parts["dispersion"] = _clean_dispersion(rec.get("dispersion"))
-            if "solvent" in rec:
+            # The key is always written, as "" or None when the run's
+            # metadata names no solvent; only a stated value (an explicit
+            # "none" included) settles it, else CONTROL.txt and the .inp
+            # header still supply the solvent.
+            if str(rec.get("solvent") or "").strip():
                 parts["solvent"] = _clean_solvent(rec.get("solvent"))
                 seen_solvent = True
             parts["solvation"] = str(rec.get("solvation") or "").strip() or None
@@ -671,8 +675,10 @@ def _scan_calc_dir(
     """Scan a directory for DELFIN calculations.
 
     Each immediate subdirectory that contains CONTROL.txt, DELFIN_Data.json,
-    or .inp files is treated as a calculation.  Also recurses one level for
-    archive structures like ``archive/<user>/calc_name/``.
+    or .inp files is treated as a calculation, and the scan does not enter
+    it. Any other subdirectory is a grouping folder; *max_depth* is the
+    number of grouping levels entered (``calc/<group>/<calc>/`` at 1,
+    ``archive/<user>/.../<calc>/`` up to 3).
 
     Directories still holding subdirectories at the depth limit are appended
     to *truncated* — a calculation deeper than the limit is silently outside
@@ -685,10 +691,13 @@ def _scan_calc_dir(
 
     visited: set[str] = set()
 
-    def _process_dir(d: Path, rel_prefix: str = "") -> None:
+    def _process_dir(d: Path, rel_prefix: str = "") -> bool:
+        """Index *d* if it is a calculation. True when the scan must not
+        descend into it: a calculation (its ESD/ or scratch folders are
+        its own, not further calculations) or a folder already seen."""
         key = str(d.resolve())
         if key in visited:
-            return
+            return True
         visited.add(key)
 
         has_control = (d / "CONTROL.txt").is_file()
@@ -696,7 +705,7 @@ def _scan_calc_dir(
         has_inp = any(d.glob("*.inp"))
 
         if not (has_control or has_data or has_inp):
-            return
+            return False
 
         rec: dict[str, Any] = {
             "calc_id": d.name,
@@ -783,6 +792,7 @@ def _scan_calc_dir(
         rec["outcome"] = _outcome_of(completed, exit_code)
 
         records.append(rec)
+        return True
 
     def _recurse(d: Path, prefix: str, depth: int, max_depth: int) -> None:
         """Recursively scan for calc dirs up to *max_depth* levels."""
@@ -795,10 +805,10 @@ def _scan_calc_dir(
         for child in children:
             if not child.is_dir() or child.name.startswith("."):
                 continue
-            _process_dir(child, rel_prefix=prefix)
-            # Go deeper if this wasn't a calc dir (i.e. it's a grouping folder)
-            child_key = str(child.resolve())
-            if child_key not in visited or depth < max_depth:
+            if _process_dir(child, rel_prefix=prefix):
+                continue
+            # A grouping folder: go deeper while the limit allows.
+            if depth < max_depth:
                 _recurse(
                     child,
                     prefix=f"{prefix}{child.name}/",

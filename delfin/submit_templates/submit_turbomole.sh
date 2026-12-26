@@ -31,4 +31,6 @@ else
   TM_COMMAND="$(command -v "$TM_COMMAND")"
 fi
 
-exec "$TM_COMMAND"
+# No exec: it would replace this shell and drop the EXIT trap, so the
+# results in $RUN_DIR would never be copied back to $JOB_DIR.
+"$TM_COMMAND"

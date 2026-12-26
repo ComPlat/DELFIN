@@ -2269,11 +2269,17 @@ class PipelineTemplate:
         results_B = tpl.run(geometry="complex.xyz", charge=2, mult=3,
                             method="PBE0", basis="def2-TZVP",
                             solvent="dmf", cores=16)
+
+    *param_defaults* gives a value to a parameter the caller may leave out
+    (``{"mult": 1}``), so a placeholder bound for the callers that pass it
+    never reaches a step literally for those that do not.
     """
 
-    def __init__(self, name: str, *, defaults: Optional[Dict[str, Any]] = None):
+    def __init__(self, name: str, *, defaults: Optional[Dict[str, Any]] = None,
+                 param_defaults: Optional[Dict[str, Any]] = None):
         self.name = name
         self._defaults: Dict[str, Any] = dict(defaults or {})
+        self._param_defaults: Dict[str, Any] = dict(param_defaults or {})
         self._trunk: List[_StepSpec] = []
         self._branches: Dict[str, PipelineTemplate] = {}
 
@@ -2298,6 +2304,7 @@ class PipelineTemplate:
 
     def build(self, **params: Any) -> Pipeline:
         """Resolve all placeholders and return a concrete :class:`Pipeline`."""
+        params = {**self._param_defaults, **params}
         pipe = Pipeline(self.name)
 
         for spec in self._trunk:

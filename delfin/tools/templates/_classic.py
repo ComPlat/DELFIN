@@ -36,8 +36,12 @@ from delfin.tools.pipeline import PipelineTemplate
 
 # ── Classic: SMILES → xTB → ORCA opt → ORCA freq ──────────────────────
 
-classic_opt_freq = PipelineTemplate("classic_opt_freq", defaults={
+# The multiplicity reaches every step that takes one (the xTB pre-opt
+# and the DFT steps); a caller who leaves it out gets 1, as before.
+classic_opt_freq = PipelineTemplate(
+    "classic_opt_freq", param_defaults={"mult": 1}, defaults={
     "charge": "{charge}",
+    "mult": "{mult}",
     "method": "{method}",
     "basis": "{basis}",
 })
