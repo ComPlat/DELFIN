@@ -276,3 +276,45 @@ def test_chain_lines_join_notes_without_dropping_the_resource_notes(
     assert chain_notes, v.notes
     # ... AND the note the resource verdict already carried survived
     assert "queue sees 3 jobs" in v.notes, v.notes
+
+
+def test_keyword_all_pattern_adds_no_override_step_and_no_finding(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'is_pattern filter removed' (science_gate):
+    keyword:all=["DefGrid3"] moves EVERY matching job at once, which the
+    adapter models as one base level — a pattern must produce no override
+    step (so no second level exists to compare) and no level-consistency
+    line. With the filter dropped, the pattern delta survives and the
+    chain finding fires on a false positive."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:all=["DefGrid3"]\n')
+    assert "level-consistency" not in v.summary, v.summary
+    cfg = parse_control_text(BASE + '\nkeyword:all=["DefGrid3"]\n')
+    spec = control_config_to_spec(cfg)
+    orca_sp = [s for s in spec["steps"] if s["step"] == "orca_sp"]
+    assert orca_sp == [], [s["label"] for s in spec["steps"]]
+
+
+def test_composite_basis_override_names_no_composite_warning(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'CHAIN_RULES filter removed' (chain.py:201
+    area): r2SCAN-3c is a composite method, not a basis change, so the
+    verdict must name the override without a 'composite-with-' line — the
+    composite rule's wording must not fire for a level-naming keyword
+    override."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["r2SCAN-3c"]\n')
+    assert "composite-with-" not in v.summary, v.summary
+    assert v.admit, v.reason
+
+
+def test_smd_water_override_names_the_solvent_change(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'CPCM solvent extraction made a no-op'
+    (science_gate, the mapped == "solvent" branch): with solvent=DMF in the
+    CONTROL, keyword:input2=["SMD(water)"] changes the solvent mid-chain,
+    and the verdict must name both values — dmf -> water."""
+    dmf_control = BASE.replace("solvent=water", "solvent=DMF")
+    v = _verdict(tmp_path, monkeypatch,
+                 dmf_control + '\nkeyword:input2=["SMD(water)"]\n')
+    assert "dmf -> water" in v.summary, v.summary
