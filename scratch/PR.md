@@ -121,3 +121,27 @@ Runs made outside the cage on origin/main (892d55cc) and branch HEAD (2e3b44ac8)
 - Full not-slow suite: PARTIAL, stated plainly above — three cap-killed attempts, deepest 52%, no junit written, both failure clusters triaged as pre-existing on main
 
 **Should this land: yes.** The measurement exists only on the branch, is red on the base for the stated reason, is pinned by a ratchet that re-measures against committed fixtures, and the real-run pair shows the product answering differently because the change works.
+
+## Mutation proof round 2 — the seven survivors killed
+
+The land gate's first round found 7 survivors in delfin/agent/longhorizon/handoff_replay.py and one test not red on the base. Each survivor now has a test asserting the exact contract the mutant breaks, in tests/test_a_replayed_handoff_mutants_are_killed.py (commit b76843c7e):
+
+| line | mutant | killing test |
+|---|---|---|
+| 112 | flip_return (_HomePatch.__exit__ returns False) | test_home_patch_propagates_the_body_exception — a with-body exception must propagate; the mutant (return True) swallows it |
+| 140 | drop_raise (_StubClient.stream_message) | test_stub_client_raises_when_transport_is_called — the stub must raise on transport use, never answer it |
+| 184 | drop_raise (_FailingClient.stream_message) | test_failing_client_raises_connection_error — must raise ConnectionError and count the call |
+| 250 | drop_raise (_compact unhandled /compact) | test_compact_raises_chain_error_when_dispatch_declines — a declined dispatch raises ChainError; the mutant passes silently |
+| 399 | drop_raise (fixture dir exists) | test_replay_chain_refuses_an_existing_fixture_dir — recreating a fixture dir raises ValueError |
+| 556 | negate_condition (if opts.json:) | test_main_writes_the_json_report — --json must write the report file; the mutant never writes it |
+| 566 | negate_condition (if summary["chain_errors":) | test_main_reports_chain_errors — a chain error prints the CHAIN ERRORS header (stdout) and the named error (stderr), exit 2 |
+
+Proof, run this turn:
+
+$ PYTHONPATH=. python3 scratch/mutation_proof.py  (flip one line, run the kill suite, restore; module import verified as the worktree copy)
+→ line 112: KILLED ... line 566: KILLED ... RESULT: 7/7 mutants killed
+
+$ python -m pytest -q tests/test_a_replayed_handoff_mutants_are_killed.py
+→ 8 passed
+
+Red on the base: $ python -m pytest -q tests/test_a_replayed_handoff_mutants_are_killed.py  in scratch/red-proof-int (git archive of origin/main + the test copied in) → 1 error in 0.56s (collection ImportError: the measurement module does not exist on main); log scratch/red-proof-mutantkills-base.log. Control on the base: test_the_control_chain_round_trips_a_goal → 1 passed (passes on both, as the gate requires).
