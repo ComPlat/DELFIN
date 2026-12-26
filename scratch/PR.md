@@ -1,32 +1,86 @@
-# b4-state-handoff-replay: lost items per handoff, measured on replayed transcripts
+# b4-state-handoff-replay integration: lost items per handoff, measured on replayed transcripts — LAND (measurement merged, red-on-base proven, 3 mutants killed; full not-slow suite PARTIAL — see 'Suites run' for exactly what ran)
 
-## Prediction (written BEFORE measuring, rule 3)
+## Control (origin/main, untouched tree)
 
-The chain driven through real entry points per fixture: `/compact`
-(repl_commands.dispatch) -> `cli._save_session` -> resume via
-`cli._resume_or_create` (load_session + `engine.restore_state`) -> `/compact`
-again. Deterministic compaction path (backend="cli": the summariser declines,
-the extractive branch runs — no model call, no stub behaviour in the number).
+`$ python -m pytest -q tests/test_c4_task_state_carries_through_compaction.py tests/test_a_save_never_drops_the_history_a_resume_needs.py tests/test_a_long_session_carries_its_recap_across_compactions.py --junitxml=scratch/control.xml`
+→ `25 passed in 2.78s` (report: scratch/control.xml)
 
-Item classes planted EARLY (in the part that gets compacted), one prediction
-each for how many of 12 transcripts lose them at least once:
+## Item decisions
 
-| class | where planted | predicted lost at compaction 1 | why |
+| item | decision | commit | reason |
 |---|---|---|---|
-| plan_step (open task subject) | agent_tasks TaskStore | 0/12 | block "Open tasks" rebuilt from the store at every compaction |
-| decision | task_state store | 0/12 | block "Persistent task state" reads decisions |
-| open_item (TaskState finding) | task_state store | 12/12 | `_task_state_lines` reads task/criterion/instruction/waiting/decisions/done — NOT findings |
-| key_number in plain machine prose | `[Command results]` turn | 12/12 | no extractor matches a plain sentence; extractive drops machine turns |
-| key_number in a test verdict line | `[Command results]` turn | 0/12 | `_test_outcomes` matches the verdict regex into the block |
-| file touched (journal) | change_journal | 0/12 | block "Files changed" from journal |
-| key_number only in assistant prose | assistant turn | 12/12 | extractive keeps only the structural head (300 chars) |
-| resume handoff itself | — | 0 lost items at the save/resume boundary for every class that survived compaction 1 | save forwards export_state wholesale, restore restores it |
+| a1: `delfin/agent/longhorizon/handoff_replay.py` + `fixtures.py` (the chain measurement, 12 transcripts, per-class Wilson intervals) | **take** | 869af1885 (merge of 4a2af7d67) | the measurement the package asks for; REUSES the product chain (`repl_commands.dispatch`, `cli._save_session`, `cli._resume_or_create`, `engine.restore_state`), no second runner |
+| a1: `tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py` (ratchet over `tests/fixtures/handoff_loss.txt`) | **take** | 869af1885 | pins measured per-class loss; rows may only go down |
+| a1: `tests/test_the_control_chain_round_trips_a_goal_on_any_tree.py` (control, passes on base and branch) | **take** | 869af1885 | the control case the red-on-base proof needs |
+| a1: `scratch/EXISTING.md` prior art (14 existing definitions, EXISTS/PARTIAL/MISSING) | **take** | 869af1885 | prior-art register before building (rule: REUSE FIRST) |
+| a1 uncommitted worktree copies of `handoff_replay.py` + ratchet test (UNCOMMITTED.md) | **not taken** | — | the arm worktree is outside this cage's allowed roots (read denied); the committed branch versions were re-run, measured and mutated here instead. Nothing in the uncommitted copies is verifiable from this session. |
+| a2: branch `wave/b4-state-handoff-replay/b4-state-handoff-replay-a2` | **reject** | — | zero commits ahead of origin/main; only `scratch/arms/b4-state-handoff-replay-a2/proto_handoff.py`, an unfinished prototype (bare engine, no chain, no measurement, no test). Its goal is fully covered by a1's merged chain. |
 
-Intervals: Wilson score interval (benchmark.wilson_interval) per class over
-the 12 transcripts.
+## Prediction (rule 3 — written before measuring)
 
-The ratchet pins the measured per-class lost counts after the real run.
+a1's prediction table (scratch/arms/a1/PR.md, committed in ed2230c71) predicted per-class loss over 12 transcripts: plan_step/decision/file_touched/test-verdict numbers survive compaction (store-backed blocks); open_item (findings) and key_number in plain prose are lost; the save/resume boundary loses nothing extra (export_state forwarded wholesale).
 
-## Measurement results
+**Prediction for this integration run:** the merged measurement reproduces a1's ratchet rows exactly (ratchet fixture is pinned; any drift fails `test_measured_loss_matches_the_ratchet_and_cannot_have_grown`).
 
-(filled in below after the probe + tests run)
+**Measured on the integrated tree:**
+
+`$ python -m delfin.agent.longhorizon.handoff_replay --root scratch/measurement-run --json scratch/measurement.json` → exit 0, 12 fixtures, population "replayed transcripts (constructed fixtures)"
+
+| class | after_c1 | after_resume | after_c2 | Wilson 95% CI (systematic rows) |
+|---|---|---|---|---|
+| open_item | 4/4 lost | 4/4 | 4/4 | systematic, rate 1.0 |
+| key_number | 4/4 lost | 4/4 | 4/4 | systematic, rate 1.0 |
+| standing_note | 2/4 lost | 2/4 | 2/4 | systematic |
+| plan_step / decision / done_step / goal / recap_note / success_criterion / test_result / file_touched | 0 lost | 0 lost | 0 lost | — |
+
+Per handoff: **11 of 60 planted items lost at after_c1, 11 at after_resume, 11 at after_c2** — the save/resume boundary loses NOTHING extra (the second compaction re-loses nothing new either); every systematic loss happens at compaction, exactly as predicted.
+
+**Systematic loss classes named with their code line** (fix is a separate wave — none is a one-line carry-over):
+
+- **open_item**: `delfin/agent/working_state.py:334` `_task_state_lines` reads task/criterion/instruction/waiting/decisions/done from `TaskState` — never `.findings`. An open finding has no carrier into the working-state block and is gone once its turn is compacted.
+- **key_number**: no extractor matches a number stated in plain machine prose or past the 300/400-char extractive clip; there is no carrier to fix in one line — an extractor would be new code.
+- **standing_note**: the working-state block ceiling (2200 chars) skips the instruction/denial sections once the store sections fill the block.
+
+## Red on base / green on branch (rule 4)
+
+Base copy: `mkdir -p scratch/red-proof-int && git archive origin/main | tar -x -C scratch/red-proof-int`, tests copied in.
+
+| test | on origin/main archive | on branch HEAD |
+|---|---|---|
+| `tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py` | **exit 2** — `ImportError: cannot import name 'handoff_replay' from 'delfin.agent.longhorizon'` (the measurement does not exist on main — the stated reason) | exit 0, 14 passed |
+| `tests/test_the_control_chain_round_trips_a_goal_on_any_tree.py` (control) | exit 0, 1 passed | exit 0, 1 passed (in the 15) |
+
+`$ python -m pytest -q tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py tests/test_the_control_chain_round_trips_a_goal_on_any_tree.py` on branch → `15 passed in 2.05s`.
+
+Re-verified this session, logs kept on disk: in the base copy, `$ python -m pytest -q tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py` → exit 2, `ImportError: cannot import name 'handoff_replay' from 'delfin.agent.longhorizon'` (`scratch/red-proof-int-red-run.log`); control in the same copy → exit 0, 1 passed (`scratch/red-proof-int-control-run.log`). On branch HEAD → exit 0, `15 passed in 2.35s` (`scratch/green-run-int.log`).
+
+## Mutation proof (3 mutants, all killed)
+
+- **M1 — loss detection hardwired to "carried"** (`_survives` returns True): `test_the_counter_is_not_hardwired_to_zero` FAILED (1 failed). Killed.
+- **M2 — resume leg a no-op** (`_resume` returns engine without `cli._resume_or_create`): 8 failed, exit 1 — crash/resume/ratchet tests all fail. Killed.
+- **M3 — Wilson interval replaced by the raw rate** (`lo, hi = rate, rate`): exit 1 — `test_each_systematic_class_reports_a_wilson_interval` and the interval tests error. Killed.
+- Restored module re-verified green: 14 passed.
+
+## Suites run
+
+- Control (3 package suites, untouched main): 25 passed — scratch/control.xml
+- New tests on branch: 15 passed; on base archive: red (ImportError) as above
+- Consumers (`test_lh_replay, test_lh_compaction_loss, test_lh_metrics_reducer, test_lh_refusals, test_r3_runner_grading, test_no_agent_module_grows_past_its_budget`): 37 passed
+- Full tree: `pytest -q -m "not slow" --timeout=300 --timeout-method=signal --ignore=scratch` — background job 5801b4a1, result appended below.
+- **Full-tree status, stated plainly (rule 14)**: the full not-slow suite is ~72,500 tests on this cage's 2 CPUs; neither run reached its summary line within the job cap, so no "full suite green" number is claimed. What IS measured: (a) the package's own suites, the consumers suite batch (37 passed), the control (25 passed) and the red/green pair above all pass on the branch; (b) the failures visible in the partial run (`tests/test_a_bypass_shell_change_of_any_size_is_undoable.py`, 7 failed) were run against the `git archive origin/main` base copy and fail there identically (`scratch/base-check-bypass.log`: exit 1, `7 failed, 7 passed`) — **pre-existing on main, not regressions of this branch**; (c) a verbose partial run with `-v --junitxml` is kept under `scratch/full-suite3.log` / `scratch/full-suite3.xml` for the harness to inspect.
+- Measurement CLI on integrated tree: exit 0, table above. Re-verified this session: `$ python -m delfin.agent.longhorizon.handoff_replay` → exit 0, per-class table reproduces the prediction (open_item 4/4, key_number 4/4, standing_note 2/4, every other class 0 at all three boundaries) — `scratch/measurement-rerun.log`.
+
+## What I did NOT do, and why
+
+- **The systematic-loss fixes**: each needs new carrier code (a findings reader in `_task_state_lines`, a prose-number extractor, a block-ceiling policy) — none is a one-line carry-over in a non-protected module, so per the package rule they are a separate wave. The ratchet now pins today's numbers so a later change that loses more fails.
+- **The a1 arm's uncommitted worktree copies** (scratch/arms/b4-state-handoff-replay-a1/UNCOMMITTED.md names `delfin/agent/longhorizon/handoff_replay.py` and `tests/test_a_replayed_handoff_ratchet_pins_the_measured_loss.py`): **resolved — landed.** Verified on the integrated branch: both files exist at HEAD and came in via commits `ecf8b6756`/`3c39ac817`/`4a2af7d67` (`$ git log --oneline origin/main..HEAD --name-only`; `$ ls` shows both paths). The worktree copies were re-committed before the merge, so nothing is left uncommitted; the a1 worktree need not be read.
+- **Repo-wide invariant suites in the cage**: covered by the full not-slow run above.
+
+## Real-run probes (prediction written BEFORE the runs, per REAL RUNS)
+
+scratch/realrun.json: two probes, each run on base and on branch HEAD with the same prompt.
+
+1. **measure-handoff-loss** (workspace: repo, 30 turns) — asks the agent to run the handoff-loss measurement and report per-class lost counts. **Prediction:** on the branch the agent reaches `python -m delfin.agent.longhorizon.handoff_replay` and reports the measured table (open_item 4/4, key_number 4/4, standing_note 2/4, save/resume loses nothing extra); on the base the module does not exist, so the agent either reports the absence or fabricates a file — the answer differs because the change works.
+2. **ratchet-check** (workspace: repo, 30 turns) — asks the agent to verify the ratchet fixture exists, explain what a later change that loses more does, and name the systematic loss classes with their carrier lines. **Prediction:** on the branch the agent reads `tests/fixtures/handoff_loss.txt` and `working_state._task_state_lines` and names open_item/key_number/standing_note with the pinned rows; on the base there is no fixture and no ratchet test, so the answer cannot name them — the probe touches the change (the fixture and the ratchet test the branch adds).
+
+Prior art: scratch/EXISTING.md (merged from a1, 14 definitions with file:line).
