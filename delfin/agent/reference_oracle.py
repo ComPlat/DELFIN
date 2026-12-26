@@ -60,6 +60,7 @@ own threshold. One place for one answer.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -392,6 +393,70 @@ def compare_file(workspace: Any, reference_file: Any) -> Report:
             f"no usable reference in {reference_file} -- nothing was "
             "compared, which is not the same as agreement")
     return report
+
+
+def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
+    """The DIFFERS rows carried in an oracle report's own output.
+
+    A session that ran ``delfin-agent oracle`` sees the disagreement in
+    the tool result and can quote or ignore it. This turns that result
+    back into rows -- the JSON of ``--json`` first (a
+    ``raw_decode`` from the first brace, so a trailing ``exit code 1``
+    line after the object is normal), then the rendered lines -- so the
+    engine's turn-end caveat can name each disagreement with its
+    reference source whether or not the person's command asked for
+    JSON. Input is a command's stdout, treated as hostile text: capped,
+    and anything unparseable yields no rows (a refusal to parse, never
+    a clean answer). ``differs`` rows only; every other verdict stays
+    in the report the person already read.
+    """
+    body = str(text or "")[:cap]
+    if DIFFERS not in body:
+        return []
+    rows: list[dict] = []
+    start = body.find("{")
+    if start >= 0:
+        try:
+            data, _end = json.JSONDecoder().raw_decode(body, start)
+        except Exception:                                   # noqa: BLE001
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("verdicts"), list):
+            for v in data["verdicts"]:
+                if isinstance(v, dict) and v.get("verdict") == DIFFERS:
+                    rows.append(dict(v))
+            return rows[:20]
+    # Rendered form: a differs block is the verdict line plus its
+    # indented detail lines, up to the next verdict line.
+    cur: Optional[dict] = None
+    for line in body.splitlines():
+        m = re.match(r"^  differs\s+(\S+)(?: \((.*?)\))?\s*$", line)
+        if m:
+            if cur:
+                rows.append(cur)
+            cur = {"key": m.group(1), "quantity": m.group(2) or "",
+                   "verdict": DIFFERS}
+            continue
+        if cur is None:
+            continue
+        if re.match(r"^  \S", line):
+            rows.append(cur)
+            cur = None
+            continue
+        m = re.search(r"reference (\S+) computed (\S+) deviation (\S+) "
+                      r"tolerance (\S+)", line)
+        if m:
+            for name, raw in zip(("reference", "computed", "deviation",
+                                  "tolerance"), m.groups()):
+                try:
+                    cur[name] = float(raw)
+                except ValueError:
+                    pass
+            continue
+        if "source:" in line:
+            cur["source"] = line.split("source:", 1)[1].strip()
+    if cur:
+        rows.append(cur)
+    return rows[:20]
 
 
 def render(report: Report) -> str:
