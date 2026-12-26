@@ -299,11 +299,13 @@ def test_reference_critics_on_the_dev_set(dev_cases):
     assert (nothing.recall, nothing.false_alarm_rate) == (0.0, 0.0)
     assert (everything.recall, everything.false_alarm_rate) == (1.0, 1.0)
     parser = score(parser_critic, cases, labels)
-    # DELFIN's readers miss ORCA's mixed-case "The optimization did not
-    # converge" line, so geometry non-convergence is the one class the
-    # parser floor does not reach. Update these numbers when a reader
-    # improves; they are the floor a critic specialist must clear.
-    assert (parser.hits, parser.expected_pairs) == (90, 98)
+    # The readers now case-fold ORCA's mixed-case "The optimization did
+    # not converge" line (delfin.orca_read._GEOMETRY_FAILED_PATTERNS), so
+    # the parser floor reaches every class, false convergence included
+    # (it was 6 of 14 while that line was missed). Update these numbers
+    # when a reader changes; they are the floor a critic specialist must
+    # clear.
+    assert (parser.hits, parser.expected_pairs) == (98, 98)
     assert parser.false_alarms == 0 and parser.spurious == 0 and parser.errors == 0
     assert {c: tuple(v) for c, v in parser.by_class.items()} == {
-        c: (14, 14) for c in DEFECT_CLASSES} | {"false-convergence": (6, 14)}
+        c: (14, 14) for c in DEFECT_CLASSES}
