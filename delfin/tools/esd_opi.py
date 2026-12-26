@@ -297,7 +297,10 @@ def _inline_atoms(
         xyz_path = esd_dir / xyz_name
     with open(xyz_path, "r", encoding="utf-8") as fh:
         all_lines = fh.readlines()
-    coord_lines = all_lines[2:]
+    # start.txt holds bare coordinate lines (no count/comment header), as
+    # the classic writer reads it (skip 0); every .xyz has the 2-line header.
+    skip = 0 if str(xyz_name) == "start.txt" else 2
+    coord_lines = all_lines[skip:]
     coord_lines = _apply_esd_newgto(
         coord_lines, found_metals=list(metals),
         metal_basisset=metal_basis, config=dict(config),
