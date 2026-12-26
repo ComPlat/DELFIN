@@ -51,6 +51,8 @@ from __future__ import annotations
 
 import json
 import logging
+import operator
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -63,8 +65,25 @@ from . import store as _store
 from . import units as _units
 
 
+#: A run id is ONE directory name under ``<lab>/runs/``: it comes from a
+#: model's tool argument or ``--run-id``, and ``..``, a separator or an
+#: absolute path would put the run's files anywhere the account can write.
+_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def run_path(run_id: str) -> Path:
+    """Where run *run_id*'s files live, without creating it. A run id that
+    is not one plain name is refused with ValueError."""
+    rid = str(run_id)
+    if not _RUN_ID.fullmatch(rid):
+        raise ValueError(
+            f"run id {rid!r} is not a plain name (letters, digits, '.', '_', "
+            "'-'; not starting with '.'), so it cannot name a run directory")
+    return _store.ensure_lab_dir() / "runs" / rid
+
+
 def run_dir(run_id: str) -> Path:
-    d = _store.ensure_lab_dir() / "runs" / run_id
+    d = run_path(run_id)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     return d
 
@@ -104,6 +123,13 @@ def _report_checkpoint_loss(run_id, exc, aside) -> None:
         "and kept -- a checkpoint (done steps, sample positions, approvals) "
         "is not reconstructable from the workflow document.",
         run_id, exc, aside)
+
+
+#: A wait step's comparison, one entry per ``cmp`` the judge admits
+#: (:data:`delfin.lab.plan.CMP_OPS`): a cmp the judge accepts but the runner
+#: cannot evaluate would wait until its timeout however the device reads.
+_CMP = {">=": operator.ge, "<=": operator.le, ">": operator.gt,
+        "<": operator.lt, "==": operator.eq, "!=": operator.ne}
 
 
 class Coordinator:
@@ -537,7 +563,19 @@ class Coordinator:
             client, d = self._client_for_device(st.get("device", ""))
             if client is None:
                 return {"ok": False, "reason": "unknown device"}
-            deadline = self.clock() + float(st.get("timeout_s", 600))
+            cmp_fn = _CMP.get(st.get("cmp", ">="))
+            if cmp_fn is None:
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait cmp {st.get('cmp')!r} is not one of "
+                        f"{', '.join(_CMP)}"}
+            timeout = float(st.get("timeout_s", 600))
+            if not 0 < timeout < float("inf"):
+                # NaN or inf makes the deadline unreachable, and the loop
+                # heartbeats every lap: the run would hang with the dead-man
+                # satisfied. Stopped here, before the first poll.
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait needs a finite timeout_s > 0, not {timeout!r}"}
+            deadline = self.clock() + timeout
             while True:
                 res = client.call("read", actor, device=st["device"])
                 r = (res.get("readings") or {}).get(st.get("channel"))
@@ -546,9 +584,7 @@ class Coordinator:
                     if st.get("unit") and r.get("unit"):
                         want = _units.convert(want, st["unit"], r["unit"])
                     v = float(r["value"])
-                    cmpop = st.get("cmp", ">=")
-                    if {">=": v >= want, "<=": v <= want, ">": v > want,
-                            "<": v < want}.get(cmpop, False):
+                    if cmp_fn(v, want):
                         return {"ok": True, "value": v, "unit": r.get("unit")}
                 if self.clock() >= deadline:
                     return {"ok": False, "code": "timeout", "reason":

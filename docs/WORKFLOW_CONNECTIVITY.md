@@ -106,7 +106,7 @@ would miss it, which is how two of these were once reported as unused.
 | `GUPPY_KEEP` | own name | `delfin/common/control_validator.py` |
 | `global_optimizer` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+8 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+112 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+113 more) |
 | `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+9 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
@@ -151,7 +151,7 @@ would miss it, which is how two of these were once reported as unused.
 | `ESD_modus` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+8 more) |
 | `ESD_T1_opt` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_input_generator.py`, `delfin/tools/workflows.py` (+1 more) |
 | `ESD_frequency` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/esd_opi.py` (+1 more) |
-| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py`, `delfin/agent/office.py` (+21 more) |
+| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_input_reach.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py` (+22 more) |
 | `ISCs` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `ICs` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `emission_rates` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_help.py` (+5 more) |
@@ -210,7 +210,7 @@ would miss it, which is how two of these were once reported as unused.
 | `print_MOs` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
 | `print_Loewdin_population_analysis` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
 | `PAL` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_holdout_glue.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+41 more) |
-| `maxcore` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_budget.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+66 more) |
+| `maxcore` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_budget.py`, `delfin/agent/calc_input_reach.py`, `delfin/agent/calc_policy.py` (+67 more) |
 | `parallel_workflows` | own name | `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py` (+8 more) |
 | `pal_jobs` | own name | `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py` (+8 more) |
 | `orca_parallel_strategy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier.py`, `delfin/recalc_control.py` |
