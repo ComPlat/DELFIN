@@ -67,6 +67,9 @@ Semantics
     - a changed file is executed when a conftest.py loads, or a changed
       non-Python file is named by one (every test loads it);
     - a changed non-Python file no Python file names;
+    - a changed path that is gone from HEAD's tree (deleted, or the old
+      side of a rename): HEAD's graph has no node for it, so the tests
+      that used it cannot be found;
     - the selection would carry ``FULL_ABOVE`` or more of the suite's
       measured seconds anyway;
     - any error while selecting (the command writes a full verdict and
@@ -456,7 +459,13 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
     under_conftest = graph.loaded_by(conftests)
 
     start: set[str] = set()
+    tracked = set(files)
     for path in changed:
+        if path not in tracked:
+            # Deleted, or the old side of a rename: HEAD's graph has no
+            # node for it, so no edge leads from it to the tests that used
+            # it (a test importing it inside a function stays green).
+            return _full(f"{path} is gone from HEAD's tree", **common)
         if path in under_conftest:
             return _full(f"{path} is loaded by a conftest.py", **common)
         if path.endswith(".py"):

@@ -205,6 +205,17 @@ def test_a_change_the_selection_cannot_trust_runs_everything(path):
     assert path in r["reason"] and "no Python file names" not in r["reason"]
 
 
+@pytest.mark.parametrize("gone", ["delfin/core/energy.py", "docs/GUIDE.md"])
+def test_a_path_gone_from_head_runs_everything(gone):
+    """A deleted file (or the old side of a rename) has no node in HEAD's
+    graph: test_lazy imports energy inside a test, so deleting energy
+    selected nothing that uses it and the run stayed green."""
+    tree = {f: t for f, t in _TREE.items() if f != gone}
+    r = _select([gone], tree=tree)
+    assert r["mode"] == "full", r
+    assert gone in r["reason"] and r["files"] == []
+
+
 def test_an_unmapped_non_python_file_runs_everything():
     r = _select(["docs/ORPHAN.md"])
     assert r["mode"] == "full"
