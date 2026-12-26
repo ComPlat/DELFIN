@@ -57,6 +57,7 @@ of the table a detector uses.
 | `_torsion_l1.tsv`, `_torsion_bands.tsv`, `_torsion_sigbands.tsv` | `torsion_band` (`DELFIN_EYE_TORSION_BAND=1`) | `torsion_band_tables.py` over the whole metal set, n >= 200 | pure-single reference length L1 per element pair; torsion deviation quantiles (p0.1 ... p99.9) per coarse bin and per local signature |
 | `_pyramid_env_ceilings.py` | `find_graph_geometry`, `full_verdict` | `pyramid_env_ceilings.py` over the whole metal set, n >= 100, floor 8 deg, p99.9 (method `lower`) | Walsh-angle ceiling per sp2 environment signature |
 | `_cshm_bands.json` | `metric_coord_shape` (the `core_coord` finding of `whole_system_anomaly`) | `cshm_bands.py`, 15 000 structures of the metal set drawn with seed 0 (measured 2026-05-21) | CShM p1 ... p99 per (CN, best-fit shape); flags a metal beyond the p99 of its shape. Not CSD-calibrated in the project either: the paper's judge read these values |
+| `_embedded_bands.json` | detectors that keep crystal statistics in their code (`too_short_bonds`, `whole_system_anomaly`, `conjugated_torsion`, `full_verdict`, `find_h_anomaly`, `find_xh_integrity`, `find_donor_h_toward_metal`, `find_methyl_angle_quality`, `metal_bond_asymmetry`, `find_coord_angle_rmsd`, `ring_piercing`, `metric_two_coord_angle`), read only with `WEDDELL_COD_RECAL` (`1` = all, or a comma list of families `bond,torsion,angle,h,ml,rest` or table names) | `python -m delfin.crystaltables.generators.weddell_embedded build --part calib --exclude-suffix 0` over the metal set (ids ending in 0 never read, a fixed fifth held out for testing) | soft bands: the same percentiles the built-in numbers were measured with; hard thresholds: a crystal quota (at most 0.1 % of the corpus crystals carrying the quantity flagged), taken only where it is looser than the built-in number (`--hard-rule loosen-only`, for every table of a hard check); amide/ester twists and amide/ester/aryl-nitro jags keep the built-in window; per key the observation count; keys under the table's minimum are listed as `thin`, kept built-in numbers as `keep`. The reader applies the same limits again: a missing, thin or kept key keeps the built-in number, no hard threshold moves tighter, and a malformed table or an unknown `format` keeps every built-in number (with a warning). Each table is also the crystal-tables slot `cod_recal.<table>` (an override file `embedded/cod_recal.<table>.tsv` replaces or extends it, `--tsv-out` writes them; `docs/crystal_tables.md`) |
 
 The three torsion band TSVs were first made by a shell pipeline of the
 development tree; `tools/calibration/torsion_band_tables.py` rebuilds them
@@ -101,6 +102,11 @@ generators:
    tables reproduce exactly, which nearly, and which were derived from an
    input subset that was not archived);
 4. `export WEDDELL_CALIBRATION_DIR=~/weddell_csd_tables`.
+5. the statistics embedded in the detectors' code (`_embedded_bands.json`, read
+   with `WEDDELL_COD_RECAL`) come from their own generator:
+   `python -m delfin.crystaltables.generators.weddell_embedded build --corpus DIR
+   --source "CSD <version> ..." --part all --workers 32 --out ~/weddell_csd_tables/_embedded_bands.json`
+   (it refuses a CSD source label with an output inside the repository).
 
 `.gitignore` in `delfin/weddell/` and the repository licence guard make sure
 such a rebuild cannot be committed: output names in `detectors/`, a `.csd.`

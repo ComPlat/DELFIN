@@ -81,6 +81,8 @@ from collections import deque
 
 import numpy as np
 
+from delfin.crystaltables import table
+
 # ---------------------------------------------------------------------------------------------------
 # PERCEPTION (ported from the census script so the measured bands transfer atom for atom)
 # ---------------------------------------------------------------------------------------------------
@@ -402,8 +404,17 @@ def pi_donor_metal_elevation(atoms):
 # purer p), and the M-D-X angle opens by the SAME budget with slope -0.87.  Atom-specific by PERIOD,
 # not by pattern; every element of a period inherits its period's value, so a Bi or a Po donor is
 # scored the same way an N is.
-_THETA_BY_PERIOD = {2: 109.25, 3: 103.75, 4: 102.50, 5: 99.75, 6: 99.00, 7: 99.00}
-_PHI_SLOPE = 0.87
+_THETA_BY_PERIOD = table("find_angle_realism._THETA_BY_PERIOD",
+                         default={2: 109.25, 3: 103.75, 4: 102.50, 5: 99.75, 6: 99.00, 7: 99.00},
+                         generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                                    "csd": None},
+                         source="CSD-legacy",
+                         what="pyramidal donor X-D-X ideal per period (find_angle_realism)")
+_PHI_SLOPE = table("find_angle_realism._PHI_SLOPE", default=0.87,
+                   generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                              "csd": None},
+                   source="CSD-legacy",
+                   what="M-D-X opening budget per X-D-X drop (find_angle_realism)")
 
 
 def _period_ideal(elem):
@@ -488,26 +499,46 @@ def pyramidal_donor_defects(atoms):
 # skipped, which is what "universal over the periodic table" has to mean.
 #
 # (A) planar-3 single-angle excess vs the regular-polygon ideal (deg).
-_P3_CUT = {"N": (11.6, 28.0), "C": (12.2, 25.0), "O": (14.2, 33.5), "P": (26.7, 35.6),
-           "B": (7.4, 14.3), "*": (11.8, 28.5)}
+_P3_CUT = table("find_angle_realism._P3_CUT",
+                default={"N": (11.6, 28.0), "C": (12.2, 25.0), "O": (14.2, 33.5), "P": (26.7, 35.6),
+                "B": (7.4, 14.3), "*": (11.8, 28.5)},
+                generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                           "csd": None},
+                source="CSD-legacy",
+                what="planar-3 excess soft/hard cut per element (find_angle_realism)")
 # (A') the SAME measurement on the eta-flagged population (the metal inside a neighbouring atom's
 #      bonding radius).  A separate, much wider band because it is a separate geometric class:
 #      crystal p50 24.7 deg here against 5.9 deg for a sigma donor, on 955 vs 35303 measured angles.
 #      Pooling the two would blunt the sigma cut; dropping the eta ones would hide the census's single
 #      worst build defect (62 deg on frame 1 of the worst census build).
-_P3_ETA_CUT = {"N": (30.8, 56.7), "C": (49.4, 76.4), "*": (34.3, 76.4)}
+_P3_ETA_CUT = table("find_angle_realism._P3_ETA_CUT",
+                    default={"N": (30.8, 56.7), "C": (49.4, 76.4), "*": (34.3, 76.4)},
+                    generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                               "csd": None},
+                    source="CSD-legacy",
+                    what="planar-3 excess eta-population cut per element (find_angle_realism)")
 
 # (B) metal elevation over the donor pi-plane (deg).  ELEMENT-DEPENDENT BY NECESSITY -- this is the
 #     table that keeps real chemistry alive: the crystal lets a P-donor pi-ring stand 57 deg off its
 #     own plane (p90) where an N may not pass 11 deg, and a thioether S is 65-70 deg off its C-S-C
 #     plane by nature.  A single element-blind cut would report a large part of the CSD as broken.
-_ELEV_CUT = {"N": (11.2, 43.2), "C": (7.2, 82.5), "P": (56.7, 63.5), "O": (32.7, 47.5),
-             "B": (8.1, 10.3), "*": (10.7, 67.4)}
+_ELEV_CUT = table("find_angle_realism._ELEV_CUT",
+                  default={"N": (11.2, 43.2), "C": (7.2, 82.5), "P": (56.7, 63.5), "O": (32.7, 47.5),
+                  "B": (8.1, 10.3), "*": (10.7, 67.4)},
+                  generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                             "csd": None},
+                  source="CSD-legacy",
+                  what="metal elevation over donor pi-plane cut per element (find_angle_realism)")
 
 # (C) pyramidal-donor deviation from the period ideal (deg).
-_PYR_CUT = {"P": (14.7, 62.5), "N": (12.6, 49.2), "C": (13.6, 49.8), "S": (19.6, 55.9),
-            "O": (19.3, 42.9), "Si": (15.1, 63.5), "As": (13.7, 71.5), "Se": (24.1, 34.8),
-            "Sb": (20.6, 59.8), "Te": (30.4, 73.3), "*": (15.5, 60.3)}
+_PYR_CUT = table("find_angle_realism._PYR_CUT",
+                 default={"P": (14.7, 62.5), "N": (12.6, 49.2), "C": (13.6, 49.8), "S": (19.6, 55.9),
+                 "O": (19.3, 42.9), "Si": (15.1, 63.5), "As": (13.7, 71.5), "Se": (24.1, 34.8),
+                 "Sb": (20.6, 59.8), "Te": (30.4, 73.3), "*": (15.5, 60.3)},
+                 generator={"cod": "delfin.weddell.detectors.find_angle_realism",
+                            "csd": None},
+                 source="CSD-legacy",
+                 what="pyramidal-donor deviation cut per element (find_angle_realism)")
 
 
 def _cut(table, elem, hard=True):
@@ -658,6 +689,26 @@ def _pct(v, q):
     return round(s[min(len(s) - 1, int(q * len(s)))], 2)
 
 
+def _slot_files_from_calibration(tables, source, generator, min_n=30):
+    """``{file name: text}`` of the override files a ``calibrate`` run measured.
+
+    ``tables``: ``{"_P3_CUT": {elem: [values]}, ...}``; each element with at
+    least ``min_n`` values gives its row ``elem<TAB>p90<TAB>p99.9`` (the
+    (soft, hard) pair the cuts hold). Only measured rows are written, under
+    ``# mode: extend``, so an element the corpus lacks keeps its default; a
+    table with no measured row writes no file.
+    """
+    out = {}
+    for slot, tab in tables.items():
+        rows = [f"{el}\t{_pct(v, .90)}\t{_pct(v, .999)}\n"
+                for el, v in sorted(tab.items()) if len(v) >= min_n]
+        if not rows:
+            continue
+        out[f"find_angle_realism.{slot}.tsv"] = (
+            f"# source: {source}\n# generator: {generator}\n# mode: extend\n" + "".join(rows))
+    return out
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "help"
 
@@ -685,7 +736,8 @@ if __name__ == "__main__":
         print(manifold_angle_realism(_read_xyz_frames(sys.argv[2])))
 
     elif cmd == "calibrate":
-        # calibrate --ccdc DIR [--rids F] [--cap N]  -- the CRYSTAL band of every branch, per element.
+        # calibrate --ccdc DIR [--rids F] [--cap N] [--tsv-out DIR [--source-label L]]  -- the CRYSTAL band
+        # of every branch, per element.
         # The cuts in this file are the p99 / p99.9 of THIS output, so a threshold is never inherited.
         ccdc = sys.argv[sys.argv.index("--ccdc") + 1]
         cap = int(sys.argv[sys.argv.index("--cap") + 1]) if "--cap" in sys.argv else 2000
@@ -724,6 +776,22 @@ if __name__ == "__main__":
                     continue
                 print(f"  {el:3} n={len(v):8} p50={_pct(v,.50):7} p90={_pct(v,.90):7} "
                       f"p99={_pct(v,.99):7} p99.9={_pct(v,.999):7} max={round(max(v),2)}")
+        # --tsv-out DIR [--source-label L]: write the four routed cut tables
+        # as override files, from THIS run's measurement only (crystal p90,
+        # crystal p99.9 per element with n >= 30, the same rows printed above).
+        # Mode extend: an element this corpus did not measure keeps its default.
+        if "--tsv-out" in sys.argv:
+            out_dir = sys.argv[sys.argv.index("--tsv-out") + 1]
+            label = (sys.argv[sys.argv.index("--source-label") + 1]
+                     if "--source-label" in sys.argv else f"measured on {n} crystals")
+            os.makedirs(out_dir, exist_ok=True)
+            for fname, text in _slot_files_from_calibration(
+                    {"_P3_CUT": p3, "_P3_ETA_CUT": eta, "_ELEV_CUT": ev, "_PYR_CUT": py},
+                    label, f"find_angle_realism calibrate --cap {cap} ({n} crystals)").items():
+                p = os.path.join(out_dir, fname)
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                print(f"  slot TSV written: {p}")
 
     elif cmd == "weights":
         # weights --dir D --rids F [--cap N] [--suffix S]  -- WHERE THE SPACE HANGS, weighted by the

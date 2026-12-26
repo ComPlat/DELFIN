@@ -100,7 +100,7 @@ def _opi_result(tmp_path, name):
     create_property_json() never writes into the private fixture store."""
     work = tmp_path / name
     shutil.copytree(_run_dir(name), work)
-    out = Output(basename=name, working_dir=work)
+    out = Output(basename=name, working_dir=work, version_check=False)
     out.create_property_json()
     out.parse()
     return out
@@ -224,7 +224,7 @@ def test_synthetic_pair_runs_in_ci(tmp_path):
     and the .out text, DELFIN's readers parse the .out text."""
     work = tmp_path / "synth_h2o"
     shutil.copytree(SYN, work)
-    out = Output(basename="synth_h2o", working_dir=work)
+    out = Output(basename="synth_h2o", working_dir=work, version_check=False)
     out.parse(do_create_property_json=False, do_create_gbw_json=False)
     assert out.terminated_normally() is True
     assert out.scf_converged() is True
@@ -254,7 +254,7 @@ def test_synthetic_not_converged(tmp_path):
     scf_not_converged run in the private store when it is present)."""
     work = tmp_path / "synth_h2o"
     shutil.copytree(SYN, work)
-    out = Output(basename="synth_h2o", working_dir=work)
+    out = Output(basename="synth_h2o", working_dir=work, version_check=False)
     out.parse(do_create_property_json=False, do_create_gbw_json=False)
     # The synthetic fixture is a converged run: sanity-check the positive
     # path and that no value is handed out where nothing exists.

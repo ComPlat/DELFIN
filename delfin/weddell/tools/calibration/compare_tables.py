@@ -62,11 +62,12 @@ def canonical_text(path: str) -> str:
     if path.endswith(".json"):
         try:
             d = json.loads(text)
-        except ValueError:
+            if isinstance(d, dict):
+                d = {k: v for k, v in d.items() if k not in (SOURCE_KEY, GENERATOR_KEY)}
+            return json.dumps(d, sort_keys=True, separators=(",", ":")) + "\n"
+        except (ValueError, RecursionError):
+            # not JSON, or nested too deep to parse (a broken or hostile table): the bytes are the content
             return text
-        if isinstance(d, dict):
-            d = {k: v for k, v in d.items() if k not in (SOURCE_KEY, GENERATOR_KEY)}
-        return json.dumps(d, sort_keys=True, separators=(",", ":")) + "\n"
     # every full-line comment goes: the markers, and the free-text header that
     # names the corpus and the generator run (the data rows are the content)
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]

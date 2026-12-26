@@ -86,6 +86,7 @@ from .knowledge_check import _UNITS as _kc_UNITS
 from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
 from .knowledge_check import _URL_RE as _kc_URL_RE
 from .web_tools import _INDEX_MAX_BYTES
+from ..common.pause_registry import ALL_KEYS, PauseRegistry
 
 #: Words that say nothing about what is asked for (English and German).
 STOPWORDS = frozenset("""
@@ -1810,12 +1811,11 @@ def _json(body: bytes) -> dict:
 #: or a spent quota stops the site for every later search in this process.
 #: Keyless access is 300 requests a day per address, and on a cluster login
 #: node that address is shared, so the quota is spent by other people.
-_SE_BACKOFF_UNTIL: dict[str, float] = {}
-#: When the spent quota is forgotten: the API's own day is UTC, so the first
-#: answer after the next UTC midnight may be asked for. Measured 2026-12-05: a
-#: plain ``True`` was never cleared, so one zero quota turned Stack Exchange
-#: off for the rest of a long-lived process -- a dashboard or agent session
-#: that ran over midnight lost the source although its quota had reset.
+#: ``""`` pauses every site (throttle_violation); until() takes the later.
+#: The map is a PauseRegistry of its own; the UTC-midnight quota rule below
+#: stays here (a wall-clock rule specific to the SE API). Measured 2026-12-05:
+#: one zero quota turned SE off for the rest of a long-lived process.
+_SE_PAUSES = PauseRegistry()
 _SE_QUOTA_RESET_AT: float | None = None
 _SE_LOCK = threading.Lock()
 
@@ -1867,40 +1867,38 @@ def stack_exchange_paused(site: str = "") -> str | None:
     if _quota_is_spent():
         return ("the API quota is spent until the next UTC midnight "
                 f"({_quota_reset_left():.0f} s)")
-    with _SE_LOCK:
-        until = _SE_BACKOFF_UNTIL.get(site or "") or _SE_BACKOFF_UNTIL.get("")
-    if until and until > now:
+    until = _SE_PAUSES.until(site or "")
+    if until > now:
         return f"backing off for another {until - now:.0f} s"
     return None
 
 
 def _note_se_answer(site: str, data: dict) -> None:
-    """Record what a Stack Exchange answer said about asking again."""
+    """Record what a Stack Exchange answer said about asking again; a
+    ``throttle_violation`` pauses the whole API, not just this site."""
     global _SE_QUOTA_RESET_AT
     backoff = int(data.get("backoff") or 0)
     quota = data.get("quota_remaining", None)
-    with _SE_LOCK:
-        if backoff > 0:
-            until = time.monotonic() + backoff
-            _SE_BACKOFF_UNTIL[site] = max(_SE_BACKOFF_UNTIL.get(site, 0.0), until)
-            if data.get("error_name") == "throttle_violation":
-                _SE_BACKOFF_UNTIL[""] = max(_SE_BACKOFF_UNTIL.get("", 0.0), until)
-        if quota is not None:
-            try:
-                if int(quota) <= 0:
-                    # Remember WHEN, not merely that: the API's quota resets
-                    # at the next UTC midnight.
-                    _SE_QUOTA_RESET_AT = max(_SE_QUOTA_RESET_AT or 0.0,
-                                             _next_utc_midnight())
-            except (TypeError, ValueError):
-                pass
+    if backoff > 0:
+        until = time.monotonic() + backoff
+        _SE_PAUSES.pause_until(site, until)
+        if data.get("error_name") == "throttle_violation":
+            _SE_PAUSES.pause_until(ALL_KEYS, until)
+    if quota is not None:
+        try:
+            if int(quota) <= 0:
+                # Remember WHEN, not merely that: the quota resets at UTC midnight.
+                with _SE_LOCK:
+                    _SE_QUOTA_RESET_AT = max(_SE_QUOTA_RESET_AT or 0.0, _next_utc_midnight())
+        except (TypeError, ValueError):
+            pass
 
 
 def forget_stackexchange_pause() -> None:
     """Forget every recorded pause (a new day, a test, a fresh key)."""
     global _SE_QUOTA_RESET_AT
+    _SE_PAUSES.clear()
     with _SE_LOCK:
-        _SE_BACKOFF_UNTIL.clear()
         _SE_QUOTA_RESET_AT = None
 
 
