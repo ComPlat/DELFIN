@@ -466,8 +466,11 @@ def main(argv=None, out=print, ask=None) -> int:
             out(f"  recorded {summary['repeats']} repeat(s) as ONE entry: "
                 f"{review_recall.roles_key(model)} holds every repeat with "
                 f"n={shown_n}{pooled}")
-            if any(not (row["meets_all"] or row["meets_any"])
-                   for row in summary["roles"].values()):
+            # Every repeat must have met: the stored entry's own reading
+            # (a set meets only when every repeat met). One repeat that met
+            # is not a pass -- read that way, the exit code said 0 for a set
+            # the store records as failed.
+            if any(not row["meets_all"] for row in summary["roles"].values()):
                 rc = 1
         return rc
 
