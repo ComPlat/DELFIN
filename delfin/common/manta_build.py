@@ -138,6 +138,10 @@ def run_isomers_isolated(smiles, kwargs, *, timeout=None, env=None):
     payload = json.dumps({"smiles": smiles, "kwargs": kwargs})
     script = (
         "import json, sys\n"
+        # a malformed crystal-table override fails the build (slot + file in the
+        # error), before any builder can fall back around it
+        "from delfin.crystaltables import check_overrides\n"
+        "check_overrides()\n"
         "from delfin.smiles_converter import smiles_to_xyz_isomers\n"
         "req = json.loads(sys.stdin.read())\n"
         "res, err = smiles_to_xyz_isomers(req['smiles'], **req['kwargs'])\n"

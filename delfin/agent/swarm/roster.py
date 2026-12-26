@@ -81,6 +81,20 @@ def served_models(endpoint: str, api_key: str = "") -> set[str]:
     return served
 
 
+def _listing(provider: str, fetched: dict) -> set[str]:
+    """The provider's listing through the per-start cache ``fetched`` (keyed
+    by endpoint), or an empty set when there is no endpoint or no answer."""
+    endpoint = endpoint_for(provider)
+    if not endpoint:
+        return set()                    # nothing to ask
+    if endpoint not in fetched:
+        # The shared reader: an unreadable credential is "", not a refusal.
+        from delfin.agent.credential_read import read_credential
+        key = read_credential(realrun.PROVIDER_KEYS.get(provider, ""))
+        fetched[endpoint] = served_models(endpoint, key)
+    return fetched[endpoint]
+
+
 def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) -> str:
     """Why a start of ``model`` on ``provider`` is refused, or "" to start it.
 
@@ -95,17 +109,9 @@ def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) ->
     provider. Passing the same dict to every call is what keeps a start from
     asking once per member.
     """
-    endpoint = endpoint_for(provider)
-    if not endpoint or not (model or "").strip():
-        return ""                       # nothing to ask, or nothing to check
-    if fetched is None:
-        fetched = {}
-    if endpoint not in fetched:
-        # The shared reader: an unreadable credential is "", not a refusal.
-        from delfin.agent.credential_read import read_credential
-        key = read_credential(realrun.PROVIDER_KEYS.get(provider, ""))
-        fetched[endpoint] = served_models(endpoint, key)
-    served = fetched[endpoint]
+    if not (model or "").strip():
+        return ""                       # nothing to check
+    served = _listing(provider, {} if fetched is None else fetched)
     if not served:
         # Could not ask (or the provider lists nothing here): allow. This is
         # the measured fail-open direction; the alternative (hold every start
@@ -121,6 +127,69 @@ def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) ->
     return (f"the endpoint for provider {provider} does not list model "
             f"{model} any more (/v1/models); a start on it would end on the "
             f"model-not-found refusal -- pick a model the listing serves")
+
+
+def self_check(run: str, tasks: list[dict], fetched: dict) -> dict:
+    """Name every model this provider's roster LOST since the listing was read.
+
+    The roster gate asks one question per member ("may I start this model?").
+    This asks the other half, once per start: the provider's own ranked
+    roster -- the models DELFIN intends for that provider
+    (``MODEL_PREFERENCE_BY_PROVIDER``) -- against the same listing, and names
+    each intended model the endpoint no longer lists. The measured gap
+    (2026-12-18/19 log): a model vanished from the listing mid-project, and
+    nothing said so until a member was started ON it and died on the 404;
+    the recovery roster silently had holes nobody could see. A dropped model
+    is named at the start, in the start's own return, in the run's event log,
+    and in ``wave status`` -- not discovered by the next failed session.
+
+    Fail-open like the gate: a listing that cannot be read names nothing (it
+    proves nothing), and a provider nobody's task asks for is not asked about
+    -- one listing per provider per start, the SAME cache the gate filled.
+    Writes the gap (or clears it) into the run state, whole on each check,
+    so a recovered endpoint clears it on the next start; the event log keeps
+    the history.
+    """
+    from delfin.agent import model_capabilities as _mc
+    from . import wave
+    gaps: dict = {}
+    lost: dict = {}
+    for provider in {str(t.get("provider") or "") for t in tasks}:
+        wanted = list(_mc.MODEL_PREFERENCE_BY_PROVIDER.get(provider, ()))
+        own = {str(t.get("model") or "") for t in tasks
+               if str(t.get("provider") or "") == provider and t.get("model")}
+        wanted = sorted({*wanted, *own})
+        if not provider or not wanted:
+            continue
+        served = _listing(provider, fetched)
+        if not served:
+            continue                          # could not ask: names nothing
+        try:
+            dropped = [m for m in wanted
+                       if not any(_mc._model_matches(s, m) for s in served)]
+        except Exception:  # fail-open, same direction as held_by_roster
+            continue
+        if dropped:
+            why = (f"the endpoint for provider {provider} no longer lists "
+                   f"{', '.join(dropped)} (/v1/models); a start or a fallback "
+                   "onto it would end on the model-not-found refusal")
+            gaps[provider] = why
+            lost[provider] = dropped
+    with wave._state_lock(run):
+        st = wave.load_state(run)
+        was = st.get("roster_gap") or {}
+        # One event per CHANGE, not per start: the tick drives start every few
+        # seconds, and re-adding the same sentence would bury the log (the
+        # rule refuse_start and start_wait_timeout follow -- the log IS the
+        # record, the state row is what status shows).
+        for provider, why in gaps.items():
+            if was.get(provider) != why:
+                wave.record(run, "roster_gap", "", why=why[:300],
+                            provider=provider, dropped=lost[provider])
+        if gaps or was:
+            st["roster_gap"] = gaps
+            wave._save_state(run, st)
+    return gaps
 
 
 def refuse_start(run: str, tasks: list[dict], listed: dict) -> list[dict]:

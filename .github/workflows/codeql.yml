@@ -45,7 +45,9 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

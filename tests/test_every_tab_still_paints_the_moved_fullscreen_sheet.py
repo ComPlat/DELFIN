@@ -1,8 +1,7 @@
 """Every tab still paints the shared fullscreen sheet after the move.
 
-The split put the fullscreen sheet in its own module. The tabs were not
-touched, and they read the three accessors from ``molecule_viewer`` -- so the
-thing that actually had to keep working is what a tab HANDS TO THE PAGE: the
+The split put the fullscreen sheet in its own module, and the tabs now import
+the three accessors from it directly -- so the thing that actually had to keep working is what a tab HANDS TO THE PAGE: the
 stylesheet the browser receives, and the declaration that tells the shared
 script which viewer in that tab is the one to enlarge.
 
@@ -228,22 +227,33 @@ def test_the_page_the_tab_builds_runs_its_declaration(built):
     _paint_in_a_browser_when_one_is_installed(built)
 
 
-def test_the_sheet_a_tab_paints_is_the_one_the_old_path_serves(built):
-    """The old import path and the page agree on the text.
+def test_the_sheet_a_tab_paints_is_the_one_the_module_serves(built):
+    """The module's text and the page agree.
 
-    The tabs still import the accessors from ``molecule_viewer``. If the
-    forwarder and the tab's page output ever disagreed, the page would show
-    one sheet and every Python-side test would read another.
+    Since the 2026-12-19 follow-up the tabs import the accessors directly
+    from ``structure_viewer_fullscreen`` -- the ``molecule_viewer`` shim is
+    gone -- so there is one path left to read from, and the drift this test
+    pinned (a forwarder and a tab's page showing different sheets) can only
+    still happen between the module and the page. That half stays pinned.
+    Red on base for the OTHER half it now states: the accessor answers only
+    from the module -- ``molecule_viewer`` served it through the shim here.
     """
     from delfin.dashboard import molecule_viewer as old
 
-    via_old = old.structure_viewer_fullscreen_css()
-    assert via_old == _sheet().STRUCTURE_VIEWER_FULLSCREEN_CSS
+    assert not hasattr(old, "structure_viewer_fullscreen_css"), (
+        "molecule_viewer still forwards the sheet -- the shim was dropped "
+        "on 2026-12-19, so the module is the only path left")
+    sheet = _sheet()
+
+    css = sheet.structure_viewer_fullscreen_css()
+    assert css == sheet.STRUCTURE_VIEWER_FULLSCREEN_CSS
     for kind, (widget, ctx, _prefix) in built.items():
         parts = _page_parts(widget, ctx)
-        assert any(via_old in p for p in parts), (
-            f"{kind} paints a sheet the old path does not serve -- the page "
-            f"and the re-export have drifted apart")
+        assert any(css in p for p in parts), (
+            f"{kind} paints a sheet the module does not serve -- the page "
+            f"and the shared sheet have drifted apart")
+
+
 def _paint_in_a_browser_when_one_is_installed(built):
     """The same page in a real Chromium, when one is installed -- ADDS a check.
 
