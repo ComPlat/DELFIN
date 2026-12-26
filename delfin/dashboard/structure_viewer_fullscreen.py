@@ -9,9 +9,8 @@ a switch -- :func:`structure_viewer_fullscreen_kind_js` is that declaration.
 This lived inside :mod:`delfin.dashboard.molecule_viewer` until the file passed
 8,000 lines. Nothing about it refers to a viewer: the section has no outgoing
 reference to the module it came from and no caller inside it, which is why it
-could be lifted out whole. The old names still resolve from
-``molecule_viewer`` -- that module re-exports them -- so every tab, test and
-doc reference that reads them there keeps working.
+could be lifted out whole. Every tab imports the names from here;
+``molecule_viewer`` no longer re-exports them.
 """
 
 import json

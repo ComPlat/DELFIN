@@ -306,11 +306,21 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
                 # One call per apply_patch call: the gate writes one record
                 # per file it touched, all with the same timestamp, session
                 # and mode. The first record of the call is the call; the
-                # rest only carry their path.
+                # rest only carry their path. Records written by the gate
+                # since 2026-12 carry a per-call id (api_client's fan-out
+                # stamps ``call_id`` through extra) and dedup on it: the
+                # (session, second, mode, decision) key below collides for
+                # two distinct calls finishing in the same second, and the
+                # second vanished from the count. Old records carry no id
+                # and keep dedupping on the old key.
                 if str(rec.get("tool") or "") == "apply_patch":
-                    key = (str(rec.get("session_id") or ""),
-                           str(rec.get("ts") or ""), mode,
-                           str(rec.get("decision") or ""))
+                    cid = str(rec.get("call_id") or "")
+                    if cid:
+                        key = ("call_id", cid)
+                    else:
+                        key = (str(rec.get("session_id") or ""),
+                               str(rec.get("ts") or ""), mode,
+                               str(rec.get("decision") or ""))
                     if key in seen_patch:
                         continue
                     seen_patch.add(key)
