@@ -182,3 +182,43 @@ def test_main_guard_runs_the_cli_and_exits_zero(hr, tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "fixtures: 1" in out
     assert "population:" in out  # the population line of the report
+
+
+def test_crash_run_prints_every_class_across_all_handoffs(hr, tmp_path,
+                                                          monkeypatch,
+                                                          capsys):
+    """Line 565 ``per[h]`` -> ``per.get(h, 0)`` (dict indexer negation).
+
+    ``--crash`` plants the ``crash_recovery`` class, which by the aggregate
+    contract (``measure_population`` docstring: "a class planted nowhere at
+    a handoff has no cell there") has no ``after_c1`` cell. The printer
+    indexed ``per[h]`` directly, so the run died with ``KeyError:
+    'after_c1'`` after printing the handoff totals — a broken chain read as
+    a clean measurement. Asserted through the real CLI entry point: the
+    crash run must exit 0 and print a ``class: handoff=value`` row for
+    every planted class, filling absent cells with 0.
+
+    Red on the base for its own reason: on the pre-fix tree this test
+    fails with ``KeyError: 'after_c1'`` raised inside ``main`` (exit 1,
+    the crash the printer carried); the control above passes on both.
+    """
+    import runpy
+    import sys
+    monkeypatch.setattr(sys, "argv",
+                        ["handoff_replay", "--root", str(tmp_path / "r"),
+                         "--crash"])
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_module("delfin.agent.longhorizon.handoff_replay",
+                         run_name="__main__")
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    # every class line carries all three handoff cells: no cell may be
+    # missing, so the table is complete whatever the crash planted
+    for line in out.splitlines():
+        if line.startswith("  ") and ": after_c1=" in line:
+            cells = line.split(": ", 1)[1]
+            assert "after_c1=" in cells
+            assert "after_resume=" in cells
+            assert "after_c2=" in cells
+            assert "KeyError" not in line
+    assert "crash_recovery: after_c1=0" in out
