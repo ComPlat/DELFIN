@@ -23,11 +23,10 @@ coordinator and the three Fukui single points.
 
 Every writer gets the CONTROL read the way a run reads it and the bases its
 own run hands it: resolve_level_of_theory for the classic, OCCUPIER
-(run_OCCUPIER) and ESD writers, metal_basisset as given for the CO2
-coordinator, the raw keys for the OPI OCCUPIER adapter. The metal's basis
-value is checked, not only that it has one. The OPI OCCUPIER writer itself
-needs OPI (the CI "OPI tests" job); its pure tagging decision is checked
-everywhere.
+(run_OCCUPIER), OPI OCCUPIER and ESD writers, metal_basisset as given for
+the CO2 coordinator. The metal's basis value is checked, not only that it
+has one. The OPI OCCUPIER writer itself needs OPI (the CI "OPI tests" job);
+its pure tagging decision is checked everywhere.
 """
 
 from __future__ import annotations
@@ -179,11 +178,11 @@ def _sphere_run_occupier(tmp_path: Path, metal: str, config: dict, monkeypatch) 
 
 
 def _sphere_occupier_opi_decision(metal: str, config: dict) -> list:
-    from delfin.tools.occupier_opi import _atom_appends, _fob_newgto_from_control
+    from delfin.tools.occupier_opi import (_atom_appends, _fob_newgto_from_control,
+                                           _occupier_fob_level_of_theory)
 
     atoms = _ammine_atoms(metal)
-    _main, metal_basis, _rel, _aux = utils.resolve_level_of_theory(
-        [metal], config, config.get("main_basisset"), config.get("metal_basisset"))
+    _main, metal_basis, _rel, _aux = _occupier_fob_level_of_theory([metal], config)
     newgto = _fob_newgto_from_control(atoms, [metal], metal_basis, dict(config))
     appends = _atom_appends(atoms, newgto, [metal], dict(config))
     return _sphere_tags(f"{el} 0 0 0 {append or ''}" for (el, _c), append in zip(atoms, appends))
@@ -287,11 +286,10 @@ def test_a_3d_metal_and_its_donors_get_the_metal_basis_in_every_writer(tmp_path,
 
 def test_the_donors_of_a_heavy_metal_under_zora_get_no_sarc_in_any_writer(tmp_path, monkeypatch):
     # The metal keeps the basis its writer resolves: metal_basisset_rel in
-    # every DELFIN writer. Two writers take metal_basisset as given: the CO2
-    # coordinator (its own CONTROL keys) and, so far, the OPI OCCUPIER adapter
-    # (resolved from the raw keys; pr/mixed-metal-zora-basis-2612 moves it to
-    # resolve_level_of_theory like run_OCCUPIER).
-    as_given = {"CO2", "OCCUPIER OPI"}
+    # every DELFIN writer, the OPI OCCUPIER adapter included (it resolves
+    # like run_OCCUPIER). The CO2 coordinator takes its own metal_basisset
+    # as given.
+    as_given = {"CO2"}
     for writer, tags in _sphere_every_writer(tmp_path, "Pd", "ZORA", monkeypatch).items():
         expected = "def2-TZVP" if writer in as_given else "SARC-ZORA-TZVP"
         assert tags[0] == ("Pd", expected), writer

@@ -357,10 +357,50 @@ def def2_ecp_tag_for_keywords(symbol: str, basis: Optional[str], keywords: str) 
     return _DEF2_ECP_TAG
 
 
+# SARC-ZORA-TZVP and SARC-DKH-TZVP exist in ORCA 6.1.1 from Rb (Z 37) on; on
+# H-Kr ORCA stops: "The basis set was either not assigned or not available
+# for this element" (probed with Fe, Cu, Zn, Ga, Kr; Rb, Ru, La, Pt run).
+_SARC_FIRST_Z = 37
+# The relativistically recontracted def2 family of each Hamiltonian, which
+# covers H-Kr (ZORA-def2-TZVP, DKH-def2-TZVP; x2c-TZVPall covers H-Rn).
+_RECONTRACTED_DEF2_PREFIX = {"ZORA": "ZORA-", "DKH": "DKH-"}
+_X2C_METAL_BASIS = "x2c-TZVPall"
+
+
+def metal_basis_for_element(symbol: str, basis: str, found_metals: List[str],
+                            config: Dict[str, Any]) -> str:
+    """The per-atom basis ``symbol`` gets in place of ``basis``: one that exists for it.
+
+    The metal basis of a job is one name for every metal. With a 4d/5d/4f
+    metal under ZORA/X2C/DKH it is metal_basisset_rel, typically a SARC set,
+    which ORCA has from Rb on only: a 3d metal next to it (Fe + Ru) stopped
+    the run. Such a lighter metal gets the recontracted def2 basis of the
+    job's Hamiltonian at metal_basisset's level (ZORA-def2-TZVP under ZORA,
+    DKH-def2-TZVP under DKH; metal_basisset if def2, else def2-TZVP), and
+    x2c-TZVPall under X2C. Without a Hamiltonian it gets the def2 metal
+    basis. Every other basis, and SARC on Rb and heavier, is returned as is.
+    """
+    name = str(basis or "").strip()
+    if not name.upper().startswith("SARC"):
+        return name
+    z = _ATOM_ELECTRONS.get(str(symbol or "").strip().capitalize())
+    if z is None or z >= _SARC_FIRST_Z:
+        return name
+    level = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
+    if not level.lower().startswith("def2-"):
+        level = _DEF2_ECP_METAL_DEFAULT
+    token = select_rel_and_aux(list(found_metals or []), config)[0]
+    if token == "X2C":
+        return _X2C_METAL_BASIS
+    return _RECONTRACTED_DEF2_PREFIX.get(token, "") + level
+
+
 def metal_basis_tag(symbol: str, basis: str, found_metals: List[str],
                     config: Dict[str, Any]) -> str:
     """What a coordinate line gets for its per-atom basis: ``NewGTO "b" end``,
-    followed by the explicit def2-ECP where def2_ecp_tag asks for it."""
+    followed by the explicit def2-ECP where def2_ecp_tag asks for it. ``b``
+    is a basis that exists for the element (metal_basis_for_element)."""
+    basis = metal_basis_for_element(symbol, basis, found_metals, config)
     tag = f'NewGTO "{basis}" end'
     ecp = def2_ecp_tag(symbol, basis, found_metals, config)
     return f"{tag}   {ecp}" if ecp else tag
