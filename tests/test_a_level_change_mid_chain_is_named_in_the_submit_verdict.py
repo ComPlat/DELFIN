@@ -251,3 +251,28 @@ def test_chain_rules_survives_the_module_export_contract():
     assert "lint_chain" in chain_mod.__all__, chain_mod.__all__
     rules = chain_mod.CHAIN_RULES
     assert "level-consistency" in rules, sorted(rules)
+
+
+def test_chain_lines_join_notes_without_dropping_the_resource_notes(
+        tmp_path, monkeypatch):
+    """RED on the pre-fix bundle: the chain rebuild built a fresh
+    ``Verdict(True, True, summary, "", chain_lines)``, which dropped the
+    resource verdict's notes and its ``information`` flag. The fix
+    (dataclasses.replace) must keep BOTH: the chain lines join the notes
+    that already existed instead of replacing them.
+    (``_person_switch_off_by_default`` is autouse: no explicit call.)"""
+    monkeypatch.setattr(C, "host_kind", lambda env=None: "login_node")
+    resource = C.Verdict(True, True, "CONTROL.txt: 4 core(s), "
+                                    "12:00:00 via Slurm", "",
+                                    notes=["queue sees 3 jobs"],
+                         information=False)
+    monkeypatch.setattr(C, "_judge_job_resources",
+                        lambda *a, **kw: resource)
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["DefGrid3"]\n')
+    assert "level-consistency" in v.summary, v.summary
+    # the chain lines joined the notes (appended after the resource's own)
+    chain_notes = [n for n in v.notes if "level-consistency" in n]
+    assert chain_notes, v.notes
+    # ... AND the note the resource verdict already carried survived
+    assert "queue sees 3 jobs" in v.notes, v.notes

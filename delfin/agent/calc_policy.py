@@ -65,7 +65,7 @@ import os
 import re
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -1439,9 +1439,10 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
                                    jobs_now)
     if chain_lines and verdict.admit:
-        verdict = Verdict(True, True,
-                          verdict.summary + " | " + " | ".join(chain_lines),
-                          "", list(chain_lines))
+        verdict = _dc_replace(
+            verdict,
+            summary=verdict.summary + " | " + " | ".join(chain_lines),
+            notes=list(verdict.notes) + list(chain_lines))
     return verdict
 
 
