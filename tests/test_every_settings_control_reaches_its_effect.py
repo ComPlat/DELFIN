@@ -24,7 +24,6 @@ from __future__ import annotations
 import ast
 import json
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -237,27 +236,40 @@ def test_a_save_keeps_the_job_monitor_backend(tab, button):
 # 11 --------------------------------------------------------------------------
 
 def test_an_install_does_not_hold_the_kernel_and_runs_alone(tab, monkeypatch):
+    """The click returns while the installer is still blocked on another thread.
+
+    Event-driven, not timed: the stand-in installer blocks until the test
+    releases it, so the click can only return before the release if the
+    installer runs off the calling thread. Run on the caller, it returns at
+    once instead of blocking, and the thread assertion fails without a hang.
+    """
     from delfin.dashboard import tab_settings
 
     built = tab()
-    release, calls = threading.Event(), []
+    caller = threading.current_thread()
+    entered, release = threading.Event(), threading.Event()
+    calls, workers = [], []
 
-    def slow_installer(*a, **k):
+    def blocking_installer(*a, **k):
         calls.append(k.get("tools"))
+        workers.append(threading.current_thread())
+        entered.set()
+        if threading.current_thread() is caller:
+            raise RuntimeError("stand-in installer ran on the kernel thread")
         release.wait(20)
         raise RuntimeError("stand-in installer")
 
-    monkeypatch.setattr(tab_settings, "run_qm_tools_installer", slow_installer)
-    started = time.monotonic()
+    monkeypatch.setattr(tab_settings, "run_qm_tools_installer", blocking_installer)
     built.control("install_xtb_btn").click()
-    assert time.monotonic() - started < 1.0, "the click held the kernel thread"
+    assert entered.wait(20), "the installer never started"
+    assert workers[0] is not caller, "the click held the kernel thread"
+    assert not release.is_set()
     for name in ("install_crest_btn", "install_micromamba_btn",
                  "prepare_qm_tools_btn", "install_qm_tools_btn"):
         assert built.control(name).disabled, f"{name} stays pressable"
     built.control("install_crest_btn").click()      # a stray click
     release.set()
-    deadline = time.monotonic() + 20
-    while built.control("install_xtb_btn").disabled and time.monotonic() < deadline:
-        time.sleep(0.05)
+    workers[0].join(20)
+    assert not workers[0].is_alive(), "the install thread did not finish"
     assert calls == [["xtb"]], calls
     assert not built.control("install_crest_btn").disabled
