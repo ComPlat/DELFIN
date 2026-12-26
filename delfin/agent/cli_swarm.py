@@ -107,6 +107,23 @@ def _add_recall_parser(wsub) -> None:
                         "yield")
 
 
+def _add_usage_parser(sub) -> None:
+    """The ``usage`` verb: one subparser, kept out of configure_parser so
+    the parser table stays inside its size budget (the pattern of
+    _add_recall_parser)."""
+    u = sub.add_parser(
+        "usage",
+        help="Per model and role: model requests, tokens, cached tokens, "
+             "tool calls, 429s/timeouts, child CPU core-seconds, and the "
+             "cost per PR the lander opened (reads the usage ledger; no "
+             "model call)")
+    u.add_argument("--since", default="24h", metavar="SPAN|DATE",
+                   help="Window: a span (12h, 3d) or a date "
+                        "(2026-09-18). Default: the last 24h")
+    u.add_argument("--json", action="store_true", dest="usage_json",
+                   help="Print the report as JSON instead of a table")
+
+
 def _add_approve_parser(wsub) -> None:
     """The ``wave approve`` verb: one subparser, kept out of
     configure_parser so the parser table stays inside its size budget (the
@@ -390,6 +407,7 @@ def configure_parser(
     _add_measure_parsers(wsub)
     _add_recall_parser(wsub)
     _add_approve_parser(wsub)
+    _add_usage_parser(sub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -549,7 +567,21 @@ def run_args(args: argparse.Namespace) -> int:
         return _cmd_wave(args)
     if args.swarm_cmd == "weakness":
         return _cmd_weakness(args)
+    if args.swarm_cmd == "usage":
+        return _cmd_usage(args)
     return 2
+
+
+def _cmd_usage(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm usage`: the ledger report, printed.
+
+    The body lives in swarm/usage_report.py so it is testable without a
+    parser; read-only by construction (it opens the ledger and the wave
+    event logs and prints).
+    """
+    from .swarm.usage_report import usage_main
+    return usage_main(since_spec=str(getattr(args, "since", "") or "24h"),
+                      as_json=bool(getattr(args, "usage_json", False)))
 
 
 def _cmd_weakness(args: argparse.Namespace) -> int:
