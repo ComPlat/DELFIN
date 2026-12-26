@@ -30,22 +30,37 @@ import os
 import sys
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from delfin.common.etkdg_builder import conformer_override, etkdg_conformer_count, etkdg_rotatable_bonds
+
 __all__ = [
     "RULE_TABLE_VERSION", "PAIR", "TOOL_PREFERENCE", "FALLBACK_ORDER",
     "route", "route_constructors", "smiles_features", "installed_tools", "substitute_for",
 ]
 
-#: Version of the rule table in :func:`route_constructors`; bump it with any change there.
+#: Version of the rule table in :func:`route_constructors`; bump it with any
+#: change to the route a run with every switch at its default takes.  A rule
+#: behind a default-off switch (AUTO_ORGANIC_ROUTE) names itself in the note
+#: instead, so a run with the switch off reports exactly what it did before.
 RULE_TABLE_VERSION = "auto-2026-12-18"
+
+#: The organic route's switch, OFF by default: with it off every route is what
+#: AUTO returned before the switch existed (byte-identical), and with a metal
+#: nothing changes either way.  ``AUTO_ORGANIC_ROUTE=yes`` puts ETKDG first for
+#: a metal-free SMILES; the rest of the route stays as comparison arms.
+ORGANIC_ROUTE = "AUTO_ORGANIC_ROUTE"
 
 #: The measured pair, MANTA2 first: it is also the tie preference.
 PAIR = ("manta2", "molassembler")
 
 #: Among frames WEDDELL rates equal, the earlier tool here comes first.
-TOOL_PREFERENCE = ("manta2", "molassembler", "rxembed", "normal")
+#: AUTO_ORGANIC_ROUTE=yes puts "etkdg" first in the route for a metal-free
+#: SMILES; this table ranks it first among equals too, so the organic route's
+#: ensemble leads the pool the same way (auto_builder.route appends the
+#: measured pair behind it as the comparison arms).
+TOOL_PREFERENCE = ("etkdg", "manta2", "molassembler", "rxembed", "normal")
 
 #: What a tool that is missing or fails on a molecule hands over to, in order.
-FALLBACK_ORDER = ("molassembler", "manta2", "rxembed", "normal")
+FALLBACK_ORDER = ("etkdg", "molassembler", "manta2", "rxembed", "normal")
 
 #: Tools DELFIN always has: its own MANTA2 and the NORMAL converter.
 _ALWAYS = ("manta2", "normal")
@@ -106,17 +121,44 @@ def installed_tools(tools: Iterable[str] = ("manta2", "molassembler", "rxembed",
     return [t for t in tools if _tool_is_installed(t, environ)]
 
 
+def _organic_route_yes(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether ``AUTO_ORGANIC_ROUTE=yes`` is set (the environment is what the
+    runner's subprocess carries; a test sets it there, never in this process)."""
+    env = os.environ if environ is None else environ
+    return str(env.get(ORGANIC_ROUTE) or "").strip().lower() in ("yes", "true", "1", "on")
+
+
 def route_constructors(smiles: str, installed: Sequence[str], thorough: bool = False,
-                       *, note: Optional[Callable[[str], None]] = None) -> List[str]:
+                       *, note: Optional[Callable[[str], None]] = None,
+                       environ: Optional[Mapping[str, str]] = None) -> List[str]:
     """The constructors that build *smiles* under AUTO, MANTA2 first.
 
     Every class: MANTA2 + Molassembler.  ``thorough`` and CN >= 7 or a hapto
     ligand: rxembed as well, when installed.  A missing Molassembler is replaced
     by rxembed when that is installed (MANTA2 alone otherwise); *note* receives
     one sentence per substitution.
+
+    ``AUTO_ORGANIC_ROUTE=yes`` and a metal-free SMILES: ``etkdg`` builds first,
+    the rest of the route stays as comparison arms (with a metal, and with the
+    switch off, nothing changes).
     """
     have = set(installed) | set(_ALWAYS)
     tools: List[str] = []
+    organic = _organic_route_yes(environ)
+    if organic and "etkdg" not in tools:
+        feats = smiles_features(smiles)
+        if feats.get("n_metals") == 0:
+            n_rot = etkdg_rotatable_bonds(smiles)
+            tools.append("etkdg")
+            if note is not None:
+                rule = (f"min(300, 10 + 20 * {n_rot} rotatable bonds) = "
+                        f"{etkdg_conformer_count(smiles, environ={})}")
+                override = conformer_override(environ=environ)
+                size = (f"{rule} conformers" if override is None else
+                        f"ETKDG_CONFORMERS = {override} conformers in place of "
+                        f"the size rule {rule}")
+                note(f"{ORGANIC_ROUTE}: ETKDG builds first for a metal-free "
+                     f"SMILES ({size})")
     for tool in PAIR:
         if tool in have:
             tools.append(tool)

@@ -929,6 +929,21 @@ def _operator_span(data: bytes, cmp_node) -> tuple[int, int]:
     return left_end, right_start
 
 
+def _main_guard(node) -> bool:
+    """Whether ``node`` is ``if __name__ == "__main__":``, in either operand
+    order: an entry point, not a decision a bundle's tests observe. Negated,
+    it runs ``main()`` with pytest's argv at import, argparse exits, and the
+    mutant ends collection with no verdict, so the proof can never stand."""
+    t = getattr(node, "test", None)
+    if not (isinstance(node, ast.If) and isinstance(t, ast.Compare)
+            and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)):
+        return False
+    pair = (t.left, t.comparators[0])
+    return any(isinstance(a, ast.Name) and a.id == "__name__"
+               and isinstance(b, ast.Constant) and b.value == "__main__"
+               for a, b in (pair, pair[::-1]))
+
+
 _SWAP_SPELLING = {"Lt": (b"<", b"<="), "LtE": (b"<=", b"<"),
                   "Gt": (b">", b">="), "GtE": (b">=", b">")}
 
@@ -947,6 +962,7 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
     tuple or list literal with two or more constant elements -- the
     ``SKIP_DIRS``/``MIN_LINE`` shape, of which two of eleven hand-made mutants
     survived PR #1016's tests).
+    The ``if __name__ == "__main__":`` block yields none (:func:`_main_guard`).
 
     ``blocking`` is True for a mutation in a module of
     :data:`SECURITY_RELEVANT_MODULES`: a test that does not notice a changed
@@ -960,7 +976,12 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
             tree = ast.parse(data.decode("utf-8", "replace"))
         except (RuntimeError, SyntaxError, ValueError):
             continue
-        once = added.get(path) or set()
+        # The main block runs only as a program, never on a test's import: its
+        # guard and body yield no mutant (a negated guard crashes collection,
+        # a dropped ``raise SystemExit(main())`` can only survive).
+        entry = {n for g in ast.walk(tree) if _main_guard(g)
+                 for n in range(g.lineno, (g.end_lineno or g.lineno) + 1)}
+        once = (added.get(path) or set()) - entry
         blocking = _security_relevant(path)
         for node in ast.walk(tree):
             if not (getattr(node, "lineno", None) in once):
