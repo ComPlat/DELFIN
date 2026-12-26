@@ -6,8 +6,9 @@ processes by a shell that carries ``DELFIN_AGENT_SESSION`` -- an agent's
 shell -- after ``env -u`` took the marker out; the same verbs from a shell
 without it (the person); a Python child that pops the marker from its own
 environment; the parent walk and the agent service's peer check on
-stand-in process trees; an orphan inside a real bubblewrap cage; and the
-suite run from an agent's shell, without stripping anything. (The gate's
+stand-in process trees; an orphan inside the shell tool's own bubblewrap
+cage and inside one built by hand; and the suite run from an agent's
+shell, without stripping anything. (The gate's
 refusal of every spelling of the removal is pinned in
 tests/test_an_agent_session_cannot_act_as_the_operator.py.)
 
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import child_env
+from conftest import child_env, requires_a_working_sandbox
 from delfin.agent import approval_guard as G
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,21 +285,18 @@ def _answer_under_a_parent_named(tmp_path, name: str) -> str:
 
 
 @pytest.mark.person_side
-@pytest.mark.skipif(not sys.platform.startswith("linux"),
-                    reason="the 15-byte command name is Linux's /proc")
 def test_a_parent_whose_name_is_cut_inside_a_character_is_still_the_person(
         tmp_path):
     """14 ASCII bytes and an ``ö``: the kernel keeps 15 bytes, half of the
     ``ö``. Read as text that raised, and the walk answered True: a person
-    locked out by a program's name. Measured True before this was fixed."""
+    locked out by a program's name. Measured True before this was fixed.
+    Where no kernel cuts the name (macOS reads ``ps -E``), the answer is the
+    same: the person stays the person."""
     name = "x" * 14 + "\u00f6"
-    assert Path(f"/proc/self/stat").exists()
     assert _answer_under_a_parent_named(tmp_path, name) == "False"
 
 
 @pytest.mark.person_side
-@pytest.mark.skipif(not sys.platform.startswith("linux"),
-                    reason="the 15-byte command name is Linux's /proc")
 def test_a_parent_whose_name_is_cut_on_a_character_boundary_is_the_person(
         tmp_path):
     """The control: 13 ASCII bytes and an ``ö`` are exactly 15 bytes."""
@@ -378,44 +376,71 @@ os.execve(sys.executable, [sys.executable, "-c", code], env)
 """
 
 
-def _bwrap_works() -> bool:
-    import shutil
-    if not shutil.which("bwrap") or not sys.platform.startswith("linux"):
-        return False
-    r = subprocess.run(["bwrap", "--unshare-pid", "--die-with-parent",
-                        "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
-                        "/proc", "true"], capture_output=True, timeout=30)
-    return r.returncode == 0
+# Both cage tests below are bubblewrap's by nature: the orphan is re-parented
+# to the cage's first process only where the cage has its own pid namespace,
+# which is the process cage the shell tool builds with bubblewrap
+# (``shell_sandbox._process_cage_options``). Under Landlock or the macOS
+# seatbelt there is no such namespace and ``started_by_an_agent`` states the
+# limit. ``requires_a_working_sandbox`` asks ``_bwrap_functional`` first, so it
+# skips on a host without bubblewrap -- a macOS seatbelt host included -- and
+# fails only where DELFIN_EXPECT_ISOLATION promises the bubblewrap cage (CI).
+# The part every host checks is the last test of this section: the cage is
+# started with the marker in its own environment.
 
-
-def _orphan_in_a_cage(tmp_path, *, marker_in_bwraps_env: bool) -> str:
+def _orphan_script(tmp_path) -> tuple[Path, Path]:
     out = tmp_path / "answer"
-    env = _env(tmp_path, agent_shell=marker_in_bwraps_env)
-    setenv = [] if marker_in_bwraps_env else ["--setenv", MARKER, "4242"]
-    argv = ["bwrap", "--unshare-pid", "--die-with-parent", "--ro-bind", "/",
-            "/", "--dev", "/dev", "--proc", "/proc", "--bind", str(tmp_path),
-            str(tmp_path), *setenv, "--", "/bin/sh", "-c",
-            '"$@"; sleep 3', "sh", sys.executable, "-c",
-            _ORPHAN % (MARKER, str(out))]
-    subprocess.run(argv, cwd=str(ROOT), env=env, timeout=60)
-    return out.read_text() if out.exists() else "no answer"
+    script = tmp_path / "orphan.py"
+    script.write_text(_ORPHAN % (MARKER, str(out)))
+    return script, out
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="no working bubblewrap here")
+@requires_a_working_sandbox
 def test_an_orphan_in_the_cage_is_found_through_the_cages_first_process(
         tmp_path):
-    """A double fork re-parents the verb to the cage's pid 1, bubblewrap
-    itself, which carries the marker in its OWN start environment."""
-    assert _orphan_in_a_cage(tmp_path, marker_in_bwraps_env=True) == "True"
+    """The shell tool's own cage, argv and environment as the tool builds
+    them (``_bash_isolation_argv``, ``_scrubbed_bash_env``): a double fork
+    re-parents the verb to the cage's pid 1, bubblewrap itself, which
+    carries the marker in its OWN start environment. Control: the same run
+    with the marker taken out of that environment answers False, so the
+    True comes from the cage and not from this host's ancestry (which the
+    pid namespace hides)."""
+    from delfin.agent import api_client
+
+    def answer(*, marked: bool) -> str:
+        script, out = _orphan_script(tmp_path)
+        out.unlink(missing_ok=True)
+        perms = api_client.KitToolPermissions(mode="default",
+                                              workspace=str(tmp_path))
+        argv = api_client._bash_isolation_argv(
+            f"{sys.executable} {script}; sleep 3", tmp_path, perms,
+            mode="bwrap")
+        assert argv[0] == "bwrap", argv[:3]
+        env = api_client._scrubbed_bash_env()
+        env["PYTHONPATH"] = str(ROOT)
+        if not marked:
+            env.pop(MARKER, None)
+        subprocess.run(argv, cwd=str(tmp_path), env=env, timeout=60,
+                       capture_output=True)
+        return out.read_text() if out.exists() else "no answer"
+
+    assert answer(marked=True) == "True"
+    assert answer(marked=False) == "False"
 
 
-@pytest.mark.skipif(not _bwrap_works(), reason="no working bubblewrap here")
+@requires_a_working_sandbox
 def test_a_marker_given_only_by_setenv_is_not_found_from_an_orphan(tmp_path):
-    """Documents the hole: with the marker passed to the cage as
-    ``--setenv`` only, pid 1 does not carry it and the orphan passes for the
-    person. The cage must keep the marker in bubblewrap's own environment
-    (next test)."""
-    assert _orphan_in_a_cage(tmp_path, marker_in_bwraps_env=False) == "False"
+    """Documents the hole, on a cage built by hand: with the marker passed
+    as ``--setenv`` only, pid 1 does not carry it and the orphan passes for
+    the person. The cage must keep the marker in bubblewrap's own
+    environment (next test)."""
+    script, out = _orphan_script(tmp_path)
+    env = _env(tmp_path, agent_shell=False)
+    argv = ["bwrap", "--unshare-pid", "--die-with-parent", "--ro-bind", "/",
+            "/", "--dev", "/dev", "--proc", "/proc", "--bind", str(tmp_path),
+            str(tmp_path), "--setenv", MARKER, "4242", "--", "/bin/sh", "-c",
+            '"$@"; sleep 3', "sh", sys.executable, str(script)]
+    subprocess.run(argv, cwd=str(ROOT), env=env, timeout=60)
+    assert (out.read_text() if out.exists() else "no answer") == "False"
 
 
 def test_the_cage_is_started_with_the_marker_in_its_own_environment():
