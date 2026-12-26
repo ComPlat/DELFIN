@@ -62,11 +62,11 @@ from .molecule_viewer import (
     strip_xyz_header,
     DEFAULT_3DMOL_ZOOM,
     get_viewer_profile, viewer_disabled_html,
-    molecule_view_style_js,
-    patch_viewer_mouse_controls_js,
+    molecule_view_style_js, patch_viewer_mouse_controls_js,
+)
+from .structure_viewer_fullscreen import (
     structure_viewer_fullscreen_bootstrap_js,
-    structure_viewer_fullscreen_css,
-    structure_viewer_fullscreen_kind_js,
+    structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
 )
 _COORD_LINE_RE = re.compile(r'^\s*\*\s*(?:xyzfile|xyz|gzmt|internal)\b', re.IGNORECASE)
 
@@ -2509,10 +2509,10 @@ def create_tab(ctx):
             import os as _os
             environment = _os.environ.copy()
         here = str(Path(orca).parent)
+        from delfin.common.paths import search_path
+
         for name in ('PATH', 'LD_LIBRARY_PATH'):
-            already = environment.get(name, '')
-            if here not in already.split(':'):
-                environment[name] = f'{here}:{already}' if already else here
+            environment[name] = search_path(here, inherited=environment.get(name))
         environment.setdefault('ORCA_DIR', here)
         return environment
 

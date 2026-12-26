@@ -236,7 +236,9 @@ def _enum_for_keyword(keyword: str) -> tuple[Any, str]:
     """
     from opi.input.simple_keywords.opt import Opt
     from opi.input.simple_keywords.task import Task
-    from opi.input.simple_keywords.neb import Neb
+    from delfin.opi_compat import neb_keywords
+
+    Neb = neb_keywords()
 
     kw = keyword.lower()
     box_candidates = (Opt, Task, Neb)
@@ -469,7 +471,7 @@ def _build_common_keywords(
 ) -> "_Writer":
     """Shared method-keyword assembly (functional/basis/ri/dispersion/...)."""
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.dft import Dft
     from opi.input.simple_keywords.dispersion_correction import (
@@ -478,8 +480,8 @@ def _build_common_keywords(
 
     def _lookup(enum_cls: type, keyword: str) -> Any:
         target = str(keyword).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         return str(keyword)
 
@@ -520,11 +522,11 @@ def _read_results(
     ``opt_converged`` gate).  The matching convergence flag(s) have to hold
     before the corresponding numbers are reported.
     """
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     out_path = work_dir / f"{base_name}.out"
     try:
-        out = Output(basename=base_name, working_dir=work_dir)
+        out = output_reader(base_name, work_dir)
         out.parse()
     except Exception as exc:  # OPI could not read the run at all
         return OrcaOptResult(
