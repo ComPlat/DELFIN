@@ -48,6 +48,19 @@ def test_the_value_written_to_more_digits_still_counts():
     assert vg.conflict_is_addressed(_FLAG, "Der Wert ist 2.5000 eV.")
 
 
+def test_a_correction_at_the_four_decimal_form_still_resolves_it():
+    # A value whose .6g spelling and .4f spelling differ as NUMBERS:
+    # 2.5160073 reads .6g -> "2.51601" but .4f -> "2.5160", i.e. 2.516.
+    # A correction stating 2.516 resolves the conflict through the .4f
+    # form. Red on main: no reported form of 2.5160073 is a substring of
+    # "2.516", so the old substring test returned False for a correction
+    # that did state the value at its reported precision.
+    flag = vg.FigureConflict(record="dye_b", field="gap_ev",
+                            values=(2.5160073, 2.52))
+    assert vg.conflict_is_addressed(flag, "Der Wert ist 2.516 eV."), (
+        "2.516 is the .4f form of 2.5160073; the correction stated it")
+
+
 def test_prose_without_a_number_still_does_not_resolve_it():
     assert not vg.conflict_is_addressed(
         _FLAG, "Ich habe die Werte verglichen und einen Grund gefunden.")
