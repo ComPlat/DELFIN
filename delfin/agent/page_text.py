@@ -34,13 +34,27 @@ PDF_MAX_WALL_S = 30.0
 
 #: The child: reads the PDF from stdin and writes one JSON line per page as
 #: soon as it is read, so the pages before a limit survive the kill.
+#:
+#: argv[1] is the page cap, argv[2] (optional) the directory the PARENT found
+#: pypdf in. ``-I`` drops PYTHONPATH, the user site and the cwd, so a pypdf
+#: the parent could import from one of those was invisible to the child: the
+#: child died on import and pdf_text reported "too expensive to read"
+#: (finding F4, x2-14). The parent passes the location explicitly, and a
+#: child that still cannot import it says ``no_pypdf`` so the parent can
+#: point at the install hint instead of the cost message.
 _READER = """
 import io, json, sys
-from pypdf import PdfReader
+if len(sys.argv) > 2 and sys.argv[2]:
+    sys.path.insert(0, sys.argv[2])
 out = sys.stdout
 def say(**row):
     out.write(json.dumps(row) + "\\n")
     out.flush()
+try:
+    from pypdf import PdfReader
+except ImportError:
+    say(error="no_pypdf")
+    sys.exit(0)
 try:
     reader = PdfReader(io.BytesIO(sys.stdin.buffer.read()))
     say(pages=len(reader.pages))
@@ -51,6 +65,21 @@ except MemoryError:
 except Exception as exc:
     say(error=type(exc).__name__)
 """
+
+
+def _pypdf_location(pypdf_module) -> str:
+    """The sys.path entry that holds the parent's pypdf, or "".
+
+    ``pypdf.__file__`` is ``<site-packages>/pypdf/__init__.py``; the entry
+    to hand the child is the directory above the package.
+    """
+    path = getattr(pypdf_module, "__file__", None) or ""
+    if not path:
+        return ""
+    try:
+        return os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    except (OSError, ValueError):
+        return ""
 
 
 def is_pdf(content_type: str, body: bytes = b"") -> bool:
@@ -68,10 +97,13 @@ def _limit(pid: int) -> None:
         pass  # no prlimit here: the wall time still ends the child
 
 
-def _read_in_child(body: bytes) -> tuple[list[dict], bool]:
+def _read_in_child(body: bytes, pypdf_path: str = "") -> tuple[list[dict], bool]:
     """The rows the child wrote, and whether it was stopped by a limit."""
+    cmd = [sys.executable, "-I", "-c", _READER, str(PDF_MAX_PAGES)]
+    if pypdf_path:
+        cmd.append(pypdf_path)
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-c", _READER, str(PDF_MAX_PAGES)],
+        cmd,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         start_new_session=os.name == "posix")
     # The child blocks on stdin until it gets the PDF, so the limits are in
@@ -97,12 +129,17 @@ def _read_in_child(body: bytes) -> tuple[list[dict], bool]:
 
 def pdf_text(body: bytes) -> tuple[str, str]:
     """``(text, error)`` -- one of the two is empty."""
+    missing = ("this is a PDF and the PDF reader (pypdf) is not installed here: "
+               'pip install "delfin-complat[office]" adds it')
     try:
-        import pypdf  # noqa: F401  (read in the child; here only: is it there)
+        import pypdf  # read in the child; here only: is it there, and where
     except Exception:
-        return "", ("this is a PDF and the PDF reader (pypdf) is not installed here: "
-                    'pip install "delfin-complat[office]" adds it')
-    rows, stopped = _read_in_child(body)
+        return "", missing
+    rows, stopped = _read_in_child(body, _pypdf_location(pypdf))
+    if any(row.get("error") == "no_pypdf" for row in rows):
+        # The parent imported pypdf, the child could not: report the reader
+        # as missing, not as a PDF too expensive to read.
+        return "", missing
     total = next((row["pages"] for row in rows if "pages" in row), 0)
     read = [row for row in rows if "page" in row]
     pages = [f"[page {row['page']}]\n{row['text']}" for row in read if row.get("text")]
