@@ -6,7 +6,7 @@
 # Columns are TAB-separated: kind, lines, name.
 module	38540	delfin/agent/api_client.py
 module	9270	delfin/agent/engine.py
-module	8392	delfin/agent/cli.py
+module	8280	delfin/agent/cli.py
 module	6974	delfin/agent/office.py
 module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
@@ -42,7 +42,7 @@ module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py
 function	3460	delfin/agent/api_client.py::OpenAIClient.stream_message
-function	2198	delfin/agent/cli.py::build_parser
+function	2064	delfin/agent/cli.py::build_parser
 function	1793	delfin/agent/engine.py::AgentEngine.stream_response
 function	1372	delfin/agent/api_client.py::_DocToolExecutor._run_permission_gate
 function	729	delfin/agent/prompt_loader.py::PromptLoader.compose_sections
