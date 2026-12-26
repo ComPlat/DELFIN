@@ -11,4 +11,6 @@ geom_opt=OPT
 freq_type=FREQ
 PAL=4
 maxcore=2000
+solvent=DMF
+implicit_solvation_model=CPCM
 keyword:input2=["DefGrid3"]
