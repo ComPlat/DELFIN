@@ -1,0 +1,14 @@
+name=c1_chain_verdict_demo_grid
+smiles_converter=QUICK
+charge=0
+multiplicity_0=1
+method=manually
+functional=PBE0
+disp_corr=D4
+relativity=none
+main_basisset=def2-SVP
+geom_opt=OPT
+freq_type=FREQ
+PAL=4
+maxcore=2000
+keyword:input2=["DefGrid3"]
