@@ -586,6 +586,51 @@ def _atom_appends(
 # Core OPI write
 # ---------------------------------------------------------------------------
 
+def _fob_newgto_from_control(
+    atoms: Sequence[Tuple[str, Tuple[float, float, float]]],
+    found_metals: Sequence[str],
+    metal_basis: Optional[str],
+    cfg: Mapping[str, Any],
+) -> Dict[int, str]:
+    """Which atoms of one FoB job get the per-atom metal basis, read from CONTROL.
+
+    The classic writer's decision (occupier.py read_and_modify_file_OCCUPIER):
+    no per-atom basis under a 3c composite, the metals always, the first
+    sphere when CONTROL asks for it and the job carries no ZORA/X2C/DKH.
+    Pure, so it is tested without OPI.
+    """
+    # 3c composite carries its own basis: no per-atom NewGTO override
+    # (occupier.py:566-571, quoting ORCA 6.1.1 manual section 3.6.3)
+    from delfin.occupier import _is_composite_3c
+    if _is_composite_3c(str(cfg["functional"])):
+        metal_basis = None
+
+    enable_first = str(cfg.get(
+        "first_coordination_sphere_metal_basisset", "no")).lower() in (
+        "yes", "true", "1", "on")
+    # never on a light donor when the job carries ZORA/X2C/DKH (SARC),
+    # the rule of every classic writer (utils.first_sphere_takes_the_metal_basis)
+    from delfin.utils import first_sphere_takes_the_metal_basis
+    enable_first = enable_first and first_sphere_takes_the_metal_basis(list(found_metals), cfg)
+    sphere_scale_raw = str(cfg.get("first_coordination_sphere_scale", "")).strip()
+    if enable_first and sphere_scale_raw:
+        sphere_scale = float(sphere_scale_raw)
+        radii_all = None
+    elif enable_first:
+        from delfin.occupier import load_covalent_radii
+        radii_all = load_covalent_radii(
+            source=str(cfg.get("covalent_radii_source", "pyykko2009")))
+        sphere_scale = 1.20
+    else:
+        radii_all = None
+        sphere_scale = float(sphere_scale_raw or 1.20)
+
+    return _metal_and_first_sphere(
+        list(atoms), found_metals, metal_basis, enable_first,
+        sphere_scale, radii_all,
+    )
+
+
 def write_occupier_fob_opi_input(
     work_dir,
     *,
@@ -649,32 +694,7 @@ def write_occupier_fob_opi_input(
         cfg.get("main_basisset"), cfg.get("metal_basisset"),
     )
 
-    # 3c composite carries its own basis: no per-atom NewGTO override
-    # (occupier.py:566-571, quoting ORCA 6.1.1 manual section 3.6.3)
-    from delfin.occupier import _is_composite_3c
-    if _is_composite_3c(str(cfg["functional"])):
-        metal_basis = None
-
-    enable_first = str(cfg.get(
-        "first_coordination_sphere_metal_basisset", "no")).lower() in (
-        "yes", "true", "1", "on")
-    sphere_scale_raw = str(cfg.get("first_coordination_sphere_scale", "")).strip()
-    if enable_first and sphere_scale_raw:
-        sphere_scale = float(sphere_scale_raw)
-        radii_all = None
-    elif enable_first:
-        from delfin.occupier import load_covalent_radii
-        radii_all = load_covalent_radii(
-            source=str(cfg.get("covalent_radii_source", "pyykko2009")))
-        sphere_scale = 1.20
-    else:
-        radii_all = None
-        sphere_scale = float(sphere_scale_raw or 1.20)
-
-    newgto = _metal_and_first_sphere(
-        list(atoms), found_metals, metal_basis, enable_first,
-        sphere_scale, radii_all,
-    )
+    newgto = _fob_newgto_from_control(atoms, found_metals, metal_basis, cfg)
 
     tokens = _bang_tokens(
         cfg,

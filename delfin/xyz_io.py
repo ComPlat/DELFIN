@@ -10,8 +10,8 @@ from delfin.common.orca_blocks import OrcaInputBuilder, collect_output_blocks, r
 from delfin.common.solvation import build_solvation_keyword
 
 # import canonical selection helpers from utils
-from .utils import (element_of_coordinate_line, metal_basis_tag, resolve_level_of_theory,
-                    select_rel_and_aux)
+from .utils import (element_of_coordinate_line, first_sphere_takes_the_metal_basis, metal_basis_tag,
+                    resolve_level_of_theory)
 from delfin.common.control_validator import resolve_occupier_compare
 
 # Cache QMMM splits once detected so subsequent geometries (e.g. ORCA outputs without '$')
@@ -614,7 +614,7 @@ def _apply_per_atom_newgto(geom_lines: List[str], found_metals: List[str],
     else:
         scale = 1.20
 
-    if is_relativistic_mode(config) and select_rel_and_aux(list(found_metals or []), config)[0]:
+    if not first_sphere_takes_the_metal_basis(found_metals, config):
         # Skip first-coordination-sphere per-atom basis when the job carries
         # ZORA/X2C/DKH (prevents SARC-ZORA-TZVP from being attached to
         # C/N/O/H). A 3d-only system is written without a Hamiltonian

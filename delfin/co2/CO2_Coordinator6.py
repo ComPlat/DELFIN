@@ -479,13 +479,18 @@ def _build_newgto_assignments(atoms, keywords: str, metal_basis: Optional[str],
     first_scale = _parse_float(config.get("first_coordination_sphere_scale"), 1.20)
     second_scale = _parse_float(config.get("second_coordination_sphere_scale"), 1.30)
 
-    # RELATIVISTIC GUARD: in relativistic mode (ZORA/X2C/DKH) the metal_basis
+    # RELATIVISTIC GUARD: when the job carries ZORA/X2C/DKH the metal_basis
     # is typically a SARC-family set which is only defined for heavy elements.
     # Attaching it to light sphere atoms (C/N/O/H) crashes ORCA with
-    # "no main basis functions on atom N (C)". Shared helper is the single
-    # source of truth across every per-atom basis assignment path.
-    from delfin.xyz_io import is_relativistic_mode
-    is_relativistic = is_relativistic_mode(control_args or {})
+    # "no main basis functions on atom N (C)". The job carries a Hamiltonian
+    # when its own "!" line names one, or, as in every DELFIN writer, when a
+    # 4d/5d/4f metal is present under a relativistic relativity line
+    # (utils.first_sphere_takes_the_metal_basis). A 3d-only system without one
+    # on its line has none whatever relativity says; its spheres follow CONTROL.
+    from delfin.utils import first_sphere_takes_the_metal_basis, hamiltonian_of_job
+    is_relativistic = bool(hamiltonian_of_job("! " + str(keywords or ""))) or \
+        not first_sphere_takes_the_metal_basis(
+            [atoms[idx].symbol.capitalize() for idx in metal_indices], config)
 
     assignments: Dict[int, str] = {}
     if not skip_metals:

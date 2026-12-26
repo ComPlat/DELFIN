@@ -457,6 +457,20 @@ def select_rel_and_aux(found_metals: List[str], config: Dict[str, Any]) -> Tuple
     return "", str(config.get("aux_jk", "")).strip(), False
 
 
+def first_sphere_takes_the_metal_basis(found_metals: List[str], config: Dict[str, Any]) -> bool:
+    """Whether the first coordination sphere may carry the per-atom metal basis.
+
+    Never when the job carries ZORA/X2C/DKH (a 4d/5d/4f metal under a
+    relativistic relativity line, select_rel_and_aux): its metal basis is
+    then a SARC-type set, defined for heavy elements only, and ORCA stops on
+    a light donor ("no main basis functions"). A 3d-only system is written
+    without a Hamiltonian whatever relativity says, and relativity=none
+    writes def2; there the sphere follows CONTROL. One rule for the classic,
+    OCCUPIER, ESD, CO2 and Fukui writers.
+    """
+    return not select_rel_and_aux(list(found_metals or []), config)[0]
+
+
 def set_main_basisset(found_metals: List[str], config: Dict[str, Any], *,
                       log_note: bool = True) -> Tuple[str, Optional[str]]:
     """Select appropriate basis sets based on transition metal composition.
