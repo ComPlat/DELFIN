@@ -88,12 +88,12 @@ import hashlib
 import json
 import os
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+from . import http_json
 
 #: OSV's public query endpoint (POST, JSON body: package + version).
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
@@ -366,20 +366,18 @@ def _on_outage(package: PackageRef, cache: dict, key: str, now: float,
 
 def _post_json(url: str, body: dict, timeout: float) -> Any:
     """POST JSON and return the parsed reply, or raise OutageQuery."""
-    data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data, method="POST",
-        headers={"Content-Type": "application/json",
-                 "User-Agent": "delfin-mcp-preflight/1"})
-    return _send(req, timeout, what="OSV query")
+    return _send(url, "POST", timeout, what="OSV query", body=body)
 
 
 def _get_json(url: str, timeout: float, *, what: str) -> Any:
-    req = urllib.request.Request(
-        url, method="GET",
-        headers={"Accept": "application/json",
-                 "User-Agent": "delfin-mcp-preflight/1"})
-    return _send(req, timeout, what=what)
+    return _send(url, "GET", timeout,
+                 what=what,
+                 headers={"Accept": "application/json",
+                          "User-Agent": _USER_AGENT})
+
+
+#: Sent with every registry/OSV query so the service sees which tool asks.
+_USER_AGENT = "delfin-mcp-preflight/1"
 
 
 class OutageQuery(Exception):
@@ -387,23 +385,37 @@ class OutageQuery(Exception):
     structurally wrong answer. Never distinguished as 'clean'."""
 
 
-def _send(req: urllib.request.Request, timeout: float, *, what: str) -> Any:
+def _send(url: str, method: str, timeout: float, *, what: str,
+          body: "dict | None" = None,
+          headers: "dict | None" = None) -> Any:
+    """One registry/OSV query through ``http_json`` — the capped,
+    unguarded transport for configured endpoints.
+
+    The hosts are the person's configuration (``mcp_preflight_npm_url`` /
+    ``mcp_preflight_pypi_url`` name a mirror; the stand-in registries of
+    the test suite answer on 127.0.0.1), so the SSRF deny-list of the
+    public-API owner would refuse a legitimate query — which is why this
+    route takes ``http_json.request_json`` and not
+    ``source_apis.fetch_json``. Every failure keeps its exact former
+    ``OutageQuery`` wording (``"<what>: HTTP <code>"``,
+    ``"<what>: unparseable reply"``, ``"<what>: <ErrorName>"``): a cached
+    outage text reaches the person through the preflight note, and an
+    oversized reply — previously read without limit — now arrives as an
+    outage through the same wording, never as a truncated success.
+    """
+    hdrs = {"User-Agent": _USER_AGENT}
+    hdrs.update(headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if getattr(resp, "status", 200) != 200:
-                raise OutageQuery(f"{what}: HTTP "
-                                  f"{getattr(resp, 'status', '?')}")
-            raw = resp.read()
+        return http_json.request_json(url, method=method, timeout_s=timeout,
+                                      body=body, headers=hdrs)
+    except http_json.StatusError as exc:
+        raise OutageQuery(f"{what}: HTTP {exc.code}") from exc
+    except http_json.BadReply as exc:
+        raise OutageQuery(f"{what}: unparseable reply") from exc
     except OutageQuery:
         raise
-    except urllib.error.HTTPError as exc:
-        raise OutageQuery(f"{what}: HTTP {exc.code}") from exc
     except Exception as exc:
         raise OutageQuery(f"{what}: {type(exc).__name__}") from exc
-    try:
-        return json.loads(raw.decode("utf-8", "replace"))
-    except Exception as exc:
-        raise OutageQuery(f"{what}: unparseable reply") from exc
 
 
 def _osv_query(package: PackageRef, *, url: str, timeout: float
