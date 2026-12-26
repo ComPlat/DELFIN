@@ -182,10 +182,16 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
     # m = to_orb - lumo_num    # How many orbitals above LUMO
     #
     # For Singlets (S1, S2, S3, ...): Standard single excitation
-    #   HOMO-n → LUMO+m: alphaconf [0]*(m+1) + [1]*(n+1), betaconf "0"
+    #   ALPHACONF lists the frontier occupations from the hole upwards; every
+    #   orbital below the first entry is occupied, every one above the last
+    #   is empty (ORCA manual, deltaSCF: "HOMO-1/LUMO -> 0,1,1",
+    #   "HOMO/LUMO+1 -> 0,0,1").
+    #   HOMO-n → LUMO+m: alphaconf [0] + [1]*n + [0]*m + [1], betaconf "0"
     #   Examples:
     #     HOMO→LUMO (n=0, m=0): alphaconf "0,1", betaconf "0"
     #     HOMO-1→LUMO (n=1, m=0): alphaconf "0,1,1", betaconf "0"
+    #     HOMO→LUMO+1 (n=0, m=1): alphaconf "0,0,1", betaconf "0"
+    #     HOMO-1→LUMO+1 (n=1, m=1): alphaconf "0,1,0,1", betaconf "0"
     #
     # For Triplets (T1, T2, T3, ...): Two electrons with parallel spin
     #   HOMO-n → LUMO+m:
@@ -219,18 +225,26 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
         logger.info(f"{state}: Triplet config (HOMO-{n}→LUMO+{m}) - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     elif from_spin == 'a':
         # Alpha excitation (standard for Singlets)
-        alphaconf_list = [0] * (m + 1) + [1] * (n + 1)
-        alphaconf = ','.join(map(str, alphaconf_list))
+        alphaconf = _single_excitation_conf(n, m)
         betaconf = "0"
         logger.info(f"{state}: Singlet config - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     else:
         # Beta excitation (fallback for other cases)
         alphaconf = "0,1"  # Still promote alpha
-        betaconf_list = [0] * (m + 1) + [1] * (n + 1)
-        betaconf = ','.join(map(str, betaconf_list))
+        betaconf = _single_excitation_conf(n, m)
         logger.info(f"{state}: Beta excitation - ALPHACONF {alphaconf}, BETACONF {betaconf}")
 
     return (alphaconf, betaconf)
+
+
+def _single_excitation_conf(n: int, m: int) -> str:
+    """ALPHACONF/BETACONF string of one HOMO-n -> LUMO+m excitation.
+
+    The list starts at the hole (HOMO-n, occupation 0), keeps the n orbitals
+    up to the HOMO occupied, leaves the m orbitals from the LUMO empty and
+    ends at the particle (LUMO+m, occupation 1).
+    """
+    return ','.join(map(str, [0] + [1] * n + [0] * m + [1]))
 
 
 def _build_solvation_keyword(implicit_solvation_model: str, solvent: str) -> str:

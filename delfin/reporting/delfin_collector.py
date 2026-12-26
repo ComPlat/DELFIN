@@ -999,6 +999,14 @@ def parse_orbitals(
 
         if spin_polarized:
             occupation_scheme = "UKS"
+            # Open shell: the alpha and the beta ladder share one block, alpha
+            # first.  The frontier levels are the highest occupied and the
+            # lowest unoccupied spin orbital over BOTH channels, not the last
+            # occupied (beta) and the first virtual (alpha) in file order.
+            occupied = [e["energy_eV"] for e in orbital_list if e["occupancy"] > 1e-3]
+            virtual = [e["energy_eV"] for e in orbital_list if e["occupancy"] <= 1e-3]
+            homo_energy = max(occupied) if occupied else None
+            lumo_energy = min(virtual) if virtual else None
 
         center_index = somo_index if (spin_polarized and somo_index is not None) else homo_index
         mo_window = []
