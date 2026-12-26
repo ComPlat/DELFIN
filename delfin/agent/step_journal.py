@@ -91,6 +91,13 @@ _ROTATE_BYTES = 1024 * 1024
 #: the file at its bound and rotate twice (the second rename would replace
 #: the freshly rotated file with a one-line one).
 _APPEND_LOCK = threading.Lock()
+#: Held across auto_start's read of the tail, its choice of (turn, step) and
+#: the append of the start. Parallel tool calls of one session run on a
+#: thread pool and journal into one file: when two read the tail before
+#: either appends, both are handed the same (turn, step), and the finish
+#: of one closes the start of the other (open_steps pairs on that key), so
+#: a call that died mid-way reads as finished.
+_START_LOCK = threading.Lock()
 
 
 def _args_head(arguments: Any) -> str:
@@ -260,12 +267,13 @@ def auto_start(session: str, *, tool: str, arguments: Any = None,
     line that never landed.
     """
     record = {"recorded": False, "turn": 0, "step": 0}
-    steps, _ = read_steps(session)
-    if turn is None:
-        turn = _turn_for(steps, turn_key)
-    step = _next_step_in(steps, turn)
-    ok = start_step(session, turn=turn, step=step, tool=tool,
-                    arguments=arguments, turn_key=turn_key)
+    with _START_LOCK:
+        steps, _ = read_steps(session)
+        if turn is None:
+            turn = _turn_for(steps, turn_key)
+        step = _next_step_in(steps, turn)
+        ok = start_step(session, turn=turn, step=step, tool=tool,
+                        arguments=arguments, turn_key=turn_key)
     record.update({"recorded": ok, "turn": turn, "step": step,
                    "tool": tool})
     return record
