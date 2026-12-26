@@ -57,6 +57,7 @@ class Result:
     args: Any
     error_text: Optional[str] = None
     repairs: list[str] = field(default_factory=list)
+    numeric_flags: list[str] = field(default_factory=list)
 
 
 _TYPE_NAMES = {
@@ -932,5 +933,59 @@ def check(schema: dict, args: Any, *, unknown: str = "refuse") -> Result:
     err = _check_object(args, root, "", repairs, unknown)
     if err:
         return Result(False, args, err)
-    return Result(True, args, None, repairs)
+    # Pre-run numeric provenance trace (BEFORE the tool runs): every
+    # numeric argument is traced to an observed or registered value --
+    # a tool result this turn, or a registered setting. A value no
+    # witness answers for is FLAGGED (default), or refused when the
+    # mode setting says so. The post-hoc answer scan is unchanged.
+    flags = _numeric_trace_flags(args)
+    if flags and _trace_mode() == "refuse":
+        return Result(False, args,
+                      "untraced numeric arguments -- " + "; ".join(flags)
+                      + ". The call was not run: trace each value to a "
+                      "tool result, the person's request or a setting.")
+    return Result(True, args, None, repairs, numeric_flags=flags)
+
+
+def _numeric_trace_flags(args: Any) -> list[str]:
+    """Flag lines for every numeric argument no witness answers for."""
+    try:
+        from .numeric_trace import trace_value, walk_numeric_args
+    except Exception:  # FAIL CLOSED: an unavailable trace flags, not passes
+        return ["(trace unavailable; numeric values untraced)"]
+    flags: list[str] = []
+    try:
+        for path in walk_numeric_args(args):
+            witness = trace_value(path, _leaf_value(args, path))
+            if witness is None:
+                flags.append(f"{path}: untraced numeric value")
+    except Exception:
+        flags.append("(trace failed; numeric values untraced)")
+    return flags
+
+
+def _trace_mode() -> str:
+    """FLAG (default) or REFUSE, from DELFIN_NUMERIC_TRACE_MODE."""
+    try:
+        import os
+        from .numeric_trace import _TRACE_MODE_ENV
+        return os.environ.get(_TRACE_MODE_ENV, "flag").strip().lower()
+    except Exception:
+        return "flag"
+
+
+def _leaf_value(args: Any, path: str) -> Any:
+    """The value at a dotted ``walk_numeric_args`` path (never raises)."""
+    try:
+        node: Any = args
+        for part in path.replace("]", "").replace("[", ".").split("."):
+            if isinstance(node, list):
+                node = node[int(part)]
+            elif isinstance(node, dict):
+                node = node[part]
+            else:
+                return None
+        return node
+    except Exception:
+        return None
 
