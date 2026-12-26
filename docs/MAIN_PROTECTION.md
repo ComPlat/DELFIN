@@ -85,6 +85,31 @@ passed, and a draft cannot be merged. Every one of them cancels its run on
 a pull request when a newer push arrives; on main one run is in progress
 and at most one waits (ci.yml's concurrency comment).
 
+Tiers (since 2026-12-24). The organisation shares 20 concurrent jobs, and a
+ready pull request started 21. A normal ready pull request now runs what has
+failed on pull requests: the test shards with `tests (py3.11)`, lint, and
+`window and service` where the window is touched. The gate-only jobs run on
+a pull request only when its head branch is `batch/*`, the merge train's
+combination: `container isolation`, `OPI tests`, `generalist toolchains`
+and `reference environment` (ci.yml), `analyze` (codeql.yml),
+`dependency review` (dependency-review.yml), `distribution contents`,
+`dependency licences` and `REUSE compliance` (packaging.yml), and
+`binary (...)` (tui.yml, not required). None of the ci.yml, CodeQL,
+packaging and dependency-review ones failed in the last 100 pull-request
+runs of its workflow. Every push to `main`, every merge-queue entry, the
+nightly and a dispatch run them as before. Each carries the same term after
+the draft term:
+
+    (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+
+The skipped jobs count as passed, except the CodeQL matrix: skipped before
+its matrix expands, it never produces `analyze (python)` and its siblings,
+and those checks stay "Expected". A normal pull request therefore lands
+only through a batch, which runs every required check on the combination.
+`tests/test_a_superseded_or_draft_run_takes_no_runner.py` evaluates each
+job's condition for every event against a golden table and holds the
+gate-only set.
+
 The `code_scanning` rule additionally refuses a merge while CodeQL reports a
 new alert of severity *error* or a security alert of *high* or *critical*.
 
@@ -100,7 +125,9 @@ Not required, on purpose:
   required.
 - `binary (...)` (tui.yml) builds the window for four platforms, two of them
   on macOS runners that are scarce; it reports, it does not gate.
-- `slow-tests.yml` and `sandbox-macos.yml` run on a schedule or on demand.
+- `slow-tests.yml` runs nightly and on demand; `sandbox-macos.yml` (the
+  Seatbelt isolation on a macOS runner) runs on a push to `main` or `agent/**`
+  that touches the sandbox files, nightly, and on demand.
 
 A required check must be produced on every pull request. A workflow with a
 `paths:` filter on `pull_request` never starts for a pull request outside

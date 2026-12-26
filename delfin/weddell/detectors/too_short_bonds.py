@@ -215,6 +215,19 @@ _FLOORS_MIN: Dict[Tuple[str, str], float] = table("too_short_bonds._FLOORS_MIN",
     ("Si", "Si"): 2.1354,  # n=249 (min 2.062, min_clean 2.157, p0.1 2.086, p50 2.358)
 }, source="CSD-legacy", what="5733-paired-crystal min_clean floors, dark switch DELFIN_EYE_TOO_SHORT_MINFLOOR=1")
 
+# WEDDELL_COD_RECAL (family "bond"): the three floor tables measured with the same rules on the COD
+# (slots cod_recal.too_short_floors_min / too_short_floors_oldmin / too_short_floors), merged into the
+# ones above: a pair the table lacks (thin, keep) keeps its floor, a pair with no floor falls through as
+# before; and the effective floor of a pair (floor_for) is never higher than the one of the tables above
+# (hard check: never tighter).
+_FLOORS_MIN_BUILTIN, _FLOORS_OLDMIN_BUILTIN, _FLOORS_BUILTIN = _FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_m = _CR.recal_dict("too_short_floors_min", "bond", _FLOORS_MIN, pairs=True)
+_o = _CR.recal_dict("too_short_floors_oldmin", "bond", _FLOORS_OLDMIN, pairs=True)
+_f = _CR.recal_dict("too_short_floors", "bond", _FLOORS, pairs=True)
+_RECAL_FLOORS = any(t is not None for t in (_m, _o, _f))
+_FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS = _m or _FLOORS_MIN, _o or _FLOORS_OLDMIN, _f or _FLOORS
+
 
 def _dist(a, b) -> float:
     return math.sqrt((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2)
@@ -224,22 +237,31 @@ def _pair(e1: str, e2: str) -> Tuple[str, str]:
     return (e1, e2) if e1 <= e2 else (e2, e1)
 
 
+def _floor_chain(key, e1, e2, fmin, foldmin, floors) -> Optional[float]:
+    if _MINFLOOR and key in fmin:
+        return fmin[key]
+    if _MINFLOOR and key in foldmin:
+        return foldmin[key]
+    if key in floors:
+        return floors[key]
+    ra, rb = _COV_R.get(e1), _COV_R.get(e2)
+    if ra is None or rb is None:
+        return None
+    return max(_ABS_FLOOR, _FALLBACK_K * (ra + rb))
+
+
 def floor_for(e1: str, e2: str) -> Optional[float]:
     """Absolute minimum bond length for this element pair (Angstrom), or None if either is a
     metal (excluded).  Measured p0.1 where available, else covalent-radii fallback."""
     if e1 in _METALS or e2 in _METALS or e1 == "H" or e2 == "H":
         return None
     key = _pair(e1, e2)
-    if _MINFLOOR and key in _FLOORS_MIN:
-        return _FLOORS_MIN[key]
-    if _MINFLOOR and key in _FLOORS_OLDMIN:
-        return _FLOORS_OLDMIN[key]
-    if key in _FLOORS:
-        return _FLOORS[key]
-    ra, rb = _COV_R.get(e1), _COV_R.get(e2)
-    if ra is None or rb is None:
-        return None
-    return max(_ABS_FLOOR, _FALLBACK_K * (ra + rb))
+    v = _floor_chain(key, e1, e2, _FLOORS_MIN, _FLOORS_OLDMIN, _FLOORS)
+    if _RECAL_FLOORS:
+        b = _floor_chain(key, e1, e2, _FLOORS_MIN_BUILTIN, _FLOORS_OLDMIN_BUILTIN, _FLOORS_BUILTIN)
+        if b is None or v is None or b < v:     # no built-in chain (no covalent radius): no floor, as off
+            v = b
+    return v
 
 
 def analyze_too_short(atoms: List[Tuple[str, float, float, float]],
