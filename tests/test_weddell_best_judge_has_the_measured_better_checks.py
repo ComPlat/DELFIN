@@ -1,12 +1,13 @@
 """The best WEDDELL judge is the paper's judge plus the checks measured better since.
 
 ``best_2026_12`` (delfin/weddell/configs/best_2026_12.env) is ``paper_2026`` and
-exactly six switches more: the d-electron count against the CN4 polyhedron
+exactly seven switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
 (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do not
-depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``) and the readings a chemist
-makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``), and the per-coordinate
+depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), the readings a chemist
+makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``), the nitrogen
+pyramidality ceiling of the N's chemical class (``WEDDELL2_SP2N``), and the per-coordinate
 COD crystal likelihood that orders frames after the hard verdict (``WEDDELL2_COD_LIKELIHOOD``,
 with the shipped COD table; it adds no hard finding).
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
@@ -22,7 +23,8 @@ from delfin.common import weddell_judge as wj
 
 _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
-          "WEDDELL2_FALSEALARM2": "1", "WEDDELL2_COD_LIKELIHOOD": "1"}
+          "WEDDELL2_FALSEALARM2": "1", "WEDDELL2_SP2N": "1",
+          "WEDDELL2_COD_LIKELIHOOD": "1"}
 
 
 def test_best_config_names_best_2026_12():
@@ -31,7 +33,7 @@ def test_best_config_names_best_2026_12():
     assert "best_2026_12" in wj.CONFIGS
 
 
-def test_best_2026_12_is_paper_2026_plus_exactly_the_six_measured_switches():
+def test_best_2026_12_is_paper_2026_plus_exactly_the_seven_measured_switches():
     paper = wj.config_env("paper_2026")
     best = wj.config_env("best_2026_12")
     assert best == {**paper, **_ADDED}
@@ -59,6 +61,8 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
         assert os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") != "1"
         from delfin.weddell.detectors import falsealarm2 as FA2
         assert not FA2.fa2_on()
+        from delfin.weddell.detectors import n_environment as NENV
+        assert not NENV.sp2n_on()
         from delfin.weddell.detectors import cod_coord_likelihood as CL
         assert not CL.switch_on()
         assert "cod_coord_likelihood" not in [e[0] for e in FV._REGISTRY]
