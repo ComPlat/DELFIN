@@ -364,11 +364,16 @@ report what happened, command and output.
 
 
 def _family(model: str) -> str:
-    try:
-        from .land import model_family
-        return model_family(model)
-    except Exception:
-        return ""
+    """The table family of ``model``, unchecked, for refusing only.
+
+    Compose uses a family solely to REFUSE a reviewer of the lander's own
+    family, never to allow one, so an alias keeps its table family here even
+    when no endpoint has vouched for it: a lack of evidence must not let a
+    same-family pair through. The landing gate (``land.model_family``) checks
+    aliases because there a family is what admits a review.
+    """
+    from . import land
+    return land.MODEL_FAMILY.get((model or "").strip(), "")
 
 
 def _branch_of(ref: str) -> str:
