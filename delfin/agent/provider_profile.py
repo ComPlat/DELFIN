@@ -20,7 +20,8 @@ Privacy model:
 Safety:
 - All values are bounded (no runaway drift)
 - Rate-limited: max 1 update per cycle
-- Fully reversible: reset_profile() restores provider defaults
+- Fully reversible: reset_profile() clears the per-machine learned state
+  and keeps the curated baseline in the repo file
 """
 
 from __future__ import annotations
@@ -470,8 +471,23 @@ def reset_profile(
     path: Path | None = None,
     local_state_path: Path | None = None,
 ) -> None:
-    """Reset a provider profile to defaults."""
-    save_provider_profile(provider, _default_profile(), path, local_state_path)
+    """Clear a provider's learned state, keeping the curated baseline.
+
+    The repo file is the static curated baseline (communication /
+    tool_usage / thinking_budget_mult) and is read-only at runtime, so a
+    reset clears only the per-machine learned overlay for ``provider``
+    (``success_rate``, ``common_failures``, ``denied_patterns``, ...).
+    Passing ``_default_profile()`` to ``save_provider_profile`` computed
+    an empty delta against ``shared`` and replaced the provider's whole
+    repo block with ``{}``, deleting its curated rules.
+    """
+    provider = canonical_provider_name(provider)
+    p = path or _DEFAULT_PATH
+    resolved_local = _resolve_local_state_path(p, local_state_path)
+    local_state = _read_local_state(resolved_local)
+    if provider in local_state:
+        local_state.pop(provider, None)
+        _write_local_state(local_state, resolved_local)
 
 
 def update_from_outcome(
