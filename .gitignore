@@ -187,3 +187,12 @@ crystal_tables/
 **/crystal_tables/
 *_crystal_tables/
 crystal_tables_*/
+
+# Outputs of delfin.crystaltables.generators.weddell_embedded (WEDDELL_COD_RECAL): a CSD rebuild of the
+# embedded statistics, its percentile summary (--stats-out) and the corpus id split (split --out-dir)
+# belong outside the repository; the generator refuses a non-COD output inside any git work tree.
+**/calib.ids
+**/holdout.ids
+**/*embedded*stats*.json
+**/*embedded*csd*.json
+**/*csd*embedded*.json

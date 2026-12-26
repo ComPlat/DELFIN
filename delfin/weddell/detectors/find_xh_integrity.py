@@ -209,6 +209,10 @@ M_H_MAX = table("find_xh_integrity.M_H_MAX", default=2.30,
                            "csd": None},
                 source="CSD-legacy",
                 what="M-H upper band edge incl. d-block bridging-hydride tail (A)")
+# WEDDELL_COD_RECAL (family "h"): M_H_MIN = p0.1 of the per-crystal shortest terminal d(M-H) on the COD
+# (slot cod_recal.xh_m_h_min), never higher than the value above.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+M_H_MIN = _CR.recal_scalar("xh_m_h_min", "h", M_H_MIN)
 
 
 # -----------------------------------------------------------------------------
