@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import friction, land as pr_bot, launch, mcp_server, member_files, wave
+from delfin.agent.swarm import friction, land as pr_bot, launch, mcp_server, member_files, run_gate, wave
 
 
 def _within(seconds: float, fn):
@@ -194,6 +194,9 @@ def test_the_mcp_review_hands_no_harness_file_to_the_client(tmp_path, monkeypatc
     (wt / "scratch" / "realrun" / "summary.md").write_text("# summary\n")
     monkeypatch.setattr(wave, "load_state", lambda run: {"agents": {"m1": {
         "worktree": str(wt), "branch": "b", "log": str(tmp_path / "none.log"), "task": {}}}})
+    # The run is started for this case: the review's own gate (an unknown
+    # run is refused) is tested in the boundary-refusal suite.
+    monkeypatch.setattr(run_gate, "require_started", lambda run: tmp_path)
     out = mcp_server.h_review("run1", "m1")
     assert "CANARY-SECRET-123" not in out
     assert "# summary" in out, out[:300]
