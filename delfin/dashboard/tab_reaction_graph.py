@@ -362,16 +362,20 @@ def detail_html(graph: rg.Graph, ref: str, level: str) -> str:
 
 
 def summary_html(graph: rg.Graph, level: str, *, window: str = 'an hour',
-                 temperature: Optional[float] = None) -> str:
+                 temperature: Optional[float] = None,
+                 seconds: Optional[float] = None) -> str:
     """One line about the whole network, and what it is not able to say.
 
     The gaps are named here rather than left to be noticed.  An energy diagram
     is a selection out of a document that may be complete at one level and not
     at another, and the sentence that makes it honest is "these four are not at
     this level yet" -- said where the level is chosen, not in a footnote.
+
+    *seconds* is the window that *window* names; the counts are taken over it,
+    as :func:`network_lines` takes them, so the line and the list agree.
     """
     missing = rg.missing_at(graph, level)
-    gates = rg.open_at(graph, level, temperature=temperature)
+    gates = rg.open_at(graph, level, temperature=temperature, seconds=seconds)
     opened = sum(1 for one in gates.values() if one is True)
     closed = sum(1 for one in gates.values() if one is False)
     unknown = sum(1 for one in gates.values() if one is None)
@@ -624,7 +628,8 @@ class ReactionGraphPanel:
         self._refresh_ends()
         self.summary.value = summary_html(
             self.graph, level, window=window,
-            temperature=float(self.temperature.value))
+            temperature=float(self.temperature.value),
+            seconds=self.window_seconds)
         self._refresh_detail()
 
     def _refresh_detail(self) -> None:

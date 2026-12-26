@@ -782,3 +782,22 @@ def test_a_name_the_user_gives_wins_over_the_formula(tmp_path):
     panel = _panel(tmp_path)
     panel.take(_offer(_NH3, name='the amine'))
     assert rg.load(panel.graph.folder).nodes[0].label == 'the amine'
+
+
+def test_the_summary_counts_over_the_window_it_names(tmp_path):
+    """The headline and the list below it are read together.  At 450 K the
+    side reaction (40.0 kcal/mol) is closed within an hour and open within a
+    year; a summary counted over the graph's default hour while naming the
+    year contradicts the per-step line on the same screen."""
+    graph, a, b, c, easy, hard = _mechanism(tmp_path)
+    panel = _panel(tmp_path)
+    panel.temperature.value = 450.0
+    panel.window_dd.value = 'a year'
+    assert 'open within a year' in dict(
+        (ref, line) for line, ref in panel.network.options)[hard.id]
+    assert 'within a year: 2 open, 0 closed' in panel.summary.value
+
+    seconds = dict(tab.WINDOWS)
+    hour = tab.summary_html(graph, 'GFN2-xTB', window='an hour',
+                            temperature=450.0, seconds=seconds['an hour'])
+    assert 'within an hour: 1 open, 1 closed' in hour
