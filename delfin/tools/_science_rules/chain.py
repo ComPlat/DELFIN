@@ -58,14 +58,6 @@ _LEVEL_KEYS = ("method", "basis", "dispersion", "solvent",
                "solvent_model", "grid")
 
 
-#: The parameters that identify one level of theory. The integration grid
-#: belongs here: ORCA energies computed at different DefGrid schemes differ
-#: (DefGrid2 is the default since ORCA 5.0, manual §2.10), so a chain that
-#: switches the grid mid-way does not yield comparable energy differences.
-_LEVEL_KEYS = ("method", "basis", "dispersion", "solvent",
-               "solvent_model", "grid")
-
-
 def _level(kwargs: Dict[str, Any]) -> tuple:
     """The :data:`_LEVEL_KEYS` tuple that identifies one level of theory;
     empty entries mean 'inherited at runtime', i.e. not comparable."""
