@@ -164,6 +164,8 @@ def test_the_docx_summary_states_both_gaps_only_for_an_open_shell(tmp_path: Path
         "homo_beta_eV": -13.06, "lumo_beta_eV": -2.0, "gap_beta_eV": 11.06})
     assert "yielding a gap of 3.00 eV" in open_shell
     assert "taken across both spin channels" in open_shell
+    # a UKS singlet is spin-polarized, not open-shell (review 2026-12-26)
+    assert "spin-polarized (UKS) orbitals" in open_shell and "open-shell" not in open_shell
     assert "6.00 eV (alpha" in open_shell and "11.06 eV (beta" in open_shell
     closed_shell = _docx_summary_for({"homo_eV": -10.61, "lumo_eV": 15.78, "gap_eV": 26.39})
     assert "spin channel" not in closed_shell
