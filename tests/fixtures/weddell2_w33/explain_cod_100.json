@@ -1,0 +1,64 @@
+{
+ "frames": 100,
+ "judged": 100,
+ "limit": 100,
+ "per_detector": {
+  "aromatic_homa_loss": {
+   "numeric": 0,
+   "total": 7
+  },
+  "bond_too_short": {
+   "numeric": 0,
+   "total": 1
+  },
+  "chelate_oop_mer": {
+   "numeric": 0,
+   "total": 5
+  },
+  "chelate_oop_planarset": {
+   "numeric": 0,
+   "total": 2
+  },
+  "coordangle_rmsd": {
+   "numeric": 0,
+   "total": 3
+  },
+  "core_bond": {
+   "numeric": 0,
+   "total": 1
+  },
+  "global_overcompaction": {
+   "numeric": 0,
+   "total": 1
+  },
+  "hrealism_bisector": {
+   "numeric": 1,
+   "total": 1
+  },
+  "linkage_mode_realized": {
+   "numeric": 15,
+   "total": 20
+  },
+  "mddir_aromatic_face": {
+   "numeric": 0,
+   "total": 3
+  },
+  "ml_asym_radial_outlier": {
+   "numeric": 1,
+   "total": 1
+  },
+  "pyramidal_sp2": {
+   "numeric": 0,
+   "total": 2
+  },
+  "stereo_geom_flat_stereocenter": {
+   "numeric": 0,
+   "total": 6
+  }
+ },
+ "skipped": 0,
+ "stride": 5,
+ "t_off": 561.5297935009003,
+ "t_on": 564.1494874954224,
+ "why_frames": 100
+}

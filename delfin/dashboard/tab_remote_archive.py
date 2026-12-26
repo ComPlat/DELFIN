@@ -73,11 +73,11 @@ from .molecule_viewer import (
     measurement_bootstrap_js,
     parse_xyz_frames,
     patch_viewer_mouse_controls_js,
-    render_fukui_panel,
+    render_fukui_panel, viewer_disabled_html,
+)
+from .structure_viewer_fullscreen import (
     structure_viewer_fullscreen_bootstrap_js,
-    structure_viewer_fullscreen_css,
-    structure_viewer_fullscreen_kind_js,
-    viewer_disabled_html,
+    structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
 )
 
 REMOTE_FULL_FETCH_MAX_BYTES = 128 * 1024 * 1024

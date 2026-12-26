@@ -1,6 +1,6 @@
 ---
 name: workflow-integration
-domains: code
+domains: chemistry
 description: Integrate or extend a DELFIN workflow the ONE-contract way — descriptor (kind/purpose/entry/CONTROL keys/steps/artifacts/extension points/resume/backend) extending Application, CONTROL keys validated against control_validator, steps from building blocks, acceptance test with fake_orca, registration, scaffold. Loaded for workflow tasks.
 ---
 

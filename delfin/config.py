@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
-from delfin.define import TEMPLATE as CONTROL_TEMPLATE
+from delfin.define import OLD_TEMPLATE as CONTROL_TEMPLATE  # missing-key defaults: define.OLD_TEMPLATE
 
 from delfin.common.logging import get_logger
 
@@ -290,7 +290,7 @@ def _parse_sequence_block(lines: List[str], start_idx: int) -> Tuple[Dict[str, A
 
 
 def _load_template_defaults() -> Dict[str, Any]:
-    """Parse define.py TEMPLATE and cache defaults for missing CONTROL keys."""
+    """Parse CONTROL_TEMPLATE (define.OLD_TEMPLATE); cache missing-key defaults."""
     global _TEMPLATE_DEFAULTS_CACHE
     if _TEMPLATE_DEFAULTS_CACHE is None:
         parsed = _parse_control_file("<template>", keep_steps_literal=True, content=CONTROL_TEMPLATE)
@@ -1207,3 +1207,59 @@ def declared_redox_steps(config: Dict[str, Any]) -> List[str]:
             if part.isdigit():
                 out.append(f"{prefix}_{part}")
     return out
+
+
+def shift_control_charge(control_text: str, charge_delta: int) -> Tuple[str, Optional[int], Optional[int]]:
+    """Move the total charge in a CONTROL text by `charge_delta`.
+
+    Returns ``(text, old_charge, new_charge)``; a zero delta returns the
+    text untouched and ``None`` for both charges. The one place an OCCUPIER
+    redox stage derives its CONTROL charge from the parent's.
+
+    The charge is read the way the parser reads it: ``charge = 0`` with
+    spaces is a charge line, an alias key is one too, and a text without a
+    charge line has the default 0 every consumer assumes
+    (``config.get("charge", 0)``). Every charge line before the INFOS /
+    ESD MODULE documentation block is rewritten as ``charge=<new>``; with
+    none, ``charge=<new>`` is put first. A charge that is not a whole
+    number raises ValueError: a redox stage must never run silently at the
+    parent's charge.
+    """
+    if not charge_delta:
+        return control_text, None, None
+    raw = parse_control_text(control_text).get("charge", 0)
+    m = re.fullmatch(r"\s*([+-]?\d+)\s*(?:#.*)?", str(raw))
+    if m is None:
+        raise ValueError(f"CONTROL charge {raw!r} is not a whole number")
+    old = int(m.group(1))
+    new = old + int(charge_delta)
+    lines = control_text.splitlines(keepends=True)
+    found = False
+    for i, line in enumerate(lines):
+        upper = line.strip().upper()
+        if upper.startswith("INFOS:") or upper.startswith("ESD MODULE:"):
+            break
+        if "=" in line and _canonicalize_control_key(line.split("=", 1)[0]) == "charge":
+            lines[i] = f"charge={new}\n"
+            found = True
+    if not found:
+        lines.insert(0, f"charge={new}\n")
+    return "".join(lines), old, new
+
+
+# At the end of the module: other files cite line numbers of this one.
+def get_orca_name_hints(control_text: str) -> List[str]:
+    """Non-blocking notes on CONTROL values: names ORCA 6.1 would not know, values a reader misreads.
+
+    What validate_control_config logs at a run's start
+    (control_validator.control_value_notes), for the Submit tab and the
+    agent, which validate the text without starting a run.
+    """
+    from delfin.common.control_validator import control_value_notes
+
+    try:
+        config = parse_control_text(control_text)
+        _apply_guppy_legacy(config)
+        return control_value_notes(config)
+    except Exception:
+        return []

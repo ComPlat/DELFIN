@@ -364,11 +364,16 @@ report what happened, command and output.
 
 
 def _family(model: str) -> str:
-    try:
-        from .land import model_family
-        return model_family(model)
-    except Exception:
-        return ""
+    """The table family of ``model``, unchecked, for refusing only.
+
+    Compose uses a family solely to REFUSE a reviewer of the lander's own
+    family, never to allow one, so an alias keeps its table family here even
+    when no endpoint has vouched for it: a lack of evidence must not let a
+    same-family pair through. The landing gate (``land.model_family``) checks
+    aliases because there a family is what admits a review.
+    """
+    from . import land
+    return land.MODEL_FAMILY.get((model or "").strip(), "")
 
 
 def _branch_of(ref: str) -> str:
@@ -528,7 +533,7 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
                                  "a review of a model's work by its own family is not independent")
 
     def m(spec: dict) -> dict:
-        return {k: spec[k] for k in ("provider", "model") if spec.get(k)}
+        return {k: spec[k] for k in ("provider", "model", "effort") if spec.get(k)}
 
     tasks: list[dict] = []
     finals: list[str] = []
@@ -561,7 +566,10 @@ The arms (their branches are in this repository's refs):
 
 STEPS
 1. Control: on your untouched tree ({base}) run the suites the package
-   names and record the numbers in scratch/PR.md.
+   names, leaving each report on disk (pytest -q <selection>
+   --junitxml=scratch/control.xml), and record the numbers in scratch/PR.md.
+   Every number or "measured" you write is checked against the reports you
+   leave in scratch/ the moment you end: claim only what they show.
 2. For each arm: `git log --oneline {base}..<its branch>`, read the diff and
    its report. Do not trust the report: re-run its new tests on {base}
    (red, for the reason they name) and on its branch (green). An arm may

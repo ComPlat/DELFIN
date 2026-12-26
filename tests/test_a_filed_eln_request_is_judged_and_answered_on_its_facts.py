@@ -8,8 +8,9 @@ import json
 
 import pytest
 
-from test_an_eln_entry_is_never_changed_unasked import (  # noqa: F401
-    _writes, eln)
+import test_an_eln_entry_is_never_changed_unasked as unasked
+
+_writes, eln = unasked._writes, unasked.eln
 
 pytest.importorskip("rdkit")
 

@@ -1,7 +1,7 @@
 ---
 name: eln-linked-entries
 description: Enter a whole experiment in a Chemotion ELN at once -- new samples, the reaction that uses them and its plan under one approval -- and change what is inside an entry, such as a text or table cell of a plan, a repeat with other conditions, a literature reference.
-domains: code
+domains: chemistry
 ---
 # ELN: linked entries and changes inside one
 > What a chemist tells in one message becomes one request, shown in full and approved once.

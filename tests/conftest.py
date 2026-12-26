@@ -401,6 +401,20 @@ def child_env(tmp_path) -> dict:
     return env
 
 
+@pytest.fixture
+def clean_env(monkeypatch, tmp_path):
+    """A COPY of os.environ without any crystal-table variable, HOME moved into
+    tmp (no ~/.delfin/crystal_tables). The register functions take ``environ``
+    as an argument, so a test never writes os.environ itself (the suite's leak
+    check would flag that)."""
+    from delfin.crystaltables import SLOTS, WEDDELL_DIR_ENV, ROOT_ENV
+    for v in [s.env for s in SLOTS if s.env] + [WEDDELL_DIR_ENV, ROOT_ENV]:
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    return dict(os.environ)
+
+
 #: Runtime directories handed to children, removed when the session ends.
 _CHILD_RUNTIMES: list = []
 
@@ -714,6 +728,11 @@ _DELFIN_ENV_BEFORE_TEST: dict[str, dict[str, str]] = {}
 # so the session can name them once instead of failing them one at a time.
 _DELFIN_ENV_LEAKS: list[tuple[str, str, str, str]] = []
 
+# Tests after which ``os.environ`` was another object: each fails, and the
+# session names them once more at the end. OPI's Runner.run is wrapped in the
+# product (delfin/opi_environ.py); this catches anything else.
+_ENVIRON_REBOUND: list[str] = []
+
 
 def _delfin_env() -> dict:
     import os
@@ -801,6 +820,19 @@ def pytest_runtest_teardown(item, nextitem):
     """
     import os
 
+    # ---- os.environ itself -------------------------------------------
+    # Rebound to another object (OPI's ORCA runner did this before delfin
+    # wrapped it, delfin/opi_environ.py), every later setenv would stop
+    # reaching child processes. With OPI wrapped, a rebind left behind is a
+    # bug of the test or of the code it ran: reconnected here, so the
+    # DELFIN_* comparison below and the next test see the real environment,
+    # and the test fails at the end of this hook.
+    from delfin.opi_environ import reconnect
+
+    rebound = reconnect()
+    if rebound:
+        _ENVIRON_REBOUND.append(item.nodeid)
+
     # ---- DELFIN_* environment ----------------------------------------
     # Same shape of problem as the CWD below, and the one that actually
     # bites: the build flags are read from os.environ at call time, so a
@@ -832,16 +864,19 @@ def pytest_runtest_teardown(item, nextitem):
                     os.environ[key] = was
 
     before = _CWD_BEFORE_TEST.pop(item.nodeid, None)
-    if before is None:
-        return
     after = os.getcwd()
-    if after != before:
+    if before is not None and after != before:
         os.chdir(before)
         raise AssertionError(
             f"this test left the process in {after} instead of {before}; "
             "a chdir from a test must be undone (monkeypatch.chdir, or a "
             "try/finally), or every later relative path reads a "
             "different file")
+    if rebound:
+        raise AssertionError(
+            f"{item.nodeid} left os.environ bound to another object; every "
+            "later setenv would miss child processes (use monkeypatch.setattr "
+            "for a private mapping, or wrap the call like delfin/opi_environ.py)")
 
 
 #: Module singletons that accumulate across a process and are read back
@@ -934,6 +969,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.agent.bash_jobs", "_IN_USE_NOTES"),
     ("delfin.agent.bash_jobs", "_LOCK_TIMEOUTS"),
     ("delfin.agent.mcp_client", "_PIN_NOTED"),
+    ("delfin.agent.notify", "_WITHHELD_WARNED"),
     ("delfin.agent.context_guard", "_NOTED"),
     ("delfin.agent.container_exec", "_ANNOUNCED"),
     ("delfin.agent.exchange", "_ANNOUNCED"),
@@ -943,8 +979,10 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.esd_module", "_WARNED"),
     ("delfin.messenger.store", "_REFUSED_SEEN"),
     ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
+    ("delfin.common.control_validator", "_LOGGED_NOTES"),
     ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
     ("delfin.dashboard.tool_install", "_PRESENT"),
+    ("delfin.weddell.cod_recal_switch", "_WARNED"),
 )
 
 
@@ -1182,6 +1220,35 @@ def _a_tab_built_in_a_test_is_closed_after_it():
 
 
 @pytest.fixture(autouse=True)
+def _a_pipeline_run_in_a_test_is_taken_down_after_it():
+    """What ``delfin.cli.main`` sets up for the process ends with the test.
+
+    A CONTROL run creates the global job manager, which replaces the SIGINT
+    and SIGTERM handlers and starts a watchdog thread, and attaches its
+    ``delfin_run.log`` to the root logger. In a run they end at exit; in the
+    suite they stayed. Measured 2026-12-22: the watchdog left by
+    test_a_control_reaches_every_module_it_switches_on.py polled with
+    time.sleep, test_a_session_rewinds_to_a_step_with_its_files.py replaces
+    time.sleep with a no-op, and the thread then called it about 500,000
+    times a second. The rewind file took 252-621 s in CI instead of 32 s,
+    and its shard reached the job limit. Looked up in sys.modules so a test
+    that never runs a pipeline pays nothing.
+    """
+    yield
+    import logging as _logging
+    import sys as _sys
+    manager = _sys.modules.get("delfin.workflows.scheduling.manager")
+    if manager is not None and manager.GlobalJobManager._instance is not None:
+        manager.GlobalJobManager.reset()
+    run_logs = _sys.modules.get("delfin.common.logging")
+    if run_logs is not None:
+        for path, handler in list(run_logs._FILE_HANDLERS.items()):
+            _logging.getLogger().removeHandler(handler)
+            handler.close()
+            del run_logs._FILE_HANDLERS[path]
+
+
+@pytest.fixture(autouse=True)
 def _recalc_wrappers_do_not_outlive_their_test():
     """The ORCA/xTB bindings recalc mode swaps are put back after each test.
 
@@ -1223,6 +1290,21 @@ def _reset_workspace_trust_caches():
     yield
     wt.reset_announcements()
     _mcp.forget_pin_decisions()
+
+
+@pytest.fixture(autouse=True)
+def _a_test_stops_the_mcp_servers_it_started():
+    """MCP registries are cached per workspace for the life of the process
+    (``mcp_client._REGISTRIES``), each holding live ``delfin.tools.mcp_server``
+    and ``delfin.ops_server`` children. Every test that builds a real client
+    in its own tmp workspace added a pair that ran until pytest exited (36 in
+    one chunk of the suite, 62 under another long run). Registries created
+    during the test are stopped after it; ones that existed before are kept."""
+    from delfin.agent import mcp_client as _mcp
+    with _mcp._REGISTRY_LOCK:  # read here, not in the product: test-only
+        before = frozenset(_mcp._REGISTRIES)
+    yield
+    _mcp.stop_registries(lambda key: key not in before)
 
 
 @pytest.fixture(autouse=True)
@@ -2044,6 +2126,41 @@ def _no_external_agent_is_reached(request):
             + "\n  ".join(trips[:20]), pytrace=False)
 
 
+# ---------------------------------------------------------------------------
+# No test installs a package into a real environment
+# ---------------------------------------------------------------------------
+# Finding A2-F01 (2026-12-23): one defect in installer.switch_env made a
+# test run the real AI-tools installer, which pip-installed 108 packages
+# into the shared environment running the suite; two of them shipped a
+# top-level ``tests`` package and broke collection for every session on
+# that environment. The mechanism (spawn refusal, offline package
+# managers for every child, the site-packages comparison) lives in
+# tests/hermetic_install_guard.py and is installed in pytest_configure;
+# this fixture turns what it recorded during a test into that test's
+# failure.
+import hermetic_install_guard as _hermetic_install_guard  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_test_installs_into_a_real_environment():
+    """Fail the test that started a package install outside tmp, or that
+    changed the suite interpreter's site-packages or conda-meta."""
+    _hermetic_install_guard.take_trips()
+    _hermetic_install_guard.changes()
+    yield
+    _hermetic_install_guard.end_of_test()
+    trips = _hermetic_install_guard.take_trips()
+    changed = _hermetic_install_guard.changes()
+    if trips or changed:
+        pytest.fail(
+            "hermetic install guard: this test tried to install into a real "
+            "environment (use a stand-in installer, or a target under "
+            "tmp_path):\n  " + "\n  ".join(
+                trips[:20] + [f"the suite interpreter's environment changed "
+                              f"during this test: {c}" for c in changed]),
+            pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _model_lists_are_offline(monkeypatch):
     """A provider's model list on a non-loopback host answers as an
@@ -2289,12 +2406,14 @@ def pytest_configure(config):
         _LIFELINE_SAVED["DELFIN_VOILA_FOREGROUND"] = os.environ["DELFIN_VOILA_FOREGROUND"]
     os.environ["DELFIN_VOILA_FOREGROUND"] = "1"
     _external_agent_guard.install(is_credential)
+    _hermetic_install_guard.install()
     _hypothesis_store_outside_the_checkout()
     _private_tmp_of_the_suite()
 
 
 def pytest_unconfigure(config):
     import os
+    _hermetic_install_guard.uninstall()
     _external_agent_guard.uninstall()
     os.environ.pop("DELFIN_DASHBOARD_SESSIONS", None)
     os.environ.pop("DELFIN_VOILA_FOREGROUND", None)
@@ -2374,6 +2493,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "running); listed with the test that ran next:")
         for nodeid, trip in outside[:40]:
             terminalreporter.write_line(f"  before {nodeid}: {trip}")
+    if _ENVIRON_REBOUND:
+        terminalreporter.write_sep(
+            "=", f"{len(_ENVIRON_REBOUND)} test(s) left os.environ rebound to another object")
+        terminalreporter.write_line(
+            "Each failed and was reconnected to the process environment; a dict "
+            "in its place stops setenv reaching child processes:")
+        for nodeid in _ENVIRON_REBOUND[:40]:
+            terminalreporter.write_line(f"  {nodeid}")
     if not _DELFIN_ENV_LEAKS:
         return
     by_test: dict[str, list[str]] = {}
@@ -2552,6 +2679,31 @@ def offered_tool_names(tools) -> list:
                 names.extend(w.strip().rstrip(".")
                              for w in line.split(",") if w.strip())
     return names
+
+
+@pytest.fixture(autouse=True)
+def _every_test_gets_its_own_runtime_dir(tmp_path_factory, monkeypatch):
+    """A private ``DELFIN_RUNTIME_DIR`` per test.
+
+    ``rundir.runtime_dir()`` resolves to ``$DELFIN_RUNTIME_DIR/delfin-<uid>``
+    or, when that variable is unset, ``/tmp/delfin-<uid>``.  The endpoint
+    gate keeps its adaptive state there (``endpoint_gates/<key>/state.json``),
+    shared by every DELFIN process of the user -- so a test that scripts a
+    429 without setting its own runtime dir wrote into the host's shared
+    state and leaked into whichever test ran later in the same CI shard
+    (issue #1323 failed that way).
+
+    A private empty directory cannot be shared: a test's 429 stays in its
+    own directory under pytest's base temp and is removed with it.
+    ``monkeypatch`` restores the variable after the test.
+
+    A sibling of the test's ``tmp_path``, not inside it: tests that list
+    their ``tmp_path`` (an atomic write leaves no temp file, a refused write
+    leaves nothing) would otherwise find this directory there.
+    """
+    runtime = tmp_path_factory.mktemp("runtime")
+    runtime.chmod(0o700)
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
 
 
 @pytest.fixture(autouse=True)

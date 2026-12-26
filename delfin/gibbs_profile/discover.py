@@ -58,7 +58,7 @@ from delfin.gibbs_profile.types import (
 )
 from delfin.orca_knowledge.experience import _MULT
 from delfin.orca_read import (
-    _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS, read_thermochemistry,
+    _geometry_converged_text, read_thermochemistry,
 )
 from delfin.smart_recalc import OK_MARKER
 from delfin.tools.orca_out_index import orca_out_section
@@ -228,20 +228,6 @@ _XTB_GIBBS_EH = _FREE_LINES
 #: ``delfin.agent.energy_profile._ELECTRONIC_LINES`` like the free energy.
 _XTB_E_EH = _ELECTRONIC_LINES
 
-#: The optimiser's verdicts: the words :mod:`delfin.orca_read` reads
-#: (``_GEOMETRY_DONE_PATTERNS`` / ``_GEOMETRY_FAILED_PATTERNS``), plus ORCA 6's
-#: gave-up sentence, which only appears in mixed case. Read from the LAST
-#: verdict in the text: a restarted run prints one per pass, and the last one
-#: decides (``orca_read`` takes any done-word as converged).
-_GAVE_UP = "The optimization did not converge"
-_GEOM_CONVERGED = re.compile(
-    "|".join(re.escape(p) for p in (*_GEOMETRY_DONE_PATTERNS,
-                                    *_GEOMETRY_FAILED_PATTERNS, _GAVE_UP)),
-    re.IGNORECASE)
-
-#: The optimiser's verdicts, split into what counts as converged.
-_NOT_CONVERGED = ("DID NOT CONVERGE", "FAILED TO CONVERGE")
-
 #: ``Total Charge           Charge          ....    0`` is read by
 #: :func:`delfin.agent.energy_profile.total_charge`;
 #: ``Multiplicity          Mult            ....    1`` by the pattern
@@ -272,7 +258,8 @@ def _sha256_of(path: Path) -> str:
 
 
 def _last_geometry_xyz(path: Path, text: str) -> str:
-    """The last ``CARTESIAN COORDINATES`` block as XYZ text.
+    """The last ``CARTESIAN COORDINATES`` block as XYZ text: the optimised
+    geometry, not the input one an Opt+Freq output prints first.
 
     Read through the section index: ``orca_out_section`` takes the block
     from one region read, so the output is never scanned whole twice --
@@ -282,11 +269,11 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
         if _is_gzip(path):
             raise KeyError("the section index reads plain files only")
         lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
-                                max_lines=500)
+                                n=-1, max_lines=500)
     except (KeyError, IndexError, OSError):
         # the section index knows ORCA banners only; a synthetic fixture
         # (or an unindexed output) is read from the text already in hand.
-        at = text.find("CARTESIAN COORDINATES (ANGSTROEM)")
+        at = text.rfind("CARTESIAN COORDINATES (ANGSTROEM)")
         if at < 0:
             return ""
         lines = text[at:].splitlines()
@@ -552,8 +539,11 @@ def _converged_verdict(text: str, terminated: bool) -> tuple[Optional[bool], str
     """``(converged, note)`` from the optimiser's own words.
 
     ``None`` when the output carries no verdict at all (an SP run never
-    prints one, so it is not an un-converged optimisation). The LAST verdict
-    wins: a restarted run prints one per pass.
+    prints one, so it is not an un-converged optimisation). The verdict is
+    :func:`delfin.orca_read._geometry_converged_text`, the one reading: an
+    explicit negative outranks ``OPTIMIZATION RUN DONE`` (which ORCA prints
+    after the cycle-limit warning too), and between explicit verdicts the
+    LAST one decides, because a restarted run prints one per pass.
 
     Two things make a run unusable as a state even when a Gibbs line is
     there, and both are reported so ``g_eh`` can be dropped by the caller:
@@ -562,11 +552,7 @@ def _converged_verdict(text: str, terminated: bool) -> tuple[Optional[bool], str
     thermochemistry block belongs to a geometry the optimiser had not
     finished with).
     """
-    verdicts = _GEOM_CONVERGED.findall(text)
-    converged: Optional[bool] = None
-    if verdicts:
-        last = verdicts[-1].upper()
-        converged = not any(word in last for word in _NOT_CONVERGED)
+    converged = _geometry_converged_text(text)
     note = ""
     if converged is False:
         note = "optimization did not converge"

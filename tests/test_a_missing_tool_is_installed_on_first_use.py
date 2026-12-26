@@ -111,13 +111,18 @@ def test_the_status_note_is_short_and_says_what_happens(fake_installer):
 def test_the_template_shows_the_goat_method_choices_and_validates():
     from delfin.config import validate_control_text
     from delfin.dashboard import goat_method
-    from delfin.define import TEMPLATE
+    from delfin.define import OLD_TEMPLATE, TEMPLATE
 
-    assert "global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in TEMPLATE
-    assert "global_opt_mlip_model=" in TEMPLATE and "global_opt_time_limit=" in TEMPLATE
-    assert goat_method.read_method(TEMPLATE) == (goat_method.XTB, "[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]")
-    assert not [e for e in validate_control_text(TEMPLATE, converts_smiles=True) if "global_opt" in e]
-    assert tool_install.needed_for_control(TEMPLATE, input_is_smiles=False) == []
+    # Both heads: the one shipped before 23.12.2026 and the shipped one.
+    old_list = "[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]"
+    new_list = "[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]"
+    assert "global_opt_method=" + old_list in OLD_TEMPLATE
+    assert "global_opt_mlip_model=" in OLD_TEMPLATE and "global_opt_time_limit=" in OLD_TEMPLATE
+    assert "global_opt_method=" + new_list in TEMPLATE
+    for head, choices in ((OLD_TEMPLATE, old_list), (TEMPLATE, new_list)):
+        assert goat_method.read_method(head) == (goat_method.XTB, choices)
+        assert not [e for e in validate_control_text(head, converts_smiles=True) if "global_opt" in e]
+        assert tool_install.needed_for_control(head, input_is_smiles=False) == []
 
 
 def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):

@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from delfin.agent.state_file import write_json_atomic
+from delfin.agent.state_paths import ensure_dir_strict
 
 #: Overrides the record directory (tests, a second installation).
 DIR_ENV = "DELFIN_KEPT_AGENT_SESSIONS_DIR"
@@ -95,13 +96,37 @@ def _path(session_id: str) -> Path:
 
 
 def _write(path: Path, payload: dict) -> None:
-    directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The record directory is made by the state tree's owner,
+    # ensure_dir_strict: it narrows a directory an earlier umask widened
+    # (a plain mkdir leaves an existing 0775 one alone) and tightens the
+    # levels above it inside ~/.delfin. It raises exactly where mkdir
+    # raised, so a refused directory still reaches the caller.
+    #
+    # One step-over: a directory of this user's that stays wider than 0700
+    # because its filesystem ignores chmod (a group share, a CIFS mount
+    # with a fixed dir_mode) is written with a warning. A kept-session
+    # record holds no originals, unlike the trash store, which keeps the
+    # strict refusal. Another user's directory still refuses.
     try:
-        os.chmod(directory, 0o700)
-    except OSError:
-        pass
+        ensure_dir_strict(path.parent)
+    except PermissionError:
+        if not _ours(path.parent):
+            raise
+        print(f"kept sessions: {path.parent} stays wider than 0700 (its "
+              "filesystem ignores chmod); the record is written there",
+              file=sys.stderr)
     write_json_atomic(path, payload, ensure_ascii=True, indent=1)
+
+
+def _ours(directory: Path) -> bool:
+    """An existing directory owned by this user."""
+    try:
+        st = os.stat(directory)
+    except OSError:
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    return (os.path.isdir(directory)
+            and (geteuid is None or st.st_uid == geteuid()))
 
 
 def arm(session_id: str, workspace: str, settings: Optional[dict] = None, *,

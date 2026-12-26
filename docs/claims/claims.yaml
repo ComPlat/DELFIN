@@ -1,0 +1,167 @@
+# The claims ledger: the one hand-edited place for every claim that carries
+# a <!-- claim:ID --> region in README.md, docs/USER_MANUAL.md or website/.
+# `python3 scripts/claims.py render` writes `text` into the regions;
+# `python3 scripts/claims.py --check` (CI) fails on a region that differs,
+# a claim without a region, or evidence that does not resolve.
+#
+# status: measured (names the artifact that measured it) | built | planned
+#         (worded as a goal)
+# evidence: file + match (the line is resolved from the text) | test
+#           (tests/x.py::test_name) | artifact (a measured record in the repo)
+
+- id: agent.shell-isolation-by-host
+  status: built
+  used_in: [README.md]
+  text: |-
+    The agents' shell commands run under bubblewrap or Landlock on Linux, or Seatbelt on macOS, where the host supports one of them; on a host where none works they are not confined; the interactive start banner and `/status` say so, and a one-shot run (`delfin-agent -p`) says so when it runs in `acceptEdits` or `bypassPermissions` ([Tools, MCP and safety](#tools-mcp-and-safety)).
+  evidence:
+    - test: "tests/test_an_unisolated_session_says_so_and_asks_before_bypass.py::test_a_working_layer_is_named"
+    - test: "tests/test_an_unisolated_session_says_so_and_asks_before_bypass.py::test_no_layer_reads_as_not_isolated_and_says_why"
+
+- id: agent.principles-first
+  status: built
+  used_in: [README.md]
+  text: |-
+    Every agent prompt opens with the same [operating principles](#operating-principles), which put the protection of people and the environment ahead of any single instruction.
+  evidence:
+    - test: "tests/test_the_principles_come_first.py::test_written_principles_come_first_in_every_role"
+    - file: "delfin/agent/pack/shared/principles_addendum.md"
+      match: "the long-term well-being of humanity and the environment shall take precedence over individual short-term instructions"
+
+- id: calculators.backends
+  status: built
+  used_in: [README.md]
+  text: |-
+    34 computational backends are registered behind one interface; 31 of them return a standard ASE `Calculator`, and `openmolcas`, `molpro` and `openmm` raise `NotImplementedError` with installation advice instead:
+  evidence:
+    - file: "delfin/calculators.py"
+      match: "_FACTORIES = {"
+    - file: "delfin/calculators.py"
+      match: "OpenMolcas ASE calculator is not yet available."
+    - file: "delfin/calculators.py"
+      match: "Molpro ASE calculator requires the molpro-python interface."
+    - file: "delfin/calculators.py"
+      match: "OpenMM ASE calculator requires setup via openmmml."
+    - file: "delfin/calculators.py"
+      match: "def create_calculator(backend: str, **kwargs) -> Calculator:"
+
+- id: calculators.ml-potential-weights
+  status: built
+  used_in: [README.md]
+  text: |-
+    Of the 8 ML potentials, six ship usable pre-trained weights; **SchNetPack and NequIP need a trained model of your own** (`model_path`).
+  evidence:
+    - file: "delfin/calculators.py"
+      match: "\"alignn\":     lambda **kw: _create_mlp(\"alignn\", **kw),"
+    - file: "delfin/mlp_tools/registry.py"
+      match: "SchNetPack; requires a trained model (model_path kwarg)."
+    - file: "delfin/mlp_tools/registry.py"
+      match: "NequIP; requires a deployed model (model_path kwarg)."
+
+- id: reports.end-of-run
+  status: built
+  used_in: [README.md]
+  text: |-
+    The DOCX and JSON reports are written at the end of every main run; a failure there is logged as a warning and does not fail the run.
+  evidence:
+    - file: "delfin/cli.py"
+      match: "logger.warning(\"Failed to generate DELFIN_Data.json: %s\", exc, exc_info=True)"
+    - file: "delfin/cli.py"
+      match: "logger.warning(\"Failed to generate DELFIN.docx: %s\", exc, exc_info=True)"
+
+- id: agent.model-without-tools-refused
+  status: built
+  used_in: [README.md]
+  text: |-
+    A model that cannot call tools is not offered any: the dashboard names the problem when the session starts and suggests tool-capable models, and the session runs as plain chat, because every non-trivial action is a tool call.
+  evidence:
+    - test: "tests/test_model_capabilities.py::test_preflight_no_tool_support_blocks"
+    - file: "delfin/dashboard/tab_agent.py"
+      match: "_pf_ok, _pf_msg = _preflight(provider, model, _pf_base)"
+    - file: "delfin/agent/api_client.py"
+      match: "_caps is not None and not _caps.supports_tools)"
+
+- id: agent.weak-model-slim
+  status: built
+  used_in: [README.md]
+  text: |-
+    Weak or small models automatically get a slimmer prompt and a reduced tool surface.
+  evidence:
+    - test: "tests/test_weak_model_support.py::test_compact_prompt_shrinks_solo_for_weak_model"
+    - test: "tests/test_weak_model_sandbox.py::test_weak_model_core_tools_set_has_only_essentials"
+    - file: "delfin/agent/api_client.py"
+      match: "if t.get(\"function\", {}).get(\"name\") in _WEAK_MODEL_CORE_TOOLS"
+
+- id: agent.project-instructions
+  status: built
+  used_in: [README.md]
+  text: |-
+    a `DELFIN.md` or `AGENTS.md` in the project is loaded automatically.
+  evidence:
+    - file: "delfin/agent/project_memory.py"
+      match: "_RECOGNISED_NAMES = (\"DELFIN.MD\", \"DELFIN.md\", \"AGENTS.md\")"
+    - test: "tests/test_project_instructions_reach_every_entry_path.py::test_the_terminal_turn_carries_all_three_once"
+
+- id: licence.texts-in-every-wheel
+  status: built
+  used_in: [README.md]
+  text: |-
+    Both files are also inside every wheel (`*.dist-info/licenses/`) and sdist.
+  evidence:
+    - file: "pyproject.toml"
+      match: "license-files = [\"LICENSE\", \"COPYING\", \"COPYING.LESSER\""
+    - test: "tests/test_a_release_ships_no_third_party_binary.py::test_a_missing_licence_file_is_named"
+
+- id: site.every-tool-call-gated
+  status: built
+  used_in: [website/index.html]
+  text: |-
+    Every tool call the agent makes passes a permission gate before it runs.
+  evidence:
+    - test: "tests/test_every_tool_call_reaches_the_gate_before_it_runs.py::test_each_route_either_runs_the_call_or_refuses_for_its_stated_reason"
+    - test: "tests/test_every_tool_call_reaches_the_gate_before_it_runs.py::test_every_registered_tool_reaches_an_executor_from_the_entry"
+
+- id: site.agent-is-optional
+  status: built
+  used_in: [website/index.html]
+  text: |-
+    The agent is optional: every workflow runs from the CLI, the dashboard or Python (<code>delfin.api.run</code>).
+  evidence:
+    - file: "delfin/api.py"
+      match: "def run("
+    - file: "pyproject.toml"
+      match: "delfin = \"delfin.main:main\""
+    - file: "pyproject.toml"
+      match: "delfin-voila = \"delfin.cli_voila:main\""
+
+- id: manual.model-without-tools-refused
+  status: built
+  used_in: [docs/USER_MANUAL.md]
+  text: |-
+    **A model that cannot call tools gets none.** Every non-trivial action is a tool call, so such a model can only talk: the dashboard says so when the session starts and suggests tool-capable models, and the session runs as plain chat. Small models automatically get a shorter prompt and a reduced tool surface.
+  evidence:
+    - test: "tests/test_model_capabilities.py::test_preflight_no_tool_support_blocks"
+    - file: "delfin/dashboard/tab_agent.py"
+      match: "_pf_ok, _pf_msg = _preflight(provider, model, _pf_base)"
+    - file: "delfin/agent/api_client.py"
+      match: "_caps is not None and not _caps.supports_tools)"
+    - test: "tests/test_weak_model_support.py::test_compact_prompt_shrinks_solo_for_weak_model"
+    - test: "tests/test_weak_model_sandbox.py::test_weak_model_core_tools_set_has_only_essentials"
+
+- id: manual.shell-gate-first
+  status: built
+  used_in: [docs/USER_MANUAL.md]
+  text: |-
+    Every command first passes the permission gate (deny patterns, protected paths, the approval and egress checks).
+  evidence:
+    - test: "tests/test_one_shell_gate_for_every_entry_point.py::test_both_entry_points_give_one_verdict"
+
+- id: manual.project-instructions
+  status: built
+  used_in: [docs/USER_MANUAL.md]
+  text: |-
+    Project instructions | `DELFIN.md` or `AGENTS.md` in the project | Loaded automatically
+  evidence:
+    - file: "delfin/agent/project_memory.py"
+      match: "_RECOGNISED_NAMES = (\"DELFIN.MD\", \"DELFIN.md\", \"AGENTS.md\")"
+    - test: "tests/test_project_instructions_reach_every_entry_path.py::test_the_terminal_turn_carries_all_three_once"

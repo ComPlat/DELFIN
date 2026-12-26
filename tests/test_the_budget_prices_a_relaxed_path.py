@@ -3630,6 +3630,7 @@ def test_the_gap_is_read_in_both_the_hands_xtb_writes_it_in():
     assert not gfn._GAP_RE.findall('| TOTAL ENERGY -5.070325081194 Eh |')
 
 
+@pytest.mark.real_qm_tools_root  # the host's g-xTB build, as the skip saw it
 @pytest.mark.skipif(gfn.find_gxtb() is None, reason="g-xTB not installed")
 def test_the_gap_comes_back_under_g_xtb_as_well_as_under_gfn2():
     """Driven rather than read: the same ethane through both binaries.

@@ -179,6 +179,16 @@ def test_each_pattern_grows_linearly_on_the_shapes_that_stress_it(index):
                 f"deny pattern[{index}] {pattern[:60]!r}")
 
 
+#: The repetition counts the compiled alternations are compared over. Four
+#: times the last, so a linear answer costs about four times more at each
+#: step, and the largest is 256000 repetitions (up to a megabyte of line):
+#: long enough that a pattern backtracking on the line's length costs seconds
+#: there while the linear ones cost tenths of a second -- above the
+#: sub-millisecond regime in which a loaded scheduler floored the old ratio
+#: test (x9.3 on a genuine 0.3 ms -> 3 ms reading).
+_SLOPE_LENGTHS = (16000, 64000, 256000)
+
+
 @pytest.mark.parametrize("name", ["_LEAVING_BASH", "_BYPASS_HIGH_RISK_BASH"])
 def test_the_compiled_alternations_grow_linearly(name):
     """``matches_bash_deny`` is not the only regex the gate searches.
@@ -187,12 +197,122 @@ def test_the_compiled_alternations_grow_linearly(name):
     ``_BYPASS_HIGH_RISK_BASH`` whether it needs a second look; both are
     asked about the same line, so measuring only the tuple measures part of
     the tier and calls it the whole.
+
+    The measure is the log-log exponent over three lengths with the best of
+    :data:`C.BEST_REPEATS` runs at each, not one ratio of two sub-millisecond
+    readings: the ratio flaked on a shared runner with ``x9.3`` for a 4x
+    longer line.  A linear pattern has exponent ~1; the bound is
+    :data:`C.LINEAR_SLOPE_MAX`.
     """
     compiled = {"_LEAVING_BASH": _LEAVING_BASH,
                 "_BYPASS_HIGH_RISK_BASH": _BYPASS_HIGH_RISK_BASH}[name]
     for make in _STRESS_SHAPES:
-        n = C.measurable_length(compiled.search, make) or C.MEASURABLE_LENGTHS[0]
-        _growth(compiled.search, make(n // 4), make(n), name)
+        texts = [make(n) for n in _SLOPE_LENGTHS]
+        try:
+            slope, points = C.growth_slope(compiled.search, texts)
+        except C.PatternHangs as exc:
+            pytest.fail(f"{name}: {exc} -- a pattern that does not return has "
+                        f"no growth to compare ({texts[-1][:50]!r})")
+        if slope is None:
+            # Below the floor at every measured length: this shape does not
+            # read the line in a way the instrument can see (the same
+            # "not measurable" answer the ratio gives).
+            continue
+        assert slope < C.LINEAR_SLOPE_MAX, (
+            f"{name}: cost grew as length^{slope:.2f} over {_SLOPE_LENGTHS} "
+            f"repetitions ({[round(t, 4) for _n, t in points]}) on "
+            f"{texts[0][:50]!r}")
+
+
+# ---------------------------------------------------------------------------
+# The slope instrument itself
+# ---------------------------------------------------------------------------
+
+def test_best_seconds_keeps_the_cheapest_run():
+    """A loaded host only ADDS time, so the cheapest run is the cost."""
+    from unittest import mock
+
+    deltas = [0.5, 0.1, 0.3]
+    readings = []
+    for index, delta in enumerate(deltas):
+        base = 1000.0 + index * 10.0
+        readings.extend([base, base + delta])
+    pending = iter(readings)
+    with mock.patch.object(time, "process_time", lambda: next(pending)):
+        got = C.best_seconds(lambda text: None, "x")
+    assert got == pytest.approx(0.1), (
+        f"best_seconds returned {got:.3f}s from runs 0.5, 0.1, 0.3: the "
+        "cheapest run is the measurement")
+
+
+def test_best_seconds_takes_best_repeats_runs():
+    """The repeat count is BEST_REPEATS by default, and the argument wins."""
+    from unittest import mock
+
+    calls = []
+
+    def clock():
+        calls.append(len(calls))
+        return float(len(calls)) * 0.01
+
+    with mock.patch.object(time, "process_time", clock):
+        C.best_seconds(lambda text: None, "x")
+    assert len(calls) == 2 * C.BEST_REPEATS, (
+        f"best_seconds read the clock {len(calls)} times for "
+        f"{C.BEST_REPEATS} runs: each run is a before/after pair")
+
+    calls.clear()
+    with mock.patch.object(time, "process_time", clock):
+        C.best_seconds(lambda text: None, "x", repeats=7)
+    assert len(calls) == 14, f"repeats=7 read the clock {len(calls)} times"
+
+
+def test_growth_slope_refuses_fewer_than_three_lengths(monkeypatch):
+    """Two points cannot measure a slope: the answer is None, not a guess."""
+    monkeypatch.setattr(C, "best_seconds", lambda fn, text: len(text) * 1e-4)
+    slope, points = C.growth_slope(str.upper, ["a" * 4000, "a" * 16000])
+    assert slope is None, f"a two-point fit reported slope {slope}"
+
+
+def test_growth_slope_reads_a_linear_cost_as_one(monkeypatch):
+    """A cost proportional to the line length is exponent 1."""
+    monkeypatch.setattr(C, "best_seconds", lambda fn, text: len(text) * 1e-4)
+    slope, points = C.growth_slope(str.upper, ["a" * 4000, "a" * 16000, "a" * 64000])
+    assert slope == pytest.approx(1.0, abs=1e-6), (
+        f"a cost of 1e-4 s per character read as exponent {slope}")
+    assert len(points) == 3
+
+
+def test_growth_slope_ignores_costs_below_the_floor(monkeypatch):
+    """Below the floor the reading is the clock, not the pattern: None."""
+    monkeypatch.setattr(C, "best_seconds", lambda fn, text: 1e-6)
+    slope, points = C.growth_slope(str.upper, ["a" * 4000, "a" * 16000, "a" * 64000])
+    assert slope is None, f"a below-floor reading reported slope {slope}"
+
+
+def test_growth_slope_convicts_a_catastrophic_pattern():
+    """The slope instrument convicts a pattern that really backtracks.
+
+    ``(a|aa)+$`` is catastrophic backtracking on ``a``*n + ``b``: its cost
+    grows by the golden ratio per character, so the exponent over three
+    lengths is far above the linear bound. The largest length is grown until
+    the best of three runs costs >= 100 ms on THIS host: a fixed n=28 cost
+    82 ms on a fast runner and failed the length guard, not the instrument.
+    Without this, "the alternations passed" and "the slope instrument cannot
+    fail" read the same.
+    """
+    rx = re.compile(r"(a|aa)+$")
+    n = 24
+    while n < 40 and C.best_seconds(rx.search, "a" * n + "b") < 0.1:
+        n += 1
+    texts = ["a" * k + "b" for k in (n - 4, n - 2, n)]
+    slope, points = C.growth_slope(rx.search, texts)
+    assert points[-1][1] >= 0.1, (
+        f"the catastrophic reference cost only {points[-1][1] * 1e3:.1f} ms "
+        f"at n={n}; the largest length is too short to prove anything")
+    assert slope is not None and slope >= C.LINEAR_SLOPE_MAX, (
+        f"the slope instrument did not convict (a|aa)+$: slope {slope} over "
+        f"{[round(t, 4) for _n, t in points]}")
 
 
 # ---------------------------------------------------------------------------

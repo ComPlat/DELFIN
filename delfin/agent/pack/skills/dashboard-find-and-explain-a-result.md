@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Find and explain a result in the dashboard
 > From "where is X / what did it give" to a grounded answer with provenance.

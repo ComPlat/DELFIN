@@ -108,9 +108,17 @@ def _read(out_path: Path, limit: int = 2_000_000) -> str:
 
 def _job_kind(content: str) -> set[str]:
     """Detect what the calculation intended, from ORCA's own echo."""
+    from delfin.orca_read import _GEOMETRY_FAILED_PATTERNS
+
     low = content.lower()
     kinds: set[str] = set()
     if "geometry optimization cycle" in low or "*** optimization run ***" in low:
+        kinds.add("opt")
+    # The optimiser's own negative verdicts are proof of an optimisation
+    # too: a run stopped at the cycle limit prints the manual's warning
+    # (6.1.1, 4.1.12) and nothing else when its tail cut the cycle
+    # headers off. One pattern list, delfin.orca_read's — no second copy.
+    elif any(p.lower() in low for p in _GEOMETRY_FAILED_PATTERNS):
         kinds.add("opt")
     if "vibrational frequencies" in low:
         kinds.add("freq")

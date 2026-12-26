@@ -189,11 +189,17 @@ def test_watch_report_running_daemon_and_watched_count(tmp_path, monkeypatch):
     (tmp_path / "s.json").write_text(json.dumps(
         {"agent": {"job_monitor": {"enabled": True}}}), encoding="utf-8")
     me = __import__("os").getpid()
-    (tmp_path / "pid").write_text(str(me), encoding="utf-8")
+    from delfin.agent import job_monitor as jm
+    # The lock as the daemon writes it (pid + start + host): a bare pid of
+    # a process that is not a daemon no longer reads as a running daemon.
+    assert jm.acquire_pid_lock(tmp_path / "pid") is True
     (tmp_path / "w.json").write_text(json.dumps(
         {"jobs": {"1": {}, "2": {}}}), encoding="utf-8")
-    text = cli_jobs.watch_report(pid_path=tmp_path / "pid",
-                                 watched_path=tmp_path / "w.json")
+    try:
+        text = cli_jobs.watch_report(pid_path=tmp_path / "pid",
+                                     watched_path=tmp_path / "w.json")
+    finally:
+        jm.release_pid_lock(tmp_path / "pid")
     assert "running" in text and str(me) in text
     assert "2" in text
 

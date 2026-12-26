@@ -547,6 +547,33 @@ def discover_tool_installations(name: str) -> list[ResolvedTool]:
     return results
 
 
+def where_tool_is_looked_for(name: str) -> list[str]:
+    """The places ``resolve_tool`` tries for *name*, in its order.
+
+    Read from the same ToolSpec ``_iter_tool_candidates`` walks, so a
+    "not found" can name what was searched instead of only saying it was
+    not there.  Places, not results: nothing is probed.
+    """
+    canonical = canonical_tool_name(name)
+    spec = _SPEC_BY_CANONICAL.get(canonical, _generic_tool_spec(canonical))
+    targets = spec.which_targets or (spec.name,)
+    qm_bins = [str(d) for d in iter_qm_tools_bin_dirs()]
+    places: list[str] = []
+    if spec.prefer_qm_tools:
+        places += qm_bins
+    places += ["$" + binary_env_var_name(spec.name)] + ["$" + k for k in spec.env_vars]
+    places.append(str(Path(sys.executable).resolve().parent))
+    places.append("PATH (" + ", ".join(targets) + ")")
+    if spec.locator_command:
+        places.append(spec.locator_command)
+    places += list(spec.system_dirs)
+    if spec.module_patterns:
+        places.append("modules " + ", ".join(spec.module_patterns))
+    if not spec.prefer_qm_tools:
+        places += qm_bins
+    return places
+
+
 def is_orca_dir(path: str | Path) -> bool:
     """An ORCA directory: ``orca`` and one of its companion programs.
 
@@ -648,6 +675,48 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
     return ""
 
 
+def _orca_binary(orca: str | Path | None) -> Optional[str]:
+    """The ORCA binary: *orca* (a binary or its directory), else the one
+    :func:`run_orca <delfin.orca.find_orca_executable>` runs."""
+    if orca is None:
+        return find_tool_executable("orca")
+    path = Path(orca)
+    return str(path / "orca") if path.is_dir() else str(path)
+
+
+def orca_version_output(orca: str | Path | None = None, *,
+                        timeout: float = 20.0) -> Optional[str]:
+    """What ``orca -v`` prints (stdout and stderr), ``None`` when there is
+    no ORCA or it cannot be started.
+
+    ``orca -v`` prints the program header ("Program Version 6.1.1") and
+    starts no calculation (measured on ORCA 6.1.1 and 7.0.0: 0.1 s).
+    Input: an ORCA binary or its directory; default the ORCA DELFIN runs
+    (``find_tool_executable("orca")``). Not cached: a long-running process
+    sees an ORCA installed or upgraded under it. *timeout* in seconds.
+    """
+    binary = _orca_binary(orca)
+    if not binary:
+        return None
+    try:
+        proc = subprocess.run([binary, "-v"], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL,
+                              errors="replace", check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (proc.stdout or "") + (proc.stderr or "")
+
+
+def orca_version(orca: str | Path | None = None) -> Optional[tuple]:
+    """The version of an ORCA, e.g. ``(6, 1, 1)``; ``None`` when there is
+    no ORCA or it does not say. Input as :func:`orca_version_output`."""
+    import re
+
+    text = orca_version_output(orca)
+    m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
 def check_tools(names: Optional[Sequence[str]] = None) -> list[tuple[str, Optional[ResolvedTool]]]:
     selected = list(names) if names else supported_qm_tools()
     results: list[tuple[str, Optional[ResolvedTool]]] = []
@@ -682,9 +751,9 @@ def _prepare_tool_environment(extra_env: Optional[Mapping[str, str]] = None) -> 
             if path.is_dir()]
     if not bins:
         bins = [str(root / "bin")]
-    current_path = env.get("PATH", "")
-    joined = os.pathsep.join(bins)
-    env["PATH"] = joined if not current_path else f"{joined}{os.pathsep}{current_path}"
+    from delfin.common.paths import search_path
+
+    env["PATH"] = search_path(*bins, inherited=env.get("PATH"))
     share_xtb4stda = root / "share" / "xtb4stda"
     if share_xtb4stda.exists():
         env.setdefault("XTB4STDAHOME", _resolve_xtb4stda_home(root))

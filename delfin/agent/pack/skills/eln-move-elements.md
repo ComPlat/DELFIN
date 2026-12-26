@@ -1,7 +1,7 @@
 ---
 name: eln-move-elements
 description: Put Chemotion ELN elements into another collection or move them between collections -- filed for the person's approval; sharing with other people stays the person's own action in the notebook.
-domains: code
+domains: chemistry
 ---
 # ELN: elements between collections
 > Put samples, reactions or research plans into a collection, or move them, through the approval-gated path. Sharing is not possible from here.
@@ -35,6 +35,7 @@ takes it out of the old one. Neither copies nor deletes the element.
 
 ## What has no route
 
-- Sharing or syncing a collection with other people, creating a collection
-  and deleting an element have no route here. The person does those in the
-  notebook; say so and name the collection or element you verified.
+- Sharing or syncing a collection with other people and deleting an element
+  have no route here. The person does those in the notebook; say so and name
+  the collection or element you verified. A new, empty collection is filed
+  with `action: create_collection`.

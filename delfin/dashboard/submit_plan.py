@@ -89,11 +89,12 @@ def read_toggles(control_text: str) -> Dict[str, str]:
     the *builder* it stands for (NORMAL is CONVERT), so a legal CONTROL value
     reaches the right option instead of a value the dropdown must reject.
     ``SELECTION_TOP_K`` stays raw — the sentence names the count the text
-    holds. On the shipped head (NEW_TEMPLATE_READY=False) the template carries
-    no PRESET/SELECTION keys at all, so the selection toggle starts
-    custom-and-willing: a first write appends the keys via
-    ``set_control_value``, and the byte-identical default is the row not
-    writing on show.
+    holds. The shipped head (define.TEMPLATE, the new one since 23.12.2026)
+    writes PRESET=STANDARD, so the selection toggle starts on STANDARD. The
+    old head (define.OLD_TEMPLATE) carries no PRESET/SELECTION keys at all,
+    so there the selection toggle starts custom-and-willing: a first write
+    appends the keys via ``set_control_value``, and the byte-identical
+    default is the row not writing on show.
     """
     text = str(control_text or "")
     build = value_of(text, "smiles_converter")
@@ -177,7 +178,7 @@ def plan_sentence(toggles: Dict[str, str]) -> str:
     e.g. "Builds with AUTO, keeps the best frames by WEDDELL (STANDARD),
     refines the top isomer with GOAT, then runs the calculation of step 3."
     A toggle on 'custom' never claims a choice the text does not hold: the
-    untouched CONTROL runs no funnel, so the sentence says the frames are
+    untouched old-head CONTROL runs no funnel, so the sentence says the frames are
     chosen as the CONTROL holds it instead of naming a preset.
     """
     build = toggles.get("build", "custom")

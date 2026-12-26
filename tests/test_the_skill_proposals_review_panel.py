@@ -1,7 +1,7 @@
 """The dashboard's "Skill proposals" review panel.
 
 Package 6, phase 4. A self-written skill is only ever a PROPOSAL (the
-learning wave's one non-negotiable difference to Hermes): invisible to
+learning wave's one non-negotiable rule): invisible to
 discovery until a human accepts it. The panel is where that human
 looks — and it has to show everything the decision needs:
 

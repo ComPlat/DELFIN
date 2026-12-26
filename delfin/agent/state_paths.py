@@ -32,6 +32,7 @@ on one directory does not stop the next.
 
 from __future__ import annotations
 
+import errno
 import os
 import time
 from pathlib import Path
@@ -131,21 +132,59 @@ def _chmod(path: Path, mode: int) -> bool:
     return True
 
 
-def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
-    """Create ``path`` (with parents) and make it owner-only.
+def ensure_dir_strict(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` (with parents) and make it owner-only, or raise.
 
     The ``chmod`` is unconditional rather than creation-only: every one of
     these directories already exists on installed machines, created by a
     bare ``mkdir`` under the process umask, so a mode applied only to fresh
-    directories would fix nothing where it matters.  Never raises.
+    directories would fix nothing where it matters.  The ``OSError`` from a
+    refused creation propagates so a caller whose contract is to report a
+    directory it could not make (``trash_paths.make``,
+    ``kept_agent_sessions._write``) keeps that contract.
+
+    Strict also means the result is checked, not assumed: when the
+    directory is not owned by this user, or still grants a bit ``mode``
+    does not (a chmod the filesystem or another owner refused), it raises
+    ``PermissionError``. A caller that is about to move originals into the
+    directory must not do so into one others can read. A filesystem that
+    refuses chmod on a directory that is ALREADY owner-only passes.
+    :func:`ensure_dir` is the never-raising wrapper.
+    """
+    p = Path(path)
+    _make_dir(p, mode)
+    st = os.stat(p)
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and st.st_uid != geteuid():
+        raise PermissionError(
+            errno.EPERM, "directory is owned by another user", str(p))
+    if st.st_mode & 0o777 & ~mode:
+        raise PermissionError(
+            errno.EPERM, f"directory stays {oct(st.st_mode & 0o777)}, wider "
+            f"than {oct(mode)} (chmod refused)", str(p))
+    return p
+
+
+def _make_dir(p: Path, mode: int) -> None:
+    """mkdir (OSError propagates), chmod and root tightening, best effort."""
+    p.mkdir(parents=True, exist_ok=True, mode=mode)
+    _chmod(p, mode)
+    _tighten_state_root_above(p)
+
+
+def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` owner-only; on a refused creation, return anyway.
+
+    Tightening must never break the thing it protects, so a recorder that
+    only needs its file written steps over a directory it cannot make.  A
+    caller that has to tell a refusal from a success uses
+    :func:`ensure_dir_strict` and catches what it raises.
     """
     p = Path(path)
     try:
-        p.mkdir(parents=True, exist_ok=True, mode=mode)
+        _make_dir(p, mode)
     except OSError:
-        return p
-    _chmod(p, mode)
-    _tighten_state_root_above(p)
+        pass
     return p
 
 
@@ -1092,6 +1131,18 @@ USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = (
     # fixture index made four search tests answer from the previous test's
     # documents rather than the ones it installed (measured 2026-12-08).
     ("delfin.agent.search_sources", "_index_cache_dir", "cache/manual_index"),
+    # The three stores of the knowledge share and the swarm run, all spelled
+    # ``Path.home() / ".delfin"`` themselves on the base, so neither
+    # ``DELFIN_STATE`` nor this table could move them: a run pointed at its
+    # own state root still queued a share's record into the real home, cached
+    # a fixture repository's visibility there (which decides the public rules
+    # for that path from then on), and wrote a fixture run's findings beside
+    # the user's own. Measured on the base with ``DELFIN_STATE`` set: all
+    # three landed in the real home.
+    ("delfin.agent.knowledge_share", "queue_dir", "knowledge/queue"),
+    ("delfin.agent.repo_visibility", "_cache_path",
+     "knowledge/visibility.json"),
+    ("delfin.agent.swarm_memory", "_root", "swarm"),
 )
 
 #: Constants that point into the user's real ``~/.delfin`` DELIBERATELY:
@@ -1281,7 +1332,7 @@ def scratch_state_from_environment(
 __all__ = [
     "DIR_MODE", "FILE_MODE",
     "DEFAULT_RETENTION_DAYS", "DEFAULT_SESSION_RETENTION_DAYS",
-    "StateDir", "ensure_dir", "secure_file", "write_text", "write_text_atomic", "open_append",
+    "StateDir", "ensure_dir", "ensure_dir_strict", "secure_file", "write_text", "write_text_atomic", "open_append",
     "repair_tree", "prune_old", "state_dirs", "run_startup_maintenance",
     "reset_maintenance_flag",
     "USER_STATE_SINKS", "USER_STATE_RESOLVERS", "USER_STATE_REAL_HOME",

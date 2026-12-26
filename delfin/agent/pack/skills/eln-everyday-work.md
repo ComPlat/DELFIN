@@ -1,7 +1,7 @@
 ---
 name: eln-everyday-work
 description: Everyday Chemotion ELN work -- set up a reaction with amounts and equivalents, record what happened, add yields and analyses, write a research plan, correct an entry. Every change filed for the person's approval.
-domains: code
+domains: chemistry
 ---
 # ELN: everyday notebook work
 > Everything a chemist enters by hand, through `eln_change`: one call, one approval, one read back.

@@ -55,7 +55,6 @@ import datetime as _dt
 import json
 import os
 import re
-import threading
 import time
 import unicodedata
 import urllib.error
@@ -66,6 +65,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import source_apis, web_tools
+from ..common.pause_registry import PauseRegistry
 
 __all__ = [
     "SOURCES", "DEFAULT_SOURCES", "federated_search", "merge_records",
@@ -117,7 +117,18 @@ def contact_email() -> str:
 
 
 def _credential(name: str) -> str:
-    return web_tools._credential(name)
+    """The shared reader, as this module's own name for it.
+
+    Kept as a function rather than an alias so a test that replaces
+    ``scholarly_sources._credential`` still replaces every read below.
+
+    ``strip=True`` is not decoration: this module used to read through
+    ``web_tools._credential``, which trimmed the text before handing it on.
+    An untrimmed key reaches the ``Authorization`` header with a newline in
+    it, which the service answers 401 to -- a present key reported as broken.
+    """
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name, strip=True)
 
 
 # --- small helpers ---------------------------------------------------------------
@@ -668,8 +679,10 @@ def sort_records(records: list[dict], how: str = "relevance") -> list[dict]:
 
 _EXECUTOR = _cf.ThreadPoolExecutor(max_workers=8,
                                    thread_name_prefix="delfin-litsearch")
-_COOLDOWN: dict[str, float] = {}
-_COOLDOWN_LOCK = threading.Lock()
+#: After an HTTP 429 a source may not be asked again for _COOLDOWN_S seconds.
+#: The pause-until map is a PauseRegistry (one mechanism, one place) of its
+#: own: the Stack Exchange backoff's whole-API pause must not pause these.
+_COOLDOWN = PauseRegistry()
 
 
 def _one_line(exc: BaseException) -> str:
@@ -691,16 +704,13 @@ def _run_source(key: str, query: str, max_results: int,
     hit = source_apis._cached(ckey)
     if hit is not None:
         return copy.deepcopy(hit["records"])
-    with _COOLDOWN_LOCK:
-        until = _COOLDOWN.get(key, 0.0)
-    if until > time.monotonic():
+    if _COOLDOWN.until(key) > time.monotonic():
         raise SourceError("rate limited (HTTP 429), paused for a minute")
     try:
         records = SOURCES[key].search(query, max_results, timeout_s)
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            with _COOLDOWN_LOCK:
-                _COOLDOWN[key] = time.monotonic() + _COOLDOWN_S
+            _COOLDOWN.pause_for(key, _COOLDOWN_S)
         raise SourceError(_one_line(exc)) from exc
     except SourceError:
         raise

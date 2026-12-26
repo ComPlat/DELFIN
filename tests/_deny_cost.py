@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import math
 from pathlib import Path
 import re
 import signal
@@ -46,6 +47,16 @@ REPO_ROOT = TESTS_DIR.parent
 #: whichever side got the luckier schedule. Five is the smallest odd count
 #: whose median one outlier cannot move.
 REPEATS = 5
+
+#: How many runs :func:`best_seconds` takes per length and keeps the cheapest
+#: of. Minimum of several, not one run: a scheduler that deschedules the
+#: process adds time and never subtracts it.
+BEST_REPEATS = 3
+
+#: The largest log-log slope a linear pattern may show: log(8.0)/log(4) = 1.5,
+#: the ratio bound expressed per length factor instead of per 4x jump. A
+#: quadratic answer is 2.0 and a backtracking one is far above it.
+LINEAR_SLOPE_MAX = 1.5
 
 #: How far the ratio may sit from linear before the growth is called real.
 #:
@@ -160,6 +171,67 @@ def fault(seconds: float = FAULT_S):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def best_seconds(fn: Callable[[str], object], text: str,
+                 repeats: int = None) -> float:
+    """The CPU seconds ``fn(text)`` spends, the BEST of ``repeats`` runs.
+
+    Why the minimum here and the median in :func:`cpu_seconds`: a loaded
+    host only ever ADDS time (it deschedules this measurement or runs another
+    process beside it), so the cheapest run is the pattern's own cost and the
+    spread of the rest is the load. That is the right estimator for a slope
+    over grow-long inputs, where a single noise-inflated point at the long end
+    dominates the fit and turns a linear pattern into a quadratic-looking one.
+    For a two-point RATIO of sub-millisecond costs the minimum is wrong -- it
+    picks whichever side the scheduler favoured, which is the ratio flake that
+    :func:`test_a_measured_sample_ignores_the_one_lucky_run` pins.
+
+    Raises :class:`PatternHangs` when a single run does not answer inside
+    :data:`FAULT_S`.
+    """
+    n = BEST_REPEATS if repeats is None else int(repeats)
+    best = float("inf")
+    for _ in range(max(1, n)):
+        with fault():
+            start = time.process_time()
+            fn(text)
+            best = min(best, time.process_time() - start)
+    return best
+
+
+def growth_slope(fn: Callable[[str], object],
+                 texts: Sequence[str]) -> tuple[float | None, list[tuple[int, float]]]:
+    """``(exponent, [(length, seconds), ...])`` for ``fn`` over 3+ lengths.
+
+    The cost of a linear pattern grows with the line (exponent 1); a
+    quadratic one grows with its square (2); a backtracking one grows far
+    faster still. The exponent is the least-squares slope of log(seconds)
+    against log(length), measured with :func:`best_seconds` at every length
+    so that a busy host cannot bend the fit upward at its expensive end.
+
+    Points whose cost is below :data:`LINEAR_FLOOR_S` are not read as growth
+    -- a pattern that does not read the line costs the same at every length,
+    and its sub-microsecond readings are the clock, not the pattern. When
+    fewer than three points are above the floor the exponent is ``None``: the
+    pattern is not reading the line in a way this instrument can see, the same
+    "not measurable" answer a cost below the floor gives :func:`growth_ratio`.
+    A pattern that costs under the floor on a megabyte line cannot hide a
+    quadratic in its far end, which is where a quadratic is dear.
+    """
+    points: list[tuple[int, float]] = [(len(t), best_seconds(fn, t)) for t in texts]
+    measured = [(n, t) for n, t in points if n > 0 and t >= LINEAR_FLOOR_S]
+    if len({n for n, _ in measured}) < 3:
+        return None, points
+    xs = [math.log(n) for n, _ in measured]
+    ys = [math.log(t) for _, t in measured]
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    denom = sum((x - mx) ** 2 for x in xs)
+    if denom <= 0.0:
+        return None, points
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
+    return slope, points
 
 
 def cpu_seconds(fn: Callable[[str], object], text: str) -> float:

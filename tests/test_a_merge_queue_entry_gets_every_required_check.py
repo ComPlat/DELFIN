@@ -148,5 +148,8 @@ def test_a_queue_entry_runs_the_window_tests(tmp_path):
 
 def test_the_binary_builds_stay_out_of_the_queue():
     binary = _load(WORKFLOWS / "tui.yml")["jobs"]["binary"]
+    # Out of the queue; on a pull request only for a batch/* head (the tier
+    # term, evaluated per event in test_a_superseded_or_draft_run_takes_no_runner).
     assert binary["if"].replace(" ", "") == \
-        "${{github.event_name!='merge_group'}}"
+        "${{github.event_name!='merge_group'&&(github.event_name!='pull_request'" \
+        "||startsWith(github.head_ref,'batch/'))}}"
