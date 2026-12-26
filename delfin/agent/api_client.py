@@ -65,6 +65,7 @@ from .shell_sandbox import (  # noqa: F401
     _session_doors,
     _guard_without_cage,
     _landlock_argv,
+    _tmp_binds_for_the_helper,
     _refusal_argv,
     _announce_isolation_via_landlock,
     _PROCESS_CAGE_ENV,
@@ -32780,11 +32781,7 @@ def _bash_isolation_argv(
             # The helper and its interpreter must be visible inside: a
             # checkout or an environment under /tmp is behind the fresh
             # tmpfs, and a helper that cannot start refuses nothing.
-            for needed in {str(Path(_ll.__file__).resolve().parent),
-                           str(Path(sys.executable).resolve().parent.parent),
-                           str(Path(sys.prefix).resolve())}:
-                if needed.startswith("/tmp/") or needed == "/tmp":
-                    args += ["--ro-bind", needed, needed]
+            args += _shell_sandbox._tmp_binds_for_the_helper(_ll.__file__, _write_binds)
             if caged_unasked:
                 # Reads confined too (Landlock inside the namespace): the
                 # workspace roots and the paths a program needs, nothing

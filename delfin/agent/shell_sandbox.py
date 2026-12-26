@@ -421,6 +421,42 @@ def _guard_without_cage(argv: list[str]) -> list[str]:
         return argv
 
 
+def _tmp_binds_for_the_helper(helper_file, write_binds) -> list[str]:
+    """``--ro-bind`` options for what the bubblewrap shell cage
+    (``api_client._bash_isolation_argv``) needs under ``/tmp``, which it
+    replaces with a fresh tmpfs: the DELFIN package the
+    helper (``landlock_exec``) belongs to, this interpreter's prefix and
+    ``sys.prefix``. A path outside ``/tmp`` is visible through the ``/``
+    bind; one inside a writable root (``write_binds``) is visible through
+    that root's bind, and binding it again read-only would take the
+    write away from that part of the workspace.
+
+    The whole package (``<root>/delfin``), not the helper's directory
+    alone: a ``delfin-agent`` a command runs imports ``delfin`` from the
+    same tree, and with only ``delfin/agent`` bound ``delfin`` became a
+    namespace package holding that one directory -- every subcommand died
+    at ``import delfin.common`` (measured in a real run, whose code copy
+    lives under ``/tmp``). The package is code, bound read-only, and
+    nothing beside it in the checkout comes with it."""
+    def _under(p: str, root: str) -> bool:
+        root = root.rstrip("/") or "/"
+        return p == root or p.startswith(root + "/")
+
+    roots = []
+    for r in write_binds:
+        try:
+            roots.append(os.path.realpath(str(r)))
+        except (OSError, ValueError):
+            continue
+    out: list[str] = []
+    for needed in dict.fromkeys((str(Path(helper_file).resolve().parent.parent),
+                                 str(Path(sys.executable).resolve().parent.parent),
+                                 str(Path(sys.prefix).resolve()))):
+        if _under(needed, "/tmp") and not any(_under(needed, r) for r in roots):
+            out += ["--ro-bind", needed, needed]
+    return out
+
+
 def _refusal_argv(reason: str) -> list[str]:
     """A command that only says why the real one was not run."""
     return ["/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 126', "refused",
