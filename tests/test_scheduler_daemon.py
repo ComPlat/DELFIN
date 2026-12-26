@@ -7,6 +7,7 @@ the session store is redirected into tmp_path.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import threading
@@ -88,11 +89,16 @@ def test_pid_guard_blocks_second_instance(pid_path):
     D.release_pid_lock(pid_path)
 
 
-def test_stale_pid_lock_is_taken_over(pid_path, monkeypatch):
-    pid_path.write_text("99999")
-    monkeypatch.setattr(JM, "_pid_alive", lambda _pid: False)
+def test_stale_pid_lock_is_taken_over(pid_path):
+    # A certainly-dead pid (forked and reaped), judged for real — the old
+    # monkeypatch of JM._pid_alive is gone with the bare kill(pid,0) check.
+    pid = os.fork()
+    if pid == 0:                       # pragma: no cover - child
+        os._exit(0)
+    os.waitpid(pid, 0)
+    pid_path.write_text(str(pid))
     assert D.acquire_pid_lock(pid_path) is True
-    assert pid_path.read_text().strip() == str(os.getpid())
+    assert json.loads(pid_path.read_text())["pid"] == os.getpid()
     D.release_pid_lock(pid_path)
 
 

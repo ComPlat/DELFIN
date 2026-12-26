@@ -197,7 +197,7 @@ def check_orca() -> CheckResult:
 
 #: The OPI version every DELFIN installation carries (the ``orca`` extra
 #: pins the same; tests/test_opi_is_the_same_everywhere.py).
-OPI_VERSION = "2.0.0"
+OPI_VERSION = "3.0.0"
 
 
 def check_opi() -> CheckResult:
@@ -221,7 +221,7 @@ def check_opi() -> CheckResult:
     import sys
     from importlib import metadata
     hint = (f'{sys.executable} -m pip install "orca-pi=={OPI_VERSION}" '
-            '"numpy>=2.2.6,<2.3" "rdkit>=2025.3.2,<2026"')
+            '"numpy>=2.2.6,<2.3" "rdkit>=2025.3.2,!=2026.3.6,<2026.10"')
     if sys.version_info < (3, 12):
         hint += ("  (pip then reports that mendeleev declares numpy<2 below Python "
                  "3.12; expected: its data reads the same on numpy 2.2)")
