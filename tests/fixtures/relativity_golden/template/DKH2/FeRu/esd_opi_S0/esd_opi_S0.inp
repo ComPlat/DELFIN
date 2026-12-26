@@ -1,7 +1,7 @@
 !pbe0
 !rks
 !dkh
-!zora-def2-svp
+!dkh-def2-svp
 !d4
 !rijcosx
 !sarc/j
@@ -17,7 +17,7 @@ end
 end
 
 %basis
-    newgto Ru "sarc-zora-tzvp" end
+    newgto Ru "sarc-dkh-tzvp" end
 end
 
 * xyz 0 1
@@ -32,7 +32,7 @@ $new_job
 !pbe0
 !rks
 !dkh
-!zora-def2-svp
+!dkh-def2-svp
 !d4
 !rijcosx
 !sarc/j
@@ -55,7 +55,7 @@ end
 end
 
 %basis
-    newgto Ru "sarc-zora-tzvp" end
+    newgto Ru "sarc-dkh-tzvp" end
 end
 
 * xyzfile 0 1 S0.xyz

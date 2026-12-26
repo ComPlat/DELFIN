@@ -1,4 +1,4 @@
-! PBE0 X2C ZORA-def2-SVP D4 RIJCOSX SARC/J ESD(PHOSP) TightSCF
+! PBE0 X2C x2c-SVPall D4 RIJCOSX x2c/J ESD(PHOSP) TightSCF
 %base "T1_S0_PHOSP_iroot1"
 %tddft
   nroots 15
@@ -18,7 +18,7 @@ end
   TEMP            298.15
 END
 * xyz 0 1
-Gd   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Gd   0.000000   0.000000   0.000000   NewGTO "x2c-TZVPall" end
 Cl   2.500000   0.000000   0.000000
 Cl  -1.250000   2.165000   0.000000
 Cl  -1.250000  -2.165000   0.000000
@@ -28,7 +28,7 @@ Cl  -1.250000  -2.165000   0.000000
 
 $new_job
 
-! PBE0 X2C ZORA-def2-SVP D4 RIJCOSX SARC/J ESD(PHOSP) TightSCF
+! PBE0 X2C x2c-SVPall D4 RIJCOSX x2c/J ESD(PHOSP) TightSCF
 %base "T1_S0_PHOSP_iroot2"
 %tddft
   nroots 15
@@ -48,7 +48,7 @@ end
   TEMP            298.15
 END
 * xyz 0 1
-Gd   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Gd   0.000000   0.000000   0.000000   NewGTO "x2c-TZVPall" end
 Cl   2.500000   0.000000   0.000000
 Cl  -1.250000   2.165000   0.000000
 Cl  -1.250000  -2.165000   0.000000
@@ -58,7 +58,7 @@ Cl  -1.250000  -2.165000   0.000000
 
 $new_job
 
-! PBE0 X2C ZORA-def2-SVP D4 RIJCOSX SARC/J ESD(PHOSP) TightSCF
+! PBE0 X2C x2c-SVPall D4 RIJCOSX x2c/J ESD(PHOSP) TightSCF
 %base "T1_S0_PHOSP_iroot3"
 %tddft
   nroots 15
@@ -78,7 +78,7 @@ end
   TEMP            298.15
 END
 * xyz 0 1
-Gd   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Gd   0.000000   0.000000   0.000000   NewGTO "x2c-TZVPall" end
 Cl   2.500000   0.000000   0.000000
 Cl  -1.250000   2.165000   0.000000
 Cl  -1.250000  -2.165000   0.000000

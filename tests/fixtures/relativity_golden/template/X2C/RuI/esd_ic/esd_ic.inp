@@ -1,4 +1,4 @@
-! PBE0 X2C ZORA-def2-SVP D4 RIJCOSX SARC/J ESD(IC) TightSCF
+! PBE0 X2C x2c-SVPall D4 RIJCOSX x2c/J ESD(IC) TightSCF
 %base "S1_S0_IC"
 %tddft
   nroots 15
@@ -22,7 +22,7 @@ END
 %maxcore 1000
 
 * xyz 1 1
-Ru   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Ru   0.000000   0.000000   0.000000   NewGTO "x2c-TZVPall" end
 N    2.030000   0.000000   0.000000
 H    2.400000   0.470000   0.820000
 H    2.400000   0.470000  -0.820000

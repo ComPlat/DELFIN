@@ -1,4 +1,4 @@
-! PBE0 DKH def2-SVP D4 RIJCOSX SARC/J OPT FREQ PModel
+! PBE0 DKH DKH-def2-SVP D4 RIJCOSX SARC/J OPT FREQ PModel
 %maxcore 1000
 %pal nprocs 4 end
 %scf maxiter 125 end
@@ -6,7 +6,7 @@
   Temp 298.15
 end
 * xyz 0 8
-Gd   0.000000   0.000000   0.000000   NewGTO "def2-TZVP" end
+Gd   0.000000   0.000000   0.000000   NewGTO "SARC-DKH-TZVP" end
 Cl   2.500000   0.000000   0.000000
 Cl  -1.250000   2.165000   0.000000
 Cl  -1.250000  -2.165000   0.000000

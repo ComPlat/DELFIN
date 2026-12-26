@@ -1,10 +1,10 @@
-! PBE0 RKS X2C ZORA-def2-SVP D4 RIJCOSX SARC/J OPT FREQ
+! PBE0 RKS X2C x2c-SVPall D4 RIJCOSX x2c/J OPT FREQ
 %base "S0"
 %pal nprocs 4 end
 %maxcore 1000
 
 * xyz 0 1
-U    0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+U    0.000000   0.000000   0.000000   NewGTO "x2c-TZVPall" end
 F    2.000000   0.000000   0.000000
 F   -2.000000   0.000000   0.000000
 F    0.000000   2.000000   0.000000
@@ -14,7 +14,7 @@ F    0.000000   0.000000  -2.000000
 *
 
 $new_job
-! PBE0 RKS X2C ZORA-def2-SVP D4 RIJCOSX SARC/J
+! PBE0 RKS X2C x2c-SVPall D4 RIJCOSX x2c/J
 %base "S0_TDDFT"
 %pal nprocs 4 end
 %maxcore 1000
@@ -28,7 +28,7 @@ $new_job
 end
 
 %basis
-  NewGTO U "SARC-ZORA-TZVP" end
+  NewGTO U "x2c-TZVPall" end
 end
 
 * xyzfile 0 1 S0.xyz

@@ -1,11 +1,11 @@
-! PBE0 UKS DKH ZORA-def2-SVP D4 RIJCOSX SARC/J OPT numFREQ MOREAD
+! PBE0 UKS DKH DKH-def2-SVP D4 RIJCOSX SARC/J OPT numFREQ MOREAD
 %base "T1"
 %moinp "S0.gbw"
 %pal nprocs 4 end
 %maxcore 1000
 
 * xyz 0 3
-Gd   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Gd   0.000000   0.000000   0.000000   NewGTO "SARC-DKH-TZVP" end
 Cl   2.500000   0.000000   0.000000
 Cl  -1.250000   2.165000   0.000000
 Cl  -1.250000  -2.165000   0.000000
@@ -16,7 +16,7 @@ Cl  -1.250000  -2.165000   0.000000
 #==========================================
 
 $new_job
-! PBE0 RKS DKH ZORA-def2-SVP D4 RIJCOSX SARC/J
+! PBE0 RKS DKH DKH-def2-SVP D4 RIJCOSX SARC/J
 %base "T1_TDDFT"
 %pal nprocs 4 end
 %maxcore 1000
@@ -31,7 +31,7 @@ $new_job
 end
 
 %basis
-  NewGTO Gd "SARC-ZORA-TZVP" end
+  NewGTO Gd "SARC-DKH-TZVP" end
 end
 
 * xyzfile 0 1 T1.xyz

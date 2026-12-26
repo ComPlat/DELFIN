@@ -1,10 +1,10 @@
 !pbe0
 !rks
 !x2c
-!zora-def2-svp
+!x2c-svpall
 !d4
 !rijcosx
-!sarc/j
+!x2c/j
 !opt
 !freq
 %maxcore 1000
@@ -13,7 +13,7 @@
 end
 
 %basis
-    newgto Gd "sarc-zora-tzvp" end
+    newgto Gd "x2c-tzvpall" end
 end
 
 * xyz 0 1
@@ -26,10 +26,10 @@ $new_job
 !pbe0
 !rks
 !x2c
-!zora-def2-svp
+!x2c-svpall
 !d4
 !rijcosx
-!sarc/j
+!x2c/j
 %maxcore 1000
 %pal
     nprocs 4
@@ -45,7 +45,7 @@ end
 end
 
 %basis
-    newgto Gd "sarc-zora-tzvp" end
+    newgto Gd "x2c-tzvpall" end
 end
 
 * xyzfile 0 1 S0.xyz
