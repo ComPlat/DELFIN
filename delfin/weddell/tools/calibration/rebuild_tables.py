@@ -25,6 +25,8 @@ Tables and their generators (parameters = those of the shipped tables)
   _torsion_l1.tsv, _torsion_bands.tsv, _torsion_sigbands.tsv
                               tools/calibration/torsion_band_tables    whole corpus, min_n 200 (L1 pairs and bins)
   _cshm_bands.json            tools/calibration/cshm_bands            15 000 structures drawn with seed 0
+  _embedded_bands.json        crystaltables/generators/weddell_embedded build   whole corpus (read with
+                              WEDDELL_COD_RECAL; each table also the embedded slot cod_recal.<table>)
 
 Every output carries a provenance marker (``# source: <label>`` / ``"source"``)
 and ``GENERATED.tsv`` in the output folder lists the files with their sha256.
@@ -65,6 +67,7 @@ TABLES = (
     "pyramid_env_ceilings",
     "torsion_bands",
     "cshm_bands",
+    "embedded_bands",
 )
 
 FILES = {
@@ -80,6 +83,7 @@ FILES = {
     "bond_sig_bands": "_bond_sig_bands.py",
     "torsion_bands": "_torsion_bands.tsv",   # also writes _torsion_l1.tsv and _torsion_sigbands.tsv
     "cshm_bands": "_cshm_bands.json",
+    "embedded_bands": "_embedded_bands.json",
 }
 EXTRA_FILES = ("_torsion_l1.tsv", "_torsion_sigbands.tsv")   # written by the torsion_bands table
 
@@ -199,6 +203,14 @@ def build_table(table, a, label):
         from delfin.weddell.tools.calibration import cshm_bands as CB
         ids = _ids_for(table, a.corpus, a.ids_dir)
         CB.run(a.corpus, out, ids, DEFAULTS["cshm_n"], label)
+    elif table == "embedded_bands":
+        from delfin.crystaltables.generators import weddell_embedded as WE
+        argv = ["build", "--corpus", a.corpus, "--source", label, "--out", out, "--workers", str(a.workers)]
+        if a.ids_dir and os.path.isfile(os.path.join(a.ids_dir, table + ".ids")):
+            argv += ["--ids", os.path.join(a.ids_dir, table + ".ids")]
+        rc = WE.main(argv)
+        if rc:
+            raise SystemExit(f"[{table}] generator exited with {rc}")
     else:
         raise SystemExit(f"unknown table {table}")
     print(f"[{table}] done in {time.time() - t0:.0f} s -> {out}", flush=True)

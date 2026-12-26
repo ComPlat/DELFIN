@@ -621,7 +621,7 @@ _FAKE_OPI = {
     "Atom": lambda sym, coordinates, append_str: (sym, coordinates, append_str),
     "BlockBasis": lambda **fields: fields,
     "NewBasis": lambda element, basis: (element, basis),
-    "SimpleKeyword": str,
+    "make_keyword": str,   # delfin.opi_compat.make_keyword (OPI 3.0)
 }
 
 

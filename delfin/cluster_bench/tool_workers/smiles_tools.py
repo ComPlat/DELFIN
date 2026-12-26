@@ -520,7 +520,7 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
     import time
 
     wall = opts.get("wall_s")
-    deadline = time.time() + float(wall) if wall else None
+    deadline = opts.get("deadline") or (time.time() + float(wall) if wall else None)
     frames, per, n_iso, n_err = [], {}, 0, 0
     for idx, (label, setting) in enumerate(combos):
         out_path = os.path.join(work, "masm_shape%d.json" % idx)
@@ -902,7 +902,9 @@ def run_metallogen(spec, work, options=None):
     orca = os.path.abspath(orca)
     _mg_check_path("ORCA path", orca)
     _mg_check_path("working directory", os.path.abspath(work))
-    os.environ["PATH"] = os.path.dirname(orca) + os.pathsep + os.environ.get("PATH", "")
+    from delfin.common.paths import search_path
+
+    os.environ["PATH"] = search_path(os.path.dirname(orca), inherited=os.environ.get("PATH"))
     import random
 
     import numpy as np

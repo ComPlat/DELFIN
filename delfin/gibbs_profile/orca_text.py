@@ -97,6 +97,30 @@ def input_echo(text: str) -> str:
 #: A solvation keyword of the ``!`` line, with its solvent in parentheses.
 _SOLV = re.compile(r"\b(CPCM|SMD|COSMO)\(([^)]+)\)", re.IGNORECASE)
 
+#: Words the ORCA ``!`` line puts between method and basis that are not the
+#: basis: ``D3BJ``/``D4`` are dispersion corrections (manual 3.4.1), ZORA is
+#: the scalar-relativistic flag. A composite like ``B3LYP D3BJ def2-SVP``
+#: would otherwise report ``D3BJ`` as the basis, and two records at
+#: different bases would look like one basis to the mixed-level check.
+_NOT_A_BASIS = frozenset({
+    "D3", "D3BJ", "D3ZERO", "D3BJX", "D4", "D4BJ", "D3M", "D4M", "PC-D3",
+    "PC-D4", "NJCV", "GD3", "GD3BJ", "GP23", "MVD", "DFT-D3",
+    "RIJK", "RIJC", "JC/FIT", "GRID4",
+    "ZORA", "DKH", "DKH2", "DKH3", "SARC", "SARC-DKH", "SARC-ZORA", "EHR",
+    "DEFGRID1", "DEFGRID2", "DEFGRID3",
+})
+#: Job keywords with a digit, which the basis pattern below would take.
+_NUMBERED_KEYWORD = re.compile(r"^(?:PAL|GRID|FINALGRID|DEFGRID)\d+$",
+                               re.IGNORECASE)
+#: What a basis-set name looks like. Besides the digit-bearing families
+#: (def2-, cc-pVnZ, x2c-, Pople n-nnG, STO-nG) the digit-free Ahlrichs and
+#: MINI names count too: a ``! B3LYP SVP`` line read as "no basis" would
+#: make SVP and TZVP records look like one basis to the mixed-level check.
+_BASIS_LIKE = re.compile(
+    r"[A-Za-z]+\d|cc-p|cgth|def2|def6|\d-\d+|STO-|LANL|SARC|ANO|ma-\w|"
+    r"aug-\w|^pc\w*-\d|^EPR-|^IGLO-|^(?:def-)?(?:SVP?|TZVP{0,2}|QZVP{0,2}|"
+    r"DZP?)$|^MINI[XSM]?$", re.IGNORECASE)
+
 
 def level_of_theory(text: str) -> Tuple[str, str, str]:
     """``(method, basis, solvation)`` from the input echo.
@@ -115,7 +139,20 @@ def level_of_theory(text: str) -> Tuple[str, str, str]:
         return "", "", ""
     words = echo[1:].split()
     method = words[0] if words else ""
-    basis = words[1] if len(words) > 1 else ""
+    basis = ""
+    for word in words[1:]:
+        # The basis is the first word after the method that could be one:
+        # a dispersion correction, relativistic flag or solvent keyword in
+        # second position (``! B3LYP D3BJ def2-SVP``, ``! B3LYP ZORA
+        # def2-SVP D4``) must not be reported as the basis.
+        # An auxiliary set (``def2/J``, ``def2/JK``, ``cc-pVTZ/C``) is not
+        # the orbital basis, wherever it stands.
+        if (word.upper() in _NOT_A_BASIS or _SOLV.match(word)
+                or _NUMBERED_KEYWORD.match(word) or "/" in word):
+            continue
+        if _BASIS_LIKE.search(word):
+            basis = word
+            break
     match = _SOLV.search(echo)
     solvation = (f"{match.group(1).upper()}({match.group(2)})"
                  if match else "")

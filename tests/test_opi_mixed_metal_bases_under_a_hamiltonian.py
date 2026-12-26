@@ -170,7 +170,7 @@ def test_the_esd_opi_blocks_give_fe_and_ru_bases_they_have():
 
     fake_opi = {"BlockBasis": lambda **fields: fields,
                 "NewBasis": lambda element, basis: (element, basis),
-                "SimpleKeyword": str}
+                "make_keyword": str}
     blocks = _new_basis_block(fake_opi, ["Fe", "Ru"], "SARC-ZORA-TZVP", _mixzora_config())
     assert blocks == [{"newgto": ("Fe", "ZORA-def2-TZVP")}, {"newgto": ("Ru", "SARC-ZORA-TZVP")}]
 
