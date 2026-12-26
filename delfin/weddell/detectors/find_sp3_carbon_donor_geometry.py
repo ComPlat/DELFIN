@@ -95,11 +95,18 @@ _UNIV_LINEAR_DEG = 155.0   # heavy-donor (P/S/As/...) M-D-X collapse threshold; 
 # bent, so use a TIGHTER threshold (measured on a Mn-ethanol build: median M-O-C 151 vs ideal 109).  Calibrated
 # to stay 0/275 clean.
 _ON_LINEAR_DEG = 140.0
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_M_D_RATIO_MAX = _ct_table("find_sp3_carbon_donor_geometry._M_D_RATIO_MAX", _M_D_RATIO_MAX, generator=None, source="CSD-legacy", what="M-D weak-contact ratio gate")
+_ON_SP_RATIO = _ct_table("find_sp3_carbon_donor_geometry._ON_SP_RATIO", _ON_SP_RATIO, generator=None, source="CSD-legacy", what="O/N pass sp cutoff")
+_UNIV_LINEAR_DEG = _ct_table("find_sp3_carbon_donor_geometry._UNIV_LINEAR_DEG", _UNIV_LINEAR_DEG, generator=None, source="CSD-legacy", what="heavy-donor collapse threshold")
+_ON_LINEAR_DEG = _ct_table("find_sp3_carbon_donor_geometry._ON_LINEAR_DEG", _ON_LINEAR_DEG, generator=None, source="CSD-legacy", what="O/N tighter linear threshold")
 _COVR: Dict[str, float] = {
     "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Si": 1.11, "P": 1.07, "S": 1.05,
     "Cl": 1.02, "As": 1.19, "Se": 1.20, "Br": 1.20, "Ge": 1.20, "Sn": 1.39, "Sb": 1.39, "Te": 1.38,
     "I": 1.39,
 }
+_COVR = _ct_table("find_sp3_carbon_donor_geometry._COVR", _COVR, generator=None, source="CSD-legacy", what="covalent radii table")
 # Metal covalent radii (Cordero 2008) for the weak-contact ratio gate only; default 1.45 (mid-TM).
 _METAL_COVR: Dict[str, float] = {
     "Sc": 1.70, "Ti": 1.60, "V": 1.53, "Cr": 1.39, "Mn": 1.39, "Fe": 1.32, "Co": 1.26, "Ni": 1.24,

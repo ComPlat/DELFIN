@@ -12,8 +12,8 @@ those tests are about, so they read the pair.
 """
 
 from delfin.dashboard import ketcher_panel as _ketcher_panel
-from delfin.dashboard import molecule_viewer as _molecule_viewer
 from delfin.dashboard import structure_editor as _structure_editor
+from delfin.dashboard import structure_viewer_fullscreen as _fullscreen
 from delfin.dashboard import submit_batch as _submit_batch
 from delfin.dashboard import submit_frames as _submit_frames
 from delfin.dashboard import submit_fukui as _submit_fukui
@@ -44,5 +44,5 @@ SUBMIT_SOURCE = TAB_SOURCE + '\n' + EDITOR_SOURCE + '\n' + _read(_ketcher_panel)
 #: other three tabs, so a test about what fullscreen does had to know which tab
 #: it was asking about. It does not any more -- these are the answer for all of
 #: them, and a test that reads them is testing every tab at once.
-FULLSCREEN_CSS = _molecule_viewer.STRUCTURE_VIEWER_FULLSCREEN_CSS
-FULLSCREEN_JS = _molecule_viewer.STRUCTURE_VIEWER_FULLSCREEN_BOOTSTRAP_JS
+FULLSCREEN_CSS = _fullscreen.STRUCTURE_VIEWER_FULLSCREEN_CSS
+FULLSCREEN_JS = _fullscreen.STRUCTURE_VIEWER_FULLSCREEN_BOOTSTRAP_JS
