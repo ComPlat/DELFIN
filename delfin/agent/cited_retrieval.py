@@ -31,10 +31,19 @@ _PAGE_MARKER = re.compile(r"--- PAGE (\d+) ---")
 
 #: A citation marker an answer carries, in the locator shape cite() returns.
 #: ``«doc_id p.7»`` names page 7 of doc_id; ``«doc_id §sec_0»`` names a
-#: section; a bare ``«doc_id»`` cites the whole document. The marker is
-#: deliberately explicit so the audit can check it, and so the answering
-#: agent is never free to cite without a pointer a reader could follow.
-_CITE_MARKER = re.compile(r"«(?P<doc>[^«»]+?)\s*(?:p\.\s*(?P<page>\d+)|§\s*(?P<sec>[^\s«»]+))?»")
+#: section; a bare ``«doc_id»`` was accepted as a citation of the whole
+#: document. The marker is deliberately explicit so the audit can check it,
+#: and so the answering agent is never free to cite without a pointer a
+#: reader could follow.
+#:
+#: Finding F2 (x2-30): a bare marker must NOT count as a source -- naming an
+#: indexed document says nothing about where the claim is, and a wrong method
+#: claim passed the audit that way. ``_LOCATED_CITE_MARKER`` is the subset
+#: that carries a page or section locator; only those count as a source.
+_CITE_MARKER = re.compile(
+    r"«(?P<doc>[^«»]+?)\s*(?:p\.\s*(?P<page>\d+)|§\s*(?P<sec>[^\s«»]+))?»")
+_LOCATED_CITE_MARKER = re.compile(
+    r"«(?P<doc>[^«»]+?)\s*(?:p\.\s*(?P<page>\d+)|§\s*(?P<sec>[^\s«»]+))»")
 
 #: The phrase that marks a claim as remembered rather than sourced. A claim
 #: that carries it stays in the audit output as "recalled (no source)" -- it
@@ -266,6 +275,13 @@ def check_answer_citations(answer_text: str, *, corpus: dict) -> list[Claim]:
                     f"the document is absent. Point the claim at a document "
                     f"that exists, or mark it recalled (no source)."))
                 continue
+            if page is None and sec is None:
+                claims.append(Claim(
+                    "error", "claim-no-locator",
+                    f"Citation «{doc_id}» names a document but no place in "
+                    f"it: give a page (p.N) or a section (§sec), or mark the "
+                    f"claim as recalled (no source)."))
+                continue
             sections = doc.get("sections") or {}
             if page is not None:
                 target = int(page)
@@ -298,7 +314,9 @@ def check_answer_citations(answer_text: str, *, corpus: dict) -> list[Claim]:
         # 2. Unsourced claims: a method choice (or a claim carrying no
         #    citation) must be honestly marked or quoted.
         for sentence in re.split(r"(?<=[.;!\n])\s+", text):
-            has_citation = bool(_CITE_MARKER.search(sentence))
+            # A bare «doc» marker is not a source (step 1 already flagged it);
+            # only a marker naming a page or section makes a claim sourced.
+            has_citation = bool(_LOCATED_CITE_MARKER.search(sentence))
             has_recall = bool(_RECALL_PHRASE.search(sentence))
             if has_recall:
                 # Honestly marked as remembered: report the marker itself,
