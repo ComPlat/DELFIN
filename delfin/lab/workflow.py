@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import logging
+import operator
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -104,6 +105,13 @@ def _report_checkpoint_loss(run_id, exc, aside) -> None:
         "and kept -- a checkpoint (done steps, sample positions, approvals) "
         "is not reconstructable from the workflow document.",
         run_id, exc, aside)
+
+
+#: A wait step's comparison, one entry per ``cmp`` the judge admits
+#: (:data:`delfin.lab.plan.CMP_OPS`): a cmp the judge accepts but the runner
+#: cannot evaluate would wait until its timeout however the device reads.
+_CMP = {">=": operator.ge, "<=": operator.le, ">": operator.gt,
+        "<": operator.lt, "==": operator.eq, "!=": operator.ne}
 
 
 class Coordinator:
@@ -537,6 +545,11 @@ class Coordinator:
             client, d = self._client_for_device(st.get("device", ""))
             if client is None:
                 return {"ok": False, "reason": "unknown device"}
+            cmp_fn = _CMP.get(st.get("cmp", ">="))
+            if cmp_fn is None:
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait cmp {st.get('cmp')!r} is not one of "
+                        f"{', '.join(_CMP)}"}
             deadline = self.clock() + float(st.get("timeout_s", 600))
             while True:
                 res = client.call("read", actor, device=st["device"])
@@ -546,9 +559,7 @@ class Coordinator:
                     if st.get("unit") and r.get("unit"):
                         want = _units.convert(want, st["unit"], r["unit"])
                     v = float(r["value"])
-                    cmpop = st.get("cmp", ">=")
-                    if {">=": v >= want, "<=": v <= want, ">": v > want,
-                            "<": v < want}.get(cmpop, False):
+                    if cmp_fn(v, want):
                         return {"ok": True, "value": v, "unit": r.get("unit")}
                 if self.clock() >= deadline:
                     return {"ok": False, "code": "timeout", "reason":
