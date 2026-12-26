@@ -99,8 +99,16 @@ def test_a_non_coordinating_solvent_leaves_the_bare_ion(name):
     assert a.solvent_coordinating is False
     assert a.solv_complex_smiles == "[Cu+2]"
     assert (a.n_explicit_solvent, a.n_displaced, a.solvent_donor) == (0, 0, "none")
+    # User decision 2026-12-26: OCCUPIER computes a single atom as single
+    # points, so one bare ion is a reference that can be computed.
+    assert bare_ion_reference_blocker(a) is None
+
+
+def test_several_bare_ions_are_no_single_reference():
+    a = analyze_complex("Cl[Cu+]1Cl[Cu+]Cl1", "toluene", 6)
+    assert len(a.metals) == 2 and a.solvent_coordinating is False
     blocker = bare_ion_reference_blocker(a)
-    assert "non-coordinating" in blocker and "implicit solvation only" in blocker
+    assert "Several separate ions are no single reference species" in blocker
 
 
 def test_a_coordinating_solvent_has_no_blocker():

@@ -1405,6 +1405,9 @@ def build_stability_constant_plan(
             return False
 
     solv_dir = sc_dir / "solv_complex"
+    # n_explicit is the CONTROL value; a non-coordinating solvent has none.
+    reference_label = ("[M]" if _is_bare_ion_reference(analysis)
+                       else f"[M(Solv)_{n_explicit}]")
 
     def _work_solv_occupier(cores: int) -> None:
         local_config = dict(config)
@@ -1422,7 +1425,7 @@ def build_stability_constant_plan(
     jobs.append(WorkflowJob(
         job_id="sc_solv_occ",
         work=_work_solv_occupier,
-        description=f"SC: OCCUPIER for [M(Solv)_{n_explicit}]",
+        description=f"SC: OCCUPIER for {reference_label}",
         dependencies=set(),
         cores_min=max(1, min(total_cores, 2)),
         cores_optimal=max(2, min(total_cores, total_cores // 2)),
@@ -1444,7 +1447,7 @@ def build_stability_constant_plan(
     jobs.append(WorkflowJob(
         job_id="sc_solv_freq",
         work=_work_solv_freq,
-        description=f"SC: OPT+FREQ [M(Solv)_{n_explicit}]",
+        description=f"SC: OPT+FREQ {reference_label}",
         dependencies={"sc_solv_occ"},
         cores_min=max(1, min(total_cores, 2)),
         cores_optimal=total_cores,
@@ -1500,19 +1503,24 @@ def build_stability_constant_plan(
             cwd_lock=cwd_lock,
         )
 
-    jobs.append(WorkflowJob(
-        job_id="sc_solvent",
-        work=_work_solvent,
-        description=f"SC: OPT+FREQ solvent {analysis.solvent_name}",
-        dependencies=set(),
-        cores_min=1,
-        cores_optimal=max(2, total_cores // 4),
-        cores_max=total_cores,
-        working_dir=solvent_dir,
-        precomplete_check=lambda _dir=solvent_dir: _precomplete_orca(_dir / "calc.inp", _dir / "calc.out"),
-    ))
+    # The solvent molecule is a species of the cycle only when some of it is
+    # displaced; a non-coordinating solvent (bare-ion reference) has none.
+    if analysis.n_displaced:
+        jobs.append(WorkflowJob(
+            job_id="sc_solvent",
+            work=_work_solvent,
+            description=f"SC: OPT+FREQ solvent {analysis.solvent_name}",
+            dependencies=set(),
+            cores_min=1,
+            cores_optimal=max(2, total_cores // 4),
+            cores_max=total_cores,
+            working_dir=solvent_dir,
+            precomplete_check=lambda _dir=solvent_dir: _precomplete_orca(_dir / "calc.inp", _dir / "calc.out"),
+        ))
 
-    all_dep_ids = {"sc_solv_freq", "sc_solvent"} | {f"sc_ligand_{i + 1}" for i in range(len(analysis.unique_ligands))}
+    all_dep_ids = {"sc_solv_freq"} | {f"sc_ligand_{i + 1}" for i in range(len(analysis.unique_ligands))}
+    if analysis.n_displaced:
+        all_dep_ids.add("sc_solvent")
     if initial_completion_dependency:
         all_dep_ids.add(initial_completion_dependency)
 
@@ -1745,22 +1753,37 @@ def _find_initial_output(cwd: Path, config: Dict[str, Any]) -> Optional[Path]:
 def bare_ion_reference_blocker(analysis: StabilityAnalysis) -> Optional[str]:
     """Why the reference of a non-coordinating solvent cannot be computed, or None.
 
-    That reference is the bare metal ion, one atom.  OCCUPIER optimises every
-    FoB (geom_opt_OCCUPIER must start with OPT) and ORCA 6.1.1 stops on
-    "Geometry optimization for a single atom requested!", so OCCUPIER cannot
-    select the ion's spin state; choosing it any other way is a spin-selection
-    decision that is not made here.  (With several metals the bare ions would
-    be written bonded to each other, which is no reference either.)
+    That reference is the bare metal ion, one atom.  OCCUPIER computes its
+    spin states as single points (an atom has no geometry; user decision
+    2026-12-26, delfin.occupier.occupier_geometry_keywords), so one ion is
+    fine.  With several metals the bare ions are separate species, not one
+    molecule: written as one SMILES they would be bonded to each other, which
+    is no reference.  That case is refused.
     """
-    if analysis.solvent_coordinating:
+    if analysis.solvent_coordinating or len(analysis.metals) == 1:
         return None
     ions = ", ".join(sym for sym, _ in analysis.metals)
     return (
-        f"{analysis.solvent_name} is non-coordinating: the reference is the bare "
-        f"metal ion ({ions}) with implicit solvation only, no solvent ligand. "
-        "OCCUPIER cannot select the spin state of a single atom (it optimises every "
-        "FoB), so this stability constant is not computed."
+        f"{analysis.solvent_name} is non-coordinating: the reference would be the "
+        f"bare metal ions ({ions}) with implicit solvation only. Several separate "
+        "ions are no single reference species, so this stability constant is not "
+        "computed."
     )
+
+
+def _is_bare_ion_reference(analysis: StabilityAnalysis) -> bool:
+    """True when the reference is one bare metal ion (non-coordinating solvent)."""
+    return not analysis.solvent_coordinating and len(analysis.metals) == 1
+
+
+def _write_bare_ion_start(solv_dir: Path, analysis: StabilityAnalysis) -> Path:
+    """start.txt of the bare ion: the metal at the origin.  One atom has no
+    geometry to build or pre-optimise, so no SMILES converter and no xTB."""
+    symbol = analysis.metals[0][0]
+    start_path = solv_dir / "start.txt"
+    start_path.write_text(f"{symbol}   0.000000   0.000000   0.000000\n", encoding="utf-8")
+    logger.info("[SC] Bare ion reference: wrote %s (%s, 1 atom)", start_path, symbol)
+    return start_path
 
 
 def _run_solv_complex_occupier(
@@ -1784,15 +1807,21 @@ def _run_solv_complex_occupier(
     occ_dir = solv_dir / "solv_OCCUPIER"
     occ_dir.mkdir(parents=True, exist_ok=True)
 
+    bare_ion = _is_bare_ion_reference(analysis)
+
     # Step 1: SMILES → XYZ
     start_path = solv_dir / "start.txt"
     if not start_path.exists():
-        _convert_smiles_and_write(
-            analysis.solv_complex_smiles, solv_dir, converter=converter, config=config,
-        )
+        if bare_ion:
+            _write_bare_ion_start(solv_dir, analysis)
+        else:
+            _convert_smiles_and_write(
+                analysis.solv_complex_smiles, solv_dir, converter=converter, config=config,
+            )
 
-    # Step 2: Mirror the main-system preopt sequence before OCCUPIER.
-    if preopt_steps:
+    # Step 2: Mirror the main-system preopt sequence before OCCUPIER
+    # (nothing to pre-optimise for a single atom).
+    if preopt_steps and not bare_ion:
         mult_guess = 1  # initial guess, OCCUPIER will determine the right one
         _run_preopt_sequence(
             solv_dir,
@@ -2371,7 +2400,8 @@ def _run_postprocessing(
     solv_out = sc_dir / "solv_complex" / "solv_complex.out"
     logger.info("[SC] Extracting solvation complex energy from %s", solv_out)
     g_solv = extract_free_energy(solv_out)
-    g_solv.label = f"[M(Solv)_{analysis.n_explicit_solvent}]^{analysis.metal_charge}+"
+    reference = "[M]" if _is_bare_ion_reference(analysis) else f"[M(Solv)_{analysis.n_explicit_solvent}]"
+    g_solv.label = f"{reference}^{analysis.metal_charge}+"
     g_solv.folder = f"{THERMODYNAMICS_DIRNAME}/solv_complex"
     g_solv.charge = analysis.metal_charge
 
@@ -2400,15 +2430,18 @@ def _run_postprocessing(
         g_lig.multiplicity = 1
         g_ligands[lig.smiles] = g_lig
 
-    # 4. Solvent energy
-    solvent_label = re.sub(r"[^a-zA-Z0-9_]", "", analysis.solvent_name) or "solvent"
-    solv_mol_out = sc_dir / f"solvent_{solvent_label}" / "calc.out"
-    logger.info("[SC] Extracting solvent energy from %s", solv_mol_out)
-    g_solvent = extract_free_energy(solv_mol_out)
-    g_solvent.label = f"{analysis.solvent_name} (Solvent, displaced: {analysis.n_displaced})"
-    g_solvent.folder = f"{THERMODYNAMICS_DIRNAME}/solvent_{solvent_label}"
-    g_solvent.charge = 0
-    g_solvent.multiplicity = 1
+    # 4. Solvent energy (a species only when some of it is displaced; a
+    # non-coordinating solvent has no solvent job, see the plan)
+    g_solvent: Optional[SpeciesEnergy] = None
+    if analysis.n_displaced:
+        solvent_label = re.sub(r"[^a-zA-Z0-9_]", "", analysis.solvent_name) or "solvent"
+        solv_mol_out = sc_dir / f"solvent_{solvent_label}" / "calc.out"
+        logger.info("[SC] Extracting solvent energy from %s", solv_mol_out)
+        g_solvent = extract_free_energy(solv_mol_out)
+        g_solvent.label = f"{analysis.solvent_name} (Solvent, displaced: {analysis.n_displaced})"
+        g_solvent.folder = f"{THERMODYNAMICS_DIRNAME}/solvent_{solvent_label}"
+        g_solvent.charge = 0
+        g_solvent.multiplicity = 1
 
     # 5. Compute thermodynamics result
     logger.info("[SC] Computing thermodynamics result...")
