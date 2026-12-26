@@ -597,6 +597,16 @@ def _build_summary_text(data: Dict[str, Any], project_dir: Path) -> tuple[Option
 
     # Ground state properties (NO SCF energy)
     parts.append(f"HOMO/LUMO energies are {fmt(homo, ' eV')} and {fmt(lumo, ' eV')}, yielding a gap of {fmt(gap, ' eV')}.")
+    if gs_orb.get("gap_alpha_eV") is not None or gs_orb.get("gap_beta_eV") is not None:
+        # Open shell: the gap above spans both spin channels; the
+        # spin-conserving gap of each channel is stated as well.
+        parts.append(
+            "For this open-shell state the gap above is taken across both spin channels; "
+            f"within each channel the gap is {fmt(gs_orb.get('gap_alpha_eV'), ' eV')} (alpha: "
+            f"HOMO {fmt(gs_orb.get('homo_alpha_eV'), ' eV')}, LUMO {fmt(gs_orb.get('lumo_alpha_eV'), ' eV')}) "
+            f"and {fmt(gs_orb.get('gap_beta_eV'), ' eV')} (beta: HOMO {fmt(gs_orb.get('homo_beta_eV'), ' eV')}, "
+            f"LUMO {fmt(gs_orb.get('lumo_beta_eV'), ' eV')})."
+        )
 
     # Dipole moments for S0, S1, T1
     dipole_parts = []

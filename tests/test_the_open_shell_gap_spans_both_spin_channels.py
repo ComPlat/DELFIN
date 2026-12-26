@@ -104,6 +104,71 @@ def test_the_open_shell_homo_is_the_highest_occupied_of_either_spin(tmp_path: Pa
     assert result["gap_eV"] == pytest.approx(3.0)
 
 
+# User decision 2026-12-26: gap_eV stays the gap across both spins; the
+# spin-conserving HOMO, LUMO and gap of each channel are reported as well.
+def test_the_open_shell_record_carries_the_gap_of_each_spin_channel(tmp_path: Path):
+    out = tmp_path / "doublet.out"
+    out.write_text(_UHF_BLOCK, encoding="utf-8")
+    result = parse_orbitals(out)
+    assert result["homo_alpha_eV"] == pytest.approx(-29.0718)
+    assert result["lumo_alpha_eV"] == pytest.approx(2.3362)
+    assert result["gap_alpha_eV"] == pytest.approx(31.4080)
+    assert result["homo_beta_eV"] == pytest.approx(-27.4510)
+    assert result["lumo_beta_eV"] == pytest.approx(-6.1750)
+    assert result["gap_beta_eV"] == pytest.approx(21.2760)
+    assert result["gap_eV"] == pytest.approx(21.2760)
+
+
+def test_a_cross_channel_gap_is_smaller_than_either_spin_conserving_gap(tmp_path: Path):
+    out = tmp_path / "doublet_alpha_somo.out"
+    out.write_text(_UHF_ALPHA_SOMO_ON_TOP, encoding="utf-8")
+    result = parse_orbitals(out)
+    assert result["gap_eV"] == pytest.approx(3.0)        # alpha HOMO -> beta LUMO
+    assert result["gap_alpha_eV"] == pytest.approx(6.0)
+    assert result["gap_beta_eV"] == pytest.approx(11.0615)
+
+
+def test_a_closed_shell_record_has_exactly_the_keys_it_had(tmp_path: Path):
+    out = tmp_path / "singlet.out"
+    out.write_text(_RHF_BLOCK, encoding="utf-8")
+    assert list(parse_orbitals(out)) == [
+        "homo_eV", "lumo_eV", "gap_eV", "orbital_list", "spin_polarized",
+        "occupation_scheme", "homo_index", "somo_index", "mo_window"]
+
+
+def test_the_overview_reads_the_gap_of_each_spin_channel(tmp_path: Path):
+    import json
+
+    from delfin.analysis.results_overview import METRICS, extract
+
+    calc = tmp_path / "calc"
+    calc.mkdir()
+    (calc / "DELFIN_Data.json").write_text(json.dumps({"ground_state_S0": {"orbitals": {
+        "gap_eV": 3.0, "gap_alpha_eV": 6.0, "gap_beta_eV": 11.06}}}), encoding="utf-8")
+    assert {"gap_ground_alpha", "gap_ground_beta"} <= {m["id"] for m in METRICS}
+    values = extract(str(calc), ["gap_ground", "gap_ground_alpha", "gap_ground_beta"])
+    assert (values["gap_ground"], values["gap_ground_alpha"], values["gap_ground_beta"]) == (
+        3.0, 6.0, 11.06)
+
+
+def test_the_docx_summary_states_both_gaps_only_for_an_open_shell(tmp_path: Path):
+    from delfin.reporting.delfin_docx_report import _build_summary_text
+
+    def _docx_summary_for(orbitals):
+        text = _build_summary_text({"ground_state_S0": {"orbitals": orbitals}}, tmp_path)[0]
+        return text
+
+    open_shell = _docx_summary_for({
+        "homo_eV": -5.0, "lumo_eV": -2.0, "gap_eV": 3.0,
+        "homo_alpha_eV": -5.0, "lumo_alpha_eV": 1.0, "gap_alpha_eV": 6.0,
+        "homo_beta_eV": -13.06, "lumo_beta_eV": -2.0, "gap_beta_eV": 11.06})
+    assert "yielding a gap of 3.00 eV" in open_shell
+    assert "taken across both spin channels" in open_shell
+    assert "6.00 eV (alpha" in open_shell and "11.06 eV (beta" in open_shell
+    closed_shell = _docx_summary_for({"homo_eV": -10.61, "lumo_eV": 15.78, "gap_eV": 26.39})
+    assert "spin channel" not in closed_shell
+
+
 def test_a_closed_shell_gap_is_unchanged(tmp_path: Path):
     out = tmp_path / "singlet.out"
     out.write_text(_RHF_BLOCK, encoding="utf-8")
