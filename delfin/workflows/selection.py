@@ -319,6 +319,10 @@ def deadline_cut_line(cut: Mapping[str, Any]) -> str:
         if cut.get("shape_combinations_without_result"):
             reached += (f" ({cut['shape_combinations_without_result']} of them stopped "
                         "before any result, their isomers not counted)")
+    elif cut.get("unit") == "conformers":
+        reached = (f"{cut.get('conformers_optimised')} of "
+                   f"{cut.get('conformers_requested')} conformers optimised "
+                   f"({cut.get('conformers_embedded')} embedded)")
     elif cut.get("unit") == "geometries":
         reached = (f"{cut.get('geometries_built')} of {cut.get('geometries_total')} "
                    f"geometries built ({cut.get('geometries_not_started')} not started, "

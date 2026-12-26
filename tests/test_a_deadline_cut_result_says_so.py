@@ -577,3 +577,49 @@ def test_frames_never_tried_count_as_cut_by_the_time_limit(monkeypatch, _dl_no_l
                                       "frames_judged": 2,
                                       "frames_not_judged_at_time_limit": 2,
                                       "frames_total": 4}
+
+
+# ---------------------------------------------------------------------------
+# ETKDG (#1534): its own time limit, in process
+# ---------------------------------------------------------------------------
+
+def test_an_etkdg_ensemble_its_time_limit_cut_is_reported(tmp_path):
+    """A real in-process ETKDG build of eicosane under a 3 s limit (the same
+    case as the builder's own partial-ensemble test): the frames it finished
+    come back, labelled partial as before, and the report counts them."""
+    pytest.importorskip("rdkit")
+    report = {}
+    frames, error = eb.build_frames("etkdg", "C" * 20, timeout=3, workdir=str(tmp_path),
+                                    report=report)
+    assert error is None and frames
+    assert all("partial" in label for _b, _n, label in frames)
+    assert report["deadline_truncated"] is True and report["tool"] == "etkdg"
+    assert report["unit"] == "conformers" and report["deadline_s"] == 3
+    assert report["frames_returned"] == len(frames)
+    assert report["conformers_optimised"] < report["conformers_requested"]
+
+
+def test_an_etkdg_build_within_its_limit_leaves_the_report_empty(tmp_path):
+    pytest.importorskip("rdkit")
+    report = {}
+    frames, error = eb.build_frames("etkdg", "CCO", workdir=str(tmp_path), report=report)
+    assert error is None and frames
+    assert report == {}
+
+
+def test_an_etkdg_limit_that_left_no_conformer_is_reported(tmp_path, monkeypatch):
+    def timed_out_worker(*_a, **_k):
+        return {"frames": [], "timed_out": True, "wall_s": 2.0, "n_confs": 0,
+                "n_optimised": 0, "n_conformers_requested": 30,
+                "error": "ETKDG reached its time limit of 2 s before a conformer was finished"}
+
+    monkeypatch.setattr(eb, "_worker", timed_out_worker)
+    report = {}
+    frames, error = eb.build_frames("etkdg", "CCO", timeout=2, workdir=str(tmp_path),
+                                    report=report)
+    assert frames == [] and "time limit" in error
+    assert report["deadline_truncated"] is True and report["frames_returned"] == 0
+    assert (report["conformers_optimised"], report["conformers_requested"]) == (0, 30)
+    line = sel.deadline_cut_line({k: v for k, v in report.items()
+                                  if k != "deadline_truncated"})
+    assert "etkdg (build) stopped at its 2 s limit: 0 of 30 conformers optimised" in line
