@@ -149,9 +149,13 @@ angle_tolerance = table("find_methyl_angle_quality.angle_tolerance", default=25.
                               "csd": None},
                    source="CSD-legacy",
                    what="H-C-H deviation from 109.5 that fires a broken methyl (deg; p99.9=21.8, p99.99=36.9 on 25k clean crystals)")
+# The H-C-H tolerance in use.  WEDDELL_COD_RECAL (family "h"): the crystal-quota value of the COD table
+# (p99.9 of the per-crystal worst; slot cod_recal.methyl_angle_tol), never tighter than angle_tolerance.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+METHYL_ANGLE_TOL = _CR.recal_scalar("methyl_angle_tol", "h", angle_tolerance)
 
 
-def detect_broken_methyls(atoms, coords, *, smiles=None, ch_max=1.30, angle_tolerance=angle_tolerance):  # was 15.0 -- re-calibrated
+def detect_broken_methyls(atoms, coords, *, smiles=None, ch_max=1.30, angle_tolerance=METHYL_ANGLE_TOL):  # was 15.0 -- re-calibrated
     # to p99.9=21.8 / p99.99=36.9 on 25k clean crystals: XRD riding-H gives uneven C-H 0.9-1.15A -> 15-23deg HCH
     # deviations that are refinement NOISE, not chemical collapse.  15deg fired 0.37% of files; 25deg = 0.047%.
     # A genuine methyl collapse (>30deg) still fires (FP audit 2026-07-15).
@@ -162,7 +166,10 @@ def detect_broken_methyls(atoms, coords, *, smiles=None, ch_max=1.30, angle_tole
     switch off the membership is the geometric test below -- a carbon with exactly 3 H neighbours
     within ch_max -- byte-identical to weddell2/dev.  When the graph is given but cannot be mapped
     (unparsable / non-isomorphic structure) the geometric membership is the FALLBACK and every
-    violation is labelled membership="geometry" instead of membership="graph"."""
+    violation is labelled membership="geometry" instead of membership="graph".
+    ``angle_tolerance`` None = METHYL_ANGLE_TOL."""
+    if angle_tolerance is None:
+        angle_tolerance = METHYL_ANGLE_TOL
     n = len(atoms)
     violations = []
     n_methyl_total = 0

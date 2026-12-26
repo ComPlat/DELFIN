@@ -6270,39 +6270,11 @@ def build_parser() -> argparse.ArgumentParser:
     bench_sub = bench.add_subparsers(dest="bench_action", required=False)
 
     bench_run = bench_sub.add_parser("run", help="Run the suite vs a model")
-    bench_run.add_argument("--model", required=True,
-                           help="Model name (e.g. kit.deepseek-v4-flash, opus)")
-    bench_run.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_run.add_argument("--provider", default="",
-                           help="claude / openai / kit / blablador")
-    # Repeatable AND comma-separated. It used to be a plain single-value
-    # option, so `--task a --task b` silently kept only the last one:
-    # asking for six tasks ran one, and the run announced "on 1 tasks"
-    # as if that had been the request.
-    bench_run.add_argument("--task", default=[], action="append",
-                           help=("Task IDs (default: all). Comma-separated, "
-                                 "and the flag may be repeated — both forms "
-                                 "accumulate. Shell globs select a family: "
-                                 "--task 'generalist_*'"))
-    bench_run.add_argument("--lang", default="de", choices=["de", "en"],
-                           help=("Prompt language. en runs each selected "
-                                 "task's prompt_en under the id <id>.en and "
-                                 "skips tasks without one (default: de)"))
-    bench_run.add_argument("--max-tokens", type=int, default=0,
-                           dest="max_tokens")
-    bench_run.add_argument(
-        "--repeats", type=int, default=1,
-        help=("N retries per task to defeat single-sample noise; "
-              "result is median quality + majority success + quality_stdev "
-              "(default: 1)"),
-    )
-    bench_run.add_argument(
-        "--learning-home", default="", dest="learning_home",
-        help=("Keep the agent's state under DIR across runs, one lineage "
-              "per task and replicate: the two arms of a learning "
-              "measurement (PREREG_W15.md) pass the same DIR. Never the "
-              "user's home. Default: a fresh scratch home per attempt"),
-    )
+    # The run options live in bench_arms with the arm flag the pair needs
+    # (the `swarm`/cli_swarm pattern: parser and answering module in one
+    # file so they cannot drift).
+    from . import bench_arms as _barm
+    _barm.install_run_options(bench_run)
 
     bench_ls = bench_sub.add_parser("list", help="List packaged tasks")
     bench_ls.set_defaults(bench_action="list")
@@ -6682,6 +6654,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 "decision is a report line only"))
     bench_ab.set_defaults(bench_action="ab")
 
+
+    # The full-vs-baseline arm pair report (bench_arms).
+    from . import bench_arms as _barm2
+    _barm2.install_arms_verb(bench_sub)
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
 

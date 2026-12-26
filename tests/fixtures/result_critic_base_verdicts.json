@@ -337,6 +337,11 @@
     "ORCA terminated normally."
    ],
    [
+    "geom-not-converged",
+    "warn",
+    "Optimization run detected but no convergence banner found \u2014 the geometry may not be a true stationary point yet."
+   ],
+   [
     "no-imag",
     "ok",
     "No imaginary frequencies \u2014 a genuine minimum."
@@ -730,7 +735,7 @@
   "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out": "ok",
   "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out": "ok",
   "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out": "ok",
-  "tests/fixtures/gibbs_profile/synthetic/orca6/unconverged/unconverged.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/unconverged/unconverged.out": "warn",
   "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out": "ok",
   "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out": "ok",
   "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out": "ok",
