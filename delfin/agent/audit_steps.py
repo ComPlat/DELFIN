@@ -43,20 +43,25 @@ def steps_since(offset: int = 0, *, log_path: Optional[Path] = None,
     start = int(offset or 0)
     if start > size:
         start = 0            # rotated out from under us: begin again
+    # Read as BYTES: the offset is a byte position, and it must be counted
+    # in the file's own bytes. Decoding first and re-encoding the kept text
+    # counted an invalid byte (shown as U+FFFD) as three bytes, so the next
+    # read began inside the unfinished line and the record completing it
+    # was lost.
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with path.open("rb") as fh:
             fh.seek(start)
-            text = fh.read()
-            end = fh.tell()
+            data = fh.read()
     except OSError:
         return out, start
     # A line still being written has no newline yet; leave it for next time.
-    if text and not text.endswith("\n"):
-        keep = text.rfind("\n")
+    if data and not data.endswith(b"\n"):
+        keep = data.rfind(b"\n")
         if keep < 0:
             return out, start
-        end = start + len(text[:keep + 1].encode("utf-8", "replace"))
-        text = text[:keep + 1]
+        data = data[:keep + 1]
+    end = start + len(data)
+    text = data.decode("utf-8", "replace")
     for line in text.splitlines():
         line = line.strip()
         if not line:
