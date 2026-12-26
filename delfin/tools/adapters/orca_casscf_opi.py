@@ -233,15 +233,15 @@ def build_casscf_input(
     from opi.input import ArbitraryStringPos, Input
     from opi.input.blocks.block_casscf import BlockCasscf
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.scf import Scf
     from opi.input.structures import Atom, Structure
 
     def _lookup(enum_cls: type, word: str) -> Any:
         target = str(word).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         raise ValueError(f"no OPI keyword {word!r} in {enum_cls}")
 
@@ -334,7 +334,7 @@ def read_casscf_output(work_dir: Path, base_name: str) -> OrcaCasscfResult:
     ``casscf``/``nevpt2`` keys), so there is no OPI-native number to read,
     and OPI has no ``mo_converged()``/``get_property()`` methods.
     """
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     wdir = Path(work_dir)
     out_path = wdir / f"{base_name}.out"
@@ -343,7 +343,7 @@ def read_casscf_output(work_dir: Path, base_name: str) -> OrcaCasscfResult:
     terminated = False
     if text:
         try:
-            out = Output(basename=base_name, working_dir=wdir)
+            out = output_reader(base_name, wdir)
             out.parse()
             terminated = bool(out.terminated_normally())
         except Exception:

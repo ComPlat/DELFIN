@@ -675,6 +675,48 @@ def find_orca_dir(extra_roots: Sequence[str | Path] = ()) -> str:
     return ""
 
 
+def _orca_binary(orca: str | Path | None) -> Optional[str]:
+    """The ORCA binary: *orca* (a binary or its directory), else the one
+    :func:`run_orca <delfin.orca.find_orca_executable>` runs."""
+    if orca is None:
+        return find_tool_executable("orca")
+    path = Path(orca)
+    return str(path / "orca") if path.is_dir() else str(path)
+
+
+def orca_version_output(orca: str | Path | None = None, *,
+                        timeout: float = 20.0) -> Optional[str]:
+    """What ``orca -v`` prints (stdout and stderr), ``None`` when there is
+    no ORCA or it cannot be started.
+
+    ``orca -v`` prints the program header ("Program Version 6.1.1") and
+    starts no calculation (measured on ORCA 6.1.1 and 7.0.0: 0.1 s).
+    Input: an ORCA binary or its directory; default the ORCA DELFIN runs
+    (``find_tool_executable("orca")``). Not cached: a long-running process
+    sees an ORCA installed or upgraded under it. *timeout* in seconds.
+    """
+    binary = _orca_binary(orca)
+    if not binary:
+        return None
+    try:
+        proc = subprocess.run([binary, "-v"], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL,
+                              errors="replace", check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (proc.stdout or "") + (proc.stderr or "")
+
+
+def orca_version(orca: str | Path | None = None) -> Optional[tuple]:
+    """The version of an ORCA, e.g. ``(6, 1, 1)``; ``None`` when there is
+    no ORCA or it does not say. Input as :func:`orca_version_output`."""
+    import re
+
+    text = orca_version_output(orca)
+    m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
 def check_tools(names: Optional[Sequence[str]] = None) -> list[tuple[str, Optional[ResolvedTool]]]:
     selected = list(names) if names else supported_qm_tools()
     results: list[tuple[str, Optional[ResolvedTool]]] = []

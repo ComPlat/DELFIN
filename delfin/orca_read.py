@@ -69,8 +69,9 @@ SHADOW_TOL = 1e-6
 #: Geometry shadow-check tolerance, Angstrom (see _geometries_agree).
 GEOMETRY_SHADOW_TOL = 1e-6
 
-#: Minimum ORCA version OPI supports (its own contract).
-_MIN_ORCA_VERSION = (6, 1, 1)
+#: Minimum ORCA version whose output DELFIN hands to OPI (OPI 2's own
+#: contract; OPI 3 asks for ORCA 7 and is told to skip its check).
+from delfin.opi_compat import MIN_ORCA_VERSION as _MIN_ORCA_VERSION  # noqa: E402
 
 _VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 
@@ -270,11 +271,11 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     why ``read_gbw_json=False`` removes nothing the property half asks for.
     Measured 2026-11-26.
     """
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     result: dict = {}
     try:
-        out = Output(base_name, working_dir=work_dir, version_check=False)
+        out = output_reader(base_name, work_dir)
         out.parse(read_gbw_json=False)
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -291,11 +292,9 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     result["charge"] = get("get_charge", int)
     result["mult"] = get("get_mult", int)
 
-    try:
-        s2 = out.get_s2()
-    except Exception:
-        s2 = None
-    result["s2"] = s2
+    from delfin.opi_compat import s2
+
+    result["s2"] = s2(out)
 
     result["geometry"] = None
     try:
@@ -828,10 +827,17 @@ def _geometries_agree(text_geom, opi_geom) -> bool:
 
 
 def _opi_s2_deviation(s2) -> Optional[float]:
-    """OPI's (expected, ideal) tuple as DELFIN's deviation value."""
+    """OPI's (expected, ideal) tuple as DELFIN's deviation value.
+
+    ``_opi_values`` reads it through :func:`delfin.opi_compat.s2`, which
+    answers ``None`` for a restricted run or an unknown value on both OPI
+    versions; a pair with a missing component also reads as no deviation.
+    """
     if not s2:
         return None
     expected, ideal = s2
+    if expected is None or ideal is None:
+        return None
     return float(expected) - float(ideal)
 
 
