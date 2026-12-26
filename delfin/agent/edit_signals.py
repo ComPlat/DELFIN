@@ -111,6 +111,7 @@ class _Turn:
     runs: list = field(default_factory=list)   # (seq, command, red)
     last_change_seq: int = 0
     new_defs: list = field(default_factory=list)
+    oracle_differs: list = field(default_factory=list)
 
 
 _TURNS: dict[str, _Turn] = {}
@@ -548,6 +549,12 @@ def note_command(session: str, command: str, output: str) -> None:
     try:
         from . import counter_test as _ct
         cmd = " ".join(str(command or "").split())
+        if _ORACLE_CMD_RE.search(cmd):
+            # Record, then fall through: a compound command that both
+            # runs pytest and the oracle belongs to both ledgers -- the
+            # test-run guard below must not lose its record of the pytest
+            # half because one segment disagreed with a reference.
+            _note_oracle_report(session, cmd, output)
         if not _ct._is_test_command(cmd):
             return
         passed, failed, errors = _ct._counts(output or "")
@@ -577,6 +584,76 @@ def note_red_check(session: str) -> None:
         t = _turn(session)
         t.seq += 1
         t.red_at = t.seq
+
+
+#: The oracle verb of the agent CLI, as the engine's command ledger sees
+#: it (``verify_guard.extract_exec_command`` minus the tool-name token).
+#: "delfin-agent chemdarwin oracle" does not match: the gap says it.
+_ORACLE_CMD_RE = re.compile(r"\bdelfin-agent\s+oracle\b")
+
+
+def _note_oracle_report(session: str, command: str, output: str) -> None:
+    """Record the reference-oracle disagreements of one oracle run.
+
+    The oracle exists to catch a confident report over a wrong number,
+    and until now the disagreement stopped inside the tool result:
+    nothing at the turn's end named it, and the answer could bury it.
+    The rows come back out of the report's own output
+    (``reference_oracle.differs_findings`` -- one reader of the format,
+    beside the code that writes it). A DIFFERS is a red check by
+    another route, which is exactly ``note_red_check``'s case, so the
+    turn is marked red too. A report that says ``differs`` but will not
+    parse is recorded AS an unreadable disagreement, never as clean.
+    Never raises."""
+    try:
+        from . import reference_oracle as _ro
+        rows = _ro.differs_findings(output or "")
+    except Exception as exc:  # the reader itself is what could be missing
+        rows = [{"key": "(unreadable oracle report)", "verdict": "differs",
+                 "why": (f"the output named a disagreement the reader could "
+                         f"not reach ({type(exc).__name__}); re-run the "
+                         "oracle before trusting this workspace")}]
+    if not rows:
+        return
+    with _LOCK:
+        t = _turn(session)
+        t.seq += 1
+        t.red_at = t.seq
+        for r in rows:
+            if len(t.oracle_differs) < _MAX_EVENTS:
+                t.oracle_differs.append(r)
+
+
+def _oracle_caveat_part(session: str) -> str:
+    """The oracle sentence of the turn's caveat, or "". Per TURN: the
+    rows live on the turn, which the fresh-start reset rebuilds."""
+    with _LOCK:
+        t = _TURNS.get(str(session or ""))
+        rows = list(t.oracle_differs) if t else []
+    if not rows:
+        return ""
+    items = "; ".join(_oracle_item(r) for r in rows[:4])
+    more = f" (+{len(rows) - 4} more)" if len(rows) > 4 else ""
+    return ("a reference this session cannot author disagrees — "
+            + items + more + ". Report the disagreement, or name why "
+            "the reference does not apply")
+
+
+def _oracle_item(row: dict) -> str:
+    """One disagreement as the answer must name it: which run, which
+    quantity, both numbers, and the citation it was judged against."""
+    def _n(x):
+        v = row.get(x)
+        return f"{v:g}" if isinstance(v, (int, float)) else "?"
+    key = str(row.get("key") or "?")
+    if row.get("why"):
+        return f"{key}: {row['why']}"
+    quantity = str(row.get("quantity") or "value")
+    source = str(row.get("source") or "")
+    tail = f" [source: {source}]" if source else ""
+    return (f"{key} ({quantity}): computed {_n('computed')} against "
+            f"reference {_n('reference')} (deviation {_n('deviation')}, "
+            f"tolerance {_n('tolerance')}){tail}")
 
 
 def measure_edits(session: str, *, after_red_only: bool = False) -> list:
@@ -711,9 +788,18 @@ def fix_turn(user_message: str, session: str) -> bool:
 def turn_caveat(session: str, user_message: str, answer: str) -> str:
     """The one ``[verify]`` caveat for the turn, or "". Never raises."""
     try:
+        # The oracle sentence rides the same fix_turn gate as the rest,
+        # and it always passes it: a DIFFERS marks the turn red where it
+        # is recorded (``_note_oracle_report``), because a reference
+        # disagreeing IS a failed check. A turn whose own oracle run
+        # disagreed is a fix turn for that disagreement too -- which is
+        # the whole point: the answer may not walk past it.
+        oracle = _oracle_caveat_part(session)
         if not fix_turn(user_message, session):
             return ""
         parts: list[str] = []
+        if oracle:
+            parts.append(oracle)
         measure = []
         if not _ASKS_MEASURE_EDIT_RE.search(user_message or ""):
             seen = set()
