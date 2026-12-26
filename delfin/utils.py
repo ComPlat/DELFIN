@@ -357,14 +357,31 @@ def def2_ecp_tag_for_keywords(symbol: str, basis: Optional[str], keywords: str) 
     return _DEF2_ECP_TAG
 
 
-# SARC-ZORA-TZVP and SARC-DKH-TZVP exist in ORCA 6.1.1 from Rb (Z 37) on; on
-# H-Kr ORCA stops: "The basis set was either not assigned or not available
-# for this element" (probed with Fe, Cu, Zn, Ga, Kr; Rb, Ru, La, Pt run).
-_SARC_FIRST_Z = 37
-# The relativistically recontracted def2 family of each Hamiltonian, which
-# covers H-Kr (ZORA-def2-TZVP, DKH-def2-TZVP; x2c-TZVPall covers H-Rn).
+# Elements (Z, first and last) each SARC family covers in ORCA 6.1.1, read
+# from orca_exportbasis. On an element outside its range ORCA stops: "The
+# basis set was either not assigned or not available for this element"
+# (probed: SARC-ZORA-TZVP on Fe, Cu, Zn, Ga, Kr; SARC-ZORA-SVP on Ru).
+_SARC_COVERAGE_Z = {
+    "SARC-ZORA-TZVP": (37, 103), "SARC-DKH-TZVP": (37, 103),   # Rb-Lr
+    "SARC-ZORA-SVP": (72, 80), "SARC-DKH-SVP": (72, 80),       # Hf-Hg
+    "SARC2-ZORA-QZV": (57, 71),                                # La-Lu
+}
+_SARC_OTHER_COVERAGE_Z = (37, 103)   # a SARC name not in the table
+_SARC_FIRST_Z = 37                   # below Rb no SARC set exists
+# The relativistically recontracted def2 sets of each Hamiltonian cover
+# H-Kr at these levels only (ZORA-def2-* and DKH-def2-*: no QZVP, SVPD,
+# TZVPD); x2c-TZVPall covers H-Rn.
 _RECONTRACTED_DEF2_PREFIX = {"ZORA": "ZORA-", "DKH": "DKH-"}
+_RECONTRACTED_DEF2_LEVELS = ("def2-SVP", "def2-TZVP", "def2-TZVP(-f)", "def2-TZVPP",
+                             "def2-QZVPP")
 _X2C_METAL_BASIS = "x2c-TZVPall"
+_METAL_BASIS_WARNED: set = set()
+
+
+def _warn_metal_basis_once(key: Tuple[str, ...], message: str) -> None:
+    if key not in _METAL_BASIS_WARNED:
+        _METAL_BASIS_WARNED.add(key)
+        logger.warning(message)
 
 
 def metal_basis_for_element(symbol: str, basis: str, found_metals: List[str],
@@ -373,25 +390,50 @@ def metal_basis_for_element(symbol: str, basis: str, found_metals: List[str],
 
     The metal basis of a job is one name for every metal. With a 4d/5d/4f
     metal under ZORA/X2C/DKH it is metal_basisset_rel, typically a SARC set,
-    which ORCA has from Rb on only: a 3d metal next to it (Fe + Ru) stopped
-    the run. Such a lighter metal gets the recontracted def2 basis of the
-    job's Hamiltonian at metal_basisset's level (ZORA-def2-TZVP under ZORA,
-    DKH-def2-TZVP under DKH; metal_basisset if def2, else def2-TZVP), and
-    x2c-TZVPall under X2C. Without a Hamiltonian it gets the def2 metal
-    basis. Every other basis, and SARC on Rb and heavier, is returned as is.
+    and each SARC family covers only part of the table (_SARC_COVERAGE_Z):
+    the -TZVP sets Rb-Lr, the -SVP sets Hf-Hg, SARC2-ZORA-QZV La-Lu. A metal
+    outside its range stopped the run (Fe next to Ru; Ru under SARC-ZORA-SVP).
+
+    - Rb and heavier: the -TZVP set of the same Hamiltonian (SARC-DKH-TZVP
+      for a DKH name, else SARC-ZORA-TZVP), with a warning.
+    - Lighter (no SARC set exists): the recontracted def2 basis of the job's
+      Hamiltonian at metal_basisset's level (ZORA-def2-TZVP under ZORA,
+      DKH-def2-TZVP under DKH), x2c-TZVPall under X2C, the def2 basis without
+      a Hamiltonian. A level ORCA has no recontracted set for (def2-QZVP,
+      def2-SVPD, def2-TZVPD, or no def2 basis) falls back to def2-TZVP, with
+      a warning.
+
+    Every other basis, and a SARC set on an element it covers, is returned as is.
     """
     name = str(basis or "").strip()
     if not name.upper().startswith("SARC"):
         return name
-    z = _ATOM_ELECTRONS.get(str(symbol or "").strip().capitalize())
-    if z is None or z >= _SARC_FIRST_Z:
+    element = str(symbol or "").strip().capitalize()
+    z = _ATOM_ELECTRONS.get(element)
+    if z is None:
         return name
-    level = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
-    if not level.lower().startswith("def2-"):
-        level = _DEF2_ECP_METAL_DEFAULT
+    coverage = {key.upper(): rng for key, rng in _SARC_COVERAGE_Z.items()}
+    first, last = coverage.get(name.upper(), _SARC_OTHER_COVERAGE_Z)
+    if first <= z <= last:
+        return name
+    if z >= _SARC_FIRST_Z:
+        heavy = "SARC-DKH-TZVP" if "DKH" in name.upper() else "SARC-ZORA-TZVP"
+        _warn_metal_basis_once(("sarc", name, element),
+                               f"{name} does not exist for {element} in ORCA; "
+                               f"{element} gets {heavy}.")
+        return heavy
     token = select_rel_and_aux(list(found_metals or []), config)[0]
     if token == "X2C":
         return _X2C_METAL_BASIS
+    wanted = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
+    level = next((lv for lv in _RECONTRACTED_DEF2_LEVELS if lv.lower() == wanted.lower()), "")
+    if not level:
+        level = _DEF2_ECP_METAL_DEFAULT
+        _warn_metal_basis_once(("level", wanted, token),
+                               f"metal_basisset {wanted} has no relativistic "
+                               f"{token or 'def2'} counterpart in ORCA for a metal "
+                               f"lighter than Rb; {element} gets "
+                               f"{_RECONTRACTED_DEF2_PREFIX.get(token, '')}{level}.")
     return _RECONTRACTED_DEF2_PREFIX.get(token, "") + level
 
 

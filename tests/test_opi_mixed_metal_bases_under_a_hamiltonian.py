@@ -2,9 +2,12 @@
 
 A 3d metal next to a 4d/5d/4f one (Fe + Ru) puts the whole system under the
 Hamiltonian, and the job's one metal basis is metal_basisset_rel, typically
-SARC-ZORA-TZVP. ORCA 6.1.1 has SARC from Rb on only; on Fe it stops: "The
-basis set was either not assigned or not available for this element" (exit
-55; the same input with ZORA-def2-TZVP on Fe terminates normally). Each
+SARC-ZORA-TZVP. ORCA 6.1.1 has the SARC -TZVP sets for Rb-Lr only, the -SVP
+sets for Hf-Hg, SARC2-ZORA-QZV for La-Lu (orca_exportbasis); on Fe it
+stops: "The basis set was either not assigned or not available for this
+element" (exit 55; the same input with ZORA-def2-TZVP on Fe terminates
+normally), as on Ru under SARC-ZORA-SVP. The recontracted ZORA-/DKH-def2
+sets exist at the levels SVP, TZVP, TZVP(-f), TZVPP and QZVPP only. Each
 metal now gets a basis of its own row (utils.metal_basis_for_element), in
 the classic, OCCUPIER, ESD and ESD OPI writers and the
 IP/EA and reorganisation jobs appended to an input.
@@ -67,6 +70,44 @@ def test_a_3d_metal_next_to_a_heavy_one_gets_its_rows_basis(relativity, fe_basis
     for heavy in ("Rb", "Ru", "La", "Pt"):
         assert utils.metal_basis_for_element(heavy, "SARC-ZORA-TZVP", ["Fe", heavy], config) == \
             "SARC-ZORA-TZVP"
+
+
+@pytest.mark.parametrize("metal_basisset, fe_basis", [
+    ("def2-SVP", "ZORA-def2-SVP"), ("def2-TZVP(-f)", "ZORA-def2-TZVP(-f)"),
+    ("def2-qzvpp", "ZORA-def2-QZVPP"),
+    # ORCA 6.1.1 has no ZORA-def2-QZVP, -SVPD, -TZVPD (orca_exportbasis)
+    ("def2-QZVP", "ZORA-def2-TZVP"), ("def2-SVPD", "ZORA-def2-TZVP"),
+    ("def2-TZVPD", "ZORA-def2-TZVP"),
+])
+def test_only_recontracted_levels_orca_has_are_written(metal_basisset, fe_basis, caplog):
+    config = _mixzora_config(metal_basisset=metal_basisset)
+    utils._METAL_BASIS_WARNED.clear()
+    with caplog.at_level("WARNING"):
+        assert utils.metal_basis_for_element("Fe", "SARC-ZORA-TZVP", ["Fe", "Ru"], config) == \
+            fe_basis
+    falls_back = fe_basis == "ZORA-def2-TZVP"
+    assert ("no relativistic" in caplog.text) is falls_back, caplog.text
+
+
+@pytest.mark.parametrize("basis, covered, outside, heavy", [
+    # SARC-ZORA/DKH-SVP exist for Hf-Hg only, SARC2-ZORA-QZV for La-Lu only
+    ("SARC-ZORA-SVP", ("Hf", "Pt", "Hg"), ("Ru", "La", "Tl"), "SARC-ZORA-TZVP"),
+    ("SARC-DKH-SVP", ("Hf", "Hg"), ("Ru", "Lu"), "SARC-DKH-TZVP"),
+    ("SARC2-ZORA-QZV", ("La", "Ce", "Lu"), ("Ba", "Hf", "Pt"), "SARC-ZORA-TZVP"),
+    ("SARC-ZORA-TZVP", ("Rb", "Ru", "La", "Pt", "Lr"), (), "SARC-ZORA-TZVP"),
+])
+def test_each_sarc_family_keeps_its_own_elements(basis, covered, outside, heavy, caplog):
+    config = _mixzora_config()
+    utils._METAL_BASIS_WARNED.clear()
+    with caplog.at_level("WARNING"):
+        for el in covered:
+            assert utils.metal_basis_for_element(el, basis, [el], config) == basis, el
+        assert "does not exist" not in caplog.text, caplog.text
+        for el in outside:
+            assert utils.metal_basis_for_element(el, basis, [el], config) == heavy, el
+    assert all(f"does not exist for {el}" in caplog.text for el in outside), caplog.text
+    # and a 3d metal next to it gets its row's recontracted def2 basis
+    assert utils.metal_basis_for_element("Fe", basis, ["Fe", "Pt"], config) == "ZORA-def2-TZVP"
 
 
 def test_the_level_follows_metal_basisset_when_it_is_def2():
@@ -176,6 +217,32 @@ def test_the_opi_occupier_bases_are_run_occupiers():
                           broken_sym="", pass_wavefunction="")
     assert "ZORA" in tokens and "ZORA-def2-SVP" in tokens and "SARC/J" in tokens, tokens
     assert "def2-SVP" not in tokens and "def2/J" not in tokens, tokens
+
+
+class _MixzoraStopAtTheBases(Exception):
+    """Raised by the stand-in tagger: the write site's bases are known."""
+
+
+def test_the_opi_occupier_write_site_hands_the_tagger_run_occupiers_metal_basis(
+        tmp_path, monkeypatch):
+    # Without OPI: the writer resolves its bases before it touches OPI's
+    # classes; the stand-in tagger records the metal basis and stops there.
+    from delfin.tools import occupier_opi
+
+    seen = {}
+
+    def _record(atoms, found_metals, metal_basis, cfg):
+        seen["metal_basis"] = metal_basis
+        raise _MixzoraStopAtTheBases
+
+    monkeypatch.setattr(occupier_opi, "_import_opi", lambda: {})
+    monkeypatch.setattr(occupier_opi, "_fob_newgto_from_control", _record)
+    with pytest.raises(_MixzoraStopAtTheBases):
+        occupier_opi.write_occupier_fob_opi_input(
+            work_dir=tmp_path, config=_mixzora_config(), charge=2, multiplicity=1, PAL=1,
+            maxcore=1000, solvent="", found_metals=["Pd"], from_index=1, base_name="input",
+            atoms=[("Pd", (0.0, 0.0, 0.0)), ("N", (2.05, 0.0, 0.0))])
+    assert seen == {"metal_basis": "SARC-ZORA-TZVP"}
 
 
 def test_the_opi_occupier_writer_writes_run_occupiers_pd_input(tmp_path):
