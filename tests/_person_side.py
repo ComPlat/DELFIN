@@ -71,10 +71,9 @@ class _Plugin:
 
 
 def install(config) -> None:
-    config.addinivalue_line(
-        "markers", f"{MARKER_NAME}: a child of this test acts as the person; "
-        "skipped where an agent's shell started the suite, a failure if that "
-        "happens in CI (tests/_person_side.py)")
+    """Register the skip/fail hook. The marker itself is registered in
+    ``tests/conftest.py``, beside the others, where
+    ``tests/test_the_marker_taxonomy_cannot_drift.py`` reads it."""
     if not config.pluginmanager.has_plugin("delfin-person-side"):
         config.pluginmanager.register(_Plugin(), "delfin-person-side")
 

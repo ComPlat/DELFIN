@@ -499,7 +499,7 @@ def peer_started_marked(pid: int, environ: bytes, ppid_of=None,
         ppid_of = ppid_of or proc_env.ppid_of
         environ_of = environ_of or proc_env.environ_of
         return _marked_from(ppid_of(pid), ppid_of, environ_of)
-    except Exception:  # noqa: BLE001 -- who it is cannot be told: watch only
+    except Exception:  # noqa: BLE001  # best-effort: True fails closed, peer only watches
         return True
 
 

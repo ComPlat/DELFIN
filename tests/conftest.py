@@ -2365,6 +2365,12 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "person_side: a child of this test acts as the person; skipped where "
+        "an agent's shell started the suite, a failure if that happens in CI "
+        "(the hook and the count: tests/TAXONOMY.md)",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
         "QM tool root for this test, instead of the per-test directory the "
         "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
