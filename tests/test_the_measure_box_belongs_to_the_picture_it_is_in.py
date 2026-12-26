@@ -50,9 +50,11 @@ def _blocks():
     from delfin.dashboard.molecule_viewer import (
         RIGHT_MOUSE_TRANSLATE_PATCH_JS,
         measurement_bootstrap_js,
-        structure_viewer_fullscreen_bootstrap_js,
         submit_manip_bootstrap_js,
         vendored_3dmol_js,
+    )
+    from delfin.dashboard.structure_viewer_fullscreen import (
+        structure_viewer_fullscreen_bootstrap_js,
     )
 
     return [vendored_3dmol_js(), RIGHT_MOUSE_TRANSLATE_PATCH_JS,

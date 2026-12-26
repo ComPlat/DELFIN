@@ -333,7 +333,7 @@ def build_dlpno_input(
     from opi.input import ArbitraryStringPos, Input
     from opi.input.blocks.block_mdci import BlockMdci
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.aux_basis_set import AuxBasisSet
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.dlpno import Dlpno
@@ -342,8 +342,8 @@ def build_dlpno_input(
 
     def _lookup(enum_cls: type, keyword: str) -> Any:
         target = str(keyword).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         return str(keyword)
 
@@ -450,11 +450,11 @@ def _failure_lines(out_path: Path) -> tuple[str, ...]:
 def read_dlpno_output(work_dir: Path, base_name: str) -> DlpnoResult:
     """Read a finished DLPNO run with OPI, gating every number on the
     convergence flags."""
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     out_path = work_dir / f"{base_name}.out"
     try:
-        out = Output(basename=base_name, working_dir=work_dir)
+        out = output_reader(base_name, work_dir)
         out.parse()
     except Exception as exc:
         return DlpnoResult(

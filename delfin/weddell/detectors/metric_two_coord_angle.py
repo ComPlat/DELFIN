@@ -98,6 +98,14 @@ _SHARP_FLAG = _ct_table("metric_two_coord_angle._SHARP_FLAG", _SHARP_FLAG,
                         what="sharp-angle flag per element (deg)")
 # elements handled (bent free 2-coordinate main-group centres)
 _BENT_ELEMENTS = ("O", "S", "Se", "Te", "N")
+# WEDDELL_COD_RECAL (family "rest"): the same three rules measured on the COD (slots
+# cod_recal.two_coord_ideal / two_coord_sharp_flag / two_coord_linear_flag), each merged into its table
+# above: an element the COD table lacks (thin, or a partial table) keeps its numbers, and the handled
+# elements stay _BENT_ELEMENTS.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_IDEAL = _CR.recal_dict("two_coord_ideal", "rest", _IDEAL) or _IDEAL
+_SHARP_FLAG = _CR.recal_dict("two_coord_sharp_flag", "rest", _SHARP_FLAG) or _SHARP_FLAG
+_LINEAR_FLAG = _CR.recal_dict("two_coord_linear_flag", "rest", _LINEAR_FLAG) or _LINEAR_FLAG
 
 # The linearisation flag fires ONLY when both heavy neighbours are organic (or the
 # centre's own element).  A neighbour OUTSIDE this set (Si,P,B,Al,Ge,As,metal,...)
