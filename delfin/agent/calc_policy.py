@@ -1417,8 +1417,12 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     # c1-chain-findings-visible): a level/solvent/grid change in the
     # middle of the chain is a warning the person sees here — by default
     # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
-    # switch (the person's own) promotes them to a refusal.
-    chain_lines = _chain_verdict_lines(text)
+    # switch (the person's own) promotes them to a refusal. The gate owns
+    # the whole decoration — findings, the input text resolution and the
+    # strip the finding values pass through — so this call site stays one
+    # line and the module budget test's ceiling is not raised.
+    from delfin.tools.science_gate import chain_verdict_lines
+    chain_lines = chain_verdict_lines(text, base_dir, geometry_text)
     if chain_lines:
         try:
             from delfin.tools.science_gate import chain_strict

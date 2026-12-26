@@ -38,7 +38,24 @@ _TS_IRC = "orca_ts_irc"
 
 
 def _norm(v: Any) -> str:
-    return str(v).strip().lower() if v is not None and not _is_placeholder(v) else ""
+    # Control bytes never reach a finding message: the value comes from the
+    # person's own CONTROL text, and the message rides into the submit
+    # verdict (calc_policy summary/reason) and the security-event log. The
+    # same C0/CSI/OSC strip the REPL renders apply — reused, not a second
+    # regex (delfin/agent/repl_render.strip_control).
+    from delfin.agent.repl_render import strip_control
+    stripped = strip_control(str(v))
+    return stripped.strip().lower() if v is not None and not _is_placeholder(v) else ""
+
+
+#: The parameters that identify one level of theory. The integration grid
+#: belongs here: ORCA energies computed at different DefGrid schemes
+#: differ (DefGrid2 is the shipped default — dictionary grid.defgrid2,
+#: "defaults": "default since ORCA 5.0", manual §2.10), so a chain that
+#: switches the grid mid-way does not yield comparable energy
+#: differences.
+_LEVEL_KEYS = ("method", "basis", "dispersion", "solvent",
+               "solvent_model", "grid")
 
 
 #: The parameters that identify one level of theory. The integration grid
@@ -188,9 +205,10 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
 
 
 #: The rule ids this module emits. A consumer that must name CHAIN
-#: findings specifically (the submit verdict, delfin/agent/chain_verdict.py)
-#: filters on this set — the owner of the rules lists them here so no
-#: consumer keeps a second copy that can drift.
+#: findings specifically (the submit verdict, calc_policy._chain_verdict_
+#: lines via science_gate.control_chain_findings) filters on this set —
+#: the owner of the rules lists them here so no consumer keeps a second
+#: copy that can drift.
 CHAIN_RULES = frozenset({
     "level-consistency", "solvent-inconsistent",
     "freq-after-opt-missing", "ts-freq-missing", "ts-irc-missing",

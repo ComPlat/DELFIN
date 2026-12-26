@@ -150,17 +150,21 @@ def _input_transition_metals(text: Optional[str]) -> Optional[List[str]]:
 _GRID_RE = None  # compiled lazily, like _squash's re import
 
 
-def _declared_grid(cfg: Mapping[str, Any]) -> str:
+def _declared_grid(cfg: Mapping[str, Any], input_text: str = "") -> str:
     """The integration-grid scheme this CONTROL's ORCA jobs run at.
 
     CONTROL has no grid key. A DefGridN token reaches a run through a
     keyword line: the geom_opt line ("OPT TIGHTSCF defgrid3" — shape
-    already in tests/test_orca_workflow_contracts.py). Where the CONTROL
-    states none, ORCA's own default applies — DefGrid2, the default since
-    ORCA 5.0 (shipped dictionary grid.defgrid2, manual §2.10) — and the
-    default is STATED, not left blank: the chain rule compares only
-    entries both steps state concretely, so a blank here would make a
-    mid-chain ``keyword:<job>=DefGrid3`` override invisible again.
+    already in tests/test_orca_workflow_contracts.py) or, when the run's
+    input file states one, right there in the input text (``! ... DEFGRID3``).
+    Where neither states a scheme, ORCA's own default applies — DefGrid2
+    (shipped dictionary grid.defgrid2) — and the default is STATED, not
+    left blank: the chain rule compares only entries both steps state
+    concretely, so a blank here would make a mid-chain
+    ``keyword:<job>=DefGrid3`` override invisible again. The input text is
+    scanned BEFORE the default applies: the input file is where the run's
+    real base grid is set, and skipping it made the adapter name a grid
+    change (defgrid2 -> defgrid3) that the run never makes.
     """
     import re
 
@@ -168,6 +172,8 @@ def _declared_grid(cfg: Mapping[str, Any]) -> str:
     if _GRID_RE is None:
         _GRID_RE = re.compile(r"\bdefgrid[123]\b", re.IGNORECASE)
     for tok in _GRID_RE.findall(_text(cfg.get("geom_opt"))):
+        return tok.lower()
+    for tok in _GRID_RE.findall(input_text or ""):
         return tok.lower()
     return "defgrid2"
 
@@ -310,12 +316,12 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         "solvent": _text(cfg.get("solvent")),
         "solvent_model": _text(cfg.get("implicit_solvation_model")),
         # The integration grid the run actually applies: CONTROL has no
-        # grid key; a DefGridN token in the geom_opt line replaces ORCA's
-        # default scheme, and ORCA's default is DefGrid2 (dictionary
-        # grid.defgrid2: default since ORCA 5.0, manual §2.10). Stating it
-        # makes a grid change by a keyword:<job> override comparable
-        # against it instead of invisible.
-        "grid": _declared_grid(cfg),
+        # grid key; a DefGridN token in the geom_opt line or in the run's
+        # input file replaces ORCA's default scheme, which is DefGrid2
+        # (dictionary grid.defgrid2, "defaults": "default since ORCA 5.0").
+        # Stating it makes a grid change by a keyword:<job> override
+        # comparable against it instead of invisible.
+        "grid": _declared_grid(cfg, input_text or ""),
     }
     if relativity:
         kwargs["relativity"] = relativity
@@ -547,13 +553,60 @@ def chain_strict() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-def control_chain_findings(config: Mapping[str, Any]) -> List[str]:
+def chain_verdict_lines(text: str, base_dir=None,
+                        geometry_text: Optional[str] = None) -> List[str]:
+    """The chain findings of a CONTROL text as submit-verdict lines.
+
+    The submit verdict is where a level/solvent/grid change in the middle
+    of the chain becomes visible to the person who submits (gap
+    c1-chain-findings-visible): the same findings
+    ``delfin.config._science_rule_problems`` logs at validation, named per
+    rule with the step and both values. ``base_dir`` and ``geometry_text``
+    are what ``calc_policy.check_delfin_control`` already resolved — the
+    Submit tab's geometry, else the CONTROL's ``input_file`` under
+    ``base_dir`` — because the integration grid the run applies is
+    declared in the input file too, and without it a base grid the input
+    states is invisible to the comparison (an override would be compared
+    against a guessed default: a grid change the run never makes).
+
+    [] when the gate could not run: every submit path that lands here has
+    ALREADY failed closed on the same gate one call earlier, so the
+    decoration never blocks on its own account.
+    """
+    try:
+        from delfin.config import parse_control_text
+        from pathlib import Path
+        input_text = ""
+        if geometry_text is not None:
+            input_text = geometry_text
+        elif base_dir is not None:
+            try:
+                input_file = str(
+                    parse_control_text(text).get("input_file")
+                    or "input.txt").strip()
+                input_text = Path(base_dir, input_file).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                input_text = ""
+        return list(control_chain_findings(parse_control_text(text),
+                                           input_text=input_text))
+    except Exception:  # noqa: BLE001 - verdict decoration never blocks
+        return []
+
+
+def control_chain_findings(config: Mapping[str, Any],
+                           input_text: str = "") -> List[str]:
     """Verdict lines naming the CHAIN findings of a parsed CONTROL config.
 
     One line per finding, in ``format_finding``'s shape (rule, level, the
     step it fires on, and the values that changed), filtered to the rule
     ids ``_science_rules/chain.py`` owns — that module's ``CHAIN_RULES``,
     so this never keeps a second list that can drift.
+
+    ``input_text`` is the run's input file when the caller has read one
+    (the same resolution order ``check_delfin_control`` uses); the grid
+    the run applies is declared there too, and without it the adapter
+    would compare an override against a guessed default.
 
     Where the gate itself could not run, this returns []: every submit
     path that lands here has ALREADY failed closed on the same gate one
@@ -564,7 +617,8 @@ def control_chain_findings(config: Mapping[str, Any]) -> List[str]:
     from delfin.tools._science_rules.chain import CHAIN_RULES
 
     try:
-        gate = science_gate(control_config_to_spec(config or {}))
+        gate = science_gate(control_config_to_spec(config or {},
+                                                  input_text=input_text))
     except Exception:  # noqa: BLE001 - see the fail-closed note above
         return []
     if gate.get("gate_error"):
