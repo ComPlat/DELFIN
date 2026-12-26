@@ -166,7 +166,9 @@ class TestBuildCasscfInput:
         inp = Path(path).read_text()
         assert "moread" in inp.lower()
         assert "%moinp" in inp.lower()
-        assert (tmp_path / "run" / "calc.gbw").is_file()
+        # The guess never takes the job's own name (ORCA overwrites calc.gbw).
+        assert (tmp_path / "run" / "calc_guess.gbw").is_file()
+        assert '"calc_guess.gbw"' in inp
 
     def test_missing_moread_file_refused(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
