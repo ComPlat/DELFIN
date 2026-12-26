@@ -577,17 +577,32 @@ def replace_ligand(g: Geom, connect: int, ligand) -> Tuple[Geom, dict]:
     def comp_size(n):
         return len(_ligand_component(g, connect, n, nbrs))
 
-    choice = None
-    for n in bonded:
-        if g.symbols[n] != "C":
-            choice = n
-            break
-    if choice is None and bonded:
-        choice = min(bonded, key=comp_size)
-    if choice is None:
+    if not bonded:
         raise GeometryError(
             f"atom {connect} has no bonded neighbour to treat as a ligand"
         )
+    # A pendant hangs off ``connect`` by a bond that lies on no ring.  A ring
+    # neighbour's "component" is the rest of the ring and everything on it,
+    # so removing it would wreck the scaffold.  Only at a metal centre is a
+    # ring through ``connect`` a ligand: a chelate closes its ring via the
+    # metal, and the whole chelate is then the ligand that is replaced.
+    from delfin.atom_mapping import is_metal
+
+    pendants = [n for n in bonded if not _edge_in_cycle(g, connect, n, nbrs)]
+    if not pendants and is_metal(g.symbols[connect]):
+        pendants = list(bonded)
+    if not pendants:
+        raise GeometryError(
+            f"atom {connect} carries no pendant ligand: every neighbour is in a "
+            "ring through it, and replacing one would break the ring"
+        )
+    choice = None
+    for n in pendants:
+        if g.symbols[n] != "C":
+            choice = n
+            break
+    if choice is None:
+        choice = min(pendants, key=comp_size)
     old_side = sorted(_ligand_component(g, connect, choice, nbrs))
     old_vec = _arr(g.coords[choice]) - _arr(g.coords[connect])  # ligand direction
 
