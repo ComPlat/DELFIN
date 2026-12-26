@@ -241,9 +241,10 @@ class CalcSearchEngine:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _ci_match(value: str, pattern: str) -> bool:
-    """Case-insensitive substring match."""
-    return pattern.lower() in value.lower()
+def _ci_match(value: str | None, pattern: str) -> bool:
+    """Case-insensitive substring match; a None field (a JSON null in
+    DELFIN_Data.json) matches nothing rather than raising."""
+    return pattern.lower() in str(value or "").lower()
 
 
 def _score_match(tokens: list[str], text: str) -> float:

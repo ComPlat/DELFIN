@@ -67,9 +67,13 @@ def test_delfin_template_redirects_caches_off_shared_fs():
 
 def test_turbomole_template_documents_no_python_then_keeps_scratch_local():
     t = _template("submit_turbomole.sh")
-    # It runs no Python (execs the TURBOMOLE binary) — so no venv staging is
-    # needed. It must execute the binary, not source a venv.
-    assert "exec \"$TM_COMMAND\"" in t
+    # It runs no Python (runs the TURBOMOLE binary) — so no venv staging is
+    # needed. It must execute the binary, not source a venv, and not through
+    # exec, which would drop the EXIT trap that copies the results back.
+    lines = [ln.strip() for ln in t.splitlines()
+             if ln.strip() and not ln.strip().startswith("#")]
+    assert lines[-1] == '"$TM_COMMAND"'
+    assert 'exec "$TM_COMMAND"' not in t
     # Per-item scratch still stays off the shared FS: node-local $TMPDIR.
     assert "RUN_DIR=\"${TMPDIR:-$JOB_DIR}/turbomole_" in t
 
