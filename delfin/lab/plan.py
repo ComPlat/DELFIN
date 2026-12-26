@@ -255,8 +255,10 @@ def validate(manifest, workflow, kernel=None) -> Proposal:
     """Judge *workflow* against *manifest*. Pure: nothing is written.
 
     ``kernel`` is optional and only supplies the write half: when given, its
-    ``plan_check`` decides every ``set`` step (ranges, steps, rate limits,
-    interlocks, e-stop) and this function copies that answer verbatim. Without
+    ``plan_check`` decides every ``set`` step (ranges, units, ``max_step``,
+    interlocks, e-stop; ``min_interval_s`` depends on when the write runs and
+    is judged by ``Kernel.set``) and this function copies that answer
+    verbatim. Without
     one the proposal says so in ``write_check`` rather than guessing.
     """
     workflow = workflow if isinstance(workflow, dict) else {}

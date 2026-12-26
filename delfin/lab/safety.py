@@ -263,6 +263,30 @@ class Kernel:
                                 f"{channel.unit}")
         return num, None
 
+    def _step_gate(self, device, channel, num, planned=None):
+        """None when *num* is within ``max_step`` of the current value, else
+        the ``rate`` refusal. ``Kernel.set`` and the dry run share it.
+
+        ``planned`` is ``(value, unit)`` an earlier step of the same plan
+        writes to this channel: the dry run measures the step from it, as the
+        real write will meet it, instead of from today's readback.
+        """
+        if channel.max_step is None or channel.is_state or channel.text:
+            return None
+        key = f"{device.id}.{channel.name}"
+        cur = planned
+        if cur is None:
+            fresh = self._fresh(device)
+            cur = fresh.get(channel.readback or channel.name, _expr.UNKNOWN)
+            if cur is _expr.UNKNOWN or "__error__" in fresh:
+                return refuse("rate", f"{key}: the current value is unknown, "
+                              "so the step size cannot be checked")
+        if abs(num - float(cur[0])) > channel.max_step:
+            return refuse("rate", f"{key}: a step from {float(cur[0]):g} to "
+                          f"{num:g} {channel.unit} exceeds max_step "
+                          f"{channel.max_step:g}")
+        return None
+
     def _interlocks(self, device, channel, proposed, overrides=None):
         """None when every interlock naming the channel holds, else refusal."""
         target = _expr.Ref(device.id, channel.name)
@@ -491,17 +515,9 @@ class Kernel:
         if last and ch.min_interval_s and now - last["ts"] < ch.min_interval_s:
             return self._refused(actor, d.id, refuse(
                 "rate", f"{key}: at most one write per {ch.min_interval_s:g} s"))
-        fresh = self._fresh(d)
-        if ch.max_step is not None and not ch.is_state and not ch.text:
-            cur = fresh.get(ch.readback or ch.name, _expr.UNKNOWN)
-            if cur is _expr.UNKNOWN or "__error__" in fresh:
-                return self._refused(actor, d.id, refuse(
-                    "rate", f"{key}: the current value is unknown, so the "
-                    "step size cannot be checked"))
-            if abs(num - float(cur[0])) > ch.max_step:
-                return self._refused(actor, d.id, refuse(
-                    "rate", f"{key}: a step from {float(cur[0]):g} to "
-                    f"{num:g} {ch.unit} exceeds max_step {ch.max_step:g}"))
+        err = self._step_gate(d, ch, num)
+        if err:
+            return self._refused(actor, d.id, err)
         # 9. interlocks.
         err = self._interlocks(d, ch, num)
         if err:
@@ -713,7 +729,13 @@ class Kernel:
         return {"ok": confirmed, "device": d.id, "failures": failures}
 
     def plan_check(self, actor: Optional[Actor], steps: list) -> dict:
-        """Dry run: every step judged as the kernel would, nothing written."""
+        """Dry run: every step judged as the kernel would, nothing written.
+
+        Ranges, units, ``max_step`` (from the value an earlier step of the
+        plan writes, else the readback), interlocks and e-stop are judged
+        here. ``min_interval_s`` is not: it depends on when the write runs,
+        which only ``Kernel.set`` knows.
+        """
         if self.manifest is None:
             return refuse("no_manifest", self.load_error or "no lab manifest")
         problem = self._manifest_problem()
@@ -738,6 +760,9 @@ class Kernel:
                 else:
                     num, err = self._normalise(d, ch, step.get("value"),
                                                step.get("unit"))
+                    if not err:
+                        err = self._step_gate(d, ch, num, overrides.get(
+                            _expr.Ref(d.id, ch.name)))
                     if err:
                         verdict = err
                     else:
