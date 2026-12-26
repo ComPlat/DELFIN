@@ -18946,9 +18946,8 @@ class _DocToolExecutor:
                 name, arguments, payload, mode, session_id)
             return
 
-        # apply_patch names its targets in the RESULT, not the arguments:
-        # one record per file, so the changes report can show a patch the
-        # same way it shows any other write.
+        # apply_patch names its targets in the RESULT, not the arguments: one record
+        # per file (changes report), all with one call_id (friction_report's dedup).
         # check_only is `git apply --check`: it reports the files the diff
         # WOULD touch and writes none of them. Recording those as writes
         # put a file in the changes report that was never modified, marked
@@ -18959,12 +18958,12 @@ class _DocToolExecutor:
             _touched = None
         if (name == "apply_patch" and decision in ("ok", "confirmed")
                 and isinstance(_touched, list)):
+            _call = {**extra, "call_id": os.urandom(6).hex()}
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
                     path=self._audit_path({"path": str(_rel)}, permissions),
-                    session_id=session_id, reason=reason,
-                    extra=extra or None,
+                    session_id=session_id, reason=reason, extra=_call,
                 ))
             if _touched:
                 return
@@ -34206,11 +34205,12 @@ class OpenAIClient(_BaseClient):
         """
         wire = str(model or "")
         from .model_capabilities import model_family as _family
-        actor = _family(str(getattr(self, "model", "") or ""))
-        if not wire or (actor and _family(wire) == actor):
-            raise ClassifierSelfJudgeError(
-                "no classifier request is sent to the acting model's own "
-                f"family ({actor or 'no model named'}).")
+        actor_id = str(getattr(self, "model", "") or "")
+        url = getattr(self, "_base_url", "") or ""    # the judges' endpoint: aliases checked there
+        actor, judge = _family(actor_id, url), _family(wire, url)   # unknown: not independent
+        if not wire or not judge or (actor_id and not actor) or judge == actor:
+            raise ClassifierSelfJudgeError("no classifier request is sent to the acting model's "
+                                           f"own family or an unknown one ({actor or 'unknown'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
@@ -34280,7 +34280,7 @@ class OpenAIClient(_BaseClient):
             explicit = bool(cfg.get("explicit_model"))
             primary = _mc.classifier_choice(
                 served=served, session_model=model,
-                cfg_model=cfg_model, cfg_explicit=explicit)
+                cfg_model=cfg_model, cfg_explicit=explicit, base_url=base_url)
             permissions.classifier_model = primary
             # The ALLOW-confirmation chain: served models of a family other
             # than the primary's and the actor's, so an allow needs two judge
@@ -34288,7 +34288,7 @@ class OpenAIClient(_BaseClient):
             # is still confirmed by a second family.
             permissions.classifier_confirm_models = (
                 _mc.classifier_confirmation(
-                    served=served, primary=primary,
+                    served=served, primary=primary, base_url=base_url,
                     cfg_model=cfg_model, session_model=model))
         except Exception:
             # The judges could not be resolved: no independent judge, so
