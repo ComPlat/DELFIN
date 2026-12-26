@@ -6,18 +6,26 @@ kept none. The script is run here with a stand-in program."""
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
-
-import pytest
 
 SCRIPT = (Path(__file__).resolve().parents[1]
           / "delfin" / "submit_templates" / "submit_turbomole.sh")
 
 
-@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("rsync")),
-                    reason="needs bash and rsync, as the template does")
+def _path_with_rsync(tmp_path: Path) -> str:
+    """PATH with a stand-in ``rsync -a SRC/ DST/`` (a cp of the contents)
+    first, so the test runs on a machine without rsync and the template's
+    copy-back is still exercised."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "rsync"
+    shim.write_text('#!/bin/sh\n[ "$1" = "-a" ] && shift\n'
+                    'cp -a "$1". "$2"\n')
+    shim.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+
+
 def test_the_results_reach_the_job_folder_and_the_scratch_is_removed(tmp_path):
     job = tmp_path / "job"
     scratch = tmp_path / "scratch"
@@ -27,7 +35,7 @@ def test_the_results_reach_the_job_folder_and_the_scratch_is_removed(tmp_path):
     prog = tmp_path / "fake_ridft"
     prog.write_text("#!/bin/sh\necho converged > ridft.out\n")
     prog.chmod(0o755)
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    env = {"PATH": _path_with_rsync(tmp_path),
            "SLURM_SUBMIT_DIR": str(job), "SLURM_JOB_ID": "42",
            "TMPDIR": str(scratch), "TM_COMMAND": str(prog)}
     proc = subprocess.run(["bash", str(SCRIPT)], cwd=job, env=env,
@@ -37,8 +45,6 @@ def test_the_results_reach_the_job_folder_and_the_scratch_is_removed(tmp_path):
     assert not (scratch / "turbomole_42").exists()
 
 
-@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("rsync")),
-                    reason="needs bash and rsync, as the template does")
 def test_a_failed_program_still_copies_back_and_keeps_its_exit_code(tmp_path):
     job = tmp_path / "job"
     scratch = tmp_path / "scratch"
@@ -47,7 +53,7 @@ def test_a_failed_program_still_copies_back_and_keeps_its_exit_code(tmp_path):
     prog = tmp_path / "fake_ridft"
     prog.write_text("#!/bin/sh\necho diverged > ridft.out\nexit 3\n")
     prog.chmod(0o755)
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    env = {"PATH": _path_with_rsync(tmp_path),
            "SLURM_SUBMIT_DIR": str(job), "SLURM_JOB_ID": "43",
            "TMPDIR": str(scratch), "TM_COMMAND": str(prog)}
     proc = subprocess.run(["bash", str(SCRIPT)], cwd=job, env=env,
