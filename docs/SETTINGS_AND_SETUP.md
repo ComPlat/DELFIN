@@ -153,6 +153,12 @@ This section shows the effective runtime resolution and checks what DELFIN curre
 
 `Validate Setup` updates this check view without saving settings.
 
+### ORCA input check before each start
+
+Just before ORCA starts, DELFIN reads the input with its own parser and checks it: keywords, block names and options, blocks closed with `end`, charge and multiplicity against the electron count, and whether the `* xyzfile` of the first job exists. It only warns. The input is never changed, and ORCA starts in any case. If something is found, the log gets one warning and `<base>.input_check.txt` is written next to the input.
+
+The switch is `{"orca": {"input_check": "warn"}}` in `~/.delfin_settings.json`, next to `orca.reader`. `"warn"` is the default. `"off"` skips the check.
+
 ## Buttons
 
 ### Save Settings
