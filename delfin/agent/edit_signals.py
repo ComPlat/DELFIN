@@ -550,8 +550,11 @@ def note_command(session: str, command: str, output: str) -> None:
         from . import counter_test as _ct
         cmd = " ".join(str(command or "").split())
         if _ORACLE_CMD_RE.search(cmd):
+            # Record, then fall through: a compound command that both
+            # runs pytest and the oracle belongs to both ledgers -- the
+            # test-run guard below must not lose its record of the pytest
+            # half because one segment disagreed with a reference.
             _note_oracle_report(session, cmd, output)
-            return
         if not _ct._is_test_command(cmd):
             return
         passed, failed, errors = _ct._counts(output or "")
