@@ -212,3 +212,15 @@ def test_the_moved_functions_still_answer_with_their_recorded_values():
         for tail in tails:
             assert SA._stem(probe + tail, english=(tails is SA._SUFFIXES_EN)) \
                 != probe + tail
+    # Mutant kill for subagent_routing.py:408/416 (swap_operator on
+    # ``len(w) - len(tail) >= 3``, both loops): the result floor is exactly
+    # 3. A mutated operator (>, <=, <, ==, !=) moves the floor and one of
+    # these four answers changes: each probe sits exactly on or one step
+    # off the documented boundary ("never shorter than 3 characters").
+    assert SA._stem("abc" + "s", english=True) == "abc"        # floor 3: stems
+    assert SA._stem("ab" + "ed", english=True) == "abed"      # floor 3: too short
+    assert SA._stem("abc" + "ung", english=False) == "abc"     # floor 3: stems
+    # "abchen": "chen" matches first but leaves 2 (< 3), so the floor skips
+    # it; "en" matches later and leaves 3 -> "abch". Pins that the floor
+    # shifts WHICH tail wins, not just whether stemming happens.
+    assert SA._stem("abchen", english=False) == "abch"
