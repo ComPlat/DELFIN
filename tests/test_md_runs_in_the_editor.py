@@ -491,3 +491,82 @@ def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
     part.submit_manip_redo_btn.click()
     _quiet(part, state, 30)
     assert np.abs(_where(box.value) - kept).max() < 1e-6
+
+
+def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor):
+    """An engine call hangs mid-drag: Stop ends MD within 2 s, the box holds
+    the last converged frame, the status is one line, nothing else computes
+    until the hung call ends, and its answer never lands."""
+    import threading
+    part, state, box, calls = editor
+    md = part.submit_md
+    make = md.make_engine
+    answered, hang = [], {'on': False}
+    entered, release = threading.Event(), threading.Event()
+
+    def hanging(*args, **kw):
+        engine = make(*args, **kw)
+
+        def run(x):
+            if hang['on']:
+                entered.set()
+                release.wait(30)
+                return engine(x + 0.3)          # a late answer, never used
+            got = engine(x)
+            answered.append(np.array(x, dtype=float))
+            return got
+        return run
+    md.make_engine = hanging
+    before = _where(box.value)
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.6)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)
+    hang['on'] = True
+    assert entered.wait(10)
+    began = time.time()
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'), 5)
+    assert time.time() - began < 2.0
+    _quiet(part, state, 30)
+    run = md.session
+    kept = _where(box.value)
+
+    def distances(a):
+        return np.linalg.norm(a[:, None] - a[None], axis=-1)
+    last = run.records[-1]['x']
+    assert np.array_equal(last, answered[-1])
+    assert np.abs(distances(kept) - distances(last * 0.52917721067)).max() < 1e-9
+    head = part.mol_status.value.split('<details')[0]
+    assert 'MD stopped: the calculation did not finish' in head
+    assert 'last converged frame is kept' in head
+    # Nothing else computes while the call hangs: MD is not offered and a
+    # start is refused in words.
+    assert state.get('imdhung_run') and _press.busy(state)
+    assert not md.offered()
+    assert md.start() is False
+    assert 'MD waits' in part.mol_status.value.split('<details')[0]
+    steps, text = len(run.records), box.value
+    payload = part.submit_gfn_frame.value
+    # The hung call ends: its answer is dropped, the editor is free again.
+    hang['on'] = False
+    release.set()
+    assert _wait(lambda: not state.get('imdhung_run'), 10)
+    _quiet(part, state, 30)
+    assert len(run.records) == steps and box.value == text
+    assert part.submit_gfn_frame.value == payload
+    assert md.offered()
+    # Undo is the structure before MD, as always.
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - before).max() < 1e-6
+    # And MD starts again, on its own engine.
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 3)
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))

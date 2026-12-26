@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -104,8 +106,84 @@ def guarded(engine: Callable[[np.ndarray], Any]) -> Callable[[np.ndarray], Any]:
     return checked
 
 
+#: How long a Stop waits for an engine call already running, s; a call
+#: still running then is abandoned (a step takes milliseconds).
+ABANDON_AFTER_S = 1.0
+
+
+class EngineAbandoned(RuntimeError):
+    """A Stop came while the engine was still working, and it was not waited for."""
+
+
+class Watched:
+    """The engine, called on a worker thread of its own, so that a Stop need
+    not wait for a call that hangs (an SCF crawling through its fallbacks).
+
+    Each call is handed to the worker and waited for; the caller asks
+    *stopping* while it waits, and once a Stop has been standing for
+    :data:`ABANDON_AFTER_S` the call is abandoned: :class:`EngineAbandoned`
+    is raised, the worker's answer is dropped whenever it comes, and
+    *on_free* is called from the worker when that call has ended.  Calls are
+    made one at a time with the same arguments, so the answers are the
+    engine's own."""
+
+    def __init__(self, engine: Callable[[np.ndarray], Any],
+                 stopping: Callable[[], bool],
+                 on_free: Optional[Callable[[], None]] = None):
+        self.engine, self.stopping, self.on_free = engine, stopping, on_free
+        self.jobs: 'queue.Queue' = queue.Queue()
+        self.abandoned = False
+        self.worker = threading.Thread(target=self._work, daemon=True,
+                                       name='MD engine')
+        self.worker.start()
+
+    def _work(self) -> None:
+        while True:
+            job = self.jobs.get()
+            if job is None:
+                return
+            bohr, slot, done = job
+            try:
+                slot['got'] = self.engine(bohr)
+            except BaseException as oops:               # noqa: BLE001
+                slot['error'] = oops
+            done.set()
+            if self.abandoned:
+                if self.on_free is not None:
+                    self.on_free()
+                return
+
+    def __call__(self, bohr: np.ndarray) -> Any:
+        if self.abandoned:
+            raise EngineAbandoned('the calculation did not finish')
+        slot: Dict[str, Any] = {}
+        done = threading.Event()
+        self.jobs.put((bohr, slot, done))
+        asked = None
+        while not done.wait(0.05):
+            if self.stopping():
+                asked = asked or time.monotonic()
+                if time.monotonic() - asked >= ABANDON_AFTER_S:
+                    self.abandoned = True
+                    raise EngineAbandoned('the calculation did not finish')
+        if 'error' in slot:
+            raise slot['error']
+        return slot['got']
+
+    def hung(self) -> bool:
+        """Whether an abandoned call is still running."""
+        return self.abandoned and self.worker.is_alive()
+
+    def close(self) -> None:
+        """End the worker after the last call (not an abandoned one)."""
+        if not self.abandoned:
+            self.jobs.put(None)
+
+
 def failure_reason(oops: BaseException) -> str:
     """What an engine failure was, in a few words."""
+    if isinstance(oops, EngineAbandoned):
+        return 'the calculation did not finish'
     said = str(oops).lower()
     if 'scf' in said or 'converge' in said:
         return 'SCF did not converge'
@@ -319,6 +397,10 @@ class MDPanel:
         method, charge, uhf, solvent = h['settings']()
         if not can_run(method, xyz):
             return False
+        if state.get('imdhung_run'):
+            h['say']('MD waits: the engine is still finishing the calculation '
+                     'MD stopped; try again when it ends.')
+            return False
         if _press.busy(state):
             h['say']('Something is already running on this structure; let it '
                      'finish or stop it first.')
@@ -345,14 +427,17 @@ class MDPanel:
         h['remember']('interactive MD')
         seed = int.from_bytes(os.urandom(4), 'little')
         self.failure = None
+        self.watched = Watched(engine, lambda: bool(state.get('imd_stop')),
+                               on_free=lambda: h['schedule'](self._engine_free))
         try:
             self.session = _hand.HandSession(parsed['masses'], bohr,
-                                             guarded(engine),
+                                             guarded(self.watched),
                                              kelvin=float(self.kelvin.value),
                                              friction=float(self.friction.value),
                                              seed=seed)
         except Exception as oops:                       # noqa: BLE001
             self.session = None
+            self.watched.close()
             h['say'](f'MD could not start: {failure_reason(oops)}.', str(oops))
             return False
         if float(np.abs(self.session.f_u).max()) < WARM_FORCE:
@@ -438,6 +523,13 @@ class MDPanel:
         finally:
             h['schedule'](self._finish)
 
+    def _engine_free(self) -> None:
+        """The abandoned engine call has ended: its answer was dropped, and
+        the structure is free for MD and the other calculations again."""
+        state = self.hooks['state']
+        if state.pop('imdhung_run', None):
+            self.refresh()
+
     def _frame_record(self, began: float) -> Dict[str, Any]:
         run = self.session
         return {'t': self.clock(), 'began': began, 'step': run.step,
@@ -494,6 +586,13 @@ class MDPanel:
         self._hide(False)
         run = self.session
         failed = getattr(self, 'failure', None)
+        watched = getattr(self, 'watched', None)
+        if watched is not None and watched.hung():
+            # The abandoned call holds the engine until it returns: nothing
+            # else may compute on this structure meanwhile (_engine_free).
+            state['imdhung_run'] = True
+        elif watched is not None:
+            watched.close()
         if run is not None:
             run.release_now('stop')
         self.held = []
@@ -511,7 +610,11 @@ class MDPanel:
                          'converged frame is kept.',
                          f'At {got["ps"]:.3f} ps the engine failed: {failed}. '
                          'The box holds the last frame it answered with a '
-                         'finite energy and gradient. Undo takes the run back.')
+                         'finite energy and gradient. Undo takes the run back.'
+                         + (' The engine is still finishing that call; MD and '
+                            'the other calculations come back when it ends, '
+                            'and its answer is dropped.'
+                            if state.get('imdhung_run') else ''))
                 self.after_stop = None
             else:
                 h['say'](f'Stopped after {got["ps"]:.2f} ps at T_kin '
