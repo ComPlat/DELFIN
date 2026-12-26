@@ -273,3 +273,33 @@ def test_a_home_holding_both_layouts_prefers_the_nested_root(
         "a home with a stray empty store dir at top level made the real "
         "session unreadable")
     assert f"from {home / '.delfin'}" in out
+
+
+# ------------------------------------------------------------------ :243
+def test_a_missing_session_file_in_an_existing_store_dir_is_said(
+        tmp_path, capsys):
+    """A store directory that EXISTS but holds no file for the session gets
+    its "no records for session" skip entry — the caveat the reporter
+    prints, not a silent empty list.
+
+    RED on the negated-condition mutant at export.py:243: the guard around
+    this reason is exactly the line the mutation flips, so the entry is
+    suppressed for the home a reader would most plausibly have — stores
+    that exist, a session whose records were never written there. The
+    absent-directory case is already pinned by
+    test_an_absent_store_is_reported_with_its_reason; this is the other
+    branch of the same caveat."""
+    home = tmp_path / "rep89"
+    # The store directory exists and is readable, but holds no file for
+    # this session: `.delfin/turn_metrics/` is present, `rep89.jsonl` is
+    # not. This is the branch whose reason the mutant drops.
+    (home / ".delfin" / "turn_metrics").mkdir(parents=True)
+    rc = _export(home, "rep89", tmp_path / "t89.json")
+    captured = capsys.readouterr()
+    assert rc == 1, (
+        "nothing was exported for this session, and the verb must say so "
+        "in its exit code, not write a transcript of zero events")
+    assert "[turn_metrics] no records for session 'rep89'" in captured.err, (
+        "a store directory that exists but holds no records for the "
+        "session was exported as a silent empty list — the reader cannot "
+        "tell a real empty session from a wrong session id")
