@@ -879,6 +879,37 @@ def _clean_str(value, default=""):
     return text
 
 
+def _def2_bases_without_a_hamiltonian(args, metal_symbol, metal_basis):
+    """The bases of a CO2 run that writes no Hamiltonian, by DELFIN's policy.
+
+    With relativity=none (or no relativity line, which writes no Hamiltonian
+    on the "!" line either) on a 4d/5d/4f metal, every DELFIN writer uses the
+    def2 family with the def2-ECP (utils.relativity_none_uses_def2_ecp). A
+    relativistic contraction in main_basisset, aux_jk or metal_basisset
+    (ZORA-def2-SVP, SARC/J, SARC-ZORA-TZVP) would run without its
+    Hamiltonian, so it is replaced by the def2 basis the classic writer
+    takes; any other basis is kept. Under ZORA/X2C/DKH nothing changes.
+    Updates ``args`` in place and returns the metal basis.
+    """
+    from delfin.utils import (_is_relativistic_basis, hamiltonian_on_bang_lines,
+                              relativity_none_uses_def2_ecp, select_rel_and_aux,
+                              set_main_basisset)
+
+    # a Hamiltonian build_orca_keywords writes (IORA, DKH1 too) keeps the bases
+    if hamiltonian_on_bang_lines("! " + _clean_str(args.get("relativity"))):
+        return metal_basis
+    if not metal_symbol or not relativity_none_uses_def2_ecp([metal_symbol], args):
+        return metal_basis
+    main, metal = set_main_basisset([metal_symbol], args)
+    aux = select_rel_and_aux([metal_symbol], args)[1]
+    for key, value in (("main_basisset", main), ("aux_jk", aux)):
+        if _is_relativistic_basis(args.get(key)):
+            args[key] = value
+    if _is_relativistic_basis(metal_basis):
+        metal_basis = metal
+    return metal_basis
+
+
 def build_orca_keywords(config, job_spec):
     """Construct ORCA keyword string from control-style settings."""
     job = _clean_str(job_spec)
@@ -922,7 +953,10 @@ def build_orca_keywords(config, job_spec):
     if ri_jkx:
         tokens.append(ri_jkx)
     relativity = _clean_str(config.get("relativity"))
-    if relativity:
+    # a Hamiltonian only: none/no/off is no ORCA keyword (ORCA 6.1.1 stops
+    # with "UNRECOGNIZED OR DUPLICATED KEYWORD(S) IN SIMPLE INPUT LINE: NONE")
+    from delfin.utils import hamiltonian_on_bang_lines
+    if relativity and hamiltonian_on_bang_lines("! " + relativity):
         tokens.append(relativity)
     ri_soc = _clean_str(config.get("ri_soc"))
     if ri_soc:
@@ -1418,6 +1452,7 @@ def main():
 
     args["metal"] = metal_symbol
     metal_basis = _clean_str(args.get("metal_basisset", "def2-TZVP")) or None
+    metal_basis = _def2_bases_without_a_hamiltonian(args, metal_symbol, metal_basis)
 
     def _apply_metal_placeholder(value):
         if isinstance(value, str) and metal_symbol:

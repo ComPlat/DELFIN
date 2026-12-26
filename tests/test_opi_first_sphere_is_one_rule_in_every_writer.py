@@ -127,6 +127,44 @@ def _sphere_occupier(tmp_path: Path, metal: str, config: dict) -> list:
     return _sphere_tags(_sphere_geometry_lines((stage / "input.inp").read_text(encoding="utf-8")))
 
 
+def _run_occupier_nested_writer():
+    """The writer run_OCCUPIER defines for itself and runs every FoB through.
+
+    It is a nested function, so it is lifted from run_OCCUPIER's source with
+    the helpers and constants defined next to it (functions and UPPER_CASE
+    assignments of run_OCCUPIER's body) and run against the module's globals.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    import delfin.occupier as occupier
+
+    body = ast.parse(textwrap.dedent(inspect.getsource(occupier.run_OCCUPIER))).body[0].body
+
+    def _upper_target(node) -> bool:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return all(isinstance(t, ast.Name) and t.id.isupper() for t in targets)
+
+    keep = [node for node in body
+            if isinstance(node, ast.FunctionDef)
+            or (isinstance(node, (ast.Assign, ast.AnnAssign)) and _upper_target(node))]
+    namespace = dict(vars(occupier))
+    exec(compile(ast.Module(body=keep, type_ignores=[]), occupier.__file__, "exec"), namespace)
+    return namespace["read_and_modify_file_OCCUPIER"]
+
+
+def _sphere_run_occupier(tmp_path: Path, metal: str, config: dict, monkeypatch) -> list:
+    stage = tmp_path / "run_occupier"
+    stage.mkdir()
+    body = _AMMINE.format(M=metal)
+    (stage / "input0.xyz").write_text(f"{len(body.splitlines())}\n\n{body}\n", encoding="utf-8")
+    monkeypatch.chdir(stage)   # this writer reads and writes in the stage's cwd
+    _run_occupier_nested_writer()(0, "input.inp", 2, 2, "", [metal], config.get("metal_basisset"),
+                                  config.get("main_basisset"), dict(config), "")
+    return _sphere_tags(_sphere_geometry_lines((stage / "input.inp").read_text(encoding="utf-8")))
+
+
 def _sphere_occupier_opi_decision(metal: str, config: dict) -> list:
     from delfin.tools.occupier_opi import _atom_appends, _fob_newgto_from_control
 
@@ -201,11 +239,12 @@ def _sphere_fukui(tmp_path: Path, metal: str, relativity: str) -> dict:
             for name in ("neutral", "anion", "cation")}
 
 
-def _sphere_every_writer(tmp_path: Path, metal: str, relativity: str) -> dict:
+def _sphere_every_writer(tmp_path: Path, metal: str, relativity: str, monkeypatch) -> dict:
     config = _sphere_config(relativity)
     found = {
         "classic initial": _sphere_classic_initial(tmp_path, metal, config),
         "OCCUPIER": _sphere_occupier(tmp_path, metal, config),
+        "OCCUPIER in run_OCCUPIER": _sphere_run_occupier(tmp_path, metal, config, monkeypatch),
         "OCCUPIER OPI": _sphere_occupier_opi_decision(metal, config),
         "ESD": _sphere_esd(metal, config),
         "ESD OPI": _sphere_esd_opi(tmp_path, metal, config),
@@ -218,7 +257,7 @@ def _sphere_every_writer(tmp_path: Path, metal: str, relativity: str) -> dict:
 # ---- the rule ---------------------------------------------------------------
 
 @pytest.mark.parametrize("relativity", ["ZORA", "none", "no line"])
-def test_a_3d_metal_and_its_donors_get_the_metal_basis_in_every_writer(tmp_path, relativity):
+def test_a_3d_metal_and_its_donors_get_the_metal_basis_in_every_writer(tmp_path, relativity, monkeypatch):
     expected = [(el, "def2-TZVP" if el in ("Cu", "N") else "") for el, _c in _ammine_atoms("Cu")]
     metal_only = [(el, "def2-TZVP" if el == "Cu" else "") for el, _c in _ammine_atoms("Cu")]
     # The CO2 coordinator writes the relativity value on its own "!" line,
@@ -226,15 +265,15 @@ def test_a_3d_metal_and_its_donors_get_the_metal_basis_in_every_writer(tmp_path,
     # carries ZORA, so the same rule leaves its sphere out.
     co2_runs_zora = "ZORA" in _sphere_co2_keywords(_sphere_config(relativity)).split()
     assert co2_runs_zora is (relativity != "none")
-    for writer, tags in _sphere_every_writer(tmp_path, "Cu", relativity).items():
+    for writer, tags in _sphere_every_writer(tmp_path, "Cu", relativity, monkeypatch).items():
         if writer == "CO2" and co2_runs_zora:
             assert tags == metal_only, writer
         else:
             assert tags == expected, writer
 
 
-def test_the_donors_of_a_heavy_metal_under_zora_get_no_sarc_in_any_writer(tmp_path):
-    for writer, tags in _sphere_every_writer(tmp_path, "Pd", "ZORA").items():
+def test_the_donors_of_a_heavy_metal_under_zora_get_no_sarc_in_any_writer(tmp_path, monkeypatch):
+    for writer, tags in _sphere_every_writer(tmp_path, "Pd", "ZORA", monkeypatch).items():
         assert tags[0][0] == "Pd" and tags[0][1], writer
         assert all(basis == "" for _el, basis in tags[1:]), (writer, tags)
 

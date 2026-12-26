@@ -734,3 +734,89 @@ def test_the_submit_hint_skips_a_keyword_for_all_or_a_pattern(tmp_path):
         text = _control_with(tmp_path, extra).read_text(encoding="utf-8")
         hints = [h for h in get_orca_override_hints(text) if "while relativity=none" in h]
         assert bool(hints) is expected, (extra, hints)
+
+
+# ---- combined branch: the CO2 coordinator under relativity=none ------------
+
+@pytest.mark.parametrize("relativity", ["none", "None", "no", "off", "false", ""])
+def test_the_co2_keywords_carry_no_word_that_is_no_hamiltonian(relativity):
+    # ORCA 6.1.1 stops on "! ... none": UNRECOGNIZED OR DUPLICATED KEYWORD(S)
+    from delfin.co2.CO2_Coordinator6 import build_orca_keywords
+
+    words = build_orca_keywords({"functional": "PBE0", "main_basisset": "def2-SVP",
+                                 "relativity": relativity}, "SP").split()
+    assert words == ["PBE0", "def2-SVP", "def2/J", "D4", "SP"], words
+
+
+@pytest.mark.parametrize("relativity", ["ZORA", "X2C", "DKH", "DKH2", "zora"])
+def test_the_co2_keywords_keep_a_hamiltonian_as_written(relativity):
+    from delfin.co2.CO2_Coordinator6 import build_orca_keywords
+
+    words = build_orca_keywords({"functional": "PBE0", "relativity": relativity}, "SP").split()
+    assert relativity in words, words
+
+
+def _co2_bases_for(relativity, main, metal, aux, symbol="Pd"):
+    from delfin.co2.CO2_Coordinator6 import _def2_bases_without_a_hamiltonian
+
+    args = {"functional": "PBE0", "main_basisset": main, "metal_basisset": metal, "aux_jk": aux}
+    if relativity is not None:
+        args["relativity"] = relativity
+    metal_basis = _def2_bases_without_a_hamiltonian(args, symbol, metal)
+    return args["main_basisset"], metal_basis, args["aux_jk"]
+
+
+@pytest.mark.parametrize("relativity", ["none", None])   # None: no relativity line
+def test_the_co2_run_on_pd_without_a_hamiltonian_takes_def2_like_classic(relativity):
+    # the ZORA bases without their Hamiltonian give way to classic's def2 choice
+    assert _co2_bases_for(relativity, "ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J") == \
+        ("def2-SVP", "def2-TZVP", "def2/J")
+    # a basis that is no relativistic contraction is kept as given
+    assert _co2_bases_for(relativity, "6-31G*", "def2-TZVP", "def2/J") == ("6-31G*", "def2-TZVP", "def2/J")
+    assert _co2_bases_for(relativity, "", "def2-TZVP", "def2/J") == ("", "def2-TZVP", "def2/J")
+    # classic writes the same bases for this CONTROL
+    config = _config(relativity="none", main_basisset="ZORA-def2-SVP",
+                     metal_basisset="SARC-ZORA-TZVP", aux_jk="SARC/J")
+    main, metal, _rel, aux = utils.resolve_level_of_theory(["Pd"], config)
+    assert (main, metal, aux) == ("def2-SVP", "def2-TZVP", "def2/J")
+
+
+@pytest.mark.parametrize("relativity, symbol", [("ZORA", "Pd"), ("IORA", "Pd"), ("none", "Cu")])
+def test_the_co2_bases_stay_with_a_hamiltonian_or_a_3d_metal(relativity, symbol):
+    assert _co2_bases_for(relativity, "ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J", symbol) == \
+        ("ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J")
+
+
+def test_the_co2_main_run_takes_the_def2_bases_before_its_keywords():
+    import inspect
+
+    from delfin.co2 import CO2_Coordinator6 as co2
+
+    src = inspect.getsource(co2.main)
+    swap = src.index("_def2_bases_without_a_hamiltonian(args, metal_symbol, metal_basis)")
+    assert swap < src.index("build_orca_keywords(args")
+
+
+def test_the_co2_sp_input_on_pd_under_none_is_def2_with_the_ecp(tmp_path):
+    from ase import Atoms
+
+    from delfin.co2 import CO2_Coordinator6 as co2
+
+    for main, ecp_line in (("ZORA-def2-SVP", False), ("6-31G*", True)):
+        args = {"functional": "PBE0", "main_basisset": main, "metal_basisset": "SARC-ZORA-TZVP",
+                "aux_jk": "SARC/J", "relativity": "none", "disp_corr": "D4", "ri_jkx": "RIJCOSX"}
+        metal_basis = co2._def2_bases_without_a_hamiltonian(args, "Pd", args["metal_basisset"])
+        keywords = co2.build_orca_keywords(args, "SP")
+        atoms = Atoms("PdH2", positions=[(0, 0, 0), (0, 0, 1.55), (0, 0, -1.55)])
+        out = tmp_path / main.replace("*", "s")
+        out.mkdir()
+        co2.write_orca_sp_input(atoms, str(out / "g.xyz"), str(out), orca_keywords=keywords,
+                                charge=0, multiplicity=1, PAL=1, maxcore=1000, tag="sp",
+                                metal_symbol="Pd", metal_basis=metal_basis, control_args=args)
+        text = (out / "sp.inp").read_text(encoding="utf-8")
+        bang = text.splitlines()[0].split()
+        assert "none" not in bang and not any(t in text for t in ("ZORA", "SARC")), text
+        pd_line = next(ln for ln in text.splitlines() if ln.startswith("Pd "))
+        # a def2 main basis brings the def2-ECP itself; 6-31G* needs it written
+        assert ('NewECP "def2-ECP" end' in pd_line) is ecp_line, pd_line
+        assert 'NewGTO "def2-TZVP" end' in pd_line, pd_line

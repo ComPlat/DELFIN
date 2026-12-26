@@ -474,3 +474,19 @@ def test_dashboard_without_fukui_basis_passes_no_basis(monkeypatch, tmp_path):
     args = fukui_main.call_args[0][0]
     assert "--basis" not in args
     assert cli_fukui._build_parser().parse_args(args).basis is None
+
+
+@pytest.mark.parametrize("metal", ["Pt", "FeRu"])
+def test_a_control_without_metal_basisset_rel_gives_one_metal_basis_in_every_input(tmp_path, metal):
+    # The pre-OPT and the three single points read the CONTROL the same way
+    # (read_control_file, as classic): a key the file lacks comes from the
+    # template in every input, not only in the pre-OPT.
+    coords, charge, mult = _SYSTEMS[metal]
+    control = _control(charge, mult, "ZORA").replace("metal_basisset_rel=SARC-ZORA-TZVP\n", "")
+    assert "metal_basisset_rel" not in control
+    classic_tags = _atom_tags(_classic_initial(tmp_path / "classic", control, coords))
+    heavy = [tag for el, tag in classic_tags if el in ("Pt", "Ru")]
+    assert heavy and all(tag == 'NewGTO "SARC-ZORA-TZVP" end' for tag in heavy), classic_tags
+    inputs = _run_main(tmp_path / "fukui", control, coords)
+    for name, inp in inputs.items():
+        assert _atom_tags(inp) == classic_tags, name

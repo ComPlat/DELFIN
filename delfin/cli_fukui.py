@@ -170,6 +170,26 @@ def _resolve_setting(
 # ORCA input builders
 # ---------------------------------------------------------------------------
 
+def _fukui_control_as_a_run_reads_it(workdir: Path) -> Dict[str, object]:
+    """The CONTROL of a Fukui run, read once the same way for every input.
+
+    read_control_file, as the classic pipeline reads it: every key the file
+    lacks comes from the template. Only when that refuses the CONTROL, the
+    lenient parse, with a missing relativity line filled from the template
+    (config.with_template_relativity) as read_control_file would. The pre-OPT
+    and the three single points both take their configuration from here, so
+    a CONTROL without, say, metal_basisset_rel gives the metal the same basis
+    in every Fukui input.
+    """
+    try:
+        from delfin.config import read_control_file
+        return read_control_file(str(workdir / "CONTROL.txt"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("read_control_file failed (%s); falling back to lenient parse", exc)
+        from delfin.config import with_template_relativity
+        return with_template_relativity(_maybe_load_control(workdir))
+
+
 def _resolve_fukui_config(
     workdir: Path,
     settings: Dict[str, str],
@@ -183,10 +203,8 @@ def _resolve_fukui_config(
     ``explicit_basis`` is the ``--basis`` the user gave; only it overrides
     the main basis the classic policy picks (see :func:`_build_orca_input`).
     """
-    # relativity as read_control_file reads it (a missing line is the
-    # template's ZORA, not relativity=none), config.with_template_relativity
-    from delfin.config import with_template_relativity
-    raw = with_template_relativity(_maybe_load_control(workdir))
+    # the CONTROL as the pre-OPT and the classic pipeline read it
+    raw = _fukui_control_as_a_run_reads_it(workdir)
     merged: Dict[str, object] = {}
     for k, v in raw.items():
         merged[k] = v
@@ -968,16 +986,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     _seed_control_txt(workdir, settings)
 
     # Reload full + validated config now that CONTROL.txt is guaranteed to exist.
-    try:
-        from delfin.config import read_control_file
-        config = read_control_file(str(workdir / "CONTROL.txt"))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("read_control_file failed (%s); falling back to lenient parse", exc)
-        # The lenient parse does not fill a missing relativity line from the
-        # template the way read_control_file does; do that here, so the
-        # fallback writes what the CONTROL means (ZORA), not relativity=none.
-        from delfin.config import with_template_relativity
-        config = with_template_relativity(_maybe_load_control(workdir))
+    config = _fukui_control_as_a_run_reads_it(workdir)
 
     pre_opt = _resolve_pre_opt(args.input or str(workdir / "input.txt"), args.pre_opt)
     logger.info("pre-OPT: %s", pre_opt)
