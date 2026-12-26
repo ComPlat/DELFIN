@@ -32,8 +32,10 @@ label and ordinal.
 
 THE HOST PROFILE is fixed so the record is the same on every machine: HOME in
 a temporary directory, PATH holding one empty directory (no ``claude``, no
-``sbatch``, no ORCA), every ``DELFIN_*`` variable removed, and the detected
-local resources pinned to 8 cores / 32000 MB. Paths under the temporary
+``sbatch``, no ORCA), every ``DELFIN_*`` variable removed, the detected
+local resources pinned to 8 cores / 32000 MB, and tool discovery confined to
+the temporary directory (no interpreter ``bin``, no ``/opt``, no modules; see
+``_no_host_tools``). Paths under the temporary
 directory are written as ``$TMP``.
 """
 
@@ -235,6 +237,47 @@ def _host(tmp: Path, monkeypatch) -> None:
     local = user_settings.DEFAULT_SETTINGS["runtime"]["local"]
     monkeypatch.setitem(local, "max_cores", 8)
     monkeypatch.setitem(local, "max_ram_mb", 32000)
+    _no_host_tools(tmp, empty_bin, monkeypatch)
+
+
+def _no_host_tools(tmp: Path, empty_bin: Path, monkeypatch) -> None:
+    """Tool and ORCA discovery sees only what lies under *tmp*.
+
+    PATH and HOME are already the profile's, but the resolver also looks
+    in places neither reaches: the interpreter's own ``bin`` (an xtb in the
+    environment the suite runs in added an ``xTB (xtb) [External]`` option),
+    fixed system directories and environment modules (``/opt/orca``,
+    ``/opt/bwhpc/...``), the ORCA scan of ``/opt`` and of the checkout's
+    neighbour ``software`` directory, and the packaged tool directories
+    inside the checkout, which an install fills. Each is replaced here by
+    the same place inside the profile, or by nothing, so the record holds
+    no installation of the machine that recorded it.
+    """
+    from delfin import qm_runtime, runtime_setup
+    from delfin.dashboard import tab_settings
+
+    root = str(tmp)
+
+    def inside(path) -> bool:
+        return str(path) == root or str(path).startswith(root + os.sep)
+
+    monkeypatch.setattr(qm_runtime, "active_env_bin_dir", lambda: empty_bin)
+    for module in (qm_runtime, runtime_setup):
+        monkeypatch.setattr(module, "discover_system_tool_candidates",
+                            lambda *a, **k: [])
+    for name in ("iter_qm_tools_bin_dirs", "iter_csp_tools_bin_dirs"):
+        real = getattr(qm_runtime, name)
+        monkeypatch.setattr(qm_runtime, name, lambda _r=real: tuple(
+            d for d in _r() if inside(d)))
+    real_orca = tab_settings.discover_orca_installations
+
+    def orca(*, seed_candidates=None, search_roots=None):
+        return real_orca(seed_candidates=seed_candidates,
+                         search_roots=[r for r in search_roots or ()
+                                       if inside(r)])
+
+    monkeypatch.setattr(tab_settings, "discover_orca_installations", orca)
+    qm_runtime.clear_resolver_cache()
 
 
 def _seed_file(tmp: Path, seed) -> Path:
