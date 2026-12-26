@@ -116,6 +116,11 @@ def test_an_equality_wait_that_does_not_hold_times_out(cmp, reading):
     assert out["ok"] is False and out["code"] == "timeout", out
 
 
+def test_a_cmp_the_runner_does_not_know_stops_at_once():
+    out = _wait(55.0, cmp="=~")
+    assert out["ok"] is False and out["code"] == "bad_step", out
+
+
 def test_an_inequality_wait_still_works():
     """Control: the four comparisons the runner always had."""
     assert _wait(60.0, cmp=">=")["ok"] is True
