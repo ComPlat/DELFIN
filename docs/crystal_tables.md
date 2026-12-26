@@ -221,7 +221,13 @@ sorts SORT FRAMES and the funnel after the hard verdict; it never adds a hard
 finding. The two orders use it when the readings carry it, that is when the
 judge that read the frames ran with the switch (its configuration or the
 environment it inherited); the environment of the process that sorts plays no
-part. Off (the default), nothing is read, and a result's record of its tables
+part. In the funnel the score may reorder isomers, but never below a floor:
+the first half of the shortlist (`SELECTION_TOP_K` x 0.5, at least 1) is the
+frames the order without the score would hand to GUPPY first, and the score
+fills the other places (`CODLIK_FLOOR_SHARE` in
+`delfin/workflows/selection.py`). No energy exists where the shortlist is cut
+(GUPPY's xTB runs after it), so the floor is today's order, not an energy.
+Off (the default), nothing is read, and a result's record of its tables
 lists neither the table nor its line (the line only when you override it).
 
 DELFIN ships the table built from COD (CC0) as
@@ -290,7 +296,8 @@ What was used for the shipped table and its line (all COD, CC0):
 - the corpus: the curated clean COD metal set without every COD id ending in 0
   (those are a held-back lockbox and never read), 105 691 files, 104 136
   structures read (the others have no metal or more than 400 atoms);
-- the table: the whole corpus, 18 594 keys, 7 777 820 values, 5 537 750 bytes,
+- the table: the whole corpus, 18 594 keys, 7 777 820 values, 5 537 750 bytes
+  (5.28 MiB compressed, 38.7 MB unpacked; the wheel grows by 5.54 MB, +29 %),
   file sha256 `1291879ebb13e31121d133b6a743d5f702d3ef9cf03182afe269dacabb92bd65`;
 - the line, 10.9905: `cod_coord_threshold` with its defaults on the same corpus,
   so the line is read on 21 190 crystals of 15 838 formula families that the

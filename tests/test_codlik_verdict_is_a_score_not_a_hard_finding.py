@@ -155,7 +155,8 @@ def test_the_threshold_generator_writes_a_line_the_slot_reads(tmp_path):
 
 def test_the_best_judge_turns_the_switch_on_the_paper_judge_does_not():
     """The best judge runs the score (measured better: part B 19 -> 25 of 297, no crystal newly
-    hard, no planted defect lost, the real-run starts unchanged, 4 of 8 GUPPY shortlists changed);
+    hard, no planted defect lost, the real-run starts unchanged, 3 of 8 GUPPY shortlists changed, the first
+    half of each kept);
     the paper's judge stays as it was."""
     from delfin.common import weddell_judge as wj
     assert wj.config_env("best").get("WEDDELL2_COD_LIKELIHOOD") == "1"

@@ -60,7 +60,8 @@ __all__ = [
     "CrystalTable", "selection_settings", "set_isomer_identity", "isomer_identity",
     "weddell_isomer_key", "register_crystal_table_loader", "load_crystal_table",
     "judge_candidates", "read_arrangements", "rank_candidates", "hard_gate", "apply_scope",
-    "run_selection", "BROKEN_GATE",
+    "run_selection", "BROKEN_GATE", "codlik_scored", "codlik_floor", "codlik_floor_size",
+    "CODLIK_FLOOR_SHARE",
 ]
 
 SELECTION_MODES: Tuple[str, ...] = ("NONE", "WEDDELL")
@@ -374,8 +375,14 @@ def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: 
     return pattern, list(errors)
 
 
+def codlik_scored(candidates: List[Candidate]) -> bool:
+    """Whether the judge read the frames with ``WEDDELL2_COD_LIKELIHOOD=1``: a reading carries
+    ``cod_coord_score`` (full_verdict writes it only then)."""
+    return any(cand.has_reading and "cod_coord_score" in cand.judge for cand in candidates)
+
+
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
-                    pattern: Optional[str]) -> List[Candidate]:
+                    pattern: Optional[str], codlik: bool = True) -> List[Candidate]:
     """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): no hard
     finding first, then the crystal frequency of the frame's arrangement under
     *pattern* (R2, when a table is given), then clean before not judged, then
@@ -386,7 +393,8 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     surprise beyond the calibrated p99.9 line; none read counts as 0) comes
     after clean and before the tool preference: a sort position, never a hard
     finding.  The order follows the readings, not this process's environment,
-    so it is the order of the configuration the judge ran with."""
+    so it is the order of the configuration the judge ran with.  ``codlik=False``
+    gives the order without the likelihood (the floor of :func:`codlik_floor`)."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
     class _Freq:
@@ -400,7 +408,7 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
 
     freq = _Freq() if table is not None else RankingTable()
     value = None
-    if any(cand.has_reading and "cod_coord_score" in cand.judge for cand in candidates):
+    if codlik and codlik_scored(candidates):
         from delfin.weddell.detectors.cod_coord_likelihood import order_value as value
     keys = {}
     for cand in candidates:
@@ -474,6 +482,64 @@ def apply_scope(ordered: List[Candidate], settings: SelectionSettings) -> List[C
     return picked[:settings.max_frames]
 
 
+#: The share of the GUPPY shortlist (SELECTION_TOP_K isomers) the COD coordinate likelihood may
+#: never displace: the first max(1, int(top_k * share)) frames of the order WITHOUT the likelihood
+#: always stay in the shortlist, and the likelihood fills the rest.  Half: the frames today's order
+#: would start from keep their places, the score decides the other half; at least 1, so the first
+#: frame of today's order is always among the starts.  No energy exists where the shortlist is cut
+#: (GUPPY's xTB runs after the selection), so "today's order" is the floor's measure, not an energy.
+CODLIK_FLOOR_SHARE = 0.5
+
+
+def codlik_floor_size(settings: SelectionSettings) -> int:
+    """How many frames of the order without the likelihood always stay (at least 1)."""
+    return max(1, int(settings.top_k * CODLIK_FLOOR_SHARE))
+
+
+def codlik_floor(kept: List[Candidate], plain_kept: List[Candidate], settings: SelectionSettings
+                 ) -> Tuple[List[Candidate], List[Candidate]]:
+    """``(order, floor)``: *kept* (the order with the likelihood) rearranged so that
+    :func:`apply_scope` keeps the floor -- the first :func:`codlik_floor_size` frames that
+    apply_scope would keep from *plain_kept* (the same frames, ordered without the likelihood).
+
+    Each floor frame leads its isomer, every floor isomer is among the SELECTION_TOP_K isomers,
+    and the rest of the places go to the other isomers in the likelihood's order.  The isomers
+    and frames inside the shortlist keep the likelihood's order.  Only for ISOMERS_CONFORMERS
+    (the default scope); any other scope gets *kept* unchanged and an empty floor."""
+    if settings.scope != "ISOMERS_CONFORMERS":
+        return list(kept), []
+
+    def _key(cand: Candidate) -> Any:
+        return cand.isomer_key if cand.isomer_key is not None else ("<no isomer key>",)
+
+    floor = apply_scope(plain_kept, settings)[:codlik_floor_size(settings)]
+    floor_ids = {c.index for c in floor}
+    floor_isomers = {_key(c) for c in floor}
+    groups: Dict[Any, List[Candidate]] = {}
+    order: List[Any] = []
+    for cand in kept:
+        key = _key(cand)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(cand)
+    free = max(0, settings.top_k - len(floor_isomers))
+    chosen = set(floor_isomers)
+    for key in order:
+        if free <= 0:
+            break
+        if key not in chosen:
+            chosen.add(key)
+            free -= 1
+    front: List[Candidate] = []
+    back: List[Candidate] = []
+    for key in order:
+        frames = groups[key]
+        frames = [c for c in frames if c.index in floor_ids] + [c for c in frames if c.index not in floor_ids]
+        (front if key in chosen else back).extend(frames)
+    return front + back, floor
+
+
 def _table_provenance(table: CrystalTable) -> Dict[str, Any]:
     out: Dict[str, Any] = {"name": getattr(table, "name", "?"),
                            "version": getattr(table, "version", "?")}
@@ -545,6 +611,13 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
     ordered = rank_candidates(candidates, table=table, pattern=pattern)
     kept, drops, gate_note = hard_gate(ordered, settings.keep_hard)
     report_notes.append(gate_note)
+    if codlik_scored(candidates) and settings.scope == "ISOMERS_CONFORMERS":
+        # the likelihood may reorder isomers, but never displaces the floor of today's order
+        plain_kept, _, _ = hard_gate(rank_candidates(candidates, table=table, pattern=pattern,
+                                                     codlik=False), settings.keep_hard)
+        kept, floor = codlik_floor(kept, plain_kept, settings)
+        report_notes.append(f"COD coordinate likelihood: the first {len(floor)} frame(s) of the "
+                            "order without it stay in the shortlist (floor), it orders the rest")
     selected = apply_scope(kept, settings)
     if not selected and ordered:
         selected = ordered[:1]

@@ -157,3 +157,64 @@ def test_the_order_in_the_parent_follows_the_config_the_judge_ran_with(monkeypat
     assert all("cod_coord_score" in c.judge for c in cands)
     assert cands[0].judge["cod_coord_score"] > cands[1].judge["cod_coord_score"]
     assert cands[0].hard == cands[1].hard and _cl_rank(cands) == [1, 0]
+
+
+def _cl_floor_pool(n=16, pushed=(0, 1, 2, 3, 4, 5), conformers=False):
+    """n clean frames of n isomers (MANTA2 order 0..n-1); the frames in *pushed* score far beyond
+    the line, the others 0, so the likelihood alone would push them behind the top-10 cut.  With
+    *conformers*, isomer 0 also has a second conformer at the end that scores within the line."""
+    out = []
+    for i in range(n):
+        out.append(Candidate(index=i, coords=[f"Pt 0 0 {i}"], label=f"f{i}", tool="manta2", tool_rank=0,
+                             emitted=i, judge={"n_hard": 0, "gate_score": 0.1,
+                                               "cod_coord_score": 9.0 if i in pushed else 0.0},
+                             isomer_key=f"iso{i}"))
+    if conformers:
+        out.append(Candidate(index=n, coords=[f"Pt 0 0 {n}"], label=f"f{n}", tool="manta2", tool_rank=0,
+                             emitted=n, judge={"n_hard": 0, "gate_score": 0.1, "cod_coord_score": 0.0},
+                             isomer_key="iso0"))
+    return out
+
+
+def _cl_run_selection(cands, tmp_path, top_k=10):
+    from delfin.workflows import selection as sel
+    keys = {c.coords[0]: c.isomer_key for c in cands}
+    previous = sel.isomer_identity()
+    sel.set_isomer_identity(lambda coords: keys[coords[0]], "test")
+    try:
+        settings = sel.SelectionSettings(mode="WEDDELL", ranking="CLEAN", scope="ISOMERS_CONFORMERS",
+                                         top_k=top_k, conformers_per_isomer=1)
+        return sel.run_selection(cands, smiles="", settings=settings, workdir=tmp_path,
+                                 judge=lambda cs, smiles: None)
+    finally:
+        sel.set_isomer_identity(*previous)
+
+
+def test_the_floor_keeps_the_first_frames_of_todays_order_whatever_the_score(tmp_path):
+    """The likelihood would push frames 0..5 behind the cut; the floor (half of top_k = 5) keeps
+    frames 0..4 of today's order in the shortlist, and the score fills the other 5 places with
+    frames 6..10 in its order.  A selection without the floor dies here (it keeps none of 0..4)."""
+    from delfin.workflows.selection import CODLIK_FLOOR_SHARE, SelectionSettings, codlik_floor_size
+    assert CODLIK_FLOOR_SHARE == 0.5 and codlik_floor_size(SelectionSettings(top_k=10)) == 5
+    assert codlik_floor_size(SelectionSettings(top_k=1)) == 1
+    got = [c.index for c in _cl_run_selection(_cl_floor_pool(), tmp_path).selected]
+    assert sorted(got) == [0, 1, 2, 3, 4, 6, 7, 8, 9, 10]
+    assert got == [6, 7, 8, 9, 10, 0, 1, 2, 3, 4]        # inside the shortlist: the score's order
+    without = rank_candidates(_cl_floor_pool(), table=None, pattern=None)
+    assert not {0, 1, 2, 3, 4} & {c.index for c in without[:10]}       # what the floor prevents
+
+
+def test_the_floor_frame_leads_its_isomer(tmp_path):
+    """A later conformer of a floor isomer with a better score does not replace the floor frame."""
+    cands = _cl_floor_pool(conformers=True)
+    got = [c.index for c in _cl_run_selection(cands, tmp_path).selected]
+    assert 0 in got and 16 not in got
+
+
+def test_without_the_field_the_selection_is_todays(tmp_path):
+    cands = _cl_floor_pool()
+    for c in cands:
+        del c.judge["cod_coord_score"]
+    res = _cl_run_selection(cands, tmp_path)
+    assert [c.index for c in res.selected] == list(range(10))
+    assert not any("floor" in n for n in res.notes)
