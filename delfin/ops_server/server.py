@@ -598,14 +598,22 @@ def _relative_to_root(rows: list, root: str) -> list:
     return out
 
 
-def _grouped_by_method(rows: list) -> dict:
+def _grouped_by_method(rows: list, root: str | None = None) -> dict:
     """Rows -> {"note", "root", "groups": [{"method", "rows"}]}, in row
     order, folders relative to the shared root.
+
+    ``root`` is the directory the row folders are made relative to; by
+    default the common root of the rows. A caller whose answer also names
+    folders outside the rows (``tool_find_calculation_extreme``) passes the
+    root it computed over ALL folders, so every folder in the answer joins
+    with the ONE reported root.
 
     The rule travels with the data: a caller that reads the JSON reads
     that energies compare only within a method before it reads a number.
     """
-    root = _common_root([r.get("folder") for r in rows if isinstance(r, dict)])
+    if root is None:
+        root = _common_root([r.get("folder") for r in rows
+                             if isinstance(r, dict)])
     groups: list = []
     index: dict = {}
     for row in _relative_to_root(rows, root):
@@ -1550,11 +1558,13 @@ def tool_find_calculation_extreme(
     res = delfin_api.find_calculation_extreme_explained(
         folder_list, property=property, extreme=extreme, n=int(n),
     )
+    # One root for every folder the answer names (ranked rows AND skipped):
+    # the rows and the skipped folders are relativised against the SAME
+    # root, so root + folder always joins to the real path. Relativising
+    # the rows to a rows-only root and then reporting a shallower root
+    # over rows+skipped pointed at a folder that does not exist.
     root = _common_root([r.get("folder") for r in res["rows"] + res["skipped"]])
-    out = _grouped_by_method(res["rows"])
-    out["root"] = root
-    for g in out["groups"]:
-        g["rows"] = _relative_to_root([dict(r, folder=os.path.join(root, r["folder"]) if root and r.get("folder") and not os.path.isabs(str(r["folder"])) else r.get("folder")) for r in g["rows"]], root)
+    out = _grouped_by_method(res["rows"], root=root)
     out["property_requested"] = res["property_requested"]
     out["property_used"] = res["property_used"]
     out["skipped"] = _relative_to_root(res["skipped"], root)
