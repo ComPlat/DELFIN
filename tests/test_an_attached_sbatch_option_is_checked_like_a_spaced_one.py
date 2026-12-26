@@ -56,9 +56,12 @@ def test_the_spaced_and_long_forms_are_refused_as_before(job, cmd, why):
     assert not v.admit and why in v.reason, (cmd, v.reason)
 
 
-def test_an_attached_value_within_the_limits_is_admitted(job):
-    """Control: an attached value is read, not refused for its spelling."""
+def test_an_attached_value_is_read_as_its_long_option():
     assert C.sbatch_options("", ["-t30:00", "-N1", "-plong"]) == {
         "--time": "30:00", "--nodes": "1", "--partition": "long"}
+
+
+def test_an_attached_value_within_the_limits_is_admitted(job):
+    """Control: an attached value is read, not refused for its spelling."""
     v = _verdict("sbatch -t30:00 -N1 job.sh", job)
     assert v.admit, v.reason

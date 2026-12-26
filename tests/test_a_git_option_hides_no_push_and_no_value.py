@@ -86,36 +86,51 @@ def _deny_list(tmp_path, role):
     return tuple(merged.deny_patterns)
 
 
-def _gate(tmp_path, monkeypatch, role, cmd):
-    perms = A.KitToolPermissions(
+def _perms(tmp_path, role):
+    return A.KitToolPermissions(
         workspace=str(tmp_path), mode="bypassPermissions",
         confirm_callback=None, bash_deny_patterns=_deny_list(tmp_path, role))
+
+
+def _gate(perms, monkeypatch, cmd):
     monkeypatch.setenv("DELFIN_SWARM_RUN", "w1")
     return A._doc_executor._gate_bash_call("bash", {"command": cmd}, perms, [])
+
+
+def _refused_by_the_deny_list(tmp_path, monkeypatch, role, cmd):
+    """The member deny list refuses ``cmd`` (the hard tier, in every mode),
+    and the whole bash gate does too. The deny tier is asserted on its own:
+    on origin/main a later push-intent check refused most push spellings,
+    while the deny list -- "NO push for EVERY role" -- let them through."""
+    perms = _perms(tmp_path, role)
+    return (perms.matches_bash_deny(cmd) is not None
+            and _gate(perms, monkeypatch, cmd) is not None)
 
 
 @pytest.mark.parametrize("cmd", PUSH_REFUSED)
 @pytest.mark.parametrize("role", ["builder", "reviewer"])
 def test_no_role_pushes_past_a_git_option(tmp_path, monkeypatch, role, cmd):
-    assert _gate(tmp_path, monkeypatch, role, cmd) is not None, cmd
+    assert _refused_by_the_deny_list(tmp_path, monkeypatch, role, cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", REVIEWER_REFUSED)
 def test_a_reviewer_stages_no_code_past_a_git_option(tmp_path, monkeypatch,
                                                       cmd):
-    assert _gate(tmp_path, monkeypatch, "reviewer", cmd) is not None, cmd
+    assert _refused_by_the_deny_list(tmp_path, monkeypatch, "reviewer", cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", DASH_VALUE_REFUSED)
 def test_a_dash_leading_option_value_hides_no_subcommand(tmp_path,
                                                           monkeypatch, cmd):
-    assert _gate(tmp_path, monkeypatch, "builder", cmd) is not None, cmd
+    assert _refused_by_the_deny_list(tmp_path, monkeypatch, "builder", cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_ordinary_git_use_is_not_refused(tmp_path, monkeypatch, cmd):
     """Control: aimed, not sprayed -- the reviewer list is the stricter one."""
-    assert _gate(tmp_path, monkeypatch, "reviewer", cmd) is None, cmd
+    perms = _perms(tmp_path, "reviewer")
+    assert perms.matches_bash_deny(cmd) is None, cmd
+    assert _gate(perms, monkeypatch, cmd) is None, cmd
 
 
 def test_every_earlier_pattern_is_kept():
