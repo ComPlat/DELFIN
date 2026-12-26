@@ -372,6 +372,20 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
 # The run
 # --------------------------------------------------------------------------
 
+def winner_frame_identity(cand) -> Dict[str, Any]:
+    """The built frame a winner came from: pool place, tool, emitted order and a
+    hash of its coordinates as built (before the funnel's optimisation).
+
+    A label does not name one frame (MANTA2 emits several frames under one
+    label), so this is how a cut run's winner is compared with an uncut run's.
+    """
+    import hashlib
+    rows = "\n".join(" ".join(str(r).split()) for r in (cand.coords or []))
+    return {"pool_index": cand.index, "tool": cand.tool, "emitted": cand.emitted,
+            "label": cand.label,
+            "geometry_sha256_16": hashlib.sha256(rows.encode("utf-8")).hexdigest()[:16]}
+
+
 def _write_funnel_start_info(smiles, start_path, *, survivors,
                             isomer_rank, settings, versions, deadline_cuts=None) -> None:
     """Write start_info.json beside the winner frame (best-effort, never raises).
@@ -453,6 +467,10 @@ def _write_funnel_start_info(smiles, start_path, *, survivors,
             # file is byte-identical to before.
             payload["deadline_truncated"] = True
             payload["deadline_cuts"] = [dict(c) for c in deadline_cuts]
+            if winner is not None:
+                # Which built frame won, beyond its label (one label can name
+                # several frames): the frame to compare with an uncut run.
+                payload["winner_frame"] = winner_frame_identity(winner)
         write_start_info_json(start_path, payload)
     except Exception as exc:                          # noqa: BLE001
         logger.warning("Constructor funnel: start_info.json not written (%s).",

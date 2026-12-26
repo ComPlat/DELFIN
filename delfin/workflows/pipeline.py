@@ -2147,6 +2147,8 @@ START_INFO_KEYS = (
 START_INFO_OPTIONAL_KEYS = (
     "deadline_truncated",
     "deadline_cuts",
+    # which built frame won a cut run (pool place, tool, emitted order, hash)
+    "winner_frame",
 )
 
 

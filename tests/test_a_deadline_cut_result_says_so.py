@@ -302,6 +302,13 @@ def _dl_judge_child(request, env, timeout, on_answer=None, cancel=None, **_kw):
     return answers, None
 
 
+#: The deadline schema of a judge cut; the CPU-time PR adds what the limit
+#: counts and what the retry and the backstop were (clock, retry_deadline_s,
+#: wall_backstop_s, frames_stopped_by_wall_backstop).
+_DL_JUDGE_SCHEMA = ("unit", "deadline_s", "frames_judged",
+                    "frames_not_judged_at_time_limit", "frames_total")
+
+
 def _dl_frames(comments):
     return "".join(f"3\n{c}\nO {k}.0 0.0 0.0\nH {k}.9 0.0 0.0\nH {k}.0 0.9 0.0\n"
                    for k, c in enumerate(comments))
@@ -311,7 +318,9 @@ def test_a_judge_stopped_at_its_limit_records_the_cut(monkeypatch, _dl_no_login_
     monkeypatch.setattr(wj, "_run_judge_child", _dl_judge_child)
     comments = [f"frame {k}" if k != 2 else "HANG 2" for k in range(6)]
     record = wj.judge_xyz(_dl_frames(comments), "O", frames="all", workers=1)
-    assert record["deadline_cut"] == {"unit": "frames", "deadline_s": int(wj.frame_timeout()),
+    assert record["deadline_cut"]["clock"] == "cpu_time"
+    assert {k: v for k, v in record["deadline_cut"].items() if k in _DL_JUDGE_SCHEMA} == {
+                                      "unit": "frames", "deadline_s": int(wj.frame_timeout()),
                                       "frames_judged": 5,
                                       "frames_not_judged_at_time_limit": 1,
                                       "frames_total": 6}
@@ -396,7 +405,9 @@ def _dl_write_start_info(folder, cuts):
 def test_start_info_carries_the_cut_after_the_schema(tmp_path):
     from delfin.workflows.pipeline import START_INFO_KEYS
     data = json.loads(_dl_write_start_info(tmp_path / "cut", [dict(_DL_ENTRY)]))
-    assert list(data) == list(START_INFO_KEYS) + ["deadline_truncated", "deadline_cuts"]
+    # and, with the CPU-time PR, which built frame won the cut run
+    assert list(data) == list(START_INFO_KEYS) + ["deadline_truncated", "deadline_cuts",
+                                                  "winner_frame"]
     assert data["deadline_truncated"] is True
     assert data["deadline_cuts"] == [_DL_ENTRY]
 
@@ -573,7 +584,9 @@ def test_frames_never_tried_count_as_cut_by_the_time_limit(monkeypatch, _dl_no_l
     comments = ["frame 0", "frame 1", "BOOTALWAYS 2", "BOOTALWAYS 3"]
     record = wj.judge_xyz(_dl_frames(comments), "O", frames="all", workers=1)
     assert [f.get("error") for f in record["frames"]][2:] == [wj.NOT_TRIED] * 2
-    assert record["deadline_cut"] == {"unit": "frames", "deadline_s": int(wj.frame_timeout()),
+    assert record["deadline_cut"]["clock"] == "cpu_time"
+    assert {k: v for k, v in record["deadline_cut"].items() if k in _DL_JUDGE_SCHEMA} == {
+                                      "unit": "frames", "deadline_s": int(wj.frame_timeout()),
                                       "frames_judged": 2,
                                       "frames_not_judged_at_time_limit": 2,
                                       "frames_total": 4}

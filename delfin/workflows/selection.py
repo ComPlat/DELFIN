@@ -309,6 +309,17 @@ def deadline_cut_line(cut: Mapping[str, Any]) -> str:
     elif cut.get("wall_budget_s") is not None:
         where = (f"{tool} ({stage}) stopped at its wall budget of "
                  f"{cut['wall_budget_s']} s ({limit} s build limit)")
+    elif stage == "judge" and cut.get("clock"):
+        # The judge's idle limit names its clock: CPU time (a child that only
+        # waits never reaches it), or the wall clock where /proc is missing;
+        # every frame it stopped had one more try with retry_deadline_s.
+        clock = "CPU-time" if cut["clock"] == "cpu_time" else "wall-clock"
+        where = (f"{tool} ({stage}) stopped at its {limit} s {clock} limit per frame, "
+                 f"{cut.get('retry_deadline_s')} s on the one retry")
+        if cut.get("frames_stopped_by_wall_backstop"):
+            where += (f" ({cut['frames_stopped_by_wall_backstop']} frame(s) by the "
+                      f"{cut.get('wall_backstop_s')} s wall-clock backstop: no CPU used, "
+                      "blocked or deadlocked)")
     else:
         where = f"{tool} ({stage}) stopped at its {limit} s limit"
     if cut.get("unit") == "isomers":
@@ -325,7 +336,8 @@ def deadline_cut_line(cut: Mapping[str, Any]) -> str:
                    f"{cut.get('geometries_stopped')} stopped)")
     elif stage == "judge":
         reached = (f"{cut.get('frames_judged')} of {cut.get('frames_total')} frames judged; "
-                   "a frame not judged is never dropped by the hard gate")
+                   "a frame not judged is never dropped by the hard gate but ranks after "
+                   "every judged frame")
     else:
         reached = "how many frames it would have built is not known"
     frames = cut.get("frames_returned")
@@ -419,11 +431,19 @@ def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: 
 
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
                     pattern: Optional[str]) -> List[Candidate]:
-    """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): no hard
+    """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): every
+    judged frame before every frame the judge gave no reading for, then no hard
     finding first, then the crystal frequency of the frame's arrangement under
     *pattern* (R2, when a table is given), then clean before not judged, then
     the tool preference (MANTA2 first among equals), then the tool's own
-    emitted order.  A broken frame has no arrangement."""
+    emitted order.  A broken frame has no arrangement.
+
+    A frame without a reading is unchecked: it is kept (the hard gate never
+    drops it), but it never goes before a frame WEDDELL has read -- otherwise
+    which frame wins would follow which frames a time limit happened to cut
+    (user decision, 26.12.).  Among themselves the frames without a reading
+    keep the order above.  When every frame was judged, the order is the one
+    of :func:`order_key`, unchanged."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
     class _Freq:
@@ -442,7 +462,7 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
         keys[cand.index] = order_key(freq, pattern or "", arrangement, cand.cleanliness() == 0,
                                      (cand.tool_rank, cand.emitted, cand.index), hard=cand.hard)
         cand.crystal_frequency = float(-keys[cand.index][1])
-    return sorted(candidates, key=lambda c: keys[c.index])
+    return sorted(candidates, key=lambda c: (0 if c.has_reading else 1, keys[c.index]))
 
 
 def hard_gate(ordered: List[Candidate], keep_hard: bool
