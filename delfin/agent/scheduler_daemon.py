@@ -70,21 +70,21 @@ def release_pid_lock(path: Path | None = None) -> None:
 def daemon_status(
     path: Path | None = None, cron_path: Path | None = None,
 ) -> dict:
-    """For the CLI: is a daemon running, plus a schedule summary."""
-    p = path or _PID_PATH
-    pid = 0
-    try:
-        pid = int(p.read_text().strip() or "0") if p.exists() else 0
-    except Exception:
-        pid = 0
-    running = bool(pid and _jm._pid_alive(pid))
+    """For the CLI: is a daemon running, plus a schedule summary.
+
+    The lock is judged by ``pid_lock.pid_lock_running`` — the same
+    identity ``acquire_pid_lock`` acts on — not by a bare ``int`` read of
+    the file, which a record holding pid+start+host would fail to parse.
+    """
+    from .pid_lock import pid_lock_running
+    running, pid = pid_lock_running(path or _PID_PATH)
     try:
         entries = Scheduler(path=cron_path).list_entries()
     except Exception:
         entries = []
     return {
         "running": running,
-        "pid": pid if running else 0,
+        "pid": pid,
         "entries": len(entries),
         "disabled": sum(1 for e in entries if e.disabled),
     }

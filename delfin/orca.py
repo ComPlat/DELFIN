@@ -1556,6 +1556,27 @@ def _cleanup_isolated_dir(iso_dir: Path, initial_delay: float = 0.5) -> None:
         logger.warning(f"Could not clean up isolated directory {iso_dir}: {last_exc}")
 
 
+def _check_input_before_start(input_path: Path, *, working_dir: Optional[Path], isolate: bool) -> None:
+    """delfin.common.orca_input_precheck on the input ORCA is about to read; never raises.
+
+    Relative file names are looked up where ORCA will look for them: next to
+    the input for an isolated run (its copy names them by absolute path), in
+    ``working_dir`` otherwise, else in the current directory.
+    """
+    try:
+        from delfin.common.orca_input_precheck import check_before_start
+
+        if isolate:
+            base_dir = input_path.parent
+        elif working_dir is not None:
+            base_dir = Path(working_dir)
+        else:
+            base_dir = Path.cwd()
+        check_before_start(input_path, base_dir=base_dir)
+    except Exception as exc:  # noqa: BLE001 - the check never stops a start
+        logger.info("[input_check] %s not checked: %s: %s", input_path.name, type(exc).__name__, exc)
+
+
 def run_orca(
     input_file_path: str,
     output_log: str,
@@ -1664,6 +1685,11 @@ def run_orca(
             input_file_path,
         )
         return _auto_generate_nmr_report(input_path, output_path)
+
+    # ORCA starts now: read the input with DELFIN's own parser first and say
+    # what looks wrong (log + <base>.input_check.txt).  Warn only -- the input
+    # is not changed and nothing here can stop the start (orca.input_check).
+    _check_input_before_start(input_path, working_dir=working_dir, isolate=isolate)
 
     # Isolated execution: run ORCA in a separate subdirectory to avoid
     # race conditions on parallel filesystems (Lustre)

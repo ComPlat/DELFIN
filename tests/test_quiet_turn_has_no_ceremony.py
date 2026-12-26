@@ -24,6 +24,10 @@ from delfin.dashboard.tab_agent import _turn_warrants_a_cycle_report
 _SOURCE = pathlib.Path(
     __import__("delfin.dashboard.tab_agent", fromlist=["x"]).__file__
 ).read_text(encoding="utf-8")
+# The tab's stylesheet lives in agent_tab/style.py; a CSS rule is read there.
+_STYLE_SOURCE = pathlib.Path(
+    __import__("delfin.dashboard.agent_tab.style", fromlist=["x"]).__file__
+).read_text(encoding="utf-8")
 
 
 def test_a_turn_without_a_tool_call_gets_no_ceremony():
@@ -180,7 +184,7 @@ def test_the_streaming_view_trims_the_same_way():
 def test_the_role_label_sits_tight_against_its_line():
     """Both levers, not just the margin: default leading on an 11px label
     reopens the gap on its own."""
-    block = _SOURCE[_SOURCE.index(".delfin-chat-role {"):]
+    block = _STYLE_SOURCE[_STYLE_SOURCE.index(".delfin-chat-role {"):]
     block = block[:block.index("}")]
     assert "margin-bottom: 1px" in block, block
     assert "line-height: 1.1" in block, block

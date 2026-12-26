@@ -72,7 +72,8 @@ except Exception:                                                 # pragma: no c
 # ligand map).  The length axis and the torsion axis MUST agree on which build atom is which crystal
 # atom, or their verdicts would diverge on the same structure.
 from delfin.weddell.detectors import find_ml_bond_length as _MLX  # noqa: E402
-from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R as _COV                    # noqa: E402  (shared covalent radii)
+from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R as _COV    # noqa: E402  (shared covalent radii)
+from delfin.crystaltables import table  # noqa: E402  (the register: crystal-derived constants, swappable)
 
 # ---- thresholds (calibrated to fire on a wrong fold, silent on a correctly-built conformer) --------
 # CRYSTAL-ANCHORED: the crystal IS the exact torsion truth for this bond, so the tolerance is the
@@ -80,17 +81,20 @@ from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R as _COV         
 # torsion drift).  A correctly-folded build differs from its crystal by <~30-40 deg; a wrong fold is
 # >=90 deg (gauche->anti ~120, omega flip ~180).  Per-type, mirroring the length axis's me-vs-sigma
 # split: a STIFF omega tolerates less drift, a biaryl legitimately twists a lot with packing.
-_TOL_CRYST = {
+_TOL_CRYST = table("find_torsion._TOL_CRYST", default={
     "amide": 30.0,       # peptide/amide omega -- stiff, ~planar; a flip is ~180
     "ester": 30.0,       # ester/carbamate omega -- stiff
     "sp3_sp3": 40.0,     # backbone C-C -- gauche/anti positions drift with packing; a flip is >=120
     "hetero_sp3": 40.0,  # X-Y sp3 with a lone-pair heteroatom -- crystal-anchored only (broad theory landscape)
     "conj": 55.0,        # biaryl / vinyl / enone -- legitimately twists 20-45 with packing; only a gross flip fires
     "sp2_sp3": 55.0,     # allylic / benzylic -- nearly free rotation
-}
-_TOL_DEFAULT = 45.0
-_REPORT_CRYST = 20.0     # inspect surfaces smaller deltas too (informational)
-_SEV_SCALE = 30.0        # severity = |delta_deg| / this  (90 deg -> 3.0, 180 deg flip -> 6.0)
+}, source="CSD-legacy", what="crystal-anchored build-vs-crystal torsion tolerance per type (find_torsion calibrate)")
+_TOL_DEFAULT = table("find_torsion._TOL_DEFAULT", default=45.0, source="CSD-legacy",
+                     what="torsion tolerance for a type the table lacks (find_torsion)")
+_REPORT_CRYST = table("find_torsion._REPORT_CRYST", default=20.0, source="CSD-legacy",
+                      what="informational report surface below the hard flag (find_torsion)")
+_SEV_SCALE = table("find_torsion._SEV_SCALE", default=30.0, source="CSD-legacy",
+                   what="severity = |delta_deg| / this (find_torsion)")
 
 # THEORY (no-crystal) bands -- deliberately CONSERVATIVE so the theory path stays silent on clean
 # crystals and only fires on an unambiguous high-energy conformer (the subtle planar-window work is
@@ -105,8 +109,10 @@ _SEV_SCALE = 30.0        # severity = |delta_deg| / this  (90 deg -> 3.0, 180 de
 # supplies allowed centres for all THREE theory-judged types, so _theory_eval takes the landscape branch
 # and never reaches these analytic bands -- they are the no-landscape FALLBACK only (so this change is
 # byte-identical for both the reference-free and the crystal-anchored paths while the landscape is loaded).
-_STAG_TOL = 60.0         # sp3-sp3 fallback: flag when the dihedral is >this from nearest staggered (0..60; 60 = fully eclipsed)
-_PLANAR_TOL = 89.0       # amide/ester fallback: flag when omega is >this from planar (0..90); = max(amide 82, ester 89.5) p99.9
+_STAG_TOL = table("find_torsion._STAG_TOL", default=60.0, source="CSD-legacy",
+                  what="sp3-sp3 fallback: flag beyond this from nearest staggered (find_torsion calibrate-reffree)")
+_PLANAR_TOL = table("find_torsion._PLANAR_TOL", default=89.0, source="CSD-legacy",
+                    what="amide/ester fallback: flag beyond this from planar, the p99.9 band (find_torsion calibrate-reffree)")
 
 
 # ===================================================================================================

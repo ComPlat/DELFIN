@@ -41,6 +41,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from delfin.common.paths import is_within
+
 from .plugin_contract import (
     CONTRACT_VERSION,
     SCHEMAS,
@@ -120,15 +122,12 @@ def _contained(path: Path, root: Path) -> bool:
     """Whether ``path`` resolves inside ``root`` — the loader's own rule.
 
     ``skills.skill_files_in(d, root)`` drops a file whose ``resolve()`` is
-    not ``relative_to(root.resolve())``; this is that test, so validate and
+    not ``relative_to(root.resolve())``; this is that test, in the one
+    place it lives (:func:`delfin.common.paths.is_within`), so validate and
     the skills loader refuse the same files. A path that cannot be resolved
     at all (a link loop) is not inside anything.
     """
-    try:
-        Path(path).resolve().relative_to(Path(root).resolve())
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return True
+    return is_within(path, root)
 
 
 def _read_plugin_file(path: Path, root: Path) -> str:

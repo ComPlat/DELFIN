@@ -101,11 +101,15 @@ def git_index_lock_message(repo_dir):
         return f'Git index lock present: {lock_path}'
 
 
-def git_index_lock_in_use(repo_dir):
-    """Return whether another process currently holds the Git index lock."""
-    lock_path = git_index_lock_path(repo_dir)
-    if not lock_path.exists():
-        return False
+def _lsof_lock_verdict(lock_path):
+    """What lsof answers about one lock path: 'held', 'free' or 'unknown'.
+
+    'unknown' on EVERY way lsof fails to answer — the binary missing, a
+    timeout, an unexpected exit code. A lock whose freedom lsof could not
+    confirm is never treated as free: an unknown verdict must mean 'do not
+    remove', because deleting an index.lock a live git still holds corrupts
+    its write in progress. (lsof exit codes: 0 = some process has the file
+    open, 1 = nothing matched, >1 = lsof itself failed.)"""
     try:
         result = subprocess.run(
             ['lsof', str(lock_path)],
@@ -113,35 +117,89 @@ def git_index_lock_in_use(repo_dir):
             stderr=subprocess.DEVNULL,
             text=True,
             check=False,
+            timeout=10.0,
         )
     except Exception:
+        return 'unknown'                      # missing, timeout, or any failure
+    if result.returncode == 0:
+        return 'held'
+    if result.returncode == 1:
+        return 'free'
+    return 'unknown'
+
+
+def _lock_recheck_token(_raw, path):
+    """Token for the break recheck: is the renamed lock held now?
+
+    lsof follows the file to its inode, so the verdict survives the rename
+    aside; only a proven 'free' matches the judged token and lets the break
+    finish, 'held' or 'unknown' puts the lock back untouched."""
+    return _lsof_lock_verdict(path)
+
+
+def git_index_lock_in_use(repo_dir):
+    """Return whether another process currently holds the Git index lock.
+
+    Fail-closed: when lsof cannot answer, the lock counts as in use — a
+    lock nobody proved free is never reported free."""
+    lock_path = git_index_lock_path(repo_dir)
+    if not lock_path.exists():
         return False
-    return result.returncode == 0
+    return _lsof_lock_verdict(lock_path) != 'free'
 
 
 def ensure_git_index_lock_clear(repo_dir, action_name, wait_seconds=10.0):
-    """Wait for an active Git index lock or remove it when it is stale."""
+    """Wait for an active Git index lock or remove it when it is stale.
+
+    Stale means: lsof positively answered that no process holds it. The
+    removal goes through the one safe break step
+    (``lock_break.break_stale_lock``): rename aside, re-check lsof on the
+    renamed file, and put it back untouched if a live git turned up (or
+    lsof went blind) in between — a breaker never deletes a lock another
+    holder just took."""
+    from delfin.agent.lock_break import break_stale_lock
     lock_path = git_index_lock_path(repo_dir)
     removed_stale_lock = False
+    break_attempts = 0
     deadline = time.monotonic() + wait_seconds
     while lock_path.exists():
-        if git_index_lock_in_use(repo_dir):
+        verdict = _lsof_lock_verdict(lock_path)
+        if verdict != 'free':
             if time.monotonic() >= deadline:
+                if verdict == 'unknown':
+                    raise RuntimeError(
+                        f'{action_name} blocked: lsof cannot tell whether a '
+                        f'git process still holds {lock_path}, and the lock '
+                        'is not removed without that proof. Check for a '
+                        'running git (pgrep -a git); remove the lock only '
+                        'once you know nothing holds it.'
+                    )
                 raise RuntimeError(
                     f'{action_name} blocked: another git process is still using {lock_path}. '
                     'Please finish that operation or close the other DELFIN session.'
                 )
             time.sleep(0.2)
             continue
-        try:
-            lock_path.unlink()
+        outcome = break_stale_lock(
+            lock_path, 'free', _lock_recheck_token)
+        if outcome == 'broken':
             removed_stale_lock = True
-        except FileNotFoundError:
-            break
-        except Exception as exc:
+        elif outcome == 'busy':
             raise RuntimeError(
-                f'{action_name} blocked: stale Git lock could not be removed ({exc}).'
-            ) from exc
+                f'{action_name} blocked: stale Git lock could not be removed '
+                f'({lock_path}).'
+            )
+        else:
+            # 'reclaimed': a fresh holder took it while we broke -> loop
+            # waits on it. 'gone': it vanished -> the condition ends.
+            break_attempts += 1
+            if break_attempts > 3:
+                raise RuntimeError(
+                    f'{action_name} blocked: {lock_path} was judged free and '
+                    f'broken without being removable {break_attempts} times '
+                    'in a row; it is neither clearly free nor clearly held, '
+                    'and it is not removed.'
+                )
     return removed_stale_lock
 
 

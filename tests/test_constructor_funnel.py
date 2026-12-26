@@ -98,20 +98,44 @@ def test_auto_and_best_are_not_constructors_for_the_builder_menus():
         cv._as_smiles_converter("SOMETHING")
 
 
-def test_a_template_control_file_never_takes_the_new_path(tmp_path):
-    """Fresh interpreter: the template for all ten modes (and the GUPPY alias)
-    stays off the funnel, a real QUICK conversion runs, and none of the new
-    modules is imported."""
+def _run_template_probe(tmp_path, head):
     env = dict(os.environ, PYTHONPATH=str(REPO), OMP_NUM_THREADS="1")
     probe = REPO / "tests" / "constructor_funnel_old_path_probe.py"
-    done = subprocess.run([sys.executable, "-B", str(probe), str(tmp_path)], env=env,
+    done = subprocess.run([sys.executable, "-B", str(probe), str(tmp_path), head], env=env,
                           capture_output=True, text=True, timeout=600, cwd=str(tmp_path))
     assert done.returncode == 0, done.stderr[-2000:]
-    result = json.loads(done.stdout.strip().splitlines()[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_an_old_template_control_file_never_takes_the_new_path(tmp_path):
+    """Fresh interpreter: a CONTROL file written from the head shipped before
+    23.12.2026 (define.OLD_TEMPLATE) -- no PRESET, no SELECTION -- stays off
+    the funnel for all ten modes (and the GUPPY alias) under the shipped
+    defaults, a real QUICK conversion runs, and none of the new modules is
+    imported."""
+    result = _run_template_probe(tmp_path, "old")
     assert result["imported"] == []
     assert result["quick_start_written"] is True
+    assert result["orca_calls"] == 0
+    assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
     for mode, decision in result["decisions"].items():
         assert decision["funnel"] is False, mode
+    assert result["decisions"]["GUPPY"]["converter"] == "MANTA"
+
+
+def test_a_shipped_template_control_file_takes_the_funnel(tmp_path):
+    """Fresh interpreter: a CONTROL file written from the shipped head
+    (PRESET=STANDARD, SELECTION and GUPPY left as choice lists) goes through
+    the constructor funnel whichever of the ten modes it names; the real QUICK
+    conversion runs through it, ranks through (stand-in) ORCA and writes
+    start.txt."""
+    result = _run_template_probe(tmp_path, "shipped")
+    assert "delfin.workflows.constructor_funnel" in result["imported"]
+    assert result["quick_start_written"] is True
+    assert result["orca_calls"] >= 1      # the funnel ranked its frames
+    assert set(result["decisions"]) >= {"QUICK", "NORMAL", "MANTA", "GUPPY"}
+    for mode, decision in result["decisions"].items():
+        assert decision["funnel"] is True, mode
     assert result["decisions"]["GUPPY"]["converter"] == "MANTA"
 
 
@@ -538,3 +562,99 @@ def test_without_a_selection_the_screen_order_stays_energy():
     assert cf.funnel_plan({"SELECTION": "NONE"}, "MANTA", "X").screen_order == "energy"
     assert cf.funnel_plan({"MANTA_SCREEN_ORDER": "ENERGY"}, "MANTA", "X").screen_order \
         == "energy"
+
+
+# --------------------------------------------------------------------------
+# No ORCA: the funnel says so before it builds, and where it looked
+# --------------------------------------------------------------------------
+
+def _hide_orca(monkeypatch, tmp_path):
+    """The resolver finds no ORCA on any host; a started ORCA fails the test."""
+    from delfin import qm_runtime
+    real = qm_runtime.resolve_tool
+    monkeypatch.setenv("DELFIN_ORCA_BINARY", str(tmp_path / "no-such-dir" / "orca"))
+    monkeypatch.setattr(qm_runtime, "resolve_tool",
+                        lambda name: None if qm_runtime.canonical_tool_name(name) == "orca"
+                        else real(name))
+
+    def started(*_a, **_k):
+        raise AssertionError("ORCA was started")
+    monkeypatch.setattr("delfin.orca._run_orca_subprocess", started)
+
+
+def test_a_quick_conversion_without_orca_names_it_before_building(tmp_path, monkeypatch):
+    """The shipped template sends QUICK through the funnel, whose STANDARD
+    preset optimises every frame with xTB through ORCA.  Without ORCA the
+    conversion stops before a frame is built, naming ORCA and where it was
+    looked for -- not with "the constructor funnel ranked nothing"."""
+    sys.path.insert(0, str(REPO / "tests"))
+    try:
+        from constructor_funnel_old_path_probe import _template_control
+    finally:
+        sys.path.remove(str(REPO / "tests"))
+    from delfin.config import read_control_file
+    from delfin.workflows import constructor_funnel as cf
+
+    _hide_orca(monkeypatch, tmp_path)
+    built = []
+    real_build = cf.build_pool
+    monkeypatch.setattr(cf, "build_pool", lambda *a, **k: built.append(1) or real_build(*a, **k))
+    job = tmp_path / "QUICK"
+    job.mkdir()
+    monkeypatch.chdir(job)
+    (job / "CONTROL.txt").write_text(_template_control("QUICK", "shipped"), encoding="utf-8")
+    (job / "input.txt").write_text("CCO\n", encoding="utf-8")
+    config = read_control_file(str(job / "CONTROL.txt"))
+    assert pipeline._wants_constructor_funnel(config, pipeline._resolve_smiles_converter(config))
+
+    with pytest.raises(ValueError) as caught:
+        pipeline.normalize_input_file(config, job / "CONTROL.txt")
+
+    said = str(caught.value)
+    assert "ranked nothing" not in said
+    assert "no ORCA was found" in said
+    assert "Looked in:" in said and "$DELFIN_ORCA_BINARY" in said and "/opt/orca" in said
+    assert built == [], "nothing is built before the missing program is named"
+    assert not (job / "start.txt").exists()
+
+
+@pytest.mark.parametrize("optimise, method", [("none", "XTB2"), ("xtb", "gxtb"),
+                                              ("xtb_held_shell", " GXTB ")])
+def test_no_orca_is_asked_for_when_the_frames_are_not_optimised_through_it(
+        tmp_path, monkeypatch, optimise, method):
+    from delfin import guppy_sampling as sampling
+    _hide_orca(monkeypatch, tmp_path)
+    assert sampling.orca_missing_for_optimise(optimise, method) is None
+
+
+@pytest.mark.parametrize("optimise", ["xtb", "xtb_held_shell", None])
+def test_an_optimisation_through_orca_needs_orca(tmp_path, monkeypatch, optimise):
+    from delfin import guppy_sampling as sampling
+    _hide_orca(monkeypatch, tmp_path)
+    said = sampling.orca_missing_for_optimise(optimise, "XTB2")
+    assert said.startswith(f"MANTA_OPT={optimise or 'xtb'} optimises every frame with XTB2")
+    assert "orca_locate" in said and "$ORCA_BINARY" in said
+
+    found = tmp_path / "bin" / "orca"
+    found.parent.mkdir()
+    found.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    found.chmod(0o755)
+    from delfin import qm_runtime
+    monkeypatch.setattr(qm_runtime, "resolve_tool", lambda name: qm_runtime.ResolvedTool(
+        name, "orca", str(found), "env:DELFIN_ORCA_BINARY"))
+    assert sampling.orca_missing_for_optimise(optimise, "XTB2") is None
+
+
+def test_the_places_named_are_the_resolvers_own():
+    """Read from the ORCA ToolSpec in the resolver's order: environment before
+    PATH, PATH before the locator, the system directories and the modules."""
+    from delfin import qm_runtime
+    places = qm_runtime.where_tool_is_looked_for("orca")
+    order = ["$DELFIN_ORCA_BINARY", "$ORCA_BINARY", "$ORCA_PATH", "PATH (orca, orca.exe)",
+             "orca_locate", "/opt/orca", "/opt/bwhpc/common/chem/orca",
+             "modules chem/orca, orca"]
+    assert [places.index(p) for p in order] == sorted(places.index(p) for p in order)
+    # ORCA does not prefer DELFIN's tool directory: it is asked last.
+    assert places[-1].endswith("bin") and places[0] == "$DELFIN_ORCA_BINARY"
+    xtb = qm_runtime.where_tool_is_looked_for("xtb")
+    assert xtb[0].endswith("bin") and "$DELFIN_XTB_BINARY" in xtb

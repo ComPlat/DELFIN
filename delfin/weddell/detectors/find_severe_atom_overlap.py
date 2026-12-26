@@ -66,6 +66,10 @@ def _t(metric: str, key: str, default):
 # crystals clean); RECALL preserved (superimpose 48/48 + the 0.458 Å collision caught).
 HEAVY_OVERLAP_THRESHOLD = 0.90
 H_OVERLAP_THRESHOLD = 0.65
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+HEAVY_OVERLAP_THRESHOLD = _ct_table("find_severe_atom_overlap.HEAVY_OVERLAP_THRESHOLD", HEAVY_OVERLAP_THRESHOLD, generator=None, source="CSD-legacy", what="heavy overlap cut")
+H_OVERLAP_THRESHOLD = _ct_table("find_severe_atom_overlap.H_OVERLAP_THRESHOLD", H_OVERLAP_THRESHOLD, generator=None, source="CSD-legacy", what="H overlap cut")
 
 
 def parse_xyz_frames(path: Path):

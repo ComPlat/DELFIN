@@ -745,18 +745,18 @@ def parameter_home(binary: Any) -> Optional[str]:
     return None
 
 
-def _where_it_looked() -> str:
-    """The places tried, so a missing xtb is a fixable message, not a wall."""
-    places = []
+def _where_it_looked(method: Any = None) -> str:
+    """The places tried for *method*'s binary: find_gxtb's for g-xTB, else find_xtb's."""
+    gxtb = (GFN_METHODS.get(str(method or '').strip().lower()) or {}).get('binary') == 'gxtb'
+    places = ['$DELFIN_GXTB_BINARY'] if gxtb else []
     try:
         from delfin.qm_runtime import get_qm_tools_bin_dir
 
         places.append(str(get_qm_tools_bin_dir()))
     except Exception:
         pass
-    places += ['$DELFIN_XTB_BINARY', '$XTBHOME/$XTBPATH',
-               str(Path(sys.executable).resolve().parent), 'PATH']
-    return ', '.join(places)
+    return ', '.join(places + (['PATH (as xtb-gxtb)'] if gxtb else [
+        '$DELFIN_XTB_BINARY', '$XTBHOME/$XTBPATH', str(Path(sys.executable).resolve().parent), 'PATH']))
 
 
 def xtb_available() -> bool:
@@ -3772,7 +3772,7 @@ def walk_the_path(reactant: str, product: str, method: str = 'gfn2', *,
     binary = find_binary(key)
     if binary is None:
         return {'ok': False, 'status': (f'A path needs xtb, which was not '
-                                        f'found in {_where_it_looked()}.')}
+                                        f'found in {_where_it_looked(key)}.')}
     here = [line for line in atom_lines(reactant)]
     there = [line for line in atom_lines(product)]
     if not here or len(here) != len(there):
@@ -4062,7 +4062,7 @@ def optimize_with_gfn(
         return {'ok': False, 'xyz': xyz_text, 'energy': None, 'method': key,
                 'seconds': 0.0, 'frames': [],
                 'status': (f'{label} needs {wanted}, which was not found in '
-                           f'{_where_it_looked()}.'
+                           f'{_where_it_looked(key)}.'
                            + (f' {ready["status"]}' if ready.get('status') else ''))}
 
     started = time.perf_counter()
