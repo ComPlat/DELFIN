@@ -211,6 +211,21 @@ def _num(v, where, problems) -> Optional[float]:
     return float(v)
 
 
+def _seconds(d: dict, key: str, default: float, where, problems) -> float:
+    """A device's time bound: *default* when absent, else a positive, finite
+    number. A declared 0, a negative value or NaN is a problem, not silently
+    the default: the device would run with a bound its manifest does not
+    state (0 or 5 s for ``stale_after_s``, 0 or 30 s for ``deadman_s``)."""
+    v = _num(d.get(key, default), f"{where}.{key}", problems)
+    if v is None:
+        return default
+    if not 0 < v < float("inf"):
+        problems.append(f"{where}.{key}: must be a positive, finite number "
+                        f"of seconds, got {v!r}")
+        return default
+    return v
+
+
 def _channel(name, spec, where, writable, problems) -> Channel:
     allowed = {"unit", "states", "text", "min", "max", "max_step",
                "min_interval_s", "level", "tolerance",
@@ -422,9 +437,9 @@ def parse_document(doc: Any) -> Manifest:
                 safe_state={k: (state_str(v) if k in writes and writes[k].is_state
                                 else v) for k, v in safe.items()},
                 interlocks=tuple(locks),
-                stale_after_s=_num(d.get("stale_after_s", 5), where,
-                                   problems) or 5.0,
-                deadman_s=_num(d.get("deadman_s", 30), where, problems) or 30.0,
+                stale_after_s=_seconds(d, "stale_after_s", 5.0, where,
+                                       problems),
+                deadman_s=_seconds(d, "deadman_s", 30.0, where, problems),
                 device_watchdog=bool(d.get("device_watchdog", True)),
                 simulated=simulated)
             dev_ids.append(did)
