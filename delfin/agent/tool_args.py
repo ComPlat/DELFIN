@@ -943,7 +943,7 @@ def check(schema: dict, args: Any, *, unknown: str = "refuse") -> Result:
         return Result(False, args,
                       "untraced numeric arguments -- " + "; ".join(flags)
                       + ". The call was not run: trace each value to a "
-                      "tool result, the person's request or a setting.")
+                      "tool result or a registered setting.")
     return Result(True, args, None, repairs, numeric_flags=flags)
 
 

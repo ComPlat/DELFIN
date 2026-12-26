@@ -75,13 +75,21 @@ def test_refuse_mode_blocks_the_call_before_it_runs():
 
 
 def test_shape_verdict_still_outranks_the_trace():
-    # A malformed call keeps its shape refusal: the trace runs only on
-    # a call whose shape already passes (control, both modes).
+    # Shape first, trace second, both halves measured. CONTROL: a
+    # malformed call keeps its shape refusal -- the trace never runs on
+    # it, so the error does not name the trace (passes on the base and
+    # on the branch). WITNESS: a shape-clean call carrying an untraced
+    # number IS refused under refuse mode -- RED on the base, which has
+    # no trace and passes that call cleanly; green on the branch.
     os.environ["DELFIN_NUMERIC_TRACE_MODE"] = "refuse"
     try:
-        result = check(SCHEMA, {"charge": "not a number"})
-        assert not result.ok
-        assert "untraced numeric arguments" not in (result.error_text or "")
+        control = check(SCHEMA, {"charge": "not a number"})
+        assert not control.ok
+        assert "untraced numeric arguments" not in (control.error_text or "")
+        witness = check(SCHEMA, {"charge": -2})
+        assert not witness.ok
+        assert "untraced numeric arguments" in (witness.error_text or "")
+        assert "charge" in (witness.error_text or "")
     finally:
         os.environ.pop("DELFIN_NUMERIC_TRACE_MODE", None)
 
