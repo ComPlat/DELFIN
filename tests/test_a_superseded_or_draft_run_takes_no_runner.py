@@ -22,8 +22,10 @@ What this holds, read from .github/workflows/*.yml:
   group per pull-request branch (cancelling), one group for pushes to main
   (no cancelling of a running run), one per merge-queue commit, the nightly
   apart from pushes;
-- every check the ruleset requires still reports on a ready pull request,
-  a batch pull request included.
+- every check the ruleset requires still reports on a push to main, in the
+  merge queue and on a ready batch/* pull request; on a ready normal pull
+  request only the declared gate-only jobs (GATE_ONLY) skip, and each job's
+  condition is evaluated per event against a golden table.
 """
 from __future__ import annotations
 
@@ -221,13 +223,95 @@ def _job_named(name: str, check: str) -> dict:
     raise AssertionError(f"{name} produces no {check!r}")
 
 
+# Gate-only jobs: on a pull request they run only for a batch/* head (the
+# merge train's combination); every other event runs them as before. They
+# failed on none of the last 100 pull-request runs each, so a normal ready
+# pull request no longer spends a runner on them. Declared here: a job that
+# leaves this set, or joins it, is a decision, not a side effect.
+TIER_TERM = "(github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+GATE_ONLY = {("ci.yml", "container"), ("ci.yml", "opi"), ("ci.yml", "toolchains"),
+             ("ci.yml", "reference-env"), ("codeql.yml", "analyze"),
+             ("dependency-review.yml", "review"), ("packaging.yml", "distribution"),
+             ("packaging.yml", "dependency-licences"), ("packaging.yml", "reuse"),
+             ("tui.yml", "binary")}
+
+# The events a job's condition is evaluated for. A pull request's ref is
+# its merge ref; head_ref is its branch.
+EVENTS = {
+    "push main": ("push", "refs/heads/main", "", False),
+    "merge_group": ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", "", False),
+    "schedule": ("schedule", "refs/heads/main", "", False),
+    "workflow_dispatch": ("workflow_dispatch", "refs/heads/main", "", False),
+    "ready batch PR": ("pull_request", "refs/pull/7/merge", "batch/20261224-0752", False),
+    "ready normal PR": ("pull_request", "refs/pull/8/merge", "feature/x", False),
+    "draft PR": ("pull_request", "refs/pull/9/merge", "feature/x", True),
+}
+
+
+def _job_ctx(event: str) -> dict:
+    name, ref, head_ref, draft = EVENTS[event]
+    ctx = _ctx(name, ref, head_ref=head_ref)
+    ctx.update({"github.event.pull_request.draft": draft, "cancelled()": False,
+                "needs.changes.result": "success",
+                "needs.changes.outputs.covered": "true"})
+    return ctx
+
+
+def _runs(name: str, key: str, event: str) -> bool:
+    """The job's own `if:`, evaluated (no `if:` runs)."""
+    cond = str(_load(name)["jobs"][key].get("if") or "true")
+    if "${{" not in cond:
+        cond = "${{ " + cond + " }}"
+    ctx = dict(_job_ctx(event), true=True)
+    out = _module("test_one_branch_runs_one_ci_at_a_time")._evaluate(cond, ctx)
+    assert out in ("True", "False"), (name, key, event, out)
+    return out == "True"
+
+
+# Golden table of the gate-only jobs: (push main, merge_group, schedule,
+# dispatch, ready batch PR, ready normal PR, draft PR).
+_GATE_ONLY_ROW = (True, True, True, True, True, False, False)
+_GOLDEN = {job: _GATE_ONLY_ROW for job in GATE_ONLY}
+_GOLDEN[("tui.yml", "binary")] = (True, False, True, True, True, False, False)
+
+
+@pytest.mark.parametrize("name,key", sorted(GATE_ONLY))
+def test_a_gate_only_job_runs_where_a_merge_is_decided(name, key):
+    row = tuple(_runs(name, key, e) for e in EVENTS)
+    assert row == _GOLDEN[(name, key)], (name, key, dict(zip(EVENTS, row)))
+
+
+@pytest.mark.parametrize("name", _pull_request_workflows())
+def test_only_the_declared_jobs_tell_a_batch_from_a_normal_pull_request(name):
+    """Everywhere else a normal ready pull request runs what a batch one
+    runs, and the tier term is the one text, in the gate-only jobs only."""
+    for key, job in _load(name)["jobs"].items():
+        cond = str(job.get("if", ""))
+        gate_only = (name, key) in GATE_ONLY
+        assert (TIER_TERM in cond) == gate_only, (name, key, cond)
+        assert cond.count("head_ref") == (1 if gate_only else 0), (name, key, cond)
+        if not gate_only:
+            assert _runs(name, key, "ready normal PR") == _runs(name, key, "ready batch PR"), \
+                (name, key)
+
+
+def test_the_gate_only_set_names_real_jobs():
+    for name, key in GATE_ONLY:
+        assert key in _load(name)["jobs"], (name, key)
+
+
 @pytest.mark.parametrize("name,check", sorted((w, c) for w, cs in _required().items() for c in cs))
 def test_a_required_check_reports_on_a_ready_pull_request(name, check):
-    """A ready pull request, a batch/* one included: the workflow starts on
-    every pull request (no paths filter) and the job's draft term is true."""
+    """The workflow starts on every pull request (no paths filter); the job
+    runs on a push to main, in the merge queue and on a ready batch/* pull
+    request, and on a ready normal one unless it is declared gate-only."""
     trigger = _on(_load(name))["pull_request"] or {}
     assert "paths" not in trigger and "branches" not in trigger, (name, trigger)
     job = _job_named(name, check)
+    key = next(k for k, j in _load(name)["jobs"].items() if j == job)
     cond = str(job.get("if", ""))
-    assert "head_ref" not in cond, (name, check, cond)
     assert "draft" not in cond or DRAFT_TERM in cond or cond == DRAFT, (name, check, cond)
+    for event in ("push main", "merge_group", "ready batch PR"):
+        assert _runs(name, key, event), (name, check, event)
+    assert _runs(name, key, "ready normal PR") == ((name, key) not in GATE_ONLY), (name, check)
+    assert not _runs(name, key, "draft PR") or (name, key) in ON_A_DRAFT, (name, check)

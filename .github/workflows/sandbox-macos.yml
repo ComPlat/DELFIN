@@ -1,8 +1,11 @@
 name: Sandbox (macOS)
 
 # The command isolation on macOS is Seatbelt, which no Linux runner can
-# execute. This drives it where it runs: on changes to the sandbox and on
-# demand. Informational beside CI; the tests it runs skip on Linux.
+# execute. This drives it where it runs: on changes to the sandbox, nightly
+# and on demand. Informational beside CI; the tests it runs skip on Linux.
+# The nightly run (since 2026-12-24) also sees a change to a file the paths
+# list below misses; its time is apart from the other nightlies (03:17 CI
+# and slow tests, 03:41 audit).
 on:
   push:
     branches: [main, "agent/**"]
@@ -25,6 +28,8 @@ on:
       - "tests/test_the_sandbox_holds_on_macos.py"
       - "tests/test_a_command_ends_with_everything_it_started.py"
       - ".github/workflows/sandbox-macos.yml"
+  schedule:
+    - cron: "29 2 * * *"
   workflow_dispatch:
 
 concurrency:
