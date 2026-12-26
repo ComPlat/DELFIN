@@ -31,8 +31,14 @@ Each test names what would make it fail hollowly:
   that no computed value is attached — an AGREES or a DIFFERS or a
   bare not_measured all fail it, and so would a refusal that compared
   anyway and merely renamed the verdict;
-* the excitation-row controls pass on the base — they pin that the
-  change did not touch what worked;
+* the excitation-row controls pin that the change did not touch what
+  worked, AND carry a ``gibbs_kcal`` row that names a real folder in
+  the same report so each is red on the base: there that row is
+  answered with the folder's excitation energy — AGREES through the
+  numeric coincidence, or a differs with a "deviation" between two
+  different quantities — where the branch refuses it. A control that
+  only asserted the untouched behaviour passed on the base and proved
+  nothing about the refusal;
 * the CLI test drives ``cli.main(["oracle", ...])``, the person's verb,
   not the helper;
 * the turn test drives ``engine.stream_response`` (the real tool-result
@@ -174,40 +180,46 @@ def test_a_missing_workspace_refuses_the_uncloseable_row(tmp_path):
 def test_a_reference_file_without_quantity_still_compares(workspace, tmp_path):
     """A row that omits quantity keeps the default (vertical excitation)
     — existing reference files keep their verdicts; the refusal must not
-    swallow the rows that work. Red on the base through the SECOND row:
-    there a gibbs_kcal row sitting next to a working row is compared
-    against the excitation energy and comes out AGREES (value 4.0 vs the
-    computed 4.0 eV — the coincidence the gap is about); here it is
-    refused, and the un-quantitied row's AGREES is pinned unchanged."""
+    swallow the rows that work. Red on the base through the SECOND row,
+    which names the folder that exists: there a gibbs_kcal row is
+    compared against that folder's excitation energy and comes out
+    AGREES (value 4.0 kcal/mol next to the computed 4.0 eV — the
+    coincidence the gap is about), and the REFUSED verdict asserted here
+    does not exist in the base module at all. The un-quantitied row's
+    AGREES is pinned unchanged."""
     refs = tmp_path / "refs.json"
     refs.write_text(json.dumps({"references": [
         {"key": "pna_pbe0", "value": 4.0, "tolerance": 0.1,
          "source": "fixture"},
-        {"key": "gibbs_row", "quantity": "gibbs_kcal", "value": 4.0,
+        {"key": "pna_pbe0", "quantity": "gibbs_kcal", "value": 4.0,
          "tolerance": 0.1, "source": "fixture"}]}), encoding="utf-8")
     rep = ro.compare_file(workspace, refs)
-    assert _by_key(rep, "pna_pbe0").verdict == ro.AGREES
-    assert _by_key(rep, "gibbs_row").verdict == ro.REFUSED
+    got = [v.verdict for v in rep.verdicts if v.key == "pna_pbe0"]
+    assert got == [ro.AGREES, ro.REFUSED], got
 
 
 def test_the_excitation_verdicts_are_unchanged(workspace):
     """agrees, differs and not_measured all still come out for the
     quantity the oracle does compute, and an uncomputed quantity mixed
     into the SAME report changes none of them. Red on the base on the
-    fourth row: there the gibbs_kcal row (value 4.0) is answered with
-    the 4.0 eV excitation energy — AGREES, the coincidence the gap
-    names — instead of a refusal."""
+    fourth row, which names the folder that exists: there the
+    gibbs_kcal row (value 4.0 kcal/mol) is answered with the folder's
+    computed 4.0 eV — AGREES, the coincidence the gap names — where the
+    branch refuses it."""
     rep = ro.compare(workspace, [
         _ref(value=4.00, tolerance=0.10),
         _ref(value=3.20, tolerance=0.10),
         _ref(key="never_computed"),
-        _ref(key="gibbs_row", quantity="gibbs_kcal", value=4.00,
-             tolerance=0.10)])
+        _ref(quantity="gibbs_kcal", value=4.00, tolerance=0.10)])
     assert _by_key(rep, "pna_pbe0").verdict == ro.AGREES
     rep2 = ro.compare(workspace, [_ref(value=3.20, tolerance=0.10)])
     assert _by_key(rep2, "pna_pbe0").verdict == ro.DIFFERS
     assert _by_key(rep, "never_computed").verdict == ro.NOT_MEASURED
-    assert _by_key(rep, "gibbs_row").verdict == ro.REFUSED
+    # All three rows on the folder, in report order: the 4.00 agrees,
+    # the 3.20 differs, the gibbs_kcal is refused. On the base the last
+    # is 'agrees' — the 4.0 kcal/mol answered with the 4.0 eV.
+    got = [v.verdict for v in rep.verdicts if v.key == "pna_pbe0"]
+    assert got == [ro.AGREES, ro.DIFFERS, ro.REFUSED], got
 
 
 def test_the_oracle_verb_refuses_on_the_command_line(workspace, tmp_path):
@@ -314,19 +326,20 @@ def test_a_clean_oracle_run_adds_no_finding(tmp_path):
     REFUSED row gets no oracle sentence — the guard fires on
     disagreement, not on every oracle run, and a refusal (a question
     about the reference set, not about the run) must not masquerade as
-    one either. Red on the base through the report half: there the
-    gibbs_kcal row is compared against the excitation energy and
-    renders "differs" (value -43.2 vs computed 4.0), not "refused"."""
+    one either. Red on the base through the report half, on the row
+    that names the folder: there the gibbs_kcal row IS compared against
+    the excitation energy and renders "differs" with a "deviation"
+    between two different quantities (value -43.2 vs computed 4.0 eV);
+    the word "refused" never appears there."""
     workspace = tmp_path / "ws"
     d = workspace / "pna_pbe0"
     d.mkdir(parents=True)
     (d / "pna_pbe0.out").write_text(_OUT, encoding="utf-8")
     rep = ro.compare(workspace, [
         _ref(value=4.00, tolerance=0.10),
-        _ref(key="gibbs_row", quantity="gibbs_kcal", value=-43.2,
-             tolerance=0.5)])
+        _ref(quantity="gibbs_kcal", value=-43.2, tolerance=0.5)])
     rendered = ro.render(rep)
-    assert "refused" in rendered and "gibbs_row" in rendered, rendered
+    assert "refused" in rendered and "gibbs_kcal" in rendered, rendered
     assert "differs" not in rendered.lower(), rendered
     es.note_command(S, "bash delfin-agent oracle refs.json --workspace ws",
                     rendered + "\nexit code 0")
