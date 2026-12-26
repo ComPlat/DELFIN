@@ -43,5 +43,21 @@ def test_the_wft_step_does_not_inherit_the_dft_method():
     result = wb.build_workflow(REQUEST)
     for s in result["spec"]["steps"]:
         if s["step"] == "orca_dlpno_opi":
-            assert s["kwargs"].get("method", "") == "", (
+            assert s["kwargs"].get("method", "").upper().startswith("DLPNO"), (
                 "DLPNO step must not inherit the DFT functional broadcast")
+
+
+def test_the_built_template_gives_the_wft_step_a_method_and_basis():
+    """The DLPNO step got method="" and no basis, which the step refuses
+    ("method '' is not one of DLPNO-CCSD(T)...; an orbital basis is
+    required"), so every run of the template ended at its last step; the
+    documented ``wft_basis`` parameter reached no step."""
+    from delfin.tools.templates import opi_opt_freq_dlpno
+
+    pipe = opi_opt_freq_dlpno.build(
+        charge=0, smiles="O", dft_method="r2SCAN-3c", dft_basis="def2-SVP",
+        wft_basis="def2-TZVPP")
+    wft = pipe._trunk[-1]
+    assert wft.step_name == "orca_dlpno_opi"
+    assert wft.kwargs["method"] == "DLPNO-CCSD(T)"
+    assert wft.kwargs["basis"] == "def2-TZVPP"

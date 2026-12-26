@@ -242,7 +242,17 @@ class _StepSpec:
     checkpoint: bool = False                   # save checkpoint after this step
     sub_pipeline: Optional[Any] = None         # Pipeline to run as a step
     sub_pipeline_kwargs: Optional[Dict] = None # kwargs for sub-pipeline run()
+    sub_pass_geometry: bool = True             # hand the current geometry on
     reactive_fn: Optional[Callable] = None     # (results, last, pipeline) -> None
+
+
+def _scheduled_unsupported(spec: _StepSpec) -> bool:
+    """True when ``spec`` uses a flow control that run_scheduled lacks."""
+    return bool(
+        spec.condition or spec.transform or spec.fan_out_fn or spec.compute_fn
+        or spec.map_items or spec.sub_pipeline is not None or spec.reactive_fn
+        or spec.loop_max > 1 or spec.retry_max > 1
+    )
 
 
 class PipelineInserter:
@@ -683,6 +693,7 @@ class Pipeline:
             label=label or f"sub:{sub.name}",
             sub_pipeline=sub,
             sub_pipeline_kwargs=run_kwargs,
+            sub_pass_geometry=pass_geometry,
         )
         self._trunk.append(spec)
         return self
@@ -1209,7 +1220,9 @@ class Pipeline:
                 import time as _time
                 _start = _time.monotonic()
                 sub_dir = base / f"{i:02d}_{spec.label}"
-                sub_geom = spec.geometry_override or current_geom
+                sub_geom = spec.geometry_override or (
+                    current_geom if spec.sub_pass_geometry else None
+                )
                 sub_kwargs = dict(spec.sub_pipeline_kwargs or {})
                 sub_kwargs.setdefault("stop_on_failure", stop_on_failure)
 
@@ -1791,6 +1804,22 @@ class Pipeline:
 
         cores = _resolve_cores(cores)
 
+        # The scheduled path runs plain steps only; a flow-control step
+        # would otherwise run as a plain step (or as an unknown tool) and
+        # the result would read as if the control had applied.
+        unsupported = [
+            f"{owner}:{sp.label}"
+            for owner, specs in [(self.name, self._trunk)]
+            + [(bn, bp._trunk) for bn, bp in self._branches.items()]
+            for sp in specs
+            if _scheduled_unsupported(sp)
+        ]
+        if unsupported:
+            raise ValueError(
+                "run_scheduled supports plain steps only; use run() for "
+                f"flow-control steps: {', '.join(unsupported)}"
+            )
+
         base = Path(work_dir) if work_dir else (self.base_dir or Path.cwd())
         base.mkdir(parents=True, exist_ok=True)
 
@@ -1808,19 +1837,22 @@ class Pipeline:
         manager = _WorkflowManager(config, label=self.name)
 
         results_map: Dict[str, StepResult] = {}
-        # NOTE: results are funneled through _make_callback into results_map;
-        # the previous `trunk_geom` dict (step index → output geometry) was
-        # declared here but never populated, so it has been removed.
+        initial_geom: Optional[Path] = Path(geometry) if geometry else None
 
-        def _make_callback(step_idx: str):
-            def cb(result: StepResult):
-                results_map[step_idx] = result
-                if self._on_step:
-                    self._on_step(result)
-            return cb
+        def _input_geometry(sp: "_StepSpec", upstream: tuple) -> Optional[Path]:
+            # Same rule as run(): an explicit override wins, else the latest
+            # geometry an upstream step produced, else the initial geometry.
+            if sp.geometry_override is not None:
+                return sp.geometry_override
+            for up_id in reversed(upstream):
+                up = results_map.get(up_id)
+                if up is not None and up.ok and up.geometry:
+                    return up.geometry
+            return initial_geom
 
         # --- Trunk: chain dependencies ---
         prev_job_id = None
+        trunk_ids: List[str] = []
         for i, spec in enumerate(self._trunk):
             job_id = f"trunk_{i:02d}_{spec.label}"
             deps = {prev_job_id} if prev_job_id else set()
@@ -1828,22 +1860,17 @@ class Pipeline:
             # For scheduled execution, geometry propagation is trickier
             # because steps run async. We use a closure to capture the
             # geometry from the previous step's result.
-            def _make_work(idx, sp, prev_idx):
+            def _make_work(idx, sp, own_id, upstream):
                 def work(allocated_cores: int) -> None:
                     from delfin.tools._runner import run_step as _run
-                    geom = sp.geometry_override
-                    if geom is None and prev_idx is not None:
-                        prev_result = results_map.get(f"trunk_{prev_idx:02d}_{self._trunk[prev_idx].label}")
-                        if prev_result and prev_result.geometry:
-                            geom = prev_result.geometry
                     result = _run(
                         sp.step_name,
-                        geometry=geom,
+                        geometry=_input_geometry(sp, upstream),
                         cores=allocated_cores,
                         work_dir=base / f"{idx:02d}_{sp.label}",
                         **sp.kwargs,
                     )
-                    results_map[f"trunk_{idx:02d}_{sp.label}"] = result
+                    results_map[own_id] = result
                     if self._on_step:
                         self._on_step(result)
                     if not result.ok:
@@ -1853,7 +1880,7 @@ class Pipeline:
             from delfin.workflows.engine.classic import WorkflowJob
             job = WorkflowJob(
                 job_id=job_id,
-                work=_make_work(i, spec, i - 1 if i > 0 else None),
+                work=_make_work(i, spec, job_id, tuple(trunk_ids)),
                 description=f"step:{spec.step_name}",
                 dependencies=deps,
                 cores_min=1,
@@ -1862,32 +1889,31 @@ class Pipeline:
             )
             manager.add_job(job)
             prev_job_id = job_id
+            trunk_ids.append(job_id)
 
         last_trunk_id = prev_job_id
 
         # --- Branches: depend on last trunk step ---
         for bname, bpipe in self._branches.items():
             prev_branch_id = last_trunk_id
+            branch_ids: List[str] = list(trunk_ids)
             for j, spec in enumerate(bpipe._trunk):
                 job_id = f"{bname}_{j:02d}_{spec.label}"
                 deps = {prev_branch_id} if prev_branch_id else set()
 
-                def _make_branch_work(bn, idx, sp, prev_id):
+                def _make_branch_work(bn, idx, sp, own_id, upstream):
                     def work(allocated_cores: int) -> None:
                         from delfin.tools._runner import run_step as _run
-                        geom = sp.geometry_override
-                        if geom is None and prev_id:
-                            prev_result = results_map.get(prev_id)
-                            if prev_result and prev_result.geometry:
-                                geom = prev_result.geometry
                         result = _run(
                             sp.step_name,
-                            geometry=geom,
+                            geometry=_input_geometry(sp, upstream),
                             cores=allocated_cores,
                             work_dir=base / bn / f"{idx:02d}_{sp.label}",
                             **sp.kwargs,
                         )
-                        results_map[job_id] = result
+                        # own_id is bound per step: a late-bound loop
+                        # variable stored every branch step under the last id.
+                        results_map[own_id] = result
                         if self._on_step:
                             self._on_step(result)
                         if not result.ok:
@@ -1896,7 +1922,7 @@ class Pipeline:
 
                 job = WorkflowJob(
                     job_id=job_id,
-                    work=_make_branch_work(bname, j, spec, prev_branch_id),
+                    work=_make_branch_work(bname, j, spec, job_id, tuple(branch_ids)),
                     description=f"step:{spec.step_name}",
                     dependencies=deps,
                     cores_min=1,
@@ -1905,8 +1931,9 @@ class Pipeline:
                 )
                 manager.add_job(job)
                 prev_branch_id = job_id
+                branch_ids.append(job_id)
 
-        # Execute all jobs — results are gathered via _make_callback into
+        # Execute all jobs — each step's work stores its result in
         # results_map, so the manager.execute() return value is intentionally
         # discarded here.
         manager.execute()
