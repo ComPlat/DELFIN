@@ -41,12 +41,18 @@ def _norm(v: Any) -> str:
     return str(v).strip().lower() if v is not None and not _is_placeholder(v) else ""
 
 
+#: The parameters that identify one level of theory. The integration grid
+#: belongs here: ORCA energies computed at different DefGrid schemes differ
+#: (DefGrid2 is the default since ORCA 5.0, manual §2.10), so a chain that
+#: switches the grid mid-way does not yield comparable energy differences.
+_LEVEL_KEYS = ("method", "basis", "dispersion", "solvent",
+               "solvent_model", "grid")
+
+
 def _level(kwargs: Dict[str, Any]) -> tuple:
-    """The (method, basis, dispersion, solvent, solvent_model) tuple that
-    identifies one level of theory; empty entries mean 'inherited at
-    runtime', i.e. not comparable."""
-    return tuple(_norm(kwargs.get(k)) for k in
-                 ("method", "basis", "dispersion", "solvent", "solvent_model"))
+    """The :data:`_LEVEL_KEYS` tuple that identifies one level of theory;
+    empty entries mean 'inherited at runtime', i.e. not comparable."""
+    return tuple(_norm(kwargs.get(k)) for k in _LEVEL_KEYS)
 
 
 def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
@@ -73,14 +79,15 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
             lv = _level(kw)
             if any(lv) and seen_level and lv != seen_level:
                 # compare only the entries BOTH steps state concretely
-                differing = [k for k, a, b in zip(
-                    ("method", "basis", "dispersion", "solvent", "solvent_model"),
-                    seen_level, lv) if a and b and a != b]
+                differing = [(k, a, b) for k, a, b in zip(
+                    _LEVEL_KEYS, seen_level, lv) if a and b and a != b]
                 if differing:
+                    changes = "; ".join(
+                        f"{k} {a} -> {b}" for k, a, b in differing)
                     out.append(ScienceFinding(
                         label, "warning", "level-consistency",
                         f"step changes the level of theory within one chain "
-                        f"({' / '.join(differing)} {seen_level_label} vs here); "
+                        f"({changes}, from {seen_level_label}); "
                         "one energy difference must use one level of theory "
                         "— ZPE/thermal corrections belong to the level the "
                         "geometry was optimised at"))
@@ -180,4 +187,15 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
     return out
 
 
-__all__ = ["lint_chain"]
+#: The rule ids this module emits. A consumer that must name CHAIN
+#: findings specifically (the submit verdict, delfin/agent/chain_verdict.py)
+#: filters on this set — the owner of the rules lists them here so no
+#: consumer keeps a second copy that can drift.
+CHAIN_RULES = frozenset({
+    "level-consistency", "solvent-inconsistent",
+    "freq-after-opt-missing", "ts-freq-missing", "ts-irc-missing",
+    "thermochemistry-conditions-missing",
+})
+
+
+__all__ = ["lint_chain", "CHAIN_RULES"]
