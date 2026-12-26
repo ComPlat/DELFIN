@@ -329,12 +329,13 @@ def _post_json(url: str, payload: dict, timeout_s: float, headers: dict) -> dict
 
 
 def _get_json(url: str, timeout_s: float, headers: dict | None = None) -> dict:
-    from . import web_tools as _wt
-    err = _wt._check_url(url)
-    if err:
-        raise OSError(err)
-    body = _wt._fetch_bytes(url, timeout_s, headers=headers)[0]
-    return json.loads(body.decode("utf-8", errors="replace"))
+    """A keyed engine's JSON GET, through the public-API owner
+    (``source_apis.fetch_json`` — the same guarded stack, deny-list, size
+    cap and per-host spacing as every other fixed-host API call; this used
+    to re-implement check + fetch + parse here). The engine keeps its own
+    ``timeout_s``; a refused host still raises before any socket."""
+    from . import source_apis
+    return source_apis.fetch_json(url, timeout_s=timeout_s, headers=headers)
 
 
 def tavily_search(query: str, max_results: int, timeout_s: float) -> list[dict]:

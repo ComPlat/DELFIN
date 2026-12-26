@@ -1,6 +1,6 @@
 # DELFIN User Manual
 
-This manual is a practical guide for using DELFIN. It covers installation, workspace setup, all CLI tools, the full `CONTROL.txt` reference, dashboard usage, and troubleshooting.
+This manual is a practical guide for using DELFIN. It covers installation, workspace setup, the command-line tools, the `CONTROL.txt` keys, dashboard usage, and troubleshooting; not every subcommand and key is described here.
 
 For scientific methodology and validation details, see [methodology.md](methodology.md).
 For implementation and architecture, see the [README](../README.md).
@@ -154,8 +154,9 @@ delfin /path/to/project --define
 
 ### Edit CONTROL.txt
 
-The template is written with placeholders in square brackets. Every one of them
-has to be replaced before the run starts, or DELFIN stops with
+The template is written with placeholders in square brackets. A choice list
+such as `[a|b|c]` that has a default takes it when left as it is; every other
+placeholder has to be replaced before the run starts, or DELFIN stops with
 `Missing required CONTROL values for: …`. At minimum:
 
 ```ini
@@ -224,11 +225,11 @@ H     1.026719     0.000000    -0.363000
 [Fe+2]([N]1=CC=CC=C1)([N]2=CC=CC=C2)([N]3=CC=CC=C3)([N]4=CC=CC=C4)([N]5=CC=CC=C5)[N]6=CC=CC=C6
 ```
 
-**QM/MM region splitting**: Insert a line containing only `$` to separate QM and MM regions. DELFIN preserves this splitting for all follow-up jobs automatically.
+**QM/MM region splitting**: Insert a line containing only `$` to separate QM and MM regions. The classic, OCCUPIER, Fukui and stability-constant ORCA inputs carry this splitting; the excited-state (ESD), imaginary-frequency and xTB/GOAT/CREST steps do not.
 
 ### CONTROL.txt
 
-`CONTROL.txt` is the main configuration file. All keys use `key=value` format. Lines starting with `----` are section separators (ignored by the parser). Empty values are allowed and fall back to defaults.
+`CONTROL.txt` is the main configuration file. All keys use `key=value` format. Lines starting with `----` are section separators (ignored by the parser). Most keys may be left empty and then take their default; a required key without a default (`charge`, `method`) may not.
 
 See [Section 4](#5-controltxt-reference) for the complete reference.
 
@@ -240,18 +241,18 @@ What happens between typing `delfin` and reading `DELFIN.txt`. Read this once an
 
 ### A run, in order
 
-1. **CONTROL is read and validated.** Every key is checked against its allowed values, missing required keys are named, and everything you left out is filled from the template. A bad value stops the run here, before anything is computed.
-2. **Resources are settled.** `PAL` and `maxcore` come from CONTROL, or from the node when CONTROL leaves them empty. They are read **once** and handed to a global job manager that hands out cores for the whole run.
+1. **CONTROL is read and validated.** Every key the schema knows is checked against its allowed values (a key it does not know is kept without a message, and an unknown functional name is passed to ORCA), missing required keys are named, and everything you left out is filled from the template. A bad value of a checked key stops the run here, before anything is computed.
+2. **Resources are settled.** `PAL` and `maxcore` come from CONTROL; an empty value takes the default (`PAL=6`, `maxcore=4500`). They are read **once** and handed to a global job manager that hands out cores for the whole run.
 3. **The structure is prepared.** A SMILES is built into 3D, an XYZ is taken as it is; then the optional xTB / GOAT / CREST steps refine it. The result is `start.txt`.
 4. **The redox method runs.** `classic`, `manually` or `OCCUPIER` — this is the part that submits ORCA jobs.
-5. **The extras run**, where enabled: excited states, stability constants, CO₂, hyperpolarizability, TADF.
-6. **The reports are written**: `DELFIN.txt`, `ESD.txt`, `DELFIN_Data.json`, the DOCX.
+5. **The extras run**, where enabled: excited states (with `method=classic` only), stability constants, hyperpolarizability, TADF. CO₂ coordination is a separate chained job (`delfin co2`), and a recalc runs it at the end.
+6. **The reports are written**: `DELFIN.txt`, `DELFIN_Data.json`, the DOCX, and `ESD.txt` when the ESD module produced data.
 
 ### Two files, one geometry
 
 | File | Who writes it | What it is |
 |------|---------------|------------|
-| `input.txt` | you | Your input, a geometry or a SMILES. **DELFIN never overwrites it.** |
+| `input.txt` | you | Your input, a geometry or a SMILES. **A run never overwrites it**; only `delfin --define <file>.xyz` writes it, from the XYZ. |
 | `start.txt` | DELFIN | The working geometry, in DELFIN's coordinate format (element and three numbers per line, no XYZ header). Every later step reads and rewrites this one. |
 
 Confusing the two is the most common mistake: editing `input.txt` after a run changes nothing until the structure is built again.
@@ -263,7 +264,7 @@ A SMILES goes through the converter named by `smiles_converter`:
 | Value | What it does |
 |-------|--------------|
 | `QUICK` | One embedding. Fast, one structure. |
-| `NORMAL` | Multi-seed embedding with force-field refinement. One structure. The fallback when nothing is set. |
+| `NORMAL` | Embedding with force-field refinement: several seeds for a metal complex of up to 50 heavy atoms, one seed otherwise. One structure. |
 | `MANTA` | Builds the isomer–conformer ensemble of a metal complex, ranks it, and picks a winner. See *Structure generation*. |
 | `ARCHITECTOR` | The external Architector builder, for metal complexes. |
 | `MOLSIMPLIFY` | The external molSimplify builder, for metal complexes. |
@@ -283,17 +284,17 @@ The core idea: **the spin state of a metal complex is not known in advance, so D
 
 **The hand-over.** The winner's geometry and orbitals are copied out of the stage folder to `input_<stage>_OCCUPIER.xyz` and `.gbw` beside CONTROL.txt. The next stage starts from them with its charge shifted by one.
 
-**Where the sequence comes from.** With `OCCUPIER_method=auto` you give only the sequence for the neutral species (`even_seq` / `odd_seq`); every later stage is derived from the stage before it. If a pure state won, broken symmetry is tried next; if a broken-symmetry state `BS(M,N)` won, its neighbours `BS(M±1,N)` and `BS(M,N±1)` are tried. When several configurations are thermally populated rather than one clearly winning, all of them seed the next stage. The generated sequence is written into the stage's own CONTROL.txt, so you can read afterwards what was tried. With any other value you give every sequence yourself.
+**Where the sequence comes from.** With `OCCUPIER_method=auto` you give only the sequence for the neutral species (`even_seq` / `odd_seq`); every later stage is derived from the stage before it. On the reduction side (and on the oxidation side only with `OWN_BS_IN_OXIDATION=yes`): if a pure state won, broken symmetry is tried next; if a broken-symmetry state `BS(M,N)` won, its neighbours `BS(M±1,N)` and `BS(M,N±1)` are tried. When several configurations are thermally populated rather than one clearly winning, all of them seed the next stage. The generated sequence is written into the stage's own CONTROL.txt, so you can read afterwards what was tried. With any other value you give every sequence yourself.
 
 **The frequency job.** After the stages, one ORCA job per stage runs an optimisation *with* frequencies on the winning geometry, in the run root: `initial.inp`, `ox_step_1.inp`, and so on. **Its Gibbs energies are the ones the redox potentials come from** — not the FoB energies. FoBs get frequencies only when `OCCUPIER_compare=G`, and then only to rank configurations against each other.
 
 ### Running things at the same time
 
-`PAL` is the total core budget; `pal_jobs` caps how many ORCA jobs run at once. One pool hands out cores: a job that can use more gets more when nothing else is waiting, and gives them back when something is. Jobs that many others depend on are started first.
+`PAL` is the total core budget; `pal_jobs` caps how many ORCA jobs run at once. One pool hands out cores: a job that starts while nothing else is waiting gets more; a running job keeps its cores until it ends. Jobs that many others depend on are started first.
 
 Oxidation and reduction do not wait for each other — both branch off the initial stage, so they run side by side and share the cores. Excited-state jobs join the same pool rather than queueing behind the redox ladder.
 
-Every ORCA job runs in its own directory, on the scratch disk when one is configured (`DELFIN_SCRATCH`), and its results are copied back.
+The classic, OCCUPIER and excited-state jobs each run in their own directory, on the scratch disk when one is configured (`DELFIN_SCRATCH`), and their results are copied back; several side modules (stability constants, pKa, Fukui, TADF) and a single `delfin run_orca` job run ORCA in their working directory, with ORCA's scratch still on `DELFIN_SCRATCH`.
 
 ### When a job fails
 
@@ -351,7 +352,7 @@ Within OCCUPIER this is split once more: keys that only the stage frequency jobs
 |-----|---------|-------------|
 | `input_file` | `input.txt` | Geometry or SMILES input file |
 | `NAME` | (empty) | Project name |
-| `SMILES` | (empty) | Optional SMILES string (alternative to input file) |
+| `SMILES` | (empty) | The molecule's SMILES, shown in the report and used for checks; the structure is always read from `input_file` |
 | `charge` | (required) | System charge |
 
 ### Solvation
@@ -390,8 +391,10 @@ orca-mlips environment active). The files keep their names
 The ensemble's MLIP energies are a screen: for charged, open-shell or
 metal-containing systems re-rank the lowest conformers with DFT. Weights:
 UMA is gated (your own HuggingFace access), MACE is non-commercial
-(Academic Software License). The four keys are not in the shipped
-template; without them GOAT runs with xTB exactly as before.
+(Academic Software License). The shipped template carries
+`global_opt_method`, `global_opt_mlip_model` and `global_opt_time_limit`
+(empty); the other MLIP keys above are not in it. With `global_opt_method`
+empty, GOAT runs with xTB exactly as before.
 
 The older spellings are still accepted, so existing CONTROL.txt files keep
 working unchanged: `XTB_preOPT` is read as the older `XTB_OPT`, and `XTB_GOAT=yes` /
@@ -452,7 +455,8 @@ to the final geometry. Each round's saddle is kept in `<step>_IMAG/round<n>/`.
 
 These four are **empty on purpose**: excited-state work is opt-in, and `ESD_modul=yes`
 alone computes nothing. List the states and transitions you want. ESD also requires
-`method=classic` — with `OCCUPIER` or `manually` the run is refused.
+`method=classic` — with `OCCUPIER` or `manually` the ESD module is skipped (the
+log says so) and the rest of the run goes ahead.
 | `phosp_IROOT` | `1,2,3` | Phosphorescence IROOT sublevels |
 | `phosp_keywords` | (empty) | Additional phosphorescence keywords |
 | `fluor_keywords` | (empty) | Additional fluorescence keywords |
@@ -499,7 +503,7 @@ alone computes nothing. List the states and transitions you want. ESD also requi
 | `thermodynamics_reaction` | the template's own pattern | Reaction SMILES: `a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...` |
 | `n_explicit_solvent` | `6` | Number of explicit solvent molecules |
 | `logK_exp` | (empty) | Experimental log K for comparison |
-| `thdy_smiles_converter` | `NORMAL` | Converter: `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` or `MACE` |
+| `thdy_smiles_converter` | `NORMAL` | Converter: `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN` or `MECOBI` |
 | `thdy_preopt` | `xtb` | Pre-optimisation: `none`, `xtb`, `crest` or `goat` |
 
 ### Electrical Properties
@@ -555,7 +559,7 @@ or `ESD_PHOSP_NROOTS`.
 | Key | Description |
 |-----|-------------|
 | `multiplicity_0` | Multiplicity for initial state |
-| `BrokenSym_0` | Broken symmetry specification for initial state |
+| `BrokenSym_0` | Broken symmetry specification for initial state; not applied by `method=manually`, whose initial job runs without one (OCCUPIER and `--imag` read it) |
 | `multiplicity_ox1` / `BrokenSym_ox1` | First oxidation step |
 | `multiplicity_ox2` / `BrokenSym_ox2` | Second oxidation step |
 | `multiplicity_ox3` / `BrokenSym_ox3` | Third oxidation step |
@@ -590,7 +594,7 @@ DELFIN automatically selects relativistic settings when 4d/5d transition metals 
 
 ### Reference Values
 
-`E_ref` sits in the Redox steps section. The experimental comparison keys below
+`E_ref` sits in the Calculation section. The experimental comparison keys below
 are **optional** and are not written by `delfin --define` — paste in the ones
 you want and the report gains an "Experimental properties" section.
 
@@ -627,8 +631,9 @@ you want and the report gains an "Experimental properties" section.
 
 ### MANTA Settings
 
-The builder and its funnel. `delfin --define` writes the whole block with its
-defaults; `KEY=?` in a CONTROL file prints a key's own explanation.
+The builder and its funnel. The template `delfin --define` writes has no
+MANTA block; add the keys you need (each has the default below). `KEY=?` in a
+CONTROL file prints a key's own explanation.
 
 **Building the ensemble**
 
@@ -639,7 +644,7 @@ defaults; `KEY=?` in a CONTROL file prints a key's own explanation.
 | `MANTA_CONSTRUCTION` | `champion` | The flag set the builder runs with: `champion`, `builder`, `default` |
 | `MANTA_MAX_ISOMERS` | `0` | `0` means no cap on the isomers built; a number shrinks the search, not just the answer |
 | `MANTA_BINDING_MODES` | `yes` | Enumerate binding modes |
-| `MANTA_HAPTO` | `auto` | Hapticity: `auto`, `off` (a hapto SMILES then fails instead of being approximated) |
+| `MANTA_HAPTO` | `auto` | Hapticity: `auto`, `on`, `off` (with `off` the MANTA builder refuses a hapto SMILES instead of approximating it; GUPPY's seeded fallback starts can still approximate it) |
 | `MANTA_UFF` | `yes` | Force-field refinement of the organic periphery (never on a free metal centre) |
 | `MANTA_DETERMINISTIC` | `yes` | Same SMILES in, same ensemble out (on the same commit and environment) |
 | `MANTA_ENV` | (empty) | `KEY=VALUE` pairs passed to the builder verbatim — the escape hatch |
@@ -650,7 +655,7 @@ The gates are the one deliberate difference between a CONTROL run and `delfin-ma
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `MANTA_CLEAN_GATE` | `yes` | Drop collapsed bonds, inter-ligand clashes, decoordinated metals |
+| `MANTA_CLEAN_GATE` | `yes` | Drop collapsed bonds and decoordinated metals; the inter-ligand clash test measured against the van der Waals sum is off unless `DELFIN_FFFREE_CLEAN_GATE_CLASH_VDW=1` |
 | `MANTA_TOPOLOGY_GATE` | `yes` | Drop frames with a bond the consensus says is not there |
 | `MANTA_DEDUP` | `yes` | Remove permutation duplicates |
 
@@ -742,7 +747,8 @@ Values are merged the way ORCA reads an input (ORCA 6.1.1 manual, section 2.1):
 - A block variable replaces the job's own value or is added to the block;
   `%scf maxiter 500 end` changes MaxIter, it does not add a second `%scf`.
 - What DELFIN decides per job is left alone, with a hint: `%pal`/`PALn`,
-  `%maxcore`, `%base`, `%moinp`/`MORead`, coordinates, the run type
+  `%maxcore`, `%base`, `%moinp`/`MORead`, `%coords` (a bare `* xyz` block is
+  reported as an error), the run type
   (`SP`, `OptTS`, ...), and the ESD module's `%tddft` roots
   (`iroot`, `irootmult`, `triplets`, ...).
 - For `all` and patterns, a method keyword (functional, basis, dispersion,
@@ -761,8 +767,10 @@ end
 additions:S1_TDDFT=["%tddft maxiter 300 end"]
 ```
 
-The Submit tab reports a value ORCA could not read as an error and a name no
-job has, or a setting DELFIN keeps, as a hint.
+The Submit tab reports a malformed override key or block text that is not
+ORCA input as an error, and a name no job has, or a setting DELFIN keeps, as a
+hint. Keywords are not checked against ORCA's vocabulary: ORCA reports an
+unknown one when the job runs.
 
 ### CO2 Coordination
 
@@ -785,7 +793,7 @@ delfin [WORKSPACE] [OPTIONS]
 |--------|-------------|
 | `WORKSPACE` | Workspace directory (default: current directory) |
 | `-D`, `--define[=FILE]` | Generate CONTROL.txt + input file and exit. `.xyz` files are auto-converted |
-| `--overwrite` | Overwrite an existing CONTROL.txt (an existing input file is kept either way) |
+| `--overwrite` | Overwrite an existing CONTROL.txt. An existing input file is kept, except that an `.xyz` given to `--define` is always converted into `input.txt`, replacing one that exists |
 | `--control FILE` | Use a specific CONTROL.txt |
 | `--recalc` | Keep finished jobs; compute missing, incomplete and changed ones. Smart mode is **on by default**; `DELFIN_SMART_RECALC=0` falls back to skipping by output alone |
 | `--occupier-override STAGE=INDEX` | Force OCCUPIER index for a stage during recalc |
@@ -796,7 +804,7 @@ delfin [WORKSPACE] [OPTIONS]
 | `--afp` | Generate AFP spectrum plot |
 | `--afp-fwhm NM` | FWHM for AFP Gaussian broadening (default: 50.0 nm); also used by `--report docx` |
 | `-C`, `--cleanup` | Remove intermediate files and exit |
-| `--purge` | Remove all DELFIN-generated files (keeps CONTROL.txt + input). Asks before it does |
+| `--purge` | Remove every file and folder of the workspace except CONTROL.txt and its input file, including files DELFIN did not write. Asks before it does |
 | `--no-cleanup` | Keep intermediate files after run |
 | `-V`, `--version` | Show version and exit |
 
@@ -833,8 +841,8 @@ stops the run with exit code 2.
 #### `delfin tools` — installing and updating tools
 
 `delfin tools` is a short front end to `delfin/installer.py`, the one list of
-what DELFIN can install and the one place that installs it
-(`python -m delfin.installer` does the same). Output and exit codes are the
+what DELFIN can install (`python -m delfin.installer` does the same); the
+Settings tab's install buttons run the same install scripts directly. Output and exit codes are the
 installer's. ORCA is licensed, so `delfin tools list` reports whether it was
 found where DELFIN looks and nothing ever installs it.
 
@@ -850,12 +858,17 @@ delfin tools profile standard        # the tools a profile (core, standard, all)
 #### `delfin doctor` — installation self-check
 
 `delfin doctor` verifies that the local installation is usable before you
-start a run: it probes ORCA, xTB and OpenMPI via `--version`, tests that the
+start a run: it locates ORCA (which has no `--version`), probes xTB and
+OpenMPI via `--version`, tests that the
 scratch directory is writable, and reports whether SLURM, the KIT-Toolbox
-API key and the doc-search index are configured. It never starts a
-computation and never opens a network connection. Each check prints one
+API key and the doc-search index are configured, plus one line per cluster
+in `remote.clusters` (asked of the local tunnel's control socket). It never
+starts a computation and opens no network connection, except with
+`--budget`, which also runs each logged-in cluster's budget script over its
+tunnel. Each check prints one
 `OK` / `MISSING` / `BROKEN` line with a detail, and `MISSING`/`BROKEN`
-results additionally print a fix hint. Only `BROKEN` (present but not
+results additionally print a fix hint where one is known (a cluster the
+tunnel reports broken has none). Only `BROKEN` (present but not
 working) makes the command exit non-zero — a machine without SLURM or
 without a KIT key is a valid setup.
 
@@ -863,6 +876,7 @@ without a KIT key is a valid setup.
 delfin doctor               # human-readable report
 delfin doctor --json        # raw results as JSON (name/status/detail/fix_hint)
 delfin doctor --scratch /path/to/scratch
+delfin doctor --budget      # also the remaining compute budget per logged-in cluster
 ```
 
 ### Companion CLI tools
@@ -883,6 +897,9 @@ delfin doctor --scratch /path/to/scratch
 | `delfin_NMR OUTPUT` | ¹H NMR report from an ORCA NMR output (PNG) |
 | `delfin-docs-index` | Build the documentation search index from `literature/` |
 | `delfin-docs-server` · `delfin-ops-server` · `delfin-tools-server` | DELFIN's three MCP servers |
+| `delfin-weddell` | WEDDELL, the structure judge: `measure`, `full`, `manifold`, `check`, `inspect` and further subcommands on a built structure (same as `delfin weddell`) |
+| `delfin-cluster` | Batch construction of many SMILES: `prepare`, `slurm`, `run-shard`, `status`, `collect`, `repeat-stats` (same as `delfin cluster`; see [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md)) |
+| `delfin-dev` | Maintenance helpers for DELFIN itself: private fixture store, CI precheck, code maps, import graph, duplication census, worktree clean-up |
 
 ### delfin-voila
 
@@ -910,8 +927,9 @@ the server detached from it (its own session, its output in
 `~/.delfin/dashboard_server/logs/<host>.log`), waits until it answers, prints
 the URL and, on a remote host, the `ssh -L` command for your computer, and
 returns the prompt. Closing the terminal or a dropped SSH connection ends
-nothing; no tmux is needed. `--keep` no longer starts tmux; it still switches
-Keep dashboard on in every window the dashboard opens.
+nothing; no tmux is needed. `--keep` no longer starts tmux; it switches
+Keep dashboard on in the first dashboard it opens; a further window offers the
+kept one and is kept only when you switch it on there.
 
 **One server per user and host.** A second `delfin-voila` finds the running
 server (its record is `~/.delfin/dashboard_server/run/<host>.json`, owner-only,
@@ -1002,7 +1020,7 @@ Best for transition-metal complexes and systems with non-innocent ligands. OCCUP
 2. Runs through a sequence of (multiplicity, BrokenSym) combinations
 3. Ranks results by energy, checking spin contamination (⟨S²⟩)
 4. Selects the preferred electronic state
-5. Propagates wavefunctions to the next redox step
+5. Hands the winner's geometry to the next redox step, and its orbitals as the start guess when `pass_wavefunction=yes` (default `no`)
 
 ### classic
 
@@ -1015,7 +1033,7 @@ Standard DFT workflow for straightforward systems. Each redox state is calculate
 
 ### manually
 
-Expert-driven workflow where you specify multiplicities and broken-symmetry assignments explicitly for each state via `multiplicity_0`, `BrokenSym_0`, `multiplicity_ox1`, etc.
+Expert-driven workflow where you specify multiplicities and broken-symmetry assignments explicitly for each state via `multiplicity_0`, `multiplicity_ox1`, `BrokenSym_ox1`, etc. (`BrokenSym_0` is not applied in this mode).
 
 **Best for:**
 - Reproducing known literature setups exactly
@@ -1028,7 +1046,7 @@ Expert-driven workflow where you specify multiplicities and broken-symmetry assi
 
 ### Excited-State Dynamics (ESD)
 
-Calculates photophysical properties: ISC/RISC rates, fluorescence and phosphorescence lifetimes, E₀₀ energies, and ΔE(S-T) gaps.
+Calculates photophysical properties: ISC/RISC rates, fluorescence and phosphorescence rate constants, E₀₀ energies, and ΔE(S-T) gaps.
 
 ```ini
 ESD_modul=yes
@@ -1117,15 +1135,15 @@ smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASS
 | `ARCHITECTOR` | The external Architector builder; needs a metal-containing SMILES. Its lowest-energy structure is used. |
 | `MOLSIMPLIFY` | The external molSimplify builder; needs a metal-containing SMILES. Its first geometry (square planar for CN 4, octahedral for CN 6) is used. |
 | `MACE` | The external epic-MACE builder; needs a metal-containing SMILES. The lowest-energy conformer of its first geometry (octahedral for 6 donor sites, square planar for 4) is used. |
-| `RXEMBED` | The external rxembed builder (`rx.embed(rx.isomers(smiles))`, every isomer on its default polyhedron); organic or metal-containing SMILES. The first conformer of the first species is used. |
+| `RXEMBED` | The external rxembed builder (`rx.embed(rx.isomers(smiles, geometry=...))` once per polyhedron of rxembed's register for the site count, on the dative form of DELFIN's split, or the SMILES as written when the split refuses it); organic or metal-containing SMILES. The first frame is used. |
 | `MOLASSEMBLER` | The external Molassembler builder (every stereoisomer, ten seeded distance-geometry conformers each); charge-separated SMILES only, a dative `->` is refused. The first conformer of the first isomer is used. |
 | `METALLOGEN` | The external MetalloGen builder with its ORCA calculator (every donor arrangement on the usual geometries of the site count, relaxed with GFN2-xTB through ORCA); needs a metal-containing SMILES and ORCA. The lowest-energy frame is used. |
 
-The external builders are optional (Architector and molSimplify: `pip install 'delfin-complat[ai-complex]'`; epic-MACE, rxembed, Molassembler, MetalloGen: `python -m delfin.installer --install epic-mace` / `rxembed` / `molassembler` / `metallogen`, see below) and share one build with the dashboard buttons (`delfin/common/external_builders.py`): the SMILES is split into metal and ligands (rxembed and Molassembler read it as written), the coordination number and oxidation state are read from it, and the tool runs in its own process. When the tool lives in another Python environment, point `DELFIN_ARCHITECTOR_PYTHON` / `DELFIN_MOLSIMPLIFY_PYTHON` / `DELFIN_MACE_PYTHON` / `DELFIN_RXEMBED_PYTHON` / `DELFIN_MOLASSEMBLER_PYTHON` / `DELFIN_METALLOGEN_PYTHON` to that interpreter. A missing tool is an error; nothing falls back to another builder. Mononuclear complexes only (rxembed and Molassembler take any SMILES they can read).
+The external builders are optional (Architector and molSimplify: `pip install 'delfin-complat[ai-complex]'`; epic-MACE, rxembed, Molassembler, MetalloGen: `python -m delfin.installer --install epic-mace` / `rxembed` / `molassembler` / `metallogen`, see below) and share one build with the dashboard buttons (`delfin/common/external_builders.py`): the SMILES is split into metal and ligands (rxembed gets a dative rewrite of it and Molassembler a charge-separated one, each checked to be the same molecule), the coordination number and oxidation state are read from it, and the tool runs in its own process. When the tool lives in another Python environment, point `DELFIN_ARCHITECTOR_PYTHON` / `DELFIN_MOLSIMPLIFY_PYTHON` / `DELFIN_MACE_PYTHON` / `DELFIN_RXEMBED_PYTHON` / `DELFIN_MOLASSEMBLER_PYTHON` / `DELFIN_METALLOGEN_PYTHON` to that interpreter. A missing tool is an error; nothing falls back to another builder. Mononuclear complexes only (rxembed and Molassembler take any SMILES they can read).
 
 epic-MACE (Chernyshov & Pidko, *J. Chem. Theory Comput.* 2024, 20, 2313; [EPiCs-group/epic-mace](https://github.com/EPiCs-group/epic-mace), GPL-3.0) needs Python 3.7 and RDKit 2020.09, so it is never installed beside DELFIN: `python -m delfin.installer --install epic-mace` (or `install.sh --only epic-mace`, or the Install button in Settings) builds an environment of its own with micromamba under `~/.delfin/ai_tools/.mamba_env/epic_mace` (from the pinned GitHub commit efb5778e, which adds hapto ligands and the TET/SPY/TBP/SAN geometries to the octahedron and square of the PyPI release), and DELFIN calls it there as an external program; `DELFIN_MACE_PYTHON` points it to another interpreter. The geometry follows from the number of donor sites (a hapto ligand is one site): OH for 6, SP + TET for 4, SPY + TBP for 5, SAN for two hapto ligands. Every stereomer (enantiomers kept) gets ten conformers; MACE has no random seed, so two builds can differ.
 
-rxembed ([aligfellow/rxembed](https://github.com/aligfellow/rxembed), MIT), Molassembler (Sobez & Reiher, *J. Chem. Inf. Model.* 2020, 60, 3884; [qcscine/molassembler](https://github.com/qcscine/molassembler), BSD-3) and MetalloGen (Lee, Park, Park & Kim, *J. Chem. Inf. Model.* 2025, 65, 11878; [kyunghoonlee777/MetalloGen](https://github.com/kyunghoonlee777/MetalloGen), BSD-3) each get an environment of their own the same way: `python -m delfin.installer --install rxembed` (pinned commit 9c0ba5a6; it needs Python >= 3.12 and RDKit >= 2026.9.1, newer than DELFIN's), `--install molassembler` (scine-molassembler 3.0.1), `--install metallogen` (pinned commit fa26e2ad); `DELFIN_RXEMBED_PYTHON` / `DELFIN_MOLASSEMBLER_PYTHON` / `DELFIN_METALLOGEN_PYTHON` point elsewhere. Their builds are defined once in `delfin/cluster_bench/tool_workers/smiles_tools.py` (dashboard buttons, CONTROL and `delfin cluster` run the same one). rxembed and Molassembler take the SMILES as written, without DELFIN's split; Molassembler's reader does not parse dative bonds (write `[NH3+][Pt-2]([NH3+])(Cl)Cl`, not `N->[Pt](<-N)(Cl)Cl`) and picks one polyhedron per centre from its graph model (four-coordinate Pt(II): tetrahedral). MetalloGen's default calculator is xTB through Gaussian; DELFIN runs only its ORCA calculator (GFN2-xTB through ORCA's `otool_xtb`), never Gaussian, so it needs ORCA. MetalloGen builds the one arrangement its m-SMILES writes; DELFIN writes one m-SMILES per distinct arrangement of the donor sites on the usual polyhedra of the site count (SP + TET for 4, TBP + SPY for 5, OH for 6; proper rotations, ligand automorphisms and swaps of identical ligands identify arrangements, mirror images are kept, donors of one ligand at most four bonds apart are never trans; at most 48 per geometry, flagged `truncated`), and each is generated, clustered and relaxed as MetalloGen's command line does, with `random` and `numpy.random` seeded per m-SMILES (the xTB relaxations through ORCA can still differ in the last digits, so frame counts can vary). MetalloGen's time limit is 7200 s; a time-out keeps the finished arrangements in a partial xyz. Molassembler counts each stereoisomer once (meso included).
+rxembed ([aligfellow/rxembed](https://github.com/aligfellow/rxembed), MIT), Molassembler (Sobez & Reiher, *J. Chem. Inf. Model.* 2020, 60, 3884; [qcscine/molassembler](https://github.com/qcscine/molassembler), BSD-3) and MetalloGen (Lee, Park, Park & Kim, *J. Chem. Inf. Model.* 2025, 65, 11878; [kyunghoonlee777/MetalloGen](https://github.com/kyunghoonlee777/MetalloGen), BSD-3) each get an environment of their own the same way: `python -m delfin.installer --install rxembed` (pinned commit 9c0ba5a6; it needs Python >= 3.12 and RDKit >= 2026.9.1, newer than DELFIN's), `--install molassembler` (scine-molassembler 3.0.1), `--install metallogen` (pinned commit fa26e2ad); `DELFIN_RXEMBED_PYTHON` / `DELFIN_MOLASSEMBLER_PYTHON` / `DELFIN_METALLOGEN_PYTHON` point elsewhere. Their builds are defined once in `delfin/cluster_bench/tool_workers/smiles_tools.py` (dashboard buttons, CONTROL and `delfin cluster` run the same one). rxembed builds from the dative form of DELFIN's split and Molassembler from the charge-separated form (each the SMILES as written when the rewrite is refused); Molassembler's reader does not parse dative bonds (write `[NH3+][Pt-2]([NH3+])(Cl)Cl`, not `N->[Pt](<-N)(Cl)Cl`) and picks one polyhedron per centre from its graph model (four-coordinate Pt(II): tetrahedral). MetalloGen's default calculator is xTB through Gaussian; DELFIN runs only its ORCA calculator (GFN2-xTB through ORCA's `otool_xtb`), never Gaussian, so it needs ORCA. MetalloGen builds the one arrangement its m-SMILES writes; DELFIN writes one m-SMILES per distinct arrangement of the donor sites on the usual polyhedra of the site count (SP + TET for 4, TBP + SPY for 5, OH for 6; proper rotations, ligand automorphisms and swaps of identical ligands identify arrangements, mirror images are kept, donors of one ligand at most four bonds apart are never trans; at most 48 per geometry, flagged `truncated`), and each is generated, clustered and relaxed as MetalloGen's command line does, with `random` and `numpy.random` seeded per m-SMILES (the xTB relaxations through ORCA can still differ in the last digits, so frame counts can vary). MetalloGen's time limit is 7200 s; a time-out keeps the finished arrangements in a partial xyz. Molassembler counts each stereoisomer once (meso included).
 
 `GUPPY` is still read as a spelling of `MANTA`, as is the older bare `GUPPY=yes`.
 
@@ -1204,11 +1222,11 @@ panel says what a SMILES would add.
 The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
 (in the ORCA Builder every frame becomes a named block).
 
-Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
+Batch construction of many SMILES with the metal-complex builders of this table -- MANTA, Architector, molSimplify, MACE, rxembed, Molassembler, MetalloGen and MeCoBi; not Quick, Convert or Convert + UFF -- (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
 
 ### delfin-build (ORCA/XTB DOCKER)
 
-Stepwise metal-complex assembly using ORCA's XTB DOCKER workflow. Ligands are docked one-at-a-time onto the metal centre.
+Stepwise metal-complex assembly using ORCA's XTB DOCKER workflow. With one metal, ligands are docked one at a time onto the metal centre; with several identical metals, metal–ligand units are built that way and docked as a whole; otherwise the first ligand is the host and the metals and the remaining ligands are docked onto it.
 
 ```bash
 delfin-build input.txt --goat --pal 16
@@ -1262,20 +1280,20 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
 | **Job Status** | Real-time queue monitoring (local/SLURM), resource usage, job cancellation |
-| **Calculations** | File browser, search, recalculation trigger, energy statistics, NMR/ANMR workflows |
-| **Archive** | Archive browser with statistics |
+| **Calculations** | File browser, search, recalculation trigger, energy extraction, NMR/ANMR workflows |
+| **Archive** | The same browser on the archive folder |
 | **Remote Archive** | Browse and transfer results on another machine over SSH |
 | **ChemDarwin** | Reaction-SMARTS structure enumeration and chemical-space map |
 | **DELFIN Agent** | The AI agent — see its own chapter |
-| **Agent Activity** | Running and recent agent and subagent work |
+| **Agent Activity** | Running and recent agent work (subagents are shown in the DELFIN Agent tab) |
 | **Office** | Documents and spreadsheets, with an agent that has no chemistry tools |
 | **Literature** | The indexed literature corpus |
-| **Tools** | The registered tool steps and their parameters |
+| **Tools** | The registered tool steps by category, and the applications with their inputs and outputs |
 | **Ketcher** | 2D structure drawing |
 | **Reactions** | Reaction graph |
 | **Review** | Look at every frame of multi-frame XYZ files and rate it Pass/Block with categories and comments |
@@ -1283,8 +1301,9 @@ delfin-voila --port 9000 --dark
 | **Settings** | Tool detection, install/update buttons, runtime configuration, agent settings |
 
 Not every tab is visible: some are hidden until their module or key is present,
-and the set can be changed under Settings → Dashboard Tabs. What you see is
-therefore a subset of this list.
+and the set can be changed under Settings → Dashboard Tabs. The table is not
+complete: Home, Help, Lab, Swarm, Swarm Watch, Results Overview, the Gibbs
+profile and Batch builds tabs are not listed.
 
 ### Ensemble NMR via the Calculations tab
 
@@ -1306,8 +1325,9 @@ every `*.xyz` in a folder, and lets you rate each frame by eye.
    section folds away once a review is open; click its title to open another.
 2. The bar across the top holds **List** (shows or hides the files and frames
    on the left; rated frames are marked `✓` pass or `✗` block), **Prev** /
-   **Next** / **Next unrated**, which frame is shown and the progress
-   (rated / total, a bar, pass and block counts).
+   **Next** / **Next unrated**, which frame is shown and, at its right end, two
+   more buttons. The progress (rated / total, a bar, pass and block counts)
+   heads the column on the right.
 3. The structure is drawn large in the middle, in the dashboard's 3D viewer.
    On the right: a large **Pass** and **Block** button, the categories as
    toggles (a chosen one is coloured), the comment on this frame, a line that
@@ -1321,7 +1341,7 @@ every `*.xyz` in a folder, and lets you rate each frame by eye.
    click before the next frame has appeared is ignored.
 5. Every rating is written at once to `<folder>/review_<name>.json` (name:
    the **Name** field, else the folder or file name). Opening the same folder
-   again resumes where you stopped. Each record holds verdict, categories,
+   again keeps its ratings and shows the first frame still to be rated. Each record holds verdict, categories,
    comment, timestamp, file name, frame index and label, and the sha256 of the
    file; a frame rated again keeps its earlier ratings under `history`. If a
    file has changed since, its old ratings are kept but no longer count. When
@@ -1367,8 +1387,9 @@ User settings are stored in `~/.delfin_settings.json` (outside the git repo, not
 ### Settings tab sections
 
 **Workspace Paths:**
-- Calculations root (default: `~/calc`, or the repository's own `calc/` when it exists;
-  the archive is then its sibling)
+- Calculations root (default: `~/calc`, or `calc/` in the directory that holds
+  `software/delfin` when one is found above the dashboard's folder and has a
+  `calc/`; the archive is then its sibling)
 - Archive root (default: `~/archive`)
 
 **Transfer Target:**
@@ -1421,7 +1442,7 @@ some domains or leave some out, and read PDFs with `web_fetch`.
 | **Update qm_tools** | Refresh DELFIN-managed QM tools |
 | **Setup cluster** | Configure DELFIN for the detected cluster (the light setup) |
 | **Verify install** | Read-only readiness check |
-| **Full install** | The complete installation, including OpenMPI, ORCA and the venv |
+| **Full install** | The complete installation, including OpenMPI, the venv and the wiring of an ORCA you supply (ORCA cannot be downloaded for you) |
 
 ### ORCA resolution order
 
@@ -1430,7 +1451,7 @@ Several ORCA versions can be installed side by side, for example
 lists every one it finds, newest first; the one chosen there is the one every
 job runs, whether the dashboard or the agent submits it.
 
-DELFIN takes the first of these that points at a usable ORCA:
+DELFIN takes the first of these that is set; it does not check that the path holds a working ORCA:
 
 1. A path given explicitly to the call
 2. The **backend-specific** setting — `runtime.local.orca_base` for local runs,
@@ -1438,8 +1459,8 @@ DELFIN takes the first of these that points at a usable ORCA:
 3. The global `runtime.orca_base` setting
 4. The environment: `DELFIN_ORCA_BASE`, then `ORCA_BINARY`, then `ORCA_PATH`
 5. What `delfin doctor` names: an ORCA on `PATH`, else the **newest** unpacked
-   `orca_*` under `~/software`, `~` or the project's `software` directory,
-   else a system or module ORCA
+   `orca_*` under `~/software` or `~` (the dashboard also searches the
+   project's `software` directory), else a system or module ORCA
 
 With nothing chosen (step 5), a newly unpacked ORCA becomes the one jobs run.
 To keep a version, choose it in the settings tab.
@@ -1460,7 +1481,9 @@ For the full Settings documentation, see [SETTINGS_AND_SETUP.md](SETTINGS_AND_SE
 
 Conversational agents that operate DELFIN and edit its code. One runs in the
 dashboard's **DELFIN Agent** tab or as the terminal program `delfin-agent`; both
-surfaces share the same engine, modes and slash commands. That one delegates work
+surfaces run the same engine, but their modes and slash commands differ in part
+(the dashboard adds commands for its tabs, such as `/submit`; the terminal has
+its own, such as `/trust` and `/rewind`). That one delegates work
 that stands on its own to **subagents**, which run in parallel with their own tools
 and permissions — so a session is usually several agents, not one.
 
@@ -1485,7 +1508,7 @@ delfin-agent doctor              # models, keys, sandbox, MCP servers
 
 In the dashboard: the **DELFIN Agent** tab. Model, mode and permission level are chosen per session.
 
-The message is written in one rounded box at the bottom of the tab. The text field is at the top of the box. Below it, from left to right: `/` (browse the slash commands), **Files** (attach files; they land in the workspace's `.delfin/uploads`), the permission chip (with a shield icon), the model chip, the effort chip, the KIT mode button (shown when the session has KIT permission modes), and the round **Send** button with an arrow at the lower right. Enter also sends. The chips change the same settings as before; mode, provider, auto, stop, the git buttons and the bug report stay in the header above the chat.
+The message is written in one rounded box at the bottom of the tab. The text field is at the top of the box. Below it, from left to right: `/` (browse the slash commands), **Files** (attach files; they land in `uploads` in the agent's own folder, else in the workspace's `.delfin/uploads`), the permission chip (with a shield icon), the model chip, the effort chip, the KIT mode button (shown when the session has KIT permission modes), and the round **Send** button with an arrow at the lower right. Enter also sends. The chips change the same settings as before; mode, provider, auto, stop, the git buttons and the bug report stay in the header above the chat.
 
 ### Modes
 
@@ -1509,13 +1532,13 @@ Switch with `/mode`. Older mode names (`quick`, `reviewed`, `tdd`, `cluster`, `f
 | `kit` | `KIT_TOOLBOX_API_KEY` | University-hosted, OpenAI-compatible |
 | `ollama` | none | Any OpenAI-compatible endpoint: Ollama, vLLM, LM Studio, llama.cpp-server. `OLLAMA_HOST`, default `http://localhost:11434` |
 
-Choose with `--provider` / `--model` or `/model`. Without `--provider` and without a provider in the settings file, a model id that names its provider chooses it (`kit.` / `azure.` → kit, `name:tag` → ollama, `gpt-` / `o1` / `o3` / `o4` → openai, `claude` → claude) and the start notes say so; `--provider` always wins. DELFIN detects each model's real context window and its tool, vision and reasoning support — live from the endpoint where that is possible, otherwise from a built-in table — and sizes context management to it. For Ollama it sends the matching `num_ctx`, so a local model is not silently capped.
+Choose with `--provider` / `--model` or `/model`. Without `--provider` and without a provider in the settings file, a model id that names its provider chooses it (`kit.` / `azure.` → kit, `name:tag` → ollama, `gpt-` / `o1` / `o3` / `o4` → openai, `claude` → claude) and the start notes say so; `--provider` always wins. DELFIN detects each model's real context window and its tool, vision and reasoning support — live from the endpoint where that is possible, otherwise from a built-in table — and sizes context management to it. For Ollama it sends a `num_ctx` of the model's window, capped at 32,768 tokens unless `agent.ollama.num_ctx` sets another cap, and context management uses the same value.
 
-<!-- claim:manual.model-without-tools-refused -->**A model that cannot call tools is refused.** Every non-trivial action is a tool call, so such a model could only talk. Small models automatically get a shorter prompt and a reduced tool surface.<!-- /claim -->
+<!-- claim:manual.model-without-tools-refused -->**A model that cannot call tools gets none.** Every non-trivial action is a tool call, so such a model can only talk: the dashboard says so when the session starts and suggests tool-capable models, and the session runs as plain chat. Small models automatically get a shorter prompt and a reduced tool surface.<!-- /claim -->
 
 ### KIT quotas
 
-KIT limits each API key to 6 million tokens an hour, 50 million tokens a day and 2,000 requests a day; the daily counts reset at 00:00 UTC. These limits are KIT's, not DELFIN's. When a key is over a limit, KIT answers with HTTP 429 and its message names the time the limit resets. DELFIN treats a 429 like other temporary endpoint errors: it retries the round up to seven times with growing pauses (about eight minutes in total), then ends the turn with the endpoint's message in the error.
+KIT limits each API key to 6 million tokens an hour, 50 million tokens a day and 2,000 requests a day; the daily counts reset at 00:00 UTC. These limits are KIT's, not DELFIN's. When a key is over a limit, KIT answers with HTTP 429 and its message names the time the limit resets. On a 429 for the hourly token quota DELFIN reads the reset time from the message and waits until then (at most 65 minutes, plus a few seconds of jitter) without sending a request, then retries the round; the wait counts toward the run's time budget and can be stopped. Other 429s, the daily request quota included, are treated like other temporary endpoint errors: the round is retried up to seven times with growing pauses, then the turn ends with the endpoint's message in the error. A daily-quota 429 also corrects DELFIN's shared request count for that key, and a swarm starts no new member on a key below its reserve.
 
 Every request counts, not only the turn's own: the action watcher (below) sends its own requests, and on KIT an allow needs a second model family, which is a second request. A bug report's request list counts the watcher's requests separately from the turn's.
 
@@ -1542,7 +1565,7 @@ Every keyring call is bounded: 3 s without a terminal and display (a cluster nod
 
 Nothing moves on its own. Keys already in the file keep working after the setting changes; `credentials migrate [NAME ...]` copies each into the keyring, reads it back, and removes it from the file only when the read-back is equal. A name whose keyring entry holds a different value is reported and left alone. `~/.delfin/credentials.keyring.json` records which names are in the keyring — names only, never a value.
 
-The agent's own tools read neither store: the credentials file is on the deny list, commands that print a keyring entry (`secret-tool lookup`, `security find-generic-password`, `keyring get`, `python -m keyring`, `keyring.get_password`) are refused, sandboxed commands get no session bus, and every tool result is scrubbed of the exact value of every stored key before the model sees it.
+The agent's own tools read neither store: the credentials file is on the deny list, commands that print a keyring entry (`secret-tool lookup`, `security find-generic-password`, `keyring get`, `python -m keyring`, `keyring.get_password`) are refused, sandboxed commands get no session bus, and every tool result is scrubbed of the exact value of every stored key of 12 or more characters before the model sees it.
 
 ### What the agent is doing right now
 
@@ -1558,7 +1581,7 @@ While a turn runs, one line says what it waits on, with a clock for that phase. 
 
 The line is redrawn from a timer, not from the model's output, so the clock keeps moving through a silent endpoint or a long test run.
 
-When a phase runs past what is usual — 60 s without a first token, two minutes for a shell command or test run, ten for a sub-agent, 30 s for other tools — one more line says what is slow and how to stop it: Esc in the terminal, Stop in the dashboard. A running tool call is not cut by either; the turn ends when the call returns, and the line says so. `DELFIN_SLOW_FIRST_TOKEN_S` and `DELFIN_SLOW_TOOL_S` change the thresholds.
+When a phase runs past what is usual — 60 s without a first token, two minutes for a shell command or test run, ten for a sub-agent, 30 s for other tools — one more line says what is slow and how to stop it: Esc in the terminal, Stop in the dashboard. Either one stops a running shell command or test run; another running tool call is not cut, and the turn ends when it returns. `DELFIN_SLOW_FIRST_TOKEN_S` and `DELFIN_SLOW_TOOL_S` change the thresholds.
 
 ### Permissions
 
@@ -1570,7 +1593,7 @@ When a phase runs past what is usual — 60 s without a first token, two minutes
 | `acceptEdits` | allowed inside the workspace | asks |
 | `bypassPermissions` | allowed, no prompts | no prompts |
 
-A session starts in `default` unless `--permission-mode` or `default_mode` in your permission settings names another level; `plan` applies only when one of them asks for it. `bypassPermissions` needs `--unattended` beside it, in a terminal session, on a `-p` run and on `delfin-agent run` alike, and a `bypassPermissions` default in your settings is never inherited: a terminal session starts in `default` instead, and a `-p` or `run` invocation without `--unattended` is refused (exit 2). With nobody to ask — a `-p` or `run` invocation without `--supervised` — `default` refuses every shell command off the allow-list and allows writes inside the workspace.
+A session starts in `default` unless `--permission-mode` or `default_mode` in your permission settings names another level; `plan` applies only when one of them asks for it. `bypassPermissions` needs `--unattended` beside it, in a terminal session, on a `-p` run and on `delfin-agent run` alike, and a `bypassPermissions` default in your settings is never inherited: a terminal session starts in `default` instead, and a `-p` or `run` invocation without `--unattended` is refused (exit 2). With nobody to ask — a `-p` or `run` invocation without `--supervised` — `default` refuses a shell command off the allow-list, unless the bubblewrap cage holds it (see *A caged command is not asked about* below), and allows writes inside the workspace.
 
 Cycle with `/permissions` or Shift+Tab: default → acceptEdits → plan → bypassPermissions → default. Shift+Tab stops on bypass only where the managed policy allows it and an isolation layer holds each command (elsewhere it steps over it), and the first time in a session it only asks: type `y` (Enter in the REPL) to switch -- in the full-screen window a click on `[y] switch` does the same, from 0.3 s after the offer appeared; any other key or line stays where it was. `/permissions bypassPermissions` stays refused. Two things hold at **every** level: the sandbox and the deny lists stay in force, and a file that defines the agent's own permissions always requires explicit confirmation.
 
@@ -1590,7 +1613,7 @@ Not covered: a program that can read the DELFIN process's memory (on Linux, `ker
 
 Behind the rules, a small model gives a second opinion on actions the rules allowed without anyone seeing them: everything under `bypassPermissions`, messages to other agents and network calls in every mode, and — when nobody can be asked (`delfin agent run`, `chat -p`, the scheduler) — every auto-allowed action that leaves the workspace, such as `git fetch`. It can only add friction: ask you, or refuse with its reason. Plain reads never reach it. Its state — on or off, model, scope, last failure — is in the start banner and in `/status`.
 
-On KIT the watcher picks its model from the models the endpoint serves, the fastest of its lineup first. A refusal or a question from that model stands at once; an allow is only accepted after a model of a second family also allows it. When the process does not yet know the served models, they are fetched once as the session starts, so this also holds in a fresh headless run. When `agent.classifier.model` is set explicitly, that model decides alone. When the endpoint serves only one family, its model decides alone.
+On KIT the watcher picks its model from the models the endpoint serves, the fastest of its lineup first. A refusal or a question from that model stands at once; an allow is only accepted after a model of a second family also allows it. When the process does not yet know the served models, they are fetched once as the session starts, so this also holds in a fresh headless run. When `agent.classifier.model` is set explicitly, that model judges first, and its allow still needs a second family. When the endpoint serves no second judge family, an allow is not granted on one vote: the action is asked, or refused when nobody can be asked.
 
 When the watcher's model fails (one retry on an error, none on a timeout), an action that leaves the workspace is asked about, or held when nobody can be asked; reading, commands on the auto-allow list and writing inside the workspace go on, so a long unattended run keeps working. After three failures in a row the watcher is reported down, and its model is re-tried at most once a minute until it answers again.
 
@@ -1637,16 +1660,16 @@ Rules in `~/.delfin_settings.json` decide single actions in advance, in every le
   }
   ```
 
-  A key is written like an `agent.git_roles` key: `github.com/owner/repo` or any remote URL, compared with the workspace's origin push URL (else its only remote, else the checkout's top-level path); or an absolute or `~` path, with `*`/`?` a glob over the checkout's top-level directory, without them that directory and everything below it. The top-level `deny` and `ask` apply in every repository. The top-level `allow` also still applies in every repository, and each start names those rules with a one-line notice: set `"global_allow": true` to keep them without the notice, or `"global_allow": false` to turn them off and rely on `repos` alone. `/permissions` names the repository of the workspace and, for every allow, the repository it applies in (`every repository` for the top-level list), and lists the entries for other repositories; `delfin-agent capabilities` shows the same.
+  A key is written like an `agent.git_roles` key: `github.com/owner/repo` or any remote URL, compared with the workspace's origin push URL (else its only remote, else the checkout's top-level path); or an absolute or `~` path, with `*`/`?` a glob over the checkout's top-level directory, without them that directory and everything below it. The top-level `deny` and `ask` apply in every repository. The top-level `allow` also still applies in every repository, and each start names those rules with a one-line notice: set `"global_allow": true` to keep them without the notice, or `"global_allow": false` to turn them off and rely on `repos` alone. `/permissions` names the repository of the workspace and, for every allow, the repository it applies in (`every repository` for the top-level list), and lists the entries for other repositories; `delfin-agent capabilities` shows the repository of the workspace and the scope of every rule in force, but not the entries for other repositories.
 - A rule that cannot be read grants nothing. Broken rules, and rules naming a tool that does not exist, are listed when the terminal starts; a broken deny or ask is marked `ERROR`.
 - `/permissions` in the terminal shows the level, every rule in force with its file, and what is not in force; `/permissions rules` shows the rules alone. You edit the file yourself: the agent cannot write it from any tool or command.
-- What you granted during a session is listed too, and can be taken back. An "always allow" on a command dialog writes a bash rule into `~/.delfin/settings.json`, and "always allow reading here" writes a directory there — a different file from the permission rules above. `/permissions` and `/permissions granted` list those entries; `/permissions forget <pattern>` withdraws an allow rule, `/permissions forget deny <pattern>` a deny rule, and `/permissions unread <dir>` a readable directory. Each withdrawal removes the entry from the file **and** from the running session, and the agent is told mid-turn that the rule is gone, so it asks again instead of relying on it. A pattern DELFIN ships is refused rather than withdrawn: it stands in no file, so the removal could not be recorded and the next start would apply it again — deny it instead, which is recorded and outranks an auto-allow.
+- What you granted during a session is listed too; the rules and readable directories can be taken back, a workspace root added during the session stays until it ends. An "always allow" on a command dialog writes a bash rule into `~/.delfin/settings.json`, and "always allow reading here" writes a directory there — a different file from the permission rules above. `/permissions` and `/permissions granted` list those entries; `/permissions forget <pattern>` withdraws an allow rule, `/permissions forget deny <pattern>` a deny rule, and `/permissions unread <dir>` a readable directory. Each withdrawal removes the entry from the file **and** from the running session, and the agent is told mid-turn that the rule is gone, so it asks again instead of relying on it. A pattern DELFIN ships is refused rather than withdrawn: it stands in no file, so the removal could not be recorded and the next start would apply it again — deny it instead, which is recorded and outranks an auto-allow.
 - On the CLI backend, deny and ask apply to its tools through the same hook that keeps its file boundary; allow is not used there.
 - An administrator's managed policy (below) uses the same rules, matched the same way, and is evaluated before yours: its deny and ask come first, and its `only_allow` bounds your allow rules — an allow outside it answers nothing. `/permissions` lists both, each rule with its source (`managed`, `user` or `project` and the file).
 
 ### The shell sandbox
 
-<!-- claim:manual.shell-gate-first -->Every command first passes the permission gate (deny patterns, protected paths, the approval and egress checks).<!-- /claim --> It is then run isolated wherever the host can hold it (`agent.bash_isolation = "auto"`, the default): under bubblewrap, else Landlock, else Seatbelt on macOS. Isolated, a command writes only in the workspace roots, cannot read the credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …), cannot reach your terminal, SSH agent or session sockets, and reaches the network only through the egress proxy, which lets through an allow-list of domains (`agent.sandbox_network`). `--isolate` refuses commands where no isolation is available; `--no-isolate` turns it off for one session. When isolation is unavailable the agent says so rather than running unprotected in silence. The dashboard's approval of a CLI-backend `Bash` call uses its own allow-list sandbox, selected with `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`.
+<!-- claim:manual.shell-gate-first -->Every command first passes the permission gate (deny patterns, protected paths, the approval and egress checks).<!-- /claim --> It is then run isolated wherever the host can hold it (`agent.bash_isolation = "auto"`, the default): under bubblewrap, else Landlock, else Seatbelt on macOS. Isolated, a command writes only in the workspace roots and its session scratch directory, cannot read the credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, …), cannot reach your terminal, SSH agent or session sockets, and reaches the network only through the egress proxy, which lets through an allow-list of domains (`agent.sandbox_network`), apart from the direct routes named below (SSH git remotes on allowed hosts, the SLURM controller, licence servers). `--isolate` refuses commands where no isolation is available; `--no-isolate` turns it off for one session. When isolation is unavailable the agent says so rather than running unprotected in silence. The dashboard's approval of a CLI-backend `Bash` call uses its own allow-list sandbox, selected with `DELFIN_AGENT_SANDBOX={auto,bwrap,firejail,allowlist,off}`.
 
 What each layer guarantees on which host, what is out of scope and how to run safest is in the [security model](SECURITY_MODEL.md); how to report a vulnerability privately is in [SECURITY.md](../SECURITY.md).
 
@@ -1666,7 +1689,7 @@ The strongest layer: `bash`, `bash_background` and `run_tests` run each command 
 
 Inside the container the writable workspace roots (and the git metadata of a worktree) are mounted read-write, read-only and confirm-write roots, git hooks and the approvals directory read-only, credential directories inside a mounted root are covered, and nothing else of your home exists. The command runs as your uid, without capabilities, with no-new-privileges, on a read-only root filesystem, without network. Only `agent.sandbox_network.mode = "open"` gives it the runtime's normal network; the egress proxy is not reachable from inside a container, so `proxy` means no network here. The permission gate still reads every command first.
 
-If no runtime is installed or the image is missing, commands fall back to bubblewrap, Landlock or Seatbelt, and the security panel says why once. `delfin-agent capabilities` shows `container (<runtime>)` with the image, or the reason it is not used; `delfin-agent doctor` and the session banner say the same.
+If no runtime is installed or the image is missing, commands fall back to bubblewrap, Landlock or Seatbelt, and the security panel says why once. `delfin-agent capabilities` shows `container (<runtime>)` with the image, or the reason it is not used; `delfin-agent doctor` says the same. The session banner's isolation line does not know the container mode yet and reports it as not isolated.
 
 **HPC (Apptainer, no root needed).** Build the image once on a login node, where the registry is reachable:
 
@@ -1689,7 +1712,7 @@ Podman maps your uid into the container (`--userns=keep-id`), so files written i
 
 Limits: a command's network cannot go through the egress proxy (no network, or open); a Podman or Docker container whose client is killed with SIGKILL may keep running until it ends on its own; environment variables of the host session are not passed in.
 
-**The network of programs a command starts.** A script or binary the agent runs reaches the network only through DELFIN's egress proxy. The kernel makes the proxy the only way out: the socket guard (seccomp), a network namespace (bubblewrap), or Landlock's TCP restriction (Linux 6.7+, TCP only). The proxy applies the same domain decisions as `web_fetch`:
+**The network of programs a command starts.** Where the host has one of the layers below, a script or binary the agent runs reaches the network only through DELFIN's egress proxy (or not at all with `mode: none`); with `agent.sandbox_network.mode: open`, `agent.bash_isolation: off` or none of these layers its network is not restricted, and the session reports that. The kernel makes the proxy the only way out: the socket guard (seccomp), a network namespace (bubblewrap), or Landlock's TCP restriction (Linux 6.7+, TCP only). The proxy applies the same domain decisions as `web_fetch`:
 
 - Always reachable: PyPI, conda channels, GitHub, and whatever the session is configured to use (its model endpoint, the workspace's HTTPS git remotes, the pip/conda indexes from the environment and config files, `agent.sandbox_network.allowed_domains`). A remote is the repository's to name, so it counts for reads only: an `http://` remote is treated like an unknown host, and an upload to an HTTPS remote is judged like any upload below. SSH git remotes on GitHub or on a host named in `agent.sandbox_network.allowed_domains`, the SLURM controller and license servers named in `*_LICENSE_FILE` are reached directly; an SSH remote on any other host gets no direct route (the security panel says so once, with the setting).
 - Permission rules: `web_fetch(domain:…)` rules deny, ask or allow first.
@@ -1712,7 +1735,7 @@ delfin-agent gate explain --tool write_file --path notes/new.md
 
 `capabilities` lists the mode and where it came from, the writable, read-only and readable roots, the deny and protected path globs and the masked home directories (names only, never contents), the shell deny patterns and auto-allow list, the session tool lists, who would be asked, the git role resolved for the workspace's repository, and the isolation layers: which mechanism the agent would actually wrap a command in on this host (`container (<runtime>)`, `bwrap`, `Landlock`, `Seatbelt`, `none`, or `refused`), and whether bubblewrap, Landlock, Seatbelt, the socket guard, the process cage and the process guard are available here.
 
-`gate explain` asks the permission gate about one `bash` command or one `write_file` and prints the verdict — `allow`, `ask` or `refuse` — with a reason code (`plan_mode`, `deny_pattern`, `secret_path`, `outside_ws`, `not_auto_allowed`, `read_first`, `session_tool_list`, …), the reason text, the questions the gate would put, and for an `ask` what a yes would lead to (a refusal by the administrator's policy has the code `managed_policy`). It goes through the same gates as a real call and stops after the last one, so nothing is run and nothing is written; the security panel, the audit log, the failure log and the approvals directory are not touched. Put the command after `--`; quote it as one argument to keep its own quoting. An existing `write_file` target counts as read in the session. Limits: only `bash` and `write_file` can be explained; PreToolUse hooks are counted but not run; only the `kit`, `openai` and `ollama` providers run this gate (the `claude` CLI backend has its own hook gate and is refused).
+`gate explain` asks the permission gate about one `bash` command or one `write_file` and prints the verdict — `allow`, `ask` or `refuse` — with a reason code (`plan_mode`, `deny_pattern`, `secret_path`, `outside_ws`, `not_auto_allowed`, `read_first`, `session_tool_list`, …), the reason text, the questions the gate would put, and for an `ask` what a yes would lead to (a refusal by the administrator's policy has the code `managed_policy_deny`, a question it adds `managed_policy_ask`). It goes through the same gates as a real call and stops after the last one, so nothing is run and nothing is written; the security panel, the audit log, the failure log and the approvals directory are not touched. Put the command after `--`; quote it as one argument to keep its own quoting. An existing `write_file` target counts as read in the session. Limits: only `bash` and `write_file` can be explained; PreToolUse hooks are counted but not run; only the `kit`, `openai` and `ollama` providers run this gate (the `claude` CLI backend has its own hook gate and is refused).
 
 ### For administrators: a managed policy
 
@@ -1760,7 +1783,7 @@ Whether a command is held by a filesystem layer (bubblewrap, Landlock or Seatbel
 
 | Start mode | Attended | Nobody to ask (`-p` from a script, a pipe) |
 |------------|----------|---------------------------------------------|
-| `bypassPermissions` | asked once per session (terminal; in the dashboard, in the approval panel while the session runs in `default`); yes keeps it, no starts in `default` | starts in `default`, with a notice on stderr; a command off the auto-allow list is refused (reads, workspace writes, the test runner and the auto-allowed commands still run) |
+| `bypassPermissions` | not asked: starts in `default`, with a notice; a command off the auto-allow list is asked | starts in `default`, with a notice on stderr; a command off the auto-allow list is refused (reads, workspace writes, the test runner and the auto-allowed commands still run) |
 | `acceptEdits` | starts, with a notice | starts, with a notice |
 | `default`, `plan` | unchanged | unchanged |
 
@@ -1799,8 +1822,9 @@ the way `delfin-agent chat` does instead: under the shell's last line,
 finished output in the terminal's own scrollback, only the bottom live --
 the default under GNU screen. Unlike `chat`, the sessions do not live in
 the window: they run in the **agent service**, one background process per
-user and host, so closing the window (ctrl+d, or ctrl+c twice) leaves them
-running, and the next window finds them again.
+user and host. A session this window starts ends, saved, when its last window
+closes (ctrl+d, or ctrl+c twice), unless Keep session is on (`/keep on`, or
+`--keep`); a kept session runs on, and the next window finds it again.
 
 ```bash
 delfin-agent tui                       # a new session in the current folder
@@ -1859,12 +1883,12 @@ queued), ctrl+g sends into the running turn, esc ends the turn, shift+tab
 cycles the approval posture, ctrl+t toggles the task list, ↑/↓ and ctrl+r search the history, tab
 completes `/commands` and `@paths`, ctrl+l writes the session again. ctrl+p
 opens the command palette, with pickers for the model, the posture, the
-effort, the mode and a session to resume. `/keys` lists every key; `/editor`
+effort, the mode and a session to resume. `/keys` lists the keys of the prompt, of questions, of the agent view and of scrolling (not yet the agent view's move and back keys, nor the cluster view's); `/editor`
 edits the prompt in `$EDITOR`. `/rename <name>` names the session (without
 a name: after the opening words of its first prompt) -- the name stands on
 the prompt box's border, in the agent view and in the terminal's title,
 and the session is saved under it; the address other sessions and
-`delfin-agent message` reach it by stays the one it started with (`-n`,
+`delfin-agent ops send` reach it by stays the one it started with (`-n`,
 or its id). The approval posture shows at the bottom in a colour of its
 own: ⏸ plan, ⏵⏵ accept edits. A question (an approval, a plan, a choice)
 takes the keys the REPL offers for it (`y n A k R e a`, `?` explains them,
@@ -1949,7 +1973,7 @@ attention transports once it is ready.
 | Key | In the agent view |
 |-----|-------------------|
 | ↑ ↓ | select |
-| → or enter | open it in this window (a divider, then its last turns) |
+| → or enter | open it in this window with its last turns (full screen: the screen is cleared first; inline: after a divider) |
 | space | peek at its last turn; type and enter to reply to it without opening it |
 | typing + enter | start a new session in this window's folder |
 | ctrl+x twice | stop it (it ends and is saved); once more on an ended row removes the row |
@@ -1962,7 +1986,7 @@ On a row of what needs you:
 
 | Key | |
 |-----|-|
-| space | everything it says: the whole question and its choices, the job's errors, diagnosis and prepared fix, the alert |
+| space | what it says: the whole question and its choices; the job's errors, diagnosis and prepared fix; the first lines of an alert or notice (the peek holds at most 12 rows) |
 | → or enter | open it here, wherever it came from (below) |
 | typing + enter, with its peek open | the answer to a question, confirmation or plan: it goes to the next session started in its folder (as `/attention` answers do) |
 | ctrl+x | dismiss it: a notice at once, what waits or failed only when pressed twice (nobody waiting on it gets an answer) |
@@ -1981,10 +2005,10 @@ box ("Job 4711 failed with OUT_OF_MEMORY. What went wrong, and what should
 we change?"). Nothing is sent until you press enter. A prepared job fix is
 applied in the dashboard (`/fix`).
 
-From anywhere in the window, the hints line says how many other sessions
-the agent service runs and how many of them wait for you (`2 more sessions
-(1 waits for you) ← agents`; shorter on a narrow terminal, nothing when
-there are none; full screen, a click on it opens the agent view). It ends
+Outside the agent view, `/clusters` and the login and add forms, the hints
+line says how many other sessions the agent service runs and how many of them
+wait for you (`2 more sessions (1 waits for you) ← agents`; shorter on a
+narrow terminal, only `← agents` when there are none; full screen, a click on it opens the agent view). It ends
 with a quiet count of what waits for you and what failed (`◉ 3 · ✗ 1`,
 notices not counted); a new item names itself there for a few seconds,
 another session that starts to wait says so once above the prompt
@@ -2023,7 +2047,8 @@ PC](#from-your-pc-running-jobs-on-a-cluster).
 you when sessions of yours are on another login node. Logging out leaves
 the service and its sessions running for as long as the node allows;
 `delfin-agent service stop` before you log out ends them cleanly. A
-window whose SSH connection drops ends; its sessions run on.
+window whose SSH connection drops ends; its kept sessions run on, the
+others end, saved.
 
 **Resizing.** Full screen, the conversation re-wraps at the new width by
 itself (ctrl+l draws every cell again). Inline, after the terminal's width
@@ -2084,7 +2109,7 @@ unset it again).
 
 ### Subagents
 
-Self-contained work is delegated to an isolated agent with its own tool loop and usually tighter permissions. The parent sees only the final answer.
+Self-contained work is delegated to an isolated agent with its own tool loop and usually tighter permissions. The parent gets the final answer and a list of the tool calls (name and the first 200 characters of the input), not the transcript; a delegate may also send it up to three messages while it runs.
 
 | Preset | Permissions | For |
 |--------|-------------|-----|
@@ -2095,9 +2120,9 @@ Self-contained work is delegated to an isolated agent with its own tool loop and
 | `method-reviewer` | read-only | Level of theory and convergence of each calculation, before results are compared |
 | `general-purpose` | inherited | A self-contained task |
 
-Launch with `/explore`, `/review`, `/plan`, `/delegate <task>`, or let the agent delegate on its own. Several run in parallel — a writing preset gets its own git worktree, so concurrent edits cannot collide — or in the background, and a finished one can be continued with its context intact. Each run is bounded in wall-clock time, tool calls and output, and a subagent may not spawn subagents of its own unless that depth is raised; both in Settings.
+Launch with `/explore`, `/review`, `/plan`, `/delegate <task>` in the terminal (the dashboard's `/plan` approves or rejects a plan), or let the agent delegate on its own. Several run in parallel — a writing preset gets its own git worktree, so concurrent edits cannot collide — or in the background, and a finished one can be continued with its context intact. Each run is bounded in wall-clock time, tool calls and output, and a subagent may not spawn subagents of its own unless that depth is raised with `DELFIN_MAX_SUBAGENT_DEPTH`; the three limits are in Settings.
 
-Your own presets are markdown files with frontmatter in `~/.delfin/subagents/`.
+Your own presets are markdown files with frontmatter, named `<name>_subagent.md`, in `~/.delfin/subagents/`.
 
 ### A workspace folder without git: local projects
 
@@ -2105,7 +2130,7 @@ Worktrees, branches, parallel writing subagents and sessions in their own worktr
 
 With a local project:
 
-- `orchestrate` gives each writing subagent its own worktree and branch; with `"merge": true` the finished worktrees are merged back into the folder, uncommitted, for review. A conflict is reported (`merges[].status = "conflict"`) and leaves the folder as it was, the conflicting worktree kept for a manual merge. A writer that asked for its own worktree never runs in the folder itself.
+- `orchestrate` gives a writing subagent its own worktree and branch when its stage runs two or more calls, or when the call asks for `"isolation": "worktree"`; with `"merge": true` the finished worktrees are merged back into the folder, uncommitted, for review. A conflict is reported (`merges[].status = "conflict"`) and leaves the folder as it was, the conflicting worktree kept for a manual merge. A writer that asked for its own worktree never runs in the folder itself.
 - Several sessions in the same workspace: start each in its own worktree ("Own worktree" in the dashboard's new-session form; `session.create` with `worktree: true` in the agent service -- with `initProject: true` once you agreed to make a plain folder a local project). The trees live in `<workspace>/.delfin/worktrees/`, each on a `session/...` branch. `session.merge` brings a finished session's commits and changes back into the folder (refused while a session still works in that tree); a conflict is reported and nothing is written.
 - The branch views list the local branches; Pull is disabled with the reason (there is no `origin`).
 
@@ -2118,7 +2143,7 @@ With a local project:
 | <!-- claim:manual.project-instructions -->Project instructions | `DELFIN.md` or `AGENTS.md` in the project | Loaded automatically<!-- /claim --> |
 | Conversations | `~/.delfin/agent_sessions/` | Saved, restored, forked, exported |
 
-`/remember`, `/memories`, `/forget` manage memory; a line starting with `#` is a note to memory. Memory is scoped, so a preference recorded while coding does not surface in an office session. Long conversations are compacted token-aware; `/compact` and `/context` show the state.
+In the dashboard `/remember`, `/memories`, `/forget` manage memory; the terminal has `/memories` and `/forget`, and in `delfin-agent chat` a line starting with `#` is a note to memory. Memory is scoped, so a preference recorded while coding does not surface in an office session. Long conversations are compacted token-aware; `/compact` and `/context` show the state.
 
 ### Shared memory: lessons, swarm findings and repository knowledge
 
@@ -2154,7 +2179,7 @@ The dialog shows a code; you confirm by typing it. For a **public** repository (
 
 **Swarm runs.** Agents started for one wave share a run when the orchestrator sets `DELFIN_SWARM_RUN=<run>`; the subagents of a session share one automatically. An agent records a finding with evidence ("test X is flaky, cause Y"); the others see each new finding once, between their tool calls, as data. A finding that tries to change permissions or switch off a check is refused. `/swarm` lists the runs, `/swarm harvest <run>` lists the findings with their evidence, `/swarm propose <run> <n>` keeps one as your private lesson, and `/swarm close <run>` ends a run and archives it.
 
-**The knowledge admin.** The admins are listed as `knowledge_admins` in the managed policy (`/etc/delfin/managed_policy.json`, written by an administrator; it takes precedence), else as `agent.knowledge_admins` in your settings. An admin is recognised by the operating-system account (the account of the process's uid, not the `$USER` variable) or the GitHub login, never by the handle you choose for your entries. Everyone can use `/knowledge` (entries by topic), `/knowledge search <words>`, `/knowledge lint`, `/knowledge dupes` (near-duplicates and contradictions) and `/knowledge stats` (expired entries, entries never loaded on this machine, references to files, functions or commands that no longer exist). Only the admin can use `/knowledge queue`, `accept <id>`, `reject <id> <reason>`, `edit <id> lesson=...`, `merge-into <id> <entry>`, `merge <keep> <drop>`, `move <entry> <topic>`, `rename <entry> <new>`, `retire <entry> <reason>`, `index` and `topic add <topic> <description>`. Each one shows the resulting diff, needs the admin's own code (two for the public DELFIN repository) and produces a local branch. The same commands run outside a session as `delfin-agent knowledge <command>`, with the code on the terminal. In CI, `tests/test_knowledge_lint.py` checks every entry: template, topic, length, content rules, duplicates, and that `INDEX.md` matches the entries.
+**The knowledge admin.** The admins are listed as `knowledge_admins` in the managed policy (`/etc/delfin/managed_policy.json`, written by an administrator; it takes precedence), else as `agent.knowledge_admins` in your settings. An admin is recognised by the operating-system account (the account of the process's uid, not the `$USER` variable) or the GitHub login, never by the handle you choose for your entries. Everyone can use `/knowledge` (entries by topic), `/knowledge search <words>`, `/knowledge lint`, `/knowledge dupes` (near-duplicates and contradictions) and `/knowledge stats` (expired entries, entries never loaded on this machine, references to files, functions or commands that no longer exist). Only the admin can use `/knowledge queue`, `accept <id>`, `reject <id> <reason>`, `edit <id> lesson=...`, `merge-into <id> <entry>`, `merge <keep> <drop>`, `move <entry> <topic>`, `rename <entry> <new>`, `retire <entry> <reason>`, `index` and `topic add <topic> <description>`. Each command that changes an entry shows the resulting diff, needs the admin's own code (two for the public DELFIN repository) and produces a local branch; `reject` records the decision and the reason in the queue and makes no branch, and `queue` only lists. The same commands run outside a session as `delfin-agent knowledge <command>`, with the code on the terminal. In CI, `tests/test_knowledge_lint.py` checks every entry: template, topic, length, content rules, duplicates, and that `INDEX.md` matches the entries.
 
 **What is never shared.** Your memories, your lessons until you share them, and swarm findings: none of these is ever written into a repository. Nothing is pushed for you. The agent cannot share, withdraw, confirm or curate, in any permission mode.
 
@@ -2176,7 +2201,7 @@ The dialog shows a code; you confirm by typing it. For a **public** repository (
 | Workspace | `/git` (`status` `diff` `log` `branch` `role`) `/bash` `/jobs` `/attention` |
 | DELFIN (dashboard) | `/control key <key> <value>` · `/orca set` · `/calc ls\|read\|info\|tree` · `/analyze energy\|convergence\|errors` · `/recalc check-all\|auto` · `/submit` `/cancel` |
 
-`!` runs a shell command directly. A markdown file in `~/.delfin/commands/` (user-wide) or `<workspace>/.delfin/commands/` (project) becomes a slash command of its own; placeholders `$ARGUMENTS`, `$1`, `$2` are substituted. A **skill** (`~/.delfin/skills/<name>/SKILL.md`) can be invoked by you or chosen by the model; DELFIN ships skills for diagnosing a failed run, recalculating one, setting up TD-DFT and CASSCF, frequency thermochemistry, solvation, and tuning CONTROL.
+`!` runs a shell command directly. A markdown file in `~/.delfin/commands/` (user-wide) or `<workspace>/.delfin/commands/` (project, once trusted with `/trust grant commands`) becomes a slash command of its own; placeholders `$ARGUMENTS`, `$1`, `$2` are substituted. A **skill** (`~/.delfin/skills/<name>/SKILL.md`) can be invoked by you or chosen by the model; DELFIN ships skills for diagnosing a failed run, recalculating one, setting up TD-DFT and CASSCF, frequency thermochemistry, solvation, and tuning CONTROL.
 
 ### Reporting a bug
 
@@ -2190,9 +2215,9 @@ delfin-agent bug report --session latest -m "the plot came back empty"
 
 `--session` takes `latest` (the newest session of the current directory, or of `--workspace`), a session id, or the first characters of one as `/session ls` prints them. Without `--yes` the same preview and question come first; with no terminal to ask on, `--yes` is required.
 
-All three ways write the same report: conversation, engine messages, tool trace, turn and request timings, refused commands, model/provider/mode/effort/permissions, an allow-listed settings excerpt, versions and git head. Each report records which way it came (`dashboard`, `terminal` or `cli`), and `delfin-agent bug ls` shows it. Before anything is written, every credential DELFIN holds (credential file, keyring, the well-known key variables in the environment) and anything shaped like a key, token or password is redacted; a `REDACTIONS.txt` in the report says how many. If the redaction of a file fails, the file is replaced by a placeholder and `REDACTION_FAILED.txt` names it; the text is never written unredacted. A binary file the session touched is not copied, only listed with its size and sha256.
+All three ways write the same report: conversation, engine messages, tool trace, turn and request timings, refused commands, model/provider/mode/effort/permissions, an allow-listed settings excerpt, versions and git head. Each report records which way it came (`dashboard`, `terminal` or `cli`), and `delfin-agent bug ls` shows it. Before anything is written, every credential DELFIN holds (credential file, keyring, the well-known key variables in the environment) and anything shaped like a key, token or password is redacted; a `REDACTIONS.txt` in the report says how many. If the redaction of a file fails, the file is replaced by a placeholder and `REDACTION_FAILED.txt` names it; the text is never written unredacted. A binary file the session touched is not copied, only listed with its size and sha256; a file over 2 MB is listed with its size only.
 
-Reports go to `$DELFIN_BUG_ARCHIVE` if set, else to `agent.bug_archive_dir` in `~/.delfin_settings.json`, else to `~/.delfin/agent_bugs`. To send reports to your group's maintainers, point either one at the shared archive directory, for example `"agent": {"bug_archive_dir": "/path/to/shared/AGENT_BUGS"}`. When a transfer target is configured (`transfer.host`, `transfer.remote_path`), the report can also be copied there over SSH, under `agent.bug_upload` (Settings tab, "Bug upload"): `ask` (the default) copies it only after a yes for that report (a second `[y/N]` naming the destination after `/bug` and `delfin-agent bug report`; in the dashboard, Send under the line naming the host), and with `--yes` or no one to ask the report stays local; `never` keeps every report local; `always` copies without asking, also in unattended runs. The local copy is always kept.
+Reports go to `$DELFIN_BUG_ARCHIVE` if set, else to `agent.bug_archive_dir` in `~/.delfin_settings.json`, else to `~/.delfin/agent_bugs`. To send reports to your group's maintainers, point either one at the shared archive directory, for example `"agent": {"bug_archive_dir": "/path/to/shared/AGENT_BUGS"}`. When a transfer target is configured (`transfer.host`, `transfer.user` and `transfer.remote_path`, all three), the report can also be copied there over SSH, under `agent.bug_upload` (Settings tab, "Bug upload"): `ask` (the default) copies it only after a yes for that report (a second `[y/N]` naming the destination after `/bug` and `delfin-agent bug report`; in the dashboard, Send under the line naming the host), and with `--yes` or no one to ask the report stays local; `never` keeps every report local; `always` copies without asking, also in unattended runs. The local copy is always kept.
 
 A report also carries your account name, the host name, the workspace path and copies of up to 40 text files the session touched, and it is made readable to the archive directory's group. Reports in a configured or shared archive are not deleted by DELFIN; the per-user fallback folder `~/.delfin/agent_bugs` keeps them for 30 days.
 
@@ -2204,7 +2229,7 @@ A tool reached through MCP runs in a process DELFIN did not start a command line
 
 A stdio server and a hook start with the environment DELFIN's shell commands get: no model provider key, no `GH_TOKEN`/`GITHUB_TOKEN`, no AWS or other cloud secret, and no variable whose name ends in a credential marker such as `_TOKEN`, `_SECRET` or `_API_KEY`. A server or hook that needs one names it in its own entry: `"env": {"GH_TOKEN": "${GH_TOKEN}", "MODE": "ci"}` passes `GH_TOKEN` from your environment and sets `MODE`; `"env": ["GH_TOKEN"]` is the short form for passing names unchanged. For a hook, `env` goes on the command entry beside `command`.
 
-DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. The tools that change state or start a calculation act only when the process that starts the server grants it in its environment, never through a tool argument: `DELFIN_OPS_ALLOW_MUTATE` for `delfin-ops`; `DELFIN_TOOLS_ALLOW_MUTATE` (`register_module`, `save_application`, which are not even listed without it) and `DELFIN_TOOLS_ALLOW_COMPUTE` (`run_application`, `submit_application`, `cancel_run`) for `delfin-tools`. With `DELFIN_TOOLS_ALLOW_COMPUTE=1` a run starts only when calc_policy admits it, and accepts only the inputs its application declares and the ones calc_policy judges; a runner key such as `work_dir`, `backend`, `slurm_time` or `maxcore` in `inputs` is refused by name. DELFIN's agent, whose own gate shows you the whole call and applies calc_policy, starts its server with `host-gated`: there runner keys pass, and the audit record names each one with its value. Every call to these five tools, refused or allowed, is written to `~/.delfin/audit.log` with the client name the MCP handshake gave. The record is best-effort: a failed write does not block the call and is reported as an `audit_write_failed` security event. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
+DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). `delfin-tools` and `delfin-ops` can take their roots from your settings with `agent.mcp_isolation: "builtin"`; `delfin-docs` is not among the built-in entries. The tools that change state or start a calculation act only when the process that starts the server grants it in its environment, never through a tool argument: `DELFIN_OPS_ALLOW_MUTATE` for `delfin-ops` (except its ELN writes `eln_draft`, `eln_attach`, `eln_upload_run`, which need a person's approval per write instead, and `index_new_pdf`, which is not gated); `DELFIN_TOOLS_ALLOW_MUTATE` (`register_module`, `save_application`, which are not even listed without it) and `DELFIN_TOOLS_ALLOW_COMPUTE` (`run_application`, `submit_application`, `cancel_run`) for `delfin-tools`. With `DELFIN_TOOLS_ALLOW_COMPUTE=1` a run starts only when calc_policy admits it, and accepts only the inputs its application declares and the ones calc_policy judges; a runner key such as `work_dir`, `backend`, `slurm_time` or `maxcore` in `inputs` is refused by name. DELFIN's agent, whose own gate shows you the whole call and applies calc_policy, starts its server with `host-gated`: there runner keys pass, and the audit record names each one with its value. Every call to these five tools, refused or allowed, is written to `~/.delfin/audit.log` with the client name the MCP handshake gave. The record is best-effort: a failed write does not block the call and is reported as an `audit_write_failed` security event. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
 
 A server's tool descriptions are pinned the first time the server is seen: a hash of each tool's description and parameters, kept in `~/.delfin/trust_store` (no agent tool can read or write it). If the server later changes a description or its parameters, or offers a new tool, the model is not shown that tool until you accept it. In a session with an approval dialog you are asked once, with the new text; with nobody to ask the tool is withheld and the attention inbox names it. From your own shell:
 
@@ -2281,11 +2306,11 @@ There is no `ops approve`: an approval is answered by a person, at the session o
 
 Without `--check` the same command is the emergency stop: it ends every agent of yours, and it **disables every schedule**. That is permanent — a disabled schedule is not resumed, it has to be created again.
 
-The dashboard's **Agent Activity** tab shows running and recent agent and subagent work.
+The dashboard's **Agent Activity** tab shows running and recent agent work; running and finished subagents are shown in the DELFIN Agent tab.
 
 ### Scheduled runs
 
-`delfin-agent scheduler start` runs the scheduler daemon, which gives each due entry one headless turn in the entry's workspace, with nobody to ask. A scheduled run starts in `default` — a command off the auto-allow list is refused unless the cage holds it, and writes inside the workspace are allowed. It does **not** take `default_mode` from your permission settings: a `bypassPermissions` written there once for an interactive task would otherwise make every scheduled run unattended.
+`delfin-agent scheduler start` runs the scheduler daemon, which gives each due entry that no session owns one headless turn in the entry's workspace, with nobody to ask; an entry a session scheduled waits for that session. A scheduled run starts in `default` — a command off the auto-allow list is refused unless the cage holds it, and writes inside the workspace are allowed. It does **not** take `default_mode` from your permission settings: a `bypassPermissions` written there once for an interactive task would otherwise make every scheduled run unattended.
 
 A different start mode is chosen in `~/.delfin_settings.json` (the agent cannot write this file):
 
@@ -2321,9 +2346,9 @@ A prompt piped to `delfin-agent --output-format stream-json` on stdin works like
 | `-p PROMPT` | Answer one prompt and exit |
 | `--output-format` | `stream-json`: one JSON object per line while the turn runs; `json`: one object at the end; `text`: the answer only |
 | `--permission-mode` | `plan`, `default`, `acceptEdits` or `bypassPermissions`. **Always pass it**: without it the run takes `default_mode` from your permission settings, or `default` |
-| `--max-turns N` | Ends the turn after N tool rounds, with a notice |
+| `--max-turns N` | Ends the turn after N tool rounds, with a notice (not on an external CLI backend, which counts no tool rounds) |
 | `--max-run-seconds S` / `--max-budget-usd USD` | Session ceilings. From 80 % the model is told to wind down; at 100 % a running turn stops between two tool rounds (its work is kept, the session saved, the stop reason names the setting); past 110 % no further turn of the session starts. A run with no terminal on stdin, or with `--unattended`, that sets neither gets the unattended defaults: 8 h, 200 turns, 500 tool rounds per turn where `agent.max_tool_rounds` is 0 (uncapped), and $25 on a model with a published rate (KIT endpoints and local servers bill nothing, so there time and turns are the bound). Inside a SLURM, PBS or LSF job the job's time limit replaces the 8 h. An auto-mode run or loop in the session widens these defaults to its own budget (iterations, wall, tokens) and says so when it starts. Change them in `agent.unattended_budget` (`{"usd": 10, "seconds": 3600, "turns": 50, "tool_rounds": 200}`; 0 lifts one); a flag (`--max-run-turns N` for turns) or `agent.run_budget_usd` / `run_budget_s` / `run_budget_turns` replaces the default. stderr names the ceilings in force; a ceiling that ends the run is named in the turn's notice, its stop reason and the attention inbox, with the command that continues it: `delfin-agent -p "continue where the run stopped" --session <id> --max-run-seconds <higher>` (the clock and turn count carry over a resume, so the flag must exceed what was used) |
-| `--allowed-tools a,b` / `--disallowed-tools a,b` | Narrow the tool surface; a named tool is refused when called, not only hidden. Deny wins. Neither can grant a tool the mode or role forbids; an unknown name is reported on stderr |
+| `--allowed-tools a,b` / `--disallowed-tools a,b` | Narrow the tool surface; a named tool is refused when called, not only hidden. Deny wins. Neither can grant a tool the mode or role forbids; an unknown name is reported on stderr. An external CLI backend takes only the allow list; a deny list it cannot apply is reported on stderr |
 | `--cwd DIR` | The workspace. Your home directory, a parent of it, a system directory and a missing directory are refused (exit 2) |
 | `--session ID` / `--session latest` | Continue a saved session; `latest` is this workspace's last one, or the newest on the machine when the workspace has none. The `session_id` is in the `result` line |
 | `--mode`, `--provider`, `--model`, `--bare` | As in an interactive session |
@@ -2350,9 +2375,9 @@ Credential-looking values in `shown`, `preview` and `text` are masked the way th
 | `result` key | Meaning |
 |--------------|---------|
 | `schema_version` | `1`. Raised when a key changes meaning or is removed; a new key does not raise it |
-| `stop_reason` | Why the turn ended: `done`, `error`, `needs_approval`, `refused`, `max_turns`, `budget` or `timeout` (exit codes below) |
+| `stop_reason` | Why the turn ended: `done`, `error`, `needs_approval`, `refused`, `max_turns`, `budget`, `timeout`, `incomplete`, `degenerate_test_loop`, `awaiting_approval`, `max_tokens` or `empty` (exit codes below) |
 | `denials` | Every refusal of the turn in order, `[{"tool": ..., "reason_code": ...}]`, including one the model then worked around |
-| `files_changed` | Files the write tools (`write_file`, `edit_file`, `apply_patch`, the document writers) changed, relative to the workspace. A file a shell command wrote is not listed |
+| `files_changed` | Files the write tools (`write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit`) changed, and files a shell command changed under the tracked workspace roots, relative to the workspace. A file a document writer (`create_docx`, `create_pdf`, ...) wrote is not listed |
 | `error` | Empty unless the turn failed |
 | `model_switches` | The models the turn left, in order, `[{"before": ..., "after": ..., "reason": ...}]`; `reason` is `model not found` or `model unavailable` (KIT did not serve the model and the session continued on another). `[]` when the turn stayed on one model |
 
@@ -2360,11 +2385,11 @@ Credential-looking values in `shown`, `preview` and `text` are masked the way th
 |-------|-------------|
 | Running | `text` and `tool_use` lines arrive |
 | Waiting for the model | The newest line is a `wait` |
-| Waiting for an approval | With `--supervised`: the newest line is a `permission_request`. Without it a step that would ask is refused instead (below). An interactive session — in a terminal, also one you run in a pty, or in the dashboard — publishes the question it waits on; `delfin-agent approvals watch` prints one line per new one |
+| Waiting for an approval | With `--supervised`: the newest line is a `permission_request`. Without it a step that would ask is refused instead (below). An interactive session — in a terminal, also one you run in a pty, or in the dashboard — publishes the question it waits on; `delfin-agent approvals ls` lists those beside the `--supervised` requests; `delfin-agent approvals watch` prints one line per new `--supervised` request only |
 | Finished | A `result` line; `stop_reason` and the exit code say how |
-| Refused before starting | No JSON at all; the reason on stderr, exit 2 or 3 |
+| Refused before starting | No JSON at all; the reason on stderr, exit 2 or 3 (1 when the principles file was changed) |
 
-A tool call that is refused (a write in `plan`, a step that would have to ask, a path outside the workspace, a tool you disallowed) does not end the turn: the refusal goes back to the model as the tool's result, and the model carries on or says why it stopped. The stream reports it as a `permission_denied` line, emitted where the gate decides. `reason_code` is either a kind from the dashboard's Containment panel (`deny_pattern`, `secret_path`, `self_mod`, `egress`, `denied_by_user`, `approval_timeout`, …) or one of the refusals the panel does not record: `not_allowlisted` (a shell command outside the auto-allow list, nobody to ask), `needs_approval` (a dialog was required and none is bound), `plan_mode`, `role_denied`, `session_denied` (`--allowed-tools` / `--disallowed-tools`), `blocked_by_hook`, `backend_denied` (an external CLI backend's own gate, which gives no category).
+A tool call that is refused (a write in `plan`, a step that would have to ask, a path outside the workspace, a tool you disallowed) does not end the turn: the refusal goes back to the model as the tool's result, and the model carries on or says why it stopped. The stream reports it as a `permission_denied` line, emitted where the gate decides. `reason_code` is either a kind from the dashboard's Containment panel (`deny_pattern`, `secret_path`, `self_mod`, `egress`, `denied_by_user`, `approval_timeout`, …) or one of the refusals the panel does not record: `not_allowlisted` (a shell command outside the auto-allow list, nobody to ask), `needs_approval` (a dialog was required and none is bound), `plan_mode`, `role_denied`, `session_denied` (`--allowed-tools` / `--disallowed-tools`), `blocked_by_hook`, `backend_denied` (an external CLI backend's own gate, which gives no category), `running_job` (a file a running background job of the session uses).
 
 | Exit code | `stop_reason` | Meaning |
 |-----------|---------------|---------|
@@ -2375,6 +2400,9 @@ A tool call that is refused (a write in `plan`, a step that would have to ask, a
 | 6 | `max_turns` | `--max-turns` was reached |
 | 7 | `budget` | `--max-budget-usd`, the session's turn ceiling or the per-turn cost limit was reached |
 | 8 | `timeout` | `--max-run-seconds` was reached |
+| 9 | `incomplete` | The turn ended with work left: the task ledger was still open or could not be read, or the model announced a tool call and made none |
+| 10 | `degenerate_test_loop` | The engine stopped a turn that kept re-running a test failing the same way |
+| 11 | `awaiting_approval` | A plan was submitted and waits for a person's decision |
 | 12 | `max_tokens` | The backend cut the last response at the output-token limit. A reasoning model that thinks until the limit ends here, often with no answer: lower the effort or pick another model |
 | 13 | `empty` | The turn gave no answer text (a model that answered on its reasoning channel only, or a backend that ended quietly); `text` says what was observed, `run_info.empty_turn` the numbers |
 | 2 | — | Usage error, a workspace or `--add-dir`/`--read-dir` path refused, a start-up question nobody can answer from a pipe, or nothing on stdin |
@@ -2389,7 +2417,7 @@ Keep a wall-clock limit of your own and start the process in its own process gro
 - **`bypassPermissions` drops the asking, not the boundary.** The workspace roots, the deny lists, the sandbox and the confirmation for files that define the agent's own permissions stay in force; reading outside the roots is refused. Every session — terminal, `-p` and `delfin-agent run` — accepts it only together with `--unattended` and never inherits it from your settings: without the flag a `-p` or `run` invocation exits 2; with it, a settings default of bypass starts in `default`.
 - **Isolation is on by default.** With `agent.bash_isolation: "auto"` every shell command runs under bubblewrap, else Landlock, else Seatbelt, whichever this host can run, in every permission mode; its network goes only through DELFIN's egress proxy to the allowed domains. Where none of the three works, an attended command runs without filesystem isolation and a bypass run says so.
 - **A caged command is not asked about.** In `default` and `acceptEdits`, a shell command that is not on the auto-allow list runs without a question when bubblewrap holds it and Landlock can confine its reads. It must pass every other check, and the network must not be `open`. It reads only the session's folders, the system and toolchain paths (`/usr`, `/etc`, `/opt`, the environments on `PATH`) and nothing else of your home directory. It runs with git metadata, `.github`, `.gitattributes`/`.gitmodules`, the agent's own settings and source, and calc read-only, and it cannot submit SLURM jobs. Commands that name a network client, git/gh, a package manager, a job scheduler, a signal, sudo or a deletion are still asked about, and so are commands that write a file from their own text (here-document, `tee`, a redirect of `cat`/`printf`/`echo`). Hosts without both bubblewrap and Landlock keep asking. `agent.caged_commands_run_unasked: false` restores the question everywhere.
-- **Nothing a driver passes widens what the agent may do.** The tool lists only narrow; the flags write no setting; settings, hooks and MCP servers from a checked-out repository wait for `/trust`; and the permission settings live outside every directory the agent may write.
+- **Nothing a driver passes widens what the agent may do.** The tool lists only narrow; the flags write no setting; settings, hooks and MCP servers from a checked-out repository wait for `/trust`; and the permission settings that can grant live outside every directory the agent may write (a repository's own `.delfin/settings.json` lies inside the workspace and may only add `deny` and `ask` rules; its `allow` is ignored).
 - **A driver does not run in your stores.** With `DELFIN_SCRATCH_STATE=DIR` in its environment a run keeps its session history and memory under `DIR/.delfin` instead of yours.
 
 #### Example in Python
@@ -2476,7 +2504,7 @@ are usually not written yet, and a memory error is not helped by reading more in
 | **Memory error** | Fewer cores, SOSCF removed, and MaxCore raised to what ORCA asked for when it named a figure |
 | **LEANSCF failure** (every SCF in ORCA 6) | Outside a Hessian: the same escalation as SCF not converged. Inside one: its own escalation, and from the third attempt the frequency step is dropped |
 | **Frequency failure** | NumFreq, then skip the frequency step |
-| **CIS/TD-DFT failure** | TDA, then tighter SCF and a larger Davidson space, then half the cores |
+| **CIS/TD-DFT failure** | TDA, then TDA with tighter SCF, then TDA with tighter SCF, a larger Davidson space and half the cores |
 | **TD-DFT root collapsed** (ORCA ends "normally") | Treated as a failure and rerun with the TD-DFT instability strategy |
 | **DIIS error** | KDIIS with SlowConv, then SOSCF with damping, then stronger damping |
 | **Optimisation ran out of cycles** (ORCA ends "normally") | Continue from the last geometry with more cycles |
@@ -2491,7 +2519,7 @@ ORCA job simply fails. The attempt counts are kept per job and error type in
 `.delfin_recovery_state.json` in the job's own folder, capped by
 `max_recovery_attempts`.
 
-Each failed attempt leaves its output behind as `<job>.old<N>.out`. Together with
+Each failed attempt that is retried leaves its output behind as `<job>.old<N>.out`; the output of the last attempt stays in `<job>.out`. Together with
 the rewritten `<job>.retryN.inp` those are the two files to read when you want to
 see what recovery tried.
 
@@ -2511,15 +2539,16 @@ For complete details, see [RETRY_LOGIC.md](RETRY_LOGIC.md).
 
 ### Automatic outputs
 
-Every run writes these, in this order, at the end:
+Every run writes these; `delfin_run.log` is opened when the run starts and `PROVENANCE.json` is started then too, the others are written at the end:
 
 | File | Where | Content |
 |------|-------|---------|
 | `DELFIN.txt` | run root | Redox potentials, preferred spin states, method provenance |
 | `ESD.txt` | run root | Excited-state results, when the ESD module produced data |
-| `DELFIN_Data.json` | run root | Every energy, rate and spectrum, machine-readable |
+| `DELFIN_Data.json` | run root | The energies, redox potentials and the excited-state and spectral results the run produced, machine-readable |
+| `PROVENANCE.json` | run root | How the results were made: input files with SHA-256, program and version, DELFIN commit, package versions, structure origin; completed at the end |
 | `DELFIN.docx` | run root | The Word report, with the plots embedded |
-| `delfin_run.log` | run root | Run-level log with timing and job status |
+| `delfin_run.log` | run root | Run-level log with timing and job status, written from the start |
 | `OCCUPIER.txt` | **each stage folder** | Which configuration won that stage, and why |
 | `occupier.log` | **each stage folder** | That stage's log |
 
@@ -2619,7 +2648,7 @@ in `opt-freq` on bwuni3 with a 30-minute limit".
 - **The first submit of a DELFIN version the cluster does not have yet**
   installs that version there first (one install per commit; ORCA,
   OpenMPI and the tools are shared). The install runs on the login node
-  on one core, so it can take around an hour. The agent does not wait: it
+  on three cores (the login-node budget of four, less one), so it can take around an hour. The agent does not wait: it
   ends its turn, and DELFIN submits your approved batch by itself once the
   install is done, without asking again. `/jobs` shows such a batch as
   "waiting for install". If the install fails, or the folder or the
@@ -2634,8 +2663,9 @@ of its output). In both screens esc or ← goes back.
 `<job folder>/<cluster>-<id>/` in your workspace: DELFIN_Data.json,
 DELFIN.txt and the report, ORCA outputs, inputs, geometries and logs (at
 most 100 MB a file and 500 MB a job). Wave functions, densities and
-scratch stay on the cluster. NEEDS YOU says how the job ended, and the
-session that sent it is told, also when it was asleep.
+scratch stay on the cluster. A failed job is listed under NEEDS YOU, a
+finished one under NOTICES, and the session that sent it is told, also when it
+was asleep.
 
 **When your PC was off.** The jobs run on regardless. The next time
 DELFIN's agent service starts, it brings back what ended meanwhile and
@@ -2669,9 +2699,10 @@ load there within a budget instead of forbidding things outright:
   unless `-m` says otherwise, and ends after 20 minutes.
 - **Stopped when it draws a lot:** DELFIN's load watcher (`hpc_guard`)
   counts DELFIN's processes together with everything they started (xtb,
-  make, pip, …). When they keep more than 4 cores or 12 GB busy for about a
+  make, pip, …). When they keep more than 4 cores busy for about a
   minute, the busiest one is paused (SIGSTOP), with its process group when
-  an agent's command started one; the log says which. Your editor and shell
+  an agent's command started one; over 12 GB, the process that grew most is
+  paused, or its process group is ended. The log says which. Your editor and shell
   never count.
 - **On a compute node from the start:** the whole test suite or a test
   directory (`delfin-agent test-on-slurm`), swarms and waves, the schedule
@@ -2694,8 +2725,8 @@ DELFIN supports:
 Settings offers three buttons, in increasing order of what they touch:
 
 1. `Verify install` — read-only check
-2. `Setup cluster` — the DELFIN-side configuration only
-3. `Full install` — the complete installation, including OpenMPI, ORCA and the venv
+2. `Setup cluster` — the DELFIN-side configuration, plus the QM tools (downloaded and installed into the qm_tools root) and a line in `~/.bashrc` / `~/.profile` that loads DELFIN's environment
+3. `Full install` — the complete installation, including OpenMPI, the venv and the wiring of an ORCA you supply (ORCA cannot be downloaded for you)
 
 ### Scratch, and where your results are while the job runs
 
@@ -2719,19 +2750,20 @@ a first cluster run.
 | `DELFIN_PARTITION` / `DELFIN_HIGHMEM_PARTITION` | Force a partition |
 | `DELFIN_NODE_CORES` / `DELFIN_NODE_MEM_MB` | Tell the script the node size |
 | `DELFIN_VENV` / `DELFIN_REPO` / `DELFIN_OMPI_HOME` | Where the job finds DELFIN |
-| `DELFIN_PAL` / `DELFIN_MAXCORE` / `DELFIN_CONTROL` | Override the run's resources and CONTROL file |
+| `DELFIN_PAL` / `DELFIN_MAXCORE` / `DELFIN_CONTROL` | `DELFIN_PAL` and `DELFIN_MAXCORE` reach the side workflows of the dashboard's job runner (hyperpolarizability, TADF, CENSO, Fukui); a DELFIN run takes PAL and maxcore from its CONTROL.txt. `DELFIN_CONTROL` names the CONTROL file the script reads to size the request when `DELFIN_AUTO_RESOURCES=1` |
 | `DELFIN_SMART_RECALC` | `0` turns smart recalc off |
 | `DELFIN_SLURM_MEM_HEADROOM` | Fraction of the node's memory DELFIN may hand out (default 0.90) |
 | `DELFIN_CHILD_GLOBAL_MANAGER` | Internal: subprocess PAL coordination |
 
-The submit script's own header documents the rest.
+The submit script's header documents most of the rest; a few (for example `DELFIN_TMP_FALLBACK`, `DELFIN_XTB_BINARY`, `DELFIN_PYTHON_BIN`) are described only where the script uses them.
 
 ### Resource management
 
 `PAL` is the total core budget and `pal_jobs` caps how many ORCA jobs run at once.
 Oxidation and reduction do not get a fixed half each: one pool hands out cores as
-jobs become runnable, gives a lone job more, and takes them back when something
-else can start. The total allocation is never exceeded.
+jobs become runnable and gives a lone job more; a running job keeps its cores
+until it ends. The pool starts no job beyond `PAL` cores in total; the CO₂
+orientation scan runs outside it and caps its workers by the machine's core count.
 
 ### Example submission scripts
 
@@ -2962,7 +2994,7 @@ steps:
     basis: def2-SVP
 ```
 
-A pipeline needs a top-level `name:`, and every entry names its step with `step:`.
+A pipeline needs a top-level `name:`, and every ordinary entry names its step with `step:` (an entry with `type: checkpoint`, `compute`, `reactive` or `sub_pipeline` does not).
 (`type:` exists but is reserved for flow control — `if`, `loop`, `retry`, `map` and
 so on.) Steps run in the order they are written; there is no `depends_on:`.
 `delfin-step --list` prints the step names that can be used.

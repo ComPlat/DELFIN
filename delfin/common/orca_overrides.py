@@ -212,4 +212,26 @@ def findings(text: str) -> Tuple[List[str], List[str]]:
             reason = orca_input.refused_keyword(token)
             if reason:
                 hints.append(f"{key}: {reason}; it is left out")
+        hints.extend(_catalog_hints(key, kind, values, tokens))
     return errors, list(dict.fromkeys(hints))
+
+
+def _catalog_hints(key: str, kind: str, values: List[str], tokens: List[str]) -> List[str]:
+    """Keywords, blocks and block options of an entry the ORCA 6.1 catalog does not know.
+
+    The catalog of the pre-start input check (delfin.common.orca_input_checks),
+    asked before the entry reaches an input; a hint only, like that check.
+    """
+    try:
+        from delfin.common import orca_input_checks as checks
+        if not checks.catalog_is_readable():
+            return []
+        found = [f"{key}: {token} is not a keyword ORCA 6.1 knows (the catalog of the pre-start "
+                 f"input check); ORCA stops on an unknown keyword"
+                 for token in tokens
+                 if not orca_input.refused_keyword(token) and not checks.known_orca_keyword(token)]
+        if kind != "keyword":
+            found += [f"{key}: {issue.message}" for issue in checks.check_blocks("\n".join(values))]
+        return found
+    except Exception:  # noqa: BLE001 - a hint never breaks the check
+        return []

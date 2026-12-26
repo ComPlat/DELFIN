@@ -19,7 +19,7 @@ opposite defect and needs the same file to be edited.
 
 Why top level and not every nested directory: the block is a layout a
 person reads to find where a thing lives, and it illustrates ``tools/`` as
-"the step and pipeline system, 25 adapters" rather than listing
+"the step and pipeline system, 72 step adapters" rather than listing
 ``tools/adapters``, ``tools/templates`` and ``tools/_science_rules``. A
 rule over every depth would not be a layout check but a directory listing
 that churns on every added subdirectory, and the churn is how a pin gets

@@ -7,6 +7,13 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1] / "delfin"
 _MODULE_PATH = _ROOT / "dashboard" / "backend_local.py"
 
+# The real packages first: a bare package stub in sys.modules has no
+# __init__ attributes and answers for every later test in the process.
+try:
+    import delfin.dashboard  # noqa: F401
+except Exception:
+    pass
+
 if "delfin" not in sys.modules:
     _PKG = types.ModuleType("delfin")
     _PKG.__path__ = [str(_ROOT)]
@@ -42,12 +49,22 @@ if not hasattr(_HELPERS, "parse_time_to_seconds"):
 
     _HELPERS.parse_time_to_seconds = _parse_time_to_seconds
 
-_SPEC = importlib.util.spec_from_file_location("delfin.dashboard.backend_local", _MODULE_PATH)
-if _SPEC is None or _SPEC.loader is None:
-    raise RuntimeError(f"Could not load backend_local module from {_MODULE_PATH}")
-_MODULE = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = _MODULE
-_SPEC.loader.exec_module(_MODULE)
+# The same rule for the module under test. Executing a second copy from
+# the file and putting it into sys.modules leaves the package attribute
+# delfin.dashboard.backend_local on the first copy: a later test that
+# patches ``from delfin.dashboard import backend_local`` then patches the
+# copy no caller uses, while ``from delfin.dashboard.backend_local import
+# LocalJobBackend`` reaches the other one.
+try:
+    import delfin.dashboard.backend_local as _MODULE
+except Exception:
+    _SPEC = importlib.util.spec_from_file_location(
+        "delfin.dashboard.backend_local", _MODULE_PATH)
+    if _SPEC is None or _SPEC.loader is None:
+        raise RuntimeError(f"Could not load backend_local module from {_MODULE_PATH}")
+    _MODULE = importlib.util.module_from_spec(_SPEC)
+    sys.modules[_SPEC.name] = _MODULE
+    _SPEC.loader.exec_module(_MODULE)
 
 
 def test_local_backend_always_uses_python_runner(monkeypatch, tmp_path):

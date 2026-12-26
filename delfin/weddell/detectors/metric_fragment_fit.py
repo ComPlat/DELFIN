@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """metric_fragment_fit.py — query a structure's BONDS / ANGLES / TORSIONS against the
-active geometry reference (geometry_reference.get_reference(): COD fragment library now,
-CCDC/CSD Mogul automatically when an API key is provisioned — SAME interface).
+active geometry reference (geometry_reference.get_reference(): the COD fragment library;
+CCDC/CSD Mogul only on explicit opt-in, DELFIN_GEOM_REF=ccdc — SAME interface).
 
 Mogul logic: flag a feature only when its value falls in a region real crystals
 essentially never occupy for that local environment (smoothed density < DENSITY_MIN).
