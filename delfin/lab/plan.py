@@ -150,8 +150,8 @@ def _check_wait(st, manifest, where: str, problems: list) -> None:
         problems.append(f"{where}: timeout_s {st.get('timeout_s')!r} is not a "
                         "number of seconds")
     else:
-        if timeout <= 0:
-            problems.append(f"{where}: timeout_s must be positive")
+        if not 0 < timeout < float("inf"):      # NaN fails it too
+            problems.append(f"{where}: timeout_s must be positive and finite")
 
 
 def _expected_source(workflow, st) -> str:

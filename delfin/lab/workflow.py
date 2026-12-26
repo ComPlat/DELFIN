@@ -550,7 +550,14 @@ class Coordinator:
                 return {"ok": False, "code": "bad_step", "reason":
                         f"wait cmp {st.get('cmp')!r} is not one of "
                         f"{', '.join(_CMP)}"}
-            deadline = self.clock() + float(st.get("timeout_s", 600))
+            timeout = float(st.get("timeout_s", 600))
+            if not 0 < timeout < float("inf"):
+                # NaN or inf makes the deadline unreachable, and the loop
+                # heartbeats every lap: the run would hang with the dead-man
+                # satisfied. Stopped here, before the first poll.
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait needs a finite timeout_s > 0, not {timeout!r}"}
+            deadline = self.clock() + timeout
             while True:
                 res = client.call("read", actor, device=st["device"])
                 r = (res.get("readings") or {}).get(st.get("channel"))
