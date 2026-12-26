@@ -28,7 +28,9 @@ from delfin.ts_goat import render_ts_goat_input  # noqa: E402
 
 
 def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+    # Case-blind: ORCA reads the %geom block without regard to case, and OPI
+    # 3 writes its Literal options (the constraint mode) in lower case.
+    return re.sub(r"\s+", " ", text).strip().lower()
 
 
 def test_constraint_lines_match_opi():

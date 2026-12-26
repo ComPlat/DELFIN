@@ -45,6 +45,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
+from delfin.opi_compat import add_blocks, keyword_members, make_keyword
+
 __all__ = (
     "Suggestion",
     "BasisSolvError",
@@ -122,8 +124,7 @@ def _is_ecp_name(name: str) -> bool:
 
     n = str(name).strip().lower()
     members = {
-        str(v).lower() for v in vars(Ecp).values()
-        if type(v).__name__ == "SimpleKeyword"
+        str(v).lower() for v in keyword_members(Ecp)
     }
     if n in members:
         return True
@@ -141,8 +142,7 @@ def _is_basis_name(name: str) -> bool:
 
     n = str(name).strip().lower()
     members = {
-        str(v).lower() for v in vars(BasisSet).values()
-        if type(v).__name__ == "SimpleKeyword"
+        str(v).lower() for v in keyword_members(BasisSet)
     }
     if n in members:
         return True
@@ -160,8 +160,7 @@ def _is_aux_name(name: str) -> bool:
     n = str(name).strip().lower()
     for box in (BasisSet, AuxBasisSet):
         members = {
-            str(v).lower() for v in vars(box).values()
-            if type(v).__name__ == "SimpleKeyword"
+            str(v).lower() for v in keyword_members(box)
         }
         if n in members:
             return True
@@ -402,11 +401,10 @@ def build_basis_blocks(
 
     # -- build the OPI block --------------------------------------------------
     from opi.input.blocks.block_basis import BlockBasis, NewBasis
-    from opi.input.simple_keywords.base import SimpleKeyword
     from opi.utils.element import Element
 
-    def _kw(name: str) -> SimpleKeyword:
-        return SimpleKeyword(str(name))
+    def _kw(name: str) -> Any:
+        return make_keyword(name)
 
     block_kwargs: dict[str, Any] = {}
     # Each element's NewGTO/NewECP override becomes its OWN BlockBasis: OPI's
@@ -532,8 +530,6 @@ def build_solvation(
     (or, for SMD, as a ``%cpcm`` block with ``smd true`` / ``SMDsolvent`` when
     ``block_form``).  ALPB is refused outside xTB with the manual's sentence.
     """
-    from opi.input.simple_keywords.base import SimpleKeyword
-
     errors: list[str] = []
     warnings: list[str] = []
     sugg: list[Suggestion] = []
@@ -605,7 +601,7 @@ def build_solvation(
         else:
             # Manual semiempirical.txt ~990: '! ALPB(solvent) # use ALPB'.
             # OPI's SolvationModel enum has CPCM/SMD only, so the keyword is
-            # built as a plain SimpleKeyword with the exact manual spelling.
+            # built as a plain keyword string with the exact manual spelling.
             keywords.append(f"ALPB({value})")
     else:
         errors.append(
@@ -700,8 +696,6 @@ def assemble_opi_input(
         inp.add_simple_keywords(*keywords)
     inp.ncores = ncores
     inp.memory = maxcore
-    if scf_options:
-        inp.add_blocks(BlockScf(**scf_options))
-    for block in (*basis_blocks, *extra_blocks):
-        inp.add_blocks(block)
+    add_blocks(inp, [*([BlockScf(**scf_options)] if scf_options else []),
+                     *basis_blocks, *extra_blocks])
     return inp

@@ -61,8 +61,9 @@ SKIP_DEPS_RE='^pymol-open-source'
 # the Pi by themselves): ai-retro (aizynthfinder pins rdkit<2023, conflicts
 # with DELFIN's rdkit>=2023.3), pymol (built below).
 #
-# The orca extra (orca-pi 2.0.0, pure Python) is installed. orca-pi needs
-# numpy>=2.2.6 and rdkit<2026; every mendeleev DELFIN admits (<1.0) declares
+# The orca extra (orca-pi, pure Python) is installed. orca-pi needs
+# numpy>=2.2.6 (rdkit<2026 in 2.0.0, <2027 since 3.0.0); every mendeleev
+# DELFIN admits (<1.0) declares
 # numpy<2 on Python < 3.12, so the Pi's Python 3.11 set had "No solution
 # found" while orca-pi was in it. The same mendeleev 0.20.1 declares numpy 2
 # on 3.12 and the reference environment runs it on numpy 2.2.2, so the

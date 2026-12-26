@@ -60,15 +60,17 @@ def structured(json_path: Path) -> dict | None:
     evidence the value does not exist).
     """
     try:
-        from opi.output.core import Output
+        import opi.output.core  # noqa: F401
     except Exception:
         return None
+    from delfin.opi_compat import output_reader
+
     json_path = Path(json_path)
     if not json_path.name.endswith(_SUFFIX):
         return None
     base = json_path.name[: -len(_SUFFIX)]
     try:
-        out = Output(base, working_dir=json_path.parent, version_check=False)
+        out = output_reader(base, json_path.parent, min_version=None)
         out.parse()
     except Exception:
         return None

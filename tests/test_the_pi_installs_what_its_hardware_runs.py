@@ -158,7 +158,8 @@ def test_the_orca_extra_is_installed_with_the_pi_override(tmp_path):
     (call,) = [c for c in _calls(tmp_path) if "-r " in c]
     assert f"--overrides {root}/src/scripts/pi/pi-overrides.txt" in call
     assert "--torch-backend cpu" in call
-    assert "orca-pi==2.0.0" in _requirements(root)
+    from delfin.doctor import OPI_VERSION
+    assert f"orca-pi=={OPI_VERSION}" in _requirements(root)
     assert (root / ".deps-inputs.sha256").read_text().strip()
 
 

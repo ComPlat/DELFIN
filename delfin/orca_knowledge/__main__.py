@@ -38,7 +38,10 @@ def main(argv: list[str] | None = None) -> int:
             "blocks": blocks_from_opi(),
             # Accepted by ORCA's own parser, not listed by OPI (kept as measured).
             "orca_parser": old.get("orca_parser", []),
+            # Listed by OPI, refused by ORCA's own parser (kept as measured).
+            "orca_parser_rejected": old.get("orca_parser_rejected", []),
             "blocks_orca_parser": old.get("blocks_orca_parser", []),
+            "blocks_orca_parser_rejected": old.get("blocks_orca_parser_rejected", []),
             "orca_parser_version": old.get("orca_parser_version", "")}, indent=0) + "\n")
         print(f"wrote {KEYWORDS_FILE}")
         return 0

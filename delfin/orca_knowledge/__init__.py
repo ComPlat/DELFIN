@@ -112,19 +112,71 @@ def _catalog() -> dict:
 
 _CATALOG: dict | None = None
 
+#: The ``*_rejected`` lists of the catalog hold what OPI lists (OPI 3 lists
+#: ORCA 7's vocabulary) and ORCA's own parser of ``orca_parser_version``
+#: (6.1.1) refused. They are refused for an ORCA older than this; ORCA 7
+#: knows them.
+REJECTED_BELOW = (7, 0, 0)
+
+#: The sets built from one catalog object, per answer of _rejections_apply.
+_SETS: dict[tuple, tuple] = {}
+
+
+_NOT_ASKED = object()
+_ORCA_VERSION: object = _NOT_ASKED
+
+
+def _installed_orca_version() -> tuple | None:
+    """The ORCA DELFIN would run (:func:`delfin.qm_runtime.orca_version`),
+    asked once per process: the validator answers many words per input."""
+    global _ORCA_VERSION
+    if _ORCA_VERSION is _NOT_ASKED:
+        try:
+            from delfin.qm_runtime import orca_version
+            _ORCA_VERSION = orca_version()
+        except Exception:
+            _ORCA_VERSION = None
+    return _ORCA_VERSION  # type: ignore[return-value]
+
+
+def _rejections_apply() -> bool:
+    """Whether the vocabulary ORCA < 7 refuses is refused here. Without an
+    ORCA to ask, the parser the catalog was measured on decides."""
+    version = _installed_orca_version()
+    if version is None:
+        global _CATALOG
+        if _CATALOG is None:
+            _CATALOG = _catalog()
+        text = str(_CATALOG.get("orca_parser_version") or "")
+        try:
+            version = tuple(int(x) for x in text.split("."))
+        except ValueError:
+            return True
+    return tuple(version) < REJECTED_BELOW
+
 
 def _keywords() -> tuple[set[str], set[str], set[str], dict[str, set[str]]]:
     global _CATALOG
     if _CATALOG is None:
         _CATALOG = _catalog()
+    refuse = _rejections_apply()
+    key = (id(_CATALOG), refuse)
+    if key in _SETS:
+        return _SETS[key][1]
     # OPI's catalog, and the words ORCA's own parser accepted (the catalog
-    # does not list every keyword ORCA knows: FIC-NEVPT2, RI-NEVPT2, ...).
+    # does not list every keyword ORCA knows: FIC-NEVPT2, RI-NEVPT2, ...),
+    # minus, for an ORCA older than 7, the words OPI lists that ORCA's
+    # parser of orca_parser_version refused.
     kws = {k.lower() for k in [*_CATALOG.get("keywords", []), *_CATALOG.get("orca_parser", [])]}
+    if refuse:
+        kws -= {k.lower() for k in _CATALOG.get("orca_parser_rejected", [])}
     solvents = {s.lower().replace(" ", "") for s in _CATALOG.get("solvents", [])}
     aliases = {k.lower() for k in (_CATALOG.get("aliases") or {})}
     # Block names -> option names. "blocks" is what OPI's typed models
     # know; "blocks_orca_parser" are "block.option" pairs ORCA's own parser
-    # accepted (measured by probes, kept when the catalog is rewritten).
+    # accepted (measured by probes, kept when the catalog is rewritten);
+    # "blocks_orca_parser_rejected" are blocks ("surff") and "block.option"
+    # pairs that parser refused, taken out for an ORCA older than 7.
     blocks: dict[str, set[str]] = {}
     for block, options in (_CATALOG.get("blocks") or {}).items():
         blocks[str(block).lower()] = {str(o).lower() for o in options or []}
@@ -132,7 +184,16 @@ def _keywords() -> tuple[set[str], set[str], set[str], dict[str, set[str]]]:
         block, _, option = str(pair).partition(".")
         if option:
             blocks.setdefault(block.lower(), set()).add(option.lower())
-    return kws, solvents, aliases, blocks
+    if refuse:
+        for entry in _CATALOG.get("blocks_orca_parser_rejected") or []:
+            block, _, option = str(entry).lower().partition(".")
+            if not option:
+                blocks.pop(block, None)
+            elif block in blocks:
+                blocks[block].discard(option)
+    # The catalog object is kept with its sets so that its id is not reused.
+    _SETS[key] = (_CATALOG, (kws, solvents, aliases, blocks))
+    return _SETS[key][1]
 
 
 def known_keyword(word: str) -> bool:
@@ -416,15 +477,12 @@ def keywords_from_opi() -> list[str]:
     """Every simple-input keyword the installed OPI knows, sorted."""
     import inspect
     import opi.input.simple_keywords as sk
-    from opi.input.simple_keywords import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     found = set()
     for name in dir(sk):
         obj = getattr(sk, name)
         if inspect.isclass(obj):
-            for attr in dir(obj):
-                value = getattr(obj, attr)
-                if isinstance(value, SimpleKeyword):
-                    found.add(str(value))
+            found.update(str(value) for value in keyword_members(obj))
     return sorted(found)
 
 
@@ -442,7 +500,8 @@ def blocks_from_opi() -> dict[str, list[str]]:
     """
     import inspect
     import opi.input.blocks as blocks_mod
-    from opi.input.blocks import Block
+    from delfin.opi_compat import block_base
+    Block = block_base()
     out: dict[str, set[str]] = {}
     for name, obj in vars(blocks_mod).items():
         if not inspect.isclass(obj) or not issubclass(obj, Block) or obj is Block:
