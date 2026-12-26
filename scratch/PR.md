@@ -1,4 +1,4 @@
-# b4-state-handoff-replay integration: lost items per handoff, measured on replayed transcripts — LAND (measurement merged, red-on-base proven, 3 mutants killed; full not-slow suite PARTIAL — see 'Suites run' for exactly what ran)
+# b4-state-handoff-replay integration: lost items per handoff, measured on replayed transcripts — LAND, with one BLOCKED item (scratch/BLOCKED.md): the land gate demands the RED-ON-MAIN control be red on the base, which contradicts the package's own control rule; the mutation proof itself stands (7/7 killed) — see 'Mutation proof round 2' below. Full not-slow suite PARTIAL — see 'Suites run' for exactly what ran
 
 ## Control (origin/main, untouched tree)
 
