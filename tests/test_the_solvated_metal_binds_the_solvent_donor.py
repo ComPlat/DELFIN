@@ -11,6 +11,8 @@ hydrogen: the converter built [Cu(OH)2] (5 atoms) instead of
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 pytest.importorskip("rdkit")
@@ -88,9 +90,9 @@ def test_the_analysis_takes_the_donor_from_the_resolved_oxidation_state():
     assert ru3.solvent_donor == "O"
 
 
-# User decision 2026-12-26: toluene, DCM and CHCl3 do not coordinate.
+# User decisions 2026-12-26: toluene, DCM, CHCl3 and nitromethane do not coordinate.
 def test_toluene_dcm_and_chloroform_are_the_non_coordinating_solvents():
-    assert _NON_COORDINATING == ["chloroform", "dichloromethane", "toluene"]
+    assert _NON_COORDINATING == ["chloroform", "dichloromethane", "nitromethane", "toluene"]
 
 
 @pytest.mark.parametrize("name", _NON_COORDINATING)
@@ -128,7 +130,9 @@ def test_the_bare_ion_cycle_has_no_solvent_term_and_says_so(tmp_path):
     result = compute_stability_constant(
         a, _species("complex", -1866.0), _species("ion", -1639.5), ligands, None)
     expected = -1866.0 - (-1639.5) - 4 * (-56.5)
-    assert result.delta_g_hartree == pytest.approx(expected)
+    assert result.delta_g_hartree_1atm == pytest.approx(expected)
+    # four ligands bind, no solvent is released: dn = -4 (standard state)
+    assert result.standard_state_correction_kcal == pytest.approx(-4 * 0.001987204 * 298.15 * math.log(0.082057366 * 298.15))
     report = tmp_path / "STABILITY.txt"
     write_stability_report(report, result)
     text = report.read_text(encoding="utf-8")

@@ -178,3 +178,38 @@ def test_the_bare_ion_postprocessing_reads_no_solvent_and_writes_the_cycle(tmp_p
     assert not any("solvent_" in p for p in read)
     text = (sc_dir / "STABILITY.txt").read_text(encoding="utf-8")
     assert "Toluene is non-coordinating" in text and "[M]^2+" in text
+
+
+def test_a_bare_ion_run_never_reuses_the_reference_of_an_earlier_solvated_run(tmp_path, monkeypatch):
+    # Review 2026-12-26: thermodynamics/solv_complex of an earlier water run
+    # holds [Cu(H2O)6]; a toluene run must not take its start.txt, OCCUPIER
+    # or FREQ job for the bare ion.
+    pytest.importorskip("rdkit")
+    import threading
+
+    import delfin.occupier as occupier
+    import delfin.stability_constant as sc
+
+    analysis = sc.analyze_complex(_CU_AMMINE, "toluene", 6)
+    solv_dir = tmp_path / "sc" / "solv_complex"
+    solv_dir.mkdir(parents=True)
+    (solv_dir / "start.txt").write_text("Cu 0 0 0\nO 2 0 0\nH 2.5 0.8 0\nH 2.5 -0.8 0\n", encoding="utf-8")
+    monkeypatch.setattr(occupier, "run_OCCUPIER", lambda work_dir=None: None)
+    blocker = sc.stale_bare_ion_folder_blocker(solv_dir, analysis)
+    assert "holds another species (4 atoms)" in blocker
+    with pytest.raises(RuntimeError, match="holds another species"):
+        sc._run_solv_complex_occupier(solv_dir, analysis, {}, "QUICK", [], "toluene", 2, threading.RLock())
+    # the bare ion's own start.txt is fine; a coordinating analysis never asks
+    (solv_dir / "start.txt").write_text("Cu   0.000000   0.000000   0.000000\n", encoding="utf-8")
+    assert sc.stale_bare_ion_folder_blocker(solv_dir, analysis) is None
+    water = sc.analyze_complex(_CU_AMMINE, "water", 6)
+    assert sc.stale_bare_ion_folder_blocker(solv_dir, water) is None
+
+
+def test_the_plan_refuses_a_stale_reference_folder(tmp_path):
+    pytest.importorskip("rdkit")
+    stale = tmp_path / "thermodynamics" / "solv_complex"
+    stale.mkdir(parents=True)
+    (stale / "start.txt").write_text("Cu 0 0 0\nO 2 0 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="holds another species"):
+        _stability_plan_in(tmp_path, "toluene")
