@@ -5,7 +5,8 @@ oxidation_steps or reduction_steps``.  With both empty (the CONTROL template
 default) and calc_initial=yes, ``need_occ_workflows`` was set but never acted
 on: initial_OCCUPIER was not produced, ``read_occupier_file`` returned None
 and XTB_SOLVATOR received multiplicity None (its ORCA input then reads
-``*xyz 0 None``).
+``*xyz 0 None``).  With a redox step the parsed CONTROL value is a list,
+and ``.strip()`` on it ended the run with AttributeError.
 """
 
 from __future__ import annotations
@@ -87,8 +88,12 @@ def test_the_initial_occupier_runs_without_redox_steps(run):
     assert solvator["mult"] == 3
 
 
-def test_with_redox_steps_the_run_is_as_before(run):
+@pytest.mark.parametrize("steps", ["1", [1]])
+def test_with_redox_steps_the_run_is_as_before(run, steps):
+    """The parsed CONTROL holds oxidation_steps as a list ([1]); ``str.strip``
+    on it raised AttributeError before OCCUPIER started (measured in a real
+    [Cu(NH3)4]2+ run with oxidation_steps=1 and XTB_SOLVATOR=yes)."""
     tmp_path, solvator = run
-    assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps="1")) is True
+    assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps=steps)) is True
     assert [m.ran for m in _FakeManager.instances] == [True]
     assert solvator["mult"] == 3

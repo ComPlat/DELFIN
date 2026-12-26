@@ -17,7 +17,7 @@ from delfin.common.paths import resolve_path
 from delfin.copy_helpers import copy_if_exists, read_occupier_file
 from delfin.workflows.scheduling.manager import get_global_manager
 from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
-from delfin.workflows.engine.occupier import OccupierExecutionContext, run_occupier_orca_jobs
+from delfin.workflows.engine.occupier import OccupierExecutionContext, _parse_step_list, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
 from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
 from delfin.workflows import gpu_stage
@@ -357,21 +357,22 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                 config.get("calc_initial"),
             )
 
-        def _extract_steps(raw: str) -> List[int]:
-            if not raw:
-                return []
-            return [int(token) for token in re.findall(r"\d+", str(raw)) if token.strip()]
+        # The parsed CONTROL holds the step lists as lists ([1], [1, 2]) or,
+        # unparsed, as text ("1,2"); one reader takes both.  ``str.strip()``
+        # on the parsed list raised AttributeError, so any redox step with
+        # XTB_SOLVATOR=yes ended the run before OCCUPIER started.
+        _extract_steps = _parse_step_list
 
         # The initial OCCUPIER run (need_occ_workflows set above) does not
         # depend on redox steps: with none requested it still runs, so the
         # solvator below receives the multiplicity it selected.
         has_redox_steps = bool(
-            config.get("oxidation_steps", "").strip()
-            or config.get("reduction_steps", "").strip())
+            _extract_steps(config.get("oxidation_steps"))
+            or _extract_steps(config.get("reduction_steps")))
         if has_redox_steps:
             # Check if we need to run ox/red workflows
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("oxidation_steps", "")):
+                for step in _extract_steps(config.get("oxidation_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"ox_step_{step}_OCCUPIER")):
@@ -379,7 +380,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                         break
 
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("reduction_steps", "")):
+                for step in _extract_steps(config.get("reduction_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"red_step_{step}_OCCUPIER")):
@@ -426,11 +427,11 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
             # judge their freshness against its own control file.
             _stamp_occupier_control(ctx.control_file_path,
                                     Path("initial_OCCUPIER"))
-            for step in _extract_steps(config.get("oxidation_steps", "")):
+            for step in _extract_steps(config.get("oxidation_steps")):
                 _stamp_occupier_control(
                     ctx.control_file_path,
                     Path(f"ox_step_{step}_OCCUPIER"))
-            for step in _extract_steps(config.get("reduction_steps", "")):
+            for step in _extract_steps(config.get("reduction_steps")):
                 _stamp_occupier_control(
                     ctx.control_file_path,
                     Path(f"red_step_{step}_OCCUPIER"))
