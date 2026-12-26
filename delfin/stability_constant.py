@@ -1337,13 +1337,17 @@ def _append_result_lines(
     lines.append("  Result:")
     lines.append(thin)
     lines.append("")
-    lines.append(f"  DeltaG({solvent_name}, 1 mol/L)     = {delta_g_kcal:+.4f} kcal/mol")
-    lines.append(f"  log K(calc, 1 mol/L)              = {log_k:.2f}")
-    lines.append(f"  DeltaG({solvent_name}, 1 atm, uncorrected) = {delta_g_kcal_1atm:+.4f} kcal/mol")
-    lines.append(f"  log K(calc, 1 atm, uncorrected)   = {log_k_1atm:.2f}")
+    rows = [
+        (f"DeltaG({solvent_name}, 1 mol/L)", f"{delta_g_kcal:+.4f} kcal/mol"),
+        ("log K(calc, 1 mol/L)", f"{log_k:.2f}"),
+        (f"DeltaG({solvent_name}, 1 atm, uncorrected)", f"{delta_g_kcal_1atm:+.4f} kcal/mol"),
+        ("log K(calc, 1 atm, uncorrected)", f"{log_k_1atm:.2f}"),
+    ]
     if logK_exp is not None:
-        lines.append(f"  log K(exp)                        = {logK_exp:.2f}{exp_note}")
-        lines.append(f"  Delta log K (1 mol/L)             = {log_k - logK_exp:+.2f}")
+        rows.append(("log K(exp)", f"{logK_exp:.2f}{exp_note}"))
+        rows.append(("Delta log K (1 mol/L)", f"{log_k - logK_exp:+.2f}"))
+    width = max(len(label) for label, _ in rows)
+    lines.extend(f"  {label:<{width}} = {value}" for label, value in rows)
     lines.append("")
 
 

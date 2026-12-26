@@ -79,9 +79,13 @@ def test_aqueous_ammine_exchange_releases_four_waters(tmp_path):
     write_stability_report(report, result)
     text = report.read_text(encoding="utf-8")
     assert "DeltaG(aq)" not in text
-    assert f"DeltaG(Water, 1 mol/L)     = {result.delta_g_kcal:+.4f} kcal/mol" in text
-    assert f"log K(calc, 1 mol/L)              = {result.log_k:.2f}" in text
-    assert f"log K(calc, 1 atm, uncorrected)   = {result.log_k_1atm:.2f}" in text
+    flat = " ".join(text.split())
+    assert f"DeltaG(Water, 1 mol/L) = {result.delta_g_kcal:+.4f} kcal/mol" in flat
+    assert f"log K(calc, 1 mol/L) = {result.log_k:.2f}" in flat
+    assert f"log K(calc, 1 atm, uncorrected) = {result.log_k_1atm:.2f}" in flat
+    # the result labels line up
+    block = text.split("Result:")[1]
+    assert len({line.index(" = ") for line in block.splitlines() if " = " in line}) == 1
     assert "[S] = 55.50 mol/L" in text
 
 
