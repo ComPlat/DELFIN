@@ -1115,24 +1115,33 @@ def _resolve_provider_and_key(model: str, explicit_provider: str = "") -> tuple[
     via ``delfin.agent.credentials``) and the same provider→key-name
     mapping as ``tab_agent._ensure_engine`` — nothing new to configure
     for the monitor.  Provider is inferred from the model name when not
-    set explicitly (azure./kit. → kit, gpt-/o-series → openai,
-    opus/sonnet/haiku → claude; default kit = the lab default).
+    set explicitly (``pricing.infer_provider``; default kit = the lab
+    default).  A provider with no key of its own gets an empty key.
     """
     provider = (explicit_provider or "").strip()
-    m = (model or "").lower()
     if not provider:
-        if m.startswith(("azure.", "kit.")):
-            provider = "kit"
-        elif m.startswith(("gpt-", "o1", "o3", "o4")):
-            provider = "openai"
-        elif m in ("opus", "sonnet", "haiku") or m.startswith("claude"):
-            provider = "claude"
-        else:
-            provider = "kit"
-    key_name = _PROVIDER_KEY_NAMES.get(provider, "ANTHROPIC_API_KEY")
+        from delfin.agent.pricing import infer_provider
+        provider = infer_provider(model) or "kit"
+    # A provider without a key of its own (ollama, local servers) gets no
+    # key: another provider's credential must never reach its endpoint.
+    key_name = _PROVIDER_KEY_NAMES.get(provider.lower(), "")
+    if not key_name:
+        return provider, ""
     from delfin.agent.credential_read import read_credential
     api_key = read_credential(key_name, env_fallback=True)
     return provider, api_key
+
+
+def _model_and_provider(own: dict, agent_cfg: dict) -> tuple[str, str]:
+    """Model and provider of a headless helper: its own, else the agent's.
+
+    The agent's provider only goes with the agent's model: a model of the
+    helper's own names its provider through its own setting or its id.
+    """
+    if own.get("model"):
+        return str(own["model"]), str(own.get("provider", "") or "")
+    return (str(agent_cfg.get("model", "") or ""),
+            str(own.get("provider", "") or agent_cfg.get("provider", "") or ""))
 
 
 def _default_engine_factory(folder: str, settings: dict | None = None):
@@ -1151,8 +1160,8 @@ def _default_engine_factory(folder: str, settings: dict | None = None):
             settings = {}
     agent_cfg = (settings or {}).get("agent") or {}
     mon = monitor_settings(settings)
-    model = mon["model"] or str(agent_cfg.get("model", "") or "")
-    provider, api_key = _resolve_provider_and_key(model, mon["provider"])
+    model, provider_hint = _model_and_provider(mon, agent_cfg)
+    provider, api_key = _resolve_provider_and_key(model, provider_hint)
     return AgentEngine(
         repo_dir=Path(folder or "."),
         backend=mon["backend"] or str(agent_cfg.get("backend", "api") or "api"),

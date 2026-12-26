@@ -85,7 +85,6 @@ clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plo
 clone-size	106	delfin/remote_archive.py::remote_mkdir|delfin/remote_archive.py::remote_rename
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
 clone-size	104	delfin/cluster_bench/tool_workers/mace_convert.py::mace_donor_groups|delfin/common/external_builders.py::_mace_donor_groups
-clone-size	103	delfin/agent/bug_watcher.py::_default_engine_factory|delfin/agent/job_monitor.py::_default_engine_factory
 clone-size	102	delfin/agent/change_journal.py::_atomic_restore|delfin/agent/change_journal.py::_atomic_restore_bytes|delfin/agent/pending_changes.py::_atomic_write_workspace
 clone-size	102	delfin/dashboard/climb.py::pieces_in|delfin/dashboard/structure_editor.py::build._pieces_in
 clone-size	102	delfin/dashboard/tab_calculations_browser.py::create_tab._apply_table_preset_payload|delfin/dashboard/tab_remote_archive.py::create_tab._apply_table_preset_payload
@@ -99,6 +98,7 @@ clone-size	98	delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_hyperpol
 clone-size	96	delfin/agent/subagents.py::reap_dead_running|delfin/agent/subagents.py::reap_pending_reports
 clone-size	95	delfin/agent/change_journal.py::_read_journal|delfin/agent/pending_changes.py::_read_journal
 clone-size	93	delfin/dashboard/tab_settings.py::create_tab._on_install_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_install_mlp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_mlp_tools
+clone-size	93	delfin/agent/bug_watcher.py::_default_engine_factory|delfin/agent/job_monitor.py::_default_engine_factory
 clone-size	93	delfin/agent/daily_quota.py::_FileLock.__enter__|delfin/agent/endpoint_gate.py::_FileLock.__enter__
 clone-size	92	delfin/occupier.py::_first_coordination_sphere_indices|delfin/occupier.py::run_OCCUPIER._first_coordination_sphere_indices
 clone-size	90	delfin/occupier.py::_parse_xyz_atoms_with_indices|delfin/occupier.py::run_OCCUPIER._parse_xyz_atoms_with_indices|delfin/xyz_io.py::_parse_xyz_atoms
@@ -278,7 +278,6 @@ fork	1	delfin/agent/boundaries.py
 fork	1	delfin/agent/cli.py
 fork	1	delfin/agent/context_distiller.py
 fork	1	delfin/agent/engine.py
-fork	1	delfin/agent/job_monitor.py
 fork	5	delfin/agent/model_capabilities.py
 fork	7	delfin/agent/model_setup.py
 fork	2	delfin/agent/pricing.py
