@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import child_env
+
 REPO = Path(__file__).resolve().parents[1]
 GOLDEN = REPO / "tests" / "fixtures" / "prompt_surface_memory" / "memory_prompt.txt"
 
@@ -102,13 +104,13 @@ sys.stdout.write(text)
 
 
 def _render_memory_prompt(tmp_path: Path) -> str:
-    """Render the memory-bearing solo prompt from this checkout in a child."""
-    home = tmp_path / "home"
-    state = tmp_path / "state"
-    home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-    env["HOME"] = str(home)
-    env["DELFIN_STATE"] = str(state)
+    """Render the memory-bearing solo prompt from this checkout in a child.
+
+    The child env comes from conftest's ``child_env``: a private HOME and
+    ``DELFIN_SCRATCH_STATE``, so no sink of the child resolves against the
+    real home (the measured leak this suite guards since 2026-09-22).
+    """
+    env = child_env(tmp_path)
     env["TZ"] = "UTC"
     env["PYTHONPATH"] = str(REPO)
     proc = subprocess.run(
@@ -154,11 +156,7 @@ def test_the_new_module_imports_alone_and_not_back_from_prompt_loader(tmp_path):
         "'memory_selection imported prompt_loader at import time'\n"
         "print(m.__file__)\n"
     )
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-    env["HOME"] = str(home)
-    env["DELFIN_STATE"] = str(tmp_path / "state")
+    env = child_env(tmp_path)
     env["PYTHONPATH"] = str(REPO)
     proc = subprocess.run([sys.executable, "-c", code], cwd=str(REPO),
                           env=env, capture_output=True, text=True, timeout=120)
