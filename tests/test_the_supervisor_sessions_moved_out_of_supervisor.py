@@ -37,6 +37,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 from delfin.agent.service import supervisor
 
 SERVICE = Path(__file__).resolve().parents[1] / "delfin" / "agent" / "service"
@@ -125,7 +127,7 @@ def test_the_new_module_does_not_import_supervisor():
         assert not any(n.endswith("supervisor") for n in names), names
 
 
-def test_the_new_module_imports_alone():
+def test_the_new_module_imports_alone(tmp_path):
     """A fresh interpreter imports it without the old module being loaded."""
     code = (
         "import sys\n"
@@ -134,8 +136,8 @@ def test_the_new_module_imports_alone():
         "    'supervisor was imported by the new module'\n"
         "print('alone')\n"
     )
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["PYTHONPATH"] = str(_repo())
+    env = child_env(tmp_path)
+    env.update(PYTHONPATH=str(_repo()))
     env.pop("DELFIN_AGENT_SESSION", None)
     done = subprocess.run([sys.executable, "-c", code], capture_output=True,
                           text=True, timeout=180, env=env)

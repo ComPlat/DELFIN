@@ -35,7 +35,18 @@ from types import SimpleNamespace
 import pytest
 
 from delfin.agent.service import protocol, supervisor
-from delfin.agent.service import supervisor_sessions as SS
+
+try:
+    from delfin.agent.service import supervisor_sessions as SS
+except ImportError:
+    # On origin/main the module does not exist, so this file cannot bind
+    # SS there. Collection must still succeed (the duty's precheck demands
+    # the tests be measurable on the base), and each test below must FAIL
+    # on the base for its own stated reason -- never skip: a skip hides
+    # the claim. SS=None makes every moved-name assertion fail on the
+    # base with "None has no attribute ...", which is the base's proof
+    # that the move has not happened there.
+    SS = None
 
 REPO = Path(__file__).resolve().parents[1]
 
