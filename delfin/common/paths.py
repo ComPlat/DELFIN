@@ -146,3 +146,37 @@ __all__ = [
     "scratch_path",
     "ensure_relative_link",
 ]
+
+
+def search_path(*own: str | os.PathLike[str] | None,
+                inherited: str | None = None) -> str:
+    """A PATH-style value: DELFIN's own folders *own* in front, then the
+    *inherited* value (an ``os.pathsep``-joined PATH or LD_LIBRARY_PATH).
+
+    An own folder is DELFIN's choice (a setting, the folder of a found
+    program): ``~`` is expanded and a relative one is made absolute against
+    the current directory, so it is kept, as the directory meant when it
+    was set. From the inherited value, empty entries, ``.`` and every other
+    relative entry are dropped. A repeated directory is kept at its first
+    place only.
+
+    Why: ``prefix + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")``
+    ends in ``:`` when the variable is unset or empty, and the loader and
+    the shell read an empty entry as the current directory. ORCA, xtb and
+    CREST run in the calculation folder, so a shared library or a program
+    named like one of theirs placed there (an unpacked bundle, a copied
+    run) would be loaded or started instead (orca-pi 2.x add_to_env did the
+    same; fixed upstream in OPI 3.0). Every place DELFIN builds such a
+    value for a program it starts goes through here.
+    """
+    out: list[str] = []
+    for folder in own:
+        if folder is None or not os.fspath(folder):
+            continue
+        entry = os.path.abspath(os.path.expanduser(os.fspath(folder)))
+        if entry not in out:
+            out.append(entry)
+    for entry in (inherited or "").split(os.pathsep):
+        if entry and os.path.isabs(entry) and entry not in out:
+            out.append(entry)
+    return os.pathsep.join(out)

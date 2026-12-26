@@ -275,13 +275,16 @@ fi
 
 if [ -n "$OMPI_HOME" ] && [ -d "$OMPI_HOME" ]; then
     echo "Using custom OpenMPI from $OMPI_HOME"
-    export PATH="$OMPI_HOME/bin:$PATH"
-    export LD_LIBRARY_PATH="$OMPI_HOME/lib:$LD_LIBRARY_PATH"
+    # ${VAR:+:$VAR}: an empty LD_LIBRARY_PATH (set to "" above) must not
+    # leave a trailing ":" -- the loader reads an empty entry as the job's
+    # working directory, where ORCA runs.
+    export PATH="$OMPI_HOME/bin${PATH:+:$PATH}"
+    export LD_LIBRARY_PATH="$OMPI_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
 if [ -n "$ORCA_BASE" ] && [ -d "$ORCA_BASE" ]; then
-    export PATH="$ORCA_BASE:$PATH"
-    export LD_LIBRARY_PATH="$ORCA_BASE:$LD_LIBRARY_PATH"
+    export PATH="$ORCA_BASE${PATH:+:$PATH}"
+    export LD_LIBRARY_PATH="$ORCA_BASE${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export ORCA_DIR="$ORCA_BASE"
     export ORCA_PLOT="$ORCA_BASE/orca_plot"
     export DELFIN_ORCA_BASE="$ORCA_BASE"
@@ -465,7 +468,7 @@ use_venv() {
     # Set outright as well: an activate script names the path the venv was
     # created at, which is not where an unpacked copy lives.
     export VIRTUAL_ENV="$venv"
-    export PATH="$venv/bin:$PATH"
+    export PATH="$venv/bin${PATH:+:$PATH}"
     unset PYTHONHOME 2>/dev/null || true
 }
 
