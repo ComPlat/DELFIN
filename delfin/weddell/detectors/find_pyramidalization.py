@@ -61,6 +61,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from delfin.crystaltables import table
+
 # Reuse XYZ parser
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402
 from delfin.weddell.detectors.calibration_framework import load_runtime_thresholds_for  # noqa: E402
@@ -111,10 +113,13 @@ PYRAMID_THRESHOLDS = {
 # pyramidalization, angles are not.  Conservative — an sp3 single bond (C-C 1.52, C-N 1.47,
 # C-O 1.43) sits ABOVE its cutoff and never qualifies, so genuinely sp3 centres are excluded
 # (calibrated to stay silent on the clean-CCDC ground truth; the motivating imine C-N 1.418 <= 1.43).
-_CONJ_CUT = {
-    ('C', 'C'): 1.46, ('C', 'N'): 1.43, ('C', 'O'): 1.34, ('C', 'S'): 1.72,
-    ('C', 'B'): 1.55, ('N', 'N'): 1.40, ('N', 'O'): 1.38,
-}
+_CONJ_CUT = table("find_pyramidalization._CONJ_CUT", pair_keys="sorted",
+                  default={('C', 'C'): 1.46, ('C', 'N'): 1.43, ('C', 'O'): 1.34, ('C', 'S'): 1.72,
+                           ('C', 'B'): 1.55, ('N', 'N'): 1.40, ('N', 'O'): 1.38},
+                  generator={"cod": "delfin.weddell.detectors.find_pyramidalization",
+                             "csd": None},
+                  source="CSD-legacy",
+                  what="aromatic/conjugated bond-length cutoff per pair (Å; silent on clean-CCDC)")
 
 # DOUBLE-bond cutoffs (Å) — below this the bond is a clear double/triple (shorter than aromatic).
 # Together with _CONJ_CUT they classify each centre-neighbour bond into d(ouble) / c(onjugated) /

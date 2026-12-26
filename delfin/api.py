@@ -607,13 +607,13 @@ def parse_orca_output(path: str) -> OrcaParseResult:
     elif "SCF NOT CONVERGED" in text or "SCF iterations did not converge" in text:
         out.scf_converged = False
 
-    # Optimization convergence (geom_opt jobs only).
-    if ("OPTIMIZATION RUN DONE" in text
-            or "THE OPTIMIZATION HAS CONVERGED" in text):
-        out.opt_converged = True
-    elif ("OPTIMIZATION DID NOT CONVERGE" in text
-            or "FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION" in text):
-        out.opt_converged = False
+    # Optimization convergence (geom_opt jobs only): delfin.orca_read's
+    # one pattern list and its last-verdict rule (manual 6.1.1, 4.1.12 —
+    # the mixed-case cycle-limit warning appears INSTEAD of the converged
+    # banner; a restarted run is judged by its last verdict).
+    _geom = _orca_read._geometry_converged_text(text)
+    if _geom is not None:
+        out.opt_converged = _geom
 
     # Imaginary frequency count.
     import re as _re

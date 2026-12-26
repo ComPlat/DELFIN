@@ -1,4 +1,5 @@
-"""The dashboard offers Research, and a research session stays read-only.
+"""The dashboard offers Research, and a research session withholds the
+file-editing tools and the shell.
 
 The research mode exists end to end in the terminal: ``--mode research``
 routes to the ``research_agent`` role, whose tool surface is web search and
@@ -156,10 +157,13 @@ def test_research_role_is_stamped_like_office():
     raise AssertionError("no role stamp found to mirror")
 
 
-def test_research_mode_description_says_readonly():
-    """The description beside the dropdown says what research does and that
-    it does not change files. Scoped to _MODE_DESCRIPTIONS — the module
-    also carries _MODE_LABELS, whose "Research" label matched first."""
+def test_research_mode_description_says_what_is_withheld():
+    """The description beside the dropdown says what research does and
+    what it withholds: the file-editing tools and the shell. Scoped to
+    _MODE_DESCRIPTIONS — the module also carries _MODE_LABELS, whose
+    "Research" label matched first. Whether it may also say "read-only"
+    is decided against the role layer in
+    test_readme_research_row_matches_the_dashboard."""
     tree = ast.parse(_SRC)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Assign) and any(
@@ -169,9 +173,9 @@ def test_research_mode_description_says_readonly():
             continue
         for k, v in zip(node.value.keys, node.value.values):
             if getattr(k, "value", None) == "research":
-                text = ast.literal_eval(v)
-                assert "read-only" in text.lower()
-                assert "no " in text.lower()
+                text = ast.literal_eval(v).lower()
+                assert "no file-editing tools" in text
+                assert "no shell commands" in text
                 return
     raise AssertionError("no research description in _MODE_DESCRIPTIONS")
 
@@ -196,7 +200,7 @@ def test_research_engine_branch_has_no_write_tool():
     body = _SRC[start:_SRC.find("elif", start + 10)]
     for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"):
         assert f'"{tool}"' not in body, (
-            f"research tool list includes {tool}; research is read-only")
+            f"research tool list includes {tool}; research withholds it")
 
 
 # ---------------------------------------------------------------------------
@@ -214,8 +218,32 @@ def test_readme_research_row_matches_the_dashboard():
     assert ("Research", "research") in _dropdown_options()
     row = next(line for line in text.splitlines()
                if line.startswith("| `research` |"))
-    assert "read-only" in row
     assert "terminal only" not in row
+    # What the row says is withheld and what it says stays must be what
+    # the role layer decides -- the layer every backend authorises by.
+    from delfin.agent.api_client import _tool_denied_for_role
+
+    withheld = ("write_file", "edit_file", "multi_edit", "apply_patch",
+                "bash", "bash_background")
+    for tool in withheld:
+        assert _tool_denied_for_role("research_agent", tool), tool
+    assert "file-editing tools and the shell are withheld" in row
+    kept = {"document": "create_docx", "spreadsheet": "edit_sheet",
+            "test-runner": "run_tests"}
+    reachable = [tool for tool in kept.values()
+                 if not _tool_denied_for_role("research_agent", tool)]
+    for word, tool in kept.items():
+        if tool in reachable:
+            assert word in row, (
+                f"{tool} is reachable in research mode; the README row "
+                f"must say the {word} tools are not withheld")
+    # "read-only" is a promise only while nothing that writes is reachable.
+    assert ("read-only" in row) == (not reachable), (
+        f"README research row says read-only={('read-only' in row)} but "
+        f"the role layer leaves {reachable} reachable")
+    # The dropdown text is the same promise in the dashboard.
+    description = _closure_constant("_MODE_DESCRIPTIONS")["research"]
+    assert ("read-only" in description) == (not reachable), description
 
 
 def test_research_role_surface_matches_the_description():

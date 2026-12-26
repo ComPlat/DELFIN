@@ -71,6 +71,15 @@ def _ct_table_files(root: Path) -> List[str]:
     return rels
 
 
+def _ct_embedded_files(root: Path) -> List[str]:
+    """Relative paths of the embedded-constant overrides (``embedded/<name>.tsv``)."""
+    d = root / "embedded"
+    if not d.is_dir():
+        return []
+    return [f"embedded/{p.name}" for p in sorted(d.iterdir())
+            if p.is_file() and not p.name.startswith(".") and p.suffix == ".tsv"]
+
+
 def verify_folder(root: Path) -> Tuple[int, Dict[str, object]]:
     """``(exit code, report)``: is every table of the folder one of the published tables,
     and (with a MANIFEST.json) did every file arrive as it was written?"""
@@ -81,8 +90,8 @@ def verify_folder(root: Path) -> Tuple[int, Dict[str, object]]:
         return 2, rep
     pub = published_checksums()
     rels = _ct_table_files(root)
-    if not rels:
-        problems.append("the folder holds no table under manta/, weddell/ or ranking/")
+    if not rels and not _ct_embedded_files(root):
+        problems.append("the folder holds no table under manta/, weddell/, ranking/ or embedded/")
     man_path = root / CT.MANIFEST_NAME
     manifest = None
     if man_path.is_file():
@@ -116,6 +125,31 @@ def verify_folder(root: Path) -> Tuple[int, Dict[str, object]]:
                 if not ok:
                     problems.append(f"{rel}: bytes differ from MANIFEST.json (changed after the build)")
         files[rel] = rec
+    # embedded-constant overrides have no published checksum (a licensee's own
+    # numbers): each must name a known slot and carry a valid mode, and with a
+    # manifest arrive as written
+    for rel in _ct_embedded_files(root):
+        p = root / rel
+        rec = {"match": "embedded", "content_sha256": CT.table_content_sha256(str(p))}
+        if rel not in {s.rel for s in CT.all_slots()}:
+            problems.append(f"{rel}: no embedded table of that name (delfin crystal-tables status lists them)")
+        else:
+            try:
+                rec["mode"] = CT.embedded_mode(CT._embedded_slot(rel[len("embedded/"):-len(".tsv")], "?"),
+                                               str(p), {CT.ROOT_ENV: str(root)})
+            except CT.TableOverrideError as exc:
+                problems.append(str(exc))
+        if manifest is not None:
+            m = (manifest.get("files") or {}).get(rel)
+            if m is None:
+                rec["manifest"] = "not listed"
+                problems.append(f"{rel}: not listed in MANIFEST.json")
+            else:
+                ok = m.get("sha256") == CT.ct_file_sha256(str(p))
+                rec["manifest"] = "intact" if ok else "changed"
+                if not ok:
+                    problems.append(f"{rel}: bytes differ from MANIFEST.json (changed after the build)")
+        files[rel] = rec
     if manifest is not None:
         for rel in sorted((manifest.get("files") or {})):
             if rel not in files:
@@ -133,18 +167,25 @@ def _ct_delfin_commit() -> Optional[str]:
     return (r.stdout.strip() or None) if r.returncode == 0 else None
 
 
-def write_manifest(root: Path, source: str, csd_version: Optional[str], steps: Dict[str, object]) -> Path:
-    """MANIFEST.json: source label, CSD version, date, DELFIN version, and per file the byte
-    checksum, the content checksum, the marker and the table version."""
+def write_manifest(root: Path, source: str, csd_version: Optional[str], steps: Dict[str, object],
+                  mode: Optional[str] = None) -> Path:
+    """MANIFEST.json: source label, CSD version, date, DELFIN version, the folder mode
+    (replace | extend), and per file the byte checksum, the content checksum, the marker
+    and the table version."""
     from delfin import __version__
     files = {}
-    for rel in _ct_table_files(root):
+    for rel in _ct_table_files(root) + _ct_embedded_files(root):
         p = str(root / rel)
         files[rel] = {"sha256": CT.ct_file_sha256(p), "content_sha256": CT.table_content_sha256(p),
                       "bytes": os.path.getsize(p), "source": CT.table_marker(p),
                       "generator": CT.table_marker(p, "generator"),
-                      "table_version": CT.table_marker(p, "key_version") or CT.table_marker(p, "generator")}
-    man = {"schema": 1, "source": source, "csd_version": csd_version,
+                      "table_version": CT.table_marker(p, "key_version") or CT.table_marker(p, "generator"),
+                      # the mode each table is really read with: a file table
+                      # replaces the shipped file (no merge exists); an
+                      # embedded table its own '# mode:' line, else the folder's
+                      "mode": ("replace" if not rel.startswith("embedded/") else
+                               (CT.table_marker(p, "mode") or mode or "replace").strip().lower())}
+    man = {"schema": 1, "source": source, "csd_version": csd_version, "mode": mode,
            "created": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
            "delfin_version": __version__, "delfin_commit": _ct_delfin_commit(),
            "licence": LICENCE_NOTE, "steps": steps, "files": files}
@@ -204,6 +245,12 @@ def build_plan(a: argparse.Namespace) -> List[Tuple[str, List[str], Dict[str, st
 
 
 def run_build(a: argparse.Namespace) -> int:
+    if getattr(a, "mode", "replace") == "extend":
+        print("refused: --mode extend. The build writes file tables (manta/, weddell/, ranking/); each "
+              "replaces the shipped COD file as a whole and nothing merges them row by row. Extend "
+              "exists for embedded/ dict tables: give each its own '# mode: extend' line (the "
+              "generators' --tsv-out files carry it).")
+        return 2
     out = Path(a.out).expanduser().resolve()
     if _ct_inside_repo(out):
         print(f"refused: --out {out} is inside the DELFIN repository; crystal tables live outside it "
@@ -245,7 +292,7 @@ def run_build(a: argparse.Namespace) -> int:
     if rec.exists():
         rec.unlink()
     steps["notes"] = notes
-    man = write_manifest(out, a.source_label, a.csd_version, steps)
+    man = write_manifest(out, a.source_label, a.csd_version, steps, mode=a.mode)
     for n in notes:
         print("note:", n)
     print(f"manifest: {man}\n{LICENCE_NOTE}\nUse it: export {CT.ROOT_ENV}={out}  "
@@ -268,10 +315,15 @@ def _ct_print_status(st: Dict[str, object]) -> None:
     print()
     print(f"{'table':34s} {'source':8s} {'variable':42s} path")
     for rel, rec in st["tables"].items():  # type: ignore[union-attr]
-        print(f"{rel:34s} {str(rec['source']):8s} {str(rec['env']):42s} {rec.get('path') or '-'}"
+        print(f"{rel:34s} {str(rec['source']):8s} {str(rec['env']):42s} "
+              f"{rec.get('path') or rec.get('value') or '-'}"
+              + (f"  (mode {rec['mode']})" if rec.get('mode') else "")
               + ("  (MISSING)" if rec.get("missing") else ""))
     print("\nsource: folder = the crystal-tables folder, env = an explicit variable, shipped = DELFIN's COD "
           "table, none = no table (the reader keeps its built-in rule)")
+    prov = CT.tables_provenance()
+    s = prov.get("summary") or {}
+    print(f"summary: source {s.get('source')}, mode {s.get('mode')}, slots from folder {s.get('slots_from_folder')}")
 
 
 def install_folder(src: Path, dest: Path, force: bool) -> int:
@@ -297,6 +349,41 @@ def install_folder(src: Path, dest: Path, force: bool) -> int:
     return 0
 
 
+def _import_embedded_modules() -> None:
+    """Import every module holding a module-level ``table(...)`` call.
+
+    Embedded constants register themselves at import; the CLI process does
+    not touch detectors, so ``status`` and ``export-defaults`` import the
+    list in ``_embedded_slots.EMBEDDED_MODULES`` here (a test holds that list
+    against every ``table(`` call in the package).
+    """
+    import importlib
+    from delfin.crystaltables._embedded_slots import EMBEDDED_MODULES
+    for mod in EMBEDDED_MODULES:
+        importlib.import_module(mod)
+
+
+def slot_list_source() -> str:
+    """The text of ``_embedded_slots.py`` for the registry as it is now
+    (``delfin crystal-tables slot-list --write`` writes it)."""
+    from delfin.crystaltables import _embedded_slots as ES
+    _import_embedded_modules()
+    rows = sorted((rel[len("embedded/"):-len(".tsv")], CT._EMBEDDED_SOURCE[rel])
+                  for rel in CT._EMBEDDED_SOURCE)
+    head = ES.__doc__.strip("\n")
+    mods = "".join(f"    {m!r},\n" for m in ES.EMBEDDED_MODULES)
+    slots = "".join(f"    ({n!r}, {s!r}),\n" for n, s in rows)
+    first = sorted((rel[len("embedded/"):-len(".tsv")], var)
+                   for rel, var in CT._EMBEDDED_ENV_FIRST.items())
+    firsts = "".join(f"    {n!r}: {v!r},\n" for n, v in first)
+    return (f'"""{head}\n"""\n\n'
+            f"#: Every module with a module-level ``table(...)`` call.\nEMBEDDED_MODULES = (\n{mods})\n\n"
+            f"#: ``(name, source label)`` of every embedded constant those modules register.\n"
+            f"EMBEDDED_SLOTS = (\n{slots})\n\n"
+            f"#: The older tuning variable that beats a slot's file, by slot name (``table(env_first=...)``).\n"
+            f"EMBEDDED_ENV_FIRST = {{\n{firsts}}}\n")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="delfin crystal-tables", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -310,6 +397,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     b.add_argument("--csd-export", required=True, help="folder of <refcode>.xyz (export_csd_corpus.py)")
     b.add_argument("--out", required=True, help="the new crystal-tables folder (outside the repository)")
     b.add_argument("--source-label", required=True, help='e.g. "CSD 2026.1 export of 2026-06-09"')
+    b.add_argument("--mode", choices=("replace", "extend"), default="replace",
+                   help="replace only: the build writes file tables (manta/, weddell/, ranking/), and each "
+                        "replaces the shipped COD file as a whole. 'extend' is refused here: it exists for "
+                        "embedded/ dict tables, each marked by its own '# mode: extend' line")
     b.add_argument("--csd-version", default=None, help="CSD release, recorded in MANIFEST.json")
     b.add_argument("--organic-export", default=None, help="organic export (WEDDELL _org_bond_prior)")
     b.add_argument("--smiles-pool", default=None, help="<id>|<SMILES> of the organic export")
@@ -324,14 +415,41 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     i.add_argument("folder")
     i.add_argument("--to", default=CT.DEFAULT_ROOT)
     i.add_argument("--force", action="store_true")
+    e = sub.add_parser("export-defaults",
+                       help="write every embedded default constant as its TSV file")
+    e.add_argument("dir", help="folder to write the TSV files into (created when missing)")
+    sl = sub.add_parser("slot-list", help="print (or --write) the static list of embedded constants")
+    sl.add_argument("--write", action="store_true",
+                    help="rewrite delfin/crystaltables/_embedded_slots.py from the registry")
     a = ap.parse_args(argv)
+    if a.cmd == "slot-list":
+        text = slot_list_source()
+        if a.write:
+            target = Path(CT.__file__).with_name("_embedded_slots.py")
+            target.write_text(text, encoding="utf-8")
+            print(f"wrote {target}")
+        else:
+            print(text, end="")
+        return 0
     if a.cmd == "status":
+        problem = None
+        try:
+            _import_embedded_modules()
+            CT.check_overrides()     # an orphan file or an unknown DELFIN_TABLE_* variable
+        except CT.TableOverrideError as exc:
+            # status still lists every slot (the static list); the broken
+            # override is the problem it reports, and the exit code says so
+            problem = str(exc)
         st = CT.tables_status()
+        if problem:
+            st["problem"] = problem
         if a.json:
             print(json.dumps(st, indent=1, default=str))
         else:
             _ct_print_status(st)
-        return 0
+            if problem:
+                print(f"problem: {problem}")
+        return 1 if problem else 0
     if a.cmd == "verify":
         rc, rep = verify_folder(Path(a.folder).expanduser())
         if a.json:
@@ -347,6 +465,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return rc
     if a.cmd == "build":
         return run_build(a)
+    if a.cmd == "export-defaults":
+        _import_embedded_modules()
+        written = CT.embedded_defaults_tsv(a.dir)
+        for p in written:
+            print(p)
+        print(f"{len(written)} embedded defaults written to {a.dir}")
+        return 0
     return install_folder(Path(a.folder).expanduser(), Path(a.to).expanduser(), a.force)
 
 
