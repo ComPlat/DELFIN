@@ -423,6 +423,10 @@ def _orca_parse_to_dict(parsed) -> dict:
         "error_summary": parsed.error_summary,
         "status": getattr(parsed, "status", "ok"),
         "outcome": getattr(parsed, "outcome", ""),
+        # How complete the output is -- the tool docstring promises both so
+        # a stub with one energy line can be told from a full run.
+        "output_lines": getattr(parsed, "output_lines", None),
+        "blocks_present": list(getattr(parsed, "blocks_present", []) or []),
     }
 
 
