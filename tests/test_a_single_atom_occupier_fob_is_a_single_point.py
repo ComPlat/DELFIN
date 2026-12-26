@@ -195,15 +195,42 @@ def test_a_bare_ion_run_never_reuses_the_reference_of_an_earlier_solvated_run(tm
     solv_dir.mkdir(parents=True)
     (solv_dir / "start.txt").write_text("Cu 0 0 0\nO 2 0 0\nH 2.5 0.8 0\nH 2.5 -0.8 0\n", encoding="utf-8")
     monkeypatch.setattr(occupier, "run_OCCUPIER", lambda work_dir=None: None)
-    blocker = sc.stale_bare_ion_folder_blocker(solv_dir, analysis)
-    assert "holds another species (4 atoms)" in blocker
+    blocker = sc.stale_reference_folder_blocker(solv_dir, analysis)
+    assert "holds another species (2 heavy atoms, CuO)" in blocker
+    assert "the bare Cu ion (Cu)" in blocker
     with pytest.raises(RuntimeError, match="holds another species"):
         sc._run_solv_complex_occupier(solv_dir, analysis, {}, "QUICK", [], "toluene", 2, threading.RLock())
-    # the bare ion's own start.txt is fine; a coordinating analysis never asks
+    # the bare ion's own start.txt is fine
     (solv_dir / "start.txt").write_text("Cu   0.000000   0.000000   0.000000\n", encoding="utf-8")
-    assert sc.stale_bare_ion_folder_blocker(solv_dir, analysis) is None
+    assert sc.stale_reference_folder_blocker(solv_dir, analysis) is None
+
+
+def test_a_solvated_run_never_reuses_the_bare_ion_of_an_earlier_run(tmp_path, monkeypatch):
+    # Re-review 2026-12-26: the other direction.  A toluene run left the
+    # 1-atom Cu2+ in solv_complex; a water run must not take it for
+    # [Cu(H2O)6]2+, nor a reference with another m or another solvent.
+    pytest.importorskip("rdkit")
+    import threading
+
+    import delfin.occupier as occupier
+    import delfin.stability_constant as sc
+
     water = sc.analyze_complex(_CU_AMMINE, "water", 6)
-    assert sc.stale_bare_ion_folder_blocker(solv_dir, water) is None
+    solv_dir = tmp_path / "sc" / "solv_complex"
+    solv_dir.mkdir(parents=True)
+    (solv_dir / "start.txt").write_text("Cu   0.000000   0.000000   0.000000\n", encoding="utf-8")
+    monkeypatch.setattr(occupier, "run_OCCUPIER", lambda work_dir=None: None)
+    blocker = sc.stale_reference_folder_blocker(solv_dir, water)
+    assert "holds another species (1 heavy atoms, Cu)" in blocker and "(CuO6)" in blocker
+    with pytest.raises(RuntimeError, match="holds another species"):
+        sc._run_solv_complex_occupier(solv_dir, water, {}, "QUICK", [], "water", 2, threading.RLock())
+    # its own [Cu(H2O)6] (H placed by the converter, not compared) is fine ...
+    aqua = "Cu 0 0 0\n" + "".join(f"O {i} 2 0\nH {i} 2.5 0.8\nH {i} 2.5 -0.8\n" for i in range(6))
+    (solv_dir / "start.txt").write_text(aqua, encoding="utf-8")
+    assert sc.stale_reference_folder_blocker(solv_dir, water) is None
+    # ... but not for m = 4 or for methanol
+    assert sc.stale_reference_folder_blocker(solv_dir, sc.analyze_complex(_CU_AMMINE, "water", 4))
+    assert sc.stale_reference_folder_blocker(solv_dir, sc.analyze_complex(_CU_AMMINE, "methanol", 6))
 
 
 def test_the_plan_refuses_a_stale_reference_folder(tmp_path):
@@ -213,3 +240,6 @@ def test_the_plan_refuses_a_stale_reference_folder(tmp_path):
     (stale / "start.txt").write_text("Cu 0 0 0\nO 2 0 0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="holds another species"):
         _stability_plan_in(tmp_path, "toluene")
+    (stale / "start.txt").write_text("Cu 0 0 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="holds another species"):
+        _stability_plan_in(tmp_path, "water")
