@@ -175,6 +175,121 @@ _QUOTA_429_MARKER = "hourly token quota exceeded"
 
 _QUOTA_RESET_MAX_S = 65 * 60
 
+# The one copy of the quota-reset body patterns (2026-12-25). The strict
+# forms read a 429 body that says ``quota resets at <time> utc`` with the
+# ``utc`` word required; the lenient forms are the same wording as it
+# survives in a member's log tail (a gap-tolerant prefix, ``utc`` optional).
+_QUOTA_COUNTS_RE = re.compile(r"exceeded:\s*([\d,.\s]+)\s*/\s*([\d,.\s]+)")
+_QUOTA_RESET_ABS_RE = re.compile(
+    r"quota resets at\s+(\d{4}-\d{2}-\d{2}[ tT]\d{2}:\d{2}(?::\d{2})?)"
+    r"\s*utc\b")
+_QUOTA_RESET_REL_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"resets in\s+(\d+)\s*s"),
+    re.compile(r"resets at\s+[^(]*\(in\s+(\d+)\s*s\)"),
+)
+QUOTA_RESET_LENIENT_ABS_RE = re.compile(
+    r"quota.{0,80}?resets at\s+(\d{4}-\d{2}-\d{2}[ tT]\d{2}:\d{2}(?::\d{2})?)"
+    r"(?:\s*utc)?")
+QUOTA_RESET_LENIENT_REL_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"quota.{0,80}?resets in\s+(\d+)\s*s"),
+)
+
+
+def _quota_reset_stamp(stamp: str) -> float | None:
+    """Epoch seconds (UTC) of a matched reset stamp, or None.
+
+    The patterns accept both the space and the ISO ``T`` separator
+    (``YYYY-MM-DD HH:MM`` / ``YYYY-MM-DDTHH:MM[:SS]``); strptime's space
+    format parses the space only, so the separator is normalised here --
+    once, for every caller. Matched text arrives lower-cased, so a ``t``
+    is normalised too.
+    """
+    fmt = "%Y-%m-%d %H:%M" if len(stamp) == 16 else "%Y-%m-%d %H:%M:%S"
+    try:
+        dt = datetime.datetime.strptime(
+            stamp.replace("T", " ").replace("t", " "), fmt).replace(
+                tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+    return dt.timestamp()
+
+
+def parse_quota_reset(body: str, *, marker: str, max_wait_s: float,
+                      over_wait: str = "clamp",
+                      now: float | None = None,
+                      relative_age_s: float = 0.0,
+                      abs_re: re.Pattern[str] | None = None,
+                      rel_res: tuple[re.Pattern[str], ...] | None = None,
+                      ) -> tuple[float, int, int] | None:
+    """Parse a quota 429's stated reset, or None.
+
+    The ONE parser behind the hourly token quota (:func:`_quota_429_reset`),
+    the daily request quota
+    (:func:`delfin.agent.daily_quota.parse_daily_429`) and the swarm's
+    quota wait (:func:`delfin.agent.swarm.quota_wait.quota_reset_wait_s`).
+    Each caller passes its own differences as arguments instead of copying
+    the mechanism: :data:`marker` (``""`` for no marker check),
+    :data:`max_wait_s`, whether a reset further out is clamped to that edge
+    (``over_wait="clamp"``) or rejected as untrusted (``over_wait="reject"``),
+    and the pattern set (strict by default, :data:`relative_age_s` for how
+    long ago a relative "in Ns" was written).
+
+    Output: ``(reset_epoch_s, used, limit)`` when the body carries
+    ``marker`` (if one is named) and a reset could be read, else ``None``.
+    The reset instant prefers the absolute UTC time ("Quota resets at
+    2026-11-09 22:00 UTC"); the relative "in Ns" is the fallback, because
+    the absolute instant survives a stalled run's start-up delay while
+    "in Ns" was measured the moment the endpoint answered.
+
+    An unknown ``over_wait`` policy raises :class:`ValueError` -- a caller
+    that misspells it is a bug, not a body the parser should shrug off.
+    Everything the BODY can do (bad numbers, a stamp that is not a date,
+    NUL or non-string input) answers ``None`` and never raises.
+    """
+    if over_wait not in ("clamp", "reject"):
+        raise ValueError(f"unknown over_wait policy {over_wait!r}")
+    try:
+        low = str(body or "").lower()
+        if marker and marker.lower() not in low:
+            return None
+        t_now = float(now if now is not None else time.time())
+        used = limit = 0
+        try:
+            m = _QUOTA_COUNTS_RE.search(low)
+            if m:
+                used = int(float(m.group(1).replace(",", "").replace(" ", "")))
+                limit = int(float(m.group(2).replace(",", "").replace(" ", "")))
+        except (ValueError, AttributeError):
+            used = limit = 0
+        reset = None
+        m = (abs_re or _QUOTA_RESET_ABS_RE).search(low)
+        if m:
+            reset = _quota_reset_stamp(m.group(1))
+        if reset is None:
+            for rel_re in (rel_res if rel_res is not None
+                           else _QUOTA_RESET_REL_RES):
+                m = rel_re.search(low)
+                if m:
+                    try:
+                        reset = t_now + int(m.group(1)) - float(relative_age_s)
+                    except (ValueError, TypeError):
+                        reset = None
+                    break
+        if reset is None:
+            return None
+        if over_wait == "reject":
+            if reset > t_now + max_wait_s:
+                return None
+        else:
+            # A clamp, not a branch: at the boundary ``reset == t_now + MAX``
+            # the two forms are the same value, and a branch here is an
+            # equivalent mutant the mutation gate cannot kill.
+            reset = min(reset, t_now + max_wait_s)
+        return (reset, used, limit)
+    except Exception:
+        return None
+
+
 def _quota_429_reset(body: str, *, now: float | None = None
                      ) -> tuple[float, int, int] | None:
     """Parse the hourly token-quota 429's body, or None.
@@ -192,54 +307,8 @@ def _quota_429_reset(body: str, *, now: float | None = None
     than :data:`_QUOTA_RESET_MAX_S` away is clamped to the window's edge:
     an hourly quota cannot reset further out than that. Never raises.
     """
-    try:
-        text = str(body or "")
-        low = text.lower()
-        if _QUOTA_429_MARKER not in low:
-            return None
-        t_now = float(now if now is not None else time.time())
-        used = limit = None
-        try:
-            import re
-            m = re.search(r"exceeded:\s*([\d,.\s]+)\s*/\s*([\d,.\s]+)", low)
-            if m:
-                used = int(float(m.group(1).replace(",", "").replace(" ", "")))
-                limit = int(float(m.group(2).replace(",", "").replace(" ", "")))
-        except (ValueError, AttributeError):
-            used = limit = None
-        reset = None
-        try:
-            import re
-            m = re.search(r"quota resets at\s+(\d{4}-\d{2}-\d{2}[ T]"
-                          r"\d{2}:\d{2}(?::\d{2})?)\s*utc\b", low)
-            if m:
-                stamp = m.group(1)
-                fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16
-                       else "%Y-%m-%d %H:%M:%S")
-                dt = datetime.datetime.strptime(stamp, fmt).replace(
-                    tzinfo=datetime.timezone.utc)
-                reset = dt.timestamp()
-        except (ValueError, AttributeError):
-            reset = None
-        if reset is None:
-            try:
-                import re
-                m = re.search(r"resets in\s+(\d+)\s*s", low)
-                if not m:
-                    m = re.search(r"resets at\s+[^(]*\(in\s+(\d+)\s*s\)", low)
-                if m:
-                    reset = t_now + int(m.group(1))
-            except (ValueError, AttributeError):
-                reset = None
-        if reset is None:
-            return None
-        # A clamp, not a branch: at the boundary ``reset == t_now + MAX`` the
-        # two forms are the same value, and a branch here is an equivalent
-        # mutant the mutation gate cannot kill.
-        reset = min(reset, t_now + _QUOTA_RESET_MAX_S)
-        return (reset, used or 0, limit or 0)
-    except Exception:
-        return None
+    return parse_quota_reset(body, marker=_QUOTA_429_MARKER,
+                             max_wait_s=_QUOTA_RESET_MAX_S, now=now)
 
 _TRANSIENT_API_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 

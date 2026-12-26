@@ -347,40 +347,9 @@ def parse_daily_429(body: str, *,
     parser's 65-minute clamp must NOT be reused here, a daily reset can
     honestly be almost 24 hours away.
     """
-    try:
-        text = str(body or "")
-        low = text.lower()
-        if DAILY_QUOTA_429_MARKER not in low:
-            return None
-        t_now = float(now if now is not None else time.time())
-        used = limit = 0
-        m = re.search(r"exceeded:\s*([\d,.\s]+)\s*/\s*([\d,.\s]+)", low)
-        if m:
-            used = int(float(m.group(1).replace(",", "").replace(" ", "")))
-            limit = int(float(m.group(2).replace(",", "").replace(" ", "")))
-        reset = None
-        m = re.search(r"quota resets at\s+(\d{4}-\d{2}-\d{2}[ T]"
-                      r"\d{2}:\d{2}(?::\d{2})?)\s*utc\b", low)
-        if m:
-            stamp = m.group(1)
-            fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16
-                   else "%Y-%m-%d %H:%M:%S")
-            dt = datetime.datetime.strptime(stamp, fmt).replace(
-                tzinfo=datetime.timezone.utc)
-            reset = dt.timestamp()
-        if reset is None:
-            m = re.search(r"resets in\s+(\d+)\s*s", low)
-            if not m:
-                m = re.search(r"resets at\s+[^(]*\(in\s+(\d+)\s*s\)", low)
-            if m:
-                reset = t_now + int(m.group(1))
-        if reset is None:
-            return None
-        if reset > t_now + _MAX_WAIT_S:
-            reset = t_now + _MAX_WAIT_S
-        return (reset, used, limit)
-    except Exception:
-        return None
+    from .transport_retry import parse_quota_reset
+    return parse_quota_reset(body, marker=DAILY_QUOTA_429_MARKER,
+                             max_wait_s=_MAX_WAIT_S, now=now)
 
 
 def _reserve_fraction() -> float:
