@@ -47,9 +47,10 @@ from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
 from .molecule_viewer import (
-    apply_molecule_view_style, structure_viewer_fullscreen_bootstrap_js,
+    apply_molecule_view_style, submit_manip_bootstrap_js, submit_manip_version)
+from .structure_viewer_fullscreen import (
+    structure_viewer_fullscreen_bootstrap_js,
     structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
-    submit_manip_bootstrap_js, submit_manip_version,
 )
 
 
