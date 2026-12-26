@@ -33,7 +33,7 @@ from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
 from . import result_fence as _result_fence
-from . import safe_git
+from . import safe_git, usage as _usage
 # The shell deny list: one leaf module, read by every shell entry point.
 from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
@@ -18945,9 +18945,8 @@ class _DocToolExecutor:
                 name, arguments, payload, mode, session_id)
             return
 
-        # apply_patch names its targets in the RESULT, not the arguments:
-        # one record per file, so the changes report can show a patch the
-        # same way it shows any other write.
+        # apply_patch names its targets in the RESULT, not the arguments: one record
+        # per file (changes report), all with one call_id (friction_report's dedup).
         # check_only is `git apply --check`: it reports the files the diff
         # WOULD touch and writes none of them. Recording those as writes
         # put a file in the changes report that was never modified, marked
@@ -18958,12 +18957,12 @@ class _DocToolExecutor:
             _touched = None
         if (name == "apply_patch" and decision in ("ok", "confirmed")
                 and isinstance(_touched, list)):
+            _call = {**extra, "call_id": os.urandom(6).hex()}
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
                     path=self._audit_path({"path": str(_rel)}, permissions),
-                    session_id=session_id, reason=reason,
-                    extra=extra or None,
+                    session_id=session_id, reason=reason, extra=_call,
                 ))
             if _touched:
                 return
@@ -34205,11 +34204,12 @@ class OpenAIClient(_BaseClient):
         """
         wire = str(model or "")
         from .model_capabilities import model_family as _family
-        actor = _family(str(getattr(self, "model", "") or ""))
-        if not wire or (actor and _family(wire) == actor):
-            raise ClassifierSelfJudgeError(
-                "no classifier request is sent to the acting model's own "
-                f"family ({actor or 'no model named'}).")
+        actor_id = str(getattr(self, "model", "") or "")
+        url = getattr(self, "_base_url", "") or ""    # the judges' endpoint: aliases checked there
+        actor, judge = _family(actor_id, url), _family(wire, url)   # unknown: not independent
+        if not wire or not judge or (actor_id and not actor) or judge == actor:
+            raise ClassifierSelfJudgeError("no classifier request is sent to the acting model's "
+                                           f"own family or an unknown one ({actor or 'unknown'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
@@ -34279,7 +34279,7 @@ class OpenAIClient(_BaseClient):
             explicit = bool(cfg.get("explicit_model"))
             primary = _mc.classifier_choice(
                 served=served, session_model=model,
-                cfg_model=cfg_model, cfg_explicit=explicit)
+                cfg_model=cfg_model, cfg_explicit=explicit, base_url=base_url)
             permissions.classifier_model = primary
             # The ALLOW-confirmation chain: served models of a family other
             # than the primary's and the actor's, so an allow needs two judge
@@ -34287,7 +34287,7 @@ class OpenAIClient(_BaseClient):
             # is still confirmed by a second family.
             permissions.classifier_confirm_models = (
                 _mc.classifier_confirmation(
-                    served=served, primary=primary,
+                    served=served, primary=primary, base_url=base_url,
                     cfg_model=cfg_model, session_model=model))
         except Exception:
             # The judges could not be resolved: no independent judge, so
@@ -35671,16 +35671,16 @@ class OpenAIClient(_BaseClient):
                     _gslot.first_byte_s = _round_ttft - _round_t0
             except Exception as _stream_exc:
                 if self._stop_was_requested():
-                    # The transport was cut on purpose (signal_stop): the
-                    # error is the stop arriving, not the provider failing,
-                    # and a retry would queue the request the user just
-                    # ended all over again.
+                    # The transport was cut on purpose (signal_stop): the error is the
+                    # stop arriving, not the provider failing, and a retry would queue
+                    # the request the user just ended all over again.
                     yield StreamEvent(type="notice", text=(
                         "\n⏹️ Stopped while waiting for the endpoint. "
                         "Nothing was produced; send a message to continue.\n"))
                     yield self._closing_delta(
                         _total_in, _total_out, _total_cached, "stopped")
                     return
+                _usage.record_stream_refusal(self, _stream_exc, _round_t0)
                 _quota = _quota_429_reset(str(_stream_exc), now=time.time())
                 if _quota is not None:
                     # A KIT hourly token-quota 429: the key is spent until

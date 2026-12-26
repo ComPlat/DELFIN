@@ -377,3 +377,38 @@ holding the unedited export changes no value. The record counts the
 slot is recorded as `default:CSD-legacy` (`default:COD` for a COD constant),
 an overridden one as `folder:<checksum>` or `env:<checksum>`. The count covers
 every slot of the static list, whatever the reading's process imported.
+
+### The same statistics re-measured on the COD (`WEDDELL_COD_RECAL`, slots `cod_recal.<table>`)
+
+`delfin/weddell/calibration/_embedded_bands.json` holds twelve detectors'
+embedded statistics measured with the same rules on the COD (generator
+`python -m delfin.crystaltables.generators.weddell_embedded build`). The
+detectors use them only with `WEDDELL_COD_RECAL` on (the best judge sets
+`ml,rest,torsion,angle,h`); without it every detector keeps its own numbers.
+Each table of the document is the embedded slot `cod_recal.<table>`, source
+`COD`, whose default is the shipped COD table (for example
+`cod_recal.conj_type_thr`, a dict per conjugation type;
+`cod_recal.too_short_floors`, pairs written `A-B` in sorted order;
+`cod_recal.mco_lo`, one row `value`). The document itself is the WEDDELL
+calibration-file slot `weddell/_embedded_bands.json`. A licence holder swaps
+them in two ways:
+
+- the whole document: `weddell_embedded build --corpus <CSD export> --source
+  "CSD <version> ..." --out <folder>/weddell/_embedded_bands.json` (also run by
+  `delfin crystal-tables build` through `rebuild_tables`); it replaces the COD
+  document, and a table it lacks keeps the detector's own numbers;
+- single tables or rows: `--tsv-out <folder>/embedded` writes each table with
+  values as `cod_recal.<table>.tsv` under `# mode: extend`; its rows go on top
+  of the document in use, every other row stays. This is the mode for a CSD
+  table with fewer keys than the COD one. A hand-written `# mode: replace` file
+  must name every key of the COD default (the slot's default), otherwise it
+  raises `TableOverrideError`; a complete one is the table, whichever document
+  is in use.
+
+The reader applies its limits to an override as to the COD table: no hard
+threshold moves tighter than the detector's own number, and the amide/ester
+twists and amide/ester/aryl-nitro kinks keep theirs. A value that is not a
+finite positive number, a pair in the wrong order or a single-value row not
+named `value` raises `TableOverrideError` (also from `check_overrides`); a
+malformed document keeps the detectors' numbers and is named in the record
+(`cod_recal.fallback`).

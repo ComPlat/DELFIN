@@ -9,9 +9,13 @@ outage (2026-12-03 review, S2).
 """
 from __future__ import annotations
 
-import datetime
-import re
 import time
+
+from ..transport_retry import (
+    QUOTA_RESET_LENIENT_ABS_RE,
+    QUOTA_RESET_LENIENT_REL_RES,
+    parse_quota_reset,
+)
 
 #: The furthest reset the stage will wait for on a quota error's own word:
 #: the quotas that state a reset are hourly or daily, so a reset further
@@ -19,12 +23,6 @@ import time
 #: is not trusted -- the flat ``ERROR_RESUME_AFTER_S`` applies instead
 #: (the same clamp rule ``api_client._quota_429_reset`` uses for hourly).
 QUOTA_RESET_WAIT_MAX_S = 25 * 3600.0
-
-_QUOTA_RESET_ABS_RE = re.compile(
-    r"quota.{0,80}?resets at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)"
-    r"(?:\s*utc)?", re.IGNORECASE)
-_QUOTA_RESET_REL_RE = re.compile(r"quota.{0,80}?resets in\s+(\d+)\s*s",
-                                 re.IGNORECASE)
 
 
 def quota_reset_wait_s(error: str, log_age_s: float) -> float | None:
@@ -38,22 +36,12 @@ def quota_reset_wait_s(error: str, log_age_s: float) -> float | None:
     from the member's ending (the error answered then); an absolute stamp
     is read as UTC. A stated reset beyond a day and an hour is not trusted.
     """
-    t = (error or "")
-    m = _QUOTA_RESET_ABS_RE.search(t)
-    if m:
-        stamp = m.group(1)
-        fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16 else "%Y-%m-%d %H:%M:%S")
-        try:
-            dt = datetime.datetime.strptime(stamp, fmt).replace(
-                tzinfo=datetime.timezone.utc)
-        except ValueError:
-            return None
-        wait = dt.timestamp() - time.time()
-    else:
-        m = _QUOTA_RESET_REL_RE.search(t)
-        if not m:
-            return None
-        wait = int(m.group(1)) - log_age_s
-    if wait > QUOTA_RESET_WAIT_MAX_S:
+    now = time.time()
+    parsed = parse_quota_reset(
+        error, marker="", max_wait_s=QUOTA_RESET_WAIT_MAX_S, over_wait="reject",
+        now=now, relative_age_s=log_age_s,
+        abs_re=QUOTA_RESET_LENIENT_ABS_RE,
+        rel_res=QUOTA_RESET_LENIENT_REL_RES)
+    if parsed is None:
         return None
-    return max(0.0, wait)
+    return max(0.0, parsed[0] - now)
