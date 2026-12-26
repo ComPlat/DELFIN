@@ -191,6 +191,13 @@ def test_the_moved_functions_still_answer_with_their_recorded_values():
                    "that names tests it did not run itself.") == (
         "Use when the user asks to verify a claim in a report that names …")
     assert SA._cue("Use for something. " + "x" * 80) == "Use for something."
+    # Mutant kill for subagent_routing.py:106 (swap_operator on
+    # ``len(text) > limit``): exactly-at-limit must NOT truncate, and one
+    # over-limit character must truncate to limit plus the ellipsis marker.
+    # A ``>=`` mutant truncates at exactly 64; ``<``/``<=``/``==`` mutants
+    # refuse to truncate at 65 — both fail one of these two.
+    assert SA._cue("x" * 64) == "x" * 64 + "."
+    assert SA._cue("x" * 65) == "x" * 64 + " …"
     assert SA._route_tokens("pruefe meine ORCA-Eingabedatei") == [
         "pruef", "audit", "check", "test", "orca", "eingabedatei"]
     assert SA._cue_tokens("ts-finder", "Use to find a transition state.") == {
