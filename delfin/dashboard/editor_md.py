@@ -87,6 +87,46 @@ def timing_points(bohr: np.ndarray) -> List[np.ndarray]:
                      for _ in range(3)]
 
 
+class EngineFailed(RuntimeError):
+    """The engine answered with a non-finite energy or gradient."""
+
+
+def guarded(engine: Callable[[np.ndarray], Any]) -> Callable[[np.ndarray], Any]:
+    """*engine*, raising :class:`EngineFailed` where its answer is not finite.
+    A finite answer is handed on as it came, so a run is unchanged."""
+    def checked(bohr):
+        if not np.all(np.isfinite(bohr)):
+            raise EngineFailed('non-finite positions')
+        energy, gradient = engine(bohr)
+        if not (np.isfinite(energy) and np.all(np.isfinite(gradient))):
+            raise EngineFailed('non-finite energy or gradient')
+        return energy, gradient
+    return checked
+
+
+def failure_reason(oops: BaseException) -> str:
+    """What an engine failure was, in a few words."""
+    said = str(oops).lower()
+    if 'scf' in said or 'converge' in said:
+        return 'SCF did not converge'
+    if isinstance(oops, EngineFailed):
+        return 'the engine returned a non-finite energy or gradient'
+    return 'the calculation failed'
+
+
+def back_to_the_last_converged_step(run: Any) -> None:
+    """Put *run* back where its last completed step left it: the positions,
+    velocities, energy and force the engine last answered for, as logged.
+    The picture's frame (the hand's fit) is that step's already: a failed
+    evaluation never reaches it."""
+    if run.records:
+        last = run.records[-1]
+        run.x, run.v, run.u = last['x'].copy(), last['v'].copy(), last['U']
+    else:
+        run.x = np.array(run.header['x0'], dtype=float)
+        run.v = np.array(run.header['v0'], dtype=float)
+
+
 def can_run(method: str, xyz: Optional[str]) -> bool:
     """Gradients in process for *method*, and a structure to run."""
     return bool(xyz) and _climb.have_fast_gradients(str(method))
@@ -304,10 +344,17 @@ class MDPanel:
             return False
         h['remember']('interactive MD')
         seed = int.from_bytes(os.urandom(4), 'little')
-        self.session = _hand.HandSession(parsed['masses'], bohr, engine,
-                                         kelvin=float(self.kelvin.value),
-                                         friction=float(self.friction.value),
-                                         seed=seed)
+        self.failure = None
+        try:
+            self.session = _hand.HandSession(parsed['masses'], bohr,
+                                             guarded(engine),
+                                             kelvin=float(self.kelvin.value),
+                                             friction=float(self.friction.value),
+                                             seed=seed)
+        except Exception as oops:                       # noqa: BLE001
+            self.session = None
+            h['say'](f'MD could not start: {failure_reason(oops)}.', str(oops))
+            return False
         if float(np.abs(self.session.f_u).max()) < WARM_FORCE:
             # At a stationary point every mode starts at its bottom, so drawn
             # at T the molecule would read T/2 until the bath had filled the
@@ -369,7 +416,14 @@ class MDPanel:
         try:
             while not stopping():
                 began = self.clock()
-                if run.run(STEPS_PER_FRAME, should_stop=stopping) == 0:
+                try:
+                    if run.run(STEPS_PER_FRAME, should_stop=stopping) == 0:
+                        break
+                except Exception as oops:               # noqa: BLE001
+                    # The step whose evaluation failed is not kept: the
+                    # session goes back to the last step the engine answered.
+                    self.failure = oops
+                    back_to_the_last_converged_step(run)
                     break
                 path.append([round(float(v), 4)
                              for v in run.angstrom().ravel()])
@@ -439,6 +493,7 @@ class MDPanel:
         self._set_button(False)
         self._hide(False)
         run = self.session
+        failed = getattr(self, 'failure', None)
         if run is not None:
             run.release_now('stop')
         self.held = []
@@ -451,10 +506,18 @@ class MDPanel:
                 f'{run.kelvin:g} K')
             h['write'](text, self.run_id)
             got = self.readout()
-            h['say'](f'Stopped after {got["ps"]:.2f} ps at T_kin '
-                     f'{got["T"]:.0f} K; the box holds that snapshot, not a '
-                     'minimum. Undo takes the run back.')
-            if self.after_stop is None:
+            if failed is not None:
+                h['say'](f'MD stopped: {failure_reason(failed)}; the last '
+                         'converged frame is kept.',
+                         f'At {got["ps"]:.3f} ps the engine failed: {failed}. '
+                         'The box holds the last frame it answered with a '
+                         'finite energy and gradient. Undo takes the run back.')
+                self.after_stop = None
+            else:
+                h['say'](f'Stopped after {got["ps"]:.2f} ps at T_kin '
+                         f'{got["T"]:.0f} K; the box holds that snapshot, '
+                         'not a minimum. Undo takes the run back.')
+            if self.after_stop is None and failed is None:
                 h['settle']()
         elif undone:
             h['say']('MD stopped: the structure it ran on was taken back.')

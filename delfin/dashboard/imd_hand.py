@@ -100,8 +100,8 @@ SPRING = 0.3
 BOND_HOLDS = 110.0
 #: The Grip share the editor starts at.
 SHARE = 0.4
-#: The rungs of Ma tried, in order; the first is the editor's until a
-#: benchmark freezes another.
+#: The rungs of Ma tried, in order; the editor runs at MA, the rung the
+#: benchmark froze.
 MA_LADDER = (2.0, 1.0, 0.5)
 MA = 1.0
 #: How far the cursor may lead the held atom, A (the page's PULL_REACH).

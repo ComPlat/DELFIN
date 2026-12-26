@@ -420,3 +420,74 @@ def test_the_held_atom_is_drawn_where_the_log_has_it_and_escape_lets_go(editor):
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
     assert any('setMdHand(' in one and ',false,' in one for one in told)
+
+
+@pytest.mark.parametrize('how', ['raises', 'nan'])
+def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
+    """The engine fails 1-2 s into a drag: MD stops, the box and the picture
+    hold the last geometry the engine answered for, the status says so in
+    one line, nothing non-finite is drawn or kept, and Undo is the start."""
+    part, state, box, calls = editor
+    md = part.submit_md
+    before = _where(box.value)
+    make = md.make_engine
+    answered, broken = [], {'on': False}
+
+    def failing(*args, **kw):
+        engine = make(*args, **kw)
+
+        def run(x):
+            if broken['on']:
+                if how == 'raises':
+                    raise RuntimeError('SCC did not converge in 250 cycles')
+                return float('nan'), np.full_like(x, np.nan)
+            got = engine(x)
+            answered.append(np.array(x, dtype=float))
+            return got
+        return run
+    md.make_engine = failing
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.6)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    broken['on'] = True
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    run = md.session
+    # 1) The box is the last geometry the engine answered for (the logged
+    #    step), in the frame the picture was drawn in.
+    kept = _where(box.value)
+    assert np.all(np.isfinite(kept))
+    last = run.records[-1]['x']
+    assert np.array_equal(last, answered[-1])
+
+    def distances(a):
+        return np.linalg.norm(a[:, None] - a[None], axis=-1)
+    assert np.abs(distances(kept) - distances(last * 0.52917721067)).max() < 1e-9
+    assert np.array_equal(run.x, last)
+    # 2) One line: failed, stopped, the converged frame kept.
+    head = part.mol_status.value.split('<details')[0]
+    assert 'MD stopped:' in head and 'last converged frame is kept' in head
+    if how == 'raises':
+        assert 'SCF did not converge' in head
+    else:
+        assert 'non-finite' in head
+    assert 'Stopped after' not in head
+    # 3) Nothing non-finite was drawn or logged.
+    for one in run.records:
+        assert np.all(np.isfinite(one['x'])) and np.isfinite(one['U'])
+    frames = json.loads(part.submit_gfn_frame.value).get('frames') or []
+    assert all(np.all(np.isfinite(np.array(f, dtype=float))) for f in frames)
+    assert 'nan' not in box.value.lower()
+    # 4) Undo: the start; Redo: the converged frame again.
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - before).max() < 1e-6
+    part.submit_manip_redo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - kept).max() < 1e-6
