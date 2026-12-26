@@ -99,9 +99,19 @@ def build_censo_anmr_rc(
     if refinement_threshold is None:
         refinement_threshold = 0.0
     orca_version = ""
-    match = re.search(r"orca[_-]?(\d+)_(\d+)_(\d+)", str(orca_path or ""), re.IGNORECASE)
-    if match:
-        orca_version = ".".join(match.groups())
+    if orca_path:
+        # Asked of the binary (``orca -v``, no calculation): a default
+        # /opt/orca symlink names no version. The install path is read
+        # only when ORCA cannot be asked.
+        from delfin.qm_runtime import orca_version as _ask_orca_version
+
+        asked = _ask_orca_version(orca_path)
+        if asked:
+            orca_version = ".".join(str(part) for part in asked)
+    if not orca_version:
+        match = re.search(r"orca[_-]?(\d+)_(\d+)_(\d+)", str(orca_path or ""), re.IGNORECASE)
+        if match:
+            orca_version = ".".join(match.groups())
 
     path_lines = [
         f"orcapath = {orca_path}".rstrip(),
