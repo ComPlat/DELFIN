@@ -34,5 +34,5 @@ def test_the_hint_installs_opi_into_this_python_within_delfins_bounds(monkeypatc
     assert f"{sys.executable} -m pip install" in hint
     assert f'"orca-pi=={doctor.OPI_VERSION}"' in hint
     assert '"numpy>=2.2.6,<2.3"' in hint
-    assert '"rdkit>=2025.3.2,<2026"' in hint
+    assert '"rdkit>=2025.3.2,!=2026.3.6,<2026.10"' in hint
     assert "delfin-complat[orca]" not in hint

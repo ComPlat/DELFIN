@@ -455,12 +455,11 @@ def _lookup(enum_cls: type, keyword: str) -> Any:
     """Return the OPI SimpleKeyword enum member whose ORCA keyword matches
     ``keyword`` (case-blind) or the bare validated string when OPI has no
     member for it."""
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
 
-    for member in vars(enum_cls).values():
-        if isinstance(member, SimpleKeyword):
-            if str(member).upper() == str(keyword).upper():
-                return member
+    for member in keyword_members(enum_cls):
+        if str(member).upper() == str(keyword).upper():
+            return member
     return str(keyword)
 
 
@@ -493,10 +492,10 @@ def _read_output_with_reason(wdir: Path, base_name: str) -> tuple:
     OPI's ``Output`` takes the run's base name and working directory and
     reads ``<base_name>.out`` (plus the property JSON when present) from
     there."""
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     try:
-        out = Output(basename=base_name, working_dir=wdir)
+        out = output_reader(base_name, wdir)
         out.parse()
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""

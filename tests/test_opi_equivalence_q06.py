@@ -28,6 +28,7 @@ import pytest
 
 from delfin import api as delfin_api
 from delfin import fukui as delfin_fukui
+from delfin.common.units import HARTREE_TO_EV
 
 opi = pytest.importorskip("opi")
 from opi.output.core import Output  # noqa: E402
@@ -54,7 +55,7 @@ def _opi(out_dir: Path, name: str) -> "Output":
     if work.exists():
         shutil.rmtree(work)
     shutil.copytree(_fixture(name), work)
-    out = Output(basename=name, working_dir=work)
+    out = Output(basename=name, working_dir=work, version_check=False)
     # The fixtures carry the committed <name>.json and <name>.property.json,
     # so parse() reads them and never invokes orca_2json (CI has no ORCA).
     out.parse()
@@ -69,8 +70,15 @@ def _opi_gap_eh(out: "Output") -> float | None:
 
 
 def _opi_hl_gap_ev(out: "Output") -> float | None:
-    """OPI returns the HOMO-LUMO gap in eV (verified: eV, not Hartree)."""
-    return out.get_hl_gap()
+    """OPI's HOMO-LUMO gap in eV (verified: eV, not Hartree), across both
+    spin channels. OPI 2's get_hl_gap() is that gap; OPI 3's is a tuple
+    with one gap per channel, so the gap across channels is taken from its
+    HOMO and LUMO (the measured values below are of that gap)."""
+    gap = out.get_hl_gap()
+    if not isinstance(gap, tuple):
+        return gap
+    eh = _opi_gap_eh(out)
+    return None if eh is None else eh * HARTREE_TO_EV
 
 
 def _opi_mulliken(out: "Output") -> list[float] | None:
