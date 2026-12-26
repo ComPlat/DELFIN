@@ -1,7 +1,8 @@
 """Preflight check of a third-party MCP package before it is spawned.
 
 DELFIN can launch MCP servers shipped as packages on a public registry
-(``npx <pkg>`` / ``uvx <pkg>`` / ``pipx run <pkg>``). Until this module
+(``npx``/``bunx``/``uvx <pkg>``, ``pipx run``/``npm exec``/``pnpm
+dlx``/``yarn dlx <pkg>``, also behind ``env`` or ``sh -c``). Until this module
 nothing asked, before the spawn, whether that exact release is known to
 be malicious or vulnerable. This module asks, over the public OSV API
 (https://api.osv.dev, ``POST /v1/query`` by ecosystem, package name and
@@ -87,12 +88,12 @@ import hashlib
 import json
 import os
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+from . import http_json
 
 #: OSV's public query endpoint (POST, JSON body: package + version).
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
@@ -114,28 +115,7 @@ OUTAGE_RETRY_S = 60.0
 #: another version is discarded, not interpreted.
 CACHE_SCHEMA = 1
 
-#: The package runners this check knows, with the ecosystem their names
-#: resolve in and the flags that CARRY the package (their value is the
-#: package: ``npx -p <pkg> <cmd>``, ``uvx --from <pkg> <exe>``).
-_RUNNERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("npm", ("npx",), ("-p", "--package")),
-    ("PyPI", ("uvx",), ("--from", "-p", "--package")),
-    ("PyPI", ("pipx",), ("--from",)),
-)
-#: Two-token runner forms: ``pipx run <pkg>``.
-_RUN_SUBCOMMANDS = frozenset({"run", "add"})
-#: Flags that take a separate value the scanner must skip past.
-_SKIP_VALUE_FLAGS = frozenset({"-c", "--with", "--node-options"})
-
-#: Exact version: semver (optionally with prerelease/build), a PEP 440
-#: release, or a bare four-part number. No comparators, wildcards or
-#: ORs — those name a MOVING set, which is the definition of unpinned.
-import re as _re
-_EXACT_VERSION_RE = _re.compile(
-    r"^\d+(\.\d+){1,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
-#: A git-style commit digest used as a package version (npm resolves
-#: ``name@<sha>`` through a repo-backed dependency).
-_DIGEST_RE = _re.compile(r"^[0-9a-f]{12,64}$", _re.IGNORECASE)
+from .mcp_launch_line import PackageRef, package_ref  # noqa: E402  (the one launch-line reader)
 
 
 def _now() -> float:
@@ -229,114 +209,6 @@ def _cache_path() -> Path:
 
 
 # ---------------------------------------------------------------------------
-# package coordinates
-
-
-@dataclass
-class PackageRef:
-    """The (ecosystem, name, version) triple a launch names."""
-
-    ecosystem: str
-    name: str
-    version: str = ""
-
-    @property
-    def coords(self) -> str:
-        return (f"{self.ecosystem}:{self.name}"
-                + (f"@{self.version}" if self.version else ""))
-
-    @property
-    def pinned(self) -> bool:
-        """Does the launch name immutable bytes: an exact version or digest?
-
-        A range (``^1.2``, ``>=1,<2``, ``~=1.0``, ``1.*``) or a tag
-        (``latest``) names a moving set — not a pin, whatever the entry
-        intended.
-        """
-        v = self.version.strip()
-        if not v:
-            return False
-        if _DIGEST_RE.match(v):
-            return True
-        if _EXACT_VERSION_RE.match(v):
-            return True
-        return False
-
-
-def package_ref(command: str, args: list[str]) -> Optional[PackageRef]:
-    """The registry package a ``npx``/``uvx``/``pipx run`` launch names.
-
-    None says "this launch names no public-registry package": a built-in
-    (``python -m delfin.ops_server``), a local script, an arbitrary
-    command. There are no coordinates to ask OSV about, and the caller
-    proceeds — the check speaks about packages, not about commands.
-    """
-    base = os.path.basename(str(command or "")).strip().lower()
-    base = _re.sub(r"\.(cmd|exe|bat)$", "", base)    # Windows: npx.cmd
-    runner = None
-    for ecosystem, names, carry_flags in _RUNNERS:
-        if base in names:
-            runner = (ecosystem, carry_flags)
-            break
-    if runner is None:
-        return None
-    ecosystem, carry_flags = runner
-    tokens = [str(a) for a in (args or [])]
-    idx = 0
-    if base == "pipx":
-        # pipx run <pkg> — skip option tokens, then the subcommand.
-        while idx < len(tokens) and tokens[idx].startswith("-"):
-            idx += 1
-        if idx < len(tokens) and tokens[idx].lower() in _RUN_SUBCOMMANDS:
-            idx += 1
-        else:
-            return None
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok.startswith("-"):
-            # ``--package=X`` / ``--from=X`` / ``-p=X`` name the package in
-            # one token, as the runners accept: the value after the first
-            # ``=`` (a PEP 440 ``pkg==1.2.3`` keeps its own ``==``).
-            flag, eq, value = tok.partition("=")
-            if eq and flag in carry_flags:
-                return _parse_pkg_token(ecosystem, value)
-            if tok in carry_flags and idx + 1 < len(tokens):
-                return _parse_pkg_token(ecosystem, tokens[idx + 1])
-            if tok in _SKIP_VALUE_FLAGS:
-                idx += 2
-            else:
-                idx += 1
-            continue
-        return _parse_pkg_token(ecosystem, tok)
-    return None
-
-
-def _parse_pkg_token(ecosystem: str, tok: str) -> Optional[PackageRef]:
-    """Split ``[@scope/]name[extras][@version]``.
-
-    The version is after the LAST ``@`` (a scoped npm name begins with
-    one); extras (``pkg[extra]``) are not part of the registry name.
-    """
-    tok = str(tok or "").strip()
-    if not tok or tok.startswith("-"):
-        return None
-    at = tok.rfind("@")
-    head, ver = (tok, "") if at <= 0 else (tok[:at], tok[at + 1:])
-    if ecosystem == "PyPI":
-        # PEP 440 spellings: ``pkg[extra]==1.2.3`` pins as precisely as
-        # ``pkg@1.2.3`` does; take the pin out of the name if that is how
-        # the launch spelled it, and the extras out either way.
-        name, sep, pin = head.partition("==")
-        if sep and pin:
-            head, ver = name, pin.split("[", 1)[0]
-        head = head.split("[", 1)[0]
-    head = head.strip()
-    if not head:
-        return None
-    return PackageRef(ecosystem=ecosystem, name=head, version=ver.strip())
-
-
-# ---------------------------------------------------------------------------
 # the verdict
 
 
@@ -347,7 +219,7 @@ class Preflight:
     allow: bool
     #: "clean" | "malicious" | "advisory" | "too_new" | "no_version" |
     #: "unprovable" | "outage" | "allowed_by_person" | "disabled" |
-    #: "not_a_package"
+    #: "not_a_package" | "unresolved_launcher"
     kind: str = ""
     reason: str = ""
     advisory_ids: list[str] = field(default_factory=list)
@@ -377,6 +249,13 @@ def decide(package: Optional[PackageRef], *, now: float | None = None,
         return Preflight(True, kind="disabled")
     if package is None:
         return Preflight(True, kind="not_a_package")
+    if package.unresolved:
+        return _refuse(package, "unresolved_launcher",
+                       f"MCP launch through '{package.name}' cannot be "
+                       f"read: {package.unresolved}, so the package it "
+                       "starts cannot be checked before spawn. Write it as "
+                       "a plain runner line (npx, uvx, bunx, pnpm dlx, "
+                       "yarn dlx, npm exec, pipx run) naming name@X.Y.Z")
     if _allowed_by_person(package, section):
         return Preflight(
             True, kind="allowed_by_person",
@@ -487,20 +366,18 @@ def _on_outage(package: PackageRef, cache: dict, key: str, now: float,
 
 def _post_json(url: str, body: dict, timeout: float) -> Any:
     """POST JSON and return the parsed reply, or raise OutageQuery."""
-    data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data, method="POST",
-        headers={"Content-Type": "application/json",
-                 "User-Agent": "delfin-mcp-preflight/1"})
-    return _send(req, timeout, what="OSV query")
+    return _send(url, "POST", timeout, what="OSV query", body=body)
 
 
 def _get_json(url: str, timeout: float, *, what: str) -> Any:
-    req = urllib.request.Request(
-        url, method="GET",
-        headers={"Accept": "application/json",
-                 "User-Agent": "delfin-mcp-preflight/1"})
-    return _send(req, timeout, what=what)
+    return _send(url, "GET", timeout,
+                 what=what,
+                 headers={"Accept": "application/json",
+                          "User-Agent": _USER_AGENT})
+
+
+#: Sent with every registry/OSV query so the service sees which tool asks.
+_USER_AGENT = "delfin-mcp-preflight/1"
 
 
 class OutageQuery(Exception):
@@ -508,23 +385,37 @@ class OutageQuery(Exception):
     structurally wrong answer. Never distinguished as 'clean'."""
 
 
-def _send(req: urllib.request.Request, timeout: float, *, what: str) -> Any:
+def _send(url: str, method: str, timeout: float, *, what: str,
+          body: "dict | None" = None,
+          headers: "dict | None" = None) -> Any:
+    """One registry/OSV query through ``http_json`` — the capped,
+    unguarded transport for configured endpoints.
+
+    The hosts are the person's configuration (``mcp_preflight_npm_url`` /
+    ``mcp_preflight_pypi_url`` name a mirror; the stand-in registries of
+    the test suite answer on 127.0.0.1), so the SSRF deny-list of the
+    public-API owner would refuse a legitimate query — which is why this
+    route takes ``http_json.request_json`` and not
+    ``source_apis.fetch_json``. Every failure keeps its exact former
+    ``OutageQuery`` wording (``"<what>: HTTP <code>"``,
+    ``"<what>: unparseable reply"``, ``"<what>: <ErrorName>"``): a cached
+    outage text reaches the person through the preflight note, and an
+    oversized reply — previously read without limit — now arrives as an
+    outage through the same wording, never as a truncated success.
+    """
+    hdrs = {"User-Agent": _USER_AGENT}
+    hdrs.update(headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if getattr(resp, "status", 200) != 200:
-                raise OutageQuery(f"{what}: HTTP "
-                                  f"{getattr(resp, 'status', '?')}")
-            raw = resp.read()
+        return http_json.request_json(url, method=method, timeout_s=timeout,
+                                      body=body, headers=hdrs)
+    except http_json.StatusError as exc:
+        raise OutageQuery(f"{what}: HTTP {exc.code}") from exc
+    except http_json.BadReply as exc:
+        raise OutageQuery(f"{what}: unparseable reply") from exc
     except OutageQuery:
         raise
-    except urllib.error.HTTPError as exc:
-        raise OutageQuery(f"{what}: HTTP {exc.code}") from exc
     except Exception as exc:
         raise OutageQuery(f"{what}: {type(exc).__name__}") from exc
-    try:
-        return json.loads(raw.decode("utf-8", "replace"))
-    except Exception as exc:
-        raise OutageQuery(f"{what}: unparseable reply") from exc
 
 
 def _osv_query(package: PackageRef, *, url: str, timeout: float
@@ -751,7 +642,9 @@ def launch_refusal(server: Any) -> str:
     readers; nothing about it is silent.
     """
     package = package_ref(getattr(server, "command", ""),
-                          list(getattr(server, "args", None) or []))
+                          list(getattr(server, "args", None) or []),
+                          getattr(server, "env", None),
+                          path=_child_path(server), cwd=os.getcwd())
     section = _agent_settings()
     verdict = decide(package, settings=section,
                      already_pinned=_digest_pinned(server))
@@ -796,6 +689,45 @@ def _digest_pinned(server: Any) -> bool:
         return False
 
 
+def _child_path(server: Any) -> Optional[str]:
+    """The PATH the server's process gets (``mcp_client``'s own child
+    environment), which is where its program is looked up."""
+    try:
+        from .api_client import _configured_child_env
+        return _configured_child_env(getattr(server, "env", None) or {}
+                                     ).get("PATH")
+    except Exception:  # best-effort: an unbuildable env means this process's PATH is used, as the lookup default
+        return None
+
+
+def _recorded_line(server: Any, package: Optional[PackageRef]) -> str:
+    """What the audit record says about the launch line: the program
+    and the coordinates read from it, never the other words. An argument
+    may be a token, a URL with a password, a header or a JSON blob; no
+    pattern list catches all of them, so none of them is written."""
+    from .mcp_launch_line import _base
+    program = _base(str(getattr(server, "command", "")))
+    program = program if program and "=" not in program else "?"
+    count = len(list(getattr(server, "args", None) or []))
+    return (f"{program} ({count} argument(s) withheld; reads as "
+            f"{package.coords if package else 'no package'})")
+
+
+def _line_mac(server: Any) -> str:
+    """A keyed digest of the whole launch line (HMAC under the account's
+    derived key), so a later reader can tell whether the line that ran
+    is the one configured now without the record disclosing it; "" when
+    this process holds no key (no key is created for it)."""
+    line = json.dumps([str(getattr(server, "command", "")),
+                       *map(str, getattr(server, "args", None) or [])])
+    try:
+        from . import trust_store
+        return trust_store.mac("mcp_preflight_line", line.encode("utf-8"),
+                               create=False)
+    except Exception:  # best-effort: the record is written without the digest
+        return ""
+
+
 def _record(server: Any, package: Optional[PackageRef],
             verdict: Preflight) -> None:
     """One audit line + one security event for a verdict that was not a
@@ -807,9 +739,7 @@ def _record(server: Any, package: Optional[PackageRef],
     decision = ("denied" if not verdict.allow
                 else "allowed_by_person" if kind == "allowed_by_person"
                 else "allowed_with_warning")
-    command = " ".join(
-        [str(getattr(server, "command", "")),
-         *[str(a) for a in (getattr(server, "args", None) or [])]])[:500]
+    command = _recorded_line(server, package)[:500]
     audit_log.append(audit_log.make_record(
         tool="mcp_preflight", decision=decision,
         command=command,
@@ -817,7 +747,8 @@ def _record(server: Any, package: Optional[PackageRef],
         extra={"mcp_server": str(getattr(server, "name", "")),
                "kind": kind,
                "advisory_ids": list(verdict.advisory_ids),
-               "package": coords}))
+               "package": coords,
+               "line_mac": _line_mac(server)}))
     security_events.record_once(
         ("mcp_preflight", decision, kind, coords),
         ("mcp_preflight" if not verdict.allow else "mcp_preflight_" + kind),

@@ -116,6 +116,11 @@ _TYPE_THR: Dict[str, float] = table("conjugated_torsion._TYPE_THR", default={
 }, source="CSD-legacy", what="per-type planar windows, p99.9 of the clean reference corpus (conjugated_torsion --calibrate)")
 _DEFAULT_THR = table("conjugated_torsion._DEFAULT_THR", default=89.0, source="CSD-legacy",
                      what="planar window for a type the table lacks (conjugated_torsion)")
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL, register slots cod_recal.*)
+# WEDDELL_COD_RECAL (family "torsion"): the per-type crystal-quota window on the COD (90 near the bound;
+# slot cod_recal.conj_type_thr), merged into the windows above: a type the table lacks keeps its window,
+# amide/ester always do (PINNED), and none becomes tighter (a new type: than _DEFAULT_THR).
+_TYPE_THR = _CR.recal_dict("conj_type_thr", "torsion", _TYPE_THR, default=_DEFAULT_THR) or _TYPE_THR
 
 # ---- GROUP-FREE REPLACEMENT for _TYPE_THR (env DELFIN_EYE_TORSION_LAW, default OFF) --------------
 # _TYPE_THR above is a table of CHEMICAL GROUP NAMES.  Measured against 9,854,931 crystal torsions in
@@ -198,6 +203,10 @@ _JAG_TOL = table("conjugated_torsion._JAG_TOL", default={
 }, source="CSD-legacy", what="per-type smoothness-jag p99.9 windows (conjugated_torsion --calibrate-planar)")
 _JAG_DEFAULT = table("conjugated_torsion._JAG_DEFAULT", default=88.0, source="CSD-legacy",
                      what="jag window for a type the table lacks (conjugated_torsion)")
+# WEDDELL_COD_RECAL (family "torsion"): jag p99.9 per type measured on the COD (slot cod_recal.conj_jag_tol),
+# merged like _TYPE_THR: amide/ester/aryl_nitro keep their tight window, a missing type keeps its window,
+# none becomes tighter (a new type: than _JAG_DEFAULT).
+_JAG_TOL = _CR.recal_dict("conj_jag_tol", "torsion", _JAG_TOL, default=_JAG_DEFAULT) or _JAG_TOL
 
 
 def _key(a: str, b: str) -> Tuple[str, str]:

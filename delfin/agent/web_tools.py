@@ -523,8 +523,13 @@ def _guarded_opener():
 
 
 def _fetch_bytes(url: str, timeout_s: int,
-                 want_status: bool = False, headers: dict | None = None):
+                 want_status: bool = False, headers: dict | None = None,
+                 max_bytes: int | None = None):
     """GET a URL with a strict cap. Returns (body, content_type).
+
+    ``max_bytes`` raises the cap for one caller whose replies are known to
+    be larger than a page (an API listing); at most ``max_bytes + 1`` bytes
+    are read, so the caller can tell an over-cap reply from a full one.
 
     With ``want_status`` the HTTP status comes along as a third element:
     a search endpoint answering 202 has served a challenge page, not an
@@ -539,8 +544,10 @@ def _fetch_bytes(url: str, timeout_s: int,
     # deny-list (the initial URL is already validated by the caller).
     with _guarded_opener().open(req, timeout=timeout_s) as resp:
         ctype = resp.headers.get("Content-Type", "")
-        body = resp.read(_MAX_BYTES + 1)
-        if len(body) > _MAX_BYTES and _page_text.is_pdf(ctype, body):
+        cap = _MAX_BYTES if max_bytes is None else int(max_bytes)
+        body = resp.read(cap + 1)
+        if (max_bytes is None and len(body) > _MAX_BYTES
+                and _page_text.is_pdf(ctype, body)):
             body += resp.read(_page_text.PDF_MAX_BYTES - len(body) + 1)
         status = int(getattr(resp, "status", 0) or getattr(resp, "code", 0) or 0)
     if want_status:
