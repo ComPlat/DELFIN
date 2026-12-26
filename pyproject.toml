@@ -68,7 +68,7 @@ dependencies = [
     "numpy>=1.26,<2.3",
     "psutil>=5.9,<8",
     "pyyaml>=6.0,<7",
-    "anthropic>=0.40,<2",
+    "anthropic>=0.40,<3",
     "openai>=1.0,<4",
     "cluster-tunnel>=0.10,<0.11",
 ]
