@@ -51,10 +51,13 @@ def test_root_and_folder_join_to_a_real_path_when_a_skipped_folder_is_shallower(
     joined = os.path.normpath(os.path.join(out["root"], rows[0]))
     assert os.path.normpath(str(real)) == joined
     assert os.path.isdir(joined)
-    # The skipped folder joins too.
+    # The skipped folder joins too, and is relative to the shared root
+    # (no ".." escape): the docstring says root is the directory they
+    # ALL share.
     skipped = out["skipped"][0]["folder"]
     assert os.path.normpath(os.path.join(out["root"], skipped)) \
         == os.path.normpath(str(missing))
+    assert not rows[0].startswith("..") and not skipped.startswith("..")
 
 
 def test_the_normal_same_depth_case_is_unchanged(tmp_path):
