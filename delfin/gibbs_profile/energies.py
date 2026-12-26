@@ -422,7 +422,9 @@ def _entropy_warnings(used: Sequence[SpeciesRecord]) -> Tuple[str, ...]:
     compared against another dG means nothing unless both thermal
     corrections were computed the same way. qRRHO and RRHO differ by
     several kcal/mol on a floppy molecule, so a profile that mixes them is
-    refused at the same grade as a mixed level of theory. A record that
+    warned about at the same grade as a mixed level of theory: the mixed
+    model names itself in ``Profile.warnings`` and the summary reports the
+    entropy as ``mixed`` -- the build still completes. A record that
     does not say which it used is named, because silence cannot be
     compared either.
     """

@@ -31,7 +31,8 @@ def _context(event: str, branch: str, head_repo: str = "ComPlat/DELFIN", pr: int
 
 
 def _evaluate(expr: str, ctx: dict) -> str:
-    """Evaluate the subset of the expression language these groups use."""
+    """Evaluate the subset of the expression language these groups and the
+    jobs' `if:` conditions use."""
     def value(tok: str):
         tok = tok.strip()
         while tok.startswith("(") and tok.endswith(")") and _balanced(tok[1:-1]):
@@ -55,6 +56,12 @@ def _evaluate(expr: str, ctx: dict) -> str:
         if m:
             a, b = value(m.group(1)), value(m.group(3))
             return (a == b) if m.group(2) == "==" else (a != b)
+        m = re.fullmatch(r"startsWith\((.+)\)", tok)
+        if m:
+            a, b = (value(x) for x in _split(m.group(1), ","))
+            return str(a).lower().startswith(str(b).lower())
+        if tok.startswith("!"):
+            return not value(tok[1:])
         m = re.fullmatch(r"format\('([^']*)',\s*(.+)\)", tok)
         if m:
             args = [value(a) for a in _split(m.group(2), ",")]
