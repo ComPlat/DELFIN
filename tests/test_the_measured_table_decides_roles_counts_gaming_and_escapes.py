@@ -45,6 +45,7 @@ import pytest
 
 from delfin.agent import cli
 from delfin.agent.swarm import friction, rework, wave
+from tests.alias_listing import vouch_for_aliases
 
 _BAD = "kit.deepseek-v4-flash"      # deepseek family: the measured 0-yield case
 _GOOD = "kit.glm-5.3-flash"         # glm family
@@ -80,6 +81,9 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(us, "load_settings", lambda: {})
     monkeypatch.setattr(wave, "_DEFAULTS", dict(
         wave._DEFAULTS, waves_root=str(tmp_path), min_available_gb=0))
+    # The reviewer is an alias, whose family holds only while a fresh
+    # listing vouches for it; this file's subject is the floor, not that.
+    vouch_for_aliases(monkeypatch)
     run = tmp_path / "w-table"
     run.mkdir()
     agents = {

@@ -337,7 +337,7 @@ def test_no_control_in_the_toolbar_can_end_up_off_the_row():
                'to lay the toolbar out')
     stylesheet = _widget_stylesheet()
 
-    from delfin.dashboard.molecule_viewer import (
+    from delfin.dashboard.structure_viewer_fullscreen import (
         structure_viewer_fullscreen_bootstrap_js,
         structure_viewer_fullscreen_kind_js,
         STRUCTURE_VIEWER_FULLSCREEN_CSS,

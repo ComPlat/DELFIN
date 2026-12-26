@@ -62,11 +62,11 @@ from .molecule_viewer import (
     strip_xyz_header,
     DEFAULT_3DMOL_ZOOM,
     get_viewer_profile, viewer_disabled_html,
-    molecule_view_style_js,
-    patch_viewer_mouse_controls_js,
+    molecule_view_style_js, patch_viewer_mouse_controls_js,
+)
+from .structure_viewer_fullscreen import (
     structure_viewer_fullscreen_bootstrap_js,
-    structure_viewer_fullscreen_css,
-    structure_viewer_fullscreen_kind_js,
+    structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
 )
 _COORD_LINE_RE = re.compile(r'^\s*\*\s*(?:xyzfile|xyz|gzmt|internal)\b', re.IGNORECASE)
 
