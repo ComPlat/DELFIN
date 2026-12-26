@@ -317,11 +317,6 @@ def test_the_opi_occupier_writer_tags_like_its_decision(tmp_path, metal, relativ
     )
     written = _sphere_tags(_sphere_geometry_lines(Path(path).read_text(encoding="utf-8")))
     assert written == _sphere_occupier_opi_decision(metal, config)
-    if metal == "Pd":
-        # The OPI OCCUPIER adapter still takes metal_basisset as given (see
-        # the as_given set above); pr/mixed-metal-zora-basis-2612 moves it to
-        # resolve_level_of_theory, and only then does it match run_OCCUPIER.
-        assert written[0] == ("Pd", "def2-TZVP")
-        assert all(basis == "" for _el, basis in written[1:])
-    else:
-        assert written == _sphere_occupier(tmp_path, metal, config)
+    # The OPI OCCUPIER adapter resolves its bases like run_OCCUPIER, so the
+    # two writers agree for a heavy metal under ZORA too.
+    assert written == _sphere_occupier(tmp_path, metal, config)
