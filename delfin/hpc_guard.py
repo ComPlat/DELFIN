@@ -705,12 +705,18 @@ def keep_a_test_run_small(minutes: float = LOGIN_TEST_MINUTES, *,
 #: was suspended for test suites that agent sessions ran there) and a
 #: dashboard server started from an agent session. Matched at the command
 #: position of a segment only, so `grep pytest` stays free.
+#: ``python ... -m``: interpreter options before -m, including the two that
+#: take their value as the next word (``-X importtime``, ``-W ignore``), and
+#: -m attached to its module or to a cluster (``-mpytest``, ``-Bm pytest``).
+_PY_M = (r"python[\d.]*\s+(?:(?:-[XW]\s+\S+|-\S+)\s+)*"
+         r"-[A-Za-z]*m\s*")
 _LOGIN_NODE_TESTS = re.compile(
     r"(?:\S*/)?(?:"
     r"py\.?test"
-    r"|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest)"
+    r"|" + _PY_M + r"(?:pytest|unittest)"
     r")(?=\s|$)")
-_LOGIN_NODE_SUITES = re.compile(r"(?:\S*/)?(?:tox|nox|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:tox|nox))(?=\s|$)")
+_LOGIN_NODE_SUITES = re.compile(
+    r"(?:\S*/)?(?:tox|nox|" + _PY_M + r"(?:tox|nox))(?=\s|$)")
 _LOGIN_NODE_SERVER = re.compile(r"(?:\S*/)?delfin-voila(?=\s|$)")
 
 #: What may stand before the program: assignments and plain wrappers.

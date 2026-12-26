@@ -216,7 +216,11 @@ def test_a_login_node_dashboard_opens_one_agent_session():
     "pytest -q tests", "cd a && python3 -m pytest", "echo $(pytest)",
     "OMP_NUM_THREADS=1 timeout 600 .venv/bin/pytest x",
     "pytest -n auto tests/x.py",
-    "pytest " + " ".join(f"tests/test_{i}.py" for i in range(21))])
+    "pytest " + " ".join(f"tests/test_{i}.py" for i in range(21)),
+    # Every spelling python accepts for -m: attached, in a cluster, and after
+    # an option whose value is the next word.
+    "python3 -mpytest tests/", "python3 -X importtime -m pytest tests/",
+    "python3 -Bm pytest", "python -W ignore -m pytest tests"])
 def test_a_large_test_run_is_named_heavy_on_a_login_node(cmd):
     from delfin.agent import calc_policy
     assert "test-on-slurm" in calc_policy.login_node_heavy(cmd, "login_node")
@@ -229,6 +233,7 @@ def test_a_large_test_run_is_named_heavy_on_a_login_node(cmd):
     "delfin-agent test-on-slurm a b c 20 t.py",
     # Proportional since 16.12.: these go ahead within the watcher's budget.
     "pytest -q tests/x.py", "OMP_NUM_THREADS=1 timeout 600 .venv/bin/pytest tests/x.py",
+    "python3 -mpytest tests/x.py", "python3 script.py -m pytest",
     "npx tsc --noEmit", "bun build x", "make -j4", "pip install foo", "echo $(make)"])
 def test_reading_git_and_test_on_slurm_are_not_heavy(cmd):
     from delfin.agent import calc_policy

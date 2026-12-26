@@ -135,7 +135,11 @@ class UploadRefused(RuntimeError):
 def _run_dir(run_id: str) -> Path:
     """Where a run's files live. Does NOT create the run: an upload of a run
     that does not exist must say so, not make an empty folder for it."""
-    return store.ensure_lab_dir() / "runs" / str(run_id)
+    from .workflow import run_path
+    try:
+        return run_path(run_id)
+    except ValueError as exc:
+        raise UploadRefused(str(exc), code="refused_bad_run_id") from None
 
 
 def load_record(run_id: str) -> tuple[dict, str, Path]:

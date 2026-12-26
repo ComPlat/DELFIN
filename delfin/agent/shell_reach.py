@@ -1054,6 +1054,7 @@ def program_text(prog: str, args: list) -> set:
     (_pattern_blanked) -- counting operands here would then name a file."""
     at: list = []
     if prog in ("sed", "gsed"):
+        args = _sed_longs(args)         # same length: positions still hold
         _script_words(args, "efl", "ef", "e", {
             "--expression": "text", "--file": "file"}, at)
         return set(at) if any(
@@ -1088,14 +1089,102 @@ def program_text(prog: str, args: list) -> set:
     return out
 
 
+def _long_option(word: str, option: str, least: int = 1) -> bool:
+    """Whether *word* spells the long *option* or an abbreviation of it
+    that getopt accepts (``--in`` for ``--in-place``), with or without
+    ``=VALUE``; *least* letters keep an ambiguous prefix out."""
+    name = word.partition("=")[0][2:]
+    return (word.startswith("--") and len(name) >= least
+            and option.startswith(name))
+
+
+def _sed_longs(args: list) -> list:
+    """*args* with every abbreviation of ``--expression``/``--file``
+    written out, so the parsers that know only the full names see them."""
+    out = []
+    for a in args:
+        _, eq, val = a.partition("=")
+        for full, least in (("expression", 1), ("file", 2)):
+            if a != "--" and _long_option(a, full, least):
+                a = f"--{full}{eq}{val}"
+                break
+        out.append(a)
+    return out
+
+
+def _perl_switch_end(word: str, k: int) -> int:
+    """Where the perl switch at ``word[k]`` ends: -l and -0 take only the
+    digits after them (``-l``, ``-0777``, ``-0x1F``)."""
+    tail = word[k + 1:]
+    if word[k] == "0":
+        m = re.match(r"x[0-9A-Fa-f]*|[0-7]*", tail)
+    else:
+        m = re.match(r"[0-7]*", tail)
+    return k + 1 + m.end()
+
+
+def in_place_edit(prog: str, args: list) -> bool:
+    """Whether a sed or perl line rewrites its files in place: an ``i``
+    anywhere in a short-option cluster (``-i``, ``-i.bak``, ``-Ei``,
+    ``-ni``, ``-pi``), sed's ``--in-place`` and its abbreviations, BSD
+    sed's ``-I``. The letters after a switch that takes the rest of the
+    word as its value are that value (``-es/i/x/``), not switches."""
+    sed = prog in ("sed", "gsed")
+    for a in args:
+        if a == "--":
+            break
+        if sed and _long_option(a, "in-place", 2):
+            return True
+        if a.startswith("--") or not a.startswith("-"):
+            continue
+        word, k = a[1:], 0
+        while k < len(word):
+            ch = word[k]
+            if ch == "i" or (sed and ch == "I"):
+                return True
+            if ch in ("efl" if sed else "eEMmICxdD"):
+                break
+            k = k + 1 if sed or ch not in "l0" else _perl_switch_end(word, k)
+    return False
+
+
+def _perl_operands(args: list) -> list:
+    """The operands of a perl line that are files: not switches, not the
+    program of an -e/-E (attached or the next word), and not the first
+    operand when no -e/-E gave the program (that one is the script)."""
+    ops, i, supplied = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            ops += args[i + 1:]
+            break
+        if a.startswith("-") and len(a) > 1:
+            word, k = a[1:], 0
+            while k < len(word):
+                ch = word[k]
+                if ch in "eE":
+                    supplied = True
+                    if k + 1 == len(word):
+                        i += 1              # the program is the next word
+                    break
+                if ch in "iMmICxdD":
+                    break                   # the rest of the word is a value
+                k = _perl_switch_end(word, k) if ch in "l0" else k + 1
+            i += 1
+            continue
+        ops.append(a)
+        i += 1
+    return ops if supplied else ops[1:]
+
+
 def in_place_files(prog: str, args: list) -> list:
     """The files `sed -i` / `perl -i` rewrite: the operands that are not
-    options, not program text, and not the first operand when no -e/-f
-    gave the program (that one is the script)."""
-    text = program_text(prog, args)
-    pos = [a for k, a in enumerate(args)
-           if not a.startswith("-") and k not in text]
-    return pos if any(a.startswith(("-e", "-f")) for a in args) else pos[1:]
+    options, not program text, and not the first operand when no
+    -e/-f/--expression/--file gave the program (that one is the script)."""
+    if prog in ("sed", "gsed"):
+        return _script_words(_sed_longs(args), "efl", "ef", "e", {
+            "--expression": "text", "--file": "file"})[2]
+    return _perl_operands(args)
 
 
 def program_reach(prog: str, args: list, here: "Path | None", within=None):
@@ -1108,7 +1197,7 @@ def program_reach(prog: str, args: list, here: "Path | None", within=None):
     r_unk = w_unk = False
     if prog in ("sed", "gsed"):
         scripts, files, _ = _script_words(
-            args, "efl", "ef", "e",
+            _sed_longs(args), "efl", "ef", "e",
             {"--expression": "text", "--file": "file"})
     elif prog in ("awk", "gawk", "mawk", "nawk"):
         scripts, files, operands = _script_words(

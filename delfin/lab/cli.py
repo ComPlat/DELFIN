@@ -340,7 +340,7 @@ def _run_command(args) -> int:
         print(f"refused: {len(proposal.problems)} problem(s); nothing was run",
               file=sys.stderr)
         return 1
-    if args.dry_run and not args.resume:
+    if args.dry_run:
         _print(out)
         print("judged ok; nothing was written (drop --dry-run to run it)")
         return 0

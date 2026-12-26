@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -63,8 +64,25 @@ from . import store as _store
 from . import units as _units
 
 
+#: A run id is ONE directory name under ``<lab>/runs/``: it comes from a
+#: model's tool argument or ``--run-id``, and ``..``, a separator or an
+#: absolute path would put the run's files anywhere the account can write.
+_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def run_path(run_id: str) -> Path:
+    """Where run *run_id*'s files live, without creating it. A run id that
+    is not one plain name is refused with ValueError."""
+    rid = str(run_id)
+    if not _RUN_ID.fullmatch(rid):
+        raise ValueError(
+            f"run id {rid!r} is not a plain name (letters, digits, '.', '_', "
+            "'-'; not starting with '.'), so it cannot name a run directory")
+    return _store.ensure_lab_dir() / "runs" / rid
+
+
 def run_dir(run_id: str) -> Path:
-    d = _store.ensure_lab_dir() / "runs" / run_id
+    d = run_path(run_id)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     return d
 
