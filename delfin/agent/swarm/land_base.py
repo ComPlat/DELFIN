@@ -83,16 +83,26 @@ def floor_files(base_dir) -> list[str]:
 
 
 def interpreter_id(python: str) -> dict:
-    """What identifies the test interpreter: its resolved path and file, and
-    each ``site-packages`` directory of its prefix (an install or removal of a
-    package changes that directory). Raises OSError when it cannot be read."""
+    """What identifies the test interpreter: the path it was named by, its
+    resolved path and file, and each ``site-packages`` directory of both
+    prefixes (an install or removal of a package changes that directory).
+    Raises OSError when it cannot be read.
+
+    Both prefixes, because a venv's ``bin/python`` is a link to its base
+    interpreter: the prefix of the RESOLVED path is the base environment,
+    while pytest and the tests' imports live in the venv's own
+    ``site-packages``, under the prefix of the path as named. Read from the
+    resolved path alone, two venvs on one base shared one key and an install
+    into either changed nothing the key watched."""
+    named = os.path.abspath(python)
     real = os.path.realpath(python)
     st = os.stat(real)
-    prefix = Path(real).parent.parent
+    prefixes = dict.fromkeys([Path(named).parent.parent, Path(real).parent.parent])
     sites = [[str(s), s.stat().st_mtime_ns]
+             for prefix in prefixes
              for s in sorted(prefix.glob("lib/python3*/site-packages"))]
-    return {"path": real, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
-            "site": sites}
+    return {"named": named, "path": real, "size": st.st_size,
+            "mtime_ns": st.st_mtime_ns, "site": sites}
 
 
 def cache_key(base_sha: str, files, python: str, cage: dict) -> str:
