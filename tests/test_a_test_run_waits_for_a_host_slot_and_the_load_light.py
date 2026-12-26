@@ -20,13 +20,15 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from conftest import child_env
 
 from delfin import dev_precheck
 from delfin.agent.swarm import land, run_admission
 from delfin.agent.swarm.run_admission import (
-    ENV_ADMITTED, ENV_DIR, ENV_LIGHT, ENV_MAX, LIGHT_POLL_S, STALE_AFTER_S,
-    WAIT_BOUND_S, acquire_slot, admitted_test_run, wait_for_light)
+    ENV_ADMITTED, ENV_DIR, ENV_LIGHT, ENV_MAX, INFRA_WAIT_EXIT, LIGHT_POLL_S,
+    ROT_WAIT_MAX_S, SLOT_WAIT_MAX_S, STALE_AFTER_S, WAIT_BOUND_S,
+    AdmissionTimeout, acquire_slot, admitted_test_run, wait_for_light)
 
 
 class _Clock:
@@ -174,31 +176,52 @@ def test_a_yellow_light_held_past_the_bound_starts_with_a_loud_line(tmp_path):
     assert "ANYWAY" in lines[-1], lines
 
 
-def test_a_red_light_never_starts_and_says_so_every_recheck(tmp_path):
+def test_a_red_light_never_starts_and_ends_unrun_as_an_infra_wait(tmp_path):
+    """ROT never lets the run start, long past the GELB bound; it logs at
+    every recheck, and at ``ROT_WAIT_MAX_S`` it ENDS the run unrun with
+    ``AdmissionTimeout`` -- it never returns, so nothing runs."""
     path = _light(tmp_path, "ROT")
     clock = _Clock(time.time())
+    clock.on_sleep = lambda c: _light(tmp_path, "ROT")
     lines: list[str] = []
-
-    class _Enough(Exception):
-        pass
-
-    def stop_long_after_the_bound(c: _Clock) -> None:
-        _light(tmp_path, "ROT")
-        if c.t > 3 * WAIT_BOUND_S:
-            raise _Enough
-
-    clock.on_sleep = stop_long_after_the_bound
-    try:
+    with pytest.raises(AdmissionTimeout, match="NOT started"):
         wait_for_light({ENV_LIGHT: str(path)}, clock=clock.clock,
                        wall=lambda: time.time(), sleep=clock.sleep,
                        say=lines.append)
-    except _Enough:
-        pass
-    else:
-        raise AssertionError("a red light let the run start")
+    assert ROT_WAIT_MAX_S > WAIT_BOUND_S
+    assert ROT_WAIT_MAX_S <= clock.t < ROT_WAIT_MAX_S + LIGHT_POLL_S + 1
     assert len(lines) == len(clock.sleeps)
     assert all("ROT" in ln for ln in lines)
     assert not any("ANYWAY" in ln for ln in lines)
+
+
+def test_a_host_whose_slots_stay_full_ends_the_run_unrun(tmp_path):
+    env = {ENV_DIR: str(tmp_path / "slots"), ENV_MAX: "1"}
+    held = acquire_slot(env, sleep=lambda s: None)
+    clock = _Clock(time.time())
+    try:
+        with pytest.raises(AdmissionTimeout, match="NOT started"):
+            acquire_slot(env, sleep=clock.sleep, clock=clock.clock,
+                         say=lambda ln: None)
+        assert SLOT_WAIT_MAX_S <= clock.t < SLOT_WAIT_MAX_S + 31
+    finally:
+        os.close(held)
+
+
+def test_a_precheck_the_host_never_admits_exits_as_an_infra_wait(monkeypatch, capsys):
+    """Not 1 (a failure), not 0 (a pass): the infra-wait status, and no
+    check ran."""
+    @contextlib.contextmanager
+    def never(label="test run", **kw):
+        raise AdmissionTimeout("load light ROT for 21600 s: the test run was "
+                               "NOT started (infra wait, not a test result)")
+        yield 0.0
+
+    monkeypatch.setattr(run_admission, "admitted_test_run", never)
+    monkeypatch.setattr(dev_precheck, "_precheck_checks",
+                        lambda args: pytest.fail("a check ran unadmitted"))
+    assert dev_precheck.precheck(["--skip-ruff"]) == INFRA_WAIT_EXIT != 1
+    assert "precheck NOT RUN" in capsys.readouterr().err
 
 
 def test_unset_variables_make_the_admission_a_no_op(tmp_path):
@@ -380,3 +403,72 @@ def test_the_admission_variables_reach_a_members_caged_commands():
     for name in (ENV_DIR, ENV_MAX, ENV_LIGHT, ENV_ADMITTED):
         assert name not in wave._MEMBER_ENV_DROPPED, name
         assert scrub.child_env_admits(name), name
+
+
+@contextlib.contextmanager
+def _never_admitted(label="test run", **kw):
+    raise AdmissionTimeout("all 30 test slots held for 21600 s: the test run "
+                           "was NOT started (infra wait, not a test result)")
+    yield 0.0
+
+
+def test_a_land_test_duty_the_host_never_admits_is_an_infra_wait_not_a_failure(
+        monkeypatch, tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for args in (["init", "-q", "-b", "main"],
+                 ["-c", "user.email=person@example.org", "-c", "user.name=person",
+                  "commit", "-q", "--allow-empty", "-m", "base"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", *args], cwd=tree, check=True,
+                       env=child_env(tmp_path), capture_output=True)
+    monkeypatch.setattr(land, "consuming_tests",
+                        lambda wt, base: (["tests/test_x.py"], ""))
+    monkeypatch.setattr(run_admission, "admitted_test_run", _never_admitted)
+    monkeypatch.setattr(land, "run_branch_code",
+                        lambda *a, **k: pytest.fail("a test ran unadmitted"))
+    duty = land.test_duty(tree, "origin/main")
+    assert "infra wait" in duty["infra_wait"], duty
+    assert duty["own"] == [] and duty["pre_existing"] == [], duty
+    assert duty["why"].startswith("not run:"), duty
+
+
+def test_a_self_check_the_host_never_admits_leaves_no_verdict_and_runs_again(
+        monkeypatch, tmp_path):
+    """No record (a record is what a final mark and a rework round read), a
+    marker the stage consumes as "infra wait, runs again", and no count
+    toward the failed-duty hold."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_the_harness_runs_the_landers_self_check import Repo
+
+    from delfin.agent.swarm import landcheck, stages, wave
+
+    repo = Repo(tmp_path, monkeypatch)
+    repo.change("delfin/safe.py", "LIMIT = 2\n")
+    repo.change("tests/test_safe.py",
+                "from delfin.safe import LIMIT\n\n\n"
+                "def test_limit_is_two():\n    assert LIMIT == 2\n")
+    repo.commit()
+    monkeypatch.setattr(wave, "root", lambda: tmp_path / "waves")
+    run, tid = "w-infra", "zz-land"
+    wave.run_dir(run).mkdir(parents=True)
+    monkeypatch.setattr(run_admission, "admitted_test_run", _never_admitted)
+    monkeypatch.setattr(landcheck, "_measure",
+                        lambda *a, **k: pytest.fail("measured unadmitted"))
+
+    result = landcheck.run(repo.wt, repo.base, run=run, tid=tid, cage=(True, ""))
+    assert "infra wait" in result["infra_wait"], result
+    assert landcheck.read_record(run, tid) is None
+
+    # The stage's next tick finds the duty process gone without a record.
+    d = wave.run_dir(run)
+    (d / f"{tid}.landtest_running").write_text("999999999")
+    monkeypatch.setattr(stages, "_in_flight_pid", lambda path: False)
+    monkeypatch.setattr(stages.landline, "landing",
+                        lambda wt, run, tid: (wt, "f" * 40, tid, ""))
+    row = stages._land_test_gate(run, tid, repo.wt, {})
+    assert row["did"] == "land-test infra wait", row
+    assert not (d / f"{tid}.landtest_failed").exists()
+    assert not (d / f"{tid}.landtest_infra_wait").exists()
+    events = (d / "events.jsonl").read_text() if (d / "events.jsonl").exists() else ""
+    assert "land_selfcheck_failed" not in events

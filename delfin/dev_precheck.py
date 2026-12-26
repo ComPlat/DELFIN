@@ -1082,12 +1082,19 @@ def precheck(argv: list[str]) -> int:
     # a test slot: ``run_admission``, the call the swarm lander's test duty
     # makes too. It decides when the checks start, never which. A pins-only
     # run of a few files is targeted, and goes straight on.
-    from delfin.agent.swarm.run_admission import admitted_test_run
+    # A host that never admits the run (ROT, or every slot held, for hours)
+    # ends it UNRUN with its own exit status: an infra wait, not a failure.
+    from delfin.agent.swarm.run_admission import (
+        INFRA_WAIT_EXIT, AdmissionTimeout, admitted_test_run)
     full = (not args.skip_invariants or not args.skip_collection
             or args.shard is not None)
-    with (admitted_test_run("delfin-dev precheck") if full
-          else contextlib.nullcontext()):
-        return _precheck_checks(args)
+    try:
+        with (admitted_test_run("delfin-dev precheck") if full
+              else contextlib.nullcontext()):
+            return _precheck_checks(args)
+    except AdmissionTimeout as exc:
+        print(f"precheck NOT RUN: {exc}", file=sys.stderr)
+        return INFRA_WAIT_EXIT
 
 
 def _precheck_checks(args: "argparse.Namespace") -> int:

@@ -2064,7 +2064,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     from . import proof_steps           # the steps a builder's proof shares
-    from .run_admission import admitted_test_run
+    from .run_admission import AdmissionTimeout, admitted_test_run, note_infra_wait
     try:
         # The caged runs (merged tree, added tests on main, the mutation
         # proof) start under the host-wide admission. Its wait is the host's
@@ -2075,6 +2075,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             result["admission_wait_s"] = round(waited, 1)
             _measure(wt, base_sha, result, timeout=timeout, cap=cap,
                      started=started, caged_pytest=caged_pytest, run=run)
+    except AdmissionTimeout as exc:     # nothing ran: no record, no verdict
+        return note_infra_wait(run, tid, result, exc)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``

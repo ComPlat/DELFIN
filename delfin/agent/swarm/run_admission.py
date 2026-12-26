@@ -16,11 +16,19 @@ the one admission step every test-run launch passes through
   All slots held: the caller waits, rechecking every :data:`SLOT_POLL_S`.
 * **Load light.** ``DELFIN_LOAD_LIGHT`` names a file whose first word is
   ``GRUEN``, ``GELB`` or ``ROT``, rewritten by a host monitor every minute.
-  GRUEN admits. ROT waits without bound (the filesystem is already stalled;
-  one more run makes it worse), logging every recheck. GELB, an unreadable
-  word, and a file missing or older than :data:`STALE_AFTER_S` wait at most
+  GRUEN admits. ROT never lets a run start (the filesystem is already
+  stalled; one more run makes it worse): it waits, logging every recheck,
+  and after :data:`ROT_WAIT_MAX_S` the run ENDS WITHOUT RUNNING as an
+  infra wait (:class:`AdmissionTimeout`). GELB, an unreadable word, and a
+  file missing or older than :data:`STALE_AFTER_S` wait at most
   :data:`WAIT_BOUND_S`, then the run proceeds with a loud line: a monitor
   that died must not stop every test run on the host for good.
+
+An infra wait is the host's state, never a test result: the precheck exits
+:data:`INFRA_WAIT_EXIT` saying so, the lander's test duty answers
+``infra_wait``, and the self-check writes no record but a marker the stage
+reads as "not a verdict, run again" (:func:`note_infra_wait`,
+:func:`take_infra_wait`), so no rework round and no hold follow from it.
 
 Unset variables make the step a no-op, so a host without either file runs
 exactly as before. Neither step changes which tests a run selects or how
@@ -55,6 +63,15 @@ LIGHT_POLL_S = 180.0
 STALE_AFTER_S = 300.0
 #: Longest wait on GELB / stale / missing before the run proceeds anyway.
 WAIT_BOUND_S = 7200.0
+#: Longest wait on ROT, and for a free slot, before the run ends unrun.
+ROT_WAIT_MAX_S = 6 * 3600.0
+SLOT_WAIT_MAX_S = 6 * 3600.0
+#: The precheck's exit status for a run the host never admitted (EX_TEMPFAIL).
+INFRA_WAIT_EXIT = 75
+
+
+class AdmissionTimeout(RuntimeError):
+    """The host did not admit the run in time: an infra wait, not a result."""
 
 _depth = 0
 _depth_lock = threading.Lock()
@@ -100,6 +117,7 @@ def wait_for_light(env: Mapping[str, str], *, clock: Callable[[], float],
         return "NONE"
     path = Path(name).expanduser()
     started = clock()
+    deadline = started + ROT_WAIT_MAX_S
     last = ""
     while True:
         state = light_state(path, wall())
@@ -109,8 +127,12 @@ def wait_for_light(env: Mapping[str, str], *, clock: Callable[[], float],
             return state
         waited = clock() - started
         if state == "ROT":
+            if clock() >= deadline:
+                raise AdmissionTimeout(
+                    f"load light ROT for {waited:.0f} s: the test run was NOT "
+                    f"started (infra wait, not a test result)")
             say(f"LOAD LIGHT ROT: host storage under stress, test run held "
-                f"({waited:.0f} s so far, no upper bound on ROT)")
+                f"({waited:.0f} s so far; it never starts on ROT)")
         elif waited >= WAIT_BOUND_S:
             say(f"LOAD LIGHT {state} for {waited:.0f} s, past the "
                 f"{WAIT_BOUND_S:.0f} s bound: STARTING THE TEST RUN ANYWAY")
@@ -132,6 +154,7 @@ def _open_slot(path: Path) -> int | None:
 
 
 def acquire_slot(env: Mapping[str, str], *, sleep: Callable[[float], None],
+                 clock: Callable[[], float] = time.monotonic,
                  say: Callable[[str], None] = _say) -> int | None:
     """A descriptor holding one slot's exclusive lock, or ``None`` when no
     slot directory is configured or none of its slot files can be opened
@@ -148,6 +171,7 @@ def acquire_slot(env: Mapping[str, str], *, sleep: Callable[[float], None],
         root.mkdir(parents=True, exist_ok=True)
     n = slot_count(env)
     waiting = False
+    deadline = clock() + SLOT_WAIT_MAX_S
     while True:
         opened = 0
         for i in range(n):
@@ -167,6 +191,10 @@ def acquire_slot(env: Mapping[str, str], *, sleep: Callable[[float], None],
         if not opened:
             say(f"no slot file usable under {root}; running without a slot")
             return None
+        if clock() >= deadline:
+            raise AdmissionTimeout(
+                f"all {n} test slots held for {SLOT_WAIT_MAX_S:.0f} s: the "
+                f"test run was NOT started (infra wait, not a test result)")
         if not waiting:
             say(f"all {n} test slots held; waiting (rechecking every "
                 f"{SLOT_POLL_S:.0f} s)")
@@ -189,11 +217,12 @@ def admitted_test_run(label: str = "test run", *, env: Mapping[str, str] | None 
     straight to pytest: it is not what fills a filesystem's cache, and
     queueing it behind full suites would only slow the edit loop.
 
-    A wait never fails a run: no exception leaves this block for a full
-    slot or a light, ROT waits without bound, and the only timeout (GELB,
-    stale, missing past :data:`WAIT_BOUND_S`) starts the run. A caller
-    whose budget is a clock excludes the yielded wait from it, so the host's
-    load is never read as the run's own slowness."""
+    A wait never fails a run. GELB, stale or missing past
+    :data:`WAIT_BOUND_S` starts the run; ROT past :data:`ROT_WAIT_MAX_S` and
+    a full host past :data:`SLOT_WAIT_MAX_S` raise :class:`AdmissionTimeout`
+    BEFORE anything runs, which each caller reports as an infra wait. A
+    caller whose budget is a clock excludes the yielded wait from it, so the
+    host's load is never read as the run's own slowness."""
     global _depth
     env = os.environ if env is None else env
     tell = say
@@ -210,7 +239,7 @@ def admitted_test_run(label: str = "test run", *, env: Mapping[str, str] | None 
     try:
         if not nested:
             wait_for_light(env, clock=clock, wall=wall, sleep=sleep, say=say)
-            fd = acquire_slot(env, sleep=sleep, say=say)
+            fd = acquire_slot(env, sleep=sleep, clock=clock, say=say)
             if env is os.environ:
                 os.environ[ENV_ADMITTED] = str(os.getpid())
                 marked = True
@@ -222,3 +251,34 @@ def admitted_test_run(label: str = "test run", *, env: Mapping[str, str] | None 
             os.close(fd)
         with _depth_lock:
             _depth -= 1
+
+
+def _infra_marker(run: str, tid: str) -> Path:
+    from . import wave
+    return wave.run_dir(run) / f"{tid}.landtest_infra_wait"
+
+
+def note_infra_wait(run: str, tid: str, result: dict, exc: Exception) -> dict:
+    """The self-check's answer to :class:`AdmissionTimeout`: ``result`` with
+    ``infra_wait`` set, a marker for the stage, an event in the run's log --
+    and deliberately NO record, so nothing reads it as a verdict."""
+    result["infra_wait"] = str(exc)
+    if run and tid:
+        with contextlib.suppress(Exception):
+            from . import wave
+            _infra_marker(run, tid).write_text(str(exc) + "\n")
+            wave.record(run, "land_selfcheck_infra_wait", tid, why=str(exc))
+    return result
+
+
+def take_infra_wait(run: str, tid: str) -> str:
+    """The reason a self-check ended unrun on an infra wait, consumed once;
+    ``""`` when it did not. The stage asks this for a duty that left no
+    record, before counting it as a failed duty."""
+    marker = _infra_marker(run, tid)
+    try:
+        why = marker.read_text().strip()
+        marker.unlink()
+    except OSError:
+        return ""
+    return why or "infra wait"

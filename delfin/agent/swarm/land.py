@@ -1301,6 +1301,18 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             got[name] = "fail" if bad else "ok"
         return got
 
+    # One host-wide admission for both sides' runs (``run_admission``): the
+    # load light, then a test slot, held until both runs are done. The wait is
+    # the host's, so it is not counted in the phase's ``seconds``; a host that
+    # never admits the run ends it unrun, as an infra wait and not a result.
+    from .run_admission import AdmissionTimeout, admitted_test_run
+    admission = contextlib.ExitStack()
+    try:
+        started += admission.enter_context(admitted_test_run("land test duty"))
+    except AdmissionTimeout as exc:
+        return {"ok": False, "infra_wait": str(exc), "tests": tests,
+                "why": f"not run: {exc}", "seconds": 0.0,
+                "pre_existing": [], "own": [], "recorded": False}
     # Branch side: caged, report outside the tree, read back and removed.
     report_dir = tempfile.mkdtemp(prefix="delfin-land-duty-")
     branch_report = Path(report_dir) / "branch.xml"
@@ -1310,12 +1322,6 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # file so the two sides differ in the code and nothing else. Each side's
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
-    # One host-wide admission for both sides' runs (``run_admission``): the
-    # load light, then a test slot, held until both runs are done. The wait is
-    # the host's, so it is not counted in the phase's ``seconds``.
-    from .run_admission import admitted_test_run
-    admission = contextlib.ExitStack()
-    started += admission.enter_context(admitted_test_run("land test duty"))
     try:
         run_branch_code([gate_python.recorded(run) or test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
