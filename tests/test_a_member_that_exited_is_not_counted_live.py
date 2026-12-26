@@ -16,8 +16,8 @@ The package has two halves and this file proves both, on the tree as it is:
     one helper every caller uses (``wave.alive``), including where /proc
     cannot be read, and the ask does not take the exit status from whoever
     owns it;
-  * the STARTER half -- the process that starts a member collects its exit,
-    so no zombie is left behind and the number is free again.
+  * the STARTER half -- the process that starts a member holds no zombie of it
+    (since 2026-12-26 it is no child of the starter: member_spawn).
 
 What drives the claim (rule 2): the members are started through the product's
 own verbs, ``mcp_server.h_start`` and ``h_resume`` (the tools the server
@@ -33,9 +33,9 @@ RED ON ``origin/main``, each for its stated reason:
   * ``test_a_zombie_left_uncollected_is_not_live`` -- the starter drops its
     ``Popen`` and the liveness answer is right only where /proc reads; the
     hidepid assertion is the field shape and is False on the base.
-  * ``test_the_starter_collects_the_member_it_started`` -- on the base the
+  * ``test_the_starter_holds_no_member_it_started`` -- on the base the
     ended member is still an unreaped child of this process and its pid slot
-    is still held.
+    is still held (since 2026-12-26 the member is no child of the starter).
   * ``test_a_resumed_member_is_collected_and_leaves_no_zombie`` -- both
     sessions of a resume are left uncollected on the base;
   * ``test_the_resume_of_a_hidden_zombie_launches_instead_of_waiting`` -- the
@@ -255,37 +255,29 @@ def test_a_zombie_left_uncollected_is_not_live(waves, monkeypatch):
         proc.wait()
 
 
-def test_the_starter_collects_the_member_it_started(waves):
+def test_the_starter_holds_no_member_it_started(waves):
     """The starter half, through the product's own start verb.
 
-    On the base nothing ever waits for the member ``h_start`` launched, so it
-    stays this process's unreaped child for good (RED). On the branch the
-    launch registers the member with ``child_reap`` and the next launch pass
-    collects it: the kernel reports the pid as collected and the number is
-    free again.
-
-    The pass is the product's design, not a concession: ``child_reap`` waits
-    on a registered child at the four points that already ask "who is still
-    running", and an exited member is never live in between (``wave.alive``
-    reads the state letter). So this drives the next start verb and asserts
-    the ended session is gone after it.
+    On the base nothing ever waited for the member ``h_start`` launched, so it
+    stayed this process's unreaped child for good. Since 2026-12-13 the
+    launch registered it with ``child_reap`` and the next pass collected it.
+    Since 2026-12-26 the member is started detached (``member_spawn``): it is
+    no child of the starter at all, so the starter holds no zombie of it
+    whether a pass runs or not -- whoever adopted it collects its exit -- and
+    the ended member is answered not-live (a zombie under another parent
+    reads ``Z`` and counts as ended). A reap pass stays harmless: the pid is
+    nobody's child here and is dropped.
     """
     pid = _started("r1", "m1", waves)
     _wait_ended(pid)
-    assert _unreaped_child_of_mine(pid), (
-        "the member was collected without any pass running, so this test's "
-        "premise (a zombie the pass must collect) does not hold")
-    from delfin.agent import child_reap
-    gone = child_reap.reap()               # the pass a start/resume runs
-    assert pid in gone, (
-        f"member pid {pid} was registered with the reaper but the pass did "
-        f"not collect it (collected {gone})")
     assert _unreaped_child_of_mine(pid) is False, (
-        f"member pid {pid} is still an unreaped child of the starter after "
-        f"the reap pass")
-    assert _proc_state(pid) in (None, "X"), (
-        f"member pid {pid} is still held by its starter (kernel state "
-        f"{_proc_state(pid)!r})")
+        f"member pid {pid} is an unreaped child of its starter: it was not "
+        f"started detached")
+    assert wave.alive(pid) is False, f"the ended member pid {pid} answered live"
+    from delfin.agent import child_reap
+    child_reap.reap()                      # the pass a start/resume runs
+    assert pid not in child_reap.pending(), (
+        f"member pid {pid} is still registered after the reap pass")
 
 
 def test_a_resumed_member_is_collected_and_leaves_no_zombie(waves):
@@ -373,12 +365,13 @@ def test_the_resume_of_a_hidden_zombie_launches_instead_of_waiting(waves, monkey
 
 
 def test_control_a_running_member_is_live_and_leads_its_group(waves):
-    """GREEN ON BOTH: the fix collects an ending, it does not move a member.
+    """The fix collects an ending, it does not move a member out of reach.
 
     A member that is still running answers live, and ``pid == getpgid(pid)``:
     that is the process-group id ``wave.stop``'s ``killpg`` signals and what
     its scope places. A "fix" that stopped starting the member, or moved it
-    out of its own process group, fails here.
+    out of its own process group, fails here. It is NOT this process's child
+    (started detached, ``member_spawn``), and the stop still ends it.
     """
     pid = _started("r0", "c1", waves, brief="SLEEP=30")
     try:
@@ -386,8 +379,8 @@ def test_control_a_running_member_is_live_and_leads_its_group(waves):
         assert os.getpgid(pid) == pid, (
             f"member pid {pid} leads process group {os.getpgid(pid)}: a stop "
             f"would not reach it with killpg")
-        assert _unreaped_child_of_mine(pid) is True, (
-            "a running member is not this process's child")
+        assert _unreaped_child_of_mine(pid) is False, (
+            "a running member is this process's child: not started detached")
     finally:
         wave.stop("r0", "c1")
         _wait_ended(pid)
