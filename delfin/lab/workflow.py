@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import logging
+import operator
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -104,6 +105,13 @@ def _report_checkpoint_loss(run_id, exc, aside) -> None:
         "and kept -- a checkpoint (done steps, sample positions, approvals) "
         "is not reconstructable from the workflow document.",
         run_id, exc, aside)
+
+
+#: A wait step's comparison, one entry per ``cmp`` the judge admits
+#: (:data:`delfin.lab.plan.CMP_OPS`): a cmp the judge accepts but the runner
+#: cannot evaluate would wait until its timeout however the device reads.
+_CMP = {">=": operator.ge, "<=": operator.le, ">": operator.gt,
+        "<": operator.lt, "==": operator.eq, "!=": operator.ne}
 
 
 class Coordinator:
@@ -537,7 +545,19 @@ class Coordinator:
             client, d = self._client_for_device(st.get("device", ""))
             if client is None:
                 return {"ok": False, "reason": "unknown device"}
-            deadline = self.clock() + float(st.get("timeout_s", 600))
+            cmp_fn = _CMP.get(st.get("cmp", ">="))
+            if cmp_fn is None:
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait cmp {st.get('cmp')!r} is not one of "
+                        f"{', '.join(_CMP)}"}
+            timeout = float(st.get("timeout_s", 600))
+            if not 0 < timeout < float("inf"):
+                # NaN or inf makes the deadline unreachable, and the loop
+                # heartbeats every lap: the run would hang with the dead-man
+                # satisfied. Stopped here, before the first poll.
+                return {"ok": False, "code": "bad_step", "reason":
+                        f"wait needs a finite timeout_s > 0, not {timeout!r}"}
+            deadline = self.clock() + timeout
             while True:
                 res = client.call("read", actor, device=st["device"])
                 r = (res.get("readings") or {}).get(st.get("channel"))
@@ -546,9 +566,7 @@ class Coordinator:
                     if st.get("unit") and r.get("unit"):
                         want = _units.convert(want, st["unit"], r["unit"])
                     v = float(r["value"])
-                    cmpop = st.get("cmp", ">=")
-                    if {">=": v >= want, "<=": v <= want, ">": v > want,
-                            "<": v < want}.get(cmpop, False):
+                    if cmp_fn(v, want):
                         return {"ok": True, "value": v, "unit": r.get("unit")}
                 if self.clock() >= deadline:
                     return {"ok": False, "code": "timeout", "reason":
