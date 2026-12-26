@@ -71,7 +71,7 @@ def run(tmp_path: Path, monkeypatch):
 
     def fake_read(folder, *args, **kwargs):
         # what the OCCUPIER run would have left behind
-        ran = any(m.ran for m in _FakeManager.instances)
+        ran = any(m.ran and not m.failed_jobs for m in _FakeManager.instances)
         return (3, None, None, None) if ran else (None, None, None, None)
 
     monkeypatch.setattr(pipeline, "read_occupier_file", fake_read)
@@ -102,6 +102,7 @@ def test_a_failed_initial_occupier_before_the_solvator_is_reported(run, monkeypa
     assert pipeline.run_occuper_phase(_ctx(tmp_path)) is False
     report = (tmp_path / "DELFIN.txt").read_text(encoding="utf-8")
     assert "OCCUPIER stage initial_OCCUPIER failed" in report
+    assert "mult" not in _solvator
 
 
 def test_with_redox_steps_the_run_is_as_before(run):
@@ -109,3 +110,22 @@ def test_with_redox_steps_the_run_is_as_before(run):
     assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps="1")) is True
     assert [m.ran for m in _FakeManager.instances] == [True]
     assert solvator["mult"] == 3
+
+
+def test_the_solvator_is_never_called_without_a_multiplicity(run, monkeypatch):
+    # Coordinator decision 2026-12-26: after a failed initial OCCUPIER the
+    # solvator is skipped (main called it with multiplicity None, whose ORCA
+    # input reads "*xyz 0 None"); the phase returns False, the CLI exits 1,
+    # and DELFIN.txt says why.
+    tmp_path, solvator = run
+
+    class _AllFailed(_FakeManager):
+        def run(self):
+            self.ran = True
+            self.failed_jobs = {"initial_fob_1": "RuntimeError: ORCA execution error"}
+
+    monkeypatch.setattr(classic, "_WorkflowManager", _AllFailed)
+    assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps="1")) is False
+    assert "mult" not in solvator
+    report = (tmp_path / "DELFIN.txt").read_text(encoding="utf-8")
+    assert "XTB_SOLVATOR skipped" in report

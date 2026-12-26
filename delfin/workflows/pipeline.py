@@ -551,6 +551,17 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
         ctx.extra['ground_broken_sym'] = broken_sym_0
         ctx.extra['gbw_initial'] = gbw_initial
 
+        if multiplicity_0 is None:
+            # No multiplicity selected (the initial OCCUPIER stage failed or
+            # left no result): the solvator is not called with None (its ORCA
+            # input would read "*xyz 0 None"); the run stops and exits 1.
+            line = ("XTB_SOLVATOR skipped: initial_OCCUPIER/OCCUPIER.txt gives no selected "
+                    "multiplicity, so the solvator has no spin state to run with; the run stops here.")
+            logger.error(line)
+            with open(ctx.control_file_path.parent / "DELFIN.txt", "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+            return False
+
         preferred_parent_xyz = Path("input_initial_OCCUPIER.xyz")
         if not preferred_parent_xyz.exists():
             logger.warning(
