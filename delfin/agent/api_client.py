@@ -3777,6 +3777,7 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    ("compaction\\s+report", ("--json",), ("--logs", "--sessions"), False),
     # `metrics report|diff` are the quality report: two revisions read out
     # of git, a scan and a print -- proven read-only by
     # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
