@@ -665,6 +665,37 @@ def parse_stability_reaction(
 # 2. Build solvation complex SMILES
 # ---------------------------------------------------------------------------
 
+def _donor_first_smiles(solvent_smiles: str, donor_atom: str) -> str:
+    """``solvent_smiles`` rewritten to start at its first ``donor_atom``.
+
+    The donor token carries the hydrogen count of the free solvent in brackets
+    (``[OH2]``, ``[OH]C``), so the bond to the metal does not change how many
+    hydrogens it has.  Without RDKit, or when the donor element is absent
+    from the solvent, the SMILES is returned unchanged.
+    """
+    try:
+        from rdkit import Chem
+    except Exception:
+        return solvent_smiles
+    mol = Chem.MolFromSmiles(solvent_smiles)
+    if mol is None:
+        return solvent_smiles
+    donor = next((a for a in mol.GetAtoms()
+                  if a.GetSymbol() == str(donor_atom).strip().capitalize()), None)
+    if donor is None:
+        return solvent_smiles
+    if donor.GetTotalNumHs() and donor.GetFormalCharge() == 0:
+        donor.SetNumExplicitHs(donor.GetTotalNumHs())
+        donor.SetNoImplicit(True)
+    rooted = Chem.MolToSmiles(mol, rootedAtAtom=donor.GetIdx(), canonical=False)
+    n_h = donor.GetTotalNumHs()
+    if n_h and not rooted.startswith("["):
+        symbol = donor.GetSymbol().lower() if donor.GetIsAromatic() else donor.GetSymbol()
+        if rooted.startswith(symbol):
+            rooted = f"[{symbol}H{n_h if n_h > 1 else ''}]" + rooted[len(symbol):]
+    return rooted
+
+
 def build_solvation_complex_smiles(
     metals: List[Tuple[str, int]],
     solvent_smiles: str,
@@ -687,10 +718,14 @@ def build_solvation_complex_smiles(
 
     metal_part = "".join(parts)
 
-    # Attach solvent molecules via donor atom
+    # Attach solvent molecules via donor atom: in a branch "(...)" the metal
+    # bonds to the branch's FIRST atom, so the solvent is written donor-first
+    # with the donor's own hydrogens stated (water -> [OH2], not O, which a
+    # metal-bonded reading turns into a hydroxide).
+    donor_first = _donor_first_smiles(solvent_smiles, donor_atom)
     solvent_bonds = []
     for _ in range(n_solvent):
-        solvent_bonds.append(f"({solvent_smiles})")
+        solvent_bonds.append(f"({donor_first})")
 
     return metal_part + "".join(solvent_bonds)
 
