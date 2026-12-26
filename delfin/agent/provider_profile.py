@@ -656,7 +656,14 @@ def format_profile_context(
                 + ", ".join(f"{k}={v:.0%}" for k, v in top_rates)
             )
 
-    failures = _keep(provider_overlay.get("common_failures", []))
+    # Failures come from the merged profile (which carries the per-machine
+    # learned overlay), minus what the shared line already lists, so a
+    # learned failure is visible without repeating the shared list.
+    shared_failure_set = set(shared.get("common_failures", []))
+    failures = _keep(
+        f for f in profile.get("common_failures", [])
+        if f not in shared_failure_set
+    )
     if failures:
         parts.append(
             f"Provider failures: {', '.join(failures[-3:])}"
