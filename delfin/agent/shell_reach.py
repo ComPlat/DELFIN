@@ -1117,12 +1117,8 @@ def _sed_longs(args: list) -> list:
 def _perl_switch_end(word: str, k: int) -> int:
     """Where the perl switch at ``word[k]`` ends: -l and -0 take only the
     digits after them (``-l``, ``-0777``, ``-0x1F``)."""
-    tail = word[k + 1:]
-    if word[k] == "0":
-        m = re.match(r"x[0-9A-Fa-f]*|[0-7]*", tail)
-    else:
-        m = re.match(r"[0-7]*", tail)
-    return k + 1 + m.end()
+    pattern = r"x[0-9A-Fa-f]*|[0-7]*" if word[k] == "0" else r"[0-7]*"
+    return k + 1 + re.match(pattern, word[k + 1:]).end()
 
 
 def in_place_edit(prog: str, args: list) -> bool:
