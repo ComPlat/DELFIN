@@ -326,8 +326,9 @@ def _without_the_work_dir(text: str, work: Path) -> str:
     return text.replace(str(work), "<WORK>")
 
 
-def write_every_golden_case(skip_opi: bool = False) -> Dict[str, str]:
-    """{relative file path: text} for every case (OPI writers left out on request)."""
+def write_every_golden_case(skip_opi: bool = False, only_opi: bool = False) -> Dict[str, str]:
+    """{relative file path: text} for every case (OPI writers left out, or only
+    they written, on request)."""
     import logging
     import os
 
@@ -337,6 +338,8 @@ def write_every_golden_case(skip_opi: bool = False) -> Dict[str, str]:
         out: Dict[str, str] = {}
         for stem, writer, system, relativity, variant in golden_cases():
             if skip_opi and writer in OPI_WRITERS:
+                continue
+            if only_opi and writer not in OPI_WRITERS:
                 continue
             with tempfile.TemporaryDirectory(prefix="relgold_") as tmp:
                 work = Path(tmp)

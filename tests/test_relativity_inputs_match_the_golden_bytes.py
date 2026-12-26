@@ -12,11 +12,11 @@ is a regression of a CONTROL that already ran.
 
 from __future__ import annotations
 
-import importlib.util
+from pathlib import Path
+
+import pytest
 
 from tests.support import relativity_golden as rg
-
-_HAVE_OPI = importlib.util.find_spec("opi") is not None
 
 
 def _first_difference(old: str, new: str) -> str:
@@ -31,17 +31,36 @@ def _is_opi(path: str) -> bool:
     return path.split("/")[3] in rg.OPI_WRITERS
 
 
-def test_every_writer_writes_the_golden_inputs():
-    written = rg.write_every_golden_case(skip_opi=not _HAVE_OPI)
-    goldens = rg.read_goldens()
-    if not _HAVE_OPI:
-        goldens = {k: v for k, v in goldens.items() if not _is_opi(k)}
+def _compare(written: dict, goldens: dict) -> None:
     assert set(written) == set(goldens), (
         f"not written: {sorted(set(goldens) - set(written))[:5]}; "
         f"no golden: {sorted(set(written) - set(goldens))[:5]}")
     differ = [f"{path}: {_first_difference(goldens[path], written[path])}"
               for path in sorted(written) if written[path] != goldens[path]]
     assert not differ, f"{len(differ)} inputs changed:\n" + "\n".join(differ[:20])
+
+
+def test_every_writer_writes_the_golden_inputs():
+    goldens = {k: v for k, v in rg.read_goldens().items() if not _is_opi(k)}
+    _compare(rg.write_every_golden_case(skip_opi=True), goldens)
+
+
+def test_every_opi_writer_writes_the_golden_inputs():
+    # skips without OPI; the CI OPI job (DELFIN_OPI_REQUIRED=1, tests/conftest.py)
+    # turns that skip into a failure, so the OPI goldens are compared there
+    pytest.importorskip("opi")
+    goldens = {k: v for k, v in rg.read_goldens().items() if _is_opi(k)}
+    assert goldens
+    _compare(rg.write_every_golden_case(only_opi=True), goldens)
+
+
+def test_the_ci_opi_job_compares_the_opi_goldens():
+    ci = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8")
+    job = ci[ci.index("\n  opi:\n"):]
+    job = job[:job.index("\n  toolchains:\n")]
+    assert "DELFIN_OPI_REQUIRED: \"1\"" in job
+    assert "tests/test_relativity_inputs_match_the_golden_bytes.py" in job
 
 
 def test_the_matrix_covers_every_value_system_and_writer():

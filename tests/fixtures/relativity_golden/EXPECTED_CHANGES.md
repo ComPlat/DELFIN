@@ -51,3 +51,24 @@ def2-TZVP, which has no basis for uranium.
 
 Total: 306 + 18 + 6 + 1 = 331 files (tests/support/relativity_golden.py
 without --write prints the count).
+
+## Changes the goldens do not record
+
+Three changes of the same pull request reach no golden input, because the
+goldens hold every writer on the template and the set-basis variant only:
+
+- **relativity=none with a per-job keyword override to X2C or DKH**
+  (`keyword:<job>=X2C`, or a `%rel`/`%method` block in `additions:`). The
+  override already swapped the job's def2 + ECP bases for relativistic ones;
+  it now takes those of the override's family, by the same rule as decision
+  1: x2c-SVPall, x2c-TZVPall and x2c/J under X2C, DKH-def2-SVP and
+  SARC-DKH-TZVP under DKH (before: the template's ZORA bases).
+  tests/test_relativity_none_heavy_metal_def2_ecp.py pins both kinds.
+- **A non-template metal_basisset level under X2C.** A 3d metal next to a
+  heavy one keeps the level of `metal_basisset` in the x2c family (def2-SVP
+  to x2c-SVPall, def2-TZVPP to x2c-TZVPPall, def2-QZVPP to x2c-QZVPPall); the
+  template's def2-TZVP gave x2c-TZVPall before and still does.
+- **The OCCUPIER report's CONTROL fallback** (no ORCA input to read the level
+  of theory from) now asks the writers' own resolver (`select_rel_and_aux`,
+  `set_main_basisset`) and names the Hamiltonian, Rel1C/RelFull and the bases
+  the jobs got, instead of naming ZORA for every relativistic value.
