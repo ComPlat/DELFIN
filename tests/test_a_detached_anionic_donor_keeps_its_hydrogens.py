@@ -51,3 +51,48 @@ def test_donors_without_hydrogens_to_keep_are_unchanged(complex_smiles, ligands,
     assert error is None
     assert found == ligands
     assert [get_ligand_charge(s) for s in found] == charges
+
+
+# Review 2026-12-26: a donor bonded to the metal by a dative bond (L->M) is
+# neutral.  The saturation test used the explicit hydrogen count, 0 for an
+# implicit-H N, so N->[Ru+2] detached as [NH3-] (Ru(NH3)6 2+ resolved to
+# Ru(+8)), and cisplatin written N->[Pt](<-N)(Cl)Cl to Pt(+4); the DMSO
+# rule then picked O for both.
+@pytest.mark.parametrize(
+    "complex_smiles, ligands, charges",
+    [
+        ("N->[Ru+2](<-N)(<-N)(<-N)(<-N)<-N", ["N"] * 6, [0] * 6),
+        ("[NH3]->[Ru+2](<-[NH3])(<-[NH3])(<-[NH3])(<-[NH3])<-[NH3]", ["N"] * 6, [0] * 6),
+        ("N->[Pt](<-N)(Cl)Cl", ["N", "N", "[Cl-]", "[Cl-]"], [0, 0, -1, -1]),
+        ("Cl[Pt]1(Cl)<-NCC[NH2]->1", ["[Cl-]", "[Cl-]", "NCCN"], [-1, -1, 0]),
+        ("Cl[Pd](Cl)(<-P(c1ccccc1)(c1ccccc1)c1ccccc1)<-P(c1ccccc1)(c1ccccc1)c1ccccc1",
+         ["[Cl-]", "[Cl-]", "c1ccc(P(c2ccccc2)c2ccccc2)cc1", "c1ccc(P(c2ccccc2)c2ccccc2)cc1"],
+         [-1, -1, 0, 0]),
+        ("O->[Cu+2]", ["O"], [0]),
+        # an N-heterocyclic carbene: the carbene C has no H and two bonds, so
+        # only the dative bond tells it from a carbanion; it stays [C], not CH2
+        ("Cl[Pd](Cl)<-[C]1N(C)C=CN1C", ["[Cl-]", "[Cl-]", "CN1[C]N(C)C=C1"], [-1, -1, 0]),
+    ],
+)
+def test_a_dative_donor_leaves_the_metal_neutral_with_its_hydrogens(complex_smiles, ligands, charges):
+    _metals, found, error = extract_ligands_from_complex(complex_smiles)
+    assert error is None
+    assert found == ligands
+    assert [get_ligand_charge(s) for s in found] == charges
+
+
+@pytest.mark.parametrize(
+    "complex_smiles, metal, donor",
+    [
+        ("N->[Ru+2](<-N)(<-N)(<-N)(<-N)<-N", ("Ru", 2), "S"),
+        ("N->[Pt](<-N)(Cl)Cl", ("Pt", 2), "S"),
+        ("Cl[Pt]1(Cl)<-NCC[NH2]->1", ("Pt", 2), "S"),
+        ("Cl[Ru](Cl)(Cl)(<-N)(<-N)<-N", ("Ru", 3), "O"),
+    ],
+)
+def test_the_dmso_rule_sees_the_oxidation_state_of_a_dative_complex(complex_smiles, metal, donor):
+    from delfin.stability_constant import analyze_complex
+
+    analysis = analyze_complex(complex_smiles, "dmso", 6)
+    assert analysis.metals == [metal]
+    assert analysis.solvent_donor == donor

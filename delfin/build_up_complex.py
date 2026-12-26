@@ -229,6 +229,7 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                     typ_val = typical_valence.get(sym, 2)
 
                     bo_sum = 0.0
+                    metal_bonds = []
                     for bond in mol.GetBonds():
                         begin_idx = bond.GetBeginAtomIdx()
                         end_idx = bond.GetEndAtomIdx()
@@ -236,8 +237,32 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                             continue
                         neighbor_idx = end_idx if begin_idx == old_idx else begin_idx
                         if neighbor_idx in metal_set:
+                            metal_bonds.append(bond)
                             continue
                         bo_sum += bond.GetBondTypeAsDouble()
+
+                    # A dative bond (L->M) is the donor's lone pair: it is no
+                    # part of the donor's valence, so the donor leaves the
+                    # metal as written, neutral, with its hydrogens (N->[Ru]
+                    # is NH3, not NH3- / NH2-).  RDKit derives the implicit
+                    # hydrogens of such an atom without the dative bond.
+                    dative_donor = bool(metal_bonds) and all(
+                        b.GetBondType() == Chem.BondType.DATIVE
+                        and b.GetBeginAtomIdx() == old_idx
+                        for b in metal_bonds
+                    )
+                    if dative_donor:
+                        a.SetFormalCharge(int(props['formal_charge']))
+                        a.SetNumExplicitHs(props['total_h'])
+                        a.SetNoImplicit(True)
+                        # A neutral donor below its valence with no H to
+                        # add is a carbene-type lone-pair donor ([C] of an
+                        # NHC): its free electrons are kept, so it is
+                        # written [C] (not C, which reads as CH2).
+                        missing = typ_val - int(bo_sum + props['total_h'])
+                        if props['formal_charge'] == 0 and missing > 0 and props['rad_e'] == 0:
+                            a.SetNumRadicalElectrons(missing)
+                        continue
 
                     adjusted_charge = int(props['formal_charge'])
                     if adjusted_charge > 0:
@@ -245,7 +270,9 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                         # back to the neutral donor atom in the free ligand.
                         adjusted_charge -= 1
 
-                    saturated = (bo_sum + props['explicit_h']) >= typ_val
+                    # Saturation counts every hydrogen the SMILES gives the
+                    # atom (total_h), implicit ones included.
+                    saturated = (bo_sum + props['total_h']) >= typ_val
 
                     if adjusted_charge != 0:
                         a.SetFormalCharge(adjusted_charge)
