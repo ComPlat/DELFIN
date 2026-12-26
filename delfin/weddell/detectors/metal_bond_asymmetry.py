@@ -129,6 +129,13 @@ _TRANS_RATIO = _ct_table("metal_bond_asymmetry._TRANS_RATIO", _TRANS_RATIO,
 _OUTLIER_RATIO = _ct_table("metal_bond_asymmetry._OUTLIER_RATIO", _OUTLIER_RATIO,
                            generator=None, source="CSD-legacy",
                            what="cross-donor lone outlier r_top/median gated flag")
+# WEDDELL_COD_RECAL (family "ml"): k_E medians and the two same-element ceilings measured with the same
+# rules on the COD (slots cod_recal.mba_k_elem / mba_sib_ratio / mba_trans_ratio); an element the COD table
+# lacks keeps its k_E; the two ceilings are never lower than the ones above (checks A + B are hard).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_K_ELEM = _CR.recal_dict("mba_k_elem", "ml", _K_ELEM) or _K_ELEM
+_SIB_RATIO = _CR.recal_scalar("mba_sib_ratio", "ml", _SIB_RATIO)
+_TRANS_RATIO = _CR.recal_scalar("mba_trans_ratio", "ml", _TRANS_RATIO)
 
 
 def _covsum(a, b):

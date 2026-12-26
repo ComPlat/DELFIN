@@ -114,6 +114,12 @@ _SP3_VERIFY = table("whole_system_anomaly._SP3_VERIFY", default=0.92, source="CS
                     what="sp3 donor verify: the single heavy substituent must be a SINGLE bond (whole_system_realism)")
 _SP3_DONOR_CUTS = table("whole_system_anomaly._SP3_DONOR_CUTS", default={"Si": 167.0, "default": 135.0}, source="CSD-legacy",
                         what="linear seating angle cuts for the sp3 M-C-X donor (neosilyl p99.9=167, others 135)")
+# WEDDELL_COD_RECAL (family "bond"): the neosilyl M-C-Si p99.9 measured on the COD (slot
+# cod_recal.neosilyl_mcsi_max), never below the cut above (a new element: never below the "default" cut).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_SP3_DONOR_CUTS = _CR.recal_dict("neosilyl_mcsi_max", "bond", _SP3_DONOR_CUTS,
+                                 default=_SP3_DONOR_CUTS["default"]) or _SP3_DONOR_CUTS
+_NEOSILYL_MAX = _SP3_DONOR_CUTS.get("Si")   # the sp3-carbon donor M-C-Si ceiling in use (neosilyl)
 
 # ---- p99.9 CORE recalibration (env DELFIN_CORE_P999; default OFF -> byte-identical) -------------
 # The hand-tuned constants above (_BOND_TOL / _BOND_FLAG / 0.72 collapse; _ANGLE_HARD / dev>15 /
