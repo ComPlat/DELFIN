@@ -192,12 +192,12 @@ would miss it, which is how two of these were once reported as unused.
 | `functional` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/generate_fact_tasks.py` (+57 more) |
 | `disp_corr` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+16 more) |
 | `ri_jkx` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+12 more) |
-| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+15 more) |
+| `relativity` | own name | `delfin/agent/workflow_grader.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+14 more) |
 | `aux_jk` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_allowed_values.py` (+4 more) |
 | `aux_jk_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/reporting/occupier_reports.py` (+1 more) |
 | `main_basisset` | own name | `delfin/agent/api_client.py`, `delfin/agent/workflow_builder.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+23 more) |
 | `main_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/lookup/providers.py` (+2 more) |
-| `metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_report.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+22 more) |
+| `metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_report.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+21 more) |
 | `metal_basisset_rel` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py` (+2 more) |
 | `first_coordination_sphere_metal_basisset` | own name | `delfin/agent/workflow_builder.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py` (+5 more) |
 | `first_coordination_sphere_scale` | own name | `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py` (+4 more) |

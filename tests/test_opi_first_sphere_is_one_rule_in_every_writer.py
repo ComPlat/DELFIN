@@ -6,18 +6,28 @@ DKH, whose metal basis is a SARC-type set defined for heavy elements only
 (ORCA stops on a light donor). Such a job needs a 4d/5d/4f metal under a
 relativistic relativity line (utils.first_sphere_takes_the_metal_basis).
 
-Before, the classic initial/ESD writers and the CO2 coordinator left the
-sphere out whenever CONTROL said ZORA, also for a 3d metal written without
-any Hamiltonian (the CO2 coordinator, which writes the relativity value on
-its own "!" line for a 3d metal too, now reads that line), while the OCCUPIER writers (classic and OPI) never left it
-out, also giving SARC to the donors of Pd under ZORA. Here a Cu ammine under
-ZORA, under none and with no relativity line (the template's ZORA, as a run
-reads it) gets the same tags from every writer, and a Pd ammine under ZORA
-gets none on its donors from any of them.
+Before, the classic initial and ESD writers left the sphere out whenever
+CONTROL said ZORA, also for a 3d metal written without any Hamiltonian,
+while the OCCUPIER writers (classic and OPI) never left it out, also giving
+SARC to the donors of Pd under ZORA. The CO2 coordinator writes the
+relativity value on its own "!" line, for a 3d metal too, and reads that
+line: its Cu job under ZORA runs ZORA and keeps its sphere out.
 
-Every writer gets the CONTROL read the way a run reads it and the metal
-basis its own run would pass. The OPI OCCUPIER writer itself needs OPI (the
-CI "OPI tests" job); its pure tagging decision is checked everywhere.
+Here a Cu ammine under ZORA, under none and with no relativity line (the
+template's ZORA, as a run reads it) gets the same tags from every writer,
+and a Pd ammine under ZORA gets its metal basis on Pd and nothing on any
+donor from all of them. The writers are the classic initial, the OCCUPIER
+writer at module level and the one run_OCCUPIER defines for itself, the
+OPI OCCUPIER decision, the ESD writer, the ESD OPI atoms, the CO2
+coordinator and the three Fukui single points.
+
+Every writer gets the CONTROL read the way a run reads it and the bases its
+own run hands it: resolve_level_of_theory for the classic, OCCUPIER
+(run_OCCUPIER) and ESD writers, metal_basisset as given for the CO2
+coordinator, the raw keys for the OPI OCCUPIER adapter. The metal's basis
+value is checked, not only that it has one. The OPI OCCUPIER writer itself
+needs OPI (the CI "OPI tests" job); its pure tagging decision is checked
+everywhere.
 """
 
 from __future__ import annotations
@@ -122,8 +132,10 @@ def _sphere_occupier(tmp_path: Path, metal: str, config: dict) -> list:
     stage.mkdir(exist_ok=True)
     body = _AMMINE.format(M=metal)
     (stage / "input0.xyz").write_text(f"{len(body.splitlines())}\n\n{body}\n", encoding="utf-8")
-    read_and_modify_file_OCCUPIER(0, "input.inp", 2, 2, "", [metal], config.get("metal_basisset"),
-                                  config.get("main_basisset"), dict(config), "", work_dir=stage)
+    # the bases run_OCCUPIER resolves and hands its writer (occupier.py, resolve_level_of_theory)
+    main, metal_basis, _rel, _aux = utils.resolve_level_of_theory([metal], config)
+    read_and_modify_file_OCCUPIER(0, "input.inp", 2, 2, "", [metal], metal_basis, main,
+                                  dict(config), "", work_dir=stage)
     return _sphere_tags(_sphere_geometry_lines((stage / "input.inp").read_text(encoding="utf-8")))
 
 
@@ -160,8 +172,9 @@ def _sphere_run_occupier(tmp_path: Path, metal: str, config: dict, monkeypatch) 
     body = _AMMINE.format(M=metal)
     (stage / "input0.xyz").write_text(f"{len(body.splitlines())}\n\n{body}\n", encoding="utf-8")
     monkeypatch.chdir(stage)   # this writer reads and writes in the stage's cwd
-    _run_occupier_nested_writer()(0, "input.inp", 2, 2, "", [metal], config.get("metal_basisset"),
-                                  config.get("main_basisset"), dict(config), "")
+    main, metal_basis, _rel, _aux = utils.resolve_level_of_theory([metal], config)
+    _run_occupier_nested_writer()(0, "input.inp", 2, 2, "", [metal], metal_basis, main,
+                                  dict(config), "")
     return _sphere_tags(_sphere_geometry_lines((stage / "input.inp").read_text(encoding="utf-8")))
 
 
@@ -273,8 +286,15 @@ def test_a_3d_metal_and_its_donors_get_the_metal_basis_in_every_writer(tmp_path,
 
 
 def test_the_donors_of_a_heavy_metal_under_zora_get_no_sarc_in_any_writer(tmp_path, monkeypatch):
+    # The metal keeps the basis its writer resolves: metal_basisset_rel in
+    # every DELFIN writer. Two writers take metal_basisset as given: the CO2
+    # coordinator (its own CONTROL keys) and, so far, the OPI OCCUPIER adapter
+    # (resolved from the raw keys; pr/mixed-metal-zora-basis-2612 moves it to
+    # resolve_level_of_theory like run_OCCUPIER).
+    as_given = {"CO2", "OCCUPIER OPI"}
     for writer, tags in _sphere_every_writer(tmp_path, "Pd", "ZORA", monkeypatch).items():
-        assert tags[0][0] == "Pd" and tags[0][1], writer
+        expected = "def2-TZVP" if writer in as_given else "SARC-ZORA-TZVP"
+        assert tags[0] == ("Pd", expected), writer
         assert all(basis == "" for _el, basis in tags[1:]), (writer, tags)
 
 

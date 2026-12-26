@@ -554,43 +554,25 @@ def _build_bang_line(config, rel_token, main_basis, aux_jk, implicit,
     # normalize spacing
     return " ".join(t for t in tokens if t).replace("  ", " ").strip()
 
-def is_relativistic_mode(config) -> bool:
-    """Single source of truth: is DELFIN in a relativistic scalar-Hamiltonian
-    run (ZORA / X2C / DKH / ...)?
-
-    Used by every per-atom basis-assignment path (xyz_io, co2/CO2_Coordinator6,
-    and future callers) to decide whether attaching SARC-family basis sets
-    to light coordination-sphere atoms is safe. SARC is only defined for
-    heavy elements, so when this returns True, first/second coordination
-    sphere atoms MUST NOT get the per-atom metal_basisset.
-    """
-    raw = str(config.get('relativity', '') or '').strip().lower()
-    return bool(raw) and raw not in ('', 'no', 'none', 'false', '0', 'off')
-
-
 def _apply_per_atom_newgto(geom_lines: List[str], found_metals: List[str],
                            metal_basisset: Optional[str], config, radii_map,
                            source_path: Optional[Path] = None):
-    """
-    Append per-atom 'NewGTO "metal_basisset" end' to
-    - all metal atoms (always when metal_basisset provided),
-    - atoms in first coordination sphere when enabled in CONTROL.
+    """Append the per-atom metal basis (NewGTO, and the def2-ECP where
+    utils.metal_basis_tag needs it) to
+    - all metal atoms (always when metal_basisset is given),
+    - the first coordination sphere when CONTROL asks for it.
 
-    RELATIVISTIC SYSTEMS:
-      When DELFIN is in relativistic mode (``relativity`` is ZORA/X2C/DKH),
-      the metal_basisset will typically be a SARC-family basis
-      (SARC-ZORA-TZVP, SARC-DKH-TZVP, ...). SARC is only defined for
-      heavy elements (Rb-Xe, La-Lu, Hf-Hg, Tl-Rn, Ac-Lr). Applying the
-      per-atom SARC basis to light atoms (C, N, O, H, etc.) in the first
-      coordination sphere crashes ORCA with
-          "There are no main basis functions on atom number N (C)"
-      which is exactly what a user's Ru-complex jobs hit. For relativistic
-      runs we therefore only attach the per-atom basis to the metal
-      atoms themselves and let light coordination-sphere atoms fall back
-      to the main (e.g. ZORA-def2-SVP) basis, which IS defined for
-      light elements. Non-relativistic workflows keep the original
-      behaviour (per-atom basis on the whole first coordination sphere)
-      because def2-TZVP etc. cover all elements.
+    The first sphere follows one rule in every writer
+    (utils.first_sphere_takes_the_metal_basis): it is left out only when
+    the job carries ZORA, X2C or DKH, i.e. a 4d/5d/4f metal under a
+    relativistic relativity line. The metal basis is then a SARC-type set
+    (SARC-ZORA-TZVP, SARC-DKH-TZVP, ...), defined for heavy elements only;
+    on a light donor (C, N, O, H) ORCA stops with "There are no main basis
+    functions on atom number N", which a user's Ru complexes hit. The
+    donors then keep the job's main basis (e.g. ZORA-def2-SVP). A 3d-only
+    system is written without a Hamiltonian whatever relativity says, and
+    relativity=none writes def2 on a heavy metal; there the sphere gets
+    metal_basisset as CONTROL asks.
     """
     enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes','true','1','on')
 
@@ -619,7 +601,7 @@ def _apply_per_atom_newgto(geom_lines: List[str], found_metals: List[str],
         # ZORA/X2C/DKH (prevents SARC-ZORA-TZVP from being attached to
         # C/N/O/H). A 3d-only system is written without a Hamiltonian
         # whatever relativity says, its metal basis is metal_basisset, and its
-        # first sphere follows CONTROL. See is_relativistic_mode for details.
+        # first sphere follows CONTROL.
         first = set()
     else:
         first = (
@@ -651,7 +633,8 @@ def attach_metal_basis(geom_lines: List[str], found_metals: List[str],
 
     One place decides which atoms of a geometry get ``NewGTO
     "<metal_basisset>" end``: the metals, plus the first coordination
-    sphere when CONTROL asks for it (never in relativistic runs). The
+    sphere when CONTROL asks for it (never in a job that carries ZORA, X2C
+    or DKH, utils.first_sphere_takes_the_metal_basis). The
     classic writers (initial, frequency, redox inputs) and the Fukui
     single-points all call this, so a calculation and the Fukui indices
     describing it are on the same basis. ``source_path`` locates the run
