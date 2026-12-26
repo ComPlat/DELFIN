@@ -271,8 +271,6 @@
     "label": "",
     "options": [
      "Auto-detect / PATH",
-     "ORCA 6.1.1 [System]",
-     "ORCA 6.0.1 [System]",
      "ORCA (orca) [External, configured]"
     ],
     "placeholder": "",
@@ -2878,9 +2876,7 @@
     "display": "",
     "label": "",
     "options": [
-     "Auto-detect / PATH",
-     "ORCA 6.1.1 [System]",
-     "ORCA 6.0.1 [System]"
+     "Auto-detect / PATH"
     ],
     "placeholder": "",
     "section": "Runtime Backend",
