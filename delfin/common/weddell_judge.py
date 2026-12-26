@@ -171,10 +171,12 @@ def best_config() -> str:
     four-coordinate d8/d10 centre against its d-electron count
     (``WEDDELL2_DCOUNT_POLY``), methyl groups read from the SMILES graph
     (``WEDDELL_METHYL_BY_GRAPH``) and the readings a chemist makes before calling
-    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and two switches that leave every crystal
+    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and three switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
-    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
-    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the per-coordinate
+    COD crystal likelihood (``WEDDELL2_COD_LIKELIHOOD``, the shipped COD table), a score that orders
+    SORT FRAMES and the funnel after the hard verdict and changes no verdict.
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``
@@ -336,6 +338,8 @@ def compact_record(raw: Dict[str, Any], mode: str, symbols: Sequence[str] = (),
         "findings": findings,
         "isomers": _isomer_axis(raw.get("group_theoretic")),
     }
+    if "cod_coord_score" in raw:             # only with WEDDELL2_COD_LIKELIHOOD=1 (full_verdict)
+        out["cod_coord_score"] = raw["cod_coord_score"]
     if max_findings is not None and len(findings) > max_findings:
         out["findings"] = findings[:max(0, int(max_findings))]
         out["findings_not_shown"] = len(findings) - len(out["findings"])
@@ -608,7 +612,8 @@ _JUDGE_TREES = ("weddell", "manta", "fffree")
 _JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
                 "common/units.py", "common/weddell_judge.py", "common/logging.py",
                 "common/banners.py", "common/progress_display.py",
-                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py")
+                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py",
+                "crystaltables/cod_coord_build.py")
 #: The libraries whose version counts.
 _JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"

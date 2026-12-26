@@ -99,6 +99,27 @@ def _rel(p):
     return os.path.relpath(p, WEDDELL)
 
 
+#: The only large non-code files cleared to ship, each by its path under delfin/weddell AND its
+#: file sha256: a file of that name with other bytes is reported again, so a later swap cannot
+#: hide behind the name.  Every other file above LARGE_BLOB_BYTES is still reported.
+LARGE_BLOB_BYTES = 5 * 1024 * 1024
+LARGE_BLOB_ALLOW = {
+    # Approved by the maintainer on 2026-12-26: the COD coordinate table of cod_coord_likelihood,
+    # built from COD (CC0) by delfin.crystaltables.cod_coord_build; the lockbox ids ending in 0
+    # are excluded, and that was checked.  No CSD/CCDC data.
+    "calibration/cod_coord_q.tsv.gz": "1291879ebb13e31121d133b6a743d5f702d3ef9cf03182afe269dacabb92bd65",
+}
+
+
+def _file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def check_no_bundled_ccdc():
     """The REAL legal line: we may ship OUR wrapper code (it only RUNS with the user's own CCDC
     API licence), but we must bundle NO CCDC SOFTWARE or DATA.  Fail if a `ccdc` package is
@@ -114,9 +135,13 @@ def check_no_bundled_ccdc():
             low = f.lower()
             if low.endswith((".csdsql", ".sqlite", ".csd")) or low.startswith("grip_lib"):  # license-guard: allow
                 issues.append(f"CCDC/CSD data file: {os.path.relpath(os.path.join(root, f), WEDDELL)}")
-            elif os.path.getsize(os.path.join(root, f)) > 5 * 1024 * 1024 and not f.endswith(".py"):
-                issues.append(f"large non-code blob (verify not CCDC-derived): "
-                              f"{os.path.relpath(os.path.join(root, f), WEDDELL)}")
+            elif os.path.getsize(os.path.join(root, f)) > LARGE_BLOB_BYTES and not f.endswith(".py"):
+                rel = os.path.relpath(os.path.join(root, f), WEDDELL).replace(os.sep, "/")
+                pinned = LARGE_BLOB_ALLOW.get(rel)
+                if pinned is None:
+                    issues.append(f"large non-code blob (verify not CCDC-derived): {rel}")
+                elif _file_sha256(os.path.join(root, f)) != pinned:
+                    issues.append(f"allowlisted large blob changed (sha256 is not the cleared one): {rel}")
     return (not issues), issues
 
 

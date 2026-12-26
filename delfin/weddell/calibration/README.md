@@ -1,6 +1,6 @@
 # Weddell calibration tables
 
-Every file `_*.tsv`, `_*.json` and `_*.py` in this folder is a calibration
+Every file `_*.tsv`, `_*.json` and `_*.py` in this folder (and `cod_coord_q.tsv.gz`) is a calibration
 table that one of Weddell's detectors reads at import time. The tables
 shipped here are derived from the **Crystallography Open Database** (COD,
 <https://www.crystallography.net/cod/>, CC0): the complete set of COD entries
@@ -57,6 +57,7 @@ of the table a detector uses.
 | `_torsion_l1.tsv`, `_torsion_bands.tsv`, `_torsion_sigbands.tsv` | `torsion_band` (`DELFIN_EYE_TORSION_BAND=1`) | `torsion_band_tables.py` over the whole metal set, n >= 200 | pure-single reference length L1 per element pair; torsion deviation quantiles (p0.1 ... p99.9) per coarse bin and per local signature |
 | `_pyramid_env_ceilings.py` | `find_graph_geometry`, `full_verdict` | `pyramid_env_ceilings.py` over the whole metal set, n >= 100, floor 8 deg, p99.9 (method `lower`) | Walsh-angle ceiling per sp2 environment signature |
 | `_cshm_bands.json` | `metric_coord_shape` (the `core_coord` finding of `whole_system_anomaly`) | `cshm_bands.py`, 15 000 structures of the metal set drawn with seed 0 (measured 2026-05-21) | CShM p1 ... p99 per (CN, best-fit shape); flags a metal beyond the p99 of its shape. Not CSD-calibrated in the project either: the paper's judge read these values |
+| `cod_coord_q.tsv.gz` | `cod_coord_likelihood` (`WEDDELL2_COD_LIKELIHOOD=1`; a score for SORT FRAMES and the funnel, never a hard finding) | `python -m delfin.crystaltables.cod_coord_build` over the metal set without the COD ids ending in 0 (104 136 structures read), defaults (N >= 20 kept); the line `cod_coord_likelihood.P999` = 10.9905 from `cod_coord_threshold` on the same set (20 % of the formula families held out of the table it reads) | gzipped text (spec cod_coord_v1): per internal-coordinate key (ML, LML, MDX, B, A, T at several key levels) the surprise s = -ln q at every bin centre, in whole thousandths; 18 594 keys, 7 777 820 values, 5.54 MB; file sha256 `1291879ebb13e31121d133b6a743d5f702d3ef9cf03182afe269dacabb92bd65` |
 
 The three torsion band TSVs were first made by a shell pipeline of the
 development tree; `tools/calibration/torsion_band_tables.py` rebuilds them

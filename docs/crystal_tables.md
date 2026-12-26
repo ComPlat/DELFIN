@@ -211,6 +211,95 @@ readings (the table from `selection_table()`, the keys from the key child):
   Those two causes explain every system that differs (1 to 13 of 661 per tool
   set).
 
+## The per-coordinate crystal likelihood (WEDDELL2_COD_LIKELIHOOD)
+
+With `WEDDELL2_COD_LIKELIHOOD=1` WEDDELL scores every internal coordinate of
+a frame (metal-ligand bonds, angles at the metal, bonds, angles, torsions)
+against how often crystals show that value, and sums how far the frame lies
+beyond the line (the p99.9 of the crystals' worst coordinate). The score
+sorts SORT FRAMES and the funnel after the hard verdict; it never adds a hard
+finding. The two orders use it when the readings carry it, that is when the
+judge that read the frames ran with the switch (its configuration or the
+environment it inherited); the environment of the process that sorts plays no
+part. Off (the default), nothing is read, and a result's record of its tables
+lists neither the table nor its line (the line only when you override it).
+
+DELFIN ships the table built from COD (CC0) as
+`delfin/weddell/calibration/cod_coord_q.tsv.gz`: gzipped text with a
+`# source:` / `# generator:` / `# meta:` header and one row per key (key, N,
+the surprise s at every bin centre in whole thousandths). The first table
+found wins:
+
+1. the file named by `WEDDELL2_COD_COORD_TABLE` (`none` switches the table off:
+   the switch then judges nothing and changes no order);
+2. `weddell/cod_coord_q.tsv.gz`, else `weddell/cod_coord_q.npz`, in the
+   crystal-tables folder (`DELFIN_CRYSTAL_TABLES_DIR=none` switches only the
+   folder off);
+3. the same names in `WEDDELL_CALIBRATION_DIR`;
+4. the shipped COD table.
+
+The register (`delfin.crystaltables.resolve_cod_coord`) and the scorer use
+this one lookup, so a result records the table it really read: `folder:` or
+`env:` with the content checksum for a table of your own (npz or text),
+`shipped` only for the COD table in the package.
+
+What the scorer does with what it finds:
+
+- a coordinate whose key (at every level of its key hierarchy) is missing from
+  the table, or has fewer than `nmin_backoff` crystals, is **unjudged**: it
+  adds nothing to the score and is counted in `unjudged`; a table without
+  metal keys therefore judges only the organic coordinates;
+- a frame with a NaN or infinite coordinate is not judged (score `None`);
+- a file that cannot be read or lacks what the scorer needs (the grid of one
+  of the six coordinate types, `nmin_backoff`, arrays that match its keys)
+  gives one loud warning per process, and its failed load is remembered:
+  every frame stays unjudged (score `None`) until the file is replaced;
+- a table of another spec than `cod_coord_v1` stops the verdict with an error:
+  a wrong statistic is never read silently.
+
+Build a table from COD, or from a CSD export (several folders are pooled:
+extend; one CSD folder alone: replace; `--exclude` drops formula families).
+A name ending in `.tsv.gz` gives the text format; any other name an npz.
+s is stored as uint16 in steps of 1/1000 (about 1/20 000 of the line);
+`--float` keeps float32 (npz only). The reader takes all of these, and npz
+tables without a format field (float, written before the field existed):
+
+```bash
+python -m delfin.crystaltables.cod_coord_build COD_XYZ_DIR OUT_TABLE.tsv.gz --workers 16
+python -m delfin.crystaltables.cod_coord_build CSD_EXPORT_DIR COD_XYZ_DIR OUT_TABLE --source "CSD 2026.1"
+```
+
+A table built from CSD data is licensed data: keep it outside the repository.
+The builder never reads a file whose COD id (its leading digits) ends in 0:
+those are the held-back lockbox, left out with a count on stderr.
+
+The line is the embedded constant `cod_coord_likelihood.P999`. Its generator
+holds 20 % of the formula families out, builds the table from the rest and
+writes the p99.9 measured on the held-out crystals:
+
+```bash
+python -m delfin.weddell.tools.calibration.cod_coord_threshold COD_XYZ_DIR --tsv-out FILE
+```
+
+Install `FILE` as `embedded/cod_coord_likelihood.P999.tsv` (or point
+`DELFIN_TABLE_COD_COORD_LIKELIHOOD_P999` at it) next to a table built from the
+same corpus.
+
+What was used for the shipped table and its line (all COD, CC0):
+
+- the corpus: the curated clean COD metal set without every COD id ending in 0
+  (those are a held-back lockbox and never read), 105 691 files, 104 136
+  structures read (the others have no metal or more than 400 atoms);
+- the table: the whole corpus, 18 594 keys, 7 777 820 values, 5 537 750 bytes,
+  file sha256 `1291879ebb13e31121d133b6a743d5f702d3ef9cf03182afe269dacabb92bd65`;
+- the line, 10.9905: `cod_coord_threshold` with its defaults on the same corpus,
+  so the line is read on 21 190 crystals of 15 838 formula families that the
+  table it reads had never seen (22 crystals beyond it). The shipped table
+  holds those families too; the line is not read against it;
+- for the measurements of the switch, a further table and line were built the
+  same way with every formula family of the evaluation set left out of table
+  and calibration (line 10.9421); they are not shipped.
+
 ## Which tables a result used
 
 A result records its tables:

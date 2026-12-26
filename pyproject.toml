@@ -528,6 +528,7 @@ include = ["delfin*"]
     "tools/audit_allowlist.txt",
     "calibration/_*.tsv",
     "calibration/_*.json",
+    "calibration/cod_coord_q.tsv.gz",
     "calibration/CHECKSUMS",
     "calibration/README.md",
     "configs/*.env",

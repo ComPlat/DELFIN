@@ -12,8 +12,9 @@ uses s only beyond a threshold.  Here the SAME rows are averaged:
     max    the single most surprising coordinate, with its atoms
 
 A torsion whose inner angle is straighter than LINEAR_DEG has no defined value
-(the member reads rounding noise there, which changed F under a rotation in 1
-of 2000 COD dev crystals); such a torsion is left out and counted as
+(its dihedral is rounding noise, which changed F under a rotation in 1 of 2000
+COD dev crystals); the member leaves such a torsion out of its table and its
+rows alike and counts it (``score_frame_detail``), and F reports that count as
 ``ill_defined``.
 
 For a crystal coordinate s is Exp(1) distributed, so F is about 1 on a
@@ -86,14 +87,6 @@ def resolve_table(table: Any = None):
     return table
 
 
-def _fine_defined(row: Tuple, pts: np.ndarray) -> bool:
-    """False for a torsion row over a linear fragment (its value is not defined)."""
-    if row[0] != "T":
-        return True
-    a, b, c, d = row[1]
-    return max(_ccl._ang(pts, a, b, c), _ccl._ang(pts, b, c, d)) <= LINEAR_DEG
-
-
 def _fine_cannot(reason: str, unjudged: int = 0, ill_defined: int = 0) -> Dict[str, Any]:
     return {"judged": False, "reason": reason, "F": None, "F_met": None, "F_lig": None,
             "Z": None, "max": None, "n": 0, "unjudged": int(unjudged), "ill_defined": int(ill_defined),
@@ -116,9 +109,8 @@ def fine_score(symbols: Sequence[str], coords: Any, table: Any = None) -> Dict[s
         return _fine_cannot(no_table_reason())
     syms = [_fine_symbol(s) for s in symbols]
     pts = np.asarray(coords, float).reshape(-1, 3)
-    every_row, unjudged = _ccl.score_frame(tab, syms, pts)
-    rows = [r for r in every_row if _fine_defined(r, pts)]
-    ill = len(every_row) - len(rows)
+    rec = _ccl.score_frame_detail(tab, syms, pts)   # the member's stable reading
+    rows, unjudged, ill = rec["rows"], rec["unjudged"], rec["ill_defined"]
     if not rows:
         return _fine_cannot(NO_COORDINATE, unjudged, ill)
     by: Dict[str, List[float]] = {c: [] for c in CHANNELS}

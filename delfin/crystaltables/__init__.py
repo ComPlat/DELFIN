@@ -268,6 +268,14 @@ SLOTS: List[TableSlot] = [
     TableSlot("weddell", "+DELFIN_FRAGMENT_LIB", "DELFIN_FRAGMENT_LIB", None,
               "geometry_reference.py:32 — names the fragment library explicitly",
               kind="file", merge_key="fragment", generator=None),
+    # --- the COD internal-coordinate statistic of the WEDDELL2 likelihood (spec cod_coord_v1):
+    #     shipped as gzipped text (COD, CC0); built from COD or from a CSD export ---
+    TableSlot("weddell", "cod_coord_q.tsv.gz", "WEDDELL2_COD_COORD_TABLE",
+              os.path.join(_WEDDELL_SHIPPED, "cod_coord_q.tsv.gz"),
+              "per-coordinate surprise s of ML/LML/MDX/B/A/T (cod_coord_likelihood, switch WEDDELL2_COD_LIKELIHOOD)",
+              kind="file", merge_key="type|level|key",
+              generator={"cod": "python -m delfin.crystaltables.cod_coord_build COD_DIR OUT_TABLE.tsv.gz",
+                         "csd": "python -m delfin.crystaltables.cod_coord_build CSD_EXPORT_DIR [COD_DIR] OUT_TABLE"}),
 ]
 
 AREAS = ("manta", "weddell", "ranking")
@@ -403,6 +411,8 @@ def resolve_table(slot: TableSlot, environ: Optional[MutableMapping[str, str]] =
     keeps its built-in rule).
     """
     env = os.environ if environ is None else environ
+    if slot.area == "weddell" and slot.name == COD_COORD_SLOT:
+        return resolve_cod_coord(env)
     mine = folder_file(slot, root_dir(env))
     if slot.env is None:
         # a weddell calibration file: no variable of its own names it. The
@@ -429,6 +439,82 @@ def resolve_table(slot: TableSlot, environ: Optional[MutableMapping[str, str]] =
     if slot.shipped and os.path.isfile(slot.shipped):
         return {"path": slot.shipped, "source": "shipped"}
     return {"path": None, "source": "none"}
+
+
+#: The COD coordinate table of WEDDELL2_COD_LIKELIHOOD: one resolver for the detector that reads it
+#: and for this register's record of it, so the record always names the table actually read.
+COD_COORD_SLOT = "cod_coord_q.tsv.gz"
+#: The names a folder may hold, first hit wins: the text table, then a licence holder's npz.
+COD_COORD_NAMES = (COD_COORD_SLOT, "cod_coord_q.npz")  # license-guard: allow -- a user folder's file name, never shipped
+COD_COORD_SWITCH = "WEDDELL2_COD_LIKELIHOOD"
+#: The table and the line the likelihood reads.  Switch off, the table is never read and never recorded
+#: (a file of yours in the folder included); the line, an embedded constant, only when overridden.
+COD_COORD_RELS = ("weddell/" + COD_COORD_SLOT, "embedded/cod_coord_likelihood.P999.tsv")
+
+
+def cod_coord_switch_on(environ: Optional[MutableMapping[str, str]] = None) -> bool:
+    """Whether the environment turns the COD coordinate likelihood on."""
+    env = os.environ if environ is None else environ
+    return (env.get(COD_COORD_SWITCH) or "0").strip() == "1"
+
+
+def resolve_cod_coord(environ: Optional[MutableMapping[str, str]] = None) -> Dict[str, Optional[str]]:
+    """``{path, source}`` of the COD coordinate table, first hit wins: the variable
+    WEDDELL2_COD_COORD_TABLE (``none``/``off``: no table, source ``none``); the crystal-tables
+    folder, its weddell/ area then its root (``folder``); WEDDELL_CALIBRATION_DIR when it is not
+    the folder's weddell/ (``env``); the shipped COD table (``shipped``)."""
+    env = os.environ if environ is None else environ
+    slot = next(s for s in SLOTS if s.name == COD_COORD_SLOT)
+    root = root_dir(env)
+    in_folder = None
+    if root:
+        for d in (os.path.join(root, slot.area), root):
+            for name in COD_COORD_NAMES:
+                p = os.path.join(d, name)
+                if os.path.isfile(p):
+                    in_folder = in_folder or p
+    val = slot_env_value(slot, env)
+    if val:
+        if val.lower() in _OFF:
+            return {"path": None, "source": "none"}
+        same = bool(in_folder) and _ct_abspath(val) == _ct_abspath(str(in_folder))
+        return {"path": val, "source": "folder" if same else "env"}
+    if in_folder:
+        return {"path": in_folder, "source": "folder"}
+    wdir = (env.get(WEDDELL_DIR_ENV) or "").strip()
+    if wdir:
+        for name in COD_COORD_NAMES:
+            p = os.path.join(wdir, name)
+            if os.path.isfile(p):
+                return {"path": p, "source": "env"}
+    if slot.shipped and os.path.isfile(slot.shipped):
+        return {"path": slot.shipped, "source": "shipped"}
+    return {"path": None, "source": "none"}
+
+
+def cod_coord_source(path: str) -> Optional[str]:
+    """The ``source`` a COD coordinate table records (text header or npz meta), or None."""
+    try:
+        import gzip
+        import zipfile
+        with open(path, "rb") as fh:
+            magic = fh.read(4)
+        if magic[:2] == b"\x1f\x8b":
+            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                for _ in range(8):
+                    ln = fh.readline()
+                    if ln.startswith("# source:"):
+                        return ln[len("# source:"):].strip() or None
+            return None
+        if magic == b"PK\x03\x04":
+            with zipfile.ZipFile(path) as zf, zf.open("meta.npy") as fh:
+                import numpy as np
+                meta = json.loads(str(np.lib.format.read_array(fh, allow_pickle=False)))
+            src = meta.get("source")
+            return str(src) if src else None
+    except Exception:                                   # noqa: BLE001 - an unreadable file names no source
+        return None
+    return None
 
 
 def resolve_weddell(environ: Optional[MutableMapping[str, str]] = None) -> Dict[str, Optional[str]]:
@@ -545,10 +631,13 @@ def tables_status(environ: Optional[MutableMapping[str, str]] = None,
     tabs: Dict[str, Dict[str, object]] = {}
     for slot in all_slots():
         r = resolve_table(slot, env)
+        first = _env_first(slot.rel) if slot.area == "embedded" else None
+        if slot.rel in COD_COORD_RELS and not cod_coord_switch_on(env) and (
+                slot.area != "embedded" or (r["source"] in ("shipped", "none") and not (first and first in env))):
+            continue                     # off: the table is never read; the line has an entry only when overridden
         rec: Dict[str, object] = dict(r, env=slot.env, what=slot.what)
         p = r["path"]
         plus = slot.name.startswith("+")
-        first = _env_first(slot.rel) if slot.area == "embedded" else None
         if first and first in env:
             # an explicit variable beats this slot's file (the reader takes it first)
             rec.update(source="env-var", path=None, value=env[first], env=first)
@@ -560,7 +649,8 @@ def tables_status(environ: Optional[MutableMapping[str, str]] = None,
             rec["size"], rec["mtime_ns"] = st.st_size, st.st_mtime_ns
             rec["marker"] = head_marker(p)
         elif p and os.path.isfile(p):
-            rec["marker"] = table_marker(p)
+            rec["marker"] = (cod_coord_source(p) if slot.name == COD_COORD_SLOT and slot.area == "weddell"
+                             else table_marker(p))
             if checksums:
                 rec["content_sha256"] = table_content_sha256(p)
             if slot.area == "embedded":

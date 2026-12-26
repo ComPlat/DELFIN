@@ -46,6 +46,7 @@ EMBEDDED_MODULES = (
     'delfin.weddell.detectors.metric_ring_conformation',
     'delfin.weddell.detectors.metric_two_coord_angle',
     'delfin.weddell.detectors.ring_piercing',
+    'delfin.weddell.detectors.cod_coord_likelihood',
     'delfin.manta._mirror_enum',
     'delfin.manta.pre_uff_snap',
 )
@@ -60,6 +61,7 @@ EMBEDDED_SLOTS = (
     ('angle_tol_deg', 'COD'),
     ('aromatic_bond_targets', 'COD'),
     ('beta_band', 'COD'),
+    ('cod_coord_likelihood.P999', 'COD'),
     ('cod_p50', 'COD'),
     ('conjugated_torsion._CONJ_AXIS_MAX', 'CSD-legacy'),
     ('conjugated_torsion._CONJ_CUT', 'CSD-legacy'),
