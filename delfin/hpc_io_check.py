@@ -252,8 +252,14 @@ def _dest_is_node_local(cmd: str) -> bool:
         return False
     dest = tokens[-1].strip("'\"")
     if dest.startswith("$"):
-        var = re.match(r"\$\{?(\w+)\}?", dest).group(1)
-        return var.upper() in ("TMPDIR", "TMP", "SCRATCH")
+        # A node-local variable names a node-local destination. The match is
+        # a prefix one on purpose -- "$TMPDIR"/ must read as TMPDIR. A
+        # command substitution like $(mktemp -d) (whose first token here is
+        # "$(mktemp") names no variable: the match finds none, and that
+        # answers False -- not a declared stage-in, decided by the source-
+        # side rules like any opaque destination. It never crashes the check.
+        var = re.match(r"\$\{?(\w+)", dest)
+        return bool(var) and var.group(1).upper() in ("TMPDIR", "TMP", "SCRATCH")
     if not dest.startswith("/"):
         return False
     return bool(re.match(r"^/(tmp|scratch|dev/shm)(/.*)?$", dest))

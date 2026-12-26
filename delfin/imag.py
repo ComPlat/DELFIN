@@ -93,7 +93,7 @@ ENERGY_IMPROVEMENT_TOL = 1e-5
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
-_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?OPT|[CZ]OPT)$", re.IGNORECASE)
+_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?(?:OPT|OPTTS)|[CZ]OPT)$", re.IGNORECASE)
 _FREQ_TOKEN = re.compile(r"^(?:NUM|AN)?FREQ$", re.IGNORECASE)
 _BASE_RE = re.compile(r'(?im)^\s*%base\s+"?([^"\s]+)"?\s*$')
 _MOINP_RE = re.compile(r'(?im)^\s*%moinp\s+"?([^"\s]+)"?\s*$')
