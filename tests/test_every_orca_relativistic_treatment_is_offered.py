@@ -180,8 +180,20 @@ def test_a_basis_the_person_set_is_kept_and_named_in_a_warning(tmp_path, caplog)
     _validated, error = _validate(relativity="X2C", main_basisset_rel="ZORA-def2-TZVP")
     assert error == ""
     assert ("main_basisset_rel=ZORA-def2-TZVP is contracted for ZORA, the job runs X2C: "
-            "absolute energies shift by Eh, relative ones are not guaranteed. "
-            "relativity_basis=auto matches bases you did not set; this one you set.") in caplog.text
+            "absolute energies shift by Eh, relative ones are not guaranteed. It is kept "
+            "because CONTROL sets it (relativity_basis=auto replaces only the template's "
+            "ZORA bases); the X2C basis is x2c-SVPall.") in caplog.text
+
+
+def test_as_given_says_that_it_kept_the_template_bases(caplog):
+    # user decision 9: the warning names the key that kept them, not "you set this"
+    _validated, error = _validate(relativity="X2C", relativity_basis="as_given")
+    assert error == ""
+    assert ("metal_basisset_rel=SARC-ZORA-TZVP is contracted for ZORA, the job runs X2C: "
+            "absolute energies shift by Eh, relative ones are not guaranteed. It is kept "
+            "because relativity_basis=as_given; relativity_basis=auto would write "
+            "x2c-TZVPall.") in caplog.text
+    assert "because CONTROL sets it" not in caplog.text
 
 
 def test_as_given_keeps_the_template_bases_under_x2c(tmp_path):
@@ -206,9 +218,23 @@ def test_zora_and_iora_write_the_rel_keys_exactly_as_given():
 
 
 def test_the_run_says_which_bases_followed_the_hamiltonian():
+    # user decision 9: name the replacement as such, and the way to keep the ZORA bases
     assert rt.matched_bases_note(_config("X2C")) == (
-        "relativity=X2C: bases not set in CONTROL follow X2C: main x2c-SVPall, metal "
-        "x2c-TZVPall, aux x2c/J (set relativity_basis=as_given to keep the ZORA bases)")
+        "relativity=X2C: template ZORA bases replaced by X2C bases (main x2c-SVPall, metal "
+        "x2c-TZVPall, aux x2c/J); to keep them set relativity_basis=as_given")
+    assert rt.matched_bases_note(_config("DKH1")) == (
+        "relativity=DKH1: template ZORA bases replaced by DKH bases (main DKH-def2-SVP, "
+        "metal SARC-DKH-TZVP); to keep them set relativity_basis=as_given")
+
+
+def test_the_replacement_is_logged_as_a_warning(tmp_path, caplog):
+    import logging
+
+    utils._RELATIVITY_NOTES_LOGGED.clear()
+    with caplog.at_level(logging.WARNING):
+        _classic_opt(tmp_path, "Ru", _config("X2C"))
+    assert any(r.levelno == logging.WARNING and "template ZORA bases replaced by X2C bases"
+               in r.getMessage() for r in caplog.records)
 
 
 def test_a_per_job_hamiltonian_override_takes_the_bases_of_its_family():
@@ -294,8 +320,11 @@ def test_amfi_and_a_second_operator_are_refused():
     _validated, error = _validate(soc_operator="AMFI")
     assert "soc_operator=AMFI was removed from ORCA (it stops); use RI-SOMF(1X)." in error
     _validated, error = _validate(soc_operator="VEFF-SOC", phosp_keywords="RI-SOMF(1X)")
+    # ORCA does not stop on two: it uses one of them without a word (review probe P5)
     assert ("soc_operator=VEFF-SOC and phosp_keywords=RI-SOMF(1X) both name a spin-orbit "
-            "operator; ORCA stops on two. Keep soc_operator.") in error
+            "operator; ORCA then uses only one of them and says nothing about the other. "
+            "Keep soc_operator and remove RI-SOMF(1X) from phosp_keywords.") in error
+    assert "stops on two" not in error
 
 
 def test_an_operator_without_a_spin_orbit_job_is_said(caplog):
@@ -325,12 +354,30 @@ def test_spin_orbit_coupling_with_an_ecp_atom_is_refused_early():
     assert _findings("Pt", _config("ZORA", ESD_modul="yes", ISCs="S1>T1")) == ([], [])
 
 
-def test_spin_orbit_coupling_on_an_organic_iodide_is_refused_too():
+def test_spin_orbit_coupling_on_an_organic_iodide_is_refused_with_a_route_that_works():
+    # user decision 10: a metal-free molecule runs relativity=none whatever CONTROL says
+    # (an explicit Hamiltonian for it comes with PR 3), so the message names the route
+    # that works today -- an all-electron main basis -- and that route clears the refusal
     elements, metals = ["C", "H", "I"], []
     errors, _ = rt.system_findings(elements, metals, _config("none", TDDFT_SOC="true"))
-    assert len(errors) == 1 and "TDDFT_SOC=true needs spin-orbit integrals" in errors[0]
-    assert "(def2 main basis on I)" in errors[0]
+    assert errors == [
+        "TDDFT_SOC=true needs spin-orbit integrals, which ORCA does not have for ECPs; it "
+        "would stop (or, with forceecp, drop the spin-orbit coupling of I). I carry an ECP "
+        "(def2 main basis on I). Give I an all-electron basis: main_basisset=x2c-SVPall "
+        "(H-Rn) is the route today; relativity applies only to systems with a 4d/5d/4f/5f "
+        "metal."]
+    assert "Choose relativity" not in errors[0]
+    followed = _config("none", TDDFT_SOC="true", main_basisset="x2c-SVPall")
+    assert rt.system_findings(elements, metals, followed) == ([], [])
     assert rt.system_findings(elements, metals, _config("none")) == ([], [])
+
+
+def test_spin_orbit_coupling_with_ecp_on_a_metal_and_an_iodide_names_x2c():
+    config = _config("none", ESD_modul="yes", ISCs="S1>T1", emission_rates="")
+    errors, _ = rt.system_findings(["Pt", "Cl", "I"], ["Pt"], config)
+    assert len(errors) == 1
+    assert errors[0].endswith("Set relativity=X2C: x2c-SVPall and x2c-TZVPall cover Pt, I "
+                              "all-electron."), errors[0]
 
 
 def test_phosphorescence_without_dosoc_needs_no_spin_orbit_integrals():
@@ -344,9 +391,32 @@ def test_a_heavy_main_group_atom_without_a_basis_is_refused():
     errors, _ = _findings("RuI", _config("ZORA"))
     assert errors == [
         "ZORA: I has no basis: ZORA-def2-SVP does not cover I, and no per-atom basis covers it. "
-        "Bases of the ZORA family that do: SARC-ZORA-TZVP, SARC-ZORA-TZVPP (Rb-Lr)."]
+        "Bases of the ZORA family that do: SARC-ZORA-TZVP, SARC-ZORA-TZVPP (Rb-Lr except "
+        "Fr and Ra)."]
     # x2c-SVPall covers H-Rn
     assert _findings("RuI", _config("X2C")) == ([], [])
+
+
+def test_sarc_has_no_basis_for_francium_and_radium():
+    # orca_exportbasis -b SARC-ZORA-TZVP: Rb-Lr without Fr (87) and Ra (88)
+    for basis in ("SARC-ZORA-TZVP", "SARC-DKH-TZVP", "SARC-ZORA-TZVPP", "SARC-DKH-TZVPP"):
+        assert [rt.basis_covers(basis, z) for z in (36, 37, 86, 87, 88, 89, 103, 104)] == [
+            False, True, True, False, False, True, True, False], basis
+    assert rt.basis_covers("SARC-ZORA-SVP", 79) and not rt.basis_covers("SARC-ZORA-SVP", 87)
+
+
+def test_relativity_none_with_an_actinide_is_a_warning_at_validation_and_start(caplog):
+    # earlier decision "actinides: warn and continue": def2 has neither a basis nor an
+    # ECP for U, so the run keeps the ZORA-contracted bases without a Hamiltonian
+    text = ("relativity=none with U: ORCA 6.1.1 has no def2 basis or def2-ECP for it, so "
+            "DELFIN keeps the relativistic bases (ZORA-def2-SVP, SARC-ZORA-TZVP on U) and the "
+            "run is NOT relativistic. Set relativity=ZORA or DKH for a relativistic run.")
+    errors, warnings = _findings("U", _config("none"))
+    assert errors == [] and warnings == [text]
+    _validated, error = _validate(relativity="none", SMILES="F[U](F)(F)(F)(F)F")
+    assert error == ""
+    assert f"CONTROL validation: {text}" in caplog.text
+    assert _findings("Pt", _config("none")) == ([], [])
 
 
 def test_an_actinide_under_x2c_is_refused_because_no_x2c_basis_exists():
@@ -375,7 +445,10 @@ def test_every_template_system_passes_the_start_check_under_zora_dkh_and_none():
         for relativity in ("ZORA", "none", "DKH"):
             if system == "RuI" and relativity != "none":
                 continue
-            assert _findings(system, _config(relativity)) == ([], []), (system, relativity)
+            errors, warnings = _findings(system, _config(relativity))
+            assert errors == [], (system, relativity)
+            # the one warning: an actinide under relativity=none
+            assert len(warnings) == (system == "U" and relativity == "none"), (system, warnings)
 
 
 def test_the_run_checks_the_system_before_it_writes_any_input():
@@ -417,6 +490,52 @@ def test_the_relspin_adapter_refuses_what_orca_does_not_run_as_asked():
     errors, _ = validate_method(job="rel_sp", functional="PBE0", hamiltonian="X2C",
                                 basis="x2c-SVPall", rel_options={"onecenter": True})
     assert any("onecenter true with X2C" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("hamiltonian, options, text", [
+    ("DKH2", {"order": 4},
+     "rel: order 4: ORCA implements DKH to second order only and stops "
+     "('DKH with Order>2 is not available')."),
+    ("DKH", {"order": 3},
+     "rel: order 3: ORCA implements DKH to second order only and stops "
+     "('DKH with Order>2 is not available')."),
+    ("ZORA", {"order": 2},
+     "rel: order sets the order of the DKH transformation; with ZORA it means nothing. "
+     "Use hamiltonian DKH2 or drop order."),
+])
+def test_the_relspin_adapter_refuses_a_dkh_order_orca_does_not_run(hamiltonian, options, text):
+    from delfin.tools.adapters.orca_relspin_opi import validate_method
+
+    errors, _ = validate_method(job="rel_sp", functional="PBE0", hamiltonian=hamiltonian,
+                                basis="DKH-def2-SVP" if "DKH" in hamiltonian
+                                else "ZORA-def2-SVP", rel_options=options)
+    assert text in errors, errors
+    ok, _ = validate_method(job="rel_sp", functional="PBE0", hamiltonian="DKH2",
+                            basis="DKH-def2-SVP", rel_options={"order": 2})
+    assert not any("order" in e for e in ok), ok
+
+
+def test_soc_tddft_on_an_open_shell_is_refused_before_orca_stops_on_it(tmp_path):
+    # probe E17: "Spin-orbit coupling only implemented for RHF reference", 0 s
+    from delfin.tools.adapters.orca_relspin_opi import (build_soc_tddft_input,
+                                                        validate_relspin)
+
+    text = ("soc_tddft: spin-orbit coupling in TDDFT needs a closed-shell (RKS) reference; "
+            "ORCA stops on UKS ('Spin-orbit coupling only implemented for RHF reference').")
+    errors, _ = validate_relspin(job="soc_tddft", functional="BP86", basis="ZORA-def2-SVP",
+                                 hamiltonian="ZORA", elements=["H", "I"], charge=1, mult=2,
+                                 nroots=3)
+    assert text in errors, errors
+    errors, _ = validate_relspin(job="soc_tddft", functional="BP86", basis="ZORA-def2-SVP",
+                                 hamiltonian="ZORA", elements=["H", "I"], charge=0, mult=1,
+                                 nroots=3)
+    assert not any("closed-shell" in e for e in errors), errors
+    with pytest.raises(ValueError, match=r"needs a closed-shell \(RKS\) reference"):
+        build_soc_tddft_input(tmp_path, functional="BP86", basis="ZORA-def2-SVP",
+                              hamiltonian="ZORA", nroots=3, elements=["H", "I"],
+                              coordinates=[[0, 0, 0], [0, 0, 1.609]], charge=0, mult=1,
+                              extra_keywords=["UKS"], maxcore=1000, ncores=1,
+                              base_name="soc_uks")
 
 
 def test_the_relspin_adapter_x2c_input_runs_x2c(tmp_path):

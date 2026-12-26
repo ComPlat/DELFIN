@@ -2212,11 +2212,13 @@ def main(argv: list[str] | None = None) -> int:
         # atoms, spin-orbit coupling with an ECP atom): refused before any
         # input is written (delfin.common.relativity_table.system_findings).
         from delfin.common import relativity_table
-        from .utils import elements_of_geometry_file
+        from .utils import _log_note_once, elements_of_geometry_file
         rel_errors, rel_warnings = relativity_table.system_findings(
             elements_of_geometry_file(input_file), metals, config)
         for warning in rel_warnings:
-            logger.warning(warning)
+            # once per process: the writers log the same words (an actinide
+            # under relativity=none) when they resolve the bases
+            _log_note_once(warning)
         if rel_errors:
             for error in rel_errors:
                 logger.error(error)

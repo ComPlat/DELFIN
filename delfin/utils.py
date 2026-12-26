@@ -523,10 +523,8 @@ def relativity_basis_note(found_metals: List[str], config: Dict[str, Any]) -> Op
                     f"give its ECP explicitly if it needs one")
         return (f"relativity=none with a heavy metal ({heavy}): DELFIN writes {main}, "
                 f"{metal} with the def2-ECP on {heavy} and {aux}, {tail}")
-    missing = ", ".join(m for m in _heavy_metals(found_metals) if not _has_def2_ecp(m))
-    return (f"relativity=none with {missing}: ORCA has no def2-ECP for it, so DELFIN keeps "
-            f"the relativistic bases and the run is NOT relativistic (set relativity=ZORA, "
-            f"X2C or DKH)")
+    # an actinide: the same words as the validator's and the start check's warning
+    return relativity_table.none_without_def2_note(found_metals, config)
 
 
 def _log_relativity_note(found_metals: List[str], config: Dict[str, Any]) -> None:

@@ -176,7 +176,7 @@ def test_an_actinide_has_no_def2_and_keeps_its_bases_with_a_warning(caplog):
         got = utils.resolve_level_of_theory(["U"], _config(relativity="none"))
     assert got == ("ZORA-def2-SVP", "SARC-ZORA-TZVP", "", "SARC/J")
     notes = [r.getMessage() for r in caplog.records]
-    assert any("no def2-ECP" in n and "NOT relativistic" in n for n in notes), notes
+    assert any("no def2 basis or def2-ECP" in n and "NOT relativistic" in n for n in notes), notes
 
 
 def _delfin_report(tmp_path: Path, config) -> str:

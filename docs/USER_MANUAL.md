@@ -639,10 +639,12 @@ scalar-relativistic Hamiltonian of ORCA 6.1.1:
 | `none` | def2 bases with the small-core def2-ECP on Rb-Rn (the ECP carries the scalar-relativistic effects of the core); no spin-orbit coupling is possible | def2-SVP, def2-TZVP + def2-ECP, def2/J |
 
 Under DKH and X2C a `main_basisset_rel`, `metal_basisset_rel` or `aux_jk_rel`
-that is empty or holds the template value follows the Hamiltonian as listed;
-a value you set is written as given, with a warning when it was contracted for
-another Hamiltonian (absolute energies shift by several Eh). The run log names
-the bases that followed. `relativity_basis=as_given` turns this off. ZORA and
+that is empty or holds the template value follows the Hamiltonian as listed,
+and the run log warns "template ZORA bases replaced by X2C bases (...); to keep
+them set relativity_basis=as_given". A value you set is written as given, with
+a warning when it was contracted for another Hamiltonian (absolute energies
+shift by several Eh); with `relativity_basis=as_given` the template's ZORA bases
+are kept and the same warning names the basis of the job's family. ZORA and
 IORA inputs are the same as before.
 
 Refused before any input is written, each with its reason: values ORCA 6.1.1
@@ -653,8 +655,15 @@ Hamiltonian, `def2/J` as `aux_jk_rel` with all-electron heavy atoms (about
 Hamiltonian's family (an iodide or stannane next to a 4d metal under ZORA or
 DKH, an actinide under X2C), and spin-orbit coupling (`TDDFT_SOC=true`, ESD
 ISC, phosphorescence with `ESD_PHOSP_DOSOC=true`) while any atom carries an
-ECP: ORCA has no spin-orbit integrals for ECPs. Choose ZORA, DKH or X2C so
-every atom is all-electron.
+ECP: ORCA has no spin-orbit integrals for ECPs. For a heavy metal, choose ZORA,
+DKH or X2C so every atom is all-electron. A metal-free molecule (an organic
+iodide) runs without a Hamiltonian whatever `relativity` says, so the route
+there is an all-electron main basis such as `main_basisset=x2c-SVPall` (H-Rn).
+
+`relativity=none` with an actinide is a warning, not a refusal: def2 has
+neither a basis nor an ECP for it, so the run keeps the ZORA-contracted bases
+without a Hamiltonian and is not relativistic. Set `relativity=ZORA` or `DKH`
+for a relativistic run (X2C has no actinide basis).
 
 ORCA uses the one-centre approximation automatically for ZORA, IORA and DKH
 gradients and Hessians (OPT, FREQ), not for single points; on [PdCl4]2- the two

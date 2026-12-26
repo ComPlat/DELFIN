@@ -288,6 +288,10 @@ def validate_relspin(
             "SOC-TDDFT needs nroots >= 1; got 0. Refusing an empty "
             "excited-state list rather than silently running a ground state."
         )
+    if job == "soc_tddft":
+        reference_error = _soc_reference_error(mult, ())
+        if reference_error:
+            errors.append(reference_error)
     rel = _relativity_requested((hamiltonian,) if hamiltonian else ())
     if rel:
         basis_error = _basis_check_error(
@@ -318,6 +322,20 @@ def _rel_option_errors(hamiltonian: str, rel_options: Optional[Mapping[str, Any]
                if keyword else "without the keyword changes ZORA's model potential to the "
                "nuclear term only")
             + "; set the Hamiltonian with the hamiltonian keyword instead.")
+    if "order" in options:
+        # ORCA implements DKH to second order only and stops on more ("DKH with
+        # Order>2 is not available", review probe P4); order means nothing for
+        # another Hamiltonian
+        order = str(options["order"]).strip()
+        if not keyword.startswith("DKH"):
+            errors.append(
+                f"rel: order sets the order of the DKH transformation; with "
+                f"{keyword or 'no Hamiltonian'} it means nothing. Use hamiltonian DKH2 or "
+                f"drop order.")
+        elif not order.isdigit() or int(order) > 2:
+            errors.append(
+                f"rel: order {order}: ORCA implements DKH to second order only and stops "
+                f"('DKH with Order>2 is not available').")
     hamiltonian_entry = next((h for h in relativity_table.HAMILTONIANS.values()
                               if h.keyword == keyword), None)
     one_center = str(options.get("onecenter", "")).strip().lower()
@@ -327,6 +345,17 @@ def _rel_option_errors(hamiltonian: str, rel_options: Optional[Mapping[str, Any]
             f"rel: onecenter true with {keyword}: ORCA 6.1.1 stops in the property integrals "
             f"(unitary-matrix response is not implemented with the one-centre approximation).")
     return errors
+
+
+def _soc_reference_error(mult: int, extra_keywords: Sequence[str]) -> Optional[str]:
+    """R11: SOC-TDDFT on an open-shell or unrestricted reference, which ORCA 6.1.1
+    stops on at once ("Spin-orbit coupling only implemented for RHF reference",
+    probe E17); None for a closed-shell RKS reference."""
+    unrestricted = any(str(kw).strip().upper() in ("UKS", "UHF") for kw in extra_keywords or ())
+    if mult == 1 and not unrestricted:
+        return None
+    return ("soc_tddft: spin-orbit coupling in TDDFT needs a closed-shell (RKS) reference; "
+            "ORCA stops on UKS ('Spin-orbit coupling only implemented for RHF reference').")
 
 
 def _relativity_requested(keywords: Sequence[str]) -> Optional[str]:
@@ -763,6 +792,9 @@ def build_soc_tddft_input(
             f"SOC-TDDFT needs nroots >= 1; got {nroots}.  Refusing an empty "
             "excited-state list rather than silently running a ground state."
         )
+    reference_error = _soc_reference_error(mult, extra_keywords or ())
+    if reference_error:
+        raise ValueError(reference_error)
     re = _check_mult_triplet(
         charge=charge, mult=mult, elements=elements)
     if re:

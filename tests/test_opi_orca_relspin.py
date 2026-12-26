@@ -235,12 +235,13 @@ class TestBuildRelSpInput:
         path = build_rel_sp_input(
             tmp_path, functional="B3LYP", hamiltonian="DKH2", basis="DKH-def2-TZVP",
             elements=ELS, coordinates=XYZ, charge=0, mult=1,
-            rel_options={"picturechange": 2, "order": 4},
+            rel_options={"picturechange": 2, "order": 2},
             maxcore=1000, ncores=1, base_name="dkh_pc",
         )
         text = _read_inp(path)
         assert "picturechange 2" in text
-        assert "order 4" in text
+        # ORCA implements DKH to second order only; order 4 stops it (review probe P4)
+        assert "order 2" in text
 
     def test_nonrel_basis_raises(self, tmp_path):
         with pytest.raises(ValueError, match="def2-TZVP"):
@@ -521,7 +522,8 @@ class TestRealRunFindings:
         _needs_opi()
         path = build_soc_tddft_input(
             tmp_path, basis="def2-TZVP", functional="PBE", nroots=5,
-            elements=ZFS_ELS, coordinates=XYZ, charge=0, mult=2,
+            # a closed shell: ORCA stops on SOC-TDDFT from an open shell (probe E17)
+            elements=ELS, coordinates=XYZ, charge=0, mult=1,
             maxcore=1000, ncores=1, base_name="sc",
         )
         assert "!pbe" in _read_inp(path).lower()
@@ -532,7 +534,7 @@ class TestRealRunFindings:
         # TDDFT" -- TDDFT is selected by the %tddft block only.
         path = build_soc_tddft_input(
             tmp_path, basis="def2-TZVP", functional="PBE", nroots=5,
-            elements=ZFS_ELS, coordinates=XYZ, charge=0, mult=2,
+            elements=ELS, coordinates=XYZ, charge=0, mult=1,
             maxcore=1000, ncores=1, base_name="sc",
         )
         lines = [

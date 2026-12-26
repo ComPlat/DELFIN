@@ -221,9 +221,10 @@ def matched_bases_note(config: Mapping[str, Any]) -> Optional[str]:
         return None
     label = {"main_basisset_rel": "main", "metal_basisset_rel": "metal", "aux_jk_rel": "aux"}
     names = ", ".join(f"{label[key]} {value}" for key, value in changed)
-    return (f"relativity={hamiltonian.value}: bases not set in CONTROL follow "
-            f"{hamiltonian.value}: {names} (set relativity_basis=as_given to keep the "
-            f"ZORA bases)")
+    # user decision 9 (2026-12-26): say that the template's bases were replaced
+    return (f"relativity={hamiltonian.value}: template ZORA bases replaced by "
+            f"{hamiltonian.family} bases ({names}); to keep them set "
+            f"relativity_basis=as_given")
 
 
 def basis_family(name: Any) -> Optional[str]:
@@ -248,13 +249,13 @@ def basis_family(name: Any) -> Optional[str]:
 
 _H_KR = (1, 36)
 _H_RN = (1, 86)
-_RB_LR = (37, 103)
 #: basis-name prefix (upper case) -> covered Z ranges. Read from
 #: orca_exportbasis; a name not listed is not judged.
 _COVERAGE: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...] = (
     ("SARC2-", ((57, 71),)),                      # SARC2-ZORA/DKH-QZV(P): La-Lu
     ("SARC-ZORA-SVP", ((72, 80),)), ("SARC-DKH-SVP", ((72, 80),)),   # Hf-Hg
-    ("SARC-", (_RB_LR,)),                         # SARC-ZORA/DKH-TZVP(P): Rb-Lr
+    # SARC-ZORA/DKH-TZVP(P): Rb-Lr without Fr and Ra (orca_exportbasis, review)
+    ("SARC-", ((37, 86), (89, 103))),
     ("ZORA-DEF2-", (_H_KR,)), ("DKH-DEF2-", (_H_KR,)),
     ("MA-ZORA-DEF2-", (_H_KR,)), ("MA-DKH-DEF2-", (_H_KR,)),
     ("ZORA-", (_H_KR,)), ("DKH-", (_H_KR,)),      # old-ZORA-SVP etc.
@@ -396,12 +397,26 @@ def control_findings(config: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
         errors.append("phosp_keywords: AMFI was removed from ORCA (it stops); use "
                       "soc_operator=RI-SOMF(1X).")
     if soc_keyword(config) and soc_free:
-        errors.append(f"soc_operator={soc_keyword(config)} and phosp_keywords={' '.join(soc_free)} "
-                      f"both name a spin-orbit operator; ORCA stops on two. Keep soc_operator.")
+        # ORCA does not stop on two operators: it runs one of them without a word
+        # (review probe P5, RI-SOMF(1X) and VEFF-SOC on one line: VEFF-SOC ran)
+        free = " ".join(soc_free)
+        errors.append(f"soc_operator={soc_keyword(config)} and phosp_keywords={free} both name "
+                      f"a spin-orbit operator; ORCA then uses only one of them and says nothing "
+                      f"about the other. Keep soc_operator and remove {free} from "
+                      f"phosp_keywords.")
     if soc_keyword(config) and not _uses_soc_operator(config):
         warnings.append(f"soc_operator={soc_keyword(config)}: it is written on the ESD ISC and "
                         f"phosphorescence jobs only, and this CONTROL runs neither.")
     if hamiltonian is None:
+        # an actinide named by the CONTROL's SMILES: the run would keep ZORA bases
+        # without a Hamiltonian (the start check says it again on the geometry)
+        smiles = str(config.get("SMILES", "") or "").strip()
+        if smiles:
+            from delfin.utils import smiles_transition_metals
+
+            note = none_without_def2_note(smiles_transition_metals(smiles), config)
+            if note:
+                warnings.append(note)
         return errors, warnings
     if hamiltonian.value == "DKH1":
         warnings.append("relativity=DKH1: first-order DKH lacks the second-order terms; DKH2 "
@@ -410,6 +425,10 @@ def control_findings(config: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
         warnings.append("relativity=IORA: ORCA has no IORA-contracted bases; the ZORA families "
                         "are used.")
     resolved = rel_bases(config)
+    try:
+        as_given = canonical_relativity_basis(config.get("relativity_basis")) == "as_given"
+    except ValueError:
+        as_given = False
     for key in REL_BASIS_KEYS:
         value = resolved[key]
         family = basis_family(value)
@@ -417,10 +436,14 @@ def control_findings(config: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
             continue
         if family == "def2":
             continue   # an ECP basis under a Hamiltonian: the start check (R2) decides
+        matched = FAMILY_REL_BASES[hamiltonian.family][key]
+        why = (f"It is kept because relativity_basis=as_given; relativity_basis=auto would "
+               f"write {matched}." if as_given else
+               f"It is kept because CONTROL sets it (relativity_basis=auto replaces only the "
+               f"template's ZORA bases); the {hamiltonian.family} basis is {matched}.")
         warnings.append(
             f"{key}={value} is contracted for {family}, the job runs {hamiltonian.value}: "
-            f"absolute energies shift by Eh, relative ones are not guaranteed. "
-            f"relativity_basis=auto matches bases you did not set; this one you set.")
+            f"absolute energies shift by Eh, relative ones are not guaranteed. {why}")
     if hamiltonian.family == "X2C" and resolved["aux_jk_rel"].upper() == "SARC/J":
         warnings.append(f"aux_jk_rel=SARC/J with {hamiltonian.value}: x2c/J is the matching set "
                         f"(0.3 mEh difference in the probe).")
@@ -438,7 +461,7 @@ def _family_bases_for(family: str, z: int) -> str:
         return "x2c-SVPall ... x2c-QZVPPall (H-Rn)"
     if z <= 36:
         return f"{family}-def2-SVP ... {family}-def2-QZVPP (H-Kr)"
-    return f"SARC-{family}-TZVP, SARC-{family}-TZVPP (Rb-Lr)"
+    return f"SARC-{family}-TZVP, SARC-{family}-TZVPP (Rb-Lr except Fr and Ra)"
 
 
 def atom_bases(elements: Iterable[str], metals: Sequence[str],
@@ -522,9 +545,53 @@ def system_findings(elements: Iterable[str], metals: Sequence[str],
                else f"def2 main basis on {', '.join(ecp_atoms)}")
         what = "; ".join(requests)
         atoms = ", ".join(ecp_atoms)
+        main_group = [el for el in ecp_atoms if el not in heavy]
+        # the route that works today (user decision 10): a Hamiltonian reaches a
+        # system only through a 4d/5d/4f/5f metal, so an ECP on a main-group atom
+        # of a metal-free molecule goes away with an all-electron main basis
+        if heavy and main_group:
+            route = (f"Set relativity=X2C: x2c-SVPall and x2c-TZVPall cover {atoms} "
+                     f"all-electron.")
+        elif heavy:
+            route = "Choose relativity=ZORA, DKH or X2C so every atom is all-electron."
+        else:
+            route = (f"Give {atoms} an all-electron basis: main_basisset=x2c-SVPall (H-Rn) is "
+                     f"the route today; relativity applies only to systems with a 4d/5d/4f/5f "
+                     f"metal.")
         errors.append(
             f"{what} needs spin-orbit integrals, which ORCA does not have for ECPs; it would "
             f"stop (or, with forceecp, drop the spin-orbit coupling of {atoms}). {atoms} carry "
-            f"an ECP ({why}). Choose relativity=ZORA, DKH or X2C so every atom is all-electron.")
+            f"an ECP ({why}). {route}")
+    note = none_without_def2_note(metals, config)
+    if note:
+        warnings.append(note)
     return errors, warnings
+
+
+def none_without_def2_note(metals: Sequence[str], config: Mapping[str, Any]) -> Optional[str]:
+    """The warning for relativity=none with a heavy metal def2 has no basis or ECP for
+    (the actinides), or None.
+
+    ORCA 6.1.1 has def2 bases and def2-ECPs for H-Rn only. Such a system keeps the
+    relativistic bases DELFIN would write under ZORA and runs them without a
+    Hamiltonian (the earlier decision "actinides: warn and continue").
+    """
+    if hamiltonian_of(config) is not None:
+        return None
+    from delfin import utils
+
+    found = list(metals or [])
+    if not utils._should_use_rel(found):
+        return None
+    missing = [m for m in utils._heavy_metals(found) if not utils._has_def2_ecp(m)]
+    if not missing:
+        return None
+    main, _metal = utils.set_main_basisset(found, dict(config), log_note=False)
+    on = atom_bases(missing, found, config)
+    kept = ", ".join([main] + [f"{on[m]} on {m}" for m in missing])
+    names = ", ".join(missing)
+    return (f"relativity=none with {names}: ORCA 6.1.1 has no def2 basis or def2-ECP for "
+            f"{'it' if len(missing) == 1 else 'them'}, so DELFIN keeps the relativistic bases "
+            f"({kept}) and the run is NOT relativistic. Set relativity=ZORA or DKH for a "
+            f"relativistic run.")
 
