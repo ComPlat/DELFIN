@@ -22,7 +22,8 @@ Bounds, each said rather than silently applied:
 * ``.git``, ``__pycache__`` and ``.delfin`` subdirectories, and the undo
   store and layers of an in-workspace trash (``trash_paths.LEGACY``), are
   not walked (git internals, bytecode, the agent's own state); a directory
-  with more than ``MAX_ENTRIES_PER_DIR`` entries is not walked either.
+  with more than ``MAX_ENTRIES_PER_DIR`` entries is not walked either, and
+  a root with that many entries of its own is not tracked (below).
 * a root with more than ``MAX_FILES_PER_ROOT`` files, or whose walk
   takes longer than ``MAX_WALK_SECONDS``, is not tracked; the note says
   why once per session and root, and "still not journalled" on every
@@ -164,7 +165,11 @@ def _walk(root: str, other_roots: tuple[str, ...], deadline: float,
                         break
         except OSError:
             continue
-        if len(entries) > MAX_ENTRIES_PER_DIR and d != root:
+        # The root too: its listing stopped at the cap, so what was listed
+        # is not the root. Exempting it took the partial listing as the
+        # whole root and left every file past the cap unjournalled with no
+        # note at all; skipped, it is untracked and said like any other.
+        if len(entries) > MAX_ENTRIES_PER_DIR:
             reason = (f"too many files to track (more than "
                       f"{MAX_ENTRIES_PER_DIR} entries in one directory)")
             skipped[d] = reason
