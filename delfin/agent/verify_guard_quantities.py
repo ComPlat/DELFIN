@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Optional
 import re
 
-from .verify_guard_keywords import _BACKTICK_SPAN
+from .verify_guard_keywords import _BACKTICK_SPAN, _FENCED_BLOCK
 
 from .verify_guard_scoping import _is_hedged
 
@@ -131,10 +131,6 @@ _QUANTITY_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
         ("au",       rf"{_QTY_MEASURED}\s?au(?=$|[\s.,;:)\]!?*_])"),
     )
 )
-
-
-# Fenced code blocks (``` ... ``` or ~~~ ... ~~~): never claims.
-_FENCED_BLOCK = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 
 
 @dataclass(frozen=True)
