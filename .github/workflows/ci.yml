@@ -223,9 +223,23 @@ jobs:
         # admits (1.26). The other end, numpy 2.2 on Python 3.12, is the
         # reference-environment job below; without the pin both would test
         # numpy 2 and nothing would notice a break of the 1.x line.
+        #
+        # --no-compile, then compileall on every core: the same .pyc files
+        # pip writes, in less time. pip compiles the ~16,000 .py files of
+        # the ~200 installed packages one after another, about half of this
+        # step (2026-12-24: the step took a median 65 s over 53 shard jobs,
+        # 37 s of it after "Installing collected packages"; 16,129 files
+        # took 24 s on one core and 6.3 s on four). The bytecode must exist
+        # before the tests: a caged test sees site-packages read-only and
+        # would compile every module it imports again on each start.
+        # compileall failing on a file is reported, not fatal, as pip
+        # skips such a file without a word.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[full,dev]" "numpy<2"
+          pip install -e ".[full,dev]" "numpy<2" --no-compile
+          site="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          python -m compileall -q -j 0 "$site" ||
+            echo "::warning::compileall could not compile a file in $site"
 
       # A real xtb for the tests that read its results (conftest.real_xtb;
       # without one they skip). The conda-forge build, pinned to version and
