@@ -227,12 +227,22 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     kernel = Kernel.load()
     actor = _actor(permissions)
     if name == "lab_estop":
-        from . import estop
-        out = estop.trigger(module=args.get("module") or None,
-                            reason=str(args.get("reason") or "agent e-stop"),
-                            by=actor.person, kernel=kernel)
-        out["note"] = ("writes are refused until a person runs "
-                       "`delfin-agent lab estop --clear`")
+        # The operator tab's stop answer, so a stop that reached no device
+        # (unreadable manifest, nothing in scope) is a refusal here too and
+        # not ``ok: true, stopped: []``.
+        from . import operator as _operator
+        module = args.get("module") or None
+        reason = str(args.get("reason") or "agent e-stop")
+        if module:
+            out = _operator.module_stop(module, reason=reason,
+                                        by=actor.person, kernel=kernel)
+        else:
+            out = _operator.global_stop(reason=reason, by=actor.person,
+                                        kernel=kernel)
+        if out.get("code") != "unknown_module":
+            # the flag is written even when no device was reached
+            out["note"] = ("writes are refused until a person runs "
+                           "`delfin-agent lab estop --clear`")
         return json.dumps(out)
     if kernel.manifest is None:
         return json.dumps({"error": kernel.load_error})
