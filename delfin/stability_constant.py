@@ -44,7 +44,7 @@ THERMODYNAMICS_DIRNAME = "thermodynamics"
 # Solvent database: name → {smiles, donor atom, display name}
 # ---------------------------------------------------------------------------
 
-SOLVENT_DB: Dict[str, Dict[str, str]] = {
+SOLVENT_DB: Dict[str, Dict[str, Optional[str]]] = {
     "water":            {"smiles": "O",           "donor": "O",  "name": "Water"},
     "dmso":             {"smiles": "CS(=O)C",     "donor": "O",  "name": "DMSO"},
     "dmf":              {"smiles": "O=CN(C)C",    "donor": "O",  "name": "DMF"},
@@ -53,10 +53,12 @@ SOLVENT_DB: Dict[str, Dict[str, str]] = {
     "methanol":         {"smiles": "CO",          "donor": "O",  "name": "MeOH"},
     "ethanol":          {"smiles": "CCO",         "donor": "O",  "name": "EtOH"},
     "pyridine":         {"smiles": "c1ccncc1",    "donor": "N",  "name": "Pyridine"},
-    "dichloromethane":  {"smiles": "ClCCl",       "donor": "Cl", "name": "DCM"},
-    "toluene":          {"smiles": "Cc1ccccc1",   "donor": "C",  "name": "Toluene"},
+    # donor None: a non-coordinating solvent.  No molecule of it binds the
+    # metal; the reference is the bare metal ion in the implicit solvent.
+    "dichloromethane":  {"smiles": "ClCCl",       "donor": None, "name": "DCM"},
+    "toluene":          {"smiles": "Cc1ccccc1",   "donor": None, "name": "Toluene"},
     "acetone":          {"smiles": "CC(=O)C",     "donor": "O",  "name": "Acetone"},
-    "chloroform":       {"smiles": "ClC(Cl)Cl",   "donor": "Cl", "name": "CHCl3"},
+    "chloroform":       {"smiles": "ClC(Cl)Cl",   "donor": None, "name": "CHCl3"},
     "diethylether":     {"smiles": "CCOCC",       "donor": "O",  "name": "Et2O"},
     "1,4-dioxane":      {"smiles": "C1COCCO1",    "donor": "O",  "name": "Dioxane"},
     "nitromethane":     {"smiles": "C[N+](=O)[O-]", "donor": "O", "name": "MeNO2"},
@@ -64,6 +66,29 @@ SOLVENT_DB: Dict[str, Dict[str, str]] = {
     "nmp":              {"smiles": "CN1CCCC1=O",  "donor": "O",  "name": "NMP"},
     "dmac":             {"smiles": "CN(C)C(=O)C", "donor": "O",  "name": "DMAc"},
 }
+
+# Ambidentate solvents whose donor atom depends on the metal ion:
+# solvent -> {(metal symbol, oxidation state): donor}.  An ion not listed
+# binds through the SOLVENT_DB donor.
+#   DMSO: S-bound at the soft ions Ru(II), Rh(III), Pd(II), Pt(II), O-bound at
+#   hard and borderline ions (M. Calligaris, Coord. Chem. Rev. 248, 351-375
+#   (2004), doi:10.1016/j.ccr.2004.02.005).
+SOLVENT_DONOR_BY_METAL_ION: Dict[str, Dict[Tuple[str, int], str]] = {
+    "dmso": {("Ru", 2): "S", ("Rh", 3): "S", ("Pd", 2): "S", ("Pt", 2): "S"},
+}
+
+
+def solvent_donor_for(solvent_key: str, metal_ion: Tuple[str, int]) -> Optional[str]:
+    """The donor atom through which ``solvent_key`` binds ``metal_ion``.
+
+    ``metal_ion`` is (symbol, oxidation state) as the analysis resolved it:
+    the metal's charge after the ligands' charges are taken off the complex.
+    None means the solvent does not coordinate.
+    """
+    key = solvent_key.strip().lower()
+    symbol, oxidation_state = metal_ion
+    by_ion = SOLVENT_DONOR_BY_METAL_ION.get(key, {})
+    return by_ion.get((symbol, int(oxidation_state)), SOLVENT_DB[key]["donor"])
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +119,9 @@ class StabilityAnalysis:
     n_displaced: int
     solv_complex_smiles: str
     metal_charge: int                       # total metal charge
+    # False: the solvent does not coordinate; the reference is the bare metal
+    # ion with implicit solvation only and no solvent is displaced.
+    solvent_coordinating: bool = True
 
 
 @dataclass
@@ -221,16 +249,6 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
             seen.add(lig.smiles)
             unique_ligands.append(lig)
 
-    # Total displaced solvent molecules = sum of denticities across ALL ligands
-    n_displaced = sum(lig.denticity for lig in ligands)
-    if n_displaced > n_explicit_solvent:
-        logger.warning(
-            "n_displaced (%d) > n_explicit_solvent (%d) — "
-            "complex has more donor atoms than explicit solvent molecules. "
-            "Consider increasing n_explicit_solvent.",
-            n_displaced, n_explicit_solvent,
-        )
-
     # Resolve solvent
     solvent_key = solvent.strip().lower()
     if solvent_key not in SOLVENT_DB:
@@ -258,9 +276,35 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
                 total_complex_charge,
             )
 
+    # The solvent binds the metal written last in the reference SMILES (its
+    # branches follow that atom), so that ion decides an ambidentate donor.
+    donor = solvent_donor_for(solvent_key, metals[-1])
+    coordinating = donor is not None
+
+    if coordinating:
+        # Total displaced solvent molecules = sum of denticities across ALL ligands
+        n_displaced = sum(lig.denticity for lig in ligands)
+        if n_displaced > n_explicit_solvent:
+            logger.warning(
+                "n_displaced (%d) > n_explicit_solvent (%d) — "
+                "complex has more donor atoms than explicit solvent molecules. "
+                "Consider increasing n_explicit_solvent.",
+                n_displaced, n_explicit_solvent,
+            )
+    else:
+        # A non-coordinating solvent: no solvent molecule at the metal, none
+        # displaced; the reference is the bare ion in the implicit solvent.
+        logger.info(
+            "[SC] %s is non-coordinating: the reference is the bare metal ion "
+            "with implicit solvation only (n_explicit_solvent=%d ignored)",
+            solv_info["name"], n_explicit_solvent,
+        )
+        n_explicit_solvent = 0
+        n_displaced = 0
+
     # Build solvation complex SMILES
     solv_complex_smiles = build_solvation_complex_smiles(
-        metals, solv_info["smiles"], solv_info["donor"], n_explicit_solvent,
+        metals, solv_info["smiles"], donor, n_explicit_solvent,
     )
 
     return StabilityAnalysis(
@@ -271,11 +315,12 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
         ligand_counts=dict(counts),
         solvent_name=solv_info["name"],
         solvent_smiles=solv_info["smiles"],
-        solvent_donor=solv_info["donor"],
+        solvent_donor=donor if coordinating else "none",
         n_explicit_solvent=n_explicit_solvent,
         n_displaced=n_displaced,
         solv_complex_smiles=solv_complex_smiles,
         metal_charge=metal_charge,
+        solvent_coordinating=coordinating,
     )
 
 
@@ -689,22 +734,39 @@ def _donor_first_smiles(solvent_smiles: str, donor_atom: str) -> str:
         donor.SetNoImplicit(True)
     rooted = Chem.MolToSmiles(mol, rootedAtAtom=donor.GetIdx(), canonical=False)
     n_h = donor.GetTotalNumHs()
-    if n_h and not rooted.startswith("["):
+    if not rooted.startswith("[") and (n_h or _metal_bond_adds_hydrogens(rooted, n_h)):
+        # An unbracketed donor gets its hydrogens from its valence, and the
+        # metal bond counts towards it: water's O would lose one, DMSO's S
+        # (valence 2/4/6) would gain one.  The bracket fixes the count.
         symbol = donor.GetSymbol().lower() if donor.GetIsAromatic() else donor.GetSymbol()
         if rooted.startswith(symbol):
-            rooted = f"[{symbol}H{n_h if n_h > 1 else ''}]" + rooted[len(symbol):]
+            h_token = f"H{n_h}" if n_h > 1 else ("H" if n_h else "")
+            rooted = f"[{symbol}{h_token}]" + rooted[len(symbol):]
     return rooted
+
+
+def _metal_bond_adds_hydrogens(rooted: str, n_h: int) -> bool:
+    """True if the first atom of ``rooted``, bonded to a metal, would be read
+    with a hydrogen count other than ``n_h``."""
+    from rdkit import Chem
+
+    bound = Chem.MolFromSmiles(f"[Cu]({rooted})", sanitize=False)
+    if bound is None:
+        return False
+    bound.UpdatePropertyCache(strict=False)
+    return bound.GetAtomWithIdx(1).GetTotalNumHs() != n_h
 
 
 def build_solvation_complex_smiles(
     metals: List[Tuple[str, int]],
     solvent_smiles: str,
-    donor_atom: str,
+    donor_atom: Optional[str],
     n_solvent: int,
 ) -> str:
     """Build SMILES for [M(Solv)_n]^x+ solvation complex.
 
-    Example: Cu2+ + 6 DMSO → [Cu+2](OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)
+    Example: Cu2+ + 6 DMSO -> [Cu+2](O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C).
+    With no donor (a non-coordinating solvent) or n_solvent 0: the bare ion.
     """
     parts = []
     for symbol, charge in metals:
@@ -717,15 +779,23 @@ def build_solvation_complex_smiles(
         parts.append(f"[{symbol}{charge_str}]")
 
     metal_part = "".join(parts)
+    if donor_atom is None or n_solvent <= 0:
+        # non-coordinating solvent: the bare metal ion
+        return metal_part
 
     # Attach solvent molecules via donor atom: in a branch "(...)" the metal
     # bonds to the branch's FIRST atom, so the solvent is written donor-first
     # with the donor's own hydrogens stated (water -> [OH2], not O, which a
     # metal-bonded reading turns into a hydroxide).
     donor_first = _donor_first_smiles(solvent_smiles, donor_atom)
+    # An aromatic donor (pyridine's n) is bonded dative: as a covalent bond
+    # the extra bond to the metal leaves the ring without a Kekule structure
+    # and RDKit-based converters (QUICK) reject it.
+    first = donor_first.lstrip("[")
+    bond = "<-" if first[:1].islower() else ""
     solvent_bonds = []
     for _ in range(n_solvent):
-        solvent_bonds.append(f"({donor_first})")
+        solvent_bonds.append(f"({bond}{donor_first})")
 
     return metal_part + "".join(solvent_bonds)
 
@@ -1028,14 +1098,23 @@ def compute_stability_constant(
     g_complex: SpeciesEnergy,
     g_solv_complex: SpeciesEnergy,
     g_ligands: Dict[str, SpeciesEnergy],  # smiles → energy
-    g_solvent: SpeciesEnergy,
+    g_solvent: Optional[SpeciesEnergy],
     temperature: float = 298.15,
     logK_exp: Optional[float] = None,
 ) -> StabilityResult:
-    """Compute ΔG and log K from free energies of all species."""
+    """Compute ΔG and log K from free energies of all species.
+
+    With a non-coordinating solvent no solvent is displaced (n = 0): the
+    solvent molecule is no species of the cycle and ``g_solvent`` may be None.
+    """
+
+    # The solvent is a species only when molecules of it are displaced.
+    solvent_species = [g_solvent] if analysis.n_displaced else []
+    if analysis.n_displaced and g_solvent is None:
+        raise ValueError("The displaced solvent has no free energy (g_solvent is None).")
 
     # Check all species have G_total
-    all_species = [g_complex, g_solv_complex, g_solvent] + list(g_ligands.values())
+    all_species = [g_complex, g_solv_complex] + solvent_species + list(g_ligands.values())
     for sp in all_species:
         if sp.g_total is None:
             raise ValueError(
@@ -1046,7 +1125,10 @@ def compute_stability_constant(
     n = analysis.n_displaced
 
     # ΔG = G(complex) + n·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
-    delta_g = g_complex.g_total + n * g_solvent.g_total - g_solv_complex.g_total
+    if n:
+        delta_g = g_complex.g_total + n * g_solvent.g_total - g_solv_complex.g_total
+    else:
+        delta_g = g_complex.g_total - g_solv_complex.g_total
     for lig in analysis.unique_ligands:
         count = analysis.ligand_counts[lig.smiles]
         delta_g -= count * g_ligands[lig.smiles].g_total
@@ -1055,7 +1137,7 @@ def compute_stability_constant(
     delta_g_kj = delta_g * HARTREE_TO_KJ
     log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
 
-    species = [g_complex, g_solv_complex, g_solvent] + [
+    species = [g_complex, g_solv_complex] + solvent_species + [
         g_ligands[lig.smiles] for lig in analysis.unique_ligands
     ]
 
@@ -1096,7 +1178,11 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     metal_str = ", ".join(f"{sym}({_fmt_charge(chg)})" if chg else sym for sym, chg in a.metals)
     lines.append(f"  Metal:             {metal_str}")
     lines.append(f"  Solvent:           {a.solvent_name}  (SMILES: {a.solvent_smiles}, donor: {a.solvent_donor})")
-    lines.append(f"  Explicit Solvent:  {a.n_explicit_solvent}")
+    if a.solvent_coordinating:
+        lines.append(f"  Explicit Solvent:  {a.n_explicit_solvent}")
+    else:
+        lines.append(f"  Explicit Solvent:  none. {a.solvent_name} is non-coordinating: no solvent molecule binds the metal;")
+        lines.append("                     the reference is the bare metal ion, solvated by the implicit model only.")
     lines.append(f"  Temperature:       {result.temperature:.2f} K")
     lines.append("")
 
@@ -1115,7 +1201,8 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     lines.append("")
 
     # Build reaction string
-    reactants = f"[M(Solv)_{a.n_explicit_solvent}]^{a.metal_charge}+"
+    m_ref = f"[M(Solv)_{a.n_explicit_solvent}]" if a.solvent_coordinating else "[M]"
+    reactants = f"{m_ref}^{a.metal_charge}+"
     for lig in a.unique_ligands:
         count = a.ligand_counts[lig.smiles]
         charge_str = f"^{lig.charge}" if lig.charge != 0 else ""
@@ -1124,7 +1211,8 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
 
     n_remaining = a.n_explicit_solvent - a.n_displaced
     complex_charge = a.metal_charge + sum(lig.charge * a.ligand_counts[lig.smiles] for lig in a.unique_ligands)
-    products = f"[Complex(Solv)_{n_remaining}]^{complex_charge}"
+    products = (f"[Complex(Solv)_{n_remaining}]^{complex_charge}" if a.solvent_coordinating
+                else f"[Complex]^{complex_charge}")
     if a.n_displaced > 0:
         products += f" + {a.n_displaced} Solv"
 
@@ -1161,7 +1249,7 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     terms_plus = [f"G(complex)"]
     if a.n_displaced > 0:
         terms_plus.append(f"{a.n_displaced}*G({a.solvent_name})")
-    terms_minus = [f"G([M(Solv)_{a.n_explicit_solvent}])"]
+    terms_minus = [f"G({m_ref})"]
     for lig in a.unique_ligands:
         count = a.ligand_counts[lig.smiles]
         if count > 1:
@@ -1286,6 +1374,9 @@ def build_stability_constant_plan(
 
     logger.info("[SC] Analyzing complex SMILES: %s", smiles)
     analysis = analyze_complex(smiles, solvent, n_explicit)
+    blocker = bare_ion_reference_blocker(analysis)
+    if blocker:
+        raise ValueError(blocker)
     logger.info("[SC] Metal: %s", analysis.metals)
     logger.info("[SC] Ligands: %s", [(l.label, l.charge, l.denticity) for l in analysis.ligands])
     logger.info("[SC] Unique ligands: %d", len(analysis.unique_ligands))
@@ -1651,6 +1742,27 @@ def _find_initial_output(cwd: Path, config: Dict[str, Any]) -> Optional[Path]:
     return None
 
 
+def bare_ion_reference_blocker(analysis: StabilityAnalysis) -> Optional[str]:
+    """Why the reference of a non-coordinating solvent cannot be computed, or None.
+
+    That reference is the bare metal ion, one atom.  OCCUPIER optimises every
+    FoB (geom_opt_OCCUPIER must start with OPT) and ORCA 6.1.1 stops on
+    "Geometry optimization for a single atom requested!", so OCCUPIER cannot
+    select the ion's spin state; choosing it any other way is a spin-selection
+    decision that is not made here.  (With several metals the bare ions would
+    be written bonded to each other, which is no reference either.)
+    """
+    if analysis.solvent_coordinating:
+        return None
+    ions = ", ".join(sym for sym, _ in analysis.metals)
+    return (
+        f"{analysis.solvent_name} is non-coordinating: the reference is the bare "
+        f"metal ion ({ions}) with implicit solvation only, no solvent ligand. "
+        "OCCUPIER cannot select the spin state of a single atom (it optimises every "
+        "FoB), so this stability constant is not computed."
+    )
+
+
 def _run_solv_complex_occupier(
     solv_dir: Path,
     analysis: StabilityAnalysis,
@@ -1663,6 +1775,10 @@ def _run_solv_complex_occupier(
 ) -> None:
     """Set up solvation complex folder and run OCCUPIER (like initial_OCCUPIER)."""
     from delfin.occupier import run_OCCUPIER
+
+    blocker = bare_ion_reference_blocker(analysis)
+    if blocker:
+        raise RuntimeError(blocker)
 
     solv_dir.mkdir(parents=True, exist_ok=True)
     occ_dir = solv_dir / "solv_OCCUPIER"
