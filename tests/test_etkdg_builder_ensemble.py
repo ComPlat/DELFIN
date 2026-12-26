@@ -101,8 +101,7 @@ def test_three_molecules_build_frames():
         assert out["extra"]["optimiser"] in ("MMFF94s", "UFF", "none")
 
 
-@pytest.mark.skipif(os.environ.get("DELFIN_ETKDG_TIMING") != "1",
-                    reason="timing: 10 drug-like SMILES, DELFIN_ETKDG_TIMING=1")
+@pytest.mark.slow  # timing of 10 drug-like SMILES; the slow lane runs it, no host switch
 def test_timing_ten_drug_like():
     """Time per molecule for 10 drug-like SMILES (scratch/PR_ETKDG_ROUTE.md)."""
     smiles = [
