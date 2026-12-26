@@ -102,3 +102,15 @@ def test_nested_and_list_numeric_args_are_traced():
     # 1.451 is witnessed by the tool result; 7 is untraced and flags;
     # bool/string leaves are not value questions.
     assert result.numeric_flags == ["options.tags[0]: untraced numeric value"]
+
+
+def test_bool_leaves_are_never_numeric_flags():
+    # A boolean argument is a shape question (true/false), never a value
+    # witness question: it must not appear in numeric_flags. Killed
+    # mutant: _walk treating bool like a numeric leaf -> the flag list
+    # gains 'options.enabled' and this assertion fails.
+    vg.record_tool_numbers("nothing relevant", truncated=False)
+    schema = {"type": "object", "properties": {}}
+    result = check(schema, {"enabled": True}, unknown="hint")
+    assert result.ok
+    assert result.numeric_flags == []
