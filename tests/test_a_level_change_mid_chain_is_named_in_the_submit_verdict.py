@@ -40,8 +40,17 @@ import pytest
 
 from delfin.agent import calc_policy as C
 from delfin.tools._science import scientific_lint
-from delfin.tools.science_gate import control_config_to_spec, _override_level_kwargs
+from delfin.tools.science_gate import control_config_to_spec
 from delfin.config import parse_control_text
+
+try:
+    from delfin.tools.science_gate import _override_level_kwargs
+except ImportError:  # absent on the base: the bundle adds it
+    def _override_level_kwargs(*args, **kwargs):
+        raise AssertionError(
+            "delfin.tools.science_gate._override_level_kwargs does not exist "
+            "on origin/main -- the bundle's new adapter step; this test is "
+            "red on the base for the reason it names")
 
 # A fully valid, single-level CONTROL (same fixture shape as
 # tests/test_science_rules_reach_every_path.py, validated clean on main).
