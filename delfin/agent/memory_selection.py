@@ -1,6 +1,7 @@
 """Memory recall selection and index fitting helpers.
 
-Moved verbatim from delfin/agent/prompt_loader.py (MANTA split, 2026-10); every
+Moved verbatim from delfin/agent/prompt_loader.py (prompt-loader split,
+2026-12), which re-exports every name here as the same object; every
 statement is the original text, only the imports below are new.
 """
 from __future__ import annotations
