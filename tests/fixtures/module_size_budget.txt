@@ -12,7 +12,7 @@ module	5746	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
-module	3607	delfin/agent/prompt_loader.py
+module	3220	delfin/agent/prompt_loader.py
 module	2544	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
