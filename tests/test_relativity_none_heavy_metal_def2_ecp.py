@@ -117,10 +117,12 @@ def test_the_note_is_logged_once_per_system(caplog):
     assert sum("relativity=none" in r.getMessage() for r in caplog.records) == 1
 
 
+# A Hamiltonian keeps its token; the template's *_rel bases follow it under
+# DKH and X2C (user decision 1, 2026-12-26; relativity_basis=auto).
 @pytest.mark.parametrize("relativity, token, main, metal, aux", [
     ("ZORA", "ZORA", "ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J"),
-    ("X2C", "X2C", "ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J"),
-    ("DKH", "DKH", "ZORA-def2-SVP", "SARC-ZORA-TZVP", "SARC/J"),
+    ("X2C", "X2C", "x2c-SVPall", "x2c-TZVPall", "x2c/J"),
+    ("DKH", "DKH", "DKH-def2-SVP", "SARC-DKH-TZVP", "SARC/J"),
 ])
 def test_an_explicit_hamiltonian_is_unchanged(relativity, token, main, metal, aux, caplog):
     with caplog.at_level(logging.WARNING, logger="delfin.utils"):
@@ -555,8 +557,8 @@ def test_the_override_swap_covers_a_basis_block_and_leaves_no_ecp():
               '  NewECP Pt "def2-ECP" end\nend\n* xyzfile 2 1 S0.xyz\n')
     after = before.replace("def2/J\n", "def2/J X2C\n", 1)
     text, note = utils.bases_for_a_hamiltonian_override(before, after, config)
-    assert text == ('! PBE0 ZORA-def2-SVP D4 RIJCOSX SARC/J X2C\n%basis\n'
-                    '  NewGTO Pt "SARC-ZORA-TZVP" end\nend\n* xyzfile 2 1 S0.xyz\n'), text
+    assert text == ('! PBE0 x2c-SVPall D4 RIJCOSX x2c/J X2C\n%basis\n'
+                    '  NewGTO Pt "x2c-TZVPall" end\nend\n* xyzfile 2 1 S0.xyz\n'), text
     assert note and "sets X2C" in note
     # a job that had its Hamiltonian already, or none now, is left alone
     assert utils.bases_for_a_hamiltonian_override(after, after, config) == (after, None)
@@ -671,8 +673,9 @@ def test_a_hamiltonian_override_in_a_block_switches_its_job(tmp_path, caplog, ov
     initial = texts["initial"]
     assert utils.hamiltonian_of_job(initial) in ("DKH", "DKH2"), initial
     assert "def2-ECP" not in initial and "def2/J" not in initial, initial
+    # the DKH job takes the DKH bases of the template's *_rel keys (decision 1)
     assert next(ln for ln in initial.splitlines() if ln.startswith("Pt ")).endswith(
-        'NewGTO "SARC-ZORA-TZVP" end')
+        'NewGTO "SARC-DKH-TZVP" end')
     assert 'NewECP "def2-ECP" end' in texts["red_step_1"]
     assert any("CONTROL override for initial" in r.getMessage() for r in caplog.records)
 

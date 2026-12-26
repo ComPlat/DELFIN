@@ -75,7 +75,9 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "metal_basisset": "an ORCA basis-set name (e.g. def2-TZVP), or empty",
     "metal_basisset_rel": "an ORCA basis-set name, or empty",
     "initial_guess": "an SCF initial-guess keyword (e.g. PModel, Hcore), or a reader",
-    "relativity": "one of: none, ZORA, X2C, DKH (empty = none)",
+    "relativity": ("one of: none, ZORA (template), IORA, DKH (=DKH2), DKH1, X2C, DLU-X2C "
+                   "(empty = none); X2C is ORCA's recommended Hamiltonian; bases you do "
+                   "not set follow it"),
     "geom_opt": "an ORCA optimisation keyword (e.g. OPT, OPTTS, LOPT) with optional extra ORCA flags",
     "geom_opt_OCCUPIER": "an ORCA optimisation keyword, same form as geom_opt",
     "freq_type": "an ORCA frequency keyword, e.g. FREQ or FREQ(Hess=Restart)",

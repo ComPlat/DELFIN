@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
 from delfin.tools._base import StepAdapter
 from delfin.tools._registry import register
@@ -47,9 +48,10 @@ logger = get_logger(__name__)
 # "the basis set must be of the appropriate (recontracted) type".
 _JOBS = ("rel_sp", "zfs", "soc_tddft")
 
-_RELATIVISTIC_HAMILTONIANS = (
-    "ZORA", "DKH", "DKH1", "DKH2", "X2C", "IORA", "IORAMM", "RESC", "REX2",
-)
+# The Hamiltonian keywords ORCA 6.1.1 runs (delfin/common/relativity_table.py);
+# longest first, so DLU-X2C is not read as X2C and DKH1 not as DKH.
+_RELATIVISTIC_HAMILTONIANS = tuple(sorted(relativity_table.HAMILTONIAN_KEYWORDS,
+                                          key=lambda kw: (-len(kw), kw)))
 # Basis markers that satisfy the relativistic-basis requirement.
 _RELATIVISTIC_BASIS_MARKERS = (
     "ZORA", "DKH", "SARC", "RELES", "DYALL", "UNCONTRACTED", "X2C",
@@ -180,7 +182,11 @@ def validate_method(
     else:
         _validated_keyword(errors, functional, "functional")
     if hamiltonian:
-        _validated_keyword(errors, hamiltonian, "hamiltonian")
+        if str(hamiltonian).strip().upper() not in relativity_table.HAMILTONIAN_KEYWORDS:
+            errors.append("hamiltonian: " + relativity_table.refusal_message(hamiltonian))
+        else:
+            _validated_keyword(errors, hamiltonian, "hamiltonian")
+    errors.extend(_rel_option_errors(hamiltonian, rel_options))
     _validated_keyword(errors, basis, "basis")
     for kw in extra_keywords or ():
         _validated_keyword(errors, kw, "keyword")
@@ -292,6 +298,35 @@ def validate_relspin(
         if basis_error:
             errors.append(basis_error)
     return errors, warnings
+
+
+def _rel_option_errors(hamiltonian: str, rel_options: Optional[Mapping[str, Any]]) -> list[str]:
+    """%rel options ORCA 6.1.1 would run as something else, or stop on.
+
+    ``method`` is refused: with the Hamiltonian keyword it overrides it (ORCA
+    then runs that method; X2C with %rel method DKH ran DKH, probe A23) and
+    without the keyword ZORA loses its model potential (A12). ``onecenter``
+    with X2C/DLU-X2C stops ORCA in the property integrals (A09, A31, B15).
+    """
+    options = {str(k).strip().lower(): v for k, v in (rel_options or {}).items()}
+    keyword = str(hamiltonian or "").strip().upper()
+    errors = []
+    if "method" in options:
+        errors.append(
+            f"rel: '%rel Method {options['method']}' "
+            + (f"overrides the {keyword} keyword (ORCA then runs {options['method']})"
+               if keyword else "without the keyword changes ZORA's model potential to the "
+               "nuclear term only")
+            + "; set the Hamiltonian with the hamiltonian keyword instead.")
+    hamiltonian_entry = next((h for h in relativity_table.HAMILTONIANS.values()
+                              if h.keyword == keyword), None)
+    one_center = str(options.get("onecenter", "")).strip().lower()
+    if (hamiltonian_entry is not None and not hamiltonian_entry.one_center_ok
+            and one_center in ("true", "1", "yes", "on")):
+        errors.append(
+            f"rel: onecenter true with {keyword}: ORCA 6.1.1 stops in the property integrals "
+            f"(unitary-matrix response is not implemented with the one-centre approximation).")
+    return errors
 
 
 def _relativity_requested(keywords: Sequence[str]) -> Optional[str]:
@@ -436,14 +471,11 @@ def build_rel_sp_input(
     inp.ncores = ncores
     inp.memory = maxcore
 
-    opts = dict(rel_options or {})
-    # Default the scalar-relativistic %rel method to match the simple
-    # keyword: ZORA -> zora, DKH/DKH1/DKH2 -> dkh (manual sells %rel method;
-    # the DKH order is carried by the DKH1/DKH2 keyword itself).
-    if "method" not in opts:
-        method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-        opts["method"] = method
-    inp.add_blocks(BlockRel(**opts))
+    # The keyword sets the Hamiltonian. No %rel method is written for it: a
+    # %rel method overrides the keyword (X2C ran as DKH under the old
+    # "dkh" default, probe A23); a %rel block carries only the options asked for.
+    if rel_options:
+        inp.add_blocks(BlockRel(**dict(rel_options)))
 
     return _structure_and_write(
         inp, elements, coordinates, charge, mult,
@@ -651,12 +683,9 @@ def build_zfs_input(
         # spin-orbit part out of the read-back D and E.
         epr["dtensor"] = "ssandso"
     blocks: list[Any] = [BlockEprnmr(**epr)]
-    if hamiltonian or rel_options:
-        ropts = dict(rel_options or {})
-        if "method" not in ropts:
-            method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-            ropts["method"] = method
-        blocks.append(BlockRel(**ropts))
+    if rel_options:
+        # the keyword sets the Hamiltonian; no %rel method (it would override it)
+        blocks.append(BlockRel(**dict(rel_options)))
     inp.add_blocks(*blocks)
 
     return _structure_and_write(
@@ -772,12 +801,9 @@ def build_soc_tddft_input(
     if "soc" not in tddft:
         tddft["soc"] = True
     blocks: list[Any] = [BlockTddft(**tddft)]
-    if hamiltonian or rel_options:
-        ropts = dict(rel_options or {})
-        if "method" not in ropts:
-            method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-            ropts["method"] = method
-        blocks.append(BlockRel(**ropts))
+    if rel_options:
+        # the keyword sets the Hamiltonian; no %rel method (it would override it)
+        blocks.append(BlockRel(**dict(rel_options)))
     inp.add_blocks(*blocks)
 
     return _structure_and_write(

@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
 from delfin.common.paths import resolve_path
 
@@ -173,6 +174,33 @@ def search_transition_metals(inputfile: str) -> List[str]:
     return found
 
 
+def elements_of_geometry_file(inputfile: str) -> List[str]:
+    """Every element of a geometry file (XYZ or a coordinate block), in order.
+
+    A line counts when it starts with an element symbol followed by three
+    numbers, so the atom count and the comment line of an XYZ file are not
+    read as atoms. [] when the file is missing.
+    """
+    try:
+        with open(inputfile, 'r', errors="ignore") as f:
+            lines = f.readlines()
+    except (FileNotFoundError, TypeError):
+        return []
+    found: List[str] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            [float(v) for v in parts[1:4]]
+        except ValueError:
+            continue
+        sym = element_of_coordinate_line(line)
+        if sym in _ATOM_ELECTRONS and sym not in found:
+            found.append(sym)
+    return found
+
+
 def classify_tm_presence(found_metals: List[str]) -> str:
     """Classify transition metal composition for computational policy.
 
@@ -209,19 +237,14 @@ def classify_tm_presence(found_metals: List[str]) -> str:
 # d3 metals → non-rel; any 4d/5d (or mixed) → relativistic
 # ------------------------------------------------------------------------------------
 def _rel_method_token(config: Dict[str, Any]) -> str:
-    """Convert relativity setting to ORCA method keyword.
+    """The Hamiltonian keyword the relativity setting writes on the "!" line.
 
-    Maps configuration relativity option to appropriate ORCA token
-    for the method line (!-line).
-
-    Args:
-        config: Configuration dictionary with 'relativity' key
-
-    Returns:
-        ORCA relativity token ('ZORA', 'X2C', 'DKH', or '')
+    ZORA, IORA, DKH (also for DKH2), DKH1, X2C or DLU-X2C, from the one
+    table (delfin.common.relativity_table); '' for none and for a value the
+    table does not know (the validator refuses those before a run).
     """
-    rel = str(config.get("relativity", "none")).strip().lower()
-    return {"zora": "ZORA", "x2c": "X2C", "dkh": "DKH", "dkh2": "DKH"}.get(rel, "")
+    hamiltonian = relativity_table.hamiltonian_of(config)
+    return hamiltonian.keyword if hamiltonian else ""
 
 
 def _should_use_rel(found_metals: List[str]) -> bool:
@@ -363,8 +386,10 @@ def def2_ecp_tag_for_keywords(symbol: str, basis: Optional[str], keywords: str) 
 # (probed: SARC-ZORA-TZVP on Fe, Cu, Zn, Ga, Kr; SARC-ZORA-SVP on Ru).
 _SARC_COVERAGE_Z = {
     "SARC-ZORA-TZVP": (37, 103), "SARC-DKH-TZVP": (37, 103),   # Rb-Lr
+    "SARC-ZORA-TZVPP": (37, 103), "SARC-DKH-TZVPP": (37, 103),
     "SARC-ZORA-SVP": (72, 80), "SARC-DKH-SVP": (72, 80),       # Hf-Hg
-    "SARC2-ZORA-QZV": (57, 71),                                # La-Lu
+    "SARC2-ZORA-QZV": (57, 71), "SARC2-ZORA-QZVP": (57, 71),   # La-Lu
+    "SARC2-DKH-QZV": (57, 71), "SARC2-DKH-QZVP": (57, 71),
 }
 _SARC_OTHER_COVERAGE_Z = (37, 103)   # a SARC name not in the table
 _SARC_FIRST_Z = 37                   # below Rb no SARC set exists
@@ -375,6 +400,11 @@ _RECONTRACTED_DEF2_PREFIX = {"ZORA": "ZORA-", "DKH": "DKH-"}
 _RECONTRACTED_DEF2_LEVELS = ("def2-SVP", "def2-TZVP", "def2-TZVP(-f)", "def2-TZVPP",
                              "def2-QZVPP")
 _X2C_METAL_BASIS = "x2c-TZVPall"
+# metal_basisset's def2 level -> the x2c set of that level (x2c-TZVPall for
+# a level without one)
+_X2C_LEVELS = {"def2-svp": "x2c-SVPall", "def2-tzvp": "x2c-TZVPall",
+               "def2-tzvp(-f)": "x2c-TZVPall", "def2-tzvpp": "x2c-TZVPPall",
+               "def2-qzvpp": "x2c-QZVPPall"}
 _METAL_BASIS_WARNED: set = set()
 
 
@@ -422,19 +452,24 @@ def metal_basis_for_element(symbol: str, basis: str, found_metals: List[str],
                                f"{name} does not exist for {element} in ORCA; "
                                f"{element} gets {heavy}.")
         return heavy
-    token = select_rel_and_aux(list(found_metals or []), config)[0]
-    if token == "X2C":
-        return _X2C_METAL_BASIS
+    # the family of the job's Hamiltonian (IORA -> ZORA, DKH1 -> DKH,
+    # DLU-X2C -> X2C); none without one
+    family = ""
+    if select_rel_and_aux(list(found_metals or []), config)[0]:
+        hamiltonian = relativity_table.hamiltonian_of(config)
+        family = hamiltonian.family if hamiltonian else ""
     wanted = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
     level = next((lv for lv in _RECONTRACTED_DEF2_LEVELS if lv.lower() == wanted.lower()), "")
+    if family == "X2C":
+        return _X2C_LEVELS.get(level.lower(), _X2C_METAL_BASIS)
     if not level:
         level = _DEF2_ECP_METAL_DEFAULT
-        _warn_metal_basis_once(("level", wanted, token),
+        _warn_metal_basis_once(("level", wanted, family),
                                f"metal_basisset {wanted} has no relativistic "
-                               f"{token or 'def2'} counterpart in ORCA for a metal "
+                               f"{family or 'def2'} counterpart in ORCA for a metal "
                                f"lighter than Rb; {element} gets "
-                               f"{_RECONTRACTED_DEF2_PREFIX.get(token, '')}{level}.")
-    return _RECONTRACTED_DEF2_PREFIX.get(token, "") + level
+                               f"{_RECONTRACTED_DEF2_PREFIX.get(family, '')}{level}.")
+    return _RECONTRACTED_DEF2_PREFIX.get(family, "") + level
 
 
 def metal_basis_tag(symbol: str, basis: str, found_metals: List[str],
@@ -496,7 +531,10 @@ def relativity_basis_note(found_metals: List[str], config: Dict[str, Any]) -> Op
 
 def _log_relativity_note(found_metals: List[str], config: Dict[str, Any]) -> None:
     """Log the relativity note once per process and system."""
-    note = relativity_basis_note(found_metals, config)
+    _log_note_once(relativity_basis_note(found_metals, config))
+
+
+def _log_note_once(note: Optional[str]) -> None:
     if not note:
         return
     with _RELATIVITY_NOTES_LOCK:
@@ -535,7 +573,10 @@ def select_rel_and_aux(found_metals: List[str], config: Dict[str, Any]) -> Tuple
         if relativity_none_uses_def2_ecp(found_metals, config):
             aux = _def2_or_default(config.get("aux_jk", ""), _DEF2_ECP_AUX_DEFAULT)
             return "", aux, True
-        return _rel_method_token(config), str(config.get("aux_jk_rel", "")).strip(), True
+        # the Hamiltonian keyword (Rel1C/RelFull after it when
+        # relativity_one_center asks) and the aux set of its family
+        return (relativity_table.rel_line_keywords(config),
+                relativity_table.rel_bases(config)["aux_jk_rel"], True)
     return "", str(config.get("aux_jk", "")).strip(), False
 
 
@@ -580,8 +621,13 @@ def set_main_basisset(found_metals: List[str], config: Dict[str, Any], *,
         main = _def2_or_default(config.get("main_basisset", ""), _DEF2_ECP_MAIN_DEFAULT)
         metal = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
     elif use_rel:
-        main  = str(config.get("main_basisset_rel", "")).strip() or "ZORA-def2-SVP"
-        metal = str(config.get("metal_basisset_rel", "")).strip() or None
+        # main_basisset_rel / metal_basisset_rel; under DKH or X2C a value
+        # left at the template follows the Hamiltonian (relativity_table.rel_bases)
+        rel = relativity_table.rel_bases(config)
+        main = rel["main_basisset_rel"]
+        metal = rel["metal_basisset_rel"] or None
+        if log_note:
+            _log_note_once(relativity_table.matched_bases_note(config))
     else:
         main  = str(config.get("main_basisset", "")).strip() or "def2-SVP"
         metal = str(config.get("metal_basisset", "")).strip() or None
@@ -620,7 +666,7 @@ def resolve_level_of_theory(
     return main, metal, rel_token, aux_jk
 
 
-_REL_HAMILTONIAN_TOKENS = frozenset({"ZORA", "X2C", "DKH", "DKH1", "DKH2", "IORA"})
+_REL_HAMILTONIAN_TOKENS = relativity_table.HAMILTONIAN_KEYWORDS
 _NEWGTO_ON_LINE = re.compile(r'NewGTO\s+"([^"]+)"', re.IGNORECASE)
 _NEWGTO_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"([^"]+)"', re.IGNORECASE)
 
@@ -673,8 +719,9 @@ def level_of_theory_from_inp(text: str, found_metals: List[str]) -> Optional[Dic
     return {"rel_token": rel, "main": main, "aux": aux, "metal": metal}
 
 
-_HAMILTONIAN_RELATIVITY = {"ZORA": "zora", "IORA": "zora", "X2C": "x2c",
-                           "DKH": "dkh", "DKH1": "dkh", "DKH2": "dkh2"}
+# a "!"-line Hamiltonian keyword -> the relativity value that writes it
+_HAMILTONIAN_RELATIVITY = {kw: value.lower()
+                           for kw, value in relativity_table.KEYWORD_TO_VALUE.items()}
 _ECP_ON_ATOM_LINE = re.compile(r'NewGTO\s+"[^"]+"\s+end\s+NewECP\s+"def2-ECP"\s+end', re.IGNORECASE)
 _ECP_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"[^"]+"\s+end[ \t]*\n[ \t]*'
                            r'NewECP\s+\1\s+"def2-ECP"\s+end', re.IGNORECASE)

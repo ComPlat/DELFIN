@@ -1110,12 +1110,13 @@ def build_orca_input(
     geom_lines, qmmm_range, _ = split_qmmm_sections(coord_lines, coord_file)
     atom_count = len(geom_lines)
 
-    # Resolve level of theory
-    main_basisset = str(config.get("main_basisset", "")).strip() or None
-    metal_basisset = str(config.get("metal_basisset", "")).strip() or None
-    main, metal, rel_token, aux_jk = resolve_level_of_theory(
-        found_metals, config, main_basisset, metal_basisset,
-    )
+    # Resolve level of theory by the policy every other writer uses. Handing
+    # main_basisset/metal_basisset in explicitly wrote them next to ZORA/X2C/DKH
+    # for a 4d/5d/4f complex (e.g. "ZORA def2-SVP" with def2-TZVP on Ru): def2
+    # bases with their ECP under a Hamiltonian, which ORCA 6.1.1 stops on.
+    # Without a heavy metal, and under relativity=none, the policy returns
+    # the same two bases.
+    main, metal, rel_token, aux_jk = resolve_level_of_theory(found_metals, config)
     implicit = _implicit_token(config, solvent)
 
     # Build ! line

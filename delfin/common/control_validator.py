@@ -8,6 +8,7 @@ import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
+from delfin.common import relativity_table
 from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
 from delfin.common.tddft_settings import (
     coerce_additions as coerce_tddft_additions,
@@ -1660,22 +1661,33 @@ def _as_soscfhessup(value: Any) -> str:
     raise ValueError("must be LSR1, LBFGS, LPOWELL, or LBOFILL")
 
 
-_RELATIVITY_VALUES = {"ZORA", "X2C", "DKH", "DKH2"}
+# The Hamiltonians ORCA 6.1.1 offers, from the one table
+# (delfin/common/relativity_table.py).
+_RELATIVITY_VALUES = set(relativity_table.HAMILTONIANS)
 
 
 def _as_relativity(value: Any) -> str:
-    """Coerce relativity: accepts ZORA, X2C, DKH (DKH2), or empty/none."""
-    if value is None or value == "":
-        return "none"
-    text = str(value).strip()
-    if not text:
-        return "none"
-    upper = text.upper()
-    if upper in {"NONE", "NO"}:
-        return "none"
-    if upper in _RELATIVITY_VALUES:
-        return upper
-    raise ValueError("must be ZORA, X2C, DKH, DKH2, or none")
+    """Coerce relativity: ZORA, IORA, DKH (DKH2), DKH1, X2C, DLU-X2C, or empty/none.
+
+    A value ORCA 6.1.1 does not run (DKH3, IORAMM, NESC, the removed /RI
+    variants, ...) is refused with the reason (relativity_table.REFUSED).
+    """
+    return relativity_table.canonical_relativity(value)
+
+
+def _as_relativity_basis(value: Any) -> str:
+    """Coerce relativity_basis: auto (default) or as_given."""
+    return relativity_table.canonical_relativity_basis(value)
+
+
+def _as_relativity_one_center(value: Any) -> str:
+    """Coerce relativity_one_center: on, off, or empty (ORCA's choice)."""
+    return relativity_table.canonical_one_center(value)
+
+
+def _as_soc_operator(value: Any) -> str:
+    """Coerce soc_operator: an ORCA spin-orbit operator keyword, or empty."""
+    return relativity_table.canonical_soc_operator(value)
 
 
 def _as_aux_jk(value: Any) -> str:
@@ -2939,7 +2951,16 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("initial_guess", _as_initial_guess, default="PModel",
              help="SCF initial guess, e.g. PModel (default), Hcore, or a reader."),
     FieldSpec("relativity", _as_relativity, default="none",
-             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants; with none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead."),
+             help="Scalar-relativistic Hamiltonian for a 4d/5d/4f/5f metal: ZORA, IORA, DKH (= DKH2), DKH1, X2C, DLU-X2C, or none. Switches the basis to the _rel variants; under DKH and X2C a *_rel basis left at the template follows the Hamiltonian (relativity_basis). With none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead. X2C is ORCA's recommended Hamiltonian; IORA uses the ZORA bases (ORCA has no IORA-contracted sets)."),
+    FieldSpec("relativity_basis", _as_relativity_basis, default="auto",
+             help="auto: under DKH/DKH1/DKH2 and X2C/DLU-X2C, a main_basisset_rel, metal_basisset_rel or aux_jk_rel left at the template value (ZORA-def2-SVP, SARC-ZORA-TZVP, SARC/J) follows the Hamiltonian (DKH-def2-SVP, SARC-DKH-TZVP, SARC/J; x2c-SVPall, x2c-TZVPall, x2c/J). as_given: write the *_rel keys exactly as they are. ZORA and IORA are not affected.",
+             allowed="auto (default) or as_given"),
+    FieldSpec("relativity_one_center", _as_relativity_one_center, default="",
+             help="One-centre approximation of the relativistic Hamiltonian: on writes Rel1C, off writes RelFull, empty leaves ORCA's choice (one-centre for ZORA/IORA/DKH gradients and Hessians, the full treatment for single points). on is refused with X2C/DLU-X2C (ORCA 6.1.1 stops).",
+             allowed="on, off, or empty"),
+    FieldSpec("soc_operator", _as_soc_operator, default="",
+             help="Spin-orbit operator of the ESD ISC and phosphorescence jobs: RI-SOMF(1X), SOMF(1X), RI-SOMF, SOMF, RI-SOMF(4X), SOMF(4X), RI-SOMF(4XS), SOMF(4XS), VEFF-SOC, VEFF(-2X)-SOC or ZEFF-SOC. Empty: ORCA's default, RI-SOMF(1X). Spin-orbit jobs need an all-electron basis on every atom: with an ECP atom the run is refused.",
+             allowed="an ORCA spin-orbit operator keyword, or empty"),
     FieldSpec("geom_opt", _as_geom_opt, default="OPT",
              help="ORCA geometry-optimisation keyword, e.g. OPT, OPTTS, LOPT; extra ORCA flags may follow."),
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
@@ -3889,6 +3910,14 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         logger.warning("CONTROL validation: %s", note)
 
     errors.extend(_aux_ri_findings(validated)[0])
+    # How the relativity keys combine (relativity_table.control_findings);
+    # what depends on the elements is checked at the run's start.
+    rel_errors, rel_warnings = relativity_table.control_findings(validated)
+    errors.extend(rel_errors)
+    for note in rel_warnings:
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
     for note in control_value_notes(validated):

@@ -130,7 +130,9 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
             metal_basisset, ran_differs = ran["metal"], True
         if _differs(ran["aux"], aux_jk_token):
             aux_jk_token, ran_differs = ran["aux"], True
-        if str(ran["rel_token"]).upper() != str(rel_token or "").upper():
+        # the Hamiltonian word only: rel_token may carry Rel1C/RelFull after it
+        derived_hamiltonian = (str(rel_token or "").split() or [""])[0]
+        if str(ran["rel_token"]).upper() != derived_hamiltonian.upper():
             rel_token, ran_differs = ran["rel_token"], True
 
     # solvent helper (argument OR config fallback)

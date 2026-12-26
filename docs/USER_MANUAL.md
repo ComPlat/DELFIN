@@ -601,7 +601,10 @@ or `ESD_PHOSP_NROOTS`.
 | `functional` | `PBE0` | Exchange-correlation functional |
 | `disp_corr` | `D4` | Dispersion correction |
 | `ri_jkx` | `RIJCOSX` | RI approximation |
-| `relativity` | `ZORA` | Relativistic method: `ZORA`, `X2C`, `DKH`, `DKH2` or `none` (with `none` a 4d/5d/4f metal gets the def2 bases with the def2-ECP written on its atom line and `def2/J`, not the `_rel` bases; a `metal_basisset` that is not def2 is kept as given, without an ECP) |
+| `relativity` | `ZORA` | Scalar-relativistic Hamiltonian: `ZORA`, `IORA`, `DKH` (= `DKH2`), `DKH1`, `X2C`, `DLU-X2C` or `none` (with `none` a 4d/5d/4f metal gets the def2 bases with the def2-ECP written on its atom line and `def2/J`, not the `_rel` bases; a `metal_basisset` that is not def2 is kept as given, without an ECP). See *Relativistic treatment* below |
+| `relativity_basis` | `auto` | `auto`: under DKH and X2C a `*_rel` key left at the template value follows the Hamiltonian; `as_given`: the `*_rel` keys are written as they are |
+| `relativity_one_center` | (empty) | `on` writes `Rel1C`, `off` writes `RelFull`, empty leaves ORCA's choice; `on` is refused with X2C/DLU-X2C |
+| `soc_operator` | (empty) | Spin-orbit operator of the ESD ISC and phosphorescence jobs (`RI-SOMF(1X)`, `VEFF-SOC`, ...); empty is ORCA's default `RI-SOMF(1X)` |
 | `aux_jk` | `def2/J` | Auxiliary basis (non-relativistic) |
 | `aux_jk_rel` | `SARC/J` | Auxiliary basis (relativistic) |
 | `main_basisset` | `def2-SVP` | Main basis set |
@@ -618,6 +621,45 @@ or `ESD_PHOSP_NROOTS`.
 | `qmmm_option` | `QM/PBEH-3c` | QM/MM level for QM/MM regions |
 
 DELFIN automatically selects relativistic settings when 4d/5d transition metals are detected.
+
+#### Relativistic treatment
+
+`relativity` applies to systems with a 4d, 5d, 4f or 5f metal; a metal-free or
+3d-only system runs without a Hamiltonian whatever it says. DELFIN offers every
+scalar-relativistic Hamiltonian of ORCA 6.1.1:
+
+| Value | When it is the better choice | Bases (`*_rel` keys left at the template) |
+|---|---|---|
+| `ZORA` (template) | Robust default for structures and energies of 4d/5d/4f complexes | ZORA-def2-SVP, SARC-ZORA-TZVP on the metal, SARC/J |
+| `X2C` | ORCA's recommended Hamiltonian: analytic gradients, full picture change; first choice for all-electron optimisations and core properties of elements up to Rn | x2c-SVPall, x2c-TZVPall on the metal, x2c/J |
+| `DLU-X2C` | X2C with the diagonal local approximation: faster for large systems, within 0.03 mEh of X2C on [PdCl4]2- | as X2C |
+| `DKH` (= `DKH2`) | Second-order Douglas-Kroll-Hess, the standard for correlated wavefunction work and for cc-pVnZ-DK / ANO-RCC bases; with ANO-RCC (H-Cm) the only family that has bases for Fr and Ra | DKH-def2-SVP, SARC-DKH-TZVP on the metal, SARC/J |
+| `DKH1` | First-order DKH, for comparisons only | as DKH |
+| `IORA` | Infinite-order regular approximation, for comparisons where ZORA's gauge dependence matters; ORCA has no IORA-contracted bases, so the ZORA families are used | as ZORA |
+| `none` | def2 bases with the small-core def2-ECP on Rb-Rn (the ECP carries the scalar-relativistic effects of the core); no spin-orbit coupling is possible | def2-SVP, def2-TZVP + def2-ECP, def2/J |
+
+Under DKH and X2C a `main_basisset_rel`, `metal_basisset_rel` or `aux_jk_rel`
+that is empty or holds the template value follows the Hamiltonian as listed;
+a value you set is written as given, with a warning when it was contracted for
+another Hamiltonian (absolute energies shift by several Eh). The run log names
+the bases that followed. `relativity_basis=as_given` turns this off. ZORA and
+IORA inputs are the same as before.
+
+Refused before any input is written, each with its reason: values ORCA 6.1.1
+does not run (`DKH3`, `IORAMM`, `NESC`, `RESC`, the removed `ZORA/RI` variants),
+`relativity_one_center=on` with X2C, a def2 (ECP) basis on any atom under a
+Hamiltonian, `def2/J` as `aux_jk_rel` with all-electron heavy atoms (about
+190 Eh error in the RI-J energy), an element without a basis of the
+Hamiltonian's family (an iodide or stannane next to a 4d metal under ZORA or
+DKH, an actinide under X2C), and spin-orbit coupling (`TDDFT_SOC=true`, ESD
+ISC, phosphorescence with `ESD_PHOSP_DOSOC=true`) while any atom carries an
+ECP: ORCA has no spin-orbit integrals for ECPs. Choose ZORA, DKH or X2C so
+every atom is all-electron.
+
+ORCA uses the one-centre approximation automatically for ZORA, IORA and DKH
+gradients and Hessians (OPT, FREQ), not for single points; on [PdCl4]2- the two
+differ by 0.66 kcal/mol (ZORA). `relativity_one_center=on` makes the single
+points one-centre too.
 
 ### Reference Values
 
