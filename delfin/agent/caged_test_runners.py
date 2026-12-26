@@ -37,7 +37,9 @@ Never admitted: ``cargo install|publish|add|run|update|fetch``,
 ``+toolchain``, ``--config``, ``-Z``; ``go get|install|mod|run``,
 ``-exec``, ``-toolexec``, ``-o``, ``-modfile``, ``-mod=mod`` (cargo and
 go install into the home directory, outside the project); ``npm
-publish|exec|run <other>``; any install with ``-g``/``--global``,
+publish|exec|run <other>``; ``yarn`` with any first word other than
+``install``/``add`` (``dlx``, ``create``, ``run``, ``exec``, ``link``, a
+script name); any install with ``-g``/``--global``,
 ``global``, ``--prefix``, ``--location``, ``--system``, ``--target``, a
 path or a URL; ``npx`` with
 ``-p``/``--package``/``-y``/``--yes`` or any other package; environment
@@ -274,11 +276,24 @@ def _npm_install(words: list[str], here: Path, ws: Path) -> bool:
     return _specs_ok(words[2:], _JS_INSTALL_FLAGS)
 
 
-def _yarn(words: list[str], here: Path, ws: Path) -> bool:
+def _yarn_installs(words: list[str]) -> bool:
+    """``yarn``, ``yarn install`` or ``yarn add`` with specs and flags.
+
+    Any other first word is a command or a script, not an install: ``yarn
+    dlx X`` and ``yarn create X`` fetch a package and run it, ``yarn run``,
+    ``yarn exec`` and ``yarn <script>`` run code, ``yarn link`` reaches
+    outside the project. Each of those words is package-shaped, so reading
+    them as specs admitted them as installs. Bare ``yarn`` (flags only) is
+    yarn's install.
+    """
     rest = words[1:]
     if rest[:1] in (["install"], ["add"]):
-        rest = rest[1:]
-    if not _specs_ok(rest, _JS_INSTALL_FLAGS):
+        return _specs_ok(rest[1:], _JS_INSTALL_FLAGS)
+    return all(w in _JS_INSTALL_FLAGS for w in rest)
+
+
+def _yarn(words: list[str], here: Path, ws: Path) -> bool:
+    if not _yarn_installs(words):
         return False
     return _find_up(here, ws, "package.json") is not None
 
@@ -342,10 +357,7 @@ def is_project_install(cmd: str) -> bool:
     if words[0] == "npm":
         return _npm_install(words, tmp, tmp)
     if words[0] == "yarn":
-        rest = words[1:]
-        if rest[:1] in (["install"], ["add"]):
-            rest = rest[1:]
-        return _specs_ok(rest, _JS_INSTALL_FLAGS)
+        return _yarn_installs(words)
     if words[0] == "pnpm":
         return (len(words) > 1 and words[1] in ("install", "i", "add")
                 and _specs_ok(words[2:], _JS_INSTALL_FLAGS))
