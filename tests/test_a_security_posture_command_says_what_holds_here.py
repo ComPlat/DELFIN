@@ -54,6 +54,13 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
     monkeypatch.delenv("DELFIN_REMOTE_CLIENT", raising=False)
+    # ``cli.main`` adopts the run named by DELFIN_SWARM_RUN as the identity
+    # of the whole process (attribution.adopt_process), a module global that
+    # outlives the test. Without this, a test here that sets the variable
+    # leaves every later ledger row in the same worker attributed to that
+    # run. Restored on teardown.
+    from delfin.agent import attribution
+    monkeypatch.setattr(attribution, "_PROCESS", attribution.EMPTY)
     # The settings the product reads, without touching the real file.
     monkeypatch.setattr("delfin.user_settings.load_settings",
                         lambda *a, **k: {"agent": {}})

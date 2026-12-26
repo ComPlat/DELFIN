@@ -5,7 +5,7 @@ import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Union
+from typing import Iterator, Optional, Union
 
 SCRATCH_ENV = "DELFIN_SCRATCH"
 
@@ -52,6 +52,39 @@ def resolve_path(path: Union[str, Path]) -> Path:
         return candidate
 
 
+def is_within(path: Union[str, Path], root: Union[str, Path], *,
+              include_root: bool = True) -> bool:
+    """Whether ``path`` lies inside ``root``, links followed — one check.
+
+    * the root itself counts as inside, unless ``include_root=False`` (a
+      write-target gate that must refuse a target AT the workspace root);
+    * a question that cannot be answered is answered ``False``: an empty
+      path or root (an empty path would resolve to the process cwd), a NUL
+      byte, and a symlink loop. On Python 3.10-3.12 ``resolve()`` raises on
+      a loop and the loop reads outside; from 3.13 on ``resolve(strict=False)``
+      no longer raises and a loop resolves lexically, where it sits
+      (``requires-python`` is ``<3.13`` today).
+    * ``False`` is the safe answer for a gate where inside GRANTS something
+      (an exemption, a containment check before a read). A gate where inside
+      REFUSES (``audit_ownership``) must treat an unresolvable path itself,
+      as inside, before asking here.
+
+    A caller whose relative words mean "relative to the workspace, not the
+    cwd" joins them onto the root BEFORE calling, as ``workspace_selfservice``
+    and ``read_only_shapes`` do. ``~`` is expanded by the caller.
+    """
+    if not path or not root:
+        return False
+    try:
+        p = Path(path).resolve(strict=False)
+        base = Path(root).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    # One expression, so the containment idiom is the answer itself (the
+    # structural test reads this shape as the mechanism living here).
+    return include_root if p == base else base in p.parents
+
+
 def get_runtime_dir() -> Path:
     """Return the working directory for DELFIN runs (respects DELFIN_SCRATCH)."""
     env_path = os.getenv(SCRATCH_ENV)
@@ -75,6 +108,36 @@ def scratch_path(*parts: Union[str, Path], create: bool = False) -> Path:
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def contained_path(root: Union[str, Path], relative: Union[str, Path]) -> Optional[Path]:
+    """``root / relative`` when it stays strictly inside *root*, else ``None``.
+
+    The single containment check for a caller-supplied name or relative path
+    that is joined under a fixed directory before a read or a write. Both
+    sides are resolved before the comparison, so a ``..`` segment, an
+    absolute *relative* (which ``pathlib`` lets replace *root*) and a
+    symlink inside *root* that points elsewhere are all refused. An
+    absolute path that does lie inside *root* is accepted. *root* itself is
+    not "inside". A path that cannot be resolved (an embedded NUL byte, a
+    symlink loop) counts as outside.
+
+    The unresolved join is returned, so a caller that displays the path or
+    compares it with other paths under *root* sees the spelling it chose.
+    """
+    text = str(relative) if relative is not None else ""
+    if not text.strip():
+        return None
+    base = Path(root)
+    candidate = base / text
+    try:
+        top = base.resolve()
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == top or top not in resolved.parents:
+        return None
+    return candidate
 
 
 def ensure_relative_link(src: Union[str, Path], dest: Union[str, Path]) -> bool:
@@ -108,7 +171,43 @@ __all__ = [
     "GLOBAL_CWD_LOCK",
     "pushd",
     "resolve_path",
+    "is_within",
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",
+    "contained_path",
 ]
+
+
+def search_path(*own: str | os.PathLike[str] | None,
+                inherited: str | None = None) -> str:
+    """A PATH-style value: DELFIN's own folders *own* in front, then the
+    *inherited* value (an ``os.pathsep``-joined PATH or LD_LIBRARY_PATH).
+
+    An own folder is DELFIN's choice (a setting, the folder of a found
+    program): ``~`` is expanded and a relative one is made absolute against
+    the current directory, so it is kept, as the directory meant when it
+    was set. From the inherited value, empty entries, ``.`` and every other
+    relative entry are dropped. A repeated directory is kept at its first
+    place only.
+
+    Why: ``prefix + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")``
+    ends in ``:`` when the variable is unset or empty, and the loader and
+    the shell read an empty entry as the current directory. ORCA, xtb and
+    CREST run in the calculation folder, so a shared library or a program
+    named like one of theirs placed there (an unpacked bundle, a copied
+    run) would be loaded or started instead (orca-pi 2.x add_to_env did the
+    same; fixed upstream in OPI 3.0). Every place DELFIN builds such a
+    value for a program it starts goes through here.
+    """
+    out: list[str] = []
+    for folder in own:
+        if folder is None or not os.fspath(folder):
+            continue
+        entry = os.path.abspath(os.path.expanduser(os.fspath(folder)))
+        if entry not in out:
+            out.append(entry)
+    for entry in (inherited or "").split(os.pathsep):
+        if entry and os.path.isabs(entry) and entry not in out:
+            out.append(entry)
+    return os.pathsep.join(out)
