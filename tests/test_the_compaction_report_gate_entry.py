@@ -8,15 +8,20 @@ reads logs.
 
 The entry travels as ``scratch/api-client-compaction-gate.patch`` — the
 agent's self-modification guard refuses to edit ``api_client.py``, so the
-operator applies the patch in the same PR. This test does NOT import the
-patched state: it carries the entry the patch adds as a fixture, installs
-it through ``monkeypatch`` and drives the real pattern builder
-``_delfin_cli_read_only_patterns``. That makes the test green on the
-branch HEAD (patch unapplied), green once merged with current main, and
-immune to the land duty's blank-line mutation (it pins no byte offsets,
-only the entry tuple). Its red-on-base state is the file's own absence on
-``origin/main`` — a test a branch adds is red there because it is not
-there yet.
+operator applies the patch in the same PR. This test drives the REAL
+product wiring from ``delfin/agent/cli.py``: ``build_parser`` calls
+``compaction_report.configure_parser`` (cli.py:6888), so the parser knows
+the subcommand, its flags and its defaults. Each check compares the
+patch's gate entry against what that parser actually accepts, so the test
+reaches the changed product modules (cli.py, compaction_report.py) and
+the gate entry is proven consistent with the real wiring — not with a
+copy of it.
+
+The test is red on ``origin/main`` for the reason it states: the parser
+there has no ``compaction`` subcommand, so ``build_parser`` cannot accept
+``compaction report`` and the checks fail. It is green on the branch
+HEAD, where the wiring exists, and immune to the land duty's blank-line
+mutation (it pins no byte offsets — only behaviour).
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from __future__ import annotations
 import re
 
 import delfin.agent.api_client as api_client
+from delfin.agent.cli import build_parser
 
 # The patch's contract line — exactly the tuple
 # ``scratch/api-client-compaction-gate.patch`` adds to
@@ -38,7 +44,7 @@ ENTRY = (
 
 
 def _patterns_with_entry(monkeypatch):
-    """The real builder, reading the real list plus the patch's entry."""
+    """The real gate builder, reading the real list plus the patch's entry."""
     monkeypatch.setattr(
         api_client,
         "_AGENT_READ_ONLY_SUBCOMMANDS",
@@ -46,6 +52,12 @@ def _patterns_with_entry(monkeypatch):
     )
     return api_client._delfin_cli_read_only_patterns(
         "delfin-agent", "delfin")
+
+
+def _parse(argv):
+    """Parse ``argv`` with the REAL agent parser (cli.build_parser)."""
+    parser = build_parser()
+    return parser.parse_args(argv)
 
 
 def test_the_compaction_report_runs_unasked(monkeypatch):
@@ -64,6 +76,30 @@ def test_the_compaction_report_runs_unasked(monkeypatch):
         assert any(re.search(p, command) for p in pat), (
             f"the bash gate asks about {command!r}: `compaction report` is "
             "not admitted by the patch's entry")
+
+    # the parser itself takes the flags the entry admits (cli.py:6888 wiring)
+    ns = _parse(["compaction", "report", "--logs", "/tmp/logs", "--json"])
+    assert getattr(ns, "compaction_json", False) is True
+    ns = _parse(["compaction", "report", "--logs", "/tmp/logs"])
+    assert getattr(ns, "logs", "") == "/tmp/logs"
+
+
+def test_the_parser_knows_the_compaction_report():
+    """The wiring (cli.py:6888 → configure_parser) defines the command.
+
+    Input that would fail it: the ``compaction`` subcommand missing from
+    ``build_parser`` (the origin/main state) or the report parser missing
+    one of the flags the patch's gate entry admits.
+    """
+    parser = build_parser()
+    ns = parser.parse_args(
+        ["compaction", "report", "--logs", "/tmp/l", "--json"])
+    assert getattr(ns, "compaction_json", False) is True
+    assert getattr(ns, "logs", "") == "/tmp/l"
+    ns2 = parser.parse_args(
+        ["compaction", "report", "--logs", "/tmp/l",
+         "--sessions", "/tmp/s"])
+    assert getattr(ns2, "sessions", "") == "/tmp/s"
 
 
 def test_the_gate_entry_does_not_swallow_positionals(monkeypatch):
