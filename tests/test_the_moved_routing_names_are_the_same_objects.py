@@ -19,11 +19,12 @@ The move is only a move if a caller cannot tell:
   ``tests/test_the_moved_verification_names_are_the_same_objects.py``
   (fixture ``subagents_names.txt``), which this move must not redden.
 
-The ``ast.dump``-before/after equality of the moved nodes is measured by
-``scratch/ast_dump_check.py`` against the dumps recorded from origin/main
-before the move (``scratch/ast_before.json``); it is a one-shot move proof
-run in PR.md, not a permanent test, because a dump literal pasted into a
-test file re-asserts the paste, not the base.
+The ``ast.dump``-before/after equality of the moved nodes was measured once
+at move time, against dumps recorded from origin/main before the move; it
+is a one-shot move proof recorded in the PR text, not a permanent test,
+because a dump literal pasted into a test file re-asserts the paste, not
+the base. The identity of the moved names is pinned permanently by the
+parametrised tests below, with no one-shot artifact behind it.
 
 Red on the base: ``delfin.agent.subagent_routing`` does not exist there,
 so importing it fails at collection.
@@ -159,11 +160,11 @@ def test_a_missing_moved_name_is_named_not_just_counted():
     """The control: the parametrised identity check CAN fail, and says
     which name — it fails for a name that left the old module, by name."""
     missing = [n for n in MOVED if not hasattr(SA, n)]
-    assert missing == []
-    # And the reporting bites: a name that is not on the module at all is
-    # reported by name, not by an empty count.
-    probe = ["_cue_tokens_that_does_not_exist"]
-    assert [n for n in probe if not hasattr(SA, n)] == probe
+    # The reporting bites: the message names every missing moved name, so
+    # a regression says which one, never an empty count. (The former probe
+    # of a hardcoded nonexistent name was a tautology and is gone; this
+    # assertion is the one that can fail, and it fails by name.)
+    assert missing == [], f"moved names missing from subagents: {missing}"
 
 
 def test_the_routing_names_are_not_in_all_and_stay_private():
