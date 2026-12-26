@@ -37,12 +37,14 @@ def _run_cli(tmp_path, doc, capsys):
     return rc, capsys.readouterr().err, str(path)
 
 
-@pytest.mark.parametrize("steps", [["not-a-step", {"id": "s1"}], "s1s2"])
+@pytest.mark.parametrize("steps,says", [
+    (["not-a-step", {"id": "s1"}], "step 0 is not an object"),
+    ("s1s2", "a workflow needs a `steps` list")])
 def test_a_step_that_is_not_an_object_is_refused_not_a_traceback(
-        lab, tmp_path, capsys, steps):
+        lab, tmp_path, capsys, steps, says):
     rc, err, path = _run_cli(tmp_path, {"id": "wf", "steps": steps}, capsys)
     assert rc == 1
-    assert err.startswith("refused: ") and path in err, err
+    assert err.startswith(f"refused: {path}: {says}"), err
 
 
 def test_a_repeated_step_id_is_still_refused_at_the_door(lab, tmp_path,
