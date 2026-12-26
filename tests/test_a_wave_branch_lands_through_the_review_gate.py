@@ -25,6 +25,14 @@ from pathlib import Path
 import pytest
 
 from delfin.agent.swarm import land as pr_bot
+from tests.alias_listing import vouch_for_aliases
+
+
+@pytest.fixture(autouse=True)
+def _aliases_vouched(monkeypatch):
+    """The authors here are alias models: their families hold only while a
+    listing vouches for them, which is not what these tests are about."""
+    vouch_for_aliases(monkeypatch)
 
 
 DIFF_MARK = "a_sentinel_line_only_the_diff_has"

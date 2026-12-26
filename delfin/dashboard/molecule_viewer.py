@@ -6044,29 +6044,18 @@ def submit_manip_bootstrap_js():
 
 
 # The shared structure-viewer fullscreen -- the sheet, the script that moves
-# the members into the overlay and back, and the accessors -- is
-# :mod:`delfin.dashboard.structure_viewer_fullscreen` now, beside this file.
-# The names stay readable from here because every tab and test that builds a
-# fullscreen reads them from here.
+# the members into the overlay and back, and the accessors -- lives in
+# :mod:`delfin.dashboard.structure_viewer_fullscreen`, beside this file, and is
+# imported from there directly: this module no longer serves those names, so
+# the file a person opens for the sheet is the one that defines it.
 #
-# Re-exported through PEP 562 (``__getattr__``), not ``from .x import y``: this
-# module is also loaded BY PATH with no package registered for it
-# (tests/test_molecule_viewer_settings.py, and the loader that pins that it
-# still works), and a module-scope relative import raises
-# "attempted relative import with no known parent package" there -- a
-# collection error that aborts the whole pytest session. The accessor imports
-# the module once and answers from it, so the object a caller gets here IS the
-# object the new module holds, and patching the new module is seen from here.
-# Patching the name HERE still shadows it for this module only, exactly as it
-# did when the definition lived in this file.
-_FULLSCREEN_NAMES = frozenset({
-    'STRUCTURE_VIEWER_FULLSCREEN_CSS',
-    'STRUCTURE_VIEWER_FULLSCREEN_BOOTSTRAP_JS',
-    'structure_viewer_fullscreen_css',
-    'structure_viewer_fullscreen_bootstrap_js',
-    'structure_viewer_fullscreen_kind_js',
-})
-#: Moved to xyz_frames.py and served the same way.
+# The names that moved to xyz_frames.py and static_viewer.py are still served
+# through PEP 562 (``__getattr__``), not ``from .x import y``: this module is
+# also loaded BY PATH with no package registered for it
+# (tests/test_molecule_viewer_settings.py), and a module-scope relative import
+# raises "attempted relative import with no known parent package" there -- a
+# collection error that aborts the whole pytest session.
+#: Moved to xyz_frames.py and served lazily.
 _XYZ_FRAME_NAMES = frozenset({'parse_xyz_frames', 'strip_xyz_header'})
 #: Moved to static_viewer.py (the script-free viewer markup and its run_js
 #: scripts) and served the same way.
@@ -6078,20 +6067,11 @@ _STATIC_VIEWER_NAMES = frozenset({
     'ts_goat_viewer_step_js',
     'ts_goat_viewer_frames_js',
 })
-_fullscreen_module = []
 
 
 def __getattr__(name):
-    """Answer the fullscreen names from their own module (PEP 562).
-
-    The module object is cached so that repeated lookups cost one ``getattr``
-    and hand back the same function objects the new module holds.
-    """
-    if name in _FULLSCREEN_NAMES:
-        if not _fullscreen_module:
-            from delfin.dashboard import structure_viewer_fullscreen as _mod
-            _fullscreen_module.append(_mod)
-        return getattr(_fullscreen_module[0], name)
+    """Answer the moved frame and static-viewer names from their own modules
+    (PEP 562)."""
     if name in _XYZ_FRAME_NAMES:
         from delfin.dashboard import xyz_frames as _xyz_frames
         return getattr(_xyz_frames, name)

@@ -1710,6 +1710,12 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.provenance_record import main as _provenance_main
 
         return _provenance_main(arg_list[1:])
+    if arg_list and arg_list[0] == "repro":
+        # One reproducibility bundle per result: export / run / scan
+        # (delfin/repro_bundle.py).
+        from delfin.repro_bundle import main as _repro_main
+
+        return _repro_main(arg_list[1:])
     if arg_list[:2] == ["weddell", "judge"]:
         # Every frame of an ensemble, judged in parallel with progress on stderr
         # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).

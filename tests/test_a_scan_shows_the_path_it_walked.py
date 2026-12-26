@@ -604,7 +604,7 @@ def test_the_profile_lays_out_in_the_structure_s_place_in_a_browser(width):
                'to lay the row out')
     pytest.importorskip('matplotlib')
     from delfin.dashboard import scan_profile
-    from delfin.dashboard.molecule_viewer import (
+    from delfin.dashboard.structure_viewer_fullscreen import (
         structure_viewer_fullscreen_bootstrap_js,
         structure_viewer_fullscreen_kind_js,
     )
@@ -622,7 +622,7 @@ def test_the_profile_lays_out_in_the_structure_s_place_in_a_browser(width):
     exports['submit_scan_plot'].layout.display = ''
     exports['mol_output'].layout.display = 'none'
 
-    from delfin.dashboard.molecule_viewer import (
+    from delfin.dashboard.structure_viewer_fullscreen import (
         STRUCTURE_VIEWER_FULLSCREEN_CSS,
     )
     document = (
@@ -1012,7 +1012,7 @@ def test_the_view_panel_is_not_a_wall_across_the_picture():
         'playwright.sync_api',
         reason='needs the playwright package and its Chromium browser '
                'to lay the panel out')
-    from delfin.dashboard.molecule_viewer import STRUCTURE_VIEWER_FULLSCREEN_CSS
+    from delfin.dashboard.structure_viewer_fullscreen import STRUCTURE_VIEWER_FULLSCREEN_CSS
 
     css = STRUCTURE_VIEWER_FULLSCREEN_CSS
     assert '.delfin-structure-view-over' in css
