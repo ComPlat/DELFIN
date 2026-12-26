@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import json
 import os
 import re
@@ -1076,7 +1077,21 @@ def precheck(argv: list[str]) -> int:
     parser.add_argument("-h", "--help", action="help",
                         help="show this help message and exit")
     args = parser.parse_args(argv)
+    # A full precheck (the invariant suites, the two whole-suite collections,
+    # a CI shard) starts under ONE host-wide admission -- the load light, then
+    # a test slot: ``run_admission``, the call the swarm lander's test duty
+    # makes too. It decides when the checks start, never which. A pins-only
+    # run of a few files is targeted, and goes straight on.
+    from delfin.agent.swarm.run_admission import admitted_test_run
+    full = (not args.skip_invariants or not args.skip_collection
+            or args.shard is not None)
+    with (admitted_test_run("delfin-dev precheck") if full
+          else contextlib.nullcontext()):
+        return _precheck_checks(args)
 
+
+def _precheck_checks(args: "argparse.Namespace") -> int:
+    """The checks of :func:`precheck`, on its parsed arguments."""
     changed = changed_files(args.diff)
     pins = select_pins(changed)
     # A deleted test file is still in the diff, but pytest cannot run it. A
