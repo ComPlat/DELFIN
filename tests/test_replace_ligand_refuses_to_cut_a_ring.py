@@ -49,6 +49,41 @@ H -0.513 -0.889 -0.363
 """
 
 
+# Fe with an ethylenediamine-like chelate (heavy atoms only) and a chloride.
+FE_CHELATE_CL = """6
+Fe(N-C-C-N)Cl
+Fe 0.000 0.000 0.000
+N 2.000 0.000 0.000
+N 0.000 2.000 0.000
+C 2.300 1.400 0.000
+C 1.400 2.300 0.000
+Cl -2.200 0.000 0.000
+"""
+
+FE_CHELATE_ONLY = """5
+Fe(N-C-C-N)
+Fe 0.000 0.000 0.000
+N 2.000 0.000 0.000
+N 0.000 2.000 0.000
+C 2.300 1.400 0.000
+C 1.400 2.300 0.000
+"""
+
+
+def test_at_a_metal_the_monodentate_ligand_is_replaced_not_the_chelate():
+    g = parse_xyz(FE_CHELATE_CL)
+    out, change = replace_ligand(g, 0, "Br")
+    assert change["removed"] == [5]
+    assert sorted(out.symbols) == ["Br", "C", "C", "Fe", "N", "N"]
+
+
+def test_at_a_metal_with_only_a_chelate_the_chelate_is_the_ligand():
+    g = parse_xyz(FE_CHELATE_ONLY)
+    out, change = replace_ligand(g, 0, "Cl")
+    assert sorted(change["removed"]) == [1, 2, 3, 4]
+    assert sorted(out.symbols) == ["Cl", "Fe"]
+
+
 def test_a_ring_atom_without_a_pendant_is_refused():
     g = parse_xyz(PYRIDINE_HEAVY)
     with pytest.raises(GeometryError, match="ring"):

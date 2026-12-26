@@ -38,3 +38,15 @@ def test_an_xyz_file_still_skips_its_header(tmp_path: Path, monkeypatch):
         "2\ncomment\nFe 0.0 0.0 0.0\nN 1.1 0.0 0.0\n", encoding="utf-8")
     atoms = _inline_atoms(_OPI, tmp_path / "ESD", "initial.xyz", [], None, {})
     assert [a.symbol for a in atoms] == ["Fe", "N"]
+
+
+def test_an_orca_written_xyz_comment_is_not_read_as_an_atom(tmp_path: Path):
+    # ORCA's own comment line has more than three tokens; read as an atom
+    # line it would not parse.  The header of an .xyz is skipped, not filtered.
+    esd = tmp_path / "ESD"
+    esd.mkdir()
+    (esd / "S0.xyz").write_text(
+        "2\nCoordinates from ORCA-job S0 E -1234.567890\n"
+        "Fe 0.0 0.0 0.0\nN 1.1 0.0 0.0\n", encoding="utf-8")
+    atoms = _inline_atoms(_OPI, esd, "S0.xyz", [], None, {})
+    assert [a.symbol for a in atoms] == ["Fe", "N"]

@@ -87,6 +87,23 @@ def test_the_initial_occupier_runs_without_redox_steps(run):
     assert solvator["mult"] == 3
 
 
+def test_a_failed_initial_occupier_before_the_solvator_is_reported(run, monkeypatch):
+    # With the block now reached without redox steps, the stage-failure
+    # report of the OCCUPIER phase (a stage whose FoBs produced no energy
+    # makes the phase return False and writes DELFIN.txt) holds here too.
+    tmp_path, _solvator = run
+
+    class _AllFailed(_FakeManager):
+        def run(self):
+            self.ran = True
+            self.failed_jobs = {"initial_fob_1": "RuntimeError: ORCA execution error"}
+
+    monkeypatch.setattr(classic, "_WorkflowManager", _AllFailed)
+    assert pipeline.run_occuper_phase(_ctx(tmp_path)) is False
+    report = (tmp_path / "DELFIN.txt").read_text(encoding="utf-8")
+    assert "OCCUPIER stage initial_OCCUPIER failed" in report
+
+
 def test_with_redox_steps_the_run_is_as_before(run):
     tmp_path, solvator = run
     assert pipeline.run_occuper_phase(_ctx(tmp_path, oxidation_steps="1")) is True

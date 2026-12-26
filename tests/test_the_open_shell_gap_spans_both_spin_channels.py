@@ -72,6 +72,38 @@ def test_the_open_shell_gap_uses_the_lowest_virtual_of_either_spin(tmp_path: Pat
     assert result["gap_eV"] == pytest.approx(21.2760)
 
 
+# A doublet whose highest occupied spin orbital is the ALPHA SOMO (above the
+# beta HOMO) and whose lowest virtual is the BETA LUMO (below the alpha LUMO):
+# the file-order reading took the beta HOMO and the alpha LUMO, both wrong.
+_UHF_ALPHA_SOMO_ON_TOP = """\
+----------------
+ORBITAL ENERGIES
+----------------
+                 SPIN UP ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.500000       -13.6057
+   1   1.0000      -0.183746        -5.0000
+   2   0.0000       0.036749         1.0000
+
+                 SPIN DOWN ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.480000       -13.0615
+   1   0.0000      -0.073499        -2.0000
+   2   0.0000       0.055124         1.5000
+*Only the first 10 virtual orbitals were printed.
+
+"""
+
+
+def test_the_open_shell_homo_is_the_highest_occupied_of_either_spin(tmp_path: Path):
+    out = tmp_path / "doublet_alpha_somo.out"
+    out.write_text(_UHF_ALPHA_SOMO_ON_TOP, encoding="utf-8")
+    result = parse_orbitals(out)
+    assert result["homo_eV"] == pytest.approx(-5.0)
+    assert result["lumo_eV"] == pytest.approx(-2.0)
+    assert result["gap_eV"] == pytest.approx(3.0)
+
+
 def test_a_closed_shell_gap_is_unchanged(tmp_path: Path):
     out = tmp_path / "singlet.out"
     out.write_text(_RHF_BLOCK, encoding="utf-8")
