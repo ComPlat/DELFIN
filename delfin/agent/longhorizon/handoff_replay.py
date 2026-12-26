@@ -562,7 +562,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  lost at {h}: {summary['lost_by_handoff'][h]} "
               f"of {summary['planted_by_handoff'][h]} planted")
     for cls, per in sorted(summary["classes"].items()):
-        print(f"  {cls}: " + " ".join(f"{h}={per[h]}" for h in HANDOFFS))
+        print(f"  {cls}: " + " ".join(
+            f"{h}={per.get(h, 0)}" for h in HANDOFFS))
     if summary["chain_errors"]:
         print("CHAIN ERRORS (the measurement is not trustworthy):")
         for n, errs in summary["chain_errors"].items():
