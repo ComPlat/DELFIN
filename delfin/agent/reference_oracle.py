@@ -395,6 +395,13 @@ def compare_file(workspace: Any, reference_file: Any) -> Report:
     return report
 
 
+def _unreadable_row() -> dict:
+    return {"key": "(unreadable oracle report)", "verdict": DIFFERS,
+            "why": ("the output named a disagreement the reader could not "
+                    "parse; re-run the oracle before trusting this "
+                    "workspace")}
+
+
 def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
     """The DIFFERS rows carried in an oracle report's own output.
 
@@ -403,12 +410,18 @@ def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
     back into rows -- the JSON of ``--json`` first (a
     ``raw_decode`` from the first brace, so a trailing ``exit code 1``
     line after the object is normal), then the rendered lines -- so the
-    engine's turn-end caveat can name each disagreement with its
-    reference source whether or not the person's command asked for
-    JSON. Input is a command's stdout, treated as hostile text: capped,
-    and anything unparseable yields no rows (a refusal to parse, never
-    a clean answer). ``differs`` rows only; every other verdict stays
-    in the report the person already read.
+    turn-end caveat path can name each disagreement with its reference
+    source whether or not the person's command asked for JSON. Input is
+    a command's stdout, treated as hostile text: capped.
+
+    FAIL CLOSED, and the reader owns that judgement, not the caller: a
+    report that mentions a disagreement but cannot be read (truncated
+    mid-object, mangled) returns one UNREADABLE marker row, because
+    silence here would read as "no disagreement" -- and the word
+    ``differs`` sits in a clean JSON report's counts too, so no caller
+    can tell the two apart from this text. A fully parsed report with
+    no differs verdict is a clean empty list: what it says. ``differs``
+    rows only; every other verdict stays in the report the person read.
     """
     body = str(text or "")[:cap]
     if DIFFERS not in body:
@@ -425,6 +438,10 @@ def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
                 if isinstance(v, dict) and v.get("verdict") == DIFFERS:
                     rows.append(dict(v))
             return rows[:20]
+        # A brace opened but no report came out of it: it may be a
+        # rendered line holding a brace in a citation. Fall through to
+        # the line reader; only a line reader that finds nothing gets
+        # to declare the report unreadable.
     # Rendered form: a differs block is the verdict line plus its
     # indented detail lines, up to the next verdict line.
     cur: Optional[dict] = None
@@ -456,7 +473,12 @@ def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
             cur["source"] = line.split("source:", 1)[1].strip()
     if cur:
         rows.append(cur)
-    return rows[:20]
+    if rows:
+        return rows[:20]
+    # The word appears but no verdict line does: rendered reports spell
+    # the clean summary "0 differ", so a bare mention that will not
+    # parse is the truncated case again. Refuse to answer "clean".
+    return [_unreadable_row()]
 
 
 def render(report: Report) -> str:
