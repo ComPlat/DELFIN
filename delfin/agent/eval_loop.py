@@ -395,7 +395,12 @@ def maybe_run_scheduled(
     actually closes without anyone remembering a cron job — previously
     the module had NO automatic caller at all. Never raises; returns the
     report path when a pass ran, else None."""
-    cfg = eval_settings(settings)
+    try:
+        cfg = eval_settings(settings)
+    except Exception:
+        # A settings store that cannot be read is no pass, never a crash
+        # (the docstring's "Never raises"; finding F5, x2-11).
+        return None
     if not cfg["enabled"]:
         return None
     d = reports_dir or _REPORTS_DIR

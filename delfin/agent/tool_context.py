@@ -120,15 +120,22 @@ class ToolContext:
     def turn_seqs_for(self, session_id: str) -> list[int]:
         """The journal seqs written this turn BY THIS SESSION.
 
-        Falls back to the shared flat list only when the per-session cursor
-        holds nothing for it, so a turn that only produced document writes
-        (whose capture path feeds the flat list) still has a turn to undo.
+        The session-keyed list and the flat list are MERGED: a document
+        write's capture path appends only to the flat list (api_client
+        ``_capture_binary_change``), while a tool write appends to both. The
+        earlier per-session-first fallback dropped the document write's seq
+        the moment the session list was non-empty, so undo_changes(scope=
+        'turn') reverted the tool write and left the document in place
+        (finding F3, x2-51). Order keeps first-seen, duplicates are dropped.
         """
         per = self._turn_seqs_by_session or {}
         seqs = list(per.get(session_id or "", []) or [])
-        if seqs:
-            return seqs
-        return list(self._turn_change_seqs or [])
+        seen = set(seqs)
+        for seq in self._turn_change_seqs or []:
+            if seq not in seen:
+                seqs.append(seq)
+                seen.add(seq)
+        return seqs
 
     def begin_turn(self) -> None:
         """Reset the turn boundary: the next write starts a clean undo window.

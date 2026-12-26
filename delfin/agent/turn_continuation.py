@@ -30,21 +30,49 @@ CONTINUATION_LIMIT = 1
 #: "Iwille" or "the suite will" never match. Case-insensitive.
 _RE_SIGNAL = re.compile(
     r"\blet me\b"
-    r"|\bi(?:'ll| will|'m going to| am going to)\b"
-    # A bare participle closing the turn: "Pushing the branch now.",
-    # "Running the tests now." No first person, no future auxiliary, and
-    # the same meaning. Report 20261005-140408 ended one of its four
-    # turns exactly so, and that turn was the one the detector missed.
-    #
-    # Two things keep this narrow. It must END the text (optionally
-    # followed by closing punctuation), so a participle in the middle of
-    # a report -- "Pushing it would need a grant, so I stopped" -- does
-    # not match. And it requires the word "now", which is what makes the
-    # sentence a statement of what is happening rather than a heading or
-    # a caption ("Pushing the branch" as a task title).
-    r"|\b\w+ing\b[^.!?\n]{0,80}\bnow\b[\s.!?\u2026]*$",
+    r"|\bi(?:'ll| will|'m going to| am going to)\b",
     re.IGNORECASE,
 )
+
+#: The verb-like participles a turn can close on ("Pushing … now.",
+#: "Running the tests now."). A CLOSED list because a bare ``\w+ing`` matched
+#: pronouns such as "Nothing" and "Everything": "Nothing to do now." and
+#: "Everything is fine now." announced an action and nudged a finished turn
+#: (finding F1, x2-50). The list holds action verbs only; a noun or pronoun
+#: that happens to end in -ing never announces anything.
+_ACTION_PARTICIPLES = (
+    "applying", "building", "checking", "committing", "compiling",
+    "creating", "deleting", "editing", "emitting", "executing", "fetching",
+    "fixing", "gathering", "installing", "inspecting", "looking", "merging",
+    "moving", "opening", "patching", "pulling", "pushing", "reading",
+    "rebuilding", "removing", "renaming", "rerunning", "running", "saving",
+    "searching", "starting", "testing", "trying", "updating", "verifying",
+    "writing",
+)
+
+#: A bare participle closing the turn: "Pushing the branch now.",
+#: "Running the tests now." No first person, no future auxiliary, and the
+#: same meaning. Report 20261005-140408 ended one of its four turns exactly
+#: so, and that turn was the one the detector missed.
+#:
+#: Three things keep this narrow. The -ing word must be an
+#: :data:`_ACTION_PARTICIPLES` verb, not any ``\w+ing`` token. It must END
+#: the text (optionally followed by closing punctuation), so a participle in
+#: the middle of a report -- "Pushing it would need a grant, so I stopped" --
+#: does not match. And it requires the word "now", which is what makes the
+#: sentence a statement of what is happening rather than a heading or a
+#: caption ("Pushing the branch" as a task title).
+_RE_PARTICIPLE_SIGNAL = re.compile(
+    r"\b(?:" + "|".join(_ACTION_PARTICIPLES) + r")\b"
+    r"[^.!?\n]{0,80}\bnow\b[\s.!?\u2026]*$",
+    re.IGNORECASE,
+)
+
+#: A negated sentence with a participle ("Nothing is running now.", "not
+#: pushing now") reports that no action is happening; it is not an
+#: announcement of one.
+_RE_PARTICIPLE_NEGATION = re.compile(
+    r"\b(?:nothing|nobody|never|not)\b|\bno\s+one\b", re.IGNORECASE)
 
 #: Phrases that say the turn is being CLOSED or handed back to the user,
 #: even though they contain a signal word ("let me know", "i'll be here").
@@ -278,7 +306,11 @@ def _announces(sentence: str) -> bool:
     """A first-person action signal in *sentence* that no conditional or
     waiting future qualifies."""
     sentence = sentence.strip()
-    if not (_RE_SIGNAL.search(sentence) or _announces_de(sentence)):
+    _participle = _RE_PARTICIPLE_SIGNAL.search(sentence)
+    _negated_participle = bool(
+        _participle and _RE_PARTICIPLE_NEGATION.search(sentence[:_participle.start()]))
+    if not (_RE_SIGNAL.search(sentence) or _announces_de(sentence)
+            or (_participle and not _negated_participle)):
         return False
     return not _is_conditional(sentence)
 
