@@ -66,7 +66,7 @@ _EVIDENCE_TOOL_SHAPE = re.compile(r"(?i)(read|grep|search|fetch|docs|glob)")
 # the "4" after the comma (the lookbehind blocks starts after a digit
 # or a dot), so the scanner judged the claim "4 cm-1" — a digit the
 # answer never states — and flagged a correct, grounded 1650.4.
-_QTY_NUM = (r"(?<![\w.])[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?"
+_QTY_NUM = (r"(?<![\w.])[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?!\d)"
             r"|\d+(?:[.,]\d+)?)")
 
 
@@ -239,7 +239,7 @@ MAX_DERIVATION_BASE = 24
 
 
 _CLAIM_VALUE_RE = re.compile(
-    r"[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)")
+    r"[-+−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?!\d)|\d+(?:[.,]\d+)?)")
 
 
 def _claim_readings(quantity: str) -> list[tuple[float, float]]:
