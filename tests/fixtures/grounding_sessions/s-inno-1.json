@@ -1,0 +1,1 @@
+{"model": "modelBeta", "engine_messages": [{"role": "user", "content": "Sample prep 2024-06-11, batch 42, mass 3.05 g, cost 1247.11 EUR", "_harness": true}, {"role": "assistant", "content": "The S1 excitation energy is 5.44 eV."}], "evidence": {"observed_files": ["/w/calc/run1.out"], "observed_ledger_available": true}}
