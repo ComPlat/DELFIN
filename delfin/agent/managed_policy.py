@@ -337,11 +337,18 @@ def _merge(pol: Policy, data: dict, src: Source) -> None:
     elif backend:
         pol.container_backend = backend
         pol.require_isolation = True
-    net = data.get("network") or {}
-    if isinstance(net, dict) and net.get("allowed_domains_max") is not None:
-        pol.allowed_domains_max += (tuple(
-            d.strip().lower().rstrip(".")
-            for d in _strings(net.get("allowed_domains_max"))),)
+    net = data.get("network")
+    if net is not None and not isinstance(net, dict):
+        errors.append(f"{where}: 'network' is not an object")
+    elif net is not None:
+        for key in net:
+            if key != "allowed_domains_max":
+                errors.append(f"{where}: network.{key} is not a managed network key "
+                              "(allowed_domains_max)")
+        if net.get("allowed_domains_max") is not None:
+            pol.allowed_domains_max += (tuple(
+                d.strip().lower().rstrip(".")
+                for d in _strings(net.get("allowed_domains_max"))),)
     if data.get("disable_classifier_off"):
         pol.disable_classifier_off = True
     if "auto_ssh_hosts_max" in data:
