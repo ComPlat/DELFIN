@@ -140,13 +140,28 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
         metal_atom = mol.GetAtomWithIdx(metal_idx)
         metals.append((metal_atom.GetSymbol(), metal_atom.GetFormalCharge()))
 
-    # Capture original atom properties FIRST
+    # Capture original atom properties FIRST.  ``total_h`` is the hydrogen
+    # count the SMILES states for the atom (explicit plus implicit, the
+    # implicit part derived with the metal bond counted, as RDKit reads it):
+    # a donor detached as an anion keeps exactly these hydrogens.
+    h_mol = Chem.Mol(mol)
+    try:
+        h_mol.UpdatePropertyCache(strict=False)
+    except Exception:
+        h_mol = None
     orig_props = {}
     for atom in mol.GetAtoms():
         idx = atom.GetIdx()
+        total_h = atom.GetNumExplicitHs()
+        if h_mol is not None:
+            try:
+                total_h = h_mol.GetAtomWithIdx(idx).GetTotalNumHs()
+            except Exception:
+                pass
         orig_props[idx] = {
             'formal_charge': atom.GetFormalCharge(),
             'explicit_h': atom.GetNumExplicitHs(),
+            'total_h': total_h,
             'no_implicit': atom.GetNoImplicit(),
             'rad_e': atom.GetNumRadicalElectrons(),
             'symbol': atom.GetSymbol(),
@@ -234,7 +249,7 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
 
                     if adjusted_charge != 0:
                         a.SetFormalCharge(adjusted_charge)
-                        a.SetNumExplicitHs(0)
+                        a.SetNumExplicitHs(props['total_h'])
                         a.SetNoImplicit(True)
                     elif saturated:
                         # Standalone neutral donor with valence already satisfied
@@ -245,9 +260,10 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                         a.SetNoImplicit(props['no_implicit'])
                     else:
                         # Unsaturated donor lost the metal bond and corresponds
-                        # to an anionic donor site in the free ligand.
+                        # to an anionic donor site in the free ligand; its
+                        # hydrogens stay (Fe-NH2 detaches as NH2-, not N-).
                         a.SetFormalCharge(-1)
-                        a.SetNumExplicitHs(0)
+                        a.SetNumExplicitHs(props['total_h'])
                         a.SetNoImplicit(True)
                 else:
                     a.SetFormalCharge(props['formal_charge'])
