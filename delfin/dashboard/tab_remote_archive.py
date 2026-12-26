@@ -87,6 +87,8 @@ REMOTE_XYZ_MAX_READ_BYTES = 50 * 1024 * 1024
 REMOTE_CUBE_MAX_READ_BYTES = 100 * 1024 * 1024
 REMOTE_IMAGE_MAX_READ_BYTES = 20 * 1024 * 1024
 REMOTE_LOG_XYZ_EXTRACT_MAX = 50 * 1024 * 1024
+#: Bytes of each file the Table panel reads; a longer file is flagged, not cut silently.
+TABLE_MAX_FILE_BYTES = 64 * 1024 * 1024
 REMOTE_TEXT_RENDER_MAX_CHARS = 400_000
 REMOTE_MOL_SIZE = VIEWER_CONTAINER_HEIGHT_PX
 REMOTE_MOL_DYNAMIC_SCALE = VIEWER_CONTAINER_DYNAMIC_SCALE
@@ -4194,6 +4196,7 @@ def create_tab(ctx):
                 current_rel, target_file,
                 recursive=bool(table_recursive_cb.value),
                 folder_relative_paths=(selected_folders if scope == "selected" else None),
+                max_content_bytes=TABLE_MAX_FILE_BYTES,
             )
         except Exception as exc:
             table_status_html.value = (
@@ -4216,6 +4219,7 @@ def create_tab(ctx):
         _n_header_cols = len(headers) - 1
         rows = []
         missing = 0
+        clipped = []
         processed_folders = []
         seen_folders = set()
 
@@ -4239,30 +4243,13 @@ def create_tab(ctx):
                     pass
 
             col_values = [_extract_values(c, content, json_data) for c in cols]
-            row_count = max((len(vs) for vs in col_values), default=1)
-            for row_idx in range(row_count):
-                row = [folder_name]
-                for c, values in zip(cols, col_values):
-                    is_all = c.get("occ") == "all"
-                    if not values or values == ["—"]:
-                        row.append("—")
-                        if is_all:
-                            row.append("—")
-                    elif row_idx < len(values):
-                        v = values[row_idx]
-                        if isinstance(v, tuple):
-                            row.append(_format_table_output_value(v[0]))
-                            if is_all:
-                                row.append(str(v[1]) if v[1] is not None else "—")
-                        else:
-                            row.append(_format_table_output_value(v))
-                            if is_all:
-                                row.append("—")
-                    else:
-                        row.append("—")
-                        if is_all:
-                            row.append("—")
-                rows.append(row)
+            if entry.get("truncated"):
+                # Read from the file's first TABLE_MAX_FILE_BYTES only: a
+                # "last" value from that prefix is not the file's last value.
+                clipped.append(file_rel_path)
+                folder_name += " (truncated)"
+            rows.extend(calc_table.table_rows(folder_name, cols, col_values,
+                                              _format_table_output_value))
 
         ctx.set_busy(False)
         table_output_html.value = _render_extract_table_html(headers, rows)
@@ -4278,6 +4265,9 @@ def create_tab(ctx):
             msg += f", {row_count} row(s) generated"
         if missing:
             msg += f", {missing} without {html.escape(target_file)}"
+        if clipped:
+            msg += (f'.</span> <span style="color:#d32f2f;">{len(clipped)} file(s) longer '
+                    f'than {TABLE_MAX_FILE_BYTES >> 20} MiB were read only up to there')
         table_status_html.value = msg + ".</span>"
 
     def _on_table_csv_download(_button=None):

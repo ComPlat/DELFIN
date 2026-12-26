@@ -10847,30 +10847,8 @@ def create_tab(ctx):
                     except Exception:
                         pass
                 col_values = [_extract_values(c, content, json_data) for c in cols]
-                row_count = max((len(vs) for vs in col_values), default=1)
-                for row_idx in range(row_count):
-                    row = [job_label]
-                    for c, values in zip(cols, col_values):
-                        is_all = c.get('occ') == 'all'
-                        if not values or values == ['—']:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                        elif row_idx < len(values):
-                            v = values[row_idx]
-                            if isinstance(v, tuple):
-                                row.append(_format_table_output_value(v[0]))
-                                if is_all:
-                                    row.append(str(v[1]) if v[1] is not None else '—')
-                            else:
-                                row.append(_format_table_output_value(v))
-                                if is_all:
-                                    row.append('—')
-                        else:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                    rows.append(row)
+                rows.extend(calc_table.table_rows(job_label, cols, col_values,
+                                                  _format_table_output_value))
         calc_table_output.value = _render_extract_table_html(headers, rows)
         import csv as _csv
         import io

@@ -459,6 +459,36 @@ def extract_column_values(column: dict, text: str, json_data: Any) -> list:
     return [NO_VALUE]
 
 
+def table_rows(label: str, columns: list, column_values: list,
+               fmt=str) -> list[list[str]]:
+    """The table rows one file contributes, for both Table panels.
+
+    *column_values* is :func:`extract_column_values` per column.  A file
+    gives as many rows as its longest column; an ``occ == 'all'`` column
+    carries a second cell with the line the value was read from.  *fmt*
+    renders a value (the decimal-comma switch of the calling tab).
+    """
+    rows = []
+    for index in range(max((len(vs) for vs in column_values), default=1)):
+        row = [label]
+        for column, values in zip(columns, column_values):
+            is_all = column.get('occ') == 'all'
+            line = NO_VALUE
+            if not values or values == [NO_VALUE] or index >= len(values):
+                value = NO_VALUE
+            elif isinstance(values[index], tuple):
+                value = fmt(values[index][0])
+                if values[index][1] is not None:
+                    line = str(values[index][1])
+            else:
+                value = fmt(values[index])
+            row.append(value)
+            if is_all:
+                row.append(line)
+        rows.append(row)
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Column definitions and preset files
 # ---------------------------------------------------------------------------
