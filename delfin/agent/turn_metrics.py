@@ -118,6 +118,17 @@ def metrics_path(session: str) -> Path:
     return _DIR / f"{_safe(session)}.jsonl"
 
 
+def requests_dir() -> Path:
+    """The directory holding every session's request ledger.
+
+    The one public handle to it: a whole-store reader (the usage report,
+    delfin/agent/swarm/usage_report.py) reads through the module that
+    owns the store instead of reaching for the private constant, so a
+    redirected home or a test's _DIR swap is honoured by every reader.
+    """
+    return _DIR
+
+
 def record(
     session: str,
     *,
@@ -437,6 +448,16 @@ def aggregate_turn_stats(
                     continue
                 if not isinstance(e, dict):
                     continue
+                if e.get("purpose"):
+                    # Not a turn. The *.jsonl glob above also matches
+                    # <session>.requests.jsonl, and a request row is not
+                    # a turn: a side call (purpose=classifier) or a usage
+                    # row (retry_*, session_end — delfin/agent/usage.py)
+                    # has no answer and no first token, and its total_ms
+                    # can be long, so the stall predicates would flag
+                    # every slow usage row as a backend stall. The
+                    # request ledger is read by read_requests instead.
+                    continue
                 if cutoff is not None:
                     try:
                         if float(e["ts"]) < cutoff:
@@ -552,12 +573,24 @@ def record_request(
     served_model: str = "",
     model_switches: list | None = None,
     purpose: str = "",
-) -> None:
+    child_cpu_s: float | None = None,
+) -> bool:
     """Append one request's timing and token counts. Never raises.
+
+    Returns whether the row was written (False when the write failed and
+    was swallowed), so a caller that moves state on a write can tell.
 
     ``purpose`` names a request that is not the turn's own model call
     (``"classifier"``: the action classifier's verdict), so a count of the
-    endpoint's request quota can be split by what spent it.
+    endpoint's request quota can be split by what spent it. The usage
+    ledger's rows (delfin/agent/usage.py) use it the same way:
+    ``retry_rate_limited`` / ``retry_timeout`` for a request the endpoint
+    refused, ``session_end`` for the session's closing line.
+
+    ``child_cpu_s`` accompanies a ``session_end`` row: the CPU
+    core-seconds of the session's child processes (the tests it ran). It
+    is omitted from every other row — the row shape a reader had before
+    stays the row shape it gets.
 
     ``model`` is the name DELFIN asked for, ``served_model`` the model id
     the response reports (OpenAI-compatible ``model`` field), written only
@@ -614,15 +647,27 @@ def record_request(
                 {k: str(v) for k, v in sw.items() if isinstance(v, (str, bytes))}
                 for sw in model_switches if isinstance(sw, dict)
             ]
+        # The usage ledger's extra, on its own row only. `is not None`,
+        # not truthiness: a measured zero CPU is a measurement.
+        if child_cpu_s is not None:
+            entry["child_cpu_s"] = round(float(child_cpu_s), 3)
         with open_append(p) as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         secure_file(p)
+        return True
     except Exception:
-        pass
+        return False
 
 
-def read_requests(session: str, *, last_n: int | None = None) -> list[dict]:
-    """Return the request entries for ``session`` (optionally the last N)."""
+def read_requests(session: str,
+                  *, last_n: int | None = None) -> list[dict]:
+    """Return the request entries for ``session`` (optionally the last N).
+
+    Every row comes back, including the purpose-marked ones (the
+    classifier's, the usage ledger's): the readers that count the kinds
+    apart filter themselves, the same way ``format_requests`` and
+    ``budget_ledger`` already do.
+    """
     try:
         p = requests_path(session)
         if not p.exists():
@@ -630,9 +675,10 @@ def read_requests(session: str, *, last_n: int | None = None) -> list[dict]:
         out = []
         for line in p.read_text(encoding="utf-8").splitlines():
             try:
-                out.append(json.loads(line))
+                row = json.loads(line)
             except Exception:
                 continue
+            out.append(row)
         return out[-last_n:] if last_n else out
     except Exception:
         return []
@@ -649,8 +695,20 @@ def format_requests(entries: list[dict], *, limit: int = 40) -> str:
         return ""
     side = [e for e in entries if e.get("purpose")]
     entries = [e for e in entries if not e.get("purpose")]
+    # The classifier's verdict calls and the usage ledger's rows are
+    # labeled apart: one "classifier" figure over both would miscount the
+    # endpoint's quota spend, which is what the classifier count exists
+    # to track (2,000 requests a key a day, 2026-11-11).
+    n_cls = sum(1 for e in side
+                if str(e.get("purpose") or "") == "classifier")
+    n_ledger = len(side) - n_cls
     if not entries:
-        return f"0 request(s); {len(side)} classifier request(s)"
+        head = "0 request(s)"
+        if n_cls:
+            head += f"; {n_cls} classifier request(s)"
+        if n_ledger:
+            head += f"; {n_ledger} usage-ledger row(s)"
+        return head
     total_in = sum(_int(e, "input_tokens") for e in entries)
     total_cached = sum(_int(e, "cached_tokens") for e in entries)
     cold = [e for e in entries
@@ -660,7 +718,8 @@ def format_requests(entries: list[dict], *, limit: int = 40) -> str:
         f"{len(entries)} request(s)  cached={_pct(total_cached, total_in)} of "
         f"{total_in} input tokens  cold={len(cold)}  "
         f"waited for first token={waited / 1000:.0f}s"
-        + (f"  +{len(side)} classifier request(s)" if side else "")
+        + (f"  +{n_cls} classifier request(s)" if n_cls else "")
+        + (f"  +{n_ledger} usage-ledger row(s)" if n_ledger else "")
     ]
     shown = entries[-limit:]
     for idx, e in enumerate(shown):
