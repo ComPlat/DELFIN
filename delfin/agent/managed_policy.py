@@ -549,16 +549,27 @@ def backend_refusal(backend: str, provider: str = "") -> Optional[str]:
             "cage. Start the session on another provider (e.g. --provider kit).")
 
 
+#: The fallback order for a mode the policy disallows: the two documented
+#: fallbacks first (``default``, then ``plan``), then the remaining
+#: restricted modes in order of increasing width. ``bypassPermissions``
+#: is never a fallback -- a restriction layer may not widen what runs
+#: unasked. When the policy bans every ladder mode there is no fallback:
+#: ``coerce_mode`` holds ``plan`` fail-closed and ``launch_decision``
+#: refuses the start.
+_MODE_LADDER = ("default", "plan", "diff_approval", "acceptEdits")
+
+
 def coerce_mode(mode: str) -> str:
     """``mode``, or a permitted fallback when the policy disallows it.
 
-    The fallback ladder is ``default``, then the remaining modes in
-    :data:`MODES` order (``plan`` first), so the returned mode is never
-    one the policy disallows -- the old ``default if ... else plan``
-    ladder returned ``plan`` even when ``plan`` was disallowed too. When
-    the policy disallows every mode there is no permitted mode to choose;
-    ``plan`` is kept fail-closed and ``launch_decision`` refuses to start
-    a session instead.
+    The fallback ladder walks ``default`` first, then the remaining modes
+    in :data:`MODES` order; ``bypassPermissions`` is never a fallback -- a
+    restriction layer may not widen what runs unasked. The returned mode
+    is never one the policy disallows -- the old ``default if ... else
+    plan`` ladder returned ``plan`` even when ``plan`` was disallowed
+    too. When the policy disallows every mode there is no permitted mode
+    to choose; ``plan`` is kept fail-closed and ``launch_decision`` refuses
+    to start a session instead.
     """
     pol = load()
     if not pol.active:
@@ -566,8 +577,7 @@ def coerce_mode(mode: str) -> str:
     banned = disallowed_modes(pol)
     if mode not in banned:
         return mode
-    ladder = ("default",) + tuple(m for m in MODES if m != "default")
-    for candidate in ladder:
+    for candidate in _MODE_LADDER:
         if candidate not in banned:
             return candidate
     return "plan"
@@ -617,9 +627,9 @@ def launch_decision(requested: str, *, explicit: bool,
         # Every mode is disallowed: there is no permitted mode to start
         # the session in, so refusing is the only honest answer.
         return fallback, (f"managed policy disallows every mode "
-                          f"({_first_source(pol)}): {requested} cannot be "
-                          "replaced with a permitted mode; "
-                          + refusal), True
+                          f"({_first_source(pol)}): every fallback mode is "
+                          f"disallowed, so {requested} cannot be replaced "
+                          "with a permitted mode; " + refusal), True
     return fallback, (f"managed policy: {requested} -> {fallback}; "
                       + refusal), False
 
