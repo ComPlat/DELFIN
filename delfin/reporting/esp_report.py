@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-import glob
+import re
 import os
 import shutil
 import subprocess
@@ -151,7 +151,13 @@ def _orca_plot_generate_esp_cube(gbw_path: Path) -> bool:
     second state got the first state's potential.)  Generate and exit are
     appended by ``_orca_plot_run``.
     """
-    return _orca_plot_run(gbw_path, f"1\n43\n{gbw_path.stem}.scfp\n")
+    return _orca_plot_esp_cube_from(gbw_path, f"{gbw_path.stem}.scfp")
+
+
+def _orca_plot_esp_cube_from(gbw_path: Path, density: str) -> bool:
+    """ESP cube of the named density of ``gbw_path``'s job, written by
+    orca_plot as ``<density>.esp.cube``."""
+    return _orca_plot_run(gbw_path, f"1\n43\n{density}\n")
 
 
 def _pick_esp_cube(folder: Path, modified_after: float | None = None) -> Optional[Path]:
@@ -902,29 +908,73 @@ def _state_file_candidates(state_name: str, ext: str) -> list[str]:
     return candidates
 
 
-def _state_esp_cube(gbw: Path) -> Optional[Path]:
+_DENSITY_TOKEN = re.compile(rb"[\x21-\x7e]+")
+
+
+def _recorded_density_names(gbw: Path) -> list[str]:
+    """Names of the densities the job of ``gbw`` stored (``<stem>.densitiesinfo``)."""
+    info = gbw.with_suffix(".densitiesinfo")
+    try:
+        data = info.read_bytes()
+    except OSError:
+        return []
+    prefix = f"{gbw.stem}."
+    names = []
+    for token in _DENSITY_TOKEN.findall(data):
+        name = token.decode("ascii").rsplit("/", 1)[-1]
+        if name.startswith(prefix) and name not in names:
+            names.append(name)
+    return names
+
+
+def _state_density_name(gbw: Path, state_name: Optional[str] = None) -> str:
+    """The density the ESP of the state in ``gbw`` is drawn from.
+
+    An excited state optimised with TDDFT (ESD_modus=TDDFT) has ground-state
+    orbitals in its .gbw: its SCF density ``<stem>.scfp`` is the ground state
+    at the excited-state geometry.  Its own density is the relaxed TDDFT
+    density, which ORCA 6.1.1 stores with every TDDFT gradient as
+    ``<stem>.cispre.<singlet|triplet>.iroot<N>`` ("RELAXED CIS/TDA DENSITY").
+    That one is used when the job stored it (user decision 2026-12-26).
+    Every other state (S0, deltaSCF and UKS states, whose orbitals are the
+    state's own) uses ``<stem>.scfp``.
+    """
+    scf = f"{gbw.stem}.scfp"
+    match = re.fullmatch(r"([ST])(\d+)", str(state_name or gbw.stem).strip().upper())
+    if not match or match.group(2) == "0":
+        return scf
+    excited = [n for n in _recorded_density_names(gbw)
+               if n.startswith(f"{gbw.stem}.cispre.")]
+    multiplicity = "singlet" if match.group(1) == "S" else "triplet"
+    wanted = f"{gbw.stem}.cispre.{multiplicity}.iroot{int(match.group(2))}"
+    if wanted in excited:
+        return wanted
+    if len(excited) == 1:
+        return excited[0]
+    return scf
+
+
+def _state_esp_cube(gbw: Path, state_name: Optional[str] = None) -> Optional[Path]:
     """The ESP cube of the state whose orbitals are in ``gbw``.
 
     The ESD folder holds every state (S0.gbw, S1.gbw, T1.gbw, ...), so a cube
     in the folder is not by itself this state's cube: it is looked up under
-    the state's own name (``<gbw stem>.<density>.esp.cube``, as
-    :func:`_orca_plot_generate_esp_cube` writes it) and generated from
-    ``gbw`` when missing.  A folder with a single GBW is one state only:
-    there an existing cube of another name is still used when generation is
-    not possible.
+    the state's own density (``<density>.esp.cube``, as orca_plot writes it;
+    the density from :func:`_state_density_name`) and generated from ``gbw``
+    when missing.  A folder with a single GBW is one state only: there an
+    existing cube of another name is still used when generation is not
+    possible.
     """
     folder = gbw.parent
-
-    def _own() -> Optional[Path]:
-        own = list(folder.glob(f"{glob.escape(gbw.stem)}.*esp.cube"))
-        return max(own, key=lambda p: p.stat().st_mtime) if own else None
-
-    cube = _own()
-    if cube is None and _orca_plot_generate_esp_cube(gbw):
-        cube = _own()
-    if cube is None and len(list(folder.glob("*.gbw"))) == 1:
-        cube = _pick_esp_cube(folder)
-    return cube
+    density = _state_density_name(gbw, state_name)
+    cube = folder / f"{density}.esp.cube"
+    if not cube.exists():
+        _orca_plot_esp_cube_from(gbw, density)
+    if cube.exists():
+        return cube
+    if len(list(folder.glob("*.gbw"))) == 1:
+        return _pick_esp_cube(folder)
+    return None
 
 
 def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optional[Path]:
@@ -934,7 +984,7 @@ def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optiona
         logger.warning("No GBW file found for %s; skipping ESP plot", state_name)
         return None
 
-    esp_cube = _state_esp_cube(gbw)
+    esp_cube = _state_esp_cube(gbw, state_name)
     if not esp_cube:
         logger.warning("No ESP cube found/generated next to %s", gbw)
         return None
