@@ -11,7 +11,7 @@ _xtb4stda_home="${XTB4STDAHOME:-${_xtb4stda_default}}"
 
 case ":${PATH}:" in
   *":${_qm_root}/bin:"*) ;;
-  *) export PATH="${_qm_root}/bin:${PATH}" ;;
+  *) export PATH="${_qm_root}/bin${PATH:+:${PATH}}" ;;
 esac
 
 if [ -z "${XTB4STDAHOME:-}" ] && [ -d "${_xtb4stda_default}" ] && [ ${#_xtb4stda_default} -gt 60 ]; then

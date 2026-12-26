@@ -114,6 +114,23 @@ def test_the_input_with_a_solvent_hands_delfins_xtb_to_the_plugin(tmp_path, monk
     assert f"--solvent dichloromethane --solvent-model alpb --xtb-cmd {xtb}" in text
 
 
+def test_the_run_folder_exists_before_the_opi_writer_is_asked(tmp_path, monkeypatch):
+    """OPI's Calculator refuses a working_dir that does not exist; the plain
+    writer creates it. The stand-in records what OPI would see, then falls
+    back as a host without OPI does, so this holds with and without OPI."""
+    seen = []
+
+    def opi_writer(*args, **kwargs):
+        seen.append(Path(args[9]).is_dir())  # work_dir, as _build_with_opi takes it
+        raise ImportError("no opi")
+
+    monkeypatch.setattr(orca_mlips, "_build_with_opi", opi_writer)
+    monkeypatch.setattr(orca_mlips, "_opi_blocks", lambda blocks: [])  # imports opi
+    monkeypatch.setattr("delfin.qm_runtime.find_tool_executable", lambda name: None)
+    assert "ExtOpt" in _written(tmp_path / "new" / "run", solvent="water")
+    assert seen == [True]
+
+
 def test_the_input_without_a_solvent_is_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr("delfin.qm_runtime.find_tool_executable",
                         lambda name: pytest.fail("no solvent, no xtb lookup"))
