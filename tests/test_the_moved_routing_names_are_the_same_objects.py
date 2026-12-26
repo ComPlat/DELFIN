@@ -202,3 +202,13 @@ def test_the_moved_functions_still_answer_with_their_recorded_values():
         "pruef", "audit", "check", "test", "orca", "eingabedatei"]
     assert SA._cue_tokens("ts-finder", "Use to find a transition state.") == {
         "find", "stat", "transition", "ts", "use"}
+    # Mutant kill for subagent_routing.py:156/158 (drop_constant_element on
+    # _SUFFIXES_DE and _SUFFIXES_EN): every suffix in both tuples must be
+    # removable by _stem from a made-up word, so deleting any one element
+    # changes a recorded answer. A tuple element dropped by a mutant leaves
+    # its probe word unstemmed and fails the pair below.
+    for tails, probe in ((SA._SUFFIXES_DE, "xauprfungen"),
+                         (SA._SUFFIXES_EN, "xaupringes")):
+        for tail in tails:
+            assert SA._stem(probe + tail, english=(tails is SA._SUFFIXES_EN)) \
+                != probe + tail
