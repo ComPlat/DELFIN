@@ -27,6 +27,8 @@ import re
 from pathlib import Path
 from typing import Literal, Optional
 
+from delfin.common.paths import is_within
+
 # The single verdict this classifier may emit. None means "the gate decides".
 AUTO = "auto"
 Verdict = Optional[Literal["auto"]]
@@ -57,26 +59,26 @@ def _inside(path: str, workspace: str) -> bool:
 
     A relative path is resolved against the WORKSPACE, not the process cwd:
     the gate runs the command with the workspace as its cwd, so
-    ``.venv/bin/pip`` means ``<workspace>/.venv/bin/pip``.
+    ``.venv/bin/pip`` means ``<workspace>/.venv/bin/pip``. That join happens
+    here, before the shared check runs -- ``Path.resolve()`` folds a relative
+    path against the process cwd, which is not the workspace (measured:
+    _inside(".venv", wd) was False because ".venv" resolved against the
+    gate's cwd and became absolute before the workspace join).
 
-    ``resolve(strict=False)`` folds ``..`` lexically and follows whatever
-    symlinks exist on disk, so a symlink inside the workspace that points at
-    a directory outside it resolves to the outside path and is rejected --
-    exactly the escape the sandbox would also stop, made cheap to test.
+    The containment itself is :func:`delfin.common.paths.is_within` with
+    ``include_root=False``: the workspace root itself is not a write target,
+    and a symlink inside the workspace that points outside it resolves to
+    the outside path and is rejected -- exactly the escape the sandbox would
+    also stop, made cheap to test.
     """
     try:
         root = Path(workspace).resolve(strict=False)
         p = Path(os.path.expanduser(path))
-        # Join BEFORE resolving: Path.resolve() folds a relative path against
-        # the process cwd, which is not the workspace -- measured:
-        # _inside(".venv", wd) was False because ".venv" resolved against the
-        # gate's cwd and became absolute before the workspace join.
         if not p.is_absolute():
             p = root / p
-        p = p.resolve(strict=False)
     except (OSError, ValueError):
         return False
-    return root in p.parents  # strictly inside; the workspace root itself is not a target
+    return is_within(p, root, include_root=False)
 
 
 def _no_target_outside(cmd: str, workspace: str) -> bool:
