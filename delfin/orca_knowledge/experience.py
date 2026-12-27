@@ -701,11 +701,19 @@ def lookup(query_class: dict, records: list[dict], *,
     """The ``limit`` best records for ``query_class``, each with similarity.
 
     Ranked by :func:`class_similarity`; below ``min_similarity`` nothing
-    is advice. Ties keep store order (stable, reproducible).
+    is advice. Ties keep store order (stable, reproducible). A record
+    whose class summary is malformed is skipped.
     """
     scored = []
     for i, r in enumerate(records):
-        sim = class_similarity(query_class, r.get("system_class") or {})
+        try:
+            sim = class_similarity(query_class, r.get("system_class") or {})
+        except (AttributeError, KeyError, TypeError, ValueError,
+                ZeroDivisionError):
+            # The store jsonl is user data: a record that is not shaped
+            # like extract's output is not advice, and it must not
+            # silence the well-formed records after it.
+            continue
         if sim >= min_similarity:
             scored.append((-sim, i, r, sim))
     scored.sort(key=lambda t: (t[0], t[1]))

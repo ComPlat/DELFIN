@@ -624,3 +624,19 @@ def test_keywords_survive_cleaning_but_tabs_do_not():
     assert exp._clean("PBE0\tZLW") == "PBE0ZLW"
     assert exp._clean("a\tb\x0bc") == "abc"
     assert "\t" not in exp._CONTROL_CHARS.sub("", "\t\x0b\x1b")
+
+
+def test_one_malformed_store_record_does_not_silence_the_others():
+    # The store jsonl is user data: a record whose system_class is not a
+    # summary dict, or whose metals entries are not dicts, is skipped by
+    # the lookup, and the well-formed records still come back.
+    good = _records()
+    bad_class = dict(good[1], system_class="not a dict")
+    bad_metals = dict(good[1], system_class=dict(
+        good[1]["system_class"], metals=["Fe"]))
+    bad_atoms = dict(good[1], system_class=dict(
+        good[1]["system_class"], total_atoms="many"))
+    hits = exp.lookup_for_input(FENO_INPUT,
+                                [bad_class, bad_metals, bad_atoms] + good)
+    assert len(hits) == 2
+    assert all(h["run_hash"] for h in hits)
