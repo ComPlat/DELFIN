@@ -641,17 +641,28 @@ class GlobalJobManager:
         except Exception:
             return
 
+        # Only a terminal can send a raw Ctrl+C byte. Without one -- sbatch
+        # (stdin /dev/null, no controlling tty), nohup, a dashboard start in
+        # its own session, a pipe -- select() reports stdin readable at once,
+        # read() returns b'' at EOF, and the loop below would spin one CPU at
+        # 100 % for the whole run, competing for the GIL with the main thread.
+        try:
+            stdin_fd = sys.stdin.fileno() if hasattr(sys.stdin, "fileno") else None
+        except Exception:
+            stdin_fd = None
+        try:
+            stdin_is_tty = stdin_fd is not None and os.isatty(stdin_fd)
+        except Exception:
+            stdin_is_tty = False
+        if not stdin_is_tty:
+            logger.debug("stdin is not a terminal – skipping stdin interrupt monitor")
+            return
+
         manager_self = self
 
         def _monitor() -> None:
             logger.info("stdin interrupt monitor thread started")
-            fds = []
-            try:
-                if hasattr(sys.stdin, "fileno"):
-                    fd = sys.stdin.fileno()
-                    fds.append(fd)
-            except Exception:
-                pass
+            fds = [stdin_fd]
             # Fallback: read from controlling TTY directly (nested tmux/screen)
             try:
                 tty = os.open("/dev/tty", os.O_RDONLY | os.O_NONBLOCK)
@@ -659,13 +670,10 @@ class GlobalJobManager:
             except Exception:
                 tty = None
 
-            if not fds:
-                logger.warning("stdin monitor: no attachable fd (stdin/tty) – Ctrl+C bytes may not be detected")
-                return
-
             # Ends with the manager: reset() retires it, and a retired
             # manager's monitor must not keep reading stdin for the next one.
-            while not manager_self._retired.is_set():
+            # It also ends when every descriptor has reached EOF.
+            while fds and not manager_self._retired.is_set():
                 try:
                     rlist, _, _ = select.select(fds, [], [], 1.0)
                     if not rlist:
@@ -673,9 +681,15 @@ class GlobalJobManager:
                     for ready_fd in rlist:
                         try:
                             data = os.read(ready_fd, 1)
-                        except Exception:
+                        except BlockingIOError:
                             continue
+                        except Exception:
+                            data = b""
                         if not data:
+                            # EOF (terminal hung up, stdin closed): this
+                            # descriptor stays readable forever -- drop it
+                            # instead of selecting on it in a tight loop.
+                            fds.remove(ready_fd)
                             continue
                         if data == b"\x03":  # Ctrl+C character
                             try:
