@@ -10,7 +10,10 @@ security event and a ``permission_denied`` in the member's stream.
 
 The first refusal of a local port in a session is recorded as before and
 carries the whole reason. Every repeat gets the same 403 with the same
-reason and nothing is let through; only the record is not written again. A
+reason and nothing is let through; it is COUNTED instead of recorded, and
+the count is written once as ``egress_denied_repeats`` (host, port, count,
+first and last time) when the session ends or the proxy closes
+(:meth:`LocalPortRefusals.flush`), so the trail stays complete. A
 port refusal of a host outside this machine and its local network is
 recorded every time, as is every other refusal: only the one verdict that
 cannot change within a session (the port is not in ``allowed_ports``) is
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import ipaddress
 import threading
+import time
 
 #: The head of a refused-port reason. ``EgressProxy.decide`` writes it and
 #: :meth:`LocalPortRefusals.first` recognises it: the two read one string.
@@ -43,10 +47,12 @@ def local_host_key(host: str) -> str:
 
 
 class LocalPortRefusals:
-    """The local ports refused and recorded once, per session."""
+    """The local ports refused and recorded once, per session, with the
+    repeats counted."""
 
     def __init__(self) -> None:
-        self._seen: set = set()
+        # (id(perms), key, port) -> {host, port, count, first, last}
+        self._seen: dict = {}
         self._lock = threading.Lock()
 
     def first(self, why: str, perms, host: str, port: int) -> bool:
@@ -57,8 +63,39 @@ class LocalPortRefusals:
         if not key or not str(why).startswith(PORT_REFUSED.format(port=port)):
             return True
         entry = (id(perms), key, int(port))
+        now = time.time()
         with self._lock:
-            if entry in self._seen:
+            row = self._seen.get(entry)
+            if row is not None:
+                row["count"] += 1
+                row["last"] = now
                 return False
-            self._seen.add(entry)
+            self._seen[entry] = {"host": str(host), "port": int(port),
+                                 "count": 0, "first": now, "last": now}
         return True
+
+    def flush(self, session: int | None = None) -> list[dict]:
+        """The repeat counts of one session (``id(perms)``), or of every
+        session when ``session`` is None, removed from the ledger: one dict
+        ``{host, port, count, first, last}`` per local port refused again
+        (``count`` = refusals after the recorded first one)."""
+        with self._lock:
+            keys = [k for k in self._seen if session is None or k[0] == session]
+            rows = [self._seen.pop(k) for k in keys]
+        return [r for r in rows if r["count"] > 0]
+
+
+def describe(row: dict) -> str:
+    """The security-log detail of one :meth:`LocalPortRefusals.flush` row."""
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    return (f"{row['host']}:{row['port']} refused {row['count']} more time(s) "
+            f"after the recorded first refusal, {stamp(row['first'])} to "
+            f"{stamp(row['last'])}; each repeat got the same 403")
+
+
+def record(row: dict) -> None:
+    """The security record of one :meth:`LocalPortRefusals.flush` row: not a
+    new denial (``blocked=False`` keeps it out of the turn's denials)."""
+    from .security_events import _record_security_event
+    _record_security_event("egress_denied_repeats", "bash", describe(row),
+                           blocked=False)

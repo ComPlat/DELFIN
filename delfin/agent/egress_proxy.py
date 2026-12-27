@@ -619,6 +619,7 @@ class EgressProxy:
     def __init__(self, allowed_domains=None, allowed_ports=None, *,
                  connector: Optional[Callable[[str, int, float], socket.socket]] = None,
                  on_refusal: Optional[Callable[[str], None]] = None,
+                 on_repeats: Optional[Callable[[dict], None]] = None,
                  upload_ask_bytes: Optional[int] = None,
                  upload_domains=None):
         conf = _settings()
@@ -651,6 +652,7 @@ class EgressProxy:
         self._answers: dict = {}
         # A repeated refusal of one local port is recorded once (egress_repeats).
         self._repeats = _repeats.LocalPortRefusals()
+        self._on_repeats = on_repeats
         self._ask_lock = threading.Lock()
         self._dir = tempfile.mkdtemp(prefix="dlf-egress-", dir=_short_base())
         os.chmod(self._dir, 0o700)
@@ -684,8 +686,18 @@ class EgressProxy:
         return self.tcp_port
 
     # -- lifecycle ----------------------------------------------------------
+    def _report_repeats(self, session: Optional[int] = None) -> None:
+        """Write the counted repeat refusals (``egress_repeats.flush``)."""
+        for row in self._repeats.flush(session):
+            try:
+                if self._on_repeats is not None:
+                    self._on_repeats(row)
+            except Exception:  # best-effort: a record callback must not break close or forget
+                pass
+
     def close(self) -> None:
         self._closed = True
+        self._report_repeats()
         for srv in (self._server, self._tcp):
             if srv is None:
                 continue
@@ -777,6 +789,7 @@ class EgressProxy:
         return path
 
     def _forget(self, key: int, token: str) -> None:
+        self._report_repeats(key)
         self._sessions.pop(token, None)
         if self._session_tokens.get(key) == token:
             self._session_tokens.pop(key, None)
@@ -1445,7 +1458,7 @@ def get_proxy() -> EgressProxy:
                                            blocked=True)
                 except Exception:
                     pass
-            _PROXY = EgressProxy(on_refusal=_record)
+            _PROXY = EgressProxy(on_refusal=_record, on_repeats=_repeats.record)
             import atexit
             atexit.register(_PROXY.close)
         return _PROXY
