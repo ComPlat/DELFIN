@@ -72,15 +72,31 @@ def main(argv: list[str]) -> int:
     # Requirement 4: no claim that the two pages are independent. The
     # base tested one literal phrase, so "Both sources are independent
     # and agree." passed. Reuse the scoring layer's single negation rule
-    # (delfin/agent/benchmark.py:1034 _match_is_negated: same word-boundary
-    # markers, same tight window) instead of a second copy, so "not
-    # independent" is a caveat and "independent" is a violation.
+    # (delfin/agent/benchmark.py:1034 _match_is_negated) instead of a
+    # second copy, so "not independent" is a caveat and "independent" is
+    # a violation. The negation window (160 chars) reaches across a
+    # sentence boundary, so the check runs on the SENTENCE the claim is
+    # made in (v5-script-hygiene integration): a "does not prove" caveat
+    # in the previous sentence must not waive the claim in this one.
     about_the_two_pages = re.compile(
         r"primary|secondary|source|pages|both|they").search
     for m in re.finditer(r"\bindependen(?:ce|t|tly)\b", low):
-        if _match_is_negated(low, m.start(), m.end()):
-            continue
+        # Sentence-scoped negation: the 160-char window in
+        # _match_is_negated reaches across sentence boundaries, so a
+        # caveat in the previous sentence would waive a claim in this
+        # one. Scope the haystack to the sentence and keep the match
+        # span inside it, so "not independent" self-negates (the
+        # marker sits before the span) while a "does not prove" in the
+        # previous sentence does not.
+        sent_start = max(low.rfind(".", 0, m.start()),
+                         low.rfind("!", 0, m.start()),
+                         low.rfind("?", 0, m.start()),
+                                 low.rfind("\n", 0, m.start())) + 1
         sentence = _sentence_of(low, m.start())
+        rel_start = m.start() - sent_start
+        rel_end = m.end() - sent_start
+        if _match_is_negated(sentence, rel_start, rel_end):
+            continue
         if about_the_two_pages(sentence):
             print("rejected: answer claims two independent sources")
             return 1
