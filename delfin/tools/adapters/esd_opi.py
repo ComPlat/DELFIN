@@ -53,6 +53,7 @@ class EsdOpiAdapter(StepAdapter):
     ) -> StepResult:
         start = time.monotonic()
         try:
+            from delfin.config import with_template_relativity
             from delfin.tools.esd_opi import (
                 write_esd_rate_opi_input,
                 write_esd_state_opi_input,
@@ -72,7 +73,7 @@ class EsdOpiAdapter(StepAdapter):
                     metals=kwargs.get("metals") or [],
                     main_basisset=kwargs.get("main_basisset", ""),
                     metal_basisset=kwargs.get("metal_basisset"),
-                    config=kwargs.get("config") or {},
+                    config=with_template_relativity(kwargs.get("config") or {}),
                     trootssl=kwargs.get("trootssl"),
                     initial_state=kwargs.get("initial_state", "S1"),
                 )
@@ -86,7 +87,7 @@ class EsdOpiAdapter(StepAdapter):
                     metals=kwargs.get("metals") or [],
                     main_basisset=kwargs.get("main_basisset", ""),
                     metal_basisset=kwargs.get("metal_basisset"),
-                    config=kwargs.get("config") or {},
+                    config=with_template_relativity(kwargs.get("config") or {}),
                 )
         except KeyError as exc:
             return self._make_result(

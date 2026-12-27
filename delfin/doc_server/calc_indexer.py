@@ -373,6 +373,35 @@ def _metals_in(folder: Path | None, kv: dict) -> list[str] | None:
     return sorted({m for s in smiles for m in smiles_transition_metals(s)})
 
 
+def _level_of_theory_that_ran(folder: Path | None, metals) -> dict[str, str] | None:
+    """main/metal basis and Hamiltonian of the first DFT .inp in *folder*.
+
+    The first .inp whose header is not a tight-binding pre-optimisation, read
+    with delfin.utils.level_of_theory_from_inp; None without such an input
+    (or without known metals), so the CONTROL policy decides.
+    """
+    if folder is None or metals is None:
+        return None
+    from delfin.utils import level_of_theory_from_inp
+
+    try:
+        # initial.inp (the run's first DFT job) first, then the others
+        inputs = sorted(Path(folder).glob("*.inp"), key=lambda p: (p.name != "initial.inp", p.name))
+    except OSError:
+        return None
+    for inp in inputs:
+        try:
+            text = inp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _is_xtb(_extract_from_inp_header(text)):
+            continue
+        ran = level_of_theory_from_inp(text, list(metals))
+        if ran is not None and ran["main"]:
+            return ran
+    return None
+
+
 def _extract_from_control_txt(text: str, folder: Path | None = None) -> dict[str, Any]:
     """Extract searchable fields from a CONTROL.txt file.
 
@@ -413,9 +442,19 @@ def _extract_from_control_txt(text: str, folder: Path | None = None) -> dict[str
         # (def2-SVP / ZORA-def2-SVP); a CONTROL without the template keys
         # keeps the basis_set fallback below.
         from delfin.utils import select_rel_and_aux, set_main_basisset
-        main, metal = set_main_basisset(metals, kv)
+        main, metal = set_main_basisset(metals, kv, log_note=False)
         metal = metal or ""
         relativity = select_rel_and_aux(metals, kv)[0]
+    ran = _level_of_theory_that_ran(folder, metals)
+    if ran is not None:
+        # A run that wrote its input: the bases it states are what ran, not
+        # what today's policy would pick (an old relativity=none run has
+        # ZORA bases in its input, a new one def2 + ECP). Its main basis is
+        # a named orbital basis (level_of_theory_from_inp), so a 3c
+        # composite never gets here; a metal basis it does not state (an
+        # input without per-atom NewGTO) keeps the policy's.
+        main, relativity = ran["main"], ran["rel_token"]
+        metal = ran["metal"] or metal
     rec["basis_set"] = main or kv.get("basis_set", "")
     rec["metal_basis"] = metal
     rec["relativity"] = relativity
