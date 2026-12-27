@@ -30,7 +30,8 @@ Allow-list: only an inline marker with a reason on the offending line,
 plus the guard's own files (this script and its test, which quote the
 patterns). A rule never exempts a whole directory.
 
-Exit code 0 = clean, 1 = findings, 2 = usage error.
+Exit code 0 = clean, 1 = findings, 2 = usage error or git could not answer
+(not a work tree — fail closed, point at --tree).
 """
 from __future__ import annotations
 
@@ -233,7 +234,11 @@ def _is_config(relpath: str) -> bool:
     # the LAST suffix decides: deploy.prod.yaml is a yaml config, not a
     # file whose extension is "prod.yaml".
     ext = os.path.splitext(base)[1].lower()
-    return ext in CONFIG_SUFFIXES
+    if ext in CONFIG_SUFFIXES:
+        return True
+    # SECRET_GUARD.md promises a `configs/` directory counts as config-like
+    # even when the file has no config suffix (configs/app).
+    return "configs" in relpath.split("/")[:-1]
 
 
 def _in_private_net_scope(relpath: str) -> bool:

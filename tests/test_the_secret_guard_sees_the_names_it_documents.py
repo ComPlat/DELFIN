@@ -253,3 +253,22 @@ def test_a_shell_expansion_value_is_not_weakened_control(tmp_path):
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 1, out
     assert "credential_assignment" in out
+
+
+# F7: SECRET_GUARD.md promises `configs/` is treated as config-like.
+def test_a_credential_in_a_configs_directory_is_refused(tmp_path):
+    """_is_config was extension-only, so `configs/app` (no suffix) was skipped
+    although SECRET_GUARD.md lists a `configs/` directory under the
+    credential-assignment rule."""
+    _plant(tmp_path, "configs/app", f'password = "{_PLAIN}"\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "configs/app" in out
+    assert "credential_assignment" in out
+
+
+def test_a_configs_directory_outside_the_suffix_rule_stays_silent_control(tmp_path):
+    """Control: an ordinary directory without the credential shape is clean."""
+    _plant(tmp_path, "src/module.py", "value = 1\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
