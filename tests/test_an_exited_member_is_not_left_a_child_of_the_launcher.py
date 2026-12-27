@@ -20,13 +20,16 @@ it starts, and the passes a launcher repeatedly makes (``start``,
 ``resume``, ``observe`` -- which every ``wave_watch`` and every tick runs)
 take one non-blocking ``waitpid(WNOHANG)`` over exactly those pids.
 
+Since 2026-12-26 the member is started detached (``swarm/member_spawn.py``,
+after a client restart ended about 32 members that were the MCP server's
+children): it is no child of the launcher at all, so no zombie of it can be
+the launcher's, and the product-path cases below assert exactly that. The
+reaper stays for the launcher's other children and drops a member's pid.
+
 These tests start REAL short-lived processes and watch their /proc entry:
 
 * an exited member the server started through ``h_start`` / ``h_resume``
-  is gone from the process table after the server's next look (red on the
-  base for the stated reason: nothing waits, the state stays ``Z``; the
-  ``child_reap`` import in these tests falls back to a shim on the base so
-  the failure lands on the behaviour, not on the missing name);
+  leaves no zombie of the server's, with or without its next look;
 * a child that exits without being registered leaves a zombie -- the
   mechanism the change closes (passes on both trees: it states what a
   zombie IS and controls for a platform that reaped by itself);
@@ -175,57 +178,79 @@ def _wait_zombie_or_gone(pid: int, timeout_s: float = 30.0) -> str:
 
 
 # -- the product path: a member the server started must not outlive it as a zombie --
+#
+# Since 2026-12-26 a member is started detached (``swarm/member_spawn.py``): it
+# is no child of the server at all, so the server can hold no zombie of it --
+# whoever adopted it (the user's service manager, or init) collects its exit.
+# The three cases below pin that on the same product paths: the ended member
+# is not an unwaited child of this process, a zombie of it (if its adopter has
+# not collected it yet) belongs to another parent, and the server's passes
+# keep nothing registered for it.
 
-def test_a_member_that_exited_leaves_no_zombie_after_the_servers_next_pass(waves):
-    """Drive the REAL launch path. Once the member is a zombie (proven with
-    /proc-only polling, so nothing could have reaped it yet), one
-    server-side look -- ``h_watch``, the tool the orchestrator loops on --
-    must reap it: the /proc entry is gone. Red on the base: the pass waits
-    on nothing, the state stays ``Z`` until the test ends."""
+def _ppid(pid: int) -> int | None:
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _not_a_child_of_mine(pid: int) -> bool:
+    """The kernel's own answer, without collecting anything (``WNOWAIT``)."""
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+    except ChildProcessError:
+        return True
+    return False
+
+
+def _ended_and_not_ours(pid: int) -> None:
+    state = _wait_zombie_or_gone(pid)
+    assert state in ("", "Z"), f"member {pid} never ended (state {state!r})"
+    assert _not_a_child_of_mine(pid), (
+        f"member {pid} is a child of the server that started it")
+    if state == "Z":
+        assert _ppid(pid) != os.getpid(), f"the zombie of member {pid} is the server's"
+    assert wave.alive(pid) is False
+
+
+def test_a_member_that_exited_leaves_no_zombie_of_the_server(waves):
+    """Drive the REAL launch path: the member ends, and no zombie of it is
+    the server's -- with or without a pass. The server's next look
+    (``h_watch``, the tool the orchestrator loops on) runs over it cleanly."""
     a = _launch_real(waves, "rzn", "m1")
     pid = int(a["pid"])
-    assert _wait_zombie_or_gone(pid) == "Z", f"member {pid} never became a zombie"
+    _ended_and_not_ours(pid)
     M.h_watch(["rzn"], timeout_s=10)          # the server's next look
-    assert _wait_entry_gone(pid), (
-        f"pid {pid} sits in the process table as state "
-        f"{_stat_state(pid)!r}: nothing waited on the member the server started")
+    _ended_and_not_ours(pid)
 
 
 def test_a_resumed_member_that_exited_leaves_no_zombie(waves):
-    """The measured field path: the server starts a member, it ends as a
-    zombie, the orchestrator resumes it through ``h_resume`` -- whose first
-    act must reap that zombie (the field loop resumed into the same zombie
-    over and over) -- and the resumed member is reaped too on the next
-    look, so neither zombie survives."""
+    """The measured field path: the server starts a member, it ends, the
+    orchestrator resumes it through ``h_resume``, and neither session leaves
+    a zombie of the server's."""
     a = _launch_real(waves, "rzr", "m1")
     first = int(a["pid"])
-    assert _wait_zombie_or_gone(first) == "Z", f"member {first} never became a zombie"
+    _ended_and_not_ours(first)
     got = json.loads(M.h_resume("rzr", "m1", note="continue"))
     assert got.get("resumed") is True, got
-    assert _wait_entry_gone(first, timeout_s=5), (
-        f"resume left the zombie of the member it replaces: state "
-        f"{_stat_state(first)!r}")
     second = int(wave.load_state("rzr")["agents"]["m1"]["pid"])
-    assert _wait_zombie_or_gone(second) == "Z", f"resumed {second} never became a zombie"
+    assert second != first
+    _ended_and_not_ours(second)
     M.h_watch(["rzr"], timeout_s=10)
-    assert _wait_entry_gone(second), (
-        f"resumed member pid {second} left as state {_stat_state(second)!r}")
+    _ended_and_not_ours(second)
 
 
-def test_the_launch_registers_its_child_and_the_reaper_reports_the_reap(waves):
-    """The launch path hands its member to the reaper (``remember``), and
-    the reaper is the actor whose next pass removes it: the pid is pending
-    while the member is a zombie, the pass returns exactly that pid, and
-    nothing stays pending after. Red on the base: the shim has no memory,
-    so nothing is pending and the pass reports []."""
+def test_the_reaper_keeps_nothing_for_a_detached_member(waves):
+    """The launch still hands its member to the launch hook (``remember``);
+    the member is nobody's child here, so the next pass drops the pid
+    (ECHILD) and nothing stays pending."""
     reap = _reaper()
     a = _launch_real(waves, "rzp", "m1")
     pid = int(a["pid"])
-    assert _wait_zombie_or_gone(pid) == "Z", f"member {pid} never became a zombie"
-    assert pid in reap.pending(), "the launch registered no child to reap"
+    _ended_and_not_ours(pid)
     M.h_watch(["rzp"], timeout_s=10)
-    assert pid not in reap.pending(), "the reaper kept a pid it had not waited on"
-    assert reap.reap() == [], "the reaper could still wait on a reaped child"
+    assert pid not in reap.pending(), "the reaper kept a pid it cannot wait on"
+    assert reap.reap() == [], "the reaper could still wait on the member"
 
 
 # -- the mechanism, at the process level --
