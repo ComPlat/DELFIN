@@ -209,9 +209,10 @@ web = [
 ]
 # `[full]` is what a plain `pip install delfin-complat` installs in 1.4.0, for
 # anyone who wants the chemistry and the dashboard again: `chem` + `agent` +
-# `docs`. Written out rather than as "delfin-complat[chem,agent,docs]", which
-# would resolve the published project against PyPI (tests/test_packaging_
-# selfreference.py). A test keeps the three lists in step
+# `docs` + `office` (formulas and odfpy, which `agent` leaves out). Written
+# out rather than as "delfin-complat[chem,agent,docs,office]", which would
+# resolve the published project against PyPI (tests/test_packaging_
+# selfreference.py). A test keeps the four lists in step
 # (tests/test_the_agent_starts_without_the_chemistry_stack.py).
 full = [
     "psutil>=5.9,<8",
@@ -340,6 +341,7 @@ mlp-materials = [
 ]
 analysis = [
     "morfeus-ml",
+    "tblite",
     "cclib",
     "nglview",
     "plotly",
@@ -416,8 +418,13 @@ agent = [
     "pypdf>=4.0",
     "python-docx>=0.8.11",
     "reportlab>=4.0",
-    "formulas>=1.2",
-    "odfpy>=1.4",
+    # formulas (EUPL-1.1+, with its dependency schedula) and odfpy (GPL in
+    # part) are NOT here: they are the [office] extra only, so an agent
+    # install carries no EUPL or GPL code. Without them a cell shows its
+    # formula and an .ods/.odt is refused, each naming [office].
+    # tests/test_every_extra_is_licence_checked.py holds this, and the
+    # licence check fails when another extra requires them
+    # (only_in_extras in scripts/dependency_licences.toml).
 ]
 docs = [
     # The floor is the oldest release DELFIN's three MCP servers can
