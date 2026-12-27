@@ -172,7 +172,11 @@ def _parse_float(pattern: str, text: str) -> Optional[float]:
 
 
 def _parse_energy(text: str) -> Optional[float]:
-    return _parse_float(r"total energy\s+(-?\d+\.\d+)\s*Eh", text)
+    # The LAST total energy: with --opt/--ohess xtb first prints the
+    # single-point SUMMARY of the input geometry and only at the end the
+    # SUMMARY of the converged one; a single point prints one value.
+    found = re.findall(r"total energy\s+(-?\d+\.\d+)\s*Eh", text, re.IGNORECASE)
+    return float(found[-1]) if found else None
 
 
 def _parse_gap(text: str) -> Optional[float]:
