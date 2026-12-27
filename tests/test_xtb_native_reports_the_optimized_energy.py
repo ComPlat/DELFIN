@@ -56,17 +56,29 @@ def _xyz_energy(path: Path) -> float:
     return float(comment[comment.index("energy:") + 1])
 
 
+#: With --ohess the reported energy comes from the Hessian run's SCC, while
+#: xtbopt.xyz carries the optimiser's last SCC at the same geometry. In gas
+#: phase the two agree to the printed digit; under ALPB they differ by about
+#: 5e-10 Eh (xtb 6.7.1, this molecule), which is SCC convergence noise.
+#: 1e-6 Eh (6e-4 kcal/mol) leaves that noise three orders of magnitude of
+#: room and stays four orders below the 2e-2 Eh start/optimum gap.
+_SAME_GEOMETRY_EH = 1e-6
+
+
 @pytest.mark.skipif(not _HAS_XTB, reason="xtb binary not installed")
+@pytest.mark.parametrize("solvent", [None, "water"])
 @pytest.mark.parametrize("step", ["xtb_optimize", "xtb_hessian"])
-def test_reported_energy_belongs_to_the_returned_geometry(step, tmp_path):
+def test_reported_energy_belongs_to_the_returned_geometry(step, solvent,
+                                                          tmp_path):
     geo = tmp_path / "h2o.xyz"
     geo.write_text(_DISTORTED_H2O)
     wd = tmp_path / step
     wd.mkdir()
-    res = get(step).execute(wd, geometry=geo, cores=1, charge=0)
+    kwargs = {"solvent": solvent} if solvent else {}
+    res = get(step).execute(wd, geometry=geo, cores=1, charge=0, **kwargs)
     assert res.status.value == "success"
     final = _xyz_energy(res.geometry)
-    assert res.data["energy_Eh"] == pytest.approx(final, abs=1e-9)
+    assert res.data["energy_Eh"] == pytest.approx(final, abs=_SAME_GEOMETRY_EH)
     # the start geometry's energy is far from it (the defect's symptom)
     start = X._parse_float(r"total energy\s+(-?\d+\.\d+)\s*Eh",
                            res.output_file.read_text())
