@@ -1028,9 +1028,9 @@ def evaluate_workbook(path: Path) -> FormulaResults:
     try:
         import formulas
     except ImportError:
-        return FormulaResults(
-            note='formula results need the "formulas" package '
-                 '(pip install formulas)')
+        from delfin.agent.office_parts.formats import OFFICE_INSTALL_COMMAND
+        return FormulaResults(note='formula results need the "formulas" '
+                              f'package: {OFFICE_INSTALL_COMMAND}')
 
     try:
         if count_formulas(path) > MAX_FORMULA_CELLS:
