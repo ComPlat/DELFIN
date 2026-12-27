@@ -284,6 +284,15 @@ def graft(cut: Cut, fragment: Fragment) -> tuple[str | None, str]:
         return None, f"RDKit cannot read the cut {cut.keep!r}"
     try:
         joined = Chem.molzip(keep, piece)
+        # molzip carries the piece's bond directions into the product but
+        # does not always derive the configuration from them: with RDKit
+        # 2026.03 a double bond whose two reference atoms are BOTH
+        # attachment points -- the (E)-vinylene bridge of a stilbene --
+        # came back configured in 58 of 200 identical calls and flat in the
+        # other 142 (RDKit 2025.03: 200 of 200). Reading the configuration
+        # back from the directions makes it 200 of 200 in both, and a (Z)
+        # bridge stays (Z).
+        Chem.SetBondStereoFromDirections(joined)
         Chem.SanitizeMol(joined)
     except Exception as exc:  # RDKit raises its own exception types
         return None, (f"grafting {fragment.smiles} onto {cut.keep} is not a "
