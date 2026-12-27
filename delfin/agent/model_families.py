@@ -104,7 +104,7 @@ def remember_listing(base_url: str, entries: list) -> None:
         if not isinstance(e, dict):
             continue
         info = e.get("info") if isinstance(e.get("info"), dict) else {}
-        mid = str(info.get("id") or e.get("id") or "").strip()
+        mid = _base_name(str(info.get("id") or e.get("id") or "").strip()).strip()
         if not mid.lower().startswith(_ALIAS_PREFIXES):
             continue
         said = " ".join(str(x) for x in (
@@ -129,8 +129,9 @@ def checked_family(model: str, base_url: str) -> str:
     name another family of the table. Fail closed: unknown is never
     independent.
     """
-    fam = lookup(model)
-    hit = _alias_seen.get((_endpoint_key(base_url), (model or "").strip()))
+    key = _base_name((model or "").strip()).strip()
+    fam = lookup(key)
+    hit = _alias_seen.get((_endpoint_key(base_url), key))
     if not fam or not hit or time.monotonic() - hit[0] >= _ALIAS_CHECK_TTL_S:
         return ""
     others = set(MODEL_FAMILY.values()) - {fam}
@@ -159,20 +160,26 @@ def family_of(model: str, *, checked: str | None = None) -> str:
     :func:`checked_family`: that endpoint's fresh listing must agree with the
     table. An ``alias-*`` id the
     table has never seen is unknown (""), and every gate that compares
-    families treats unknown as "not shown independent". Any other id falls
-    back to the old heuristic: strip a known gateway prefix and the
-    ``standard-`` spelling, then the leading alphabetic run, so an
+    families treats unknown as "not shown independent". The alias rule is
+    asked after a known gateway prefix is stripped too: ``kit.alias-code``
+    is the same server-side alias as ``alias-code`` and must not fall into
+    the heuristic, which would read the pseudo-family ``alias``. Any other
+    id falls back to the old heuristic: strip a known gateway prefix and
+    the ``standard-`` spelling, then the leading alphabetic run, so an
     unrecognised vendor still returns a sane first token.
     """
     base = ((model or "").strip() or "").lower()
-    if checked is not None and base.startswith(_ALIAS_PREFIXES):
+    stripped = _base_name(model).strip()
+    is_alias = (base.startswith(_ALIAS_PREFIXES)
+                or stripped.lower().startswith(_ALIAS_PREFIXES))
+    if checked is not None and is_alias:
         return checked_family(model, checked)
-    known = lookup(model)
+    known = lookup(model) or (lookup(stripped) if stripped != model else "")
     if known:
         return known
     if not base:
         return ""
-    if base.startswith(_ALIAS_PREFIXES):
+    if is_alias:
         # An alias the table does not know is UNKNOWN, never the token
         # "alias": its spelling says nothing about what serves it, and a
         # pseudo-family "alias" would read as different from every real

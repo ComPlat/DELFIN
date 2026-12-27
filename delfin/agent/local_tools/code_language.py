@@ -185,11 +185,14 @@ def _lang_line_segments(line: str, style: tuple) -> list[str]:
 
 
 def _lang_scan_text(text: str, suffix: str,
-                    max_findings: int = _LANG_CHECK_MAX_FINDINGS
+                    max_findings: int = _LANG_CHECK_MAX_FINDINGS,
+                    match=None
                     ) -> list[tuple[int, str]]:
     """Scan source text for non-English comment/docstring/message lines.
 
     Returns ``[(line_number, line_text), ...]``, capped at ``max_findings``.
+    When ``match`` is given, only a line it accepts counts toward the cap, so
+    a filter applied by the caller never runs after an unrelated cap filled up.
     Work is bounded by _LANG_CHECK_MAX_CHARS / _LANG_CHECK_MAX_LINES so a huge
     generated file cannot slow the write path down.
     """
@@ -257,6 +260,8 @@ def _lang_scan_text(text: str, suffix: str,
                     rest = after[end + len(block[1]):]
         if rest:
             segments.extend(_lang_line_segments(rest, style))
+        if match is not None and not match(line):
+            continue
         for segment in segments:
             if _lang_has_marker(segment):
                 findings.append((lineno, line))
@@ -266,7 +271,7 @@ def _lang_scan_text(text: str, suffix: str,
     return findings
 
 
-def _lang_scan_notebook(text: str) -> list[tuple[str, str]]:
+def _lang_scan_notebook(text: str, match=None) -> list[tuple[str, str]]:
     """Scan the code cells of a notebook document. Markdown cells are prose
     and stay untouched. Returns ``[(label, line_text), ...]``."""
     try:
@@ -285,7 +290,7 @@ def _lang_scan_notebook(text: str) -> list[tuple[str, str]]:
             src = "".join(str(part) for part in src)
         elif not isinstance(src, str):
             continue
-        for lineno, line in _lang_scan_text(src, ".py"):
+        for lineno, line in _lang_scan_text(src, ".py", match=match):
             out.append((f"cell {idx} line {lineno}", line))
             if len(out) >= _LANG_CHECK_MAX_FINDINGS:
                 return out
@@ -312,13 +317,7 @@ def _language_hint_for_write(path: Path, text: str,
         suffix = path.suffix.lower()
         if suffix not in _LANG_CHECK_EXTS or not isinstance(text, str):
             return ""
-        if suffix == ".ipynb":
-            hits = _lang_scan_notebook(text)
-        else:
-            hits = [(f"line {n}", line) for n, line in
-                    _lang_scan_text(text, suffix)]
-        if not hits:
-            return ""
+        keep = None
         if inserted is not None:
             new_lines: set = set()
             fragments: list = []
@@ -331,13 +330,16 @@ def _language_hint_for_write(path: Path, text: str,
                     part = part.strip()
                     if part:
                         new_lines.add(part)
-            hits = [
-                (label, line) for label, line in hits
-                if line.strip() in new_lines
-                or any(frag in line for frag in fragments)
-            ]
-            if not hits:
-                return ""
+            def keep(_line: str) -> bool:
+                return (_line.strip() in new_lines
+                        or any(frag in _line for frag in fragments))
+        if suffix == ".ipynb":
+            hits = _lang_scan_notebook(text, keep)
+        else:
+            hits = [(f"line {n}", line) for n, line in
+                    _lang_scan_text(text, suffix, match=keep)]
+        if not hits:
+            return ""
         where = "; ".join(
             f"{label}: `{_lang_snippet(line)}`" for label, line in hits)
         return (
