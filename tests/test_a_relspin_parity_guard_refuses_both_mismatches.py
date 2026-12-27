@@ -46,15 +46,23 @@ def test_odd_electron_count_with_odd_multiplicity_is_refused():
 
 
 def test_odd_electron_doublet_is_accepted():
-    # control, green before and after: 1 electron with mult=2 is the
-    # physically allowed state.
+    # control, green before and after: physically allowed states must stay
+    # accepted — 1 electron with mult=2, and 2 electrons with mult=1 (He
+    # singlet).  Kills any mutant that flips the parity test to reject
+    # valid requests or always rejects.
     assert _parity_errors(["H"], 2) == []
+    assert _parity_errors(["He"], 1) == []
 
 
 def test_even_electron_count_with_even_multiplicity_still_refused():
-    # control, green before and after: the case the guard already caught.
+    # control, green before and after: the case the guard already caught,
+    # asserted on the exact refusal content so a mutant that keeps only the
+    # odd-electron branch (or drops the forced-parity word) fails here.
     errs = _parity_errors(["He"], 2)
-    assert errs and "odd" in errs[0]
+    assert errs, "2 electrons with mult=2 is impossible and must be refused"
+    assert "2 electrons" in errs[0], errs[0]
+    assert "force an odd" in errs[0], errs[0]
+    assert "got 2" in errs[0], errs[0]
 
 
 def test_execute_refuses_the_impossible_quartet_before_launching(tmp_path):
