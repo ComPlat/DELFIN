@@ -19,7 +19,28 @@ from delfin.dashboard import climb as _c
 from delfin.dashboard import editor_journal as ej
 from delfin.dashboard import editor_saddle_press as _press
 
-NAMES = _c._elements(_COMPLEX)['symbols']
+#: One molecule (pentan-2-one, an ETKDG/MMFF geometry): the MD hand needs one
+#: connected piece; atom 10 is a hydrogen on C3.
+_ONE_PIECE = """16
+pentan-2-one
+C      2.598792    -0.390660    -0.243966
+C      1.302955     0.333789    -0.501407
+O      1.265439     1.327359    -1.225526
+C      0.071843    -0.235971     0.180996
+C     -1.192171     0.558271    -0.134661
+C     -2.408924    -0.031544     0.559456
+H      3.411777     0.104501    -0.782220
+H      2.821641    -0.373637     0.825679
+H      2.518270    -1.421756    -0.596741
+H      0.254387    -0.233274     1.261368
+H     -0.046722    -1.273577    -0.150440
+H     -1.364748     0.572151    -1.217481
+H     -1.066833     1.601420     0.179356
+H     -2.281344    -0.026143     1.646669
+H     -3.302688     0.552836     0.319471
+H     -2.581676    -1.063765     0.238497
+"""
+NAMES = _c._elements(_ONE_PIECE)['symbols']
 
 
 def _springs(calls):
@@ -60,6 +81,7 @@ def editor(tmp_path, monkeypatch):
     monkeypatch.setattr(_c, 'have_fast_gradients',
                         lambda method='gfn2': str(method) in ('gfn2', 'gfn1'))
     part, state, box = _an_editor(tmp_path)
+    box.value = _ONE_PIECE
     ej.press(part.submit_auto_btn, False)
     ej.press(part.submit_ff_dd, 'gfn2')
     calls = []
@@ -570,3 +592,174 @@ def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor):
     assert _wait(lambda: len(md.frames) >= 3)
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
+
+
+def _two_pieces():
+    """The complex with ethene moved 6 A off butadiene's plane: two molecules."""
+    rows = _COMPLEX.strip().splitlines()
+    out = rows[:2]
+    for n, row in enumerate(rows[2:]):
+        name, x, y, z = row.split()
+        out.append(f'{name} {x} {y} {float(z) + (2.8 if n >= 10 else 0.0):.6f}')
+    return '\n'.join(out) + '\n'
+
+
+def test_the_md_hand_is_refused_on_two_molecules_and_plain_md_runs(editor):
+    """Two fragments: MD is offered and runs, the start says the hand needs
+    one molecule, a grab is refused in one line and the page's drag dropped,
+    nothing is pulled; Stop and Undo as always."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    two = _where(box.value)
+    assert _c.pieces_in(box.value) == 2
+    names = _c._elements(box.value)['symbols']
+    told = []
+    md.hooks['page_js'] = told.append
+    md.refresh()
+    assert md.offered()
+    md.button.value = True
+    assert state.get('imd_run')
+    assert editor_md.HAND_NEEDS_ONE in part.mol_status.value
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    told.clear()
+    for _ in range(4):
+        moved[10] += (0.0, 0.0, 0.2)
+        part.submit_manip_sync.value = _c.xyz_document(
+            names, moved, 'DELFIN drag-follow held=10')
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+    run = md.session
+    assert run.hand is None and md.held == []
+    assert not any(one['kind'] == 'grab' for one in run.protocol)
+    assert run.ledger['W'] == 0.0
+    head = part.mol_status.value.split('<details')[0]
+    assert editor_md.HAND_NEEDS_ONE in head
+    assert any(',false,' in one for one in told)
+    assert any(',true,' in one for one in told)       # still MD's hand
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - two).max() < 1e-6
+
+
+def test_the_hand_lets_go_within_one_frame_when_the_molecule_splits(editor):
+    """A scripted split under a held hand: the held hydrogen loses its bond
+    and is pushed off.  The hand is released at the first step boundary after
+    the frame that shows two pieces, said in one line, MD runs on, the log
+    replays the release to the bit; Undo and Redo as always."""
+    from delfin.dashboard import editor_md, imd, imd_hand
+    part, state, box, calls = editor
+    md = part.submit_md
+    make = md.make_engine
+    split, seen = {'at': None}, []
+
+    def splitting(numbers, bohr, *args, start=0, record=True, **kw):
+        """From call split['at'] of this engine on, atom 10 is cut loose."""
+        engine = make(numbers, bohr, *args, **kw)
+        x0 = np.array(bohr, dtype=float)
+        kept = _springs([])                       # the same springs ...
+        others = [i for i in range(len(x0)) if i != 10]
+        n = [start]
+
+        def run(x):
+            n[0] += 1
+            if record:
+                seen.append(np.array(x, dtype=float))
+            if split['at'] is None or n[0] < split['at']:
+                return engine(x)
+            # ... without atom 10's, which is pushed away from C3.
+            sub = kept(numbers, x0[others], *args, **kw)
+            energy, grad = sub(x[others])
+            full = np.zeros_like(x)
+            full[others] = grad
+            d = x[10] - x[3]
+            full[10] = -0.5 * d / np.linalg.norm(d)
+            full[3] += 0.5 * d / np.linalg.norm(d)
+            return energy - 0.5 * float(np.linalg.norm(d)), full
+        return run
+    md.make_engine = splitting
+    before = _where(box.value)
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.1)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)
+    split['at'] = len(seen) + 1
+    assert _wait(lambda: md.session.hand is None, 10)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)      # MD goes on
+    assert state.get('imd_run')
+    run = md.session
+    assert _wait(lambda: editor_md.HAND_SPLIT
+                 in part.mol_status.value.split('<details')[0])
+    pieces = [_c.pieces_in(_c.xyz_document(NAMES, one['x'] * imd.BOHR))
+              for one in run.records]
+    first = pieces.index(2)                    # record k: after step k + 1
+    gone = [e for one in run.records for e in one['events']
+            if e['kind'] == 'stop']
+    assert len(gone) == 1 and gone[0]['reason'] == 'escape'
+    assert 0 <= gone[0]['step'] - (first + 1) <= editor_md.STEPS_PER_FRAME
+    # Replayed from its log, the release lands on the same step, to the bit.
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    snapshot = _where(box.value)
+    log = json.loads(run.log_json())
+    x0 = np.array(log['header']['x0'])
+    began = max(i for i, x in enumerate(seen) if np.array_equal(x, x0))
+    again = imd_hand.replay_log(log, splitting(
+        [1] * 16, x0, 'gfn2', 0, 0, None, 1, start=began, record=False))
+    assert len(again.records) == len(run.records)
+    assert all(np.array_equal(a['x'], b['x'])
+               for a, b in zip(again.records, run.records))
+    part.submit_manip_undo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - before).max() < 1e-6
+    part.submit_manip_redo_btn.click()
+    _quiet(part, state, 30)
+    assert np.abs(_where(box.value) - snapshot).max() < 1e-6
+
+
+def test_a_normal_drag_on_one_molecule_is_not_touched_by_the_guard(editor):
+    """One molecule, a drag and let-go: no release, no refusal, nothing in
+    the protocol beyond the drag, and the log replays to the bit."""
+    from delfin.dashboard import editor_md, imd_hand
+    part, state, box, calls = editor
+    md = part.submit_md
+    said = []
+    say = md.hooks['say']
+    md.hooks['say'] = lambda *a: (said.append(a[0]), say(*a))[1]
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    for _ in range(4):
+        moved[10] += (0.0, 0.0, 0.1)
+        _drag(part, moved)
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+    assert md.session.hand is not None
+    _drag(part, moved, 'DELFIN drag-end')
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    run = md.session
+    assert {one['kind'] for one in run.protocol} <= {'grab', 'move', 'let_go'}
+    assert not any(editor_md.HAND_SPLIT in one or editor_md.HAND_NEEDS_ONE
+                   in one for one in said)
+    log = json.loads(run.log_json())
+    engine = _springs([])([1] * 16, np.array(log['header']['x0']), 'gfn2', 0,
+                          0, None, 1)
+    again = imd_hand.replay_log(log, engine)
+    assert all(np.array_equal(a['x'], b['x'])
+               for a, b in zip(again.records, run.records))

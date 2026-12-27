@@ -70,6 +70,13 @@ PASS_VERBS = ('editor', 'gfnplay', 'orders', 'undo', 'redo', 'form')
 
 #: Said when a drag finds no hand to give (Grip at 0).
 NO_GRIP = 'Grip is 0: the hand holds nothing. Raise Grip to pull.'
+#: Said when a grab is refused because the structure is not one molecule: the
+#: hand's frame is fitted to every atom, and between fragments drifting apart
+#: that fit means nothing, so its trap pumps energy into the system.
+HAND_NEEDS_ONE = ('MD hand needs one connected molecule; plain MD runs '
+                  'without a hand.')
+#: Said when the molecule falls apart under a held hand (checked every frame).
+HAND_SPLIT = 'Hand released: the molecule split into fragments; MD goes on.'
 
 LIMITS = (
     'Femtoseconds per second, picoseconds per session: only vibrations and '
@@ -203,6 +210,15 @@ def back_to_the_last_converged_step(run: Any) -> None:
     else:
         run.x = np.array(run.header['x0'], dtype=float)
         run.v = np.array(run.header['v0'], dtype=float)
+
+
+def one_piece(symbols: Sequence[str], angstrom: np.ndarray) -> bool:
+    """Whether the geometry is one covalently connected molecule.
+
+    The editor's bond rule (:func:`climb.pieces_in`, through
+    :func:`gfn_optimize.bond_graph`: bonded below 1.3 times the sum of the
+    two covalent radii); one connected piece of that graph."""
+    return _climb.pieces_in(_climb.xyz_document(symbols, angstrom)) == 1
 
 
 def can_run(method: str, xyz: Optional[str]) -> bool:
@@ -452,7 +468,8 @@ class MDPanel:
         self.symbols = parsed['symbols']
         self.numbers = list(parsed['numbers'])
         self.method_settings = (method, charge, uhf, solvent)
-        self.held = []
+        self.held, self.refused = [], None
+        whole = one_piece(self.symbols, parsed['angstrom'])
         self.ledger.value, self.ledger.layout.display = '', 'none'
         self.start_bohr = bohr.copy()
         self.frames, self.marks, self.stop_asked = [], [], None
@@ -467,7 +484,8 @@ class MDPanel:
         self._hide(True)
         self.refresh()
         h['say'](f'MD at {self.kelvin.value:g} K, one step '
-                 f'{spent * 1e3:.1f} ms. Stop keeps the frame on screen.')
+                 f'{spent * 1e3:.1f} ms. Stop keeps the frame on screen.'
+                 + ('' if whole else ' ' + HAND_NEEDS_ONE))
         h['background'](self._loop, 'Interactive MD',
                         guards={'imd_run': False})
         return True
@@ -510,6 +528,12 @@ class MDPanel:
                     self.failure = oops
                     back_to_the_last_converged_step(run)
                     break
+                if run.hand is not None and not one_piece(self.symbols,
+                                                          run.angstrom()):
+                    # Fragments: the hand's frame fit no longer means
+                    # anything.  Off at the next step's boundary, logged.
+                    run.ask('escape')
+                    h['schedule'](self._split_off)
                 path.append([round(float(v), 4)
                              for v in run.angstrom().ravel()])
                 self.frames.append(self._frame_record(began))
@@ -522,6 +546,13 @@ class MDPanel:
                     self.sleep(wait)
         finally:
             h['schedule'](self._finish)
+
+    def _split_off(self) -> None:
+        """The molecule fell apart under the hand: said once, the page's
+        drag dropped; a grab during the same gesture is refused quietly."""
+        self.refused, self.held = list(self.held), []
+        self._page_drop()
+        self.hooks['say'](HAND_SPLIT)
 
     def _engine_free(self) -> None:
         """The abandoned engine call has ended: its answer was dropped, and
@@ -671,6 +702,12 @@ class MDPanel:
         if any(i >= len(parsed['angstrom']) for i in held):
             return
         cursor = parsed['angstrom'][held] / _imd.BOHR
+        if held != self.held and not one_piece(self.symbols, run.angstrom()):
+            if self.refused != held:
+                self.refused = held
+                self.hooks['say'](HAND_NEEDS_ONE)
+            self._page_drop()
+            return
         if held != self.held:
             self.held = held
             share = float(self.grip.value or 0.0)
@@ -692,17 +729,24 @@ class MDPanel:
                f'{json.dumps(scope)},{"true" if on else "false"},'
                f'{float(self.grip.value or 0.0)});')
 
+    def _page_drop(self) -> None:
+        """The page's drag ends without a let-go: ghost and line removed,
+        the page still MD's hand for the next drag."""
+        self._page_hand(False)
+        if self.running():
+            self._page_hand(True)
+
     def escape(self) -> None:
         """Escape while MD runs: the hand is off at once, everything removed."""
         if self.session is not None and self.held:
             self.session.ask('escape')
-        self.held = []
+        self.held, self.refused = [], None
 
     def let_go(self) -> None:
         """Mouse up while MD runs: the drive goes, the hand coasts off."""
         if self.held and self.session is not None:
             self.session.ask('let_go')
-        self.held = []
+        self.held, self.refused = [], None
 
     def commands(self, handler: Callable[[Dict[str, Any]], Any]):
         """The command channel's handler: while MD runs only what does not
