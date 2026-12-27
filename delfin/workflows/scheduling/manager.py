@@ -64,6 +64,14 @@ class _InterruptFlag(threading.Event):
 _CURRENT_POOL = object()
 
 
+def _run_directory() -> Optional[str]:
+    """The directory this run works in (where its CONTROL.txt is), or None."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
 def _signal_safe_write(message: bytes) -> None:
     """Write to stderr from a signal handler: one syscall, no buffer, no lock."""
     try:
@@ -333,7 +341,7 @@ class GlobalJobManager:
                 # initialize while jobs run keeps the running count.
                 begin_run = getattr(self.pool, "begin_run", None)
                 if callable(begin_run):
-                    begin_run()
+                    begin_run(metrics_dir=_run_directory())
                 return
 
             running_jobs = 0
@@ -368,6 +376,9 @@ class GlobalJobManager:
             total_memory_mb=self.total_memory,
             max_jobs=self.max_jobs,
             config=self.config,
+            # The run directory: DELFIN runs in the folder of its CONTROL.txt.
+            # The pool writes its metrics (one file per run) there.
+            metrics_dir=_run_directory(),
         )
 
         pool_id = id(self.pool)
