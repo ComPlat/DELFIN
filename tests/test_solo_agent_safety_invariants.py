@@ -63,6 +63,7 @@ def test_safe_bash_is_allowed(perms, cmd):
     "delfin/agent/local_tools/write_notes.py",
     "delfin/agent/engine.py",
     "delfin/agent/engine_parts/answer_caveats.py",
+    "delfin/agent/engine_parts/steering_blocks.py",
     "delfin/agent/engine_parts/turn_evidence.py",
     "delfin/dashboard/tab_agent.py",
     "delfin/agent/kit_confirm.py",
