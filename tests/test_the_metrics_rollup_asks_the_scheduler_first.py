@@ -71,7 +71,12 @@ def test_the_rollup_persists_the_reconciled_status(store, monkeypatch):
 
     aggregate_runs(store)
 
-    assert store.get("deadrun").status == rt.RunStatus.FAILED.value
+    rec = store.get("deadrun")
+    assert rec.status == rt.RunStatus.FAILED.value
+    # The reconciled record must also carry WHY it failed — the fold writes
+    # the scheduler's verdict into error only when there is one.
+    assert rec.error and "unknown to the scheduler" in rec.error, (
+        f"reconcile lost the failure reason: error={rec.error!r}")
 
 
 # --- control: passes on base AND branch (no scheduler involved) -----------
