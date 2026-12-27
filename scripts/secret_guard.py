@@ -201,8 +201,12 @@ def _looks_like_credential_token(token: str) -> bool:
 
 def _is_config(relpath: str) -> bool:
     base = os.path.basename(relpath)
-    name, _, ext = base.partition(".")
-    return base == ".env" or (ext and f".{ext.lower()}" in CONFIG_SUFFIXES)
+    if base == ".env" or base.startswith(".env."):
+        return True
+    # the LAST suffix decides: deploy.prod.yaml is a yaml config, not a
+    # file whose extension is "prod.yaml".
+    ext = os.path.splitext(base)[1].lower()
+    return ext in CONFIG_SUFFIXES
 
 
 def _in_private_net_scope(relpath: str) -> bool:
