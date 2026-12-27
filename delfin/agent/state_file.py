@@ -232,12 +232,12 @@ _PRESERVED_MODE_CAP = 0o775
 
 def _cap_preserved_mode(path: Path, mode: int) -> int:
     """*mode* without the bits ``_PRESERVED_MODE_CAP`` excludes; a bit that
-    is dropped is logged with the path, so the narrowing is visible."""
+    is logged with both modes (not the path: callers pass credential files)."""
     capped = mode & _PRESERVED_MODE_CAP
     if capped != mode:
         logging.getLogger(__name__).warning(
-            "%s had mode %o; rewritten as %o (world write and "
-            "setuid/setgid/sticky are not carried over)", path, mode, capped)
+            "a file with mode %o was rewritten as %o (world write and "
+            "setuid/setgid/sticky are not carried over)", mode, capped)
     return capped
 
 
