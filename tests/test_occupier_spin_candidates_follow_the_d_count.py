@@ -191,3 +191,11 @@ def test_the_plausibility_window_refuses_iron_seven_and_cobalt_six():
     assert not plausible_oxidation_state("Fe", 7) and not plausible_oxidation_state("Fe", 6)
     assert not plausible_oxidation_state("Co", 6) and not plausible_oxidation_state("Co", 5)
     assert plausible_oxidation_state("Os", 8) and not plausible_oxidation_state("Sn", 2)
+
+
+@pytest.mark.parametrize("d, delta", [(5, -1), (5, 1), (6, -2), (8, 0), (3, 2)])
+def test_an_index_names_its_configuration_back(d, delta):
+    from delfin.occupier_dcount import configuration_of_index
+    for e in dcount_sequence(d_parent=d, delta=delta, metal="Fe", electrons_even=None) or []:
+        assert configuration_of_index(e["index"]) == (e["m"], e["BS"])
+    assert configuration_of_index(7) is None and configuration_of_index(1015) is None

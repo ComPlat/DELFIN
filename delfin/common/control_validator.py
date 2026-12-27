@@ -2240,12 +2240,14 @@ OCCUPIER_SEQUENCE_SOURCE_HELP = (
     "OCCUPIER_sequence_profiles, as before. dcount: built per charge from the metal's d-electron count "
     "in the starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction "
     "both the metal-centred and the ligand-centred states (one or two ligand radicals, with broken "
-    "symmetry only between real spin centres). Without a SMILES, with several metals or an implausible "
-    "oxidation state the fixed sequence is used and OCCUPIER.txt says why."
+    "symmetry only between real spin centres). Without a SMILES (and without "
+    "OCCUPIER_metal_oxidation_state), with several metals or an implausible oxidation state the fixed "
+    "sequence is used and OCCUPIER.txt says why."
 )
 OCCUPIER_METAL_OXIDATION_STATE_HELP = (
     "With OCCUPIER_sequence_source=dcount: the oxidation state of the metal in the starting structure "
-    "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES."
+    "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
+    "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
 )
 
 

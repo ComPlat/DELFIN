@@ -178,13 +178,20 @@ def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
     from .occupier_dcount_source import dcount_bundle, dcount_mode
     if not dcount_mode(config):
         return _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
+    fixed_error: Optional[Exception] = None
     try:
         bundle = _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
-    except Exception as exc:  # noqa: BLE001 - auto rules fed a d-count winner index
-        logger.warning("OCCUPIER: the fixed sequence for charge %+d could not be built (%s)", delta, exc)
+    except Exception as exc:  # noqa: BLE001 - re-raised below unless the d-count list stands in
+        fixed_error = exc
         bundle = {}
+        logger.warning("OCCUPIER: the fixed sequence for charge %+d could not be built: %s",
+                       delta, exc, exc_info=True)
     derived, _note = dcount_bundle(config, delta, bundle, parity_hint or _infer_parity_hint(config, delta))
-    return derived if derived is not None else bundle
+    if derived is not None:
+        return derived
+    if fixed_error is not None:
+        raise fixed_error  # no d-count list either: fail as the fixed mode does
+    return bundle
 
 
 def _resolve_fixed_sequences_for_delta(config: Dict[str, Any], delta: int,

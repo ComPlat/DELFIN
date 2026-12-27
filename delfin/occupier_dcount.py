@@ -78,6 +78,22 @@ def candidate_index(m: int, bs: str = "") -> int:
     return 1000 + 10 * na + nb
 
 
+def configuration_of_index(index: int) -> Optional[Tuple[int, str]]:
+    """(m, BrokenSym) a d-count candidate index names (the inverse of candidate_index), else None.
+
+    The index alone says the configuration, so a stage's winner can be handed
+    on even when its list can no longer be rebuilt (a CONTROL edited since).
+    """
+    index = int(index)
+    if 101 <= index <= 111:
+        return index - 100, ""
+    if 1010 <= index <= 1099:
+        na, nb = divmod(index - 1000, 10)
+        if na >= nb >= 1:
+            return na - nb + 1, f"{na},{nb}"
+    return None
+
+
 def is_dcount_sequence(sequence) -> bool:
     """Whether every entry of *sequence* carries a d-count candidate index."""
     try:

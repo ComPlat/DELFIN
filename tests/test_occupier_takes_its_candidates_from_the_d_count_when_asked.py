@@ -63,7 +63,7 @@ def test_a_stated_oxidation_state_replaces_the_cut():
 
 def test_no_smiles_and_several_metals_fall_back():
     assert parent_from_smiles("", 0)["status"] == "no_smiles"
-    assert parent_from_smiles("", 0, "+3")["status"] == "no_smiles", "coordinates alone never give a d count"
+    assert parent_from_smiles("", 0, "+3", xyz_elements=[])["status"] == "no_structure"
     assert parent_from_smiles("Cl[Fe]Cl.Cl[Fe]Cl", 0)["status"] == "multinuclear"
     assert parent_from_smiles("CCO", 0)["status"] == "no_d_metal"
 
@@ -83,7 +83,8 @@ def test_the_parent_is_recorded_for_every_stage(tmp_path, monkeypatch):
     stage = tmp_path / "ox_step_1_OCCUPIER"
     stage.mkdir()
     monkeypatch.chdir(stage)
-    assert load_parent({"OCCUPIER_sequence_source": "dcount"})["d"] == 5
+    stage_config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 1}
+    assert load_parent(stage_config, 1)[0]["d"] == 5
 
 
 def test_nothing_is_recorded_in_the_fixed_mode(tmp_path):
@@ -156,3 +157,143 @@ def test_the_keys_are_validated_and_default_to_the_fixed_sequence():
 
 def test_the_template_is_unchanged():
     assert "OCCUPIER_sequence_source" not in TEMPLATE
+
+
+# ------------------------------------------------- the record belongs to its run
+
+def _recorded_run(tmp_path, **extra):
+    root = tmp_path / "run"
+    root.mkdir()
+    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0, **extra}
+    record_parent(config, root)
+    stage = root / "red_step_1_OCCUPIER"
+    stage.mkdir()
+    return root, stage
+
+
+def test_the_record_holds_what_it_was_read_from(tmp_path):
+    root, _ = _recorded_run(tmp_path, OCCUPIER_metal_oxidation_state="+2")
+    record = json.loads((root / RECORD_NAME).read_text())
+    assert (record["smiles"], record["charge"], record["override"]) == ("Cl[Fe](Cl)Cl", 0, "+2")
+    assert record["root"] == str(root.resolve()) and record["d"] == 6
+
+
+@pytest.mark.parametrize("edit, word", [
+    ({"SMILES": "Cl[Co](Cl)Cl"}, "SMILES"),
+    ({"OCCUPIER_metal_oxidation_state": "+2"}, "OCCUPIER_metal_oxidation_state"),
+    ({"charge": 3}, "charge"),
+])
+def test_a_stage_whose_control_says_otherwise_keeps_the_fixed_list(tmp_path, monkeypatch, edit, word):
+    _root, stage = _recorded_run(tmp_path)
+    monkeypatch.chdir(stage)
+    stage_config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": -1, **edit}
+    assert load_parent(stage_config, -1)[0] is None
+    seq, why = dcount_resolution(stage_config, -1, "even")
+    assert seq is None and word in why
+    assert sequence_note(stage_config, -1, [{"index": 1}], True).startswith(
+        "Sequence source: fixed sequence (OCCUPIER_sequence_source=dcount fell back:")
+
+
+def test_a_record_copied_from_another_run_is_not_used(tmp_path, monkeypatch):
+    root, _stage = _recorded_run(tmp_path)
+    other = tmp_path / "other_run"
+    (other / "initial_OCCUPIER").mkdir(parents=True)
+    (other / RECORD_NAME).write_bytes((root / RECORD_NAME).read_bytes())
+    monkeypatch.chdir(other / "initial_OCCUPIER")
+    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
+    record, why = load_parent(config, 0)
+    assert record is None and "another run folder" in why
+    monkeypatch.setenv("DELFIN_OCC_ROOT", str(root))       # a foreign run's root in the environment
+    assert load_parent(config, 0)[0] is None or load_parent(config, 0)[0]["root"] == str(root.resolve())
+
+
+def test_a_record_that_cannot_be_written_means_the_fixed_list(tmp_path, monkeypatch):
+    root = tmp_path / "run"
+    root.mkdir()
+    (root / RECORD_NAME).write_text(json.dumps({"status": "ok", "d": 5, "metal": "Fe", "os": 3,
+                                                "root": str(root.resolve()), "smiles": "Cl[Fe](Cl)Cl",
+                                                "smiles_source": "CONTROL SMILES", "charge": 0,
+                                                "override": "", "source": "CONTROL SMILES"}))
+    real_replace = __import__("os").replace
+
+    def refuse(src, dst):
+        if str(dst).endswith(RECORD_NAME):
+            raise OSError("read-only file system")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("delfin.occupier_dcount_source.os.replace", refuse)
+    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
+    record = record_parent(config, root)
+    assert record["status"] == "record_failed"
+    assert not (root / RECORD_NAME).exists(), "no stale record is left for the stages"
+    seq, why = dcount_resolution(config, 0, "odd")
+    assert seq is None and "could not be written" in why
+
+
+# --------------------------------------------- start geometry + stated oxidation state
+
+def _xyz_run(tmp_path, body):
+    root = tmp_path / "run"
+    root.mkdir()
+    (root / "start.txt").write_text(body)
+    return root
+
+
+def test_an_xyz_start_with_a_stated_oxidation_state_takes_the_d_count(tmp_path):
+    root = _xyz_run(tmp_path, "Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\nCl 2.2 0.0 0.0\nCl 0.0 2.2 0.0\n")
+    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0,
+              "OCCUPIER_metal_oxidation_state": "+3"}
+    record = record_parent(config, root)
+    assert (record["status"], record["metal"], record["d"]) == ("ok", "Fe", 5)
+    seq, note = dcount_resolution(config, 0, "odd")
+    assert is_dcount_sequence(seq) and "start geometry" in note
+
+
+def test_an_xyz_start_without_an_oxidation_state_keeps_the_fixed_list(tmp_path):
+    root = _xyz_run(tmp_path, "Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\n")
+    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0}
+    assert record_parent(config, root)["status"] == "no_smiles"
+    assert dcount_resolution(config, 0, "odd")[0] is None
+
+
+def test_an_xyz_start_with_two_metals_keeps_the_fixed_list(tmp_path):
+    root = _xyz_run(tmp_path, "2\ncomment\nFe 0.0 0.0 0.0\nFe 0.0 0.0 2.6\nCl 0.0 2.2 0.0\n")
+    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0,
+              "OCCUPIER_metal_oxidation_state": "+3"}
+    assert record_parent(config, root)["status"] == "multinuclear"
+
+
+# ---------------------------------------------------------------- the legacy path
+
+def test_the_legacy_stage_setup_records_the_parent_and_writes_the_d_count_list(tmp_path, monkeypatch):
+    from delfin.copy_helpers import prepare_occ_folder_only_setup
+    root = tmp_path / "run"
+    root.mkdir()
+    text = set_control_value(set_control_value(TEMPLATE, "charge", "0"), "method", "OCCUPIER")
+    text = set_control_value(text, "solvent", "water")
+    text = set_control_value(text, "input_file", "input.txt")
+    text = set_control_value(text, "smiles_converter", "NORMAL")
+    (root / "CONTROL.txt").write_text(text + "\nOCCUPIER_sequence_source=dcount\n")
+    (root / "input.txt").write_text("Cl[Fe](Cl)Cl\n")
+    (root / "start.txt").write_text("Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\nCl 2.2 0.0 0.0\nCl 0.0 2.2 0.0\n")
+    monkeypatch.chdir(root)
+    stage = prepare_occ_folder_only_setup("initial_OCCUPIER", 0, parent_dir=root)
+    assert json.loads((root / RECORD_NAME).read_text())["d"] == 5
+    stage_config = parse_control_text((stage / "CONTROL.txt").read_text())
+    monkeypatch.chdir(stage)
+    bundle = resolve_sequences_for_delta(stage_config, 0, "odd")
+    assert is_dcount_sequence(bundle["odd_seq"])
+
+
+def test_a_broken_fixed_resolution_is_not_swallowed_when_no_d_count_list_stands_in(monkeypatch, tmp_path):
+    import delfin.occupier_sequences as seqs
+
+    def broken(*a, **k):
+        raise RuntimeError("auto rules failed")
+
+    monkeypatch.setattr(seqs, "_resolve_fixed_sequences_for_delta", broken)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError):
+        seqs.resolve_sequences_for_delta({"OCCUPIER_sequence_source": "dcount"}, 1, "even")
+    config = {"OCCUPIER_sequence_source": "dcount", "_occupier_dcount_parent": FE3}
+    assert is_dcount_sequence(seqs.resolve_sequences_for_delta(config, 1, "even")["even_seq"])

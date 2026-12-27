@@ -11,7 +11,7 @@ from .config import OCCUPIER_parser, shift_control_charge
 from .common.paths import ensure_relative_link
 from .smart_recalc import first_configuration_finished
 from .occupier import run_OCCUPIER
-from .occupier_dcount_source import attach_parent_record, dcount_mode
+from .occupier_dcount_source import attach_parent_record, dcount_mode, ensure_parent_record
 from .occupier_sequences import (
     infer_species_delta,
     resolve_sequences_for_delta,
@@ -93,6 +93,12 @@ def read_occupier_file(
         seq_bundle = resolve_sequences_for_delta(stage_config, species_delta)
     sequence = seq_bundle.get(parity) or stage_config.get(parity, [])
     entry = next((item for item in sequence if item["index"] == min_fspe_index), None)
+    if not entry and dcount_mode(stage_config):
+        # a d-count index names its configuration itself (input105 = m 5, input1051 = BS 5,1)
+        from .occupier_dcount import configuration_of_index
+        named = configuration_of_index(min_fspe_index)
+        if named is not None:
+            entry = {"index": min_fspe_index, "m": named[0], "BS": named[1]}
     if not entry:
         if verbose:
             print(f"No entry with index {min_fspe_index} in {parity}.")
@@ -232,6 +238,8 @@ def prepare_occ_folder_only_setup(folder_name, charge_delta=0, parent_dir: Optio
         print(f"[{folder_name}] Warning: could not parse CONTROL.txt ({exc}); auto sequences may fall back.")
         parent_config = {}
 
+    # OCCUPIER_sequence_source=dcount: the parent d count of this run, read once
+    ensure_parent_record(parent_config, parent_dir)
     shutil.copy(control_source, folder / "CONTROL.txt")
     print(f"[{folder_name}] Copied CONTROL.txt.")
 
@@ -355,6 +363,7 @@ def prepare_occ_folder_2(folder_name, source_occ_folder, charge_delta=0, config=
             print(f"[{folder_name}] Warning: could not parse parent CONTROL.txt ({exc})")
             config = {}
     os.chdir(cwd)
+    ensure_parent_record(config, cwd)
     res = read_occupier_file(source_occ_folder, "OCCUPIER.txt", None, None, None, config)
     if not res:
         print(f"read_occupier_file failed for '{source_occ_folder}'. Abort.")

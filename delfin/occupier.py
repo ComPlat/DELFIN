@@ -1504,8 +1504,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                         with results_lock:
                             fspe_results[idx] = parsed_val
                         return
-                    if smart_recalc.outputs_complete(resolve_path(inp), resolve_path(out)):
-                        keep_output_aside(resolve_path(inp), resolve_path(out))
+                    keep_output_aside(resolve_path(inp), resolve_path(out))
 
                 # Check for competing ORCA processes that might block execution
                 check_and_warn_competing_processes(inp)

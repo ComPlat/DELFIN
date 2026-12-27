@@ -777,8 +777,7 @@ def _create_occupier_fob_jobs(
                         with results_lock:
                             fspe_results[_idx] = energy
                         return
-                    if smart_recalc.outputs_complete(inp_path, out_path):
-                        keep_output_aside(inp_path, out_path)
+                    keep_output_aside(inp_path, out_path)
 
                 check_and_warn_competing_processes(str(inp_path))
 

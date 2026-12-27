@@ -16,6 +16,7 @@ a new generator version under the same CONTROL, and the fixed path unchanged.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -253,3 +254,190 @@ def test_the_fixed_path_writes_and_skips_as_before(tmp_path, orca, monkeypatch):
     orca.ran.clear()
     pre = _run_stage(plain, FIXED_EVEN, monkeypatch, recalc=True, dcount=False)
     assert all(pre.values()) and orca.ran == []
+
+
+# ------------------------------------- B1 an adopted output shares no file with its source
+
+def test_an_adopted_calculation_is_a_copy_and_a_rerun_leaves_the_original_alone(tmp_path, orca, monkeypatch):
+    from delfin.occupier_dcount_source import adopt_finished_candidate, keep_output_aside
+
+    stage = _dcount_stage(tmp_path)
+    _run_stage(stage, FIXED_EVEN, monkeypatch, recalc=False, dcount=False)
+    original = {n: (stage / n).read_bytes() for n in ("output7.out", "input7.xyz")}
+    # the d-count m=5 candidate, written from the same source geometry as fixed FoB 7
+    (stage / "input105.inp").write_text((stage / "input7.inp").read_text())
+    assert adopt_finished_candidate(stage, 105) == 7
+    for mine, theirs in (("output105.out", "output7.out"), ("input105.xyz", "input7.xyz")):
+        assert not (stage / mine).samefile(stage / theirs)
+        assert (stage / mine).stat().st_nlink == 1
+
+    # the input changes afterwards (e.g. OCCUPIER_compare=G wants a frequency run):
+    # the adopted output is not complete for it and is NOT moved aside; ORCA opens it with "w"
+    (stage / "input105.inp").write_text((stage / "input105.inp").read_text().replace("OPT", "OPT FREQ"))
+    monkeypatch.setattr("delfin.smart_recalc.outputs_complete", lambda *a, **k: False)
+    keep_output_aside(stage / "input105.inp", stage / "output105.out")
+    with open(stage / "output105.out", "w") as fh:
+        fh.write("a rerun that died at once\n")
+    (stage / "input105.xyz").write_text("rewritten\n")
+
+    for name, data in original.items():
+        assert (stage / name).read_bytes() == data, f"{name} of the fixed list was changed"
+
+
+def test_a_shared_output_name_is_unlinked_before_a_rerun(tmp_path):
+    from delfin.occupier_dcount_source import keep_output_aside
+
+    (tmp_path / "output7.out").write_text("finished\n")
+    os.link(tmp_path / "output7.out", tmp_path / "output105.out")
+    (tmp_path / "input105.inp").write_text("! x\n")
+    keep_output_aside(tmp_path / "input105.inp", tmp_path / "output105.out")
+    assert not (tmp_path / "output105.out").exists()
+    assert (tmp_path / "output7.out").read_text() == "finished\n"
+
+
+# ------------------------------- the winner of a d-count stage reaches the next stage
+
+@pytest.mark.parametrize("winner, m, bs", [(105, 5, ""), (1051, 5, "5,1")])
+def test_a_d_count_winner_is_handed_on_by_its_index(tmp_path, orca, monkeypatch, winner, m, bs):
+    from delfin.common.control_validator import validate_control_config  # noqa: F401 - parser warm-up
+    from delfin.config import parse_control_text, set_control_value, shift_control_charge
+    from delfin.copy_helpers import read_occupier_file
+    from delfin.define import TEMPLATE
+    from delfin.occupier_dcount import is_dcount_sequence
+    from delfin.occupier_dcount_source import record_parent
+    from delfin.occupier_sequences import resolve_sequences_for_delta, write_species_delta_marker
+
+    root = tmp_path / "run"
+    root.mkdir()
+    text = TEMPLATE
+    for key, value in (("charge", "0"), ("method", "OCCUPIER"), ("solvent", "water"),
+                       ("smiles_converter", "NORMAL"), ("SMILES", "Cl[Fe](Cl)Cl")):
+        text = set_control_value(text, key, value)
+    text += "\nOCCUPIER_sequence_source=dcount\n"
+    (root / "CONTROL.txt").write_text(text)
+    root_config = parse_control_text(text)
+    assert record_parent(root_config, root)["d"] == 5
+
+    stage = _dcount_stage(root, "red_step_1_OCCUPIER")
+    stage_text = set_control_value(shift_control_charge(text, -1)[0], "input_file", "input.xyz")
+    (stage / "CONTROL.txt").write_text(stage_text)
+    (stage / "input.xyz").write_text("1\n\nFe 0 0 0\n")
+    write_species_delta_marker(stage, -1)
+    monkeypatch.chdir(stage)
+    stage_config = parse_control_text(stage_text)
+    sequence = resolve_sequences_for_delta(stage_config, -1, "even")["even_seq"]
+    assert is_dcount_sequence(sequence) and winner in {e["index"] for e in sequence}
+
+    # the stub's energies: the configuration under test is the lowest
+    real_run = orca.run
+
+    def run(inp, out, **kwargs):
+        ok = real_run(inp, out, **kwargs)
+        if ok:
+            idx = int(Path(inp).stem[5:] or 1)
+            energy = -200.0 if idx == winner else -100.0 - idx / 1e5
+            Path(out).write_text(OK.format(e=energy))
+            smart_recalc.store_fingerprint(Path(inp))
+        return ok
+
+    monkeypatch.setattr(ofe, "run_orca_with_intelligent_recovery", run)
+    monkeypatch.setenv("DELFIN_RECALC", "0")
+    jobs, best_id = ofe._create_occupier_fob_jobs(
+        folder_name=stage.name, folder_path=stage, stage_prefix="red_step_1", sequence=sequence,
+        sequence_label="even_seq", total_cores=8, global_config=dict(root_config),
+        ensure_setup=lambda: stage, source_folder=None, metals=["Fe"], metal_basisset=None,
+        main_basisset="def2-SVP", solvent="", occ_results={}, stage_charge=-1,
+    )
+    for job in jobs:
+        job.work(8)
+
+    lines = (stage / "OCCUPIER.txt").read_text().splitlines()
+    assert lines[-2].strip().startswith("(Preferred Index:") and f"{winner}" in lines[-2]
+    assert lines[-1].strip().startswith("(Electron number:")
+    source = [i for i, line in enumerate(lines) if line.startswith("Sequence source:")]
+    assert len(source) == 1 and "d count: parent Fe(III) d5" in lines[source[0]]
+    assert source[0] < len(lines) - 2, "the last two lines stay Preferred Index and Electron number"
+
+    monkeypatch.chdir(root)
+    mult, broken_sym, index, _gbw = read_occupier_file(stage.name, "OCCUPIER.txt", None, None, None,
+                                                       dict(root_config), verbose=False)
+    assert (index, mult) == (winner, m)
+    assert broken_sym == (f"%scf BrokenSym {bs} end" if bs else "")
+    assert (root / f"input_{stage.name}.xyz").is_file()
+
+
+# ------------------------------------- 6b the fixed path, against origin/main's behaviour
+
+GOLDEN = Path(__file__).parent / "fixtures" / "occupier_fixed_path_golden_main.json"
+
+
+@pytest.mark.parametrize("source", [None, "fixed"])
+def test_the_fixed_path_matches_what_main_computed(tmp_path, monkeypatch, source):
+    """Golden from an origin/main snapshot (agent_workspace OCC_DCOUNT_2712/golden_fixed_path.py)."""
+    import json
+
+    from delfin.config import parse_control_text, set_control_value
+    from delfin.define import TEMPLATE
+    from delfin.occupier_sequences import resolve_sequences_for_delta
+
+    golden = json.loads(GOLDEN.read_text())
+    extra = {} if source is None else {"OCCUPIER_sequence_source": source}
+    for method in ("auto", "manually"):
+        text = set_control_value(set_control_value(TEMPLATE, "charge", "0"), "method", "OCCUPIER")
+        text = set_control_value(text, "solvent", "water") + f"\nOCCUPIER_method={method}\n"
+        text += "".join(f"{k}={v}\n" for k, v in extra.items())
+        for delta in range(-3, 4):
+            got = json.loads(json.dumps(resolve_sequences_for_delta(parse_control_text(text), delta)))
+            assert got == golden["resolver"][f"{method}:{delta}"], (method, delta)
+
+    calls, ran = [], []
+
+    def generator(src_idx, inp_name, charge, mult, solvent, metals, mbs, main, config, broken_sym,
+                  work_dir=None, **kwargs):
+        folder = Path(work_dir)
+        calls.append([src_idx, inp_name, charge, mult, broken_sym])
+        source_xyz = folder / ("input0.xyz" if src_idx == 0 else f"{_fob_stem(src_idx)}.xyz")
+        coords = source_xyz.read_text().splitlines()[2:]
+        (folder / inp_name).write_text(
+            "! PBE0 def2-SVP OPT\n%pal nprocs 4 end\n" + (broken_sym + "\n" if broken_sym else "")
+            + f"* xyz {charge} {mult}\n" + "\n".join(coords) + "\n*\n")
+
+    def run(inp, out, **kwargs):
+        inp, out = Path(inp), Path(out)
+        ran.append(inp.name)
+        mult = int(inp.read_text().split("* xyz ")[1].split()[1])
+        out.write_text(OK.format(e=-100.0 - mult / 1000.0))
+        inp.with_suffix(".xyz").write_text(f"1\nCoordinates from ORCA-job {inp.stem} E -100\nFe 0 0 {mult / 10:.1f}\n")
+        smart_recalc.store_fingerprint(inp)
+        return True
+
+    monkeypatch.setattr(ofe, "read_and_modify_file_OCCUPIER", generator)
+    monkeypatch.setattr(ofe, "run_orca_with_intelligent_recovery", run)
+    monkeypatch.setattr(ofe, "_wait_for_geometry_source", lambda *a, **k: None)
+    monkeypatch.setattr(ofe, "check_and_warn_competing_processes", lambda *a, **k: None)
+    monkeypatch.setenv("DELFIN_SMART_RECALC", "1")
+    stage = tmp_path / "a_OCCUPIER"
+    stage.mkdir()
+    (stage / "input0.xyz").write_text("1\n\nFe 0 0 0\n")
+    for phase, recalc in (("first", "0"), ("recalc", "1")):
+        monkeypatch.setenv("DELFIN_RECALC", recalc)
+        calls.clear()
+        ran.clear()
+        jobs, _best = ofe._create_occupier_fob_jobs(
+            folder_name=stage.name, folder_path=stage, stage_prefix="a", sequence=FIXED_EVEN,
+            sequence_label="even_seq", total_cores=8,
+            global_config={"OCCUPIER_compare": "FSPE", "enable_auto_recovery": "no", **extra},
+            ensure_setup=lambda: stage, source_folder=None, metals=["Fe"], metal_basisset=None,
+            main_basisset="def2-SVP", solvent="", occ_results={}, stage_charge=1,
+        )
+        pre = {}
+        for job in jobs[:len(FIXED_EVEN)]:
+            done = bool(job.precomplete_check and job.precomplete_check())
+            pre[job.job_id] = done
+            if not done:
+                job.work(8)
+        want = golden["flat_stage"][phase]
+        assert calls == want["generator_calls"]
+        assert ran == want["orca_calls"]
+        assert pre == want["precomplete"]
+        assert {p.name: p.read_text() for p in sorted(stage.glob("input*.inp"))} == want["inputs"]

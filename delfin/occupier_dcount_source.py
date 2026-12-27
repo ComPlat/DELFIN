@@ -10,9 +10,13 @@ The parent d count is read once per run, from the SMILES only -- the CONTROL
 total charge, or from ``OCCUPIER_metal_oxidation_state`` when the user states
 it.  Start coordinates alone never give a d count: DELFIN's xyz-to-SMILES
 assigned the ligand charges so that the d count from coordinates agreed with
-the SMILES in 57 of 158 archived runs.  The result is recorded in the run
-folder (``.delfin_occ_dcount_parent.json``) so that every stage, also one run
-from its own folder, reads the same parent.
+the SMILES in 57 of 158 archived runs.  With a stated oxidation state and no
+SMILES the metal is taken from the start geometry's element list.  The result
+is recorded in the run folder (``.delfin_occ_dcount_parent.json``) together
+with what it was read from (SMILES, charge, stated oxidation state) and the
+folder it belongs to: a stage uses it only in that run and only while its
+CONTROL still says the same, and a record that cannot be written means the
+fixed sequence, never an older record.
 
 Every way this can fail ends in today's fixed sequence with the reason in the
 log and in OCCUPIER.txt: no SMILES, several metals, a bond cut that cannot
@@ -22,7 +26,8 @@ read the SMILES, an oxidation state outside the window of
 Smart recalc: d-count candidates carry indices that name the configuration
 (``candidate_index``), so their files never shift and never meet the fixed
 sequence's ``input<1..99>``.  :func:`adopt_finished_candidate` takes over a
-calculation the fixed sequence already finished when its input says the same,
+calculation the fixed sequence already finished when its input says the same
+(by copying it -- never a hard link ORCA could truncate through),
 and :func:`keep_output_aside` moves a finished output out of the way before a
 configuration is computed again, so nothing finished is overwritten.
 """
@@ -105,12 +110,36 @@ def _parent_mol(smiles: str):
     return mol
 
 
+_XYZ_ATOM = re.compile(r"^\s*([A-Z][a-z]?)\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
+                       r"\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s*$")
+
+
+def start_geometry_elements(config: Dict[str, Any], root: Optional[Path] = None) -> List[str]:
+    """The element symbols of the start geometry (xyz lines of the input file), or []."""
+    names = [str(config.get(k) or "").strip() for k in ("input_file", "input_file_original")]
+    for entry in [n for n in names if n] + ["start.txt", "input.txt"]:
+        path = Path(entry)
+        if not path.is_absolute() and root is not None:
+            path = Path(root) / path
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        elements = [m.group(1) for m in map(_XYZ_ATOM.match, text.splitlines()) if m]
+        if elements:
+            return elements
+    return []
+
+
 def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any = None,
-                       smiles_source: str = "SMILES") -> Dict[str, Any]:
+                       smiles_source: str = "SMILES",
+                       xyz_elements: Optional[List[str]] = None) -> Dict[str, Any]:
     """The parent metal, its oxidation state and d count, or a status saying why not.
 
     ``oxidation_state`` (OCCUPIER_metal_oxidation_state) replaces the bond cut
-    and is not filtered by the plausibility window.
+    and is not filtered by the plausibility window.  Without a SMILES the
+    start geometry's elements (``xyz_elements``) give the metal, and only
+    with a stated oxidation state: the d count is never read from coordinates.
     """
     from delfin.manta._oxidation_state import _OX_GROUP, _ox_cut_full
 
@@ -122,21 +151,36 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
     except ValueError as exc:
         return _no("override_invalid", f"{OXIDATION_STATE_KEY}={oxidation_state!r} is not {exc}")
     if not smiles:
-        return _no("no_smiles", "no SMILES (CONTROL SMILES= or a SMILES in the input file); "
-                                "the d count is not read from coordinates")
+        if stated is None:
+            return _no("no_smiles", "no SMILES (CONTROL SMILES= or a SMILES in the input file) and no "
+                                    f"{OXIDATION_STATE_KEY}; the d count is not read from coordinates")
+        metals = [e for e in (xyz_elements or []) if e in _OX_GROUP]
+        if not xyz_elements:
+            return _no("no_structure", "no SMILES and no start geometry to take the metal from")
+        if not metals:
+            return _no("no_d_metal", "no d-block metal in the start geometry")
+        if len(metals) > 1:
+            return _no("multinuclear", f"{len(metals)} d-block metals in the start geometry: multinuclear "
+                                       "complexes keep the fixed sequence", metal=metals[0], n_metals=len(metals))
+        metal = metals[0]
+        d = _OX_GROUP[metal] - stated
+        if not 0 <= d <= 10:
+            return _no("override_invalid", f"{metal}({_ROMAN[stated]}) gives d{d}", metal=metal, n_metals=1)
+        return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
+                "source": f"{OXIDATION_STATE_KEY} (metal from the start geometry)"}
     try:
         mol = _parent_mol(smiles)
     except Exception:  # noqa: BLE001
         mol = None
     if mol is None:
         return _no("smiles_unreadable", "the SMILES could not be read")
-    metals = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() in _OX_GROUP]
-    if not metals:
+    metals_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() in _OX_GROUP]
+    if not metals_idx:
         return _no("no_d_metal", "no d-block metal in the SMILES")
-    metal = mol.GetAtomWithIdx(metals[0]).GetSymbol()
-    if len(metals) > 1:
-        return _no("multinuclear", f"{len(metals)} d-block metals: multinuclear complexes keep the "
-                                   "fixed sequence", metal=metal, n_metals=len(metals))
+    metal = mol.GetAtomWithIdx(metals_idx[0]).GetSymbol()
+    if len(metals_idx) > 1:
+        return _no("multinuclear", f"{len(metals_idx)} d-block metals: multinuclear complexes keep the "
+                                   "fixed sequence", metal=metal, n_metals=len(metals_idx))
     group = _OX_GROUP[metal]
     if stated is not None:
         d = group - stated
@@ -145,7 +189,7 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
                 "source": OXIDATION_STATE_KEY}
     try:
-        cut = _ox_cut_full(mol, metals[0])
+        cut = _ox_cut_full(mol, metals_idx[0])
     except Exception:  # noqa: BLE001
         cut = None
     if cut is None:
@@ -165,64 +209,151 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
             "source": smiles_source}
 
 
+def _control_charge(config: Dict[str, Any]) -> Optional[int]:
+    try:
+        return int(str(config.get("charge", 0)).strip() or 0)
+    except ValueError:
+        return None
+
+
+def _control_smiles(config: Dict[str, Any]) -> str:
+    smiles = str(config.get("SMILES") or "").strip()
+    return "" if (smiles.startswith("[") and smiles.endswith("]") and "|" in smiles) else smiles
+
+
 def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]]:
-    """Read the parent d count of this run once and record it in the run folder (dcount mode only)."""
+    """Read the parent d count of this run and record it in the run folder (dcount mode only).
+
+    The record holds what it was read from -- the SMILES, the CONTROL charge,
+    the stated oxidation state -- and the run folder it belongs to; a stage
+    uses it only while its own CONTROL says the same (:func:`load_parent`).
+    When it cannot be written, every stage keeps the fixed sequence with that
+    reason, never an older record.
+    """
     if not dcount_mode(config):
         return None
     root = Path(root)
     smiles, where = parent_smiles(config, root)
+    charge = _control_charge(config)
+    override = str(config.get(OXIDATION_STATE_KEY) or "").strip()
     try:
-        charge = int(str(config.get("charge", 0)).strip() or 0)
-    except ValueError:
-        charge = None
-    try:
-        info = parent_from_smiles(smiles, charge, config.get(OXIDATION_STATE_KEY), where or "SMILES")
+        elements = [] if smiles else start_geometry_elements(config, root)
+        info = parent_from_smiles(smiles, charge, override, where or "SMILES", elements)
     except Exception as exc:  # noqa: BLE001 - RDKit missing or broken: the fixed sequence
         info = {"status": "error", "reason": f"the d count could not be read ({exc})"}
-    config[_CONFIG_KEY] = info
+    record = {**info, "record_version": 1, "root": str(root.resolve()), "smiles": smiles,
+              "smiles_source": where, "charge": charge, "override": override}
+    target = root / RECORD_NAME
     try:
-        (root / RECORD_NAME).write_text(json.dumps(info, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(record, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
     except OSError as exc:
-        logger.warning("OCCUPIER d count: could not record the parent in %s: %s", root, exc)
-    if info.get("status") == "ok":
-        logger.info("OCCUPIER sequence source dcount: parent %s(%s) d%s (%s)", info["metal"],
-                    _ROMAN[info["os"]], info["d"], info["source"])
+        record = {**record, "status": "record_failed",
+                  "reason": f"the parent record could not be written in the run folder ({exc})"}
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    config[_CONFIG_KEY] = record
+    if record.get("status") == "ok":
+        logger.info("OCCUPIER sequence source dcount: parent %s(%s) d%s (%s)", record["metal"],
+                    _ROMAN[record["os"]], record["d"], record["source"])
     else:
-        logger.warning("OCCUPIER sequence source dcount: fixed sequence for every stage: %s", info.get("reason"))
-    return info
+        logger.warning("OCCUPIER sequence source dcount: fixed sequence for every stage: %s", record.get("reason"))
+    return record
+
+
+def ensure_parent_record(config: Dict[str, Any], root: Path) -> None:
+    """Record the parent unless the run folder holds a record that still matches its CONTROL."""
+    if not dcount_mode(config):
+        return
+    found, _why = _record_at(Path(root), config, None)
+    if found is None:
+        record_parent(config, root)
+    else:
+        config[_CONFIG_KEY] = found
+
+
+def _record_mismatch(record: Dict[str, Any], config: Dict[str, Any], delta: Optional[int]) -> str:
+    """Why the record does not belong to this CONTROL, or "" when it does."""
+    smiles = _control_smiles(config)
+    if record.get("smiles_source") == "CONTROL SMILES":
+        if smiles != record.get("smiles", ""):
+            return "the CONTROL SMILES is not the one the parent d count was read from"
+    elif smiles and smiles != record.get("smiles", ""):
+        return "the CONTROL SMILES is not the one the parent d count was read from"
+    if str(config.get(OXIDATION_STATE_KEY) or "").strip() != str(record.get("override") or ""):
+        return f"{OXIDATION_STATE_KEY} changed since the parent d count was read"
+    rec_charge = record.get("charge")
+    if "charge" in config and rec_charge is not None:
+        charge = _control_charge(config)
+        allowed = {int(rec_charge)} | ({int(rec_charge) + int(delta)} if delta is not None else set())
+        if charge not in allowed:
+            return "the CONTROL charge does not fit the charge the parent d count was read with"
+    return ""
+
+
+def _record_at(place: Path, config: Dict[str, Any], delta: Optional[int]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The record in ``place`` if it is that run folder's and fits the CONTROL, else (None, why)."""
+    path = place / RECORD_NAME
+    if not path.is_file():
+        return None, ""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "the parent record could not be read"
+    try:
+        own = record.get("root") == str(place.resolve())
+    except OSError:
+        own = False
+    if not own:
+        return None, "the parent record belongs to another run folder"
+    why = _record_mismatch(record, config, delta)
+    return (None, why) if why else (record, "")
 
 
 def attach_parent_record(config: Dict[str, Any], folder: Path) -> None:
-    """Give a stage's config the parent recorded in its folder or the run folder above (dcount mode only)."""
+    """Give a stage's config the record of its run folder (the folder itself or the one above)."""
     if not dcount_mode(config) or isinstance(config.get(_CONFIG_KEY), dict):
         return
     for place in (Path(folder), Path(folder).parent):
-        record = place / RECORD_NAME
-        if record.is_file():
-            try:
-                config[_CONFIG_KEY] = json.loads(record.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                pass
+        path = place / RECORD_NAME
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return
+        if record.get("root") == str(place.resolve()):
+            config[_CONFIG_KEY] = record
+        return
 
 
-def load_parent(config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The recorded parent: from the run's config, else from the record in this folder or the one above."""
+def load_parent(config: Dict[str, Any], delta: Optional[int] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(record, "") for this run, or (None, why not).
+
+    From the run's config first, else from the record of the run folder
+    (DELFIN_OCC_ROOT, this folder, the one above).  A record is used only in
+    the folder it was written for and only while the CONTROL still has its
+    SMILES, oxidation state and charge (the stage's charge is the parent's
+    plus ``delta``).
+    """
     info = config.get(_CONFIG_KEY)
     if isinstance(info, dict):
-        return info
+        why = _record_mismatch(info, config, delta)
+        return (None, why) if why else (info, "")
     places: List[Path] = [Path.cwd(), Path.cwd().parent]
     root = os.environ.get("DELFIN_OCC_ROOT")
     if root:
         places.insert(0, Path(root))
+    first_why = ""
     for place in places:
-        record = place / RECORD_NAME
-        if record.is_file():
-            try:
-                return json.loads(record.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return None
-    return None
+        found, why = _record_at(place, config, delta)
+        if found is not None:
+            return found, ""
+        first_why = first_why or why
+    return None, first_why or "the parent d count was not recorded (OCCUPIER started outside the pipeline)"
 
 
 # ---------------------------------------------------------------- the sequence
@@ -230,9 +361,9 @@ def load_parent(config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def dcount_resolution(config: Dict[str, Any], delta: int,
                       parity_hint: Optional[str] = None) -> Tuple[Optional[List[Dict[str, Any]]], str]:
     """(d-count sequence, note) for the stage ``delta`` electrons from the parent, or (None, reason)."""
-    info = load_parent(config)
+    info, why = load_parent(config, delta)
     if info is None:
-        return None, "the parent d count was not recorded (OCCUPIER started outside the pipeline)"
+        return None, why
     if info.get("status") != "ok":
         return None, str(info.get("reason") or info.get("status"))
     electrons_even = None
@@ -262,7 +393,7 @@ def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, An
     if parity_hint:
         seq_key = "even_seq" if str(parity_hint).lower().startswith("even") else "odd_seq"
     else:
-        info = load_parent(config) or {}
+        info = load_parent(config, delta)[0] or {}
         seq_key = "even_seq" if (int(info.get("d", 0)) + int(delta)) % 2 == 0 else "odd_seq"
     bundle = {k: v for k, v in (fixed_bundle or {}).items() if k != "initial_sequence"}
     bundle[seq_key] = sequence
@@ -287,6 +418,10 @@ def _candidate_files(idx: int) -> Tuple[str, str, str, str]:
     return f"{stem}.inp", ("output.out" if idx == 1 else f"output{idx}.out"), f"{stem}.xyz", f"{stem}.gbw"
 
 
+#: The orbital file a FoB input names (%moinp "input<j>.gbw", the source
+#: candidate's orbitals with pass_wavefunction).  Masked when two inputs are
+#: compared: the same calculation read from a fixed-list index and from a
+#: d-count index names its source by a different number.
 _GBW_NAME = re.compile(r"input\d*\.gbw")
 
 
@@ -301,9 +436,41 @@ def _input_as_compared(inp: Path) -> Optional[List[str]]:
 
 
 def keep_output_aside(inp_path: Path, out_path: Path) -> Optional[Path]:
-    """Move a finished output aside (``<out>.before-rerun``) before its configuration runs again."""
+    """Make the output path safe for ORCA's "w" before a d-count configuration runs again.
+
+    A name that shares its inode with another file (a hard link) is removed
+    first -- the other name keeps the data, and ORCA truncating the shared
+    inode would destroy it.  A finished output is then moved aside
+    (``<out>.before-rerun``); an unfinished one is left for ORCA to replace.
+    """
     from delfin.cli_recalc import _keep_output_before_rerun
-    return _keep_output_before_rerun(Path(inp_path), Path(out_path), None)
+    out_path = Path(out_path)
+    try:
+        if out_path.is_file() and out_path.stat().st_nlink > 1:
+            out_path.unlink()
+            logger.info("[%s] %s shared its file with another name; unlinked before the rerun",
+                        out_path.parent.name, out_path.name)
+            return None
+    except OSError:
+        pass
+    return _keep_output_before_rerun(Path(inp_path), out_path, None)
+
+
+def _keep_aside_before_adopt(dst: Path) -> bool:
+    """Move a file left by an unfinished attempt to a free ``<name>.before-adopt[-n]``; False if it cannot."""
+    from delfin.cli_recalc import _reserve_kept_path
+    kept = _reserve_kept_path(dst, suffix=".before-adopt")
+    if kept is None:
+        return False
+    try:
+        os.replace(dst, kept)
+    except OSError:
+        try:
+            kept.unlink()
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def adopt_finished_candidate(folder: Path, idx: int) -> Optional[int]:
@@ -313,9 +480,11 @@ def adopt_finished_candidate(folder: Path, idx: int) -> Optional[int]:
     Another finished ``input<j>.inp`` (the fixed sequence's, typically) whose
     output was produced by it and whose input says the same (cores, memory and
     the orbital file's name aside) is the same calculation: its output,
-    geometry and orbitals are linked (copied where a link is impossible) to
-    the names of ``idx`` and the fingerprint is written.  Nothing of ``j`` is
-    changed.  Returns ``j``, or None when no calculation matches.
+    geometry and orbitals are COPIED to the names of ``idx`` and the
+    fingerprint is written.  Never linked: ORCA opens its output with "w", so
+    a later rerun of ``idx`` on a shared inode would truncate ``j``'s output.
+    Nothing of ``j`` is changed.  Returns ``j``, or None when no calculation
+    matches.
     """
     from delfin import smart_recalc
 
@@ -342,15 +511,22 @@ def adopt_finished_candidate(folder: Path, idx: int) -> Optional[int]:
             continue
         if _input_as_compared(o_inp) != wanted:
             continue
-        for src, dst in ((o_out, out), (o_xyz, folder / xyz_name), (o_gbw, folder / gbw_name)):
-            if not src.exists():
-                continue
-            if dst.exists():  # left by an unfinished attempt of this candidate: kept, not overwritten
-                dst.replace(dst.with_name(dst.name + ".before-adopt"))
-            try:
-                os.link(src, dst)
-            except OSError:
-                shutil.copy2(src, dst)
+        pairs = [(s, d) for s, d in ((o_out, out), (o_xyz, folder / xyz_name), (o_gbw, folder / gbw_name))
+                 if s.exists()]
+        # left by an unfinished attempt of this candidate: kept, never overwritten
+        if not all(_keep_aside_before_adopt(d) for _s, d in pairs if d.exists() or d.is_symlink()):
+            logger.warning("[%s] d-count candidate %d: could not keep its earlier files; computed instead",
+                           folder.name, idx)
+            return None
+        try:
+            for src, dst in pairs:
+                tmp = dst.with_name(dst.name + ".adopting")
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+        except OSError as exc:
+            logger.warning("[%s] d-count candidate %d: taking over %s failed (%s); computed instead",
+                           folder.name, idx, o_inp.name, exc)
+            return None
         smart_recalc.store_fingerprint(inp)
         logger.info("[%s] d-count candidate %d: the finished calculation %s says the same; taken over",
                     folder.name, idx, o_inp.name)
@@ -360,6 +536,7 @@ def adopt_finished_candidate(folder: Path, idx: int) -> Optional[int]:
 
 __all__ = [
     "DCOUNT_INDEX_MIN", "OXIDATION_STATE_KEY", "RECORD_NAME", "SOURCE_KEY", "adopt_finished_candidate",
-    "dcount_bundle", "dcount_mode", "dcount_resolution", "keep_output_aside", "load_parent",
+    "attach_parent_record", "dcount_bundle", "dcount_mode", "dcount_resolution", "ensure_parent_record",
+    "keep_output_aside", "load_parent", "start_geometry_elements",
     "parent_from_smiles", "parent_smiles", "record_parent", "sequence_note",
 ]
