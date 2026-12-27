@@ -251,3 +251,63 @@ def test_chain_rules_survives_the_module_export_contract():
     assert "lint_chain" in chain_mod.__all__, chain_mod.__all__
     rules = chain_mod.CHAIN_RULES
     assert "level-consistency" in rules, sorted(rules)
+
+
+# ------------------------------------------------- phantom grid change
+
+def test_a_grid_declared_in_the_input_file_is_no_phantom_change(
+        tmp_path, monkeypatch):
+    """RED on the bundle: `_declared_grid` read only the geom_opt line and
+    defaulted to defgrid2, so when the run's input.txt itself declares
+    DEFGRID3 the adapter invented a base of defgrid2 and the verdict named
+    a grid change that does not exist (defgrid2 -> defgrid3) — and with
+    chain_strict on it REFUSES a consistent job. The base grid reaches the
+    run through the input file too: once the input text is scanned with the
+    same regex, the declared base matches the override step and no finding
+    fires. Assert the absence and presence of the finding through the
+    product entry, not on the helper."""
+    (tmp_path / "input.txt").write_text(
+        "! PBE0 DEFGRID3 OPT FREQ\n", encoding="utf-8")
+    control = BASE + "\ninput_file=input.txt\n" \
+        + '\nkeyword:input2=["DefGrid3"]\n'
+    v = _verdict(tmp_path, monkeypatch, control)
+    # no phantom: the base grid the run really applies is defgrid3
+    assert "defgrid2 -> defgrid3" not in v.summary, repr(v.summary)
+    assert v.admit, v.reason
+    # and the rule still fires for a REAL mid-chain grid change
+    (tmp_path / "input.txt").write_text(
+        "! PBE0 DEFGRID2 OPT FREQ\n", encoding="utf-8")
+    v2 = _verdict(tmp_path, monkeypatch, control)
+    assert "grid defgrid2 -> defgrid3" in v2.summary, repr(v2.summary)
+
+
+# ------------------------------------------------- control characters
+
+def test_a_control_character_in_an_override_token_never_reaches_the_verdict(
+        tmp_path, monkeypatch):
+    """RED on the bundle: a keyword token carrying an ESC/OSC sequence rode
+    unstripped into the finding message and from here into the verdict
+    summary (`_norm` in chain.py only stripped whitespace and case). Two
+    cases, both through the product entry:
+
+    1. A REAL change (base solvent water, token CPCM(dmso+ESC)): the
+       finding still fires — the strip must not silence a legitimate
+       finding — and the message carries no control byte.
+    2. NO real change (token CPCM(water+ESC), same solvent as the base):
+       after the strip the token is plain `water`, so NO finding fires —
+       the ESC had been making the adapter see a change that does not
+       exist. The verdict stays plain."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["CPCM(dmso\\x1b[2J)"]\n')
+    assert "solvent-inconsistent" in v.summary or \
+        "level-consistency" in v.summary, v.summary
+    assert "dmso" in v.summary, v.summary
+    for byte in ("\x1b", "\x07"):
+        assert byte not in v.summary, repr(v.summary)
+        assert byte not in v.reason, repr(v.reason)
+    plain = _verdict(tmp_path, monkeypatch,
+                     BASE + '\nkeyword:input2=["CPCM(water\\x1b[2J)"]\n')
+    assert plain.admit, plain.reason
+    assert "science[" not in plain.summary, repr(plain.summary)
+    assert "\x1b" not in plain.summary and "\x07" not in plain.summary, \
+        repr(plain.summary)

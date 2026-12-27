@@ -150,17 +150,21 @@ def _input_transition_metals(text: Optional[str]) -> Optional[List[str]]:
 _GRID_RE = None  # compiled lazily, like _squash's re import
 
 
-def _declared_grid(cfg: Mapping[str, Any]) -> str:
+def _declared_grid(cfg: Mapping[str, Any], input_text: str = "") -> str:
     """The integration-grid scheme this CONTROL's ORCA jobs run at.
 
     CONTROL has no grid key. A DefGridN token reaches a run through a
     keyword line: the geom_opt line ("OPT TIGHTSCF defgrid3" — shape
-    already in tests/test_orca_workflow_contracts.py). Where the CONTROL
-    states none, ORCA's own default applies — DefGrid2, the default since
-    ORCA 5.0 (shipped dictionary grid.defgrid2, manual §2.10) — and the
-    default is STATED, not left blank: the chain rule compares only
-    entries both steps state concretely, so a blank here would make a
-    mid-chain ``keyword:<job>=DefGrid3`` override invisible again.
+    already in tests/test_orca_workflow_contracts.py) or, when the run's
+    input file states one, right there in the input text (``! ... DEFGRID3``).
+    Where neither states a scheme, ORCA's own default applies — DefGrid2
+    (shipped dictionary grid.defgrid2) — and the default is STATED, not
+    left blank: the chain rule compares only entries both steps state
+    concretely, so a blank here would make a mid-chain
+    ``keyword:<job>=DefGrid3`` override invisible again. The input text is
+    scanned BEFORE the default applies: the input file is where the run's
+    real base grid is set, and skipping it made the adapter name a grid
+    change (defgrid2 -> defgrid3) that the run never makes.
     """
     import re
 
@@ -168,6 +172,8 @@ def _declared_grid(cfg: Mapping[str, Any]) -> str:
     if _GRID_RE is None:
         _GRID_RE = re.compile(r"\bdefgrid[123]\b", re.IGNORECASE)
     for tok in _GRID_RE.findall(_text(cfg.get("geom_opt"))):
+        return tok.lower()
+    for tok in _GRID_RE.findall(input_text or ""):
         return tok.lower()
     return "defgrid2"
 
@@ -315,7 +321,7 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         # grid.defgrid2: default since ORCA 5.0, manual §2.10). Stating it
         # makes a grid change by a keyword:<job> override comparable
         # against it instead of invisible.
-        "grid": _declared_grid(cfg),
+        "grid": _declared_grid(cfg, input_text or ""),
     }
     if relativity:
         kwargs["relativity"] = relativity
@@ -547,13 +553,19 @@ def chain_strict() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-def control_chain_findings(config: Mapping[str, Any]) -> List[str]:
+def control_chain_findings(config: Mapping[str, Any],
+                           input_text: str = "") -> List[str]:
     """Verdict lines naming the CHAIN findings of a parsed CONTROL config.
 
     One line per finding, in ``format_finding``'s shape (rule, level, the
     step it fires on, and the values that changed), filtered to the rule
     ids ``_science_rules/chain.py`` owns — that module's ``CHAIN_RULES``,
     so this never keeps a second list that can drift.
+
+    ``input_text`` is the run's input file when the caller has read one
+    (the same resolution order ``check_delfin_control`` uses); the grid
+    the run applies is declared there too, and without it the adapter
+    would compare an override against a guessed default.
 
     Where the gate itself could not run, this returns []: every submit
     path that lands here has ALREADY failed closed on the same gate one
@@ -564,7 +576,8 @@ def control_chain_findings(config: Mapping[str, Any]) -> List[str]:
     from delfin.tools._science_rules.chain import CHAIN_RULES
 
     try:
-        gate = science_gate(control_config_to_spec(config or {}))
+        gate = science_gate(control_config_to_spec(config or {},
+                                                  input_text=input_text))
     except Exception:  # noqa: BLE001 - see the fail-closed note above
         return []
     if gate.get("gate_error"):

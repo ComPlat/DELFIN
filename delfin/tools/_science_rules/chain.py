@@ -38,7 +38,14 @@ _TS_IRC = "orca_ts_irc"
 
 
 def _norm(v: Any) -> str:
-    return str(v).strip().lower() if v is not None and not _is_placeholder(v) else ""
+    # Control bytes never reach a finding message: the value comes from the
+    # person's own CONTROL text, and the message rides into the submit
+    # verdict (calc_policy summary/reason) and the security-event log. The
+    # same C0/CSI/OSC strip the REPL renders apply — reused, not a second
+    # regex (delfin/agent/repl_render.strip_control).
+    from delfin.agent.repl_render import strip_control
+    stripped = strip_control(str(v))
+    return stripped.strip().lower() if v is not None and not _is_placeholder(v) else ""
 
 
 #: The parameters that identify one level of theory. The integration grid

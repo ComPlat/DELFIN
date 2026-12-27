@@ -1370,7 +1370,7 @@ def check_delfin_folder(folder: Path) -> tuple:
     return check_delfin_control(text, Path(folder))
 
 
-def _chain_verdict_lines(text: str) -> list:
+def _chain_verdict_lines(text: str, input_text: str = "") -> list:
     """The chain findings of a CONTROL text as verdict lines, [] if none.
 
     The submit verdict is where a level/solvent/grid change in the middle
@@ -1379,11 +1379,17 @@ def _chain_verdict_lines(text: str) -> list:
     (which every route here has already passed), named per rule with the
     step and both values. ``science_gate.control_chain_findings`` owns the
     filtering; this only reads the CONTROL with DELFIN's own parser.
+    ``input_text`` is the run's input file when one was resolved (same
+    order as ``check_delfin_control``: the Submit tab's geometry, else the
+    CONTROL's ``input_file`` under ``base_dir``) — the integration grid
+    the run applies is declared there, and without it a base grid the
+    input states is invisible to the comparison.
     """
     try:
         from delfin.config import parse_control_text
         from delfin.tools.science_gate import control_chain_findings
-        return list(control_chain_findings(parse_control_text(text)))
+        return list(control_chain_findings(parse_control_text(text),
+                                           input_text=input_text))
     except Exception:  # noqa: BLE001 - verdict decoration never blocks
         return []
 
@@ -1411,7 +1417,22 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     # middle of the chain is a warning the person sees here — by default
     # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
     # switch (the person's own) promotes them to a refusal.
-    chain_lines = _chain_verdict_lines(text)
+    # The input text rides along so the grid the run actually applies is
+    # comparable: the input file is where a base DefGridN is declared, and
+    # without it an override would be compared against a guessed default
+    # (a grid change the run never makes).
+    if geometry_text is not None:
+        input_text = geometry_text
+    else:
+        try:
+            from delfin.config import parse_control_text
+            input_file = str(parse_control_text(text).get("input_file")
+                             or "input.txt").strip()
+            input_text = _resolve(Path(base_dir), input_file).read_text(
+                encoding="utf-8", errors="replace")
+        except (OSError, Exception):  # noqa: BLE001 - no input text is fine
+            input_text = ""
+    chain_lines = _chain_verdict_lines(text, input_text)
     if chain_lines:
         try:
             from delfin.tools.science_gate import chain_strict
