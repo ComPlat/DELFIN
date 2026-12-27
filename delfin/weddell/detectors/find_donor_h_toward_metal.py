@@ -100,6 +100,10 @@ SEVERE_DEG = table("find_donor_h_toward_metal.SEVERE_DEG", default=15.0,
                    generator=None,   # no percentile defines it: --calibrate does not write it
                    source="CSD-legacy",
                    what="near-collinear H-on-M-X severity threshold (deg)")
+# WEDDELL_COD_RECAL (family "h"): FOLD_DEG = p0.1 of the per-crystal smallest M-X-H angle on the COD
+# (slot cod_recal.donor_h_fold_deg), never tighter than the value above.
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+FOLD_DEG = _CR.recal_scalar("donor_h_fold_deg", "h", FOLD_DEG)
 
 _DONOR_TOL = 1.15   # M-X bonded-donor tol (matches polyhedron detector)
 _XH_TOL = 1.25      # X-H bond tol

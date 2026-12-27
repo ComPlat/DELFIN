@@ -47,9 +47,10 @@ from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
 from .molecule_viewer import (
-    apply_molecule_view_style, structure_viewer_fullscreen_bootstrap_js,
+    apply_molecule_view_style, submit_manip_bootstrap_js, submit_manip_version)
+from .structure_viewer_fullscreen import (
+    structure_viewer_fullscreen_bootstrap_js,
     structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
-    submit_manip_bootstrap_js, submit_manip_version,
 )
 
 
@@ -814,7 +815,10 @@ def create_tab(ctx):
                     continue
 
                 job_dir = ctx.calc_dir / safe_job_name
-                job_dir.mkdir(parents=True, exist_ok=True)
+                if job_dir.exists():  # as the single-job path: never over an earlier job
+                    print(f'Line {line_no}: the job folder {safe_job_name} already exists: '
+                          'choose another job name.')
+                    continue
 
                 if input_kind == 'smiles':
                     smi = entry.get('input_raw', '').strip()
@@ -824,11 +828,7 @@ def create_tab(ctx):
                     input_content = smi + '\n'
                     control_content = _set_control_smiles(control_content_base, smi)
                 else:
-                    input_content = (entry.get('input_content') or '').strip()
-                    if not input_content:
-                        print(f'Line {line_no}: {safe_name} - empty XYZ payload')
-                        continue
-                    input_content = _clean_xyz_block(input_content)
+                    input_content = _clean_xyz_block(entry.get('input_content'))
                     if not input_content:
                         print(f'Line {line_no}: {safe_name} - empty XYZ payload')
                         continue
@@ -854,6 +854,7 @@ def create_tab(ctx):
                 control_content = _submit_form.with_resources(
                     control_content, entry_pal, entry_maxcore)
 
+                job_dir.mkdir(parents=True)
                 (job_dir / 'CONTROL.txt').write_text(control_content)
                 (job_dir / 'input.txt').write_text(input_content)
                 batch_metadata = {
@@ -893,6 +894,7 @@ def create_tab(ctx):
                         print(f'Submitted {safe_job_name} [{what}{input_kind.upper()}] (ID: {job_id})')
                 else:
                     print(f'Failed {safe_job_name}: {result.stderr or result.stdout}')
+                    shutil.rmtree(job_dir, ignore_errors=True)  # so a retry is not blocked
 
             if any_success:
                 print('')

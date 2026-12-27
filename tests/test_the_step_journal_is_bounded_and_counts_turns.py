@@ -113,12 +113,15 @@ def test_a_new_turn_key_opens_the_next_turn(sessions):
     assert (b1["turn"], b1["step"]) == (2, 1)
 
 
-def test_the_note_names_only_the_open_steps_of_the_last_turn(sessions):
+def test_the_note_names_only_the_open_steps_of_the_last_turn(
+        sessions, monkeypatch):
     """A step left open by an earlier crash was reported then; the note of
-    the next crash is about the turn that died."""
+    the next crash is about the turn that died. Each crash ends a process:
+    the restarted one writes under a process token of its own."""
     step_journal.auto_start("s1", tool="bash",
                             arguments={"command": "old submit"},
                             turn_key="A")                  # crash 1
+    monkeypatch.setitem(step_journal._PROC, "pid", None)   # restart
     rec = step_journal.auto_start("s1", tool="read_file",
                                   arguments={"path": "x"}, turn_key="B")
     step_journal.auto_finish("s1", rec, ok=True)

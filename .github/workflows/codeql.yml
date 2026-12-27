@@ -45,7 +45,9 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -87,7 +89,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialise CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # No build for any of the three: Python, actions and
@@ -101,6 +103,6 @@ jobs:
           queries: security-extended
 
       - name: Analyse
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"

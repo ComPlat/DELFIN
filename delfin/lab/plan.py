@@ -150,8 +150,8 @@ def _check_wait(st, manifest, where: str, problems: list) -> None:
         problems.append(f"{where}: timeout_s {st.get('timeout_s')!r} is not a "
                         "number of seconds")
     else:
-        if timeout <= 0:
-            problems.append(f"{where}: timeout_s must be positive")
+        if not 0 < timeout < float("inf"):      # NaN fails it too
+            problems.append(f"{where}: timeout_s must be positive and finite")
 
 
 def _expected_source(workflow, st) -> str:
@@ -255,8 +255,10 @@ def validate(manifest, workflow, kernel=None) -> Proposal:
     """Judge *workflow* against *manifest*. Pure: nothing is written.
 
     ``kernel`` is optional and only supplies the write half: when given, its
-    ``plan_check`` decides every ``set`` step (ranges, steps, rate limits,
-    interlocks, e-stop) and this function copies that answer verbatim. Without
+    ``plan_check`` decides every ``set`` step (ranges, units, ``max_step``,
+    interlocks, e-stop; ``min_interval_s`` depends on when the write runs and
+    is judged by ``Kernel.set``) and this function copies that answer
+    verbatim. Without
     one the proposal says so in ``write_check`` rather than guessing.
     """
     workflow = workflow if isinstance(workflow, dict) else {}

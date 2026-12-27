@@ -201,8 +201,22 @@ def _write_xyz_inputs(input_xyz: str, label: str, workdir: Path) -> tuple[Path, 
     if not source_xyz.is_file():
         raise RuntimeError(f"XYZ file not found: {source_xyz}")
 
-    coord_block = _xyz_coord_block(source_xyz)
-    coord_lines = [line.rstrip() for line in coord_block.splitlines() if line.strip()]
+    source_lines = source_xyz.read_text(encoding="utf-8", errors="ignore").splitlines()
+    if len(source_lines) < 2:
+        raise RuntimeError(f"XYZ file is incomplete: {source_xyz}")
+    # A CREST/GOAT ensemble XYZ holds many frames, but xTB and every later
+    # step of the screening read only the FIRST one: copying all frames made
+    # the run look like it described the whole file while it described one
+    # geometry. Truncate to the first frame, as the inline-text path
+    # (_write_xyz_text_inputs) does; a header that is not an atom count
+    # keeps the old verbatim behaviour.
+    head = source_lines[0].split()
+    if head and head[0].isdigit():
+        count = int(head[0])
+        if count >= 1 and len(source_lines) >= count + 2:
+            source_lines = source_lines[: count + 2]
+
+    coord_lines = [line.rstrip() for line in source_lines[2:] if line.strip()]
     if not coord_lines:
         raise RuntimeError(f"XYZ file contains no coordinates: {source_xyz}")
 
@@ -210,10 +224,10 @@ def _write_xyz_inputs(input_xyz: str, label: str, workdir: Path) -> tuple[Path, 
     start_path.write_text("\n".join(coord_lines) + "\n", encoding="utf-8")
 
     xyz_path = workdir / f"{label}.xyz"
-    source_lines = source_xyz.read_text(encoding="utf-8", errors="ignore").splitlines()
-    if len(source_lines) < 2:
-        raise RuntimeError(f"XYZ file is incomplete: {source_xyz}")
-    xyz_path.write_text("\n".join(source_lines).rstrip() + "\n", encoding="utf-8")
+    xyz_path.write_text(
+        "\n".join(line.rstrip() for line in source_lines).rstrip() + "\n",
+        encoding="utf-8",
+    )
     return start_path, xyz_path
 
 
