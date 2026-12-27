@@ -639,17 +639,32 @@ def _oracle_caveat_part(session: str) -> str:
             "the reference does not apply")
 
 
+def _oracle_text(value) -> str:
+    """One field of an oracle row as caveat text. The row comes from a
+    command's output and its strings from a reference file the session
+    may have written: escape sequences and control characters are
+    removed and line breaks folded, so a citation cannot repaint the
+    terminal or forge a line of its own in the answer. Bounded."""
+    text = str(value)
+    try:
+        from .repl_render import strip_control
+        text = strip_control(text)
+    except Exception:  # the reader is missing: keep printable characters only
+        text = "".join(ch for ch in text if ch.isprintable() or ch in "\t\n")
+    return " ".join(text.split())[:300]
+
+
 def _oracle_item(row: dict) -> str:
     """One disagreement as the answer must name it: which run, which
     quantity, both numbers, and the citation it was judged against."""
     def _n(x):
         v = row.get(x)
         return f"{v:g}" if isinstance(v, (int, float)) else "?"
-    key = str(row.get("key") or "?")
+    key = _oracle_text(row.get("key") or "?")
     if row.get("why"):
-        return f"{key}: {row['why']}"
-    quantity = str(row.get("quantity") or "value")
-    source = str(row.get("source") or "")
+        return f"{key}: {_oracle_text(row['why'])}"
+    quantity = _oracle_text(row.get("quantity") or "value")
+    source = _oracle_text(row.get("source") or "")
     tail = f" [source: {source}]" if source else ""
     return (f"{key} ({quantity}): computed {_n('computed')} against "
             f"reference {_n('reference')} (deviation {_n('deviation')}, "
