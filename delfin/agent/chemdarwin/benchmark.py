@@ -52,6 +52,7 @@ from typing import Any, Optional, Protocol, Sequence
 __all__ = [
     "BenchmarkRecord",
     "BenchmarkReport",
+    "EvaluationFailed",
     "GaStrategy",
     "Onemax",
     "Problem",
@@ -61,6 +62,22 @@ __all__ = [
     "run_arm",
     "run_benchmark",
 ]
+
+
+class EvaluationFailed(RuntimeError):
+    """A measurement that was attempted and produced no number.
+
+    ``Problem.evaluate`` is the unit of budget, so an evaluation that fails
+    has ALREADY consumed its charge: the meter counts the call before the
+    problem sees it, and a failed launch must not be free.  A strategy that
+    raises this instead of returning a float says "this candidate was not
+    measured" -- the driver then counts it (``n_failed_evaluations``) and
+    never lets a missing number into the arm's ranking.  That mirrors the
+    rule the search package already holds in
+    :class:`delfin.chemdarwin.types.OracleFailure`: a candidate that was
+    not measured must never be scored, and a bad measurement is not the
+    same as a bad candidate.
+    """
 
 #: How many of an arm's best values ``top10_mean`` averages.  Named rather than
 #: written as a literal so a reader of a record can state the window.
@@ -299,6 +316,25 @@ class BenchmarkRecord:
     #: arm that respected it; non-zero means the comparison includes an arm that
     #: tried to buy more search than it was given, and the reader can see it.
     over_budget_calls: int = 0
+    #: Evaluations that were attempted, PAID for, and produced no number
+    #: (:class:`EvaluationFailed`).  A failed launch consumes budget; this is
+    #: the count that proves it did.
+    n_failed_evaluations: int = 0
+    #: Physical measurements the problem actually performed, when the problem
+    #: can say (a problem with an internal cache can).  ``budget``/``uses``
+    #: count LOGICAL evaluations -- a cache hit is charged the same logical
+    #: evaluation in every arm -- so two arms with equal logical spend may
+    #: still differ in physical work, and this field reports that separately
+    #: instead of hiding it in the equal-budget proof.  ``None`` when the
+    #: problem has no such count.
+    physical_evaluations: Optional[int] = None
+    #: Descriptor computations charged to the problem (the QED runs its
+    #: measurements caused), when the problem can say.  Neither this nor
+    #: ``physical_evaluations`` bounds the other -- an unparseable SMILES
+    #: measures without computing, the archive computes without a
+    #: measurement of its own -- so both are reported and neither stands
+    #: in for the other.  ``None`` when the problem has no such count.
+    descriptor_computations: Optional[int] = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -310,6 +346,9 @@ class BenchmarkRecord:
             "top10_mean": self.top10_mean,
             "n_distinct": self.n_distinct,
             "over_budget_calls": self.over_budget_calls,
+            "n_failed_evaluations": self.n_failed_evaluations,
+            "physical_evaluations": self.physical_evaluations,
+            "descriptor_computations": self.descriptor_computations,
         }
 
 
@@ -449,6 +488,10 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
     observe = getattr(strategy, "observe", None)
 
     current = meter.initial(rng)
+    # The starting candidate is measured through the same meter.  If THAT
+    # raises EvaluationFailed the arm has no starting point at all, which is
+    # a broken apparatus, not an arm result: the exception propagates rather
+    # than a record that would report a best value it never saw.
     current_fit = meter.evaluate(current)
     if callable(observe):
         observe(current, current_fit)
@@ -457,9 +500,16 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
     values: list[float] = [current_fit]
     # The best value each DISTINCT candidate reached (fitness can be noisy).
     best_by_candidate: dict[Any, float] = {_candidate_key(current): current_fit}
+    n_failed = 0
 
     exhausted = False
     while meter.uses < meter.budget and not exhausted:
+        # What the meter had already charged before this proposal: a
+        # strategy that measures THROUGH the meter while proposing has paid
+        # for its failed attempt already, and charging it again spent one
+        # call more than the budget allows (measured: over_budget_calls=1
+        # for a strategy that never exceeded it).
+        uses_before = meter.uses
         try:
             candidate = strategy.mutate(current, rng=rng, problem=meter)
         except BudgetExhausted:
@@ -467,11 +517,40 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
             # its proposal; the arm ends here with what it already found.
             exhausted = True
             break
+        except EvaluationFailed:
+            # The strategy could not PROPOSE a candidate (its own operator
+            # produced nothing measurable).  The attempt still has to cost
+            # the arm something: without a charge an arm that can never
+            # propose would spin this loop forever AND underspend its
+            # budget, breaking the equal-spend proof.  So it re-measures
+            # its incumbent -- a real meter charge; the value belongs to a
+            # candidate already in the bookkeeping, so best_of_run and the
+            # top-10 cannot move, only the spend, which is exactly what the
+            # equal-spend rule reads.  (The evaluate() failure path below
+            # needs no such charge: the meter counted that call already.)
+            n_failed += 1
+            if meter.uses == uses_before:
+                # Nothing was charged while proposing, so the attempt is
+                # still unpaid: re-measure the incumbent.
+                try:
+                    meter.evaluate(current)
+                except BudgetExhausted:
+                    exhausted = True
+                    break
+            continue
         try:
             fitness = meter.evaluate(candidate)
         except BudgetExhausted:
             exhausted = True
             break
+        except EvaluationFailed:
+            # The launch was attempted and PAID for; it answered with no
+            # number.  The charge stays spent (that is the point: a failed
+            # launch consumes budget), the candidate is never ranked, and the
+            # failure is counted so a reader can tell an arm that searched a
+            # hard region from one that merely scored badly.
+            n_failed += 1
+            continue
         if callable(observe):
             observe(candidate, fitness)
         values.append(fitness)
@@ -499,6 +578,16 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
     else:
         top10 = None
 
+    # Physical work: the meter cannot know it, but a problem with an
+    # internal cache can count its real measurements.  Read defensively:
+    # an attribute that is not a plain int (a property that raised, a
+    # float) is reported as "unknown" rather than trusted into a record.
+    physical_raw = getattr(problem, "physical_evaluations", None)
+    physical = int(physical_raw) if isinstance(physical_raw, int) else None
+    descriptors_raw = getattr(problem, "descriptor_computations", None)
+    descriptors = (int(descriptors_raw)
+                   if isinstance(descriptors_raw, int) else None)
+
     return BenchmarkRecord(
         problem=problem.name,
         strategy=strategy.name,
@@ -511,6 +600,9 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
         top10_mean=top10,
         n_distinct=distinct,
         over_budget_calls=int(meter.over_budget_calls),
+        n_failed_evaluations=int(n_failed),
+        physical_evaluations=physical,
+        descriptor_computations=descriptors,
     )
 
 

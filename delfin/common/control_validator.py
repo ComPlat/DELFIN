@@ -1091,6 +1091,20 @@ def _as_str(value: Any) -> str:
     return str(value)
 
 
+def _as_sequence_profile(value: Any) -> Any:
+    """An OCCUPIER sequence (even_seq/odd_seq) exactly as the parser read it.
+
+    The parser turns ``even_seq = [ {...}, ... ]`` into a list of mappings, and
+    every reader (delfin/occupier_sequences.py, delfin/thread_safe_helpers.py,
+    delfin/occupier.py) iterates that list.  ``_as_str`` made it its ``str()``:
+    the auto tree lost its baseline and a redox stage that fell back to the
+    top-level sequence stopped on ``'str' object has no attribute 'get'``.
+    The structure is checked once, in ``_validate_sequence_list`` of
+    validate_control_config, which refuses anything but a list of mappings.
+    """
+    return value
+
+
 def _as_comma_text(value: Any) -> str:
     """A comma-separated value as the text it was written as.
 
@@ -3066,10 +3080,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("pass_wavefunction", _as_yes_no, default="no",
              help="OCCUPIER: hand the converged wavefunction of each stage on to the next (moinp/moinp-like restart) instead of starting every job from scratch.",
              allowed="yes or no"),
-    FieldSpec("even_seq", _as_str, default="",
+    # Check only (advisory): the list stays the list the parser read and an
+    # unset key stays unset, as before these two keys had a spec.  The
+    # structure is refused in _validate_sequence_list, not here.
+    FieldSpec("even_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for even-electron systems: a JSON list of mappings, each {\"index\": n, \"m\": multiplicity, \"BS\": \"a,b\" or \"\", \"from\": index} -- the configuration ladder OCCUPIER walks for even electron counts. Shipped template shows the standard 7-step ladder.",
              allowed="JSON list of mappings {index, m, BS, from}"),
-    FieldSpec("odd_seq", _as_str, default="",
+    FieldSpec("odd_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for odd-electron systems: same format as even_seq.",
              allowed="JSON list of mappings {index, m, BS, from}"),
     FieldSpec("OWN_progressive_from", _as_yes_no, default="no",

@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,24 +124,21 @@ def chain_lock(path: Path, *, shared: bool = False,
 
 
 def _acquire(fd: int, mode: int, timeout: Optional[float]) -> bool:
-    """Take ``mode`` on ``fd``; False only when the deadline passed."""
-    if timeout is None:
-        try:
-            _fcntl.flock(fd, mode)
-        except OSError:
-            pass                # a file system without locks: still written
-        return True
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            _fcntl.flock(fd, mode | _fcntl.LOCK_NB)
-            return True
-        except (BlockingIOError, InterruptedError):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(_POLL_S)
-        except OSError:
-            return True         # a file system without locks: unlocked read
+    """Take ``mode`` on ``fd``; False only when the deadline passed.
+
+    The loop lives in :mod:`delfin.agent.file_lock` (one place, 2026-12);
+    this is the audit reader's action: an unexpected error is a file
+    system without locks -- an unlocked read is still a read, so True.
+    Contention here is classified by exception type, as it always was:
+    a plain BlockingIOError means held, EACCES does not.
+    """
+    from . import file_lock
+
+    def _held(exc: OSError) -> bool:
+        return isinstance(exc, (BlockingIOError, InterruptedError))
+
+    return file_lock.flock_with_deadline(fd, mode, timeout, poll_s=_POLL_S,
+                                         busy=_held, on_unexpected=True)
 
 
 @dataclass

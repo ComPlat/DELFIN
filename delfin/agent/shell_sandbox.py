@@ -635,24 +635,13 @@ def _process_cage_enabled() -> bool:
 def _process_cage_options() -> list[str]:
     """bwrap options for the cage, without the filesystem layout."""
     opts = ["--unshare-pid", "--new-session", "--die-with-parent"]
-    uid = os.getuid()
     home = Path.home()
-    doors = [
-        f"/run/user/{uid}",
-        "/run/screen",
-        str(home / ".screen"),
-        str(home / ".ssh"),
-        os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{uid}"),
-        _agent_service_door(),
-        *_ctun_doors(),
-    ]
-    agent_socket = os.environ.get("SSH_AUTH_SOCK", "")
-    # OpenSSH keeps an agent's socket in a directory of its own, ssh-XXXX.
-    # Anything else is left to --unsetenv: masking a directory by where a
-    # variable points could hide the command's own working directory.
-    if agent_socket and os.path.basename(
-            os.path.dirname(agent_socket)).startswith("ssh-"):
-        doors.append(os.path.dirname(agent_socket))
+    # One list of doors (``_session_doors``), the same one the socket guard
+    # denies where there is no cage: a door missing here would be open on
+    # exactly the host where the stronger cage is built. A directory is
+    # covered by an empty tmpfs; a socket or other file (the Docker socket)
+    # by /dev/null, which nothing can connect to.
+    doors = _session_doors()
     never = {"/", "/tmp", "/run", str(home), str(home.resolve())}
     seen: set[str] = set()
     for door in doors:
@@ -661,10 +650,13 @@ def _process_cage_options() -> list[str]:
             real = os.path.realpath(door)
         except OSError:
             continue
-        if real in never or real in seen or not os.path.isdir(real):
+        if real in never or real in seen or not os.path.exists(real):
             continue
         seen.add(real)
-        opts += ["--tmpfs", real]
+        if os.path.isdir(real):
+            opts += ["--tmpfs", real]
+        else:
+            opts += ["--ro-bind", "/dev/null", real]
     for var in _PROCESS_CAGE_UNSET:
         opts += ["--unsetenv", var]
     return opts
