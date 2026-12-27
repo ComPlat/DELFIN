@@ -336,6 +336,11 @@ class GlobalJobManager:
             if self._config_signature == requested_signature:
                 logger.info("Global job manager already initialized with matching configuration – reusing existing pool")
                 self.config = sanitized
+                # The kill policy is this run's CONTROL, not the first
+                # initialize's in this process (a GUPPY minimal config, say).
+                apply_timeouts = getattr(self.pool, "apply_timeout_settings", None)
+                if callable(apply_timeouts):
+                    apply_timeouts(sanitized)
                 # A new run on an idle pool starts with its own failure count
                 # (wait_for_completion, adaptive parallelism); a nested
                 # initialize while jobs run keeps the running count.
@@ -1103,6 +1108,16 @@ class GlobalJobManager:
                 cwd=str(cwd) if cwd else None,
             )
             self._tracked_processes[token] = record
+
+        # The job running on this thread started it: its CPU time is that
+        # job's computing time (timeouts count CPU time, not wall clock).
+        pool = self.pool
+        if pool is not None and hasattr(pool, "note_job_process"):
+            try:
+                from delfin.workflows.scheduling.pool import get_current_job_id
+                pool.note_job_process(get_current_job_id(), pid)
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not attach pid %s to its pool job", pid, exc_info=True)
 
         logger.debug(
             "Registered subprocess %s (pid=%s, pgid=%s, label=%s)",

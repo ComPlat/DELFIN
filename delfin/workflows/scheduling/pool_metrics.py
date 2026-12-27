@@ -133,6 +133,18 @@ def tree_cpu_seconds(pid: Optional[int] = None, proc_root: str = "/proc") -> Opt
     return total / float(tick)
 
 
+def process_start_ticks(pid: int, proc_root: str = "/proc") -> Optional[int]:
+    """When a process started (clock ticks after boot): with the pid, its identity.
+
+    A pid is reused once its process is gone; (pid, start) is not.
+    """
+    try:
+        with open(f"{proc_root}/{int(pid)}/stat", encoding="ascii", errors="replace") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def loadavg1() -> Optional[float]:
     """The 1-minute load average, or None."""
     try:
