@@ -176,7 +176,9 @@ def best_config() -> str:
     statistics read from the shipped COD table (``WEDDELL_COD_RECAL``) -- and two switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
     (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
-    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``); and
+    the stereo check reading a frame through its bond graph instead of its file
+    order (``WEDDELL_STEREO_GRAPHMAP``, measured better on crystal structures).
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``

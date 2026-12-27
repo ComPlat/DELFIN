@@ -461,9 +461,13 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
     Otherwise the helper scans either the current folder (*include_current=True*)
     or the direct child folders below *relative_path*.
 
-    Returns list of dicts: ``{folder_name, relative_path, content}``, where
-    ``relative_path`` points to the matched file relative to the configured
-    remote root.
+    Returns list of dicts: ``{folder_name, relative_path, content,
+    truncated}``, where ``relative_path`` points to the matched file relative
+    to the configured remote root.  ``content`` holds at most
+    *max_content_bytes* of the file; ``truncated`` is true when the file is
+    longer, so a caller can say that a value read from it may be incomplete
+    (a ``last`` occurrence read from a prefix is the wrong number, not a
+    missing one).
     """
     host, user, remote_path, port = normalize_ssh_transfer_settings(host, user, remote_path, port)
     root = build_remote_absolute_path(remote_path, "")
@@ -539,16 +543,19 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
                             if os.path.isfile(fp):
                                 found.append(fp)
             if not found:
-                results.append({"folder_name": folder_name, "relative_path": "", "content": ""})
+                results.append({"folder_name": folder_name, "relative_path": "",
+                                "content": "", "truncated": False})
                 continue
             for fp in sorted(found):
                 try:
                     rel_to_root = os.path.relpath(fp, root).replace(os.sep, "/")
                 except ValueError:
                     rel_to_root = os.path.basename(fp)
+                truncated = False
                 try:
                     with open(fp, "rb") as f:
                         raw = f.read(max_bytes)
+                        truncated = bool(f.read(1))
                     content = raw.decode("utf-8", errors="ignore")
                 except Exception:
                     content = ""
@@ -556,6 +563,7 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
                     "folder_name": folder_name,
                     "relative_path": rel_to_root,
                     "content": content,
+                    "truncated": truncated,
                 })
         print(json.dumps(results))
     """).strip()

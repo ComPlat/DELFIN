@@ -65,6 +65,7 @@ from .shell_sandbox import (  # noqa: F401
     _session_doors,
     _guard_without_cage,
     _landlock_argv,
+    _tmp_binds_for_the_helper,
     _refusal_argv,
     _announce_isolation_via_landlock,
     _PROCESS_CAGE_ENV,
@@ -3382,8 +3383,7 @@ def _bash_write_targets(cmd: str, metadata_only: Optional[set] = None,
                 if len(pos) >= 2:
                     _add(pos[-1])
                 continue
-            if name in ("sed", "perl") and any(
-                    a.startswith("-i") for a in rest):
+            if name in ("sed", "perl") and _reach.in_place_edit(name, rest):
                 for a in _reach.in_place_files(name, rest):
                     _add(a)
                 continue
@@ -3778,6 +3778,7 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    ("compaction\\s+report", ("--json",), ("--logs", "--sessions"), False),
     # `metrics report|diff` are the quality report: two revisions read out
     # of git, a scan and a print -- proven read-only by
     # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
@@ -16712,7 +16713,7 @@ def _baseline_shell_reads(perms: Any, fn_args: Any, result: Any) -> None:
         head = Path(argv[0]).name
         if head == "sed":
             if ("-n" not in argv[1:]
-                    or any(a.startswith(("-i", "--in-place")) for a in argv[1:])):
+                    or _reach.in_place_edit("sed", argv[1:])):
                 continue
         elif head not in _BASH_CONTENT_VIEWERS:
             continue
@@ -32781,11 +32782,7 @@ def _bash_isolation_argv(
             # The helper and its interpreter must be visible inside: a
             # checkout or an environment under /tmp is behind the fresh
             # tmpfs, and a helper that cannot start refuses nothing.
-            for needed in {str(Path(_ll.__file__).resolve().parent),
-                           str(Path(sys.executable).resolve().parent.parent),
-                           str(Path(sys.prefix).resolve())}:
-                if needed.startswith("/tmp/") or needed == "/tmp":
-                    args += ["--ro-bind", needed, needed]
+            args += _shell_sandbox._tmp_binds_for_the_helper(_ll.__file__, _write_binds)
             if caged_unasked:
                 # Reads confined too (Landlock inside the namespace): the
                 # workspace roots and the paths a program needs, nothing

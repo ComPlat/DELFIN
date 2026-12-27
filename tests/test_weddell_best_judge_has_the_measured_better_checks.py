@@ -1,12 +1,13 @@
 """The best WEDDELL judge is the paper's judge plus the checks measured better since.
 
 ``best_2026_12`` (delfin/weddell/configs/best_2026_12.env) is ``paper_2026`` and
-exactly seven switches more: the d-electron count against the CN4 polyhedron
+exactly eight switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
 (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do not
 depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), the readings a chemist
-makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``), the
+makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``), the stereo check
+reading the frame through its bond graph (``WEDDELL_STEREO_GRAPHMAP``), the
 metal-ligand, rest, torsion, angle and hydrogen statistics of the detectors read from the
 shipped COD table (``WEDDELL_COD_RECAL=ml,rest,torsion,angle,h``), and the nitrogen
 pyramidality ceiling of the N's chemical class (``WEDDELL2_SP2N``).
@@ -23,7 +24,7 @@ from delfin.common import weddell_judge as wj
 
 _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
-          "WEDDELL2_FALSEALARM2": "1",
+          "WEDDELL2_FALSEALARM2": "1", "WEDDELL_STEREO_GRAPHMAP": "1",
           "WEDDELL_COD_RECAL": "ml,rest,torsion,angle,h",
           "WEDDELL2_SP2N": "1"}
 
@@ -34,7 +35,7 @@ def test_best_config_names_best_2026_12():
     assert "best_2026_12" in wj.CONFIGS
 
 
-def test_best_2026_12_is_paper_2026_plus_exactly_the_seven_measured_switches():
+def test_best_2026_12_is_paper_2026_plus_exactly_the_measured_switches():
     paper = wj.config_env("paper_2026")
     best = wj.config_env("best_2026_12")
     assert best == {**paper, **_ADDED}
@@ -64,6 +65,8 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
         assert not FA2.fa2_on()
         from delfin.weddell.detectors import n_environment as NENV
         assert not NENV.sp2n_on()
+        from delfin.weddell.detectors import stereo_consistency as SC
+        assert not SC.stereo_graphmap_enabled()
         from delfin.weddell.detectors import _cod_recal as CR
         assert CR.recal_families() == frozenset()
     finally:

@@ -203,7 +203,7 @@ def control_config_to_spec(config: Mapping[str, Any], *,
 
     # The basis the run will ACTUALLY use, decided by DELFIN's own policy
     # (utils.set_main_basisset) — reused, not re-implemented.
-    main_basis, _metal_basis = set_main_basisset(metals, cfg)
+    main_basis, _metal_basis = set_main_basisset(metals, cfg, log_note=False)
     # Relativity as the run applies it: DELFIN uses the CONTROL's relativity
     # only for 4d/5d/4f/5f metals (utils._should_use_rel, the same rule that
     # picks main_basisset_rel above). For a light-element or 3d system the run
