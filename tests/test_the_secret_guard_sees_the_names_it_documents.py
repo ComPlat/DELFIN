@@ -177,3 +177,31 @@ def test_staged_scan_fails_closed_outside_a_git_work_tree(tmp_path,
     rc, out = _cli(["--staged"])
     assert rc == 2, out
     assert "clean" not in out.lower()
+
+
+# F3: an env-style name (a long identifier prefix before the keyword) is caught.
+def test_an_env_style_credential_name_is_refused(tmp_path):
+    """KIT_TOOLBOX_API_KEY and OPENAI_API_KEY have more than three characters
+    before the keyword; origin/main's optional prefix was [A-Za-z_]{1,3}, so
+    the documented structural coverage of the KIT key never matched."""
+    _plant(tmp_path, "config.yaml", f"KIT_TOOLBOX_API_KEY={_PLAIN}\n"
+                                    f"OPENAI_API_KEY={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert out.count("credential_assignment") >= 2, out
+
+
+def test_an_exported_env_style_credential_is_refused(tmp_path):
+    """The shell form `export NAME=value` in a .sh file is caught too."""
+    _plant(tmp_path, "run.sh", f"export KIT_TOOLBOX_API_KEY={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
+
+
+def test_a_short_prefix_name_stays_refused_control(tmp_path):
+    """Control: DB_PASSWORD= keeps matching on both base and branch."""
+    _plant(tmp_path, "config.yaml", f"DB_PASSWORD={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out

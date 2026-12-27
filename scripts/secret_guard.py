@@ -95,14 +95,25 @@ _PLACEHOLDER = re.compile(
 # Binary files are scanned by the literal fast-path only.
 
 
+def _not_a_literal(value: str) -> bool:
+    """True when a matched value is not a literal credential at all."""
+    if _PLACEHOLDER.match(value):
+        return True
+    # a shell expansion is resolved at run time, never a literal:
+    # export DELFIN_RUN_TOKEN="slurm_${SLURM_JOB_ID:-0}"
+    return "${" in value
+
+
 def _assignment_rule() -> tuple[str, re.Pattern]:
     names = (r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|"
              r"auth|access[_-]?key|private[_-]?key)")
     key = r"(?:[A-Za-z0-9_.-]*[A-Za-z0-9])?"
-    value = r"['\"]?([^\s'\"]{8,})['\"]?"
+    value = r"['\"]?(?P<value>[^\s'\"]{8,})['\"]?"
+    # env-style names (KIT_TOOLBOX_API_KEY, OPENAI_API_KEY, MY_DB_PASSWORD)
+    # carry an arbitrary identifier before the keyword, not 1-3 characters.
+    eq_key = rf"(?:[A-Za-z0-9_]*\s*)?{names}{key}"
     return ("credential_assignment", re.compile(
-        rf"^\s*(?:export\s+|set\s+)?(?:[A-Za-z_]{{1,3}}\s*)?{names}{key}"
-        rf"\s*=\s*{value}", re.IGNORECASE))
+        rf"^\s*(?:export\s+|set\s+)?{eq_key}\s*=\s*{value}", re.IGNORECASE))
 
 
 _ASSIGN_RE_NAME, _ASSIGN_RE = _assignment_rule()
@@ -243,7 +254,8 @@ def scan_line(relpath: str, lineno: int, line: str) -> list[tuple[str, str]]:
         m = pattern.search(line)
         if m is None:
             continue
-        if name == "credential_assignment" and _PLACEHOLDER.match(m.group(1)):
+        if name == "credential_assignment" and _not_a_literal(
+                m.group("value")):
             continue
         out.append((name, m.group(0)[:40]))
     return out
