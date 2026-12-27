@@ -5,6 +5,11 @@
 # reports (--from=mixed); a different string fails the check until someone
 # reads the licence again and updates the entry. `spdx` is what the review
 # found, `reason` says what was read and what follows from it.
+# `only_in_extras` (optional) limits where the package may come from: the
+# check fails when the core or an extra not named there requires it, so a
+# copyleft package reviewed for an opt-in extra cannot slide into the agent
+# install. A package another one pulls in is caught through its parent's
+# entry; its own entry covers a later direct requirement.
 
 [[package]]
 name = "openbabel-wheel"
@@ -97,6 +102,7 @@ name = "formulas"
 licence = "European Union Public Licence 1.1 (EUPL 1.1)"
 spdx = "EUPL-1.1+"
 reviewed = "2026-12-23"
+only_in_extras = ["office", "full"]
 reason = """
 formulas 1.3.4, copyright European Commission (JRC) and Vincenzo Arcidiacono.
 METADATA License field "EUPL 1.1+", classifier EUPL 1.1; dist-info/licenses/
@@ -108,9 +114,12 @@ version". EUPL v1.2, the later version, lists LGPL-2.1 and LGPL-3.0 among its
 compatible licences (v1.1's own appendix lists only GPL-2.0, OSL, CPL, EPL,
 CeCILL). Imported lazily by delfin/dashboard/spreadsheet_view.py to evaluate a
 cell's formula; DELFIN neither modifies nor ships it, and without it the grid
-shows the formula and says why. Installed by the extras [agent], [office] and
-[full]. Compatible with distributing DELFIN under LGPL-3.0-or-later. An
-engineering reading, not legal advice.
+shows the formula and names the [office] extra. Installed by the extras
+[office] and [full] only: since 2026-12-27 [agent] does not carry it, so an
+agent install contains no EUPL code, and only_in_extras makes the licence
+check fail when the core or any other extra requires it. Compatible with
+distributing DELFIN under LGPL-3.0-or-later. An engineering reading, not
+legal advice.
 """
 
 [[package]]
@@ -118,13 +127,16 @@ name = "schedula"
 licence = "European Union Public Licence 1.1 (EUPL 1.1)"
 spdx = "EUPL-1.1+"
 reviewed = "2026-12-23"
+only_in_extras = ["office", "full"]
 reason = """
 schedula 1.6.15, copyright Vincenzo Arcidiacono. A dependency of formulas
 (Requires-Dist of formulas 1.3.4), never imported by DELFIN directly.
 METADATA License field "EUPL 1.1+", dist-info/licenses/LICENSE.txt is the
 same EUPL v1.1 text as formulas', the headers say "Licensed under the EUPL"
 without a version. Same reading as formulas: v1.1 or later, and v1.2 lists
-LGPL-3.0 as compatible.
+LGPL-3.0 as compatible. It arrives only with formulas, so only through
+[office] and [full]; only_in_extras also fails the check should it ever be
+required directly by another extra.
 """
 
 [[package]]
@@ -132,6 +144,7 @@ name = "odfpy"
 licence = "Apache Software License; GNU General Public License (GPL); GNU Library or Lesser General Public License (LGPL)"
 spdx = "LGPL-2.1-or-later AND GPL-2.0-or-later AND (Apache-2.0 OR GPL-2.0-or-later)"
 reviewed = "2026-12-22"
+only_in_extras = ["office", "full"]
 reason = """
 odfpy 1.4.1 (Soren Roug, European Environment Agency, and contributors). The
 licence is per file, not one choice for the package: odf/opendocument.py and
@@ -141,7 +154,8 @@ delfin/agent/office.py imports opendocument, namespaces and teletype to READ
 .ods/.odt (writing ODF is refused). GPL-2.0-or-later and LGPL-2.1-or-later are
 compatible with DELFIN's LGPL-3.0-or-later; a distributed combination that
 includes odf/teletype.py is under GPL-3.0 terms. Installed by the extras
-[agent] and [office] only.
+[office] and [full] only (no longer by [agent], since 2026-12-27); without
+it an .ods/.odt read is refused with the [office] install line.
 """
 
 
