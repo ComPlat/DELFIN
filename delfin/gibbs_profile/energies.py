@@ -490,24 +490,27 @@ def _unit_scale(route: Route) -> float:
 
 
 def _close_cycles(route: Route) -> Route:
-    """*route* with the reference appended to every pathway that lacks it.
+    """*route* with every pathway cut to one turnover of the cycle.
 
-    ``close_cycle`` is a promise the drawing makes: the catalyst comes back,
-    so the line returns to the starting state. The *catalyst* is regenerated,
-    the reaction is not undone: the closing state is the start of the next
-    turnover, at ``G(reference) + dg_r`` with ``dg_r`` the free energy of the
-    catalysed reaction (catalyst + product minus catalyst + substrate), not
-    zero. It carries the reference's name and therefore its stored point;
-    ``analysis`` knows this and reads ``dg_r`` over one turnover, up to the
-    last minimum before the closing state. The reference is appended once,
-    only where it is absent.
+    ``close_cycle`` says the catalyst comes back. The *catalyst* is
+    regenerated, the reaction is not undone: the state that closes the cycle
+    is the start of the next turnover, at ``G(reference) + dg_r`` with
+    ``dg_r`` the free energy of the catalysed reaction (catalyst + product
+    minus catalyst + substrate), not at the reference's own 0. One name is
+    one point, so a repeated reference can only be drawn and read at 0 -- a
+    step uphill by ``|dg_r|`` that no reaction makes. The line therefore ends
+    on the catalyst + product state, which already sits at ``dg_r``, and a
+    reference written again at the end of a pathway is dropped here
+    (decided 27.12.2026). ``analysis`` closes the cycle itself: the
+    wrap-around term of the span carries ``dg_r``.
     """
     reference = route.reference
     closed: list[Pathway] = []
     for pathway in route.pathways:
-        states = pathway.states
-        if not states or states[-1] != reference:
-            states = tuple(states) + (reference,)
+        states = tuple(pathway.states)
+        if len(states) > 1 and states[-1] == reference \
+                and reference in states[:-1]:
+            states = states[:-1]
         closed.append(Pathway(label=pathway.label, states=states))
     return replace(route, pathways=tuple(closed))
 
