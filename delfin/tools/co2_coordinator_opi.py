@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
+from delfin.utils import def2_ecp_tag_for_keywords
 
 logger = get_logger(__name__)
 
@@ -181,6 +182,11 @@ def normalise_inp(text: str) -> dict:
                     m = re.search(r'NewGTO\s+"([^"]+)"', s, re.IGNORECASE)
                     if m:
                         newgto = m.group(1)
+                        # an explicit ECP on the same line belongs to the
+                        # atom's basis: a writer that drops it differs
+                        e = re.search(r'NewECP\s+"([^"]+)"', s, re.IGNORECASE)
+                        if e:
+                            newgto += f" + NewECP {e.group(1)}"
                 coords.append((sym, (x, y, z), newgto))
             continue
         if s.startswith("*"):  # header line: '* xyz charge mult'
@@ -561,6 +567,11 @@ def _write_opi_input(
         basis = newgto.get(idx)
         if basis:
             append = f'NewGTO "{basis}" end'
+            # Same explicit def2-ECP as the classic writer
+            # (utils.def2_ecp_tag_for_keywords).
+            ecp = def2_ecp_tag_for_keywords(el, basis, " ".join(str(t) for t in tokens))
+            if ecp:
+                append += f"   {ecp}"
         atoms.append(Atom(el, coordinates=(round(float(x), 8), round(float(y), 8), round(float(z), 8)),
                         append_str=append))
     structure = Structure(atoms, charge=int(charge), multiplicity=int(mult))

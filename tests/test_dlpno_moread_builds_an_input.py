@@ -79,10 +79,12 @@ def test_moread_writes_the_manual_form(tmp_path):
     assert "moread" in lowered, (
         "the step was given start orbitals but its input never asks ORCA to "
         f"read them:\n{text}")
-    assert '%moinp "dlpno.gbw"' in lowered, (
+    # The guess never takes the job's own name (ORCA writes dlpno.gbw itself
+    # at start and would overwrite it before reading: error in GUESS).
+    assert '%moinp "dlpno_guess.gbw"' in lowered, (
         "MOREAD without %moinp names no file to read; the manual's form is "
         f"`! moread` plus `%moinp \"<file>\"`:\n{text}")
-    assert (tmp_path / "dlpno.gbw").is_file(), (
+    assert (tmp_path / "dlpno_guess.gbw").is_file(), (
         "the .gbw was not copied next to the input, so ORCA cannot find it "
         "by the name %moinp gives")
 

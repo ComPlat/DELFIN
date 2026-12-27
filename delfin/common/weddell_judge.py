@@ -174,7 +174,9 @@ def best_config() -> str:
     a real structure broken (``WEDDELL2_FALSEALARM2``) -- and two switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
     (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
-    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``); and
+    the stereo check reading a frame through its bond graph instead of its file
+    order (``WEDDELL_STEREO_GRAPHMAP``, measured better on crystal structures).
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``
@@ -608,7 +610,8 @@ _JUDGE_TREES = ("weddell", "manta", "fffree")
 _JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
                 "common/units.py", "common/weddell_judge.py", "common/logging.py",
                 "common/banners.py", "common/progress_display.py",
-                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py")
+                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py",
+                "opi_environ.py", "common/paths.py")
 #: The libraries whose version counts.
 _JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"

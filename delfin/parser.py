@@ -1,3 +1,4 @@
+import itertools
 import math
 import re
 from pathlib import Path
@@ -431,6 +432,51 @@ def calculate_beta_zzz_aligned(
     return result, score, use_kleinman
 
 
+def _hrs_averages(beta_tensor: Dict[str, float]) -> tuple:
+    """
+    Return the isotropic orientational averages (⟨β²_ZZZ⟩, ⟨β²_XZZ⟩).
+
+    Physical setup: 90° hyper-Rayleigh scattering in isotropic solution,
+    incident light polarised along Z, scattered light collected along Y.
+    The lab-frame components β_IJK = Σ R_Ia R_Jb R_Kc β_abc carry two
+    identical incident fields, so only the part of β symmetric in its last
+    two indices contributes; the averages below are therefore exact for
+    any tensor (static or dynamic, Kleinman-symmetric or not) once that
+    part is taken.  Under full Kleinman symmetry they reduce to the
+    familiar form whose cross term pairs β_iii with β_ijj (the vector part).
+
+    References: R. Bersohn, Y.-H. Pao, H. L. Frisch, J. Chem. Phys. 45,
+    3184 (1966); S. J. Cyvin, J. E. Rauch, J. C. Decius, J. Chem. Phys. 43,
+    4083 (1965); explicit sums as in F. Castet et al., Acc. Chem. Res. 46,
+    2656 (2013).
+    """
+    axes = "xyz"
+    b = {}
+    for a in axes:
+        for j in axes:
+            for k in axes:
+                b[a, j, k] = 0.5 * (
+                    _get_beta_component(beta_tensor, a, j, k)
+                    + _get_beta_component(beta_tensor, a, k, j)
+                )
+
+    zzz = sum(b[i, i, i] ** 2 for i in axes) / 7.0
+    xzz = sum(b[i, i, i] ** 2 for i in axes) / 35.0
+    for i in axes:
+        for j in axes:
+            if i == j:
+                continue
+            iii, iij, ijj, jii, jji = b[i, i, i], b[i, i, j], b[i, j, j], b[j, i, i], b[j, j, i]
+            zzz += (4 * iij ** 2 + 2 * iii * ijj + 4 * jii * iij + 4 * iii * jji + jii ** 2) / 35.0
+            xzz += (4 * iii * ijj + 8 * iij ** 2 + 9 * ijj ** 2) / 105.0 - 2 * (iii * jji + iij * jii) / 35.0
+    for i, j, k in itertools.permutations(axes):
+        iij, jkk, jii, kkj, ijk, jik = b[i, i, j], b[j, k, k], b[j, i, i], b[k, k, j], b[i, j, k], b[j, i, k]
+        ijj, ikk, iik, jjk = b[i, j, j], b[i, k, k], b[i, i, k], b[j, j, k]
+        zzz += (4 * iij * jkk + jii * jkk + 4 * iij * kkj + 2 * ijk ** 2 + 4 * ijk * jik) / 105.0
+        xzz += (3 * ijj * ikk - 2 * iik * jjk - 2 * iij * jkk + 6 * ijk ** 2 - 2 * ijk * jik) / 105.0
+    return zzz, xzz
+
+
 def calculate_beta_properties(
     beta_tensor: Dict[str, float],
     dipole_x: float,
@@ -532,54 +578,11 @@ def calculate_beta_properties(
     beta_zzz_aligned_sym = abs(beta_zzz_aligned_sym)
 
     # ---------- β_HRS (isotropic rotational average) ----------
-    #
-    # Physical setup: 90° Hyper-Rayleigh Scattering (HRS) in isotropic solution.
-    #   - Incident beam polarised along Z (lab frame).
-    #   - Detection along X (perpendicular to beam), collecting both polarisations.
-    #   - Molecular orientation fully randomised → orientational average over SO(3).
-    #
-    # The HRS intensity is proportional to ⟨|β_ZZZ|²⟩ + ⟨|β_XZZ|²⟩  (lab frame).
-    # Carrying out the SO(3) average under Kleinman symmetry
-    # (β_ijk = β_ikj = β_jik = …, valid for static / off-resonant β) gives:
-    #
-    #   β²_HRS = (6/35)   · Σ_i   β_iii²
-    #           + (16/105) · Σ_{i≠j} β_iii · β_iij
-    #           + (38/105) · Σ_{i≠j} β_iij²
-    #           + (16/105) · Σ_cyclic β_iij · β_jkk      (cyclic: xyz, yzx, zxy)
-    #           + (4/7)    · β_xyz²
-    #
-    # Note: 20/35 = 4/7.  The formula uses the active 'working' tensor
-    # (Kleinman-symmetrised or raw, depending on kleinman_mode).
+    # β²_HRS = ⟨β²_ZZZ⟩ + ⟨β²_XZZ⟩ for 90° scattering of Z-polarised light,
+    # evaluated exactly on the active 'working' tensor (see _hrs_averages).
     # β_HRS is NOT divided by 2 – no SHG convention factor is applied here.
-    axes = ("x", "y", "z")
-    sum_iii_sq = sum(_get_beta_component(working, i, i, i) ** 2 for i in axes)
-
-    sum_iii_iij = 0.0
-    sum_iij_sq = 0.0
-    for i in axes:
-        beta_iii = _get_beta_component(working, i, i, i)
-        for j in axes:
-            if i == j:
-                continue
-            beta_iij = _get_beta_component(working, i, i, j)
-            sum_iii_iij += beta_iii * beta_iij
-            sum_iij_sq += beta_iij ** 2
-
-    cyclic_triplets = (("x", "y", "z"), ("y", "z", "x"), ("z", "x", "y"))
-    sum_cyclic_iij_jkk = sum(
-        _get_beta_component(working, i, i, j) * _get_beta_component(working, j, k, k)
-        for i, j, k in cyclic_triplets
-    )
-
-    beta_ijk = _get_beta_component(working, "x", "y", "z")
-    beta_hrs_sq = (
-        (6.0 / 35.0) * sum_iii_sq
-        + (16.0 / 105.0) * sum_iii_iij
-        + (38.0 / 105.0) * sum_iij_sq
-        + (16.0 / 105.0) * sum_cyclic_iij_jkk
-        + (20.0 / 35.0) * (beta_ijk ** 2)   # 20/35 = 4/7
-    )
-    beta_hrs = math.sqrt(max(beta_hrs_sq, 0.0))
+    avg_zzz_sq, avg_xzz_sq = _hrs_averages(working)
+    beta_hrs = math.sqrt(max(avg_zzz_sq + avg_xzz_sq, 0.0))
 
     # ---------- unit conversions ----------
     beta_tot_esu = beta_tot * AU_TO_ESU

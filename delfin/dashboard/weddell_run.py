@@ -32,6 +32,42 @@ def weddell_stop_button_widget():
         tooltip='Stop judging. The frames judged so far are kept and shown.')
 
 
+#: SORT FRAMES' energy choice, the funnel's SELECTION_ENERGY / _MODE pair.
+SORT_ENERGY_CHOICES = (
+    ('WEDDELL only', ('none', 'sp')),
+    ('then GFN2 energy', ('gfn2', 'sp')),
+    ('then GFN2, held shell', ('gfn2', 'opt')),
+    ('then g-xTB energy', ('gxtb', 'sp')),
+    ('then g-xTB, held shell', ('gxtb', 'opt')),
+    ('then GFN-FF energy', ('gfnff', 'sp')),
+    ('then GFN-FF, held shell', ('gfnff', 'opt')),
+)
+
+
+def sort_energy_widget():
+    """The energy choice beside SORT FRAMES: WEDDELL only unless asked."""
+    import ipywidgets as widgets
+    return widgets.Dropdown(
+        options=SORT_ENERGY_CHOICES, value=('none', 'sp'),
+        layout=widgets.Layout(width='190px', display='none'),
+        tooltip='After the realism order, put the first 10 clean frames in energy order '
+                '(lowest first) at the q and M of the GFN boxes; the frames are not changed. '
+                'GFN2 for frames as built, g-xTB pays off on relaxed ensembles. Shown with SORT '
+                'FRAMES and read by it alone (WEDDELL CHECK never uses it).')
+
+
+def sort_energy_request(scope, choice, charge, multiplicity) -> Optional[Dict[str, Any]]:
+    """``run_check(energy=...)`` for the dropdown's choice (``None``: WEDDELL only, or
+    *scope* is not ``all`` -- only SORT FRAMES orders)."""
+    if scope != 'all':
+        return None
+    method, mode = tuple(getattr(choice, 'value', choice) or ('none', 'sp'))
+    if method == 'none':
+        return None
+    return {'method': method, 'mode': mode, 'charge': int(charge or 0),
+            'multiplicity': max(1, int(multiplicity or 1))}
+
+
 def start_weddell_run(state: Dict[str, Any], shown: str, request: Dict[str, Any], *,
                       answer: Callable[[Dict[str, Any]], None], output, stop_button,
                       schedule_ui_update: Callable, start_background: Callable,
@@ -128,9 +164,28 @@ def sort_verdict(result: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     elif judged * 2 < total:
         why = 'most frames could not be judged'
     else:
+        energy = _energy_words(result.get('energy'))
         if not errors:
-            return True, 'Frames sorted by WEDDELL: the most realistic first.'
+            return True, 'Frames sorted by WEDDELL: the most realistic first.' + energy
         return True, (f'Frames sorted by WEDDELL: the most realistic first; {judged} of '
-                      f'{total} frames were judged, the {len(errors)} not judged go last.')
+                      f'{total} frames were judged, the {len(errors)} not judged go last.'
+                      + energy)
     return False, (f'Frames not sorted: WEDDELL judged {judged} of {total} frames '
                    f'({why}); the order is unchanged.')
+
+
+def _energy_words(record: Optional[Dict[str, Any]]) -> str:
+    """The status line's half-sentence about SORT FRAMES' energy (empty: none ran)."""
+    if not record or not record.get('frames'):
+        return ''
+    if not record.get('applied', True):
+        return ' No frame got an energy: the realism order stands.'
+    names = {'gfn2': 'GFN2', 'gxtb': 'g-xTB', 'gfnff': 'GFN-FF'}
+    used = sorted({names.get(v, v) for v in (record.get('ranked_by') or {}).values()})
+    how = ' after a held-shell relaxation' if record.get('mode') == 'opt' else ''
+    said = (f" Then the first {record['n_frames_with_energy']} clean frames by "
+            f"{' / '.join(used)} energy{how} (q {record.get('charge')}, "
+            f"M {record.get('first_multiplicity')}).")
+    if record.get('fallbacks') and record.get('method') == 'gxtb':
+        said += f" g-xTB gave no energy for {len(record['fallbacks'])} frame(s): GFN2 ordered them all."
+    return said

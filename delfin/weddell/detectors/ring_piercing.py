@@ -111,6 +111,10 @@ from delfin.crystaltables import table as _ct_table  # noqa: E402
 _RGN_FLOOR = _ct_table("ring_piercing._RGN_FLOOR", _RGN_FLOOR,
                        generator=None, source="CSD-legacy",
                        what="rg_norm clean p0.1 floor per ring-class bucket")
+# WEDDELL_COD_RECAL (family "rest"): the same p0.1 per bucket measured on the COD (slot cod_recal.rgn_floor);
+# a missing bucket keeps its floor, and no floor becomes higher (ring_pierced is a hard check).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+_RGN_FLOOR = _CR.recal_dict("rgn_floor", "rest", _RGN_FLOOR) or _RGN_FLOOR
 # ==================================================================================================
 
 
