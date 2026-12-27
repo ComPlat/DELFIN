@@ -299,9 +299,13 @@ def _space_cli(args, parser: argparse.ArgumentParser) -> int:
         # so it is admitted explicitly and only when a model source was
         # named -- a --source-data model:weights= without a model source
         # would otherwise be read and dropped.
+        # The weights key is admitted as DATA and never constructed as a
+        # source: adding it to the names the loop below builds from refused
+        # every model run with "no ChemDarwin space source 'model:weights'".
+        admitted = wanted
         if any(name.startswith(MODEL_PREFIX) for name in wanted):
-            wanted = sorted(set(wanted) | {MODEL_WEIGHTS_KEY})
-        data = _source_data_map(args.source_data, wanted)
+            admitted = sorted(set(wanted) | {MODEL_WEIGHTS_KEY})
+        data = _source_data_map(args.source_data, admitted)
         sources = []
         for name in wanted:
             if ruleset_path(name):

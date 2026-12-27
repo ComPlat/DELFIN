@@ -326,6 +326,13 @@ class SourceOperator:
         #: library or which model made a molecule.
         self.name = source.name
         self.arity = int(getattr(source, "parents_wanted", 1) or 1)
+        #: What the source says about the data it loaded -- the library or
+        #: database path, the sha256 of the bytes it read, its own filter
+        #: settings. The run record quotes it, so a scored child can be
+        #: traced to the exact method and the exact bytes that made it;
+        #: without it the record named "fragment:..." and nothing else.
+        self.record_provenance = dict(
+            getattr(source, "record_provenance", None) or {})
         #: Carried through so a run can refuse a source that was given no
         #: data BY NAME, before the first measurement is paid for.
         self.needs_data = getattr(source, "needs_data", None)
@@ -364,7 +371,13 @@ class SourceOperator:
             if canon in seen:
                 continue
             if self._gate is not None and not self._gate.empty:
-                refusal = self._gate.refusal(took_part[0], canon)
+                # The gate asks the molecule this operator was applied to --
+                # parents[0] by the operator contract -- never the first
+                # participant the source reports: with a two-parent rule the
+                # engine names the partner, and a product that consumed the
+                # primary parent's protected group would then be checked
+                # against the partner that never carried it.
+                refusal = self._gate.refusal(used[0].smiles, canon)
                 if refusal:
                     filtered.append(refusal)
                     continue
@@ -835,7 +848,15 @@ class RuleSetSource:
             # could not attribute falls back to the source name, which is
             # what an unattributed product honestly is.
             rule_text = rule or self.name
-            found.append((smiles, rule_text, tuple(used)) if used
+            # The seed took part in every product: the rule was applied TO
+            # it, and the engine reports only the partners it joined in. An
+            # adapter that reads the participants as the whole ancestry
+            # (SourceOperator) would otherwise name a partner as the only
+            # parent of a molecule that is mostly the seed.
+            took_part = ((seed.smiles,)
+                         + tuple(p for p in used if p != seed.smiles)
+                         if used else ())
+            found.append((smiles, rule_text, took_part) if took_part
                          else (smiles, rule_text))
         reason = "" if found else (
             f"{self.name}: no rule fired on {seed.smiles}")
@@ -918,15 +939,18 @@ class FragmentSource:
                                f"{FRAGMENT_PREFIX}/path/to/acceptors.txt")
             self._fragments = ()
             return
-        from .fragments import (fragment_file_digest,
-                                load_attachment_pattern, load_fragment_file)
-        # Loaded HERE, at construction: a line RDKit cannot read, a piece
-        # with no attachment point or a truncated file is refused with its
-        # file and 1-based line number before the build touches a seed.
-        self._fragments = tuple(load_fragment_file(path))
+        from .fragments import load_library_with_digest
+        # Loaded HERE, at construction, and in ONE read: a line RDKit
+        # cannot read, a piece with no attachment point or a truncated file
+        # is refused with its file and 1-based line number before the build
+        # touches a seed -- and the digest in the record is of the bytes
+        # these pieces were parsed from, not of a second read of the path
+        # that can see a file somebody replaced in between.
+        fragments, attach_smarts, digest = load_library_with_digest(path)
+        self._fragments = tuple(fragments)
         # WHERE the pieces may go, declared by the library itself. A
         # misspelt or unreadable directive is refused here, with its line.
-        self.attach_smarts = load_attachment_pattern(path)
+        self.attach_smarts = attach_smarts
         if self.attach_smarts is not None:
             from rdkit import Chem
             self._attach = Chem.MolFromSmarts(self.attach_smarts)
@@ -935,7 +959,7 @@ class FragmentSource:
         # built with a different floor is a different space, and a reader
         # who cannot see the filter cannot tell the two apart.
         self.record_provenance = {"file": str(path),
-                                  "sha256": fragment_file_digest(path),
+                                  "sha256": digest,
                                   "max_cuts": self.max_cuts,
                                   "min_kept_heavy_atoms": self.min_kept,
                                   "max_removed_fraction":
@@ -1773,7 +1797,11 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         shell = _shell(space, round_index)
         frontier = strategy.frontier(space, round_index, rng)
         if not frontier:
-            space.stopped = "no_new_molecules"
+            # A build that ever drew fewer than its shell is incomplete,
+            # whatever ends it: reporting "no_new_molecules" for a sampled
+            # build would claim the space ran dry where a draw of one
+            # molecule simply never offered the rest of the shell.
+            space.stopped = "sampled" if sampled else "no_new_molecules"
             break
         # shell: everything the round could expand. drawn: what the
         # strategy chose to expand -- the whole shell under the exhaustive
