@@ -61,7 +61,11 @@ _DANGEROUS_WORDS: tuple[str, ...] = (
     "chmod", "chown", "kill", "curl", "wget", "push",
 )
 _EDIT_WRITE_VERBS: tuple[str, ...] = ("edit_file", "write_file")
-_CHAIN_TOKENS: tuple[str, ...] = (";", "&&", "||", "|", ">", "<", "`")
+#: A newline, a carriage return and a single '&' separate commands in a
+#: shell as surely as ';' does; ``str.split()`` folds a newline into plain
+#: whitespace, so the chain test must name them (finding F1).
+_CHAIN_TOKENS: tuple[str, ...] = (";", "&&", "||", "&", "|", ">", "<", "`",
+                                  "\n", "\r")
 #: The project's test entry (a command whose first token this is, alone,
 #: is a test run -- e.g. the gate on DELFIN's own tree).
 _TEST_ENTRY = "gate"
