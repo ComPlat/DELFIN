@@ -6,37 +6,74 @@ scoped config remains hand-edited under ``<workspace>/.delfin/mcp_servers.json``
 since project-level changes usually want code-review — and is honoured
 only for a directory the user has trusted, which is what ``trust_state``
 and ``trust_this_workspace`` here are for.
+
+The writers read-modify-write this file, so they must not build the next
+one from a read that answered "nothing configured" to a damaged file:
+one trailing comma used to cost every other server on the next ``/mcp add``
+(op05-6). The write path reads through ``state_file``, which keeps the
+damaged bytes and says when entries could not be carried over; the read
+path (a listing) may stay lenient.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import time
 from pathlib import Path
 from typing import Any
+
+from . import state_file as _state_file
 
 
 _USER_CONFIG = Path.home() / ".delfin" / "mcp_servers.json"
 
 
 def _read(path: Path = _USER_CONFIG) -> dict[str, Any]:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {"servers": {}}
+    """What the config says -- for LISTING only, never for writing.
+
+    ``state_file.read_json`` answers "no servers" for a file that exists
+    but cannot be parsed. A listing may take that answer; a writer must
+    not (``add_mcp_server`` / ``_read_strict``).
+    """
+    data = _state_file.read_json(path, default={"servers": {}})
+    return data if isinstance(data, dict) else {"servers": {}}
+
+
+def _holds_config(data: Any) -> bool:
+    """Whether a parsed config has the shape a server is stored in.
+
+    Measured (op05-6): a trailing comma in mcp_servers.json read as
+    ``{"servers": {}}``, and the next ``add_mcp_server`` wrote back a
+    file holding only the new server and ``_meta`` -- every other server
+    gone, no copy kept. Valid JSON of the wrong shape (``{"servers": []}``)
+    is the same damage (swarm/guard.py states the rule); the add path
+    hands this check to the owner, which keeps such a file aside.
+    """
+    return isinstance(data, dict) and isinstance(data.get("servers", {}),
+                                                 dict)
+
+
+def _read_strict(path: Path) -> dict[str, Any]:
+    """The config for a REMOVE-style change, refusing a damaged file.
+
+    Removing or toggling one server in a store that cannot be read would
+    mean writing a rebuilt file from nothing (memory_store.delete_memory's
+    rule): raise, touch nothing -- the bytes stay where a person can
+    repair them.
+    """
+    data = _state_file.read_json(path, default={"servers": {}}, strict=True)
+    if not _holds_config(data):
+        raise _state_file.StateFileUnreadable(
+            f"{path} holds no server config; nothing was changed")
+    return data
 
 
 def _write(data: dict[str, Any], path: Path = _USER_CONFIG) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False),
-                   encoding="utf-8")
-    tmp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    """Replace the config atomically, 0600, with the exact bytes it always
+    wrote (``indent=2, ensure_ascii=False``, no trailing newline). The
+    fixed ``.tmp`` name this used is not safe for two writers of one
+    file; ``state_file.write_json_atomic`` is the repository's one."""
+    _state_file.write_json_atomic(path, data, mode=0o600, indent=2,
+                                  ensure_ascii=False)
 
 
 def list_effective_mcp_servers(
@@ -120,7 +157,8 @@ def add_mcp_server(
         raise ValueError("server name must be a non-empty string")
     if not command:
         raise ValueError("command must be a non-empty string")
-    data = _read(path)
+    data, moved = _state_file.read_json_for_write(
+        path, default={"servers": {}}, valid=_holds_config)
     servers = data.setdefault("servers", {})
     servers[name] = {
         "command": command,
@@ -130,14 +168,25 @@ def add_mcp_server(
     }
     data.setdefault("_meta", {})["last_modified"] = int(time.time())
     _write(data, path)
+    if moved is not None:
+        # The server IS stored; every OTHER server that could not be
+        # carried over is in the kept file, and the caller is told --
+        # memory_store.save_memory's convention: the loss is never silent.
+        raise _state_file.StateFileUnreadable(
+            f"the MCP config could not be read and was moved aside "
+            f"({moved.name}); the server was stored, and the servers that "
+            "file held are in it and are no longer in use")
     return {"name": name, **servers[name]}
 
 
 def remove_mcp_server(
     name: str, *, path: Path = _USER_CONFIG,
 ) -> dict[str, Any] | None:
-    """Remove a server by name. Returns the deleted entry or None."""
-    data = _read(path)
+    """Remove a server by name. Returns the deleted entry or None.
+
+    A damaged config is refused untouched (see ``_read_strict``).
+    """
+    data = _read_strict(path)
     servers = data.get("servers") or {}
     removed = servers.pop(name, None)
     if removed is None:
@@ -151,8 +200,11 @@ def toggle_mcp_server(
     name: str, *, enabled: bool, path: Path = _USER_CONFIG,
 ) -> dict[str, Any] | None:
     """Flip ``enabled`` on an existing server. Returns the updated record
-    or None if the server doesn't exist."""
-    data = _read(path)
+    or None if the server doesn't exist.
+
+    A damaged config is refused untouched (see ``_read_strict``).
+    """
+    data = _read_strict(path)
     servers = data.get("servers") or {}
     cfg = servers.get(name)
     if not isinstance(cfg, dict):
