@@ -15542,27 +15542,8 @@ def create_tab(ctx):
 
             # show — display current properties
             if _ui_prop == "show":
-                _props = []
-                if hasattr(_ui_w, "value"):
-                    v = str(_ui_w.value)
-                    _props.append(f"value: {v[:200]}{'...' if len(v) > 200 else ''}")
-                if hasattr(_ui_w, "description"):
-                    _props.append(f"text: {_ui_w.description}")
-                if hasattr(_ui_w, "button_style"):
-                    _props.append(f"style: {_ui_w.button_style}")
-                if hasattr(_ui_w, "options"):
-                    opts = list(_ui_w.options) if _ui_w.options else []
-                    _props.append(f"options: {opts[:20]}{'...' if len(opts) > 20 else ''}")
-                if hasattr(_ui_w, "disabled"):
-                    _props.append(f"disabled: {_ui_w.disabled}")
-                if hasattr(_ui_w, "layout"):
-                    _props.append(f"width: {_ui_w.layout.width}")
-                    _props.append(f"height: {_ui_w.layout.height}")
-                _props.append(f"visible: {getattr(_ui_w.layout, 'display', '') != 'none'}")
-                _props.append(f"type: {type(_ui_w).__name__}")
-                _append_system_message(
-                    f"Widget '{_ui_wname}':\n" + "\n".join(f"  {p}" for p in _props)
-                )
+                from delfin.dashboard.ui_widget_show import describe
+                _append_system_message(describe(_ui_wname, _ui_w))
                 return True
 
             # options — show dropdown options
