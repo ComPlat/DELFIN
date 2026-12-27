@@ -2746,6 +2746,7 @@ def follow_the_mode_down(xyz_text: str, method: str = 'gfn2', *,
                          modes: Optional[Dict[str, Any]] = None,
                          on_stage: Optional[Callable[[str], None]] = None,
                          should_stop: Optional[Callable[[], bool]] = None,
+                         solvation_model: Optional[str] = None,
                          ) -> Dict[str, Any]:
     """Push the structure down one mode both ways, and say where it lands.
 
@@ -2791,6 +2792,10 @@ def follow_the_mode_down(xyz_text: str, method: str = 'gfn2', *,
     other geometry -- a mode shape belongs to the structure it was taken at,
     and a kept Hessian outliving the structure it was taken on is the one way
     this could quietly answer about something else.
+
+    *solvation_model* goes with *solvent* to the Hessian and to both
+    relaxations (ALPB unless named), so the mode is followed under the same
+    continuum it was taken under.
     """
     began = time.perf_counter()
 
@@ -2808,7 +2813,8 @@ def follow_the_mode_down(xyz_text: str, method: str = 'gfn2', *,
     if modes is None:
         _say('Taking a Hessian to find the mode...')
         modes = modes_of(xyz_text, method, charge=charge, uhf=uhf,
-                         solvent=solvent, cores=cores)
+                         solvent=solvent, cores=cores,
+                         solvation_model=solvation_model)
     if not modes:
         return {'ok': False, 'lines': [], 'ends': [], 'cm': [], 'order': None,
                 'seconds': time.perf_counter() - began,
@@ -2832,7 +2838,7 @@ def follow_the_mode_down(xyz_text: str, method: str = 'gfn2', *,
     top = _gfn.optimize_with_gfn(
         xyz_document(symbols, here, 'the saddle'), method, charge=charge,
         uhf=uhf, solvent=solvent, optimise=False, timeout=timeout,
-        should_stop=should_stop)
+        should_stop=should_stop, solvation_model=solvation_model or 'alpb')
     summit = top.get('energy') if top.get('ok') else None
 
     ends: List[Dict[str, Any]] = []
@@ -2848,7 +2854,8 @@ def follow_the_mode_down(xyz_text: str, method: str = 'gfn2', *,
             'pushed down the imaginary mode')
         got = _gfn.optimize_with_gfn(
             pushed, method, charge=charge, uhf=uhf, solvent=solvent,
-            optimise=True, timeout=timeout, should_stop=should_stop)
+            optimise=True, timeout=timeout, should_stop=should_stop,
+            solvation_model=solvation_model or 'alpb')
         end: Dict[str, Any] = {'which': which, 'ok': bool(got.get('ok')),
                                'status': got.get('status'),
                                'xyz': got.get('xyz'), 'here': here}
