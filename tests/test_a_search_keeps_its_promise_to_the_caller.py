@@ -29,6 +29,7 @@ from __future__ import annotations
 import gzip
 import json
 import sys
+import threading
 import time
 import types
 import urllib.parse
@@ -112,16 +113,53 @@ def _use(monkeypatch, answers=None, seen=None):
 
 # -- 1. the deadline the docstring promises ------------------------------------
 
+def _blocked_ddgs(started, release, finished):
+    """A ``ddgs`` stand-in whose search does not end until *release* is set;
+    *started* is set when it is asked, *finished* when it ends."""
+    module = types.ModuleType("ddgs")
+
+    class DDGS:
+        def __init__(self, *a, **k):
+            pass
+
+        def text(self, query, **kwargs):
+            started.set()
+            release.wait()
+            finished.set()
+            return []
+
+    module.DDGS = DDGS
+    return module
+
+
 def test_a_slow_source_does_not_hold_the_call_past_its_limit(monkeypatch):
     """``web_search`` says it ends within ``2 * timeout_s``. Measured on the
     base: 4.0 s of wall time at ``timeout_s=1``, because the pool was left
-    through a ``with`` block that waits for its workers."""
-    sys.modules["ddgs"] = _fake_ddgs(sleep_s=4.0)
+    through a ``with`` block that waits for its workers.
+
+    Ordered by events, not by a stopwatch: the source cannot finish until the
+    test releases it, so the call keeps its promise exactly when it returns
+    while the source is still running. A call that waits for its workers
+    instead sits until the backstop below releases the source, and then sees
+    it finished."""
+    started, release, finished = (threading.Event(), threading.Event(),
+                                  threading.Event())
+    sys.modules["ddgs"] = _blocked_ddgs(started, release, finished)
     _use(monkeypatch)
-    t0 = time.monotonic()
-    w.web_search("ORCA how to cancel a slurm job", timeout_s=1)
-    wall = time.monotonic() - t0
-    assert wall <= 2 * 1 + 0.5, f"took {wall:.1f}s at a 2 s limit"
+    # Only a call that waits for its workers ever gets here: without the
+    # backstop it would hang the test instead of failing it.
+    backstop = threading.Timer(30.0, release.set)
+    backstop.daemon = True
+    backstop.start()
+    try:
+        w.web_search("ORCA how to cancel a slurm job", timeout_s=1)
+        held = finished.is_set()
+        asked = started.wait(timeout=30.0)
+    finally:
+        backstop.cancel()
+        release.set()
+    assert asked, "the slow source was never asked -- the test measures nothing"
+    assert not held, "the call waited for the slow source to finish"
 
 
 def test_a_search_that_finishes_in_time_is_not_cut_short(monkeypatch):

@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
-from .archive import NicheMap, descriptor_axes
+from .archive import SUPPORTED_AXES, NicheMap, descriptor_axes
 from .molecule import canonical
 from .oracles import BudgetedOracle
 from .registry import (
@@ -134,6 +134,15 @@ class RunConfig:
                  archive_bins: int | list[int] | None = None,
                  operators: list[str] | None = None) -> None:
         self.seed = int(seed)
+        if self.seed < 0:
+            # RDKit reads a negative embedding seed as "use randomness",
+            # so a run with --seed -1 was accepted and then produced a
+            # different number and different evidence on every call --
+            # against the same-input-same-seed guarantee this run makes.
+            raise ValueError(
+                f"the run seed must not be negative (got {self.seed}): a "
+                f"negative seed makes RDKit embed at random and the run "
+                f"stops being reproducible")
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
@@ -151,13 +160,26 @@ class RunConfig:
         # for the shipped operator set (heavy-atom count separates the
         # reachable molecules; the paper's own descriptors are masses and
         # logP-like axes -- any named axis of `descriptor_axes` works).
-        # 32 cells of one heavy atom each spans the molecules the shipped
-        # operators can build from the route's seeds (up to the 24-atom
-        # crossover products) and leaves the rest of the grid visibly
-        # empty -- this span is this package's stated choice, not the
-        # paper's: the paper grids masses, not atom counts.
+        # 32 cells of one heavy atom each. It does NOT span everything the
+        # shipped operators can build: measured at budget 48, repeated
+        # biaryl couplings reach 42, 36 and 48 heavy atoms and 8, 2 and 9
+        # measurements land outside the grid at seeds 1, 2 and 3 (counted
+        # as off_grid, never as a cell). The grid is this package's stated
+        # choice of WHERE it maps, not a claim to cover the reachable set;
+        # the paper grids masses, not atom counts.
         self.archive_axes = (tuple(archive_axes) if archive_axes else
                              ("heavy_atoms",))
+        unknown_axes = [name for name in self.archive_axes
+                        if name not in SUPPORTED_AXES]
+        if unknown_axes:
+            # An unknown axis used to RUN: descriptor_axes returned None
+            # for every molecule, so the budget was spent and the report
+            # called a 0/32 map "not found under these rules and this
+            # budget" instead of naming the typo.
+            raise ValueError(
+                f"unknown archive axis {unknown_axes[0]!r}; the axes this "
+                f"grid can be built on are "
+                f"{', '.join(SUPPORTED_AXES)}")
         self.archive_bins = (ARCHIVE_BINS_DEFAULT if archive_bins is None
                              else archive_bins)
         # Which operators a run may draw from. ``None`` — the default every
@@ -306,30 +328,38 @@ class Run:
             return self.record()
         index = 0
         while not self.oracle.exhausted:
-            children, proposed, attempts = self._breed_with_retries()
+            (children, proposed, attempts, parents,
+             bred_from) = self._breed_with_retries()
             if not children:
                 # Every retry was empty. Recording why is the point: a run
                 # that stops early must say so, and say how hard it tried.
                 self.generations.append({
                     "index": index,
                     "children_proposed": proposed,
-                    "children_valid": 0,
+                                 "children_valid": 0,
                     "oracle_calls_in_generation": 0,
                     "scored": [],
-                    "best_smiles": self.population[0][0].smiles
-                    if self.population else "",
+                                 "best_smiles": self.population[0][0].smiles
+                                 if self.population else "",
                     "best_score": self.population[0][1]
                     if self.population else None,
                     "retries_used": attempts - 1,
-                    "stopped": "no valid offspring",
+                                 "stopped": "no valid offspring",
                 })
                 self.stopped = "no_valid_offspring"
                 break
             try:
-                record = self._score_generation(index, children, proposed)
+                record = self._score_generation(index, children, proposed,
+                                                parents, bred_from)
             except OracleUnavailable as exc:
                 # This machine (or the policy) cannot measure anything: not a
                 # verdict on the operators, so it is not "no valid offspring".
+                partial = getattr(exc, "partial_generation", None)
+                if partial is not None:
+                    # Children measured before the oracle went away stay in
+                    # the population, so their lineage is kept too.
+                    partial["retries_used"] = attempts - 1
+                    self.generations.append(partial)
                 self.failures.append({"smiles": "", "stage": "oracle",
                                       "reason": str(exc)})
                 self.stopped = "oracle_unavailable"
@@ -342,23 +372,34 @@ class Run:
             self.stopped = "budget_exhausted"
         return self.record()
 
-    def _breed_with_retries(self) -> tuple[list[Candidate], int, int]:
+    def _breed_with_retries(self) -> tuple[list[Candidate], int, int,
+                                           list[str],
+                                           dict[str, list[str]]]:
         """Breed, re-drawing parents while the proposal comes back empty.
 
-        Returns the valid children, the raw product count, and how many
-        attempts it took (1 when the first draw bred something). Nothing is
-        appended to the population here, so a failed attempt costs no budget.
+        Returns the valid children, the raw product count, how many
+        attempts it took (1 when the first draw bred something), the
+        parents the selector drew across those attempts, and the molecules
+        each child was bred FROM by child -- the lineage the evidence
+        records per candidate, which provenance (operator labels) cannot
+        supply. Nothing is appended to the population here, so a failed
+        attempt costs no budget.
         """
         proposed = 0
         attempts = 0
         limit = max(1, self.config.breed_retries)
+        parents_total: list[str] = []
+        bred_from: dict[str, list[str]] = {}
         while attempts < limit:
             attempts += 1
-            children, this_round = self._breed()
-            proposed += this_round
+            children, proposed_round, parents, bred = self._breed()
+            proposed += proposed_round
+            parents_total.extend(parents)
+            bred_from.update(bred)
             if children:
-                return children, proposed, attempts
-        return [], proposed, attempts
+                return (children, proposed, attempts, parents_total,
+                        bred_from)
+        return [], proposed, attempts, parents_total, bred_from
 
     def _seed_population(self) -> None:
         for smiles in self.config.seeds:
@@ -370,16 +411,24 @@ class Run:
                 continue
             self._evaluate(Candidate(canon, ("seed",)))
 
-    def _breed(self) -> tuple[list[Candidate], int]:
+    def _breed(self) -> tuple[list[Candidate], int, list[str],
+                              dict[str, list[str]]]:
         """Propose offspring from the current population.
 
-        Returns the valid children and how many raw products the operators
-        produced. Children are de-duplicated against each other and against
+        Returns the valid children, how many raw products the operators
+        produced, and the parents selected -- the lineage half of the
+        evidence record, which reads the parents back per generation.
+        Children are de-duplicated against each other and against
         every candidate already scored, so the population cannot fill with
         copies of one molecule.
         """
         if not self.population:
-            return [], 0
+            # Four values, like every other return here: unpacking three
+            # into four raised ValueError out of execute() for a run whose
+            # seeds all failed to measure -- the one case this branch
+            # exists for, and the record it should have written says
+            # no_valid_offspring.
+            return [], 0, [], {}
         # Two different numbers, which the base conflated: how many parents a
         # generation selects, and how many proposals it attempts.
         # ``parents_per_generation`` had no reader before this.
@@ -404,6 +453,12 @@ class Run:
         known = {candidate.smiles for candidate, _ in self.population}
         children: list[Candidate] = []
         proposed = 0
+        # The molecules each child was actually bred FROM, by child. The
+        # record carried only the generation's parent pool and the child's
+        # provenance (operator labels), so the evidence record read
+        # ("seed", "seed", "crossover:biaryl")[:-1] as the parents and
+        # published ["seed", "seed"] as a lineage.
+        bred_from: dict[str, list[str]] = {}
         for _ in range(self.config.selectors_population):
             if self.archive is not None:
                 self._draw_count += 1
@@ -439,41 +494,72 @@ class Run:
                         # The region was PROPOSED again and lost to what
                         # already lives there -- per-cell evidence.
                         self.archive.note_binned(coords, "duplicate")
+                    # The siblings the draw passed over are evidence
+                    # about THEIR cells whether or not the pick itself
+                    # was new: this branch returned before counting them,
+                    # so one known pick beside a novel sibling left that
+                    # sibling's cell with no record of being reached.
+                    self._note_unselected(outcome.candidates, pick)
                 continue
             known.add(pick.smiles)
             if self.archive is not None:
                 self._count("children")
-                # Valid siblings the draw did not pick still fell in a
-                # cell: they were proposed there and discarded, which is
-                # per-cell evidence the run-wide counts cannot show.
-                for sibling in outcome.candidates:
-                    if sibling.smiles == pick.smiles:
-                        continue
-                    s_coords = descriptor_axes(sibling.smiles,
-                                               self.archive.axes)
-                    if s_coords is not None and \
-                            self.archive.cell_of(s_coords) >= 0:
-                        self.archive.note_binned(s_coords,
-                                                 "describable_unselected")
+                self._note_unselected(outcome.candidates, pick)
+            bred_from.setdefault(pick.smiles,
+                                 [parent.smiles for parent in choice])
             children.append(pick)
-        return children, proposed
+        return (children, proposed, [p.smiles for p in parents], bred_from)
+
+    def _note_unselected(self, candidates: list[Candidate],
+                         pick: Candidate) -> None:
+        """Per-cell evidence for the valid siblings the draw did not take.
+
+        They were proposed INTO their cells and discarded, which the
+        run-wide counts cannot show. One call site for both outcomes of
+        the draw, so a duplicate pick cannot swallow the siblings' record.
+        """
+        if self.archive is None:
+            return
+        for sibling in candidates:
+            if sibling.smiles == pick.smiles:
+                continue
+            s_coords = descriptor_axes(sibling.smiles, self.archive.axes)
+            if s_coords is not None and \
+                    self.archive.cell_of(s_coords) >= 0:
+                self.archive.note_binned(s_coords, "describable_unselected")
 
     def _score_generation(self, index: int, children: list[Candidate],
-                          proposed: int) -> dict:
+                          proposed: int, parents: list[str],
+                          bred_from: dict[str, list[str]]) -> dict:
         scored: list[dict] = []
         calls_before = self.oracle.used
+        # An oracle that becomes unavailable part-way through the
+        # generation does not undo the children already measured: they are
+        # in the population and one of them can win the run. Dropping the
+        # generation record dropped their LINEAGE with it, and the evidence
+        # then reported the winner with no parents and guessed a seed. The
+        # partial record travels on the exception, and execute() keeps it.
+        unavailable: OracleUnavailable | None = None
         for child in children:
             if self.oracle.exhausted:
                 break
-            if self._evaluate(child):
+            try:
+                measured = self._evaluate(child)
+            except OracleUnavailable as exc:
+                unavailable = exc
+                break
+            if measured:
                 scored.append({
                     "smiles": child.smiles,
                     "provenance": list(child.provenance),
+                    # The molecules this child was bred from, by identity.
+                    # provenance names the RULES; a lineage needs both.
+                    "parents": list(bred_from.get(child.smiles) or []),
                     "score": self._score_of(child.smiles),
                 })
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
         best = self.population[0] if self.population else None
-        return {
+        record = {
             "index": index,
             "children_proposed": proposed,
             "children_valid": len(children),
@@ -481,7 +567,15 @@ class Run:
             "scored": scored,
             "best_smiles": best[0].smiles if best else "",
             "best_score": best[1] if best else None,
+            # The parents the selector drew this generation: the lineage the
+            # evidence reads back. Empty for the seed population alone.
+            "parents": parents,
         }
+        if unavailable is not None:
+            record["stopped"] = "oracle unavailable part-way"
+            unavailable.partial_generation = record
+            raise unavailable
+        return record
 
     def _evaluate(self, candidate: Candidate) -> bool:
         """Score *candidate* into the population. False when it failed."""
@@ -512,6 +606,12 @@ class Run:
             # oracle call failed or was unavailable has no score to place
             # and cannot get here.
             coords = descriptor_axes(candidate.smiles, self.archive.axes)
+            if candidate.provenance == ("seed",):
+                # Every successfully MEASURED seed, which is what the
+                # field claims to count: counting it inside the placement
+                # branch reported seeds_scored=0 for a run whose seed
+                # measured fine but fell outside the grid.
+                self._count("seed_scored")
             if coords is None:
                 self._count("undescribable")
             elif self.archive.cell_of(coords) < 0:
@@ -520,11 +620,6 @@ class Run:
                 self._count("off_grid")
             else:
                 self._count("scored")
-                if candidate.provenance == ("seed",):
-                    # Provenance, not arithmetic: a child that fell off the
-                    # grid is in `children` but not in `scored`, so
-                    # `scored - children` would understate the seeds.
-                    self._count("seed_scored")
                 self.archive.add(candidate, coords, value)
         return True
 
@@ -542,6 +637,12 @@ class Run:
     # -- the record ----------------------------------------------------
     def record(self) -> dict:
         best = self.population[0] if self.population else None
+        # What the calculation policy answered per molecule, read off the
+        # wrapped oracle like property_name. An oracle with no policy keeps
+        # this empty and the key stays out of the record: silence must not
+        # read as admission.
+        decisions = dict(getattr(self.oracle.oracle, "policy_decisions", {})
+                         or {})
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -551,8 +652,23 @@ class Run:
             "stopped": self.stopped,
             "cache_hits": self.oracle.hits,
             "oracle": self.oracle.name,
+            # Which property the score is a measurement OF, read off the
+            # wrapped oracle. The evidence record derives the score from
+            # this: a number alone does not say what was measured.
+            "property_name": getattr(self.oracle.oracle, "property_name",
+                                    None),
             "selector": self.selector.name,
             "operators": self.operator_names,
+            # What the calculation policy answered per molecule, when a
+            # policy was given at all. Absent means nobody was asked, which
+            # the evidence record must not read as admission.
+            **({"policy_decisions": decisions} if decisions else {}),
+            # The molecules the run started from, by identity: the evidence
+            # record walks a candidate back to one of these instead of
+            # reading the first "seed"-prefixed provenance it meets (a
+            # descendant inherits that prefix, so the record named a child
+            # as the run's seed).
+            "seeds": list(self.config.seeds),
             "population_size": len(self.population),
             "rejected_children": self.rejected_children,
             "generations": self.generations,
