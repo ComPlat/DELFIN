@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 from delfin.agent import budget_ledger
 from delfin.agent.swarm import autoscale, guard, wave
@@ -432,10 +433,10 @@ def test_each_member_gets_its_own_temp_folder_on_the_local_disk(rig):
     assert not str(member_tmp.root(wave._DEFAULTS)).startswith(("/home", "/dev/shm"))
 
 
-def test_the_cage_scratch_and_pytest_basetemp_land_in_the_member_folder(rig):
+def test_the_cage_scratch_and_pytest_basetemp_land_in_the_member_folder(rig, tmp_path):
     """The caged commands' TMPDIR (the session scratch, bound into every cage)
     is made inside the member's TMPDIR, so the cage needs nothing new."""
-    env = dict(os.environ)
+    env = child_env(tmp_path)
     path = member_tmp.prepare(rig["cfg"]["cfg"], "r1", "m9", env)
     repo = Path(__file__).resolve().parents[1]
     code = ("from delfin.agent import shell_sandbox as s; import tempfile;"
