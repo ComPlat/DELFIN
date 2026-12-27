@@ -90,6 +90,12 @@ FLAT_PARITY = 0.05
 #: |triple product| below which a three-connected P/S/As is planar (no parity)
 FLAT_PYRAMID = 0.15
 _PYRAMID_ELEMENTS = {"P", "As", "S", "Se", "Sb", "Te"}
+#: A frame with no H at all (a crystal without H positions): a three-connected
+#: C/Si/Ge this pyramidal stands for an sp3 centre whose H is not listed.  An
+#: sp3 centre with its H removed has a triple product near 0.77, an sp2 one
+#: near 0; between them 0.45 keeps a slightly bent sp2 atom out.
+IMPLIED_H_PYRAMID = 0.45
+_IMPLIED_H_ELEMENTS = {"C", "Si", "Ge"}
 _EXHAUSTIVE_MAX = 7
 #: coordination number -> polyhedra of ``_burnside_groups._GEO`` (seesaw left out: its
 #: vertex set there is planar and could not carry the chirality of a real seesaw)
@@ -178,8 +184,16 @@ def _centres(syms, P, adj_org, scale=1.0):
 
 def _parities(syms, P, adj, full, col):
     """Parity of the stereocentres, read on the heavy-atom graph (an H is the implied
-    fourth neighbour, so a crystal without H positions reads the same)."""
+    fourth neighbour, so a crystal without H positions reads the same).
+
+    With H in the frame a three-connected C needs its listed H (four
+    neighbours in ``full``).  In a frame without any H a pyramidal
+    three-connected C/Si/Ge (|triple product| >= IMPLIED_H_PYRAMID) is read
+    as that centre with its H implied; before, the H-less frame lost the
+    parity.  N is not implied: an amine and its ammonium cannot be told
+    apart without the H positions."""
     par = [0] * len(syms)
+    implied_h = "H" not in syms
     for a in range(len(syms)):
         if bd._is_metal(syms[a]) or syms[a] == "H":
             continue
@@ -190,10 +204,13 @@ def _parities(syms, P, adj, full, col):
             vol = _mstereo._signed_vol_norm(a, nb, P)
             if abs(vol) >= FLAT_PARITY:
                 par[a] = 1 if vol > 0 else -1
-        elif len(nb) == 3 and len(full[a]) == (3 if syms[a] in _PYRAMID_ELEMENTS else 4):
+        elif len(nb) == 3 and (len(full[a]) == (3 if syms[a] in _PYRAMID_ELEMENTS else 4)
+                               or (implied_h and syms[a] in _IMPLIED_H_ELEMENTS
+                                   and len(full[a]) == 3)):
             v = [(P[k] - P[a]) / (np.linalg.norm(P[k] - P[a]) or 1.0) for k in nb]
             vol = float(np.dot(np.cross(v[0], v[1]), v[2]))
-            if abs(vol) >= FLAT_PYRAMID:
+            implied = syms[a] not in _PYRAMID_ELEMENTS and len(full[a]) == 3
+            if abs(vol) >= (IMPLIED_H_PYRAMID if implied else FLAT_PYRAMID):
                 par[a] = 1 if vol > 0 else -1
     return par
 
