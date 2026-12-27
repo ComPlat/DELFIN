@@ -64,7 +64,7 @@ def _walled(mode: str, workspace) -> bool:
     perms = A.KitToolPermissions(workspace=workspace, mode=mode)
     parts = [str(p) for p in
              A._bash_isolation_argv("true", str(workspace), perms)]
-    if "--ro-bind" in parts:
+    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
         return True
     if "--fs" in parts:
         i = parts.index("--fs")

@@ -211,8 +211,10 @@ def _the_filesystem_is_walled(argv) -> bool:
     the cage existed, "bwrap" stopped meaning "contained".
     """
     parts = [str(p) for p in argv]
-    if "--ro-bind" in parts:
-        return True             # bwrap wall
+    # bwrap wall: the root bound read-only. A ``--ro-bind /dev/null <file>``
+    # is the cage masking one session door (a socket), not a wall.
+    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
+        return True
     if "--fs" in parts:         # landlock_exec wrapper: --fs 0 is no wall
         i = parts.index("--fs")
         return i + 1 < len(parts) and parts[i + 1] != "0"
