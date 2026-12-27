@@ -326,10 +326,12 @@ def test_the_cpu_clock_counts_a_spinning_grandchild_under_a_sleeping_child(tmp_p
     CPU time too. Here the child sleeps and its own child spins."""
     import subprocess
     import sys
+    from conftest import child_env
     from delfin.common.manta_build import kill_process_group, process_tree_cpu_seconds
     script = tmp_path / "sleeping_parent.py"
     script.write_text(_SLEEPING_PARENT, encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(script)], start_new_session=True)
+    proc = subprocess.Popen([sys.executable, str(script)], start_new_session=True,
+                            env=child_env(tmp_path))
     try:
         time.sleep(3.0)
         own = process_tree_cpu_seconds(proc.pid)
