@@ -27,12 +27,8 @@ def test_module_docstring_lists_only_the_admitted_rerun_programs():
         f"docstring lists {sorted(listed)}; RERUN_PROGRAMS is "
         f"{sorted(repro_command.RERUN_PROGRAMS)}")
 
-
-def test_a_crest_command_is_still_refused_by_parse():
-    """Control: the code really refuses crest, so the docstring is the wrong
-    side of the mismatch."""
-    from delfin import repro_command
-
+    # The code really refuses crest, so the docstring is the wrong side of
+    # the mismatch: the docstring must drop crest, not admit it.
     try:
         repro_command.parse("crest mol.xyz")
     except repro_command.CommandRefused as exc:
