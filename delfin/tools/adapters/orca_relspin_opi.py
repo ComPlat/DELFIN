@@ -327,10 +327,14 @@ def _check_mult_triplet(*, charge: int, mult: int,
     """Refuse a physically wrong spin state.
 
     For a fixed electron count a non-integer total spin cannot be a pure
-    spin-multiplicity: an even number of electrons must give an odd
-    multiplicity.  When the geometry is known the check runs on the real
-    electron count (sum of atomic numbers minus charge); without a geometry
-    only the trivial ``mult >= 1`` guard runs.
+    spin-multiplicity: since ``M = 2S + 1`` with ``2S`` an integer bounded by
+    ``N``, the electron count ``N`` and the multiplicity ``M`` must have
+    opposite parity — an even number of electrons forces an odd multiplicity,
+    an odd number of electrons forces an even one (equivalently: ``N + M``
+    must be odd; the same rule :mod:`delfin.tools.adapters.orca_solv_free_opi`
+    enforces as ``(electrons + mult) % 2 != 0``).  When the geometry is known
+    the check runs on the real electron count (sum of atomic numbers minus
+    charge); without a geometry only the trivial ``mult >= 1`` guard runs.
     Returns a refusal reason or ``None``.
     """
     if mult < 1:
@@ -344,11 +348,12 @@ def _check_mult_triplet(*, charge: int, mult: int,
             f"{n_electrons} electrons (elements {list(elements)}, charge "
             f"{charge}); refusing rather than launching a meaningless job."
         )
-    # Electron count parity: N_even -> S integer -> 2S+1 odd.
-    if n_electrons % 2 == 0 and mult % 2 == 0:
+    # Electron count parity: N_even -> M odd, N_odd -> M even, i.e. N + M odd.
+    if (n_electrons + mult) % 2 == 0:
+        forced = "odd" if n_electrons % 2 == 0 else "even"
         return (
             "multiplicity is inconsistent with the electron count: "
-            f"{n_electrons} electrons force an odd multiplicity, got {mult}. "
+            f"{n_electrons} electrons force an {forced} multiplicity, got {mult}. "
             "Refusing rather than silently changing the spin state."
         )
     return None
