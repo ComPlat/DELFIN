@@ -304,7 +304,10 @@ class Rig:
                    min_available_gb=0,
                    max_load_per_core=1e9,
                    harness="",
-                   wait_max_s=0)
+                   wait_max_s=0,
+                   # The shipped slice is the live swarm's: ``wave
+                   # emergency-stop`` driven twice stopped it (2026-12-27).
+                   slice=f"delfin-test-{os.getpid()}.slice")
         wave.settings = lambda: dict(cfg)
         # A login node is a host property, and no case here is about one.
         if self._saved["refuse_login"] is not None:
@@ -430,7 +433,8 @@ def _closed_pipe_main(argv: list[str]) -> int:
     from delfin.agent.swarm import wave
 
     cfg = dict(wave._DEFAULTS, waves_root=waves, min_available_gb=0,
-               max_load_per_core=1e9, harness="", wait_max_s=0)
+               max_load_per_core=1e9, harness="", wait_max_s=0,
+               slice=f"delfin-test-{os.getpid()}.slice")
     wave.settings = lambda: dict(cfg)
     if hasattr(wave, "_refuse_on_a_login_node"):
         wave._refuse_on_a_login_node = lambda: None
