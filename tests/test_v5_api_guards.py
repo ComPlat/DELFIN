@@ -237,3 +237,32 @@ def test_run_calc_option_hint_names_the_real_dashboard_route(tmp_path):
     hint = data["hint"]
     assert "/calc options" not in hint, hint
     assert "/ui calc-options value" in hint, hint
+
+
+# ---------------------------------------------------------------------------
+# F4 — validate_orca_input must perform the electron-count / multiplicity
+# parity check its docstring promises
+# ---------------------------------------------------------------------------
+
+def test_validate_orca_input_flags_odd_electron_singlet():
+    """The docstring promises 'multiplicity is odd/even consistent with
+    electron count', but main only tests mult < 1: a 9-electron OH radical
+    declared as a singlet passes with an empty issue list. The parity
+    checker exists in delfin/common/orca_input_precheck.py (charge_multiplicity_parity,
+    negative_electron_count) -- this wires it into the API's public caller."""
+    from delfin.api import validate_orca_input as v
+    issues = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0 1\n*\n")
+    codes = [i.code for i in issues]
+    assert any(
+        "parity" in c or "multiplicity" in c or "electron" in c for c in codes
+    ), f"odd-electron singlet passed without any parity issue: {issues}"
+
+
+def test_validate_orca_input_clean_singlet_water_stays_clean():
+    """Control: a closed-shell water singlet (8 e-, mult 1, parity ok) must
+    stay clean on both main and the branch -- the new check must not fire
+    on inputs the parity rule accepts."""
+    from delfin.api import validate_orca_input as v
+    issues = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n*\n")
+    codes = [i.code for i in issues]
+    assert not any("parity" in c or "electron" in c for c in codes), codes

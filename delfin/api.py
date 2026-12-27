@@ -4006,6 +4006,30 @@ def validate_orca_input(inp_text: str) -> list[ValidationIssue]:
             suggestion="Multiplicity = 2S+1, so it must be ≥ 1 (singlet=1, doublet=2, ...).",
         ))
 
+    # --- Electron-count / multiplicity parity ----------------------------
+    # The docstring promises this check; the rule itself lives in
+    # delfin/common/orca_input_precheck.py (charge_multiplicity_parity /
+    # negative_electron_count), so it is reused, not duplicated here.
+    if mult is not None and charge is not None:
+        try:
+            from delfin.common.orca_input_precheck import check_text as _parity_check
+            parity_findings = [
+                f for f in _parity_check(text)
+                if f.code in ("charge_multiplicity_parity",
+                              "negative_electron_count")
+            ]
+        except Exception:
+            parity_findings = []
+        for f in parity_findings:
+            issues.append(ValidationIssue(
+                severity=f.severity, code=f.code,
+                message=f.message,
+                suggestion=("Set the multiplicity from the electron count: "
+                            "sum the atomic numbers, subtract the charge, "
+                            "and choose mult = n_alpha - n_beta + 1 with the "
+                            "right parity (odd count -> odd multiplicity)."),
+            ))
+
     # --- %pal block ------------------------------------------------------
     if "%pal" in text_low:
         # Use the same regex as parse_inp_resources (inline + multi-line)
