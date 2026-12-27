@@ -362,6 +362,12 @@ class Run:
         self.generations: list[dict] = []
         self.failures: list[dict] = []
         self.rejected_children = 0
+        #: What a source said about EACH child it bred: the SMARTS line
+        #: that fired, the fragment that was grafted, the model's own
+        #: label. The child's provenance names the operator; this names the
+        #: transformation inside it, which is what makes a scored molecule
+        #: reproducible from the record. Per run, never module-wide.
+        self._bred_by: dict[str, str] = {}
         # The niche map, archive mode only: None in "ga" mode keeps every
         # existing code path (and every existing record byte) untouched.
         # One map, built once; the run's single RNG, single BudgetedOracle
@@ -590,6 +596,15 @@ class Run:
                 self._note_unselected(outcome.candidates, pick)
             bred_from.setdefault(pick.smiles,
                                  [parent.smiles for parent in choice])
+            # What this operator says it did to make this child. A source
+            # returns the rule, the graft or the model label per product;
+            # the operator name is already in the provenance, so only a
+            # text that says more than the name is kept.
+            for smiles, text, _took_part in (
+                    getattr(outcome, "origins", None) or ()):
+                if smiles == pick.smiles and text and text != name:
+                    self._bred_by.setdefault(pick.smiles, text)
+                    break
             children.append(pick)
         return (children, proposed, [p.smiles for p in parents], bred_from)
 
@@ -638,6 +653,12 @@ class Run:
                     # The molecules this child was bred from, by identity.
                     # provenance names the RULES; a lineage needs both.
                     "parents": list(bred_from.get(child.smiles) or []),
+                    # The transformation inside the operator, when the
+                    # source named one (see Run._bred_by). Absent where the
+                    # operator name is the whole story, so the records of
+                    # the shipped operators are unchanged.
+                    **({"rule": self._bred_by[child.smiles]}
+                       if child.smiles in self._bred_by else {}),
                     "score": self._score_of(child.smiles),
                 })
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
@@ -726,6 +747,11 @@ class Run:
         # read as admission.
         decisions = dict(getattr(self.oracle.oracle, "policy_decisions", {})
                          or {})
+        source_provenance = {
+            name: dict(provenance)
+            for name, operator in self.operators.items()
+            if (provenance := getattr(operator, "record_provenance", None))
+        }
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -742,6 +768,19 @@ class Run:
                                     None),
             "selector": self.selector.name,
             "operators": self.operator_names,
+            # WHICH data each source-backed operator drew from: the path,
+            # the sha256 of the bytes it read at construction, and its own
+            # filter settings. A record that names only "fragment:<path>"
+            # cannot say which library a measured child came from once the
+            # file has moved on. Absent for a run that drew only from
+            # registered operators, so every existing record is unchanged.
+            **({"sources": source_provenance} if source_provenance else {}),
+            # The constraints every source-backed product passed. They are
+            # patterns, not a file name, because the record must be able to
+            # say what refused a molecule.
+            **({"constraints": {"forbidden": list(self.config.forbidden),
+                                "protected": list(self.config.protected)}}
+               if (self.config.forbidden or self.config.protected) else {}),
             # What the calculation policy answered per molecule, when a
             # policy was given at all. Absent means nobody was asked, which
             # the evidence record must not read as admission.

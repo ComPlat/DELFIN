@@ -70,6 +70,13 @@ DEFAULT_TIMEOUT_S = 120
 #: megabyte of SMILES to one parent is not answering the contract.
 MAX_OUTPUT_BYTES = 1_000_000
 
+#: How much of the program's standard error the refusal may quote. The
+#: reason names the first line, so a few kilobytes is more than the message
+#: can use -- and the stream itself goes to a temporary file rather than
+#: into this process, so a program that prints a gigabyte of warnings costs
+#: disk under the timeout instead of this run's memory.
+MAX_STDERR_BYTES = 4096
+
 
 def scrubbed_environment(env: dict | None = None) -> dict:
     """The environment a model program is given: no credentials in it.
@@ -126,6 +133,8 @@ def run_model(command: str, smiles: str, *, count: int, seed: int,
     docstring for the whole of what is guarded.
     """
     import subprocess
+    import tempfile
+    import threading
 
     error = command_error(command)
     if error:
@@ -134,26 +143,57 @@ def run_model(command: str, smiles: str, *, count: int, seed: int,
             "--seed", str(int(seed))]
     if weights:
         argv += ["--weights", str(weights)]
+    # Read BOUNDED, do not measure afterwards: capture_output buffers
+    # everything the program printed before any limit can be applied, so a
+    # program that prints a gigabyte exhausts this process's memory and the
+    # check below never runs (measured: 1 MB + 1 on standard error passed
+    # the contract untouched). One read of MAX_OUTPUT_BYTES + 1 is enough
+    # to know the program went over without holding what it printed, and
+    # standard error goes to a temporary file, which cannot fill a pipe and
+    # deadlock the read.
+    killed: list[str] = []
     try:
-        finished = subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout_s,
-            env=scrubbed_environment(), check=False, shell=False)
-    except subprocess.TimeoutExpired:
-        return [], 0, (f"the model command {command!r} did not finish "
-                       f"within {timeout_s} s")
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=errors, env=scrubbed_environment(), shell=False)
+            # The timeout is a watchdog, not an argument of the read: a
+            # program that prints nothing and never exits would otherwise
+            # block this read for ever.
+            watchdog = threading.Timer(timeout_s, lambda: (
+                killed.append("timeout"), process.kill()))
+            watchdog.start()
+            try:
+                with process:
+                    raw = process.stdout.read(MAX_OUTPUT_BYTES + 1)
+                    over_limit = len(raw) > MAX_OUTPUT_BYTES
+                    if over_limit:
+                        # Nothing more is read and nothing more is waited
+                        # for: the contract is already broken.
+                        killed.append("over_limit")
+                        process.kill()
+            finally:
+                watchdog.cancel()
+            returncode = process.returncode
+            errors.seek(0)
+            stderr_head = errors.read(MAX_STDERR_BYTES).decode(
+                "utf-8", "replace")
     except OSError as exc:
         return [], 0, (f"the model command {command!r} could not be run: "
                        f"{exc}")
-    if finished.returncode != 0:
-        first = (finished.stderr or "").strip().splitlines()
-        return [], 0, (f"the model command {command!r} exited "
-                       f"{finished.returncode}"
-                       + (f": {first[0]}" if first else ""))
-    out = finished.stdout or ""
-    if len(out.encode("utf-8", "replace")) > MAX_OUTPUT_BYTES:
+    if "timeout" in killed:
+        return [], 0, (f"the model command {command!r} did not finish "
+                       f"within {timeout_s} s")
+    if "over_limit" in killed:
         return [], 0, (f"the model command {command!r} printed more than "
                        f"{MAX_OUTPUT_BYTES} bytes; the contract is "
                        f"{MODEL_CONTRACT}")
+    if returncode != 0:
+        first = stderr_head.strip().splitlines()
+        return [], 0, (f"the model command {command!r} exited "
+                       f"{returncode}"
+                       + (f": {first[0]}" if first else ""))
+    out = raw.decode("utf-8", "replace")
     printed = [line.strip() for line in out.splitlines() if line.strip()]
     lines = [line for line in printed if not any(c.isspace() for c in line)]
     dropped = len(printed) - len(lines)

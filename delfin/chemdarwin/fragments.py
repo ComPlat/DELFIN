@@ -51,9 +51,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .rules import _declared_count, _strip_comment, rule_file_digest
+from .rules import (MAX_RULE_LINE_BYTES, _declared_count, _strip_comment,
+                    rule_file_digest, rule_file_digest_bytes)
 
 __all__ = ["Cut", "Fragment", "FragmentFileError", "attachment_labels",
+           "load_library_with_digest",
            "cut_attaches_to", "cuts_of", "fragment_file_digest", "graft",
            "load_attachment_pattern", "load_fragment_file"]
 
@@ -133,15 +135,31 @@ def load_fragment_file(path: Path | str) -> list[Fragment]:
     into a library learns that from the line number rather than from an
     empty space.
     """
-    from rdkit import Chem
-
     file = Path(path)
     if not file.is_file():
         raise FragmentFileError(f"fragment file not found: {file}")
+    return _fragments_from_text(file.read_text(encoding="utf-8"), file)
+
+
+def _fragments_from_text(text: str, file: Path) -> list[Fragment]:
+    """Parse a library's TEXT: the one parser both entry points share.
+
+    Taking the text instead of the path is what lets
+    :func:`load_library_with_digest` read the file once and give the SAME
+    bytes to the parser, to the directive and to the digest.
+    """
+    from rdkit import Chem
+
     fragments: list[Fragment] = []
     declared: int | None = None
-    for number, raw in enumerate(
-            file.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(text.splitlines(), start=1):
+        # The bound the rule loader carries, for the measured reason: the
+        # parse cost of one line scales with the line, and an unbounded
+        # read was measured past 8 GiB of resident memory on a 20 MiB one.
+        if len(raw.encode("utf-8")) > MAX_RULE_LINE_BYTES:
+            raise FragmentFileError(
+                f"{file}:{number}: line exceeds {MAX_RULE_LINE_BYTES} "
+                f"bytes (the parse is unbounded past that)")
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             count = _declared_count(stripped, "fragments")
@@ -301,14 +319,42 @@ def load_attachment_pattern(path: Path | str) -> str | None:
     silently ignoring a misspelt directive would widen the space without
     saying so.
     """
-    from rdkit import Chem
-
     file = Path(path)
     if not file.is_file():
         raise FragmentFileError(f"fragment file not found: {file}")
+    return _attachment_pattern_from_text(
+        file.read_text(encoding="utf-8"), file)
+
+
+def load_library_with_digest(
+        path: Path | str) -> tuple[list[Fragment], str | None, str]:
+    """Read ONCE: the fragments, the attachment directive and the digest.
+
+    Three reads of one path (the pieces, the directive, the sha256) can see
+    three different files: a library replaced between them leaves a source
+    grafting the pieces of the first read while the record names the bytes
+    of the last. One read feeds all three here, so a space's ``sha256``
+    names the bytes its molecules were actually grafted from.
+    """
+    file = Path(path)
+    if not file.is_file():
+        raise FragmentFileError(f"fragment file not found: {file}")
+    data = file.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise FragmentFileError(f"{file}: not UTF-8 text ({exc})") from exc
+    return (_fragments_from_text(text, file),
+            _attachment_pattern_from_text(text, file),
+            rule_file_digest_bytes(data))
+
+
+def _attachment_pattern_from_text(text: str, file: Path) -> str | None:
+    """The directive in a library's TEXT (see :func:`_fragments_from_text`)."""
+    from rdkit import Chem
+
     found: str | None = None
-    for number, raw in enumerate(
-            file.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
         if not stripped.startswith("#"):
             continue
