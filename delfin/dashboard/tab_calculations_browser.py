@@ -4099,8 +4099,8 @@ def create_tab(ctx):
         )
 
     def _calc_copy_to_clipboard(text, label='content'):
-        text_payload = json.dumps(text)
-        label_payload = json.dumps(label)
+        text_payload = js_string_literal(text)
+        label_payload = js_string_literal(label)
         _run_js(
             "(function(){"
             f"const text={text_payload};"
