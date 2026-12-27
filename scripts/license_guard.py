@@ -512,6 +512,10 @@ def run_package() -> int:
     for rel in tracked_text_files():
         if rel in SELF_EXEMPT:
             continue
+        path_msg = check_path(rel)
+        if path_msg:
+            violations.append(path_msg)
+            continue  # don't also content-scan a file that's already path-forbidden
         try:
             text = Path(rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
