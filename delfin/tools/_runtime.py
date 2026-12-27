@@ -457,6 +457,10 @@ class Runtime:
             inputs=dict(inputs or {}), created_at=_now(),
             work_dir=str(work_dir),
             metrics={"cores": cores, "backend": backend, "resources": resources,
+                     # The geometry travels in the persisted record: the
+                     # slurm payload (execute_run) runs in another process
+                     # and can only read what the submit wrote here.
+                     **({"geometry": str(geometry)} if geometry else {}),
                      **({"slurm_time": slurm_time} if backend == "slurm" else {})},
         )
         self.store.save(rec)
@@ -711,6 +715,11 @@ def execute_run(run_id: str, store_base: Optional[str] = None) -> None:
         _apply_resources(pipeline, (rec.metrics or {}).get("resources") or {})
         result = pipeline.run(
             cores=cores,
+            # The geometry the submitter passed, carried in the record
+            # (metrics['geometry']) — without it a geometry-needing first
+            # step started geometry-less on the cluster while the identical
+            # local run succeeded.
+            geometry=(rec.metrics or {}).get("geometry") or None,
             work_dir=Path(rec.work_dir) if rec.work_dir else None,
         )
         outputs = extract_outputs(app, pipeline, result)
