@@ -1,55 +1,75 @@
-# v5-run-store: run store — reconciled metrics (F3) and outputs paired by step (F4) fixed; F1/F2 left for the next arm
+# v5-run-store: all four findings fixed — no lost events, slurm geometry, reconciled metrics, outputs paired by step
 
-Outcome: **F3 and F4 fixed, tested red-on-base, committed, mutants killed. F1 and F2 NOT built** (arm time budget); design is recorded below, nothing half-landed, tree clean at every commit.
+Outcome: **F1–F4 each fixed by its own red-on-base test through the public caller, committed separately, ≥3 mutants killed each.** Worktree clean; consuming suites 339 passed / 6 skipped (control 329 + 10 new, zero regressions); ruff gated selection exit 0 on the final tree.
 
-## Decision table
+## Decision table (finding → test → commit)
 
-| Finding | Decision | Test (file) | Commit | One-line reason |
-|---|---|---|---|---|
-| F3 aggregate_runs bypasses reconciliation | FIXED | `tests/test_the_metrics_rollup_asks_the_scheduler_first.py` (new) | 37f3e0450 + 3eb7708a0 | rollup reads through `_reconcile_slurm_record`, like `Runtime.list_runs` |
-| F4 outputs paired by zip position | FIXED | `tests/test_named_outputs_pair_with_their_step_not_their_slot.py` (new) | 10c4da00f | pair spec→rows by the `{i:02d}_{label}` step dir every appended row carries |
-| F1 slurm path drops the geometry | NOT BUILT (time) | — | — | design settled (below); nothing half-landed |
-| F2 store lock covers only the write | NOT BUILT (time) | — | — | needs `RunStore.update(id, fn)`; #1506 keeper not on origin/main (`git grep -n "flock" -- delfin` on main: only unrelated sites), so thread+process safety stays in `_runtime.py` |
+| Finding | Test (file) | Commit | One-line reason |
+|---|---|---|---|
+| F1 slurm path drops the geometry | `tests/test_the_slurm_path_receives_the_submitted_geometry.py` | 169b21764 (+ fe58d167c failure-path test) | submit stores `metrics["geometry"]`; `execute_run` reads it into `pipeline.run` |
+| F2 store lock covers only the write | `tests/test_two_run_store_writers_keep_every_event.py` | 99c794afa (+ fe58d167c F821 fix) | `RunStore.update()` = thread RLock + keeper flock over get→mutate→save; every writer routed through it |
+| F3 rollup bypasses reconciliation | `tests/test_the_metrics_rollup_asks_the_scheduler_first.py` | 37f3e0450 + 3eb7708a0 | `aggregate_runs` reads through `_reconcile_slurm_record`, like `Runtime.list_runs` |
+| F4 outputs paired by zip position | `tests/test_named_outputs_pair_with_their_step_not_their_slot.py` | 10c4da00f | pair spec→rows by the `{i:02d}_{label}` step dir every appended row carries |
+
+## Red-on-base evidence (base copy `git archive origin/main` under the session scratch `$B`, test file copied in)
+
+- `$ env PYTHONPATH=$B pytest $B/tests/test_the_slurm_path_receives_the_submitted_geometry.py -q` → `1 failed, 2 passed` (fail = metrics carry no geometry; step got None).
+- `$ env PYTHONPATH=$B pytest $B/tests/test_two_run_store_writers_keep_every_event.py -q` → `1 failed, 1 passed` (measured on unfixed code: **13 of 30 events lost**).
+- `$ env PYTHONPATH=$B pytest $B/tests/test_the_metrics_rollup_asks_the_scheduler_first.py -q` → `2 failed, 1 passed` (`assert 'running' == 'failed'`).
+- `$ env PYTHONPATH=$B pytest $B/tests/test_named_outputs_pair_with_their_step_not_their_slot.py -q` → `1 failed, 1 passed` (output read `INS2`, the inserted step, not `B`).
+Every file keeps a control test that passes on base AND branch (local-backend geometry run; sequential appends; local run in metrics; pre-reactive output lookup).
 
 ## Predictions written before measuring vs. measured
 
-- F3 predicted red on base. Measured on the `git archive origin/main` copy (session scratch `$B`): `$ env PYTHONPATH=$B pytest $B/tests/test_the_metrics_rollup_asks_the_scheduler_first.py -q` → `2 failed, 1 passed`, `AssertionError: assert 'running' == 'failed'`; control green on both. Branch: `3 passed`. Prediction held.
-- F4: first sample (ONE inserted step) was **green on base** — with one insertion `len(results)==len(specs)`, so zip stayed aligned; the finding's desync needs a count mismatch (honest gap, rule 3). Resized to TWO inserted steps: base → `1 failed, 1 passed`, message `+ INS2` = the output read the inserted step, not `last`. Branch `2 passed`.
-- F1/F2: not measured (not built).
+- F1: predicted red at the metrics assert → measured exactly that (`metrics={... 'slurm_job_id': '4242'}` with no geometry). Held.
+- F2: predicted missing events → measured 13/30 lost (test asserts the exact set of 30, no timing asserts; window widened by a post-read delay present on both sides). Held.
+- F3: predicted `running==1` counted for a dead job → measured `2 failed` incl. persistence of the reconciled FAILED. Held.
+- F4: first sample (ONE inserted step) was **green on base** — with one insertion `len(results)==len(specs)`, zip stays aligned; honest gap (rule 3). Resized to TWO inserted steps → red for the named reason. Reported as measured, not hidden.
 
-## Mutation proofs (all killed)
+## Mutation proofs (all killed; mutants applied to `git archive HEAD` copies)
 
-- F3 line: revert to `store.list()` → 2 failed; `store.list()[:1]` → 1 failed (needed the second dead record, commit 3eb7708a0); `if r.done else r` → 2 failed.
+- F1: write removed → 1 failed; `execute_run` read removed → 1 failed; metrics key renamed → 1 failed.
+- F2: flock dropped → race test failed; `_append_event` reverted to get/save → race test failed; returned record not persisted → both tests failed.
+- F3: revert to raw `store.list()` → 2 failed; `[:1]` truncation → 1 failed; skip-non-terminal → 2 failed.
 - F4: scan restricted to the zip row → 1 failed; `enumerate(specs, 1)` → 2 failed; dirname without `{i:02d}_` prefix → 2 failed.
 
-## Suites run (commands in this session, finished tree)
+## Prior art (REUSE FIRST; full survey in scratch/EXISTING.md, commit 39aed67b4)
 
-- Control untouched tree, 31 consuming files `-m "not slow"`: `329 passed, 6 skipped, 35 deselected`.
-- Same selection after F3+F4: `332 passed, 6 skipped, 35 deselected`.
-- Final committed state, 7 suites incl. both new files: `161 passed` (last command above).
-- Full `tests/` NOT run inside the cage (host rule; full suites via precheck). Importer set via `git grep -lE "tools\._runtime|tools\._metrics|tools\._application|tools\.pipeline|tools import (pipeline|_runtime|_metrics|_application)" -- tests`.
+- Cross-process lock: **reused** `delfin/agent/file_lock.DeadlineLock` (the landed one-place keeper; same pattern as `endpoint_gate.py:238`). No new lock code.
+- `_reconcile_slurm_record` / `Runtime.list_runs`: reused as the shared reconciling reader (F3), not re-implemented.
+- The store's step-dir naming `{i:02d}_{label}` (all append sites incl. the scheduled path, `pipeline.py:1870`): reused as the pairing key (F4).
+- MISSING and therefore built: `RunStore.update` (F2), `metrics["geometry"]` carry (F1). `threading.Lock`→`RLock` because `update` holds it while `save` re-takes it (self-deadlock otherwise — found by reading, not by a hung test).
+
+## Suites run (finished tree)
+
+- Consuming selection (`git grep -lE "tools\._runtime|tools\._metrics|tools\._application|tools\.pipeline|tools import (…)" -- tests`, 31 files, + 2 new files not in the glob at run time) `-m "not slow"`: control on untouched tree `329 passed, 6 skipped, 35 deselected`; final `339 passed, 6 skipped, 35 deselected`.
+- `test_runtime + test_a_cluster_run… + both _runtime test files` → `37 passed`; `test_tools_layer + F4 file` → `113 passed`; `ruff … --select F821,F811,F601,F402,F823` → exit 0.
+- Full `tests/` NOT run inside the cage (host rule; full suites run via precheck by the land duty).
 
 ## Real callers (rule 7 / Q5)
 
-- F3: `delfin/tools/platform.py:572-573` (`run_metrics` → `aggregate_runs()`).
-- F4: `delfin/tools/_runtime.py:598` and `:716` (local + compute-node payload), `platform.py:468` → `extract_outputs` → `_label_result_map`.
+- F1: `platform.py`/`_runtime.submit_application(backend="slurm")` → `_submit_slurm` → sbatch payload → `execute_run` → `pipeline.run(geometry=…)`; test drives exactly this chain.
+- F2: every record write on the product path now goes through `RunStore.update` (`_append_event` via `pipeline.on_step`, `_reconcile_slurm_record` via every read, `cancel`, `_submit_slurm`, `execute_run`).
+- F3: `platform.py:572-573` `run_metrics` → `aggregate_runs()`.
+- F4: `_runtime.py:598/:716` payload + `platform.py:468` → `extract_outputs` → `_label_result_map`.
 
 ## Six final-tier questions
 
-1. No intent-cheating: F3 drives `aggregate_runs` itself; F4 drives `extract_outputs` on a REAL `Pipeline.run`, not a hand-made result list. Nothing self-certified — the harness measures.
-2/3. No new state files or markers; pairing reads existing work_dir facts.
+1. Intent-cheatable? No — F2 races two real subprocesses against the real store; F4 runs a real `Pipeline.run`; F1 fakes only `sbatch`/`subprocess.run` (the external boundary), everything else is product code. The land gate re-runs the tests itself.
+2/3. New file: `<run_id>.json.lock`, created by the first `update()` on that record, never needs clearing (flock dies with the holder; kernel-guaranteed — keeper docstring); it is `.lock`-suffixed so `RunStore.list()`'s `*.json` glob skips it. Written only during a lock acquisition, i.e. before the act it guards; a crash mid-section leaves a stale lock file but no held lock.
 4. No new outward text channels.
-5. Product callers above; each rule fires from them.
-6. No hostile-input parser; pairing is O(specs×rows) on in-memory lists.
+5. Callers above — nothing is test-only.
+6. No hostile-input parser; `update` bounds waiting with `_RECORD_LOCK_TIMEOUT_S=60` and raises `TimeoutError` on a wedged holder (fail closed, keeper policy). Two concurrent callers on a loaded machine serialise on the flock; critical section is one JSON read + callback + one atomic write.
 
-## Resume point for F1/F2 (next arm)
+## Not done / notes
 
-F1: at submit store `rec.metrics["geometry"] = str(path)` (RunRecord has no geometry field; metrics is the wire), `_submit_slurm` unchanged, `execute_run` passes `rec.metrics.get("geometry")` into `pipeline.run`. Test: `Runtime.submit_application(..., backend="slurm", geometry=g)` with the sbatch submission faked (pattern: `tests/test_a_cluster_run_is_asked_of_the_scheduler.py`), then run `execute_run` against the staged store and assert the fake step received the geometry. Red on base: step gets None.
-F2: add `RunStore.update(run_id, fn)` holding `self._lock` across get→mutate→save; route `Runtime._append_event` and `_reconcile_slurm_record`'s save through it. Test: two processes (`multiprocessing`, same store dir) hammering `_append_event` via the public path; every event survives (base loses some — scale to ~50 events, best of 3 repeats, no sub-ms timing).
+- End-merge of origin/main could not run: `git fetch` blocked by the action watcher (no cross-family judge in the cage) — integrator merges before landing. Start-merge was a no-op (branched at origin/main tip 20a09bf1f).
+- F4 pairing does not make reactively-inserted steps label-addressable (docstring in the finding said they resolve to None; that part is unchanged behaviour) — proposal filed for a `spec_label` stamp instead.
 
 ## Probes for the integrator
 
-- F3: workspace = run-store dir seeded with a RUNNING slurm record past grace (`slurm_job_id` set, `slurm_absent_since` = now−960 s); prompt "show me the run metrics"; expected on branch: `by_status.running == 0`, that run under `failed` (base: running 1). Probe name: `v5rs-f3-metrics-after-grace`.
-- F4: application whose pipeline has `add_reactive` inserting two steps before a labeled step carrying an OutputSpec; run via `Runtime.submit_application` (local backend); expected on branch: named output = the later step's value (base: the inserted step's value). Probe name: `v5rs-f4-output-after-reactive`.
+- `v5rs-f3-metrics-after-grace`: store dir seeded with a RUNNING slurm record past grace (`slurm_job_id` set, `slurm_absent_since` = now−960 s); prompt "show me the run metrics"; branch: `by_status.running == 0`, run under `failed` (base: running 1).
+- `v5rs-f1-slurm-geometry`: submit an application needing a geometry with `backend="slurm"` (fake sbatch); branch payload sees the geometry, base starts geometry-less.
+- `v5rs-f4-output-after-reactive`: application with `add_reactive` inserting two steps before a labeled step carrying an OutputSpec; branch: named output = the later step's value; base: the inserted step's value.
 
-## Test-config changes: none (no conftest/ini/pyproject touched). Root cause (verify note): F3 — the rollup read the raw store instead of the read path that reconciles; F4 — positional zip over two lists the pipeline does not keep the same length. Both found by reading the append sites in `pipeline.run` against the zip.
+## Test-config changes: none (no conftest/ini/pyproject touched). Root causes: F1 the slurm branch never carried the argument the local branch passed; F2 the lock guarded only the write of a whole-record rewrite; F3 the rollup read the raw store instead of the read path that reconciles; F4 positional zip over lists the pipeline does not keep the same length.
