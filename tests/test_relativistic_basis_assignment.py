@@ -153,38 +153,41 @@ def test_relativistic_x2c_also_skips_light_atoms():
 # ===========================================================================
 
 
-def test_is_relativistic_mode_helper_exists_and_is_shared():
-    """The helper lives in delfin.xyz_io and is reused by other per-atom
-    basis assignment paths (e.g. delfin.co2.CO2_Coordinator6) so the
-    relativistic-guard logic lives in exactly one place.
+def test_the_first_sphere_rule_reads_the_relativity_value_and_the_metals():
+    """utils.first_sphere_takes_the_metal_basis is the one rule every
+    per-atom basis writer asks (xyz_io, OCCUPIER, CO2 coordinator): no
+    first sphere when the job carries ZORA/X2C/DKH, which needs a 4d/5d/4f
+    metal under a relativistic relativity line.
     """
-    from delfin.xyz_io import is_relativistic_mode
-    assert callable(is_relativistic_mode)
+    from delfin.utils import first_sphere_takes_the_metal_basis
 
-    # Contract: a short list of inputs and the expected classification.
-    falsy = [{}, {"relativity": ""}, {"relativity": "none"}, {"relativity": "NO"},
-             {"relativity": "false"}, {"relativity": "0"}, {"relativity": "off"}]
-    truthy = [{"relativity": "ZORA"}, {"relativity": "X2C"},
-              {"relativity": "DKH"}, {"relativity": "dkh2"},
-              {"relativity": "zora"}]
-    for cfg in falsy:
-        assert is_relativistic_mode(cfg) is False, f"{cfg} should be non-relativistic"
-    for cfg in truthy:
-        assert is_relativistic_mode(cfg) is True, f"{cfg} should be relativistic"
+    # Contract: a short list of relativity values and the classification.
+    no_hamiltonian = [{}, {"relativity": ""}, {"relativity": "none"}, {"relativity": "NO"},
+                      {"relativity": "false"}, {"relativity": "0"}, {"relativity": "off"}]
+    hamiltonian = [{"relativity": "ZORA"}, {"relativity": "X2C"},
+                   {"relativity": "DKH"}, {"relativity": "dkh2"},
+                   {"relativity": "zora"}]
+    for cfg in no_hamiltonian:
+        assert first_sphere_takes_the_metal_basis(["Ru"], cfg) is True, cfg
+    for cfg in hamiltonian:
+        assert first_sphere_takes_the_metal_basis(["Ru"], cfg) is False, cfg
+        # a 3d metal is written without a Hamiltonian whatever relativity says
+        assert first_sphere_takes_the_metal_basis(["Fe"], cfg) is True, cfg
 
 
-def test_co2_coordinator_uses_shared_relativity_helper():
-    """The CO2 Coordinator's per-atom basis assignment must go through the
-    same is_relativistic_mode helper as xyz_io. This test fails if a future
-    edit copies the detection logic inline again."""
+@pytest.mark.parametrize("writer", [
+    ("co2", "CO2_Coordinator6.py"), ("xyz_io.py",), ("occupier.py",), ("tools", "occupier_opi.py"),
+])
+def test_co2_coordinator_uses_shared_relativity_helper(writer):
+    """Every per-atom basis writer asks the same first-sphere rule,
+    utils.first_sphere_takes_the_metal_basis (the SARC/light-atom safety
+    rule: no sphere when the job carries ZORA/X2C/DKH). This test fails if
+    a future edit copies the detection logic inline again."""
     from pathlib import Path
 
-    co2_src = (
-        Path(__file__).resolve().parents[1]
-        / "delfin" / "co2" / "CO2_Coordinator6.py"
-    ).read_text()
-    assert "is_relativistic_mode" in co2_src, (
-        "CO2_Coordinator6 must use delfin.xyz_io.is_relativistic_mode "
+    src = Path(__file__).resolve().parents[1].joinpath("delfin", *writer).read_text()
+    assert "first_sphere_takes_the_metal_basis" in src, (
+        f"{'/'.join(writer)} must use delfin.utils.first_sphere_takes_the_metal_basis "
         "instead of inlining its own relativity detection — keeps the "
         "SARC/light-atom safety rule in one place."
     )

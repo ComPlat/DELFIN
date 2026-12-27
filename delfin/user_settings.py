@@ -524,14 +524,25 @@ def normalize_mlp_runtime(value):
 def carry_runtime_sections(previous_runtime, new_runtime):
     """``new_runtime`` plus the sections a widget payload does not hold.
 
-    The dashboard rebuilds ``runtime`` from its widgets; ``runtime.mlp`` has
-    no widget there, so without this a dashboard save dropped it.
+    The dashboard rebuilds ``runtime`` from its widgets (or, for the cluster
+    set-up, from what it detected). ``runtime.mlp`` and the SLURM partition
+    lists have no widget there, so without this every such write dropped
+    them or reset them to empty. A key the new payload does hold wins.
     """
     merged = dict(new_runtime or {})
     previous = previous_runtime if isinstance(previous_runtime, dict) else {}
     if "mlp" in previous and "mlp" not in merged:
         merged["mlp"] = previous["mlp"]
+    old_slurm = previous.get("slurm") if isinstance(previous.get("slurm"), dict) else {}
+    carried = {key: old_slurm[key] for key in _SLURM_KEYS_WITHOUT_WIDGET
+               if key in old_slurm and key not in (merged.get("slurm") or {})}
+    if carried:
+        merged["slurm"] = {**(merged.get("slurm") or {}), **carried}
     return merged
+
+
+#: runtime.slurm keys no writer of the dashboard holds a widget for.
+_SLURM_KEYS_WITHOUT_WIDGET = ("partitions", "gpu_partitions")
 
 
 def get_settings_path(base_path=None):

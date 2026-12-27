@@ -915,6 +915,11 @@ def sbatch_options(script_text: str, argv: list) -> dict:
             key, val = w, None
             if "=" in w and w.startswith("--"):
                 key, val = w.split("=", 1)
+            elif w[:2] in _SBATCH_VALUED and len(w) > 2 and w[1] != "-":
+                # getopt's attached short form, which sbatch accepts:
+                # `-t72:00` is `--time=72:00`, `-N4` is `--nodes=4`.
+                # Dropped, it left the wall time and node count unchecked.
+                key, val = w[:2], w[2:]
             if val is None and key in _SBATCH_VALUED and i + 1 < len(words):
                 val = words[i + 1]
                 i += 1

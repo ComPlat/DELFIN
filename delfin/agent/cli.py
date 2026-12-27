@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import datetime
 import json
 import os
 import sys
@@ -3159,8 +3158,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-
-
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
     """``oracle.measure`` under a wall-time ceiling.
 
@@ -3357,7 +3354,7 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     since_s = report_costs.RECENT_WINDOW_S
     raw = getattr(args, "since", "") or ""
     if raw:
-        parsed = _parse_since(raw)
+        parsed = report_costs.parse_since(raw)
         if parsed is None:
             print(f"usage: --since {raw!r} is not a date "
                   f"(expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)",
@@ -3404,26 +3401,6 @@ def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
         return 0
     print(_sb.format_table(data))
     return 0
-
-
-def _parse_since(raw: str) -> float | None:
-    """Seconds-since-epoch window for a ``--since`` value, or None.
-
-    A bare date means midnight local time; a stamp with a time is taken as
-    given. None is "not a date", never "0 seconds" -- a typo must not
-    silently report the last instant of history as if it were the window.
-    """
-    text = (raw or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
-                "%Y-%m-%d"):
-        try:
-            when = datetime.datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        return max(0.0, time.time() - when.timestamp())
-    return None
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -6537,6 +6514,9 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
+    from .cli_bench_lh import configure_parser as _lh_configure
+    _lh_configure(bench_sub)
+
     bench_ab = bench_sub.add_parser(
         "ab",
         help=("A before/after measurement with its own error bar: run the same "
@@ -6659,7 +6639,6 @@ def build_parser() -> argparse.ArgumentParser:
     from . import bench_arms as _barm2
     _barm2.install_arms_verb(bench_sub)
     bench.set_defaults(func=cmd_bench, bench_action="run")
-
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -6879,6 +6858,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="scoreboard_json",
         help="Print the report as JSON instead of a table")
     sb_p.set_defaults(func=_run_scoreboard_subcommand)
+
+    # compaction — read-only report on what survives a compaction, the
+    # context budget it ran against, and the turns a full context ended.
+    from .compaction_report import configure_parser as _compaction_configure
+    _compaction_configure(sub)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(

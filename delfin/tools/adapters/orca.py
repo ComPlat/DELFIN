@@ -37,6 +37,7 @@ from delfin.tools._base import StepAdapter
 from delfin.tools._types import StepResult, StepStatus
 from delfin.tools._registry import register
 from delfin.tools._spec import DataKeySpec, ParamSpec
+from delfin.utils import def2_ecp_tag_for_keywords
 from delfin.tools.adapters.xtb import _mpi_note, _read_xyz_coords
 
 logger = get_logger(__name__)
@@ -195,6 +196,11 @@ def _build_full_orca_input(
         basis_lines = []
         for element, bs in metal_basis.items():
             basis_lines.append(f'  NewGTO {element} "{bs}" end')
+            # NewGTO loads no ECP; under a main basis that brings none
+            # (6-31G*, pcseg-1) a def2 basis on Rb-Rn gets its def2-ECP
+            # (utils.def2_ecp_tag_for_keywords), under def2 nothing changes.
+            if def2_ecp_tag_for_keywords(element, bs, bang_line.lstrip("!")):
+                basis_lines.append(f'  NewECP {element} "def2-ECP" end')
         parts.append("%basis\n" + "\n".join(basis_lines) + "\nend\n")
 
     # --- %freq ---
