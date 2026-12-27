@@ -44,6 +44,7 @@ from delfin.runtime_setup import (
     stage_packaged_mlp_tools,
 )
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
+from delfin.agent import provider_table
 from delfin.dashboard import tool_health
 from delfin.dashboard.widget_lifecycle import replace_children
 from delfin.dashboard.settings_sections import optional_section as _optional_section
@@ -60,6 +61,13 @@ from delfin.user_settings import (
     normalize_ssh_transfer_settings,
     save_settings,
 )
+
+
+def _on_off(block: str) -> str:
+    """ON or OFF: the shipped default of ``agent.<block>.enabled``. Read,
+    not written down: the help text said OFF while both defaults were on."""
+    from delfin.user_settings import DEFAULT_SETTINGS
+    return 'ON' if DEFAULT_SETTINGS['agent'][block].get('enabled') else 'OFF'
 
 
 def _subagent_caps_now() -> str:
@@ -295,11 +303,6 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         button_style='success',
         layout=widgets.Layout(width='150px', height='28px'),
     )
-    verify_bwunicluster_btn = widgets.Button(
-        description='Verify install',
-        button_style='info',
-        layout=widgets.Layout(width='155px', height='28px'),
-    )
     full_install_bwunicluster_btn = widgets.Button(
         description='Full install',
         button_style='warning',
@@ -516,19 +519,28 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     )
     jobmon_save_status = widgets.HTML(value='')
 
+    def _jobmon_payload(agent_payload):
+        """The stored job_monitor block with this block's controls applied.
+
+        Merged, not replaced: ``backend`` has no control here and is read by
+        the monitor (agent/job_monitor.py), so a save must not reset it.
+        """
+        block = dict(agent_payload.get('job_monitor') or {})
+        block.update({
+            'enabled': bool(jobmon_enabled_toggle.value),
+            'interval_s': int(jobmon_interval_input.value or 600),
+            'auto_diagnose': bool(jobmon_diag_toggle.value),
+            'webhook_url': str(jobmon_webhook_input.value or '').strip(),
+            'provider': str(jobmon_provider_input.value or ''),
+            'model': str(jobmon_model_input.value or '').strip(),
+        })
+        return block
+
     def _on_jobmon_save(_btn):
         try:
             payload = load_settings()
             payload.setdefault('agent', {})
-            payload['agent']['job_monitor'] = {
-                'enabled': bool(jobmon_enabled_toggle.value),
-                'interval_s': int(jobmon_interval_input.value or 600),
-                'auto_diagnose': bool(jobmon_diag_toggle.value),
-                'webhook_url': str(jobmon_webhook_input.value or '').strip(),
-                'provider': str(jobmon_provider_input.value or ''),
-                'model': str(jobmon_model_input.value or '').strip(),
-                'backend': '',
-            }
+            payload['agent']['job_monitor'] = _jobmon_payload(payload['agent'])
             save_settings(payload, settings_path)
             jobmon_save_status.value = (
                 '<span style="color:#2e7d32; font-size:11px;">saved ✓</span>')
@@ -716,56 +728,56 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     )
     agentopt_save_status = widgets.HTML(value='')
 
+    def _put_agent_extras(agent):
+        """Write the agent-extras controls into ``agent`` (one dict, merged).
+
+        Save Settings and Save agent extras both call this, so the two
+        buttons store the same keys. Merged, not replaced: keys set by hand
+        in the settings file (e.g. thresholds) survive a save.
+        """
+        def merged(key, values):
+            block = dict(agent.get(key) or {})
+            block.update(values)
+            agent[key] = block
+
+        merged('auto_memory', {
+            'enabled': bool(automem_enabled_toggle.value),
+            'model': str(automem_model_input.value or '').strip(),
+            'max_facts': int(automem_maxfacts_input.value or 5),
+        })
+        merged('eval_loop', {
+            'enabled': bool(evalloop_enabled_toggle.value),
+            'window': int(evalloop_window_input.value or 200),
+        })
+        merged('classifier', {
+            'enabled': bool(classifier_enabled_toggle.value),
+            'scope': ('all' if classifier_broad_toggle.value
+                      else 'unattended'),
+            'model': str(classifier_model_input.value or '').strip(),
+            # Free-text user rules: the classifier can only ADD friction
+            # (an "always allow" rule never lifts a rule refusal). One
+            # statement per line; blank lines ignored.
+            'user_rules': [
+                ln.strip() for ln in
+                str(classifier_rules_input.value or '').splitlines()
+                if ln.strip()],
+        })
+        merged('subagents', {
+            'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
+            'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
+            'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
+        })
+        # -1 writes None, so a save made for one of the other fields
+        # cannot silently pin a number the user never chose.
+        _rounds_val = int(max_tool_rounds_input.value)
+        agent['max_tool_rounds'] = None if _rounds_val < 0 else _rounds_val
+        agent['max_action_rounds'] = int(max_action_rounds_input.value)
+        agent['memory_key'] = str(memory_key_input.value or 'path')
+
     def _on_agentopt_save(_btn):
         try:
             payload = load_settings()
-            payload.setdefault('agent', {})
-            # Merge instead of replace so non-UI keys (e.g. thresholds)
-            # configured by hand in the settings file survive a save.
-            automem = dict(payload['agent'].get('auto_memory') or {})
-            automem.update({
-                'enabled': bool(automem_enabled_toggle.value),
-                'model': str(automem_model_input.value or '').strip(),
-                'max_facts': int(automem_maxfacts_input.value or 5),
-            })
-            payload['agent']['auto_memory'] = automem
-            evalloop = dict(payload['agent'].get('eval_loop') or {})
-            evalloop.update({
-                'enabled': bool(evalloop_enabled_toggle.value),
-                'window': int(evalloop_window_input.value or 200),
-            })
-            payload['agent']['eval_loop'] = evalloop
-            classifier = dict(payload['agent'].get('classifier') or {})
-            classifier.update({
-                'enabled': bool(classifier_enabled_toggle.value),
-                'scope': ('all' if classifier_broad_toggle.value
-                          else 'unattended'),
-                'model': str(classifier_model_input.value or '').strip(),
-                # Free-text user rules: the classifier can only ADD friction
-                # (an "always allow" rule never lifts a rule refusal). One
-                # statement per line; blank lines ignored.
-                'user_rules': [
-                    ln.strip() for ln in
-                    str(classifier_rules_input.value or '').splitlines()
-                    if ln.strip()],
-            })
-            payload['agent']['classifier'] = classifier
-            subs = dict(payload['agent'].get('subagents') or {})
-            subs.update({
-                'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
-                'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
-                'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
-            })
-            payload['agent']['subagents'] = subs
-            # -1 writes None, so a save made for one of the other fields on
-            # this button cannot silently pin a number the user never chose.
-            _rounds_val = int(max_tool_rounds_input.value)
-            payload['agent']['max_tool_rounds'] = (
-                None if _rounds_val < 0 else _rounds_val)
-            payload['agent']['max_action_rounds'] = int(
-                max_action_rounds_input.value)
-            payload['agent']['memory_key'] = str(
-                memory_key_input.value or 'path')
+            _put_agent_extras(payload.setdefault('agent', {}))
             save_settings(payload, settings_path)
             agentopt_save_status.value = (
                 '<span style="color:#2e7d32; font-size:11px;">saved ✓</span>')
@@ -1076,6 +1088,22 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             return f'{base_label} [{source}, configured]'
         return f'{base_label} [{source}]'
 
+    #: Dropdowns being refilled from their path field. Replacing the options
+    #: moves the selection; without this guard that move was written back
+    #: into the field the user is typing in, which refilled the dropdown
+    #: mid-refill and left it without the typed path (TraitError).
+    _refilling = set()
+
+    def _fill_detected_dropdown(dropdown, options, current_value):
+        _refilling.add(id(dropdown))
+        try:
+            dropdown.options = options
+            allowed_values = {value for _label, value in options}
+            dropdown.value = current_value if current_value in allowed_values else ''
+        finally:
+            _refilling.discard(id(dropdown))
+        dropdown.disabled = len(options) <= 1
+
     def _refresh_orca_dropdown(selected_value=None):
         current_value = str(selected_value if selected_value is not None else global_orca_input.value or '').strip()
         options = [('Auto-detect / PATH', '')]
@@ -1088,10 +1116,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         if current_value and all(current_value != value for _label, value in options):
             options.append((_format_orca_option_label(current_value, configured=True), current_value))
 
-        detected_orca_dropdown.options = options
-        allowed_values = {value for _label, value in options}
-        detected_orca_dropdown.value = current_value if current_value in allowed_values else ''
-        detected_orca_dropdown.disabled = len(options) <= 1
+        _fill_detected_dropdown(detected_orca_dropdown, options, current_value)
 
     def _tool_source_label(source: str, path_value: str) -> str:
         if _module_name_from_source(source):
@@ -1139,11 +1164,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 current_value,
             ))
 
-        dropdown = tool_detected_dropdowns[tool_name]
-        dropdown.options = options
-        allowed_values = {value for _label, value in options}
-        dropdown.value = current_value if current_value in allowed_values else ''
-        dropdown.disabled = len(options) <= 1
+        _fill_detected_dropdown(tool_detected_dropdowns[tool_name], options, current_value)
 
     def _fallback_submit_templates_dir():
         current = getattr(ctx, 'submit_templates_dir', None)
@@ -1749,11 +1770,23 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         except (TypeError, ValueError):
             value = 0.90
         value = max(0.50, min(0.99, value))
+        _headroom_saved['value'] = value
         slurm_mem_headroom_input.value = value
+        _show_headroom()
+
+    _headroom_saved = {'value': 0.90}
+
+    def _show_headroom(_change=None):
+        """The saved value, and the slider's while it differs (unsaved)."""
+        saved, shown = _headroom_saved['value'], slurm_mem_headroom_input.value
+        pending = ('' if abs(shown - saved) < 1e-9 else
+                   f' Unsaved: <b>{shown:.0%}</b>, applied by Save Settings.')
         slurm_mem_headroom_status.value = (
             f'<span style="color:#455a64;">Active: '
-            f'<b>{value:.0%}</b> of SLURM_MEM_PER_NODE.</span>'
+            f'<b>{saved:.0%}</b> of SLURM_MEM_PER_NODE.{pending}</span>'
         )
+
+    slurm_mem_headroom_input.observe(_show_headroom, names='value')
 
     def _available_tab_specs():
         return list(getattr(ctx, 'tab_specs', []) or [])
@@ -2066,25 +2099,45 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         return settings_payload
 
     _long_running_buttons = [
-        install_qm_tools_btn, update_qm_tools_btn,
+        prepare_qm_tools_btn, install_qm_tools_btn, update_qm_tools_btn,
+        install_xtb_btn, install_crest_btn, install_dftbplus_btn,
+        install_stda_btn, install_std2_btn, install_mopac_btn,
+        install_gxtb_btn, install_micromamba_btn,
         install_csp_tools_btn, update_csp_tools_btn,
         install_mlp_tools_btn, update_mlp_tools_btn,
         install_analysis_tools_btn, update_analysis_tools_btn,
         pip_install_btn, rebuild_venv_btn,
-        setup_bwunicluster_btn, verify_bwunicluster_btn,
-        full_install_bwunicluster_btn,
+        setup_bwunicluster_btn, full_install_bwunicluster_btn,
     ]
+    _install_busy = {'running': False}
 
     def _with_buttons_disabled(func):
-        """Wrapper that disables long-running buttons during execution."""
+        """Run a long action on a thread, one at a time.
+
+        An installer runs for minutes; on the kernel thread it froze every
+        tab. While one runs, the other install buttons are disabled, and a
+        press that still arrives (a per-row button) is refused, not queued.
+        """
         def wrapper(button):
+            if _install_busy['running']:
+                _set_status('Another installation is still running; start '
+                            'this one when it has finished.', color='#ef6c00')
+                return
+            _install_busy['running'] = True
             for btn in _long_running_buttons:
                 btn.disabled = True
-            try:
-                func(button)
-            finally:
-                for btn in _long_running_buttons:
-                    btn.disabled = False
+
+            def work():
+                try:
+                    func(button)
+                except Exception:                       # noqa: BLE001
+                    logging.exception('settings action failed')
+                finally:
+                    _install_busy['running'] = False
+                    for btn in _long_running_buttons:
+                        btn.disabled = False
+
+            threading.Thread(target=work, daemon=True).start()
         return wrapper
 
     def _mark_dirty(change=None):
@@ -2098,6 +2151,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
 
     def _on_reload(button):
         _load_settings_to_widgets(set_status=True)
+        _load_agent_settings()
+        _load_role_model_settings()
+        _load_ros_settings()
         save_btn.disabled = True
 
     def _on_validate_runtime(button):
@@ -2160,7 +2216,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             )
 
     def _on_select_detected_orca(change):
-        if change.get('name') != 'value':
+        if change.get('name') != 'value' or id(detected_orca_dropdown) in _refilling:
             return
         selected = str(change.get('new') or '')
         global_orca_input.value = selected
@@ -2925,8 +2981,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='80px', height='24px'),
                         tooltip=f'conda update {conda_cmd}',
                     )
-                    btn.on_click(lambda b, spec=conda_cmd, lbl=name, fn=refresh_fn, ch=conda_channel:
-                                 _conda_update_tool(spec, lbl, fn, channel=ch))
+                    btn.on_click(_with_buttons_disabled(lambda b, spec=conda_cmd, lbl=name, fn=refresh_fn, ch=conda_channel:
+                                 _conda_update_tool(spec, lbl, fn, channel=ch)))
                 else:
                     btn = widgets.Button(
                         description='Update',
@@ -2934,8 +2990,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='80px', height='24px'),
                         tooltip=f'pip install --upgrade {pkg_key}',
                     )
-                    btn.on_click(lambda b, pkg=pip_pkg_name or install_cmd, lbl=name, fn=refresh_fn:
-                                 _pip_update_tool(pkg, lbl, fn))
+                    btn.on_click(_with_buttons_disabled(lambda b, pkg=pip_pkg_name or install_cmd, lbl=name, fn=refresh_fn:
+                                 _pip_update_tool(pkg, lbl, fn)))
                 return widgets.HBox(
                     [label, btn],
                     layout=widgets.Layout(width='100%', margin='1px 0', align_items='center'),
@@ -2980,8 +3036,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='80px', height='24px'),
                         tooltip=f'{conda_exe_name} install {conda_cmd}',
                     )
-                    btn.on_click(lambda b, spec=conda_cmd, lbl=name, fn=refresh_fn, ch=conda_channel:
-                                 _conda_install_tool(spec, lbl, fn, channel=ch))
+                    btn.on_click(_with_buttons_disabled(lambda b, spec=conda_cmd, lbl=name, fn=refresh_fn, ch=conda_channel:
+                                 _conda_install_tool(spec, lbl, fn, channel=ch)))
                 else:
                     btn = widgets.Button(
                         description='Install',
@@ -2989,8 +3045,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='80px', height='24px'),
                         tooltip=f'pip install {install_cmd}',
                     )
-                    btn.on_click(lambda b, cmd=install_cmd, lbl=name, fn=refresh_fn:
-                                 _pip_install_tool(cmd, lbl, fn))
+                    btn.on_click(_with_buttons_disabled(lambda b, cmd=install_cmd, lbl=name, fn=refresh_fn:
+                                 _pip_install_tool(cmd, lbl, fn)))
                 return widgets.HBox(
                     [label, btn],
                     layout=widgets.Layout(width='100%', margin='1px 0', align_items='center'),
@@ -3205,13 +3261,15 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             prepared['runtime'] = prepared_runtime
 
             settings_payload = load_settings()
-            paths_payload = {}
+            # Merge: the cluster sets two folders; the others stay as saved.
+            paths_payload = dict(settings_payload.get("paths") or {})
             if calc_override or prepared["paths"].get("calculations_dir"):
                 paths_payload["calculations_dir"] = str(prepared["paths"]["calculations_dir"])
             if archive_override or prepared["paths"].get("archive_dir"):
                 paths_payload["archive_dir"] = str(prepared["paths"]["archive_dir"])
             settings_payload["paths"] = paths_payload
-            settings_payload["runtime"] = prepared["runtime"]
+            settings_payload["runtime"] = carry_runtime_sections(
+                settings_payload.get("runtime"), prepared["runtime"])
             settings_payload = save_settings(settings_payload, settings_path)
 
             _apply_workspace_paths(Path(prepared["paths"]["calculations_dir"]), Path(prepared["paths"]["archive_dir"]))
@@ -3260,59 +3318,6 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         except Exception as exc:
             _set_status(
                 f'Cluster setup failed: {html.escape(str(exc))}',
-                color='#d32f2f',
-            )
-
-    def _on_verify_bwunicluster(button):
-        try:
-            _calc_override, _archive_override, effective_calc_dir, effective_archive_dir = _effective_paths_from_widgets()
-            runtime_payload = _runtime_payload_from_widgets()
-            checks = collect_bwunicluster_verification(
-                repo_dir=getattr(ctx, 'repo_dir', None),
-                orca_base=runtime_payload.get('slurm', {}).get('orca_base')
-                or runtime_payload.get('orca_base', ''),
-                calc_dir=effective_calc_dir,
-                archive_dir=effective_archive_dir,
-            )
-            rows = []
-            missing = 0
-            for item in checks:
-                status = item.get("status", "missing")
-                if status not in ("ok", "module"):
-                    missing += 1
-                if status == "ok":
-                    status_color, status_label = "#2e7d32", "OK"
-                elif status == "module":
-                    status_color, status_label = "#e65100", "Module"
-                else:
-                    status_color, status_label = "#d32f2f", "Missing"
-                rows.append(
-                    "<tr>"
-                    f"<td style='padding:4px 8px;'><code>{html.escape(str(item.get('name', '')))}</code></td>"
-                    f"<td style='padding:4px 8px; color:{status_color}; font-weight:600;'>{status_label}</td>"
-                    f"<td style='padding:4px 8px;'><code>{html.escape(str(item.get('detail', '')))}</code></td>"
-                    "</tr>"
-                )
-            qm_tools_log.value = (
-                "=== Installation verification ===\n"
-                + "\n".join(
-                    f"{item['name']}: {item['status']} - {item['detail']}"
-                    for item in checks
-                )
-            )
-            if missing:
-                _set_status(
-                    f'Verify install found {missing} missing item(s). Review the log below. This check does not modify your system.',
-                    color='#ef6c00',
-                )
-            else:
-                _set_status(
-                    'Verify install passed. No missing items were detected. This check did not modify your system.',
-                    color='#2e7d32',
-                )
-        except Exception as exc:
-            _set_status(
-                f'Verify install failed: {html.escape(str(exc))}',
                 color='#d32f2f',
             )
 
@@ -3412,7 +3417,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             if office_override:
                 paths_payload['office_dir'] = office_override
             settings_payload['paths'] = paths_payload
-            settings_payload['runtime'] = runtime_payload
+            settings_payload['runtime'] = carry_runtime_sections(
+                settings_payload.get('runtime'), runtime_payload)
             # Bug-report archive dir (agent section — preserve other agent
             # keys loaded above; only update this one).
             _bug_archive = normalize_local_directory_setting(
@@ -3423,41 +3429,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             settings_payload['agent']['bug_upload'] = (
                 bug_upload_input.value or 'ask')
             # Job monitoring (opt-in; costs tokens only when auto_diagnose).
-            settings_payload['agent']['job_monitor'] = {
-                'enabled': bool(jobmon_enabled_toggle.value),
-                'interval_s': int(jobmon_interval_input.value or 600),
-                'auto_diagnose': bool(jobmon_diag_toggle.value),
-                'webhook_url': str(jobmon_webhook_input.value or '').strip(),
-                'provider': str(jobmon_provider_input.value or ''),
-                'model': str(jobmon_model_input.value or '').strip(),
-                'backend': '',
-            }
-            # Agent extras (auto-memory + eval loop) — merge so non-UI
-            # keys configured by hand in the settings file survive.
-            _automem = dict(settings_payload['agent'].get('auto_memory') or {})
-            _automem.update({
-                'enabled': bool(automem_enabled_toggle.value),
-                'model': str(automem_model_input.value or '').strip(),
-                'max_facts': int(automem_maxfacts_input.value or 5),
-            })
-            settings_payload['agent']['auto_memory'] = _automem
-            _evalloop = dict(settings_payload['agent'].get('eval_loop') or {})
-            _evalloop.update({
-                'enabled': bool(evalloop_enabled_toggle.value),
-                'window': int(evalloop_window_input.value or 200),
-            })
-            settings_payload['agent']['eval_loop'] = _evalloop
-            _subs = dict(settings_payload['agent'].get('subagents') or {})
-            _subs.update({
-                'max_wall_s': int(subagent_wall_input.value or _SA_WALL),
-                'max_tool_calls': int(subagent_calls_input.value or _SA_CALLS),
-                'max_output_tokens': int(subagent_tokens_input.value or _SA_TOKENS),
-            })
-            settings_payload['agent']['subagents'] = _subs
-            settings_payload['agent']['memory_key'] = str(
-                memory_key_input.value or 'path')
-            settings_payload['agent']['max_action_rounds'] = int(
-                max_action_rounds_input.value)
+            settings_payload['agent']['job_monitor'] = _jobmon_payload(
+                settings_payload['agent'])
+            _put_agent_extras(settings_payload['agent'])
             settings_payload.setdefault('features', {})
             settings_payload['features']['remote_archive_enabled'] = bool(remote_archive_toggle.value)
             settings_payload.setdefault('scheduling', {})
@@ -3496,6 +3470,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         _set_path_widgets(settings_payload)
         _set_runtime_widgets(settings_payload)
         _set_remote_archive_widget(settings_payload)
+        _set_scheduling_widgets(settings_payload)
         _set_tab_preferences(settings_payload)
         _set_viewer_widgets(settings_payload)
         _render_runtime_summary(
@@ -3547,6 +3522,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         csp_tools_root_input, mlp_tools_root_input,
         *[tool_binary_inputs[name] for name in _selectable_tool_names],
         local_orca_input, local_max_cores_input, local_max_ram_input,
+        local_oversubscribe_toggle, local_oversubscribe_factor_input,
+        local_live_load_toggle, local_live_cpu_target_input,
+        local_live_min_ram_input, slurm_mem_headroom_input,
         slurm_orca_input, slurm_templates_input, slurm_profile_input,
         host_hidden, host_visible, user_hidden, user_visible,
         path_hidden, path_visible, port_input,
@@ -3563,6 +3541,10 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         jobmon_webhook_input, jobmon_provider_input, jobmon_model_input,
         automem_enabled_toggle, automem_model_input, automem_maxfacts_input,
         evalloop_enabled_toggle, evalloop_window_input,
+        classifier_enabled_toggle, classifier_broad_toggle,
+        classifier_model_input, classifier_rules_input, max_tool_rounds_input,
+        subagent_wall_input, subagent_calls_input, subagent_tokens_input,
+        max_action_rounds_input, memory_key_input,
     ]
     for _w in _settings_widgets_to_watch:
         _w.observe(_mark_dirty, names='value')
@@ -3572,7 +3554,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     validate_runtime_btn.on_click(_on_validate_runtime)
     scan_orca_btn.on_click(_on_scan_orca)
     detect_local_resources_btn.on_click(_on_detect_local_resources)
-    prepare_qm_tools_btn.on_click(_on_prepare_qm_tools)
+    prepare_qm_tools_btn.on_click(_with_buttons_disabled(_on_prepare_qm_tools))
     install_qm_tools_btn.on_click(_with_buttons_disabled(_on_install_qm_tools))
     update_qm_tools_btn.on_click(_with_buttons_disabled(_on_update_qm_tools))
     install_xtb_btn.on_click(_with_buttons_disabled(_make_single_qm_tool_handler('xtb')))
@@ -3599,7 +3581,6 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     refresh_mlp_status_btn.on_click(_refresh_mlp_status)
     refresh_ai_status_btn.on_click(_refresh_ai_status)
     setup_bwunicluster_btn.on_click(_with_buttons_disabled(_on_setup_bwunicluster))
-    verify_bwunicluster_btn.on_click(_with_buttons_disabled(_on_verify_bwunicluster))
     full_install_bwunicluster_btn.on_click(_with_buttons_disabled(_on_full_install_bwunicluster))
 
     def _run_global_tools_action(action):
@@ -3666,7 +3647,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     for _tool_name in _selectable_tool_names:
         tool_detected_dropdowns[_tool_name].observe(
             lambda change, tool_name=_tool_name: (
-                None if change.get('name') != 'value' else tool_binary_inputs[tool_name].set_trait('value', str(change.get('new') or ''))
+                None if change.get('name') != 'value' or id(change['owner']) in _refilling
+                else tool_binary_inputs[tool_name].set_trait('value', str(change.get('new') or ''))
             ),
             names='value',
         )
@@ -3893,7 +3875,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             ),
             widgets.HTML(
                 '<div style="color:#78909c; font-size:11px; margin:2px 0 0 0;">'
-                '<b>Default: OFF.</b> <b>Auto-memory</b> runs one small LLM '
+                '<b>Defaults: auto-memory ' + _on_off('auto_memory')
+                + ', eval loop ' + _on_off('eval_loop') + '.</b> '
+                '<b>Auto-memory</b> runs one small LLM '
                 'call when you switch/close a session and distills durable '
                 'facts (preferences, project constraints, failure fixes) '
                 'into the agent memory store — <code>/memorize</code> in the '
@@ -4079,12 +4063,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             widgets.HBox(
                 [
                     setup_bwunicluster_btn,
-                    verify_bwunicluster_btn,
                     full_install_bwunicluster_btn,
                     widgets.HTML(
                         '<span style="color:#616161;">'
                         '<b>Setup</b> prepares an existing DELFIN install for this cluster. '
-                        '<b>Verify</b> is read-only. '
+                        'What is missing on the cluster is listed by '
+                        '<b>Diagnosis &amp; API key &gt; Run diagnosis</b>. '
                         '<b>Full install</b> runs the packaged installer.'
                         '</span>'
                     ),
@@ -4499,17 +4483,10 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         layout=widgets.Layout(width='560px'),
         style={'description_width': '80px'},
     )
-    agent_model_input = widgets.Dropdown(
-        options=[
-            ('Sonnet (recommended)', 'sonnet'),
-            ('Haiku (fast/cheap)', 'haiku'),
-            ('Opus (powerful)', 'opus'),
-        ],
-        value='sonnet',
-        description='Model:',
-        layout=widgets.Layout(width='400px'),
-        style={'description_width': '80px'},
-    )
+    # The model is chosen in the Agent tab, with its live list for every
+    # provider. A second picker here offered three Anthropic names and, for
+    # anyone on another provider, saved one of them over that choice.
+    agent_model_line = widgets.HTML(value='')
     agent_status_html = widgets.HTML(value='')
     agent_cli_status = widgets.HTML(
         value=(
@@ -4522,36 +4499,28 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     def _load_agent_settings():
         try:
             s = load_settings().get('agent', {}) or {}
-            backend = s.get('backend', '')
-            if backend:
-                try:
-                    agent_backend_input.value = backend
-                except Exception:
-                    pass
-            model = s.get('model', '')
-            if model:
-                try:
-                    agent_model_input.value = model
-                except Exception:
-                    pass
         except Exception:
-            pass
-
-    def _save_agent_settings(_=None):
-        try:
-            payload = load_settings()
-            payload.setdefault('agent', {})
-            payload['agent']['backend'] = agent_backend_input.value
-            payload['agent']['model'] = agent_model_input.value
-            save_settings(payload, settings_path)
-            agent_status_html.value = (
-                '<span style="color:#2e7d32;">&#x2714; Agent settings saved. '
-                'Click "New Cycle" in the Agent tab to apply.</span>'
-            )
-        except Exception as exc:
-            agent_status_html.value = (
-                f'<span style="color:#d32f2f;">Error: {html.escape(str(exc))}</span>'
-            )
+            s = {}
+        backend = s.get('backend', '')
+        if backend:
+            try:
+                agent_backend_input.value = backend
+            except Exception:
+                pass
+        provider = str(s.get('provider') or '')
+        names = {v: label for label, v in jobmon_provider_input.options if v}
+        agent_model_line.value = (
+            '<span style="color:#455a64;">Active: <b>'
+            + html.escape(names.get(provider, provider or 'agent default'))
+            + '</b> &middot; <code>' + html.escape(str(s.get('model') or 'default'))
+            + '</code> &mdash; change it in the <b>Agent</b> tab.</span>')
+        roles_act = (not provider or provider_table.canonical(provider)
+                     in provider_table.ids_with('role_models'))
+        role_models_note.value = (
+            '' if roles_act else
+            '<span style="color:#ef6c00;font-size:12px;">Inactive now: the '
+            'provider is ' + html.escape(names.get(provider, provider))
+            + ', so the Agent tab model is used for every role.</span>')
 
     agent_save_btn = widgets.Button(
         description='Save Agent Settings',
@@ -4588,16 +4557,11 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         ('Test Agent', 'test_agent'),
         ('Solo Agent', 'solo_agent'),
     ]
-    _ROLE_DEFAULTS = {
-        'dashboard_agent': 'haiku',
-        'session_manager': 'sonnet',
-        'critic_agent': 'haiku',
-        'runtime_agent': 'haiku',
-        'reviewer_agent': 'haiku',
-        'builder_agent': 'auto',
-        'test_agent': 'sonnet',
-        'solo_agent': 'auto',
-    }
+    # The defaults the engine applies, read from it (they had drifted).
+    try:
+        from delfin.agent.engine import _ROLE_MODEL_MAP as _ROLE_DEFAULTS
+    except Exception:
+        _ROLE_DEFAULTS = {}
 
     role_model_dropdowns: dict[str, widgets.Dropdown] = {}
     role_model_rows = []
@@ -4612,6 +4576,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             value=f'<span style="min-width:130px;display:inline-block;">{_display_name}</span>',
         )
         _default_hint = _ROLE_DEFAULTS.get(_role_id, 'auto')
+        if _default_hint == 'auto':
+            _default_hint = 'the Agent tab model'
         _hint = widgets.HTML(
             value=f'<span style="color:#9e9e9e;font-size:11px;">default: {_default_hint}</span>',
         )
@@ -4621,14 +4587,17 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
 
     role_models_header = widgets.HTML(
         value=(
-            '<b style="font-size:13px;">Per-Role Model Overrides</b><br>'
+            '<b style="font-size:13px;">Per-Role Model Overrides '
+            '(Anthropic only)</b><br>'
             '<span style="color:#757575;font-size:12px;">'
+            'Used only while the Agent tab provider is Anthropic. '
             '"Auto" uses the engine default for each role. '
             'Override to control cost vs quality per agent.</span>'
         ),
     )
+    role_models_note = widgets.HTML(value='')
     role_models_box = widgets.VBox(
-        [role_models_header] + role_model_rows,
+        [role_models_header, role_models_note] + role_model_rows,
         layout=widgets.Layout(
             padding='8px',
             gap='4px',
@@ -4654,15 +4623,11 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         """Collect role_models dict from dropdowns."""
         return {rid: dd.value for rid, dd in role_model_dropdowns.items()}
 
-    # Patch save to include role_models
-    _orig_save_agent = _save_agent_settings
-
     def _save_agent_settings_with_roles(_=None):
         try:
             payload = load_settings()
             payload.setdefault('agent', {})
             payload['agent']['backend'] = agent_backend_input.value
-            payload['agent']['model'] = agent_model_input.value
             payload['agent']['role_models'] = _save_role_model_settings()
             if _ros is not None:
                 _ros.read_only_shapes_into_payload(
@@ -4765,7 +4730,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         [
             agent_backend_input,
             agent_cli_status,
-            agent_model_input,
+            agent_model_line,
             role_models_box,
             _ros_box,
             posture_box,

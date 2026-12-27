@@ -1,0 +1,10 @@
+# How many tests are person_side (tests/_person_side.py): skipped where an
+# agent's shell started the suite. Read by
+# tests/test_the_person_side_tests_are_counted.py. Exact, both ways: a PR
+# that marks a test person_side, or starts a private agent service, in any
+# file, changes this file in the same diff, where a reviewer sees it. Counted:
+# every line naming the mark in any spelling, the skip, tests/_person_side.py
+# or tests/tui_service.py (tests/_person_side.NAMES_RE).
+# Columns are TAB-separated: what, count.
+lines	100
+files	53
