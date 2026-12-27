@@ -5917,13 +5917,24 @@ def _explicit_png(output_path: str) -> "Path":
 
 
 def _new_workspace_png_path(prefix: str = "plot") -> "Path":
-    """Return a non-clobbering PNG path in agent_workspace/."""
+    """Return a non-clobbering PNG path in agent_workspace/.
+
+    The name is the prefix plus a one-second timestamp; when that name is
+    already on disk (two plots of the same kind in one second) a running
+    counter is appended until the name is free, so the second savefig
+    cannot overwrite the first figure.
+    """
     from pathlib import Path as _P
     base = _P(_default_plot_dir())
     base.mkdir(parents=True, exist_ok=True)
     from datetime import datetime as _dt
     stamp = _dt.now().strftime("%Y%m%d_%H%M%S")
-    return base / f"{prefix}_{stamp}.png"
+    cand = base / f"{prefix}_{stamp}.png"
+    n = 2
+    while cand.exists():
+        cand = base / f"{prefix}_{stamp}_{n}.png"
+        n += 1
+    return cand
 
 
 def find_calculation_extreme_explained(

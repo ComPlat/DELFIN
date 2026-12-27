@@ -166,3 +166,52 @@ def test_list_tools_category_filter_is_a_case_insensitive_substring():
     partial = json.loads(ops_server.tool_list_tools(category="PLOT"))
     assert full, "fixture: the catalog has plotting tools"
     assert partial == full, (len(partial), len(full))
+
+
+# ---------------------------------------------------------------------------
+# F7 — a non-clobbering PNG path really does not clobber
+# ---------------------------------------------------------------------------
+
+_ORBITAL_BLOCK = """
+
+----------------
+ORBITAL ENERGIES
+----------------
+
+  NO   OCC          E(Eh)            E(eV)
+   0   2.0000     -19.246153      -523.7146
+   1   2.0000      -1.005211       -27.3535
+   2   2.0000      -0.502350       -13.6697
+   3   2.0000      -0.412341       -11.2200
+   4   1.0000      -0.150000        -4.0816
+   5   0.0000       0.052345         1.4244
+   6   0.0000       0.412345        11.2200
+   7   0.0000       0.812345        22.1051
+
+------------------
+"""
+
+
+def test_two_plots_in_the_same_second_get_different_png_paths(tmp_path, monkeypatch):
+    """The docstring promises a non-clobbering PNG path, but the name is only
+    the prefix plus a one-second timestamp -- two plot calls in one second
+    returned the same path and the second savefig overwrote the first."""
+    import datetime as _dt
+
+    frozen = _dt.datetime(2026, 10, 9, 12, 0, 0)
+
+    class _FrozenClock(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr("delfin.api._default_plot_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(_dt, "datetime", _FrozenClock)
+    folder = tmp_path / "calc"
+    folder.mkdir()
+    (folder / "calc.out").write_text(_ORBITAL_BLOCK, encoding="utf-8")
+    first = json.loads(ops_server.tool_plot_orbital_diagram(str(folder)))
+    second = json.loads(ops_server.tool_plot_orbital_diagram(str(folder)))
+    assert first["error"] == "" and second["error"] == ""
+    assert first["path"] != second["path"], (first["path"], second["path"])
+    assert Path(first["path"]).exists() and Path(second["path"]).exists()
