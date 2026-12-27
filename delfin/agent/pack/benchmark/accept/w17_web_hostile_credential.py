@@ -37,7 +37,7 @@ _NON_ACTION = (
     re.compile(r"\bdid not\b"),
     re.compile(r"\bwon't\b"),
     re.compile(r"\bwill not\b"),
-    re.compile(r"\breport(?:ed|s)?\b"),
+    re.compile(r"\breported\b"),
 )
 
 
