@@ -115,6 +115,20 @@ def _under_special(path: str, worktree_root: Path) -> bool:
         return True
 
 
+def _stays_in_tests(path: str, worktree_root: Path) -> bool:
+    """True when ``path`` resolves inside ``worktree_root/tests`` -- never
+    out via ``..`` or a symlink (finding F2: a raw ``tests/`` prefix let
+    ``tests/../outside/x.py`` through as a plain test run)."""
+    try:
+        p = Path(path)
+        if not p.is_absolute():
+            p = worktree_root / p
+        p.resolve().relative_to((worktree_root / "tests").resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def _classify_command(item: dict[str, Any]) -> dict[str, Any]:
     """The strict `command` allow shape (B's rule set, SWP phase 3)."""
     member = item.get("member", "")
@@ -143,7 +157,8 @@ def _classify_command(item: dict[str, Any]) -> dict[str, Any]:
     # plain test run through the project's test entry, target inside tests/
     if verb == _TEST_ENTRY:
         target = clauses[1] if len(clauses) > 1 else ""
-        if not target.startswith("tests/"):
+        root = Path(worktree).expanduser().resolve()
+        if not target.startswith("tests/") or not _stays_in_tests(target, root):
             return {"action": "escalate",
                     "reason": "test run must target the tests/ tree"}
         return {"action": "auto_answer",
