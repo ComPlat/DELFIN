@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from . import provider_table as _provider_table
 from . import safe_git
+from .doctor_cluster import check_cluster_install as _check_cluster_install
 
 PASS = "PASS"
 WARN = "WARN"
@@ -1372,6 +1373,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
     ("provider live", "_check_provider_live"),
+    ("cluster install", "_check_cluster_install"),
 )
 
 

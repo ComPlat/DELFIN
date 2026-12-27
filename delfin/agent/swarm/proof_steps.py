@@ -203,6 +203,14 @@ def settle(result: dict, wt, base_sha: str, *, reasons_read: bool = True) -> Non
         result["red_on_base"] = f"missing (not judged: {type(exc).__name__})"
 
 
+#: Served once after the crashed mutants: what a builder changes for them.
+CRASHED_MUTANT_HINT = (
+    "a mutant with no verdict blocks the mutation proof: a module-level import "
+    "whose mutant crashes collection moves into the test function; an "
+    "equivalent mutant (no input can tell it apart) is resolved by rewriting "
+    "the condition, not by an impossible test")
+
+
 def fixable(result: dict) -> list[str]:
     """The lines a BUILDER can act on, in the land check's own sentences.
 
@@ -210,10 +218,21 @@ def fixable(result: dict) -> list[str]:
     lines and the surviving security-relevant mutants, and names EVERY
     survivor when the mutation proof is what is missing (the proof needs each
     mutant killed, so each survivor is a reason). An added test that is not
-    green on the merged head is named too: the proof cannot stand on it.
+    green on the merged head is named too: the proof cannot stand on it, and
+    so is a mutant whose run crashed without a verdict (with
+    :data:`CRASHED_MUTANT_HINT`).
     """
-    out = [f for f in landcheck.blocking_findings(result)
+    from .mutation_proof import _TIMED_OUT
+    found = landcheck.blocking_findings(result)
+    out = [f for f in found
            if f.startswith(("not red on the base", "a security-relevant mutant"))]
+    # A mutant whose run crashed (pytest exited 3, no report) is named with its
+    # file:line: it blocks the proof, and its cause is usually in the test. A
+    # timeout is the host's load, not the builder's, and stays unmeasured.
+    crashed = [f for f in found if f.startswith("a mutant gave no verdict")
+               and not _TIMED_OUT.search(f)]
+    if crashed:
+        out += crashed + [CRASHED_MUTANT_HINT]
     for node in result.get("added_not_green_on_head") or []:
         out.append(f"your added test is not green on your branch merged with "
                    f"the base: {node}")

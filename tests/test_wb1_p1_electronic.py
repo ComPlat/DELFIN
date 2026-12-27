@@ -55,10 +55,17 @@ def test_composite_method_on_anion_is_not_flagged_for_basis():
 # ── Rule 4: 4d/5d/4f/5f elements need a relativistic Hamiltonian + basis ──
 
 def test_heavy_metal_without_relativity_is_flagged():
-    # 4d element (Pd): _should_use_rel says True
+    # 4d element (Pd): _should_use_rel says True. 6-31G* brings no ECP, so
+    # Pd runs all-electron and non-relativistic.
     assert _should_use_rel(["Pd"])
-    out = _rules(_step("sp", charge=0, mult=1, basis="def2-TZVP", metals=["Pd"]))
+    out = _rules(_step("sp", charge=0, mult=1, basis="6-31G*", metals=["Pd"]))
     assert ("relativistic-required", "sp", "warning") in out
+
+
+def test_heavy_metal_with_a_def2_ecp_is_silent():
+    # def2-TZVP brings the quasi-relativistic small-core def2-ECP on Pd.
+    assert _rules(_step("sp", charge=0, mult=1, basis="def2-TZVP",
+                        metals=["Pd"])) == set()
 
 
 def test_heavy_metal_with_relativity_is_silent():
@@ -85,6 +92,18 @@ def test_rule4_decision_pin_agrees_with_should_use_rel():
         (["Zn"], False),       # 3d
     ):
         assert _should_use_rel(metals) is expect_findings, metals
+        out = _rules(_step("sp", charge=0, mult=1, basis="6-31G*",
+                           metals=metals))
+        found = any(r == "relativistic-required" for r, _s, _l in out)
+        assert found is expect_findings, (metals, out)
+
+    # With a def2 basis the def2-ECP is the relativistic route wherever ORCA
+    # has one (Rb-Rn): the rule then fires only for the actinides and the
+    # 6d elements, which have none.
+    for metals, expect_findings in (
+        (["Ag"], False), (["Pt"], False), (["Eu"], False), (["Fe", "Pt"], False),
+        (["U"], True), (["Fe"], False),
+    ):
         out = _rules(_step("sp", charge=0, mult=1, basis="def2-SVP",
                            metals=metals))
         found = any(r == "relativistic-required" for r, _s, _l in out)

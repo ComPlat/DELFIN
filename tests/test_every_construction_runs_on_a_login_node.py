@@ -99,7 +99,11 @@ def test_both_kinds_of_build_take_the_login_limits():
     from delfin.common import external_builders, manta_build
 
     assert "hpc_guard.login_build_env()" in inspect.getsource(manta_build.run_isomers_isolated)
-    assert "hpc_guard.login_build_env()" in inspect.getsource(external_builders.build_frames)
+    # build_frames registers an in-process build's cancel token and hands
+    # every build, in-process or not, to the worker that sets the limits.
+    assert "_build_frames_with_token(" in inspect.getsource(external_builders.build_frames)
+    assert "hpc_guard.login_build_env()" in inspect.getsource(
+        external_builders._build_frames_with_token)
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="reads /proc")
