@@ -321,12 +321,13 @@ _XTB_TERMINATED_NORMALLY = "normal termination of xtb"
 
 
 def _log_ends_with_marker(output_path: Path, marker: str) -> bool:
-    """True when *marker* appears in the last 8 KB of *output_path*."""
+    """True when *marker* appears in the last 8 KB of *output_path*.
+
+    A missing or unreadable log has no termination marker.
+    """
     try:
         with output_path.open(encoding="utf-8", errors="replace") as handle:
-            size = output_path.stat().st_size
-            if size > 8192:
-                handle.seek(size - 8192)
+            handle.seek(max(0, output_path.stat().st_size - 8192))
             return marker in handle.read()
     except OSError:
         return False
