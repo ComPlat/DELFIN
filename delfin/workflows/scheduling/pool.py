@@ -15,6 +15,7 @@ from itertools import count
 
 from delfin.common.logging import get_logger
 from delfin.cleanup import _collect_orca_processes, _terminate_process_groups
+from delfin.workflows.scheduling import pool_metrics as _pm
 
 logger = get_logger(__name__)
 
@@ -137,7 +138,13 @@ class PoolJob:
 class DynamicCorePool:
     """Dynamic core pool with intelligent resource allocation."""
 
-    def __init__(self, total_cores: int, total_memory_mb: int, max_jobs: int = 4, config: Optional[Dict[str, Any]] = None):
+    #: Seconds between two heartbeat events in the metrics event log.
+    HEARTBEAT_S = 60.0
+    #: CPU efficiency of the held cores below which a heartbeat warns of a stall.
+    STALL_EFFICIENCY = 0.05
+
+    def __init__(self, total_cores: int, total_memory_mb: int, max_jobs: int = 4, config: Optional[Dict[str, Any]] = None,
+                 metrics_dir: Optional[Path] = None):
         self.total_cores = total_cores
         self.total_memory_mb = total_memory_mb
         # One executor thread for every job the pool may count as running.
@@ -185,6 +192,17 @@ class DynamicCorePool:
         # Performance metrics tracking
         from collections import defaultdict
         self._job_metrics = defaultdict(list) if self.enable_performance_metrics else None
+        # One metrics file per run, in the run directory (metrics_dir; the
+        # global job manager passes the directory the run was started in):
+        # the performance summary, rewritten as the run goes, and the event
+        # log of every job and a heartbeat (pool_metrics).
+        self._metrics_dir = Path(metrics_dir) if metrics_dir is not None else None
+        self._wait_times: List[float] = []
+        self._peak_allocated_cores = 0
+        self._events: Optional[_pm.PoolEventLog] = None
+        self._open_metrics_run()
+        self._heartbeat_mono = time.monotonic()
+        self._heartbeat_cpu = _pm.tree_cpu_seconds() if self._events is not None else None
 
         # Execution
         self._executor = ThreadPoolExecutor(max_workers=self._executor_width)
@@ -243,7 +261,7 @@ class DynamicCorePool:
         with _deferring_logs(), self._lock:
             yield
 
-    def begin_run(self) -> bool:
+    def begin_run(self, metrics_dir: Optional[Path] = None) -> bool:
         """Start a new run on an idle pool: its own failure count and slot limit.
 
         Completed/failed counters, job outcomes and an adaptive slot back-off
@@ -261,7 +279,69 @@ class DynamicCorePool:
             self._cancelled_jobs.clear()
             self._job_outcomes.clear()
             self._max_concurrent_jobs = self._slot_target
-            return True
+            if self._job_metrics is not None:
+                self._job_metrics.clear()
+            self._wait_times.clear()
+            self._peak_allocated_cores = 0
+        # The new run gets its own metrics files, in its own run directory.
+        if metrics_dir is not None:
+            self._metrics_dir = Path(metrics_dir)
+        self._open_metrics_run()
+        return True
+
+    def _open_metrics_run(self) -> None:
+        """Start the metrics files of a run (stamp, event log)."""
+        from datetime import datetime
+        old = getattr(self, "_events", None)
+        if old is not None:
+            old.stop_writer()
+        self._metrics_stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        self._events = None
+        if self.enable_performance_metrics and self._metrics_dir is not None:
+            self._events = _pm.PoolEventLog(
+                self._metrics_dir / f"pool_events_{self._metrics_stamp}.jsonl")
+
+    def _record_event(self, kind: str, **fields: Any) -> None:
+        """Queue a pool event (never blocks; nothing without an event log)."""
+        events = getattr(self, "_events", None)
+        if events is not None:
+            events.record_event(kind, **fields)
+
+    def _heartbeat(self) -> None:
+        """Write the pool's load and the CPU efficiency of the cores it holds.
+
+        Called by the resource monitor outside the pool lock. Efficiency is
+        the CPU time of this process and every process it started, per
+        core-second held: near zero with cores held is a stall (I/O, SIGSTOP,
+        a job waiting on something), not slow computing.
+        """
+        events = getattr(self, "_events", None)
+        if events is None or not events.started:  # nothing submitted yet: no file
+            return
+        now_mono = time.monotonic()
+        interval = now_mono - self._heartbeat_mono
+        if interval < self.HEARTBEAT_S:
+            return
+        with self._under_lock():
+            held = self._allocated_cores
+            running = len(self._running_jobs)
+            queued_jobs = [item[3] for item in list(self._job_queue.queue)]
+        now = time.time()
+        waits = [now - j.queue_time for j in queued_jobs if j.queue_time is not None]
+        cpu = _pm.tree_cpu_seconds()
+        delta = None if cpu is None or self._heartbeat_cpu is None else cpu - self._heartbeat_cpu
+        eff = _pm.core_efficiency(delta, interval, held)
+        self._heartbeat_mono, self._heartbeat_cpu = now_mono, cpu
+        self._record_event(
+            "heartbeat", cores_held=held, total_cores=self.total_cores, running=running,
+            queued=len(queued_jobs), oldest_wait_s=round(max(waits), 1) if waits else 0.0,
+            loadavg1=_pm.loadavg1(), cpu_s=None if delta is None else round(delta, 2),
+            interval_s=round(interval, 1), efficiency=eff)
+        if eff is not None and held > 0 and eff < self.STALL_EFFICIENCY:
+            _pool_log(logging.WARNING,
+                      "Pool holds %d core(s) for %d job(s), but they used %.0f%% of that CPU "
+                      "in the last %.0f s -- a stall (I/O, stopped process, waiting job), not "
+                      "computing.", held, running, 100.0 * eff, interval)
 
     def _book_cancelled(self, job: PoolJob, why: str) -> None:
         """Book a job that will never run (caller holds the lock); say so."""
@@ -391,6 +471,7 @@ class DynamicCorePool:
             _pool_log(logging.INFO,
                 f"Job {job.job_id} queued (cores: {job.cores_min}-{job.cores_optimal}-{job.cores_max}{parent_info})"
             )
+        self._record_event("submit", queue_len=self._job_queue.qsize(), **_pm.submit_fields(job))
         self._signal_state_change()
         return job.job_id
 
@@ -783,6 +864,8 @@ class DynamicCorePool:
                 # What this job took from the pool -- and all it gives back.
                 job.pool_cores_reserved = allocated_cores
                 job.pool_memory_reserved = job.memory_mb
+                self._peak_allocated_cores = max(
+                    getattr(self, "_peak_allocated_cores", 0), self._allocated_cores)
 
             job.allocated_cores = allocated_cores
             job.actual_start_time = time.time()
@@ -800,6 +883,24 @@ class DynamicCorePool:
                 # Set job context so child jobs can detect their parent
                 _set_current_job_id(job.job_id)
                 _set_current_job_cores(allocated_cores)
+                measured = getattr(self, "_events", None) is not None
+                if getattr(self, "enable_performance_metrics", False) or measured:
+                    # Metrics only: when the job really starts on its thread,
+                    # how long it waited, and the CPU it then uses.
+                    exec_start = time.time()
+                    wait_s = exec_start - job.queue_time if job.queue_time else 0.0
+                    getattr(self, "_wait_times", []).append(wait_s)
+                if measured:
+                    # Only cheap clocks per job: hundreds of short xtb jobs must
+                    # not each walk /proc. The process tree's CPU is read once
+                    # per heartbeat.
+                    thread_cpu0 = time.thread_time()
+                    self._record_event(
+                        "start", job_id=job.job_id, cores=allocated_cores,
+                        wait_s=round(wait_s, 3), allocated_cores=self._allocated_cores,
+                        total_cores=self.total_cores, running=len(self._running_jobs),
+                        queue_len=self._job_queue.qsize(), loadavg1=_pm.loadavg1())
+                status, error = "completed", None
                 try:
                     # Add allocated cores and pool usage snapshot to kwargs
                     modified_kwargs = job.kwargs.copy()
@@ -810,10 +911,19 @@ class DynamicCorePool:
                     )
 
                     return job.execute_func(*job.args, **modified_kwargs)
+                except BaseException as exc:
+                    status, error = "failed", exc.__class__.__name__
+                    raise
                 finally:
                     # Clear job context when done
                     _set_current_job_cores(None)
                     _set_current_job_id(None)
+                    if measured:
+                        end = time.time()
+                        self._record_event(
+                            "end", job_id=job.job_id, status=status, error=error,
+                            cores=allocated_cores, run_s=round(end - exec_start, 3),
+                            thread_cpu_s=round(time.thread_time() - thread_cpu0, 3))
 
             # Submit to executor. If it refuses (shut down, interpreter
             # exiting), nothing stays booked for a job that never runs.
@@ -1067,6 +1177,9 @@ class DynamicCorePool:
 
                 # Try to optimize resource allocation
                 self._try_rebalance_resources()
+
+                # Metrics: a heartbeat every HEARTBEAT_S, outside the lock.
+                self._heartbeat()
 
             except Exception as e:
                 _pool_log(logging.ERROR, f"Resource monitor error: {e}")
@@ -1505,6 +1618,8 @@ class DynamicCorePool:
             for job in drained:
                 self._book_cancelled(job, why)
         if drained:
+            for job in drained:
+                self._record_event("cancelled", job_id=job.job_id, reason=why)
             self._signal_state_change()
         return [job.job_id for job in drained]
 
@@ -1538,6 +1653,13 @@ class DynamicCorePool:
         # Print performance metrics before final shutdown
         if self.enable_performance_metrics and self._job_metrics:
             self.print_performance_metrics()
+        events = getattr(self, "_events", None)
+        if events is not None:
+            if events.started:  # a pool that ran no job leaves no file behind
+                events.record_event("shutdown", completed=len(self._completed_jobs),
+                                    failed=len(self._failed_jobs),
+                                    cancelled=len(getattr(self, "_cancelled_jobs", [])))
+            events.stop_writer()
 
     def _classify_job_type(self, job_id: str) -> str:
         """Classify job by type for metrics tracking.
@@ -1657,12 +1779,20 @@ class DynamicCorePool:
         lines.append(f"  Total jobs:       {total_jobs} ({total_successes} ✓, {total_failures} ✗)")
         lines.append(f"  Success rate:     {(total_successes/total_jobs*100):.1f}%" if total_jobs > 0 else "  Success rate:     N/A")
         lines.append(f"  Total runtime:    {total_runtime/60:.1f} min ({total_runtime/3600:.1f} hours)")
+        median_wait, p95_wait = _pm.wait_percentiles(getattr(self, "_wait_times", []))
+        if median_wait is not None:
+            lines.append(f"  Wait for cores:   median {median_wait/60:.1f} min, p95 {p95_wait/60:.1f} min")
+        lines.append(f"  Peak cores held:  {getattr(self, '_peak_allocated_cores', 0)}/{self.total_cores}")
         lines.append("="*70)
 
         # Write to file (no terminal output)
         if output_file is None:
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            output_file = f"performance_metrics_{timestamp}.txt"
+            # One file per run, rewritten as the run goes: in the run
+            # directory when the pool knows it, else the current directory.
+            stamp = getattr(self, "_metrics_stamp", None) or datetime.now().strftime('%Y%m%d_%H%M%S')
+            folder = getattr(self, "_metrics_dir", None)
+            name = f"performance_metrics_{stamp}.txt"
+            output_file = str(folder / name) if folder is not None else name
 
         try:
             from pathlib import Path
