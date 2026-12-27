@@ -424,8 +424,13 @@ def tracked_text_files() -> list[str]:
 
 
 def staged_files() -> list[str]:
-    out = _git("diff", "--cached", "--name-only", "--diff-filter=ACM")
-    return [p for p in out.splitlines() if p]
+    # R and C are destinations too: a `git mv note.txt data.gbw` is recorded
+    # as R100 and was left out of --diff-filter=ACM, so neither its path nor
+    # its content was scanned. -C detects copies as C (the destination is the
+    # one name --name-only prints for both R and C).
+    out = _git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRC",
+               "-C")
+    return [p for p in out.split("\0") if p]
 
 
 def staged_blob(relpath: str) -> str:
