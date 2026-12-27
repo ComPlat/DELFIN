@@ -316,11 +316,11 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         "solvent": _text(cfg.get("solvent")),
         "solvent_model": _text(cfg.get("implicit_solvation_model")),
         # The integration grid the run actually applies: CONTROL has no
-        # grid key; a DefGridN token in the geom_opt line replaces ORCA's
-        # default scheme, and ORCA's default is DefGrid2 (dictionary
-        # grid.defgrid2: default since ORCA 5.0, manual §2.10). Stating it
-        # makes a grid change by a keyword:<job> override comparable
-        # against it instead of invisible.
+        # grid key; a DefGridN token in the geom_opt line or in the run's
+        # input file replaces ORCA's default scheme, which is DefGrid2
+        # (dictionary grid.defgrid2, "defaults": "default since ORCA 5.0").
+        # Stating it makes a grid change by a keyword:<job> override
+        # comparable against it instead of invisible.
         "grid": _declared_grid(cfg, input_text or ""),
     }
     if relativity:

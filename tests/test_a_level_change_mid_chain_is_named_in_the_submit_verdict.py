@@ -281,6 +281,31 @@ def test_a_grid_declared_in_the_input_file_is_no_phantom_change(
     assert "grid defgrid2 -> defgrid3" in v2.summary, repr(v2.summary)
 
 
+# ------------------------------------------------- shipped demo fixtures
+
+def test_the_shipped_demo_folders_reach_the_verdict_through_the_ops_route(
+        tmp_path, monkeypatch):
+    """RED on the bundle: the example CONTROLs carried no SMILES and no
+    input.txt, so the ops submit route refused them with "input_file
+    input.txt does not exist" BEFORE the chain verdict was ever built —
+    the real-run probes the PR asks for could not show the feature at
+    all. These are the shipped example folders, not a copy: the same
+    route the ops gate drives, monkeypatched only for the host and
+    settings, so the verdict is the product's own."""
+    from delfin.agent.calc_policy import judge_delfin_submission
+    import delfin.user_settings as us
+    monkeypatch.delenv("DELFIN_CHAIN_STRICT", raising=False)
+    monkeypatch.setattr(us, "load_settings", lambda: {})
+    for folder, needle in (
+            ("examples/c1_chain_verdict_demo/basis_change",
+             "basis def2-svp -> def2-tzvp"),
+            ("examples/c1_chain_verdict_demo/grid_change",
+             "grid defgrid2 -> defgrid3")):
+        v = judge_delfin_submission(folder, 4, 2000, "12:00:00")
+        assert v.admit, f"{folder}: {v.reason}"
+        assert needle in v.summary, repr(v.summary)
+
+
 # ------------------------------------------------- control characters
 
 def test_a_control_character_in_an_override_token_never_reaches_the_verdict(
