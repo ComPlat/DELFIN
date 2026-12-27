@@ -59,11 +59,27 @@ H           -0.01848467372883        0.00000000000000        0.00000000000000
 H            0.75848467372883        0.00000000000000        0.00000000000000
 """
 
+# Trimmed copy of the real xTB 6.7.1 `xtb h2.xyz --chrg 0 --uhf 0` single
+# point log: the energy block and the termination lines, kept verbatim.
+_REAL_XTB_SP_EXCERPT = """\
+           -------------------------------------------------
+          | TOTAL ENERGY               -0.981983694723 Eh   |
+          | GRADIENT NORM               0.029902840595 Eh/α |
+          | HOMO-LUMO GAP              17.886336076517 eV   |
+           -------------------------------------------------
+
+------------------------------------------------------------------------
+ * finished run on 2026/12/27 at 19:37:49.592
+------------------------------------------------------------------------
+Note: The following floating-point exceptions are signalling: IEEE_DENORMAL
+normal termination of xtb
+"""
+
 _INPUT_XYZ = "2\n\nH 0 0 0\nH 0.74 0 0\n"
 
 
 class _StandInTools:
-    """Stands in for xtb, xtb4stda and stda; records every call."""
+    """Stands in for xtb, xtb4stda, stda and crest; records every call."""
 
     def __init__(self):
         self.calls: list[tuple[str, tuple[str, ...]]] = []
@@ -76,6 +92,12 @@ class _StandInTools:
         if name == "xtb" and "--opt" in args:
             (cwd_path / "xtb_opt.out").write_text(_REAL_XTB_OPT_EXCERPT, encoding="utf-8")
             (cwd_path / "xtbopt.xyz").write_text(_REAL_XTB_OPT_XYZ, encoding="utf-8")
+        elif name == "xtb":
+            (cwd_path / "xtb_sp.out").write_text(_REAL_XTB_SP_EXCERPT, encoding="utf-8")
+        elif name == "crest":
+            (cwd_path / "crest_best.xyz").write_text(_REAL_XTB_OPT_XYZ, encoding="utf-8")
+            if stdout is not None:
+                stdout.write("stand-in crest\n")
         elif name == "xtb4stda":
             (cwd_path / "wfn.xtb").write_text("stand-in wfn\n", encoding="utf-8")
             if stdout is not None:
@@ -168,5 +190,53 @@ def test_recalc_recomputes_a_stage_whose_input_changed(workspace):
 
     assert [name for name, _ in tools.calls].count("xtb") == 1, (
         "a recalc after the geometry changed must run the xTB stage again, "
+        f"got {tools.calls}"
+    )
+
+
+def test_recalc_keeps_a_finished_single_point_stage(workspace):
+    """`--t1-opt` reaches _run_xtb_singlepoint; its finished stage is kept too."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source, "--t1-opt") == 0
+    assert [name for name, _ in tools.calls].count("xtb") >= 2, tools.calls
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--t1-opt", "--recalc") == 0
+
+    assert tools.calls == [], (
+        "`--recalc --t1-opt` recomputed finished stages: " f"{tools.calls}"
+    )
+
+
+def test_recalc_keeps_a_finished_crest_stage(workspace):
+    """`--crest` reaches _run_crest; its finished stage is kept too."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source, "--crest") == 0
+    assert "crest" in [name for name, _ in tools.calls], tools.calls
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--crest", "--recalc") == 0
+
+    assert tools.calls == [], (
+        "`--recalc --crest` recomputed finished stages: " f"{tools.calls}"
+    )
+
+
+def test_recalc_recomputes_when_the_recorded_log_is_gone(workspace):
+    """A stamp whose log was removed is not a finished stage."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source) == 0
+    opt_log = run_dir / "mol" / "s0_xtb_opt" / "xtb_opt.out"
+    assert opt_log.exists()
+    opt_log.unlink()
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--recalc") == 0
+
+    assert [name for name, _ in tools.calls].count("xtb") == 1, (
+        "a stage whose log is missing must be computed again, "
         f"got {tools.calls}"
     )
