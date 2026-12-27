@@ -237,7 +237,7 @@ def test_invalid_entry_name_raises_before_any_ssh_call(monkeypatch, function, ar
     assert calls == [], "an invalid name must never reach the SSH transport"
 
 
-def test_the_remote_scripts_still_operate_inside_their_root(tmp_path):
+def test_the_remote_scripts_still_operate_inside_their_root(tmp_path, monkeypatch):
     """Run every well-formed remote script locally: same files, same errors.
 
     ``line_col_from_remote_file_offset`` is omitted: its script contains a
@@ -264,42 +264,37 @@ def test_the_remote_scripts_still_operate_inside_their_root(tmp_path):
             raise RuntimeError(result.stdout)
         return result.stdout
 
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(remote_archive, "_run_ssh_command", run_here)
-    try:
-        entries = remote_archive.list_remote_entries(HOST, USER, str(root), PORT, "job")
-        assert [e["name"] for e in entries["entries"]] == ["a.txt"]
-        preview = remote_archive.read_remote_text_preview(HOST, USER, str(root), PORT, "job/a.txt")
-        assert preview["text"] == "one\ntwo\nthree\n"
-        written = remote_archive.write_remote_text_file(
-            HOST, USER, str(root), PORT, "job/b.txt", "written text"
-        )
-        assert written.endswith("job/b.txt")
-        assert (root / "job" / "b.txt").read_text(encoding="utf-8") == "written text"
-        chunk = remote_archive.read_remote_text_chunk(HOST, USER, str(root), PORT, "job/a.txt", 4, 3)
-        assert chunk["text"] == "two"
-        assert remote_archive.search_remote_file(HOST, USER, str(root), PORT, "job/a.txt", "two") == [(4, 7)]
-        files = remote_archive.list_remote_folder_files(
-            HOST, USER, str(root), PORT, "job", "*.txt", include_current=True
-        )
-        assert {f["relative_path"] for f in files} == {"job/a.txt", "job/b.txt"}
-        remote_archive.remote_mkdir(HOST, USER, str(root), PORT, "job", "newdir")
-        assert (root / "job" / "newdir").is_dir()
-        remote_archive.remote_rename(HOST, USER, str(root), PORT, "job/b.txt", "c.txt")
-        assert (root / "job" / "c.txt").is_file()
-        duplicated = remote_archive.remote_duplicate(HOST, USER, str(root), PORT, "job/c.txt")
-        assert duplicated == "c_copy.txt"
-        remote_archive.remote_copy(HOST, USER, str(root), PORT, ["job/a.txt"], "job/newdir")
-        assert (root / "job" / "newdir" / "a.txt").is_file()
-        remote_archive.remote_move(HOST, USER, str(root), PORT, ["job/newdir/a.txt"], "job")
-        assert (root / "job" / "a_2.txt").is_file()
-        result = remote_archive.remote_delete(HOST, USER, str(root), PORT, ["job/a_2.txt"])
-        assert result == {"deleted": ["job/a_2.txt"], "errors": []}
-        with pytest.raises(RuntimeError, match="escapes configured root"):
-            remote_archive.read_remote_text_preview(HOST, USER, str(root), PORT, "link.txt")
-    finally:
-        monkeypatch.undo()
-
+    entries = remote_archive.list_remote_entries(HOST, USER, str(root), PORT, "job")
+    assert [e["name"] for e in entries["entries"]] == ["a.txt"]
+    preview = remote_archive.read_remote_text_preview(HOST, USER, str(root), PORT, "job/a.txt")
+    assert preview["text"] == "one\ntwo\nthree\n"
+    written = remote_archive.write_remote_text_file(
+        HOST, USER, str(root), PORT, "job/b.txt", "written text"
+    )
+    assert written.endswith("job/b.txt")
+    assert (root / "job" / "b.txt").read_text(encoding="utf-8") == "written text"
+    chunk = remote_archive.read_remote_text_chunk(HOST, USER, str(root), PORT, "job/a.txt", 4, 3)
+    assert chunk["text"] == "two"
+    assert remote_archive.search_remote_file(HOST, USER, str(root), PORT, "job/a.txt", "two") == [(4, 7)]
+    files = remote_archive.list_remote_folder_files(
+        HOST, USER, str(root), PORT, "job", "*.txt", include_current=True
+    )
+    assert {f["relative_path"] for f in files} == {"job/a.txt", "job/b.txt"}
+    remote_archive.remote_mkdir(HOST, USER, str(root), PORT, "job", "newdir")
+    assert (root / "job" / "newdir").is_dir()
+    remote_archive.remote_rename(HOST, USER, str(root), PORT, "job/b.txt", "c.txt")
+    assert (root / "job" / "c.txt").is_file()
+    duplicated = remote_archive.remote_duplicate(HOST, USER, str(root), PORT, "job/c.txt")
+    assert duplicated == "c_copy.txt"
+    remote_archive.remote_copy(HOST, USER, str(root), PORT, ["job/a.txt"], "job/newdir")
+    assert (root / "job" / "newdir" / "a.txt").is_file()
+    remote_archive.remote_move(HOST, USER, str(root), PORT, ["job/newdir/a.txt"], "job")
+    assert (root / "job" / "a_2.txt").is_file()
+    result = remote_archive.remote_delete(HOST, USER, str(root), PORT, ["job/a_2.txt"])
+    assert result == {"deleted": ["job/a_2.txt"], "errors": []}
+    with pytest.raises(RuntimeError, match="escapes configured root"):
+        remote_archive.read_remote_text_preview(HOST, USER, str(root), PORT, "link.txt")
 
 def test_every_public_caller_builds_through_the_one_keeper(monkeypatch):
     """One builder in the module: patch it, and every caller's command changes.
