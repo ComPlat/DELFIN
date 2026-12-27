@@ -4537,11 +4537,14 @@ def move_to_archive(
         src_p = _resolve_within_roots(src, roots)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    if "archive" in src_p.parts:
-        return {
-            "ok": False,
-            "error": "source is already inside archive/",
-        }
+    block = _check_destructive_dirs(block_archive=True, paths=[str(src_p)])
+    if block:
+        # Keep the historical wording for an already-archived source while
+        # refusing every other read-only root (remote_archive/) the same way
+        # the sibling mutators do.
+        if "remote_archive" not in block:
+            block = "source is already inside archive/"
+        return {"ok": False, "error": block}
     dst_p = arc_resolved / src_p.name
     if dst_p.exists():
         return {"ok": False, "error": f"target already exists: {dst_p}"}

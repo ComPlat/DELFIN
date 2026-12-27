@@ -1,0 +1,70 @@
+"""v5-api-guards: delfin/api.py destructive operations and contract texts.
+
+Each test drives the public entry point the product uses (the ops-server
+tool call, the API function the tool dispatches to) and is red on
+origin/main for the reason named in its docstring.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from delfin import api as delfin_api
+from delfin.ops_server import server as ops_server
+
+
+def _tree(tmp_path):
+    calc = tmp_path / "calc"
+    arch = tmp_path / "archive"
+    remote = tmp_path / "remote_archive"
+    (calc / "foo").mkdir(parents=True)
+    arch.mkdir()
+    remote.mkdir()
+    return calc, arch, remote
+
+
+# ---------------------------------------------------------------------------
+# F1 — move_to_archive must refuse a folder inside read-only remote_archive/
+# ---------------------------------------------------------------------------
+
+def test_move_to_archive_refuses_a_folder_under_remote_archive(tmp_path):
+    """move_to_archive accepted a source under remote_archive/: its guard
+    tested only for a segment named exactly 'archive', while every sibling
+    mutator refuses both read-only roots via _check_destructive_dirs."""
+    calc, arch, remote = _tree(tmp_path)
+    run = remote / "run1"
+    run.mkdir()
+    (run / "x.txt").write_text("hi\n", encoding="utf-8")
+    data = json.loads(ops_server.tool_move_to_archive(
+        str(run),
+        archive_root=str(arch),
+        allowed_roots=str(remote),
+        allow_mutate=True,
+    ))
+    assert data["ok"] is False, data
+    assert run.exists()
+    assert "remote_archive" in data["error"] or "read-only" in data["error"]
+
+
+def test_move_to_archive_still_refuses_archive_and_moves_from_calc(tmp_path):
+    """Control on the same path: an already-archived folder is refused with
+    the historical message and a calc/ folder still moves."""
+    calc, arch, remote = _tree(tmp_path)
+    old = arch / "old"
+    old.mkdir()
+    refused = json.loads(ops_server.tool_move_to_archive(
+        str(old), archive_root=str(arch),
+        allowed_roots=str(arch), allow_mutate=True,
+    ))
+    assert refused["ok"] is False
+    assert "already inside archive" in refused["error"]
+    assert old.exists()
+
+    moved = json.loads(ops_server.tool_move_to_archive(
+        str(calc / "foo"), archive_root=str(arch),
+        allowed_roots=str(calc), allow_mutate=True,
+    ))
+    assert moved["ok"] is True
+    assert (arch / "foo").is_dir()
