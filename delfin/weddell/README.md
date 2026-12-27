@@ -268,10 +268,11 @@ Each switch below is off by default; off, every verdict is byte-identical to
 the eye of the paper (the tests compare against `tests/fixtures/weddell2_base`).
 Turn one on with `export NAME=1`. The best judge configuration
 ([`configs/best_2026_12.env`](configs/best_2026_12.env), what the dashboard and the agent run)
-is `paper_2026.env` with `WEDDELL2_DCOUNT_POLY` and `WEDDELL_METHYL_BY_GRAPH` on: both were
-measured better than the paper's judge. `WEDDELL2_FAST_PREFILTER` (same verdicts, faster) and
-`WEDDELL2_ORIENT_INVARIANT` (verdicts independent of the frame's orientation) are on there too,
-as are `WEDDELL2_FALSEALARM2` (fewer false alarms on real crystal structures, no crystal made hard),
+is `paper_2026.env` with `WEDDELL2_DCOUNT_POLY`, `WEDDELL_METHYL_BY_GRAPH` and
+`WEDDELL_STEREO_GRAPHMAP` on: all three were measured better than the paper's judge.
+`WEDDELL2_FAST_PREFILTER` (same verdicts, faster) and `WEDDELL2_ORIENT_INVARIANT` (verdicts
+independent of the frame's orientation) are on there too, as are `WEDDELL2_FALSEALARM2`
+(fewer false alarms on real crystal structures, no crystal made hard),
 `WEDDELL_COD_RECAL=ml,rest,torsion,angle,h` (the detectors' embedded statistics from the shipped COD table, all families but the bond floors),
 `WEDDELL2_SP2N` (the nitrogen pyramidality ceiling of the N's chemical class, no crystal made hard)
 and `WEDDELL2_COD_LIKELIHOOD` (frames ordered by how crystal-like every internal coordinate is;
@@ -291,6 +292,7 @@ no verdict changes).
 | `WEDDELL2_CORR_SEEDED`, `WEDDELL2_HKI_PRINCIPAL_STARTS` | The build-to-crystal atom correspondence starts from the best alignment, also from the principal axes of both molecules, so it does not depend on a rigid motion of the frame. |
 | `WEDDELL2_POLY_INVARIANT_STARTS`, `WEDDELL2_ML_ANCHOR_VIA_STRUCTURE_MAP` | The high-CN polyhedron search and the M-L anchor do not depend on the frame or the atom order; at a remaining tie the canonically smallest coordination-isomer fingerprint is taken. |
 | `WEDDELL2_SPEC_ORDER_FREE` | The isomer specification maps the SMILES onto a build by one route for every atom order. |
+| `WEDDELL_STEREO_GRAPHMAP` | The CIP-centre and double-bond stereo check (`stereo_cip_inverted`) maps the frame onto the SMILES by its bond graph (elements, hydrogen counts, connectivity; the mapping of the global-optimiser stereo gate) instead of pairing the atoms per element in file order. Every symmetry placement of the stereo atoms is read and one match suffices; a frame that holds every SMILES bond plus up to three contacts is still mapped when that is unambiguous; a missing bond, more contacts or another hydrogen count leaves the check undecidable (silent). Stereo resting on atoms that differ only by isotope, charge or bond order is read only from a frame written in SMILES order (coordinates cannot show the difference); in any other order it is undecidable when the readings differ. Every isomorphism goes through canonical ranks and is checked bond by bond; the work of one mapping is bounded by counts (placements, isomorphism tests, contact sets), so the verdict does not depend on the load, and a search past a bound is undecidable; a time watchdog far above those counts marks any result it stops as load-dependent. On 3000 COD organic crystal structures with SMILES the hard share falls from 50.2 % to 6.5 % (1315 newly clean); 4 become hard, each a centre where the crystal and its SMILES disagree, confirmed by an independent order-free check. Under an atom permutation the finding changes on no crystal (before 1223). Planted one-centre inversions: none lost (3818 frames, native and permuted order), nor of 7305 that also break the bond graph. The metal sets carry no declared stereo and do not change. |
 
 ## Data inputs of the eye
 

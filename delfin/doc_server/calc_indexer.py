@@ -373,6 +373,35 @@ def _metals_in(folder: Path | None, kv: dict) -> list[str] | None:
     return sorted({m for s in smiles for m in smiles_transition_metals(s)})
 
 
+def _level_of_theory_that_ran(folder: Path | None, metals) -> dict[str, str] | None:
+    """main/metal basis and Hamiltonian of the first DFT .inp in *folder*.
+
+    The first .inp whose header is not a tight-binding pre-optimisation, read
+    with delfin.utils.level_of_theory_from_inp; None without such an input
+    (or without known metals), so the CONTROL policy decides.
+    """
+    if folder is None or metals is None:
+        return None
+    from delfin.utils import level_of_theory_from_inp
+
+    try:
+        # initial.inp (the run's first DFT job) first, then the others
+        inputs = sorted(Path(folder).glob("*.inp"), key=lambda p: (p.name != "initial.inp", p.name))
+    except OSError:
+        return None
+    for inp in inputs:
+        try:
+            text = inp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _is_xtb(_extract_from_inp_header(text)):
+            continue
+        ran = level_of_theory_from_inp(text, list(metals))
+        if ran is not None and ran["main"]:
+            return ran
+    return None
+
+
 def _extract_from_control_txt(text: str, folder: Path | None = None) -> dict[str, Any]:
     """Extract searchable fields from a CONTROL.txt file.
 
@@ -413,9 +442,19 @@ def _extract_from_control_txt(text: str, folder: Path | None = None) -> dict[str
         # (def2-SVP / ZORA-def2-SVP); a CONTROL without the template keys
         # keeps the basis_set fallback below.
         from delfin.utils import select_rel_and_aux, set_main_basisset
-        main, metal = set_main_basisset(metals, kv)
+        main, metal = set_main_basisset(metals, kv, log_note=False)
         metal = metal or ""
         relativity = select_rel_and_aux(metals, kv)[0]
+    ran = _level_of_theory_that_ran(folder, metals)
+    if ran is not None:
+        # A run that wrote its input: the bases it states are what ran, not
+        # what today's policy would pick (an old relativity=none run has
+        # ZORA bases in its input, a new one def2 + ECP). Its main basis is
+        # a named orbital basis (level_of_theory_from_inp), so a 3c
+        # composite never gets here; a metal basis it does not state (an
+        # input without per-atom NewGTO) keeps the policy's.
+        main, relativity = ran["main"], ran["rel_token"]
+        metal = ran["metal"] or metal
     rec["basis_set"] = main or kv.get("basis_set", "")
     rec["metal_basis"] = metal
     rec["relativity"] = relativity
@@ -572,7 +611,11 @@ def method_parts_of_folder(d) -> dict:
             parts["functional"] = rec.get("functional") or None
             parts["basis"] = rec.get("basis_set") or None
             parts["dispersion"] = _clean_dispersion(rec.get("dispersion"))
-            if "solvent" in rec:
+            # The key is always written, as "" or None when the run's
+            # metadata names no solvent; only a stated value (an explicit
+            # "none" included) settles it, else CONTROL.txt and the .inp
+            # header still supply the solvent.
+            if str(rec.get("solvent") or "").strip():
                 parts["solvent"] = _clean_solvent(rec.get("solvent"))
                 seen_solvent = True
             parts["solvation"] = str(rec.get("solvation") or "").strip() or None
@@ -671,8 +714,10 @@ def _scan_calc_dir(
     """Scan a directory for DELFIN calculations.
 
     Each immediate subdirectory that contains CONTROL.txt, DELFIN_Data.json,
-    or .inp files is treated as a calculation.  Also recurses one level for
-    archive structures like ``archive/<user>/calc_name/``.
+    or .inp files is treated as a calculation, and the scan does not enter
+    it. Any other subdirectory is a grouping folder; *max_depth* is the
+    number of grouping levels entered (``calc/<group>/<calc>/`` at 1,
+    ``archive/<user>/.../<calc>/`` up to 3).
 
     Directories still holding subdirectories at the depth limit are appended
     to *truncated* — a calculation deeper than the limit is silently outside
@@ -685,10 +730,13 @@ def _scan_calc_dir(
 
     visited: set[str] = set()
 
-    def _process_dir(d: Path, rel_prefix: str = "") -> None:
+    def _process_dir(d: Path, rel_prefix: str = "") -> bool:
+        """Index *d* if it is a calculation. True when the scan must not
+        descend into it: a calculation (its ESD/ or scratch folders are
+        its own, not further calculations) or a folder already seen."""
         key = str(d.resolve())
         if key in visited:
-            return
+            return True
         visited.add(key)
 
         has_control = (d / "CONTROL.txt").is_file()
@@ -696,7 +744,7 @@ def _scan_calc_dir(
         has_inp = any(d.glob("*.inp"))
 
         if not (has_control or has_data or has_inp):
-            return
+            return False
 
         rec: dict[str, Any] = {
             "calc_id": d.name,
@@ -783,6 +831,7 @@ def _scan_calc_dir(
         rec["outcome"] = _outcome_of(completed, exit_code)
 
         records.append(rec)
+        return True
 
     def _recurse(d: Path, prefix: str, depth: int, max_depth: int) -> None:
         """Recursively scan for calc dirs up to *max_depth* levels."""
@@ -795,10 +844,10 @@ def _scan_calc_dir(
         for child in children:
             if not child.is_dir() or child.name.startswith("."):
                 continue
-            _process_dir(child, rel_prefix=prefix)
-            # Go deeper if this wasn't a calc dir (i.e. it's a grouping folder)
-            child_key = str(child.resolve())
-            if child_key not in visited or depth < max_depth:
+            if _process_dir(child, rel_prefix=prefix):
+                continue
+            # A grouping folder: go deeper while the limit allows.
+            if depth < max_depth:
                 _recurse(
                     child,
                     prefix=f"{prefix}{child.name}/",

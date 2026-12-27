@@ -178,7 +178,9 @@ def best_config() -> str:
     (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do
     not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the per-coordinate
     COD crystal likelihood (``WEDDELL2_COD_LIKELIHOOD``, the shipped COD table), a score that orders
-    SORT FRAMES and the funnel after the hard verdict and changes no verdict.
+    SORT FRAMES and the funnel after the hard verdict and changes no verdict; and
+    the stereo check reading a frame through its bond graph instead of its file
+    order (``WEDDELL_STEREO_GRAPHMAP``, measured better on crystal structures).
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``

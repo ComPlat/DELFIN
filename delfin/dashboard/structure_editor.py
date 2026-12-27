@@ -1138,6 +1138,27 @@ def _run_external_build(cleaned_data, tool):
     return {'error': error, 'isomers': [] if error else frames}
 
 
+def _external_build_prompt(tool, display_name):
+    """What the editor asks for when a constructor button finds no SMILES."""
+    if tool == 'etkdg':
+        return (f'Please enter a metal-free organic SMILES in the input box for '
+                f'{display_name}.')
+    return f'Please enter a metal-complex SMILES in the input box for {display_name}.'
+
+
+def _etkdg_button():
+    """The ETKDG button: the metal-free organic SMILES as a conformer
+    ensemble, built in THIS interpreter (no environment, no install step)."""
+    return widgets.Button(
+        description='ETKDG', button_style='warning',
+        layout=widgets.Layout(width='150px'),
+        tooltip='ETKDG (RDKit): build the metal-free organic SMILES as a '
+                'conformer ensemble -- ETKDGv3 embedding, fixed seed, MMFF94s '
+                'relaxation, RMSD pruning. Runs in this interpreter; no '
+                'separate environment is needed.',
+    )
+
+
 class Editor:
     """One structure editor: what to place, and what the tab still calls.
 
@@ -1155,7 +1176,7 @@ class Editor:
                 'auto_button', 'best_button',
                 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
-                'metallogen_button', 'mecobi_button',
+                'metallogen_button', 'mecobi_button', 'etkdg_button',
                 # The WEDDELL check under the constructors (row, its parts).
                 'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
                 'weddell_stop_button',
@@ -21014,6 +21035,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'construction-only comparisons). Runs in its own environment: python -m '
                 'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
     )
+    etkdg_button = _etkdg_button()
 
     # The MANTA settings row is gone: the GFN2-xTB energy order is worse than
     # WEDDELL's own (SORT FRAMES gives it), relaxing duplicates the editor's
@@ -21049,9 +21071,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'problems, then the lowest WEDDELL score. The stepper starts on the best.')
     weddell_sort_button.style.button_color = '#B9DCE6'
     weddell_stop_button = _weddell_run.weddell_stop_button_widget()
+    weddell_sort_energy = _weddell_run.sort_energy_widget()
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_stop_button,
-                      weddell_smiles],
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_sort_energy,
+                      weddell_stop_button, weddell_smiles],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
         weddell_output,
@@ -21103,6 +21126,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 molassembler_button,
                 metallogen_button,
                 mecobi_button,
+                etkdg_button,
                 isomer_prev_btn,
                 isomer_next_btn,
             ],
@@ -22001,7 +22025,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         does."""
         has_structure = bool(_gfn.atom_lines(coords_widget.value or ''))
         weddell_check_row.layout.display = '' if has_structure else 'none'
-        weddell_sort_button.layout.display = '' if _weddell_ensemble() else 'none'
+        weddell_sort_button.layout.display = weddell_sort_energy.layout.display = (
+            '' if _weddell_ensemble() else 'none')
         weddell_smiles.layout.display = (
             'none' if not has_structure or _weddell_smiles_known() else '')
         if _weddell_answer_is_stale():
@@ -22046,7 +22071,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         typed = weddell_smiles.value if weddell_smiles.layout.display != 'none' else ''
         return dict(isomers=_weddell_ensemble(),
                     typed_smiles=typed, built_from=_weddell_built_from(),
-                    scope=scope, config=_weddell_check.JUDGE_CONFIG)
+                    scope=scope, config=_weddell_check.JUDGE_CONFIG,
+                    energy=_weddell_run.sort_energy_request(
+                        scope, weddell_sort_energy, submit_gfn_charge.value, submit_gfn_mult.value))
 
     def _weddell_judge(request, answer, what):
         """Judge on a thread with the structure on screen (weddell_run: a live
@@ -22102,7 +22129,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if said and not may_sort:
                     _set_mol_status(said)
                 return
-            order = _weddell_check.order_by_realism(frames)
+            order = _weddell_check.order_by_realism(frames, result.get('energy'))
             if order_structures is not None:
                 order_structures(order)
             else:
@@ -22136,8 +22163,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         typed = (read_input() or '').strip()
         cleaned_data, input_type = _input_processing().clean_input_data(typed) if typed else ('', '')
         if not typed or input_type != 'smiles':
-            _replace_mol_output_text(
-                f'Please enter a metal-complex SMILES in the input box for {display_name}.')
+            _replace_mol_output_text(_external_build_prompt(tool, display_name))
             return
         # A new build ends this editor's previous one: its answer would be
         # thrown away, and its cores are wanted on a shared login node.
@@ -22151,9 +22177,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         def _external_build_in_background():
             # A tool used for the first time is installed first (its own
             # environment, via delfin.installer); a licensed one is not.
+            # etkdg runs in THIS interpreter (RDKit): nothing to install.
             from delfin.dashboard import tool_install as _tool_install
             ok, message = _tool_install.ensure(
-                [_tool_install.BUILDER_TOOLS[tool]], builder=tool,
+                [_tool_install.BUILDER_TOOLS[tool]] if tool in _tool_install.BUILDER_TOOLS else [],
+                builder=tool,
                 on_line=lambda line: schedule_ui_update(
                     _set_mol_status, f'{display_name}: {str(line).strip()[:120]}',
                     spinner=True))
@@ -22216,6 +22244,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     molassembler_button.on_click(handle_molassembler)
     metallogen_button.on_click(handle_metallogen)
     mecobi_button.on_click(handle_mecobi)
+    etkdg_button.on_click(lambda _b: _start_external_build('etkdg'))
 
     isomer_prev_btn.on_click(handle_isomer_prev)
     isomer_next_btn.on_click(handle_isomer_next)
