@@ -76,3 +76,15 @@ def test_an_action_participle_still_announces(tmp_path, text):
     eng = _run_engine_turn(tmp_path, text)
     assert eng.pending_turn_continuation, (
         f"the real announcement {text!r} stopped queueing a follow-up")
+
+
+@pytest.mark.parametrize("text", [
+    "Submitting the ORCA job now.",
+    "Launching the geometry optimisation now.",
+    "Computing the frequencies now.",
+    "Downloading the structure now.",
+])
+def test_the_agents_own_action_verbs_still_announce(text):
+    """The open \\w+ing branch caught these; the closed list must too, or
+    a turn that ends on a job submission stops getting its follow-up."""
+    assert TC.announced_action(text) is True, text

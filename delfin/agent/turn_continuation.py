@@ -41,13 +41,18 @@ _RE_SIGNAL = re.compile(
 #: (finding F1, x2-50). The list holds action verbs only; a noun or pronoun
 #: that happens to end in -ing never announces anything.
 _ACTION_PARTICIPLES = (
-    "applying", "building", "checking", "committing", "compiling",
-    "creating", "deleting", "editing", "emitting", "executing", "fetching",
-    "fixing", "gathering", "installing", "inspecting", "looking", "merging",
-    "moving", "opening", "patching", "pulling", "pushing", "reading",
-    "rebuilding", "removing", "renaming", "rerunning", "running", "saving",
-    "searching", "starting", "testing", "trying", "updating", "verifying",
-    "writing",
+    "analysing", "analyzing", "applying", "building", "calculating",
+    "checking", "cleaning", "collecting", "committing", "comparing",
+    "compiling", "computing", "converting", "copying", "creating",
+    "deleting", "deploying", "downloading", "editing", "emitting",
+    "executing", "extracting", "fetching", "fixing", "gathering",
+    "generating", "installing", "inspecting", "launching", "looking",
+    "merging", "moving", "opening", "optimising", "optimizing", "parsing",
+    "patching", "plotting", "preparing", "pulling", "pushing", "queueing",
+    "queuing", "reading", "rebuilding", "removing", "renaming", "rendering",
+    "rerunning", "restarting", "resubmitting", "running", "saving",
+    "scanning", "searching", "sending", "starting", "submitting", "testing",
+    "trying", "updating", "uploading", "verifying", "writing",
 )
 
 #: A bare participle closing the turn: "Pushing the branch now.",
