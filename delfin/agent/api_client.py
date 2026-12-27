@@ -33,7 +33,7 @@ from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
 from . import result_fence as _result_fence
-from . import safe_git, usage as _usage
+from . import deliverable_nudge as _dnudge, safe_git, usage as _usage
 # The shell deny list: one leaf module, read by every shell entry point.
 from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
@@ -35292,6 +35292,8 @@ class OpenAIClient(_BaseClient):
                 yield self._closing_delta(
                     _total_in, _total_out, _total_cached, _ceiling)
                 return
+            yield from _dnudge.due(self, api_messages, _round, _MAX_TOOL_ROUNDS,
+                                   _total_out, _max_turn_out)
             # Semantic context editing: once accumulated tool output over
             # this loop grows large, elide the OLDEST tool results (keep
             # the recent ones + all reasoning) so a long agentic turn

@@ -95,10 +95,39 @@ def _listing(provider: str, fetched: dict) -> set[str]:
     return fetched[endpoint]
 
 
+def excluded_model(model: str) -> str:
+    """Why ``model`` is kept out of every swarm start by the operator's
+    exclusion list, or "" when it is not on it.
+
+    ``agent.swarm.excluded_models`` holds shell patterns matched against the
+    model id (case ignored); the shipped value is ``["kit.*"]``. Measured
+    over every run to 2026-12-27: kit.glm-5.3-flash stalled 104 times per
+    100 calls and kit.deepseek-v4-flash 46 -- a member started there spends
+    much of its session waiting, under the KIT request quota it shares with
+    people. The list is the override: ``[]`` (or a list without
+    the pattern) lets those models start again, and nothing else reads it.
+    A start the list refuses is refused like one the endpoint does not
+    serve: ``start_refused`` with this sentence, the task left waiting."""
+    from fnmatch import fnmatchcase
+
+    from . import wave
+    mid = (model or "").strip().lower()
+    if not mid:
+        return ""
+    for pattern in wave.settings().get("excluded_models") or ():
+        if isinstance(pattern, str) and fnmatchcase(mid, pattern.strip().lower()):
+            return (f"model {model} matches {pattern!r} in "
+                    "agent.swarm.excluded_models, the models a swarm does not "
+                    "start (measured stalls); pick another model, or remove "
+                    "the pattern from that setting to start it anyway")
+    return ""
+
+
 def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) -> str:
     """Why a start of ``model`` on ``provider`` is refused, or "" to start it.
 
-    Refused only when the endpoint's roster was READ and lists no model
+    Refused when ``model`` is on the operator's exclusion list
+    (:func:`excluded_model`), and when the endpoint's roster was READ and lists no model
     matching ``model`` (``model_capabilities._model_matches``: the gateway
     prefixes and ``:tag`` suffixes a served id may carry). The refusal is a
     sentence naming the provider and the model, so a start_failed reason
@@ -111,6 +140,9 @@ def held_by_roster(provider: str, model: str, *, fetched: dict | None = None) ->
     """
     if not (model or "").strip():
         return ""                       # nothing to check
+    excluded = excluded_model(model)
+    if excluded:
+        return excluded                 # the operator's list, before any listing
     served = _listing(provider, {} if fetched is None else fetched)
     if not served:
         # Could not ask (or the provider lists nothing here): allow. This is
