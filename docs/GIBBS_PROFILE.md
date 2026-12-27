@@ -174,13 +174,15 @@ def build_profile(route, records, *, allow_missing=False) -> Profile
   `concentrations` (so only a change in molecule count or concentration
   moves the profile). `units: kJ/mol` multiplies by `KCAL_TO_KJ` at the
   very end; every stored number says its unit through `route.units`.
-* `close_cycle`: the reference state is appended to each pathway once
-  more as the closing state, the start of the next turnover. Its free
-  energy is the reference's shifted by the pathway's reaction free energy
-  `dg_r` (last minimum before the closing state minus the first state, i.e.
-  catalyst + product minus catalyst + substrate); the energetic span reads
-  it that way. The figure and the table show it at the reference's own
-  stored value (one name, one point).
+* `close_cycle`: each pathway is one turnover of a catalytic cycle and
+  ends on its catalyst + product state, at the reaction free energy
+  `dg_r` (that state minus the first state, i.e. catalyst + product minus
+  catalyst + substrate). The cycle is closed by the energetic span, through
+  `dg_r`; it is not drawn as a return to the reference. A reference written
+  again at the end of a pathway is dropped: one name is one point, so it
+  could only be drawn at 0, a step uphill by `|dg_r|` that no reaction
+  makes (decided 27.12.2026). Figure, table, JSON and the dashboard tab all
+  end on catalyst + product.
 * **Refusals** (`GibbsProfileError`, message names state and file):
   unknown fragment key; composition or charge differs from the reference
   (`balance_difference`); a `ts` state without exactly one TS fragment;
@@ -206,7 +208,7 @@ def analyse(profile) -> Profile      # returns the profile with spans and select
 * Energetic span (Kozuch & Shaik): TDTS, TDI, `delta_e`; with
   `close_cycle` the cycle formula with `dg_r` (`T - I + dg_r` when the TS
   comes before the intermediate), `dg_r` read over one turnover and never
-  to the appended closing reference; otherwise the largest rise from an
+  to a repeated reference; otherwise the largest rise from an
   intermediate to a later TS.
 * Selectivity: where pathways leave one shared state through different
   TS, `ddg` vs the lowest TS and Boltzmann shares at `temperature_k`

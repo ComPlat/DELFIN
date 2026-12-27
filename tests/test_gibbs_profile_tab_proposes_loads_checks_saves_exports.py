@@ -229,3 +229,32 @@ def test_a_click_on_a_bar_shows_that_state_and_marks_its_bar(panel):
     panel.pick.value = "nowhere\t2"
     assert panel.state_choice.value == "S1-product"
     assert "nowhere has no structure" in panel.figure_hint.value
+
+
+def test_a_closed_cycle_draws_one_turnover_and_exports_without_a_save(
+        panel, folder):
+    """close_cycle: the line ends on catalyst + product (decided 27.12.2026).
+
+    The tab filled its edit box from the *built* route, which used to carry
+    the appended reference: the box then differed from route.yaml at once and
+    Export refused with "not saved" before anyone had edited a thing. The
+    edit box shows the route file; figure and table show one point per state.
+    """
+    import dataclasses
+
+    from delfin.gibbs_profile.route import dump_route
+    route_path = folder / tab.ROUTE_NAME
+    route = load_route(route_path)
+    dump_route(dataclasses.replace(route, close_cycle=True), route_path)
+    panel._act(panel.open)
+    assert panel.profile.route.close_cycle is True, _status(panel)
+    first = panel.profile.route.pathways[0].states
+    assert first[-1] != panel.profile.route.reference or len(first) == 1
+    assert panel.figure.value.count('class="gibbs-spot') == 3
+    assert panel.table.value.count("<tr>") == 1 + 3
+    assert panel._edited() == panel._saved
+    for name in ("xlsx", "latex"):
+        panel.formats[name].value = False
+    panel._act(panel.export)
+    assert "not saved" not in _status(panel), _status(panel)
+    assert "Exported" in panel.export_note.value, panel.export_note.value

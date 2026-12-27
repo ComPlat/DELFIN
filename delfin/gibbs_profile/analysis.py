@@ -191,8 +191,10 @@ def _one_turnover(computed: Sequence[Tuple[str, float, Kind]], close: bool
                   ) -> Sequence[Tuple[str, float, Kind]]:
     """*computed* without the closing state of a closed cycle.
 
-    ``close_cycle`` ends the pathway on its first state again (``build_profile``
-    appends the reference). That state is the start of the *next* turnover:
+    ``build_profile`` already ends a closed pathway on its catalyst + product
+    state; a pathway that still repeats its first state at the end (a profile
+    built by hand, or read from an export made before 27.12.2026) is cut
+    here. That repeated state is the start of the *next* turnover:
     its free energy is ``G(first) + dg_r``, not the stored point of the first
     state, which is the same name and therefore reads 0. Measuring ``dg_r``
     to it gave 0 for every closed cycle, and the wrap-around term of the span
@@ -214,7 +216,7 @@ def _reaction_free_energy(computed: Sequence[Tuple[str, float, Kind]],
     otherwise measure to the barrier and report a reaction energy that no
     product has. For a closed cycle the caller passes one turnover
     (:func:`_one_turnover`), so the last minimum is the catalyst + product
-    state and not the appended reference.
+    state and not a repeated reference.
     """
     first = computed[0][1]
     minima = [dg for _name, dg, kind in computed if kind is not Kind.TS]
