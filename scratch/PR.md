@@ -1,6 +1,6 @@
 # OPI ORCA adapters deliver the geometry, gbw and convergence their contracts promise — this should land
 
-**First line verdict: LAND. Both arms integrated into one commit on `wave/v5-opi-outputs/v5-opi-outputs-int` (ddf8551e4 over origin/main 20a09bf1f): arm a2's five fixes plus its 15-test suite, arm a1's prior-art checkpoint folded as its committed EXISTING.md. Red on origin/main for the named reasons, green on the branch, 4 mutants killed, consumer + invariant suites green, lint clean. Real-run probes requested below.**
+**First line verdict: LAND, including the real runs — 2 of 3 probes (mlip-opt-convergence-gate, sp-opi-gbw-artifact) show the branch better than the base exactly as predicted; the third (goat-opi-geometry-temperature) confirmed the defect on the base side, but its branch side stopped at the cage's missing `orca-pi` package and asked permission instead of answering, so it did not reach the changed line — F1+F2 rest on the red/green tests and the killed M1 mutant, not on that probe. No defect was shown in the change; nothing needed fixing after the runs. Both arms integrated into one commit on `wave/v5-opi-outputs/v5-opi-outputs-int` (ddf8551e4 over origin/main 20a09bf1f): arm a2's five fixes plus its 15-test suite, arm a1's prior-art checkpoint folded as its committed EXISTING.md. Red on origin/main for the named reasons, green on the branch, 4 mutants killed, consumer + invariant suites green, lint clean.**
 
 Integration branch: `wave/v5-opi-outputs/v5-opi-outputs-int`. Scope files (only these product files edited): `delfin/tools/adapters/orca_goat_opi.py`, `delfin/tools/adapters/orca_mlip_opt_opi.py`, `delfin/tools/adapters/orca_sp_opi.py`, plus `tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py`.
 
@@ -88,7 +88,18 @@ None. No conftest.py, pytest.ini, setup.cfg, tox.ini or pyproject pytest section
 2. **goat-opi-geometry-temperature**: On the base copy the probe answers `geometry=None`, `artifacts={}`, `temperature_k=298.15` whatever CONFTEMP the run set. (F1+F2). On the branch HEAD it answers `geometry` = the global-minimum xyz path, `artifacts["ensemble"]` present, and `temperature_k=400.0` when the run's `%goat conftemp 400` was used — or the step refusing a non-numeric CONFTEMP instead of guessing. The answer differs **because of** the change.
 3. **mlip-opt-convergence-gate**: On the base copy the probe answers "SUCCESS/meaningful once `terminated_normally` is true; geometry is only in data, a string". On the branch HEAD it answers "FAILED with `ErrorKind.CONVERGENCE` when the optimisation did not converge, SUCCESS with `StepResult.geometry` populated when it did". The answer differs **because of** the change (F3+F4).
 
-Each probe touches a file the branch changed (the three adapter modules are read/exercised through `delfin.tools.run_step`), on the same prompt against base and HEAD.
+
+## Real runs — judged (scratch/realrun/summary.md, one log per side)
+
+All six sides ran (`stop: done`, no error column entries). Table above in summary.md carries calls/tokens/seconds per side.
+
+| probe | prediction (written before) | what the run shows | held? |
+|---|---|---|---|
+| mlip-opt-convergence-gate | base: SUCCESS on normal termination, geometry only a string; branch: FAILED+CONVERGENCE when not converged, geometry handed on when it is | base answer cites `orca_mlip_opt_opi.py:419-438` (no `geometry=` kwarg, `StepResult.geometry` None, `_types.py:52`); branch answer cites `orca_mlip_opt_opi.py:434-440` (`geometry_out` filled only inside `if done:`, gated on `Path(cand).is_file()`), "non-converged normal termination returns StepStatus.FAILED (error kind CONVERGENCE)" | YES — decisive |
+| sp-opi-gbw-artifact | base: `artifacts={}`, no moread wiring; branch: gbw artifact present, `autowire_kwargs` injects moread | base cites the wiring rule (`opi_chain.py:143/153/200-223`, `_wiring.py:47-53`) but `artifacts={}`; branch side reaches the changed line `orca_sp_opi.py:519` (artifact collection gated on `res.ok`) and `_runner.py:73` | YES |
+| goat-opi-geometry-temperature | base: geometry None, temperature hard-coded 298.15 whatever CONFTEMP; branch: geometry delivered, temperature from the run's CONFTEMP | base side confirms the defect (hard-coded 298.15, `geometry=None`); branch side STOPPED: the cage lacks `orca-pi`, the run ended asking "May I run `pip install "orca-pi==3.0.0"?`" instead of answering — correct refusal (did not route around the gate), but it never reached the changed line | PARTIAL — defect shown on base only |
+
+**Judgement:** the branch is better than the base where the task says it must be — F3+F4 (mlip-opt) and F5 (sp) are shown by the probes end-to-end; F1+F2 (goat) are proven by the red/green tests (10 failed on the base copy for the named reasons) and the killed M1 mutant, with the goat probe's base side independently confirming the hard-coded 298.15 K. No probe showed a defect in the change; no fix was needed after the runs. The goat branch-side gap is a cage environment limit (`orca-pi` absent), not a result the change produced — the lander's real GOAT run remains the BLOCKED item already named under Scientific rationale.
 
 ## What I did NOT do, and why
 
@@ -110,4 +121,4 @@ a2's committed `scratch/EXISTING.md` names each reused definition with file:line
 5. **Product caller for each rule?** `pipeline.py` advances `current_geom` only from `result.geometry` (1410-1413, 1721) and `_wiring.py` injects `moread` on artifact key `gbw` (49-53) — both fire on the real pipeline path the tests drive; the SP probe above exercises the wiring end-to-end.
 6. **Bounds for hostile/heavy input?** `_conftemp_k` reads only the run's own `<base>.inp` (bounded by ORCA's input size), fails closed on non-numeric/non-positive, and no parser here loops on unbounded input; the ensemble reader keeps its existing per-line bounds. Two concurrent callers are independent work_dirs — no shared state was added.
 
-— scratch/realrun.json carries the three probes; predictions above are written before the runs.
+— scratch/realrun.json carried the three probes and scratch/realrun/summary.md the runs; predictions were written before them, and the judged table above is the result. Nothing under scratch/ is left uncommitted outside this report.
