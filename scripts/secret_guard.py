@@ -337,12 +337,20 @@ def staged_files() -> list[str]:
     return [p for p in out.splitlines() if p]
 
 
-def staged_blob(relpath: str) -> str:
-    return _git("show", f":{relpath}")
+def staged_blob(relpath: str) -> bytes:
+    """The staged content as raw bytes: a binary (PNG, PDF, gzip) must not
+    crash the pre-commit hook with a UnicodeDecodeError."""
+    return subprocess.run(["git", "show", f":{relpath}"], capture_output=True,
+                          timeout=120).stdout
+
+
+def _has_binary_suffix(relpath: str) -> bool:
+    return relpath.rsplit(".", 1)[-1].lower() in {
+        s.lstrip(".") for s in BINARY_SUFFIXES}
 
 
 def _readable_text(relpath: str) -> str:
-    if relpath.rsplit(".", 1)[-1].lower() in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+    if _has_binary_suffix(relpath):
         return ""
     try:
         return Path(relpath).read_text(encoding="utf-8", errors="ignore")
@@ -414,7 +422,10 @@ def run_staged() -> list[str]:
             continue
         blob = staged_blob(rel)
         findings = check_path(rel)
-        findings.extend(scan_text(rel, blob))
+        if _has_binary_suffix(rel):
+            findings.extend(scan_binary(rel, blob))
+        else:
+            findings.extend(scan_text(rel, blob.decode("utf-8", errors="replace")))
         violations.extend(_fmt(rel, findings))
     return violations
 

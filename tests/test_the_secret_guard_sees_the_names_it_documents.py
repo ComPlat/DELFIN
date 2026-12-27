@@ -13,6 +13,7 @@ import contextlib
 import importlib.util
 import io
 import pathlib
+import subprocess
 import sys
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -59,3 +60,47 @@ def test_a_single_dot_config_stays_refused_control(tmp_path):
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 1, out
     assert "credential_assignment" in out
+
+
+# F2: --staged must survive a binary file in the staged set.
+def _git_repo(path: pathlib.Path) -> None:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+def test_staged_scan_survives_a_binary_blob(tmp_path, monkeypatch):
+    """A staged PNG made --staged crash with UnicodeDecodeError on
+    origin/main, because the staged blob was decoded as text."""
+    _git_repo(tmp_path)
+    png = tmp_path / "logo.png"
+    png.write_bytes(bytes([0x89]) + b"PNG\r\n\x1a\n" + b"\x00\x01\x02")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "logo.png"], check=True)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 0, out
+    assert "clean" in out
+
+
+def test_staged_scan_still_refuses_a_text_credential_control(tmp_path, monkeypatch):
+    """Control: the text case is reported by --staged on both base and branch."""
+    _git_repo(tmp_path)
+    _plant(tmp_path, "configs/app.cfg", f"password={_PLAIN}\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "configs/app.cfg"],
+                   check=True)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 1, out
+    assert "configs/app.cfg" in out
+
+
+def test_staged_scan_finds_a_key_header_in_a_staged_binary(tmp_path, monkeypatch):
+    """A staged binary that carries a PEM header is still refused."""
+    _git_repo(tmp_path)
+    pem = ("-----BEGIN " + "RSA PRIVATE" + " KEY-----\nX\n").encode()
+    _plant(tmp_path, "pkg/keys.png", "")
+    (tmp_path / "pkg" / "keys.png").write_bytes(b"\x00\x01" + pem)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "pkg/keys.png"],
+                   check=True)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 1, out
+    assert "private_key" in out
