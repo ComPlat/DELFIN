@@ -39,6 +39,13 @@ _BONDS = ("ml-too-long", "ml-too-short")
 #: find_ml_bond_length's detail: "<M>-<D> <kind> bond <build>A vs <crystal|prior> ..."
 _ML_DETAIL = re.compile(r"^\s*\S+-\S+\s+(\S+)\s+bond\s+[-\d.]+A\s+vs\s+(crystal|prior)\b")
 
+#: The band sources find_ml_bond_length writes into 'source' ("crystal",
+#: "pair-floor", or prior_band's "pair"/"row"/"dk"/"radii").  Any other
+#: value (the battery's detector key, e.g. "ml_bond_length") is not a band
+#: source and is ignored in favour of the detail text.
+_BAND_SOURCES = frozenset({"crystal", "prior", "pair", "row", "dk", "radii",
+                           "pair-floor"})
+
 
 def explain_enabled() -> bool:
     return os.environ.get(_ENV, "") == "1"
@@ -83,10 +90,11 @@ def explain_finding(f: Dict[str, Any], names: List[str]) -> Optional[Dict[str, A
         # band a crystal band.
         m_detail = _ML_DETAIL.match(detail)
         kind = f.get("kind") or (m_detail.group(1) if m_detail else None) or "bond"
-        # a raw detector dict (it carries 'kind') names its band source in
-        # 'source'; on a merged record 'source' is not the band's
-        src = f.get("source") if f.get("kind") else None
-        src = src or (m_detail.group(2) if m_detail else None)
+        # 'source' is read only when it is a band source the detector
+        # writes; otherwise (a detector key after the battery) the detail
+        src = f.get("source")
+        if src not in _BAND_SOURCES:
+            src = m_detail.group(2) if m_detail else None
         band_lo, band_hi = _f(f.get("band_lo")), _f(f.get("band_hi"))
         if build is None or expected is None:
             return None
