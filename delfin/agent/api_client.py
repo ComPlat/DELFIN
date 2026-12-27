@@ -31520,7 +31520,8 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_shell_sandbox._home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
-                       write_deny=hook_dirs + undo_dirs + (reach[1] if reach else []))
+                       write_deny=(hook_dirs + undo_dirs + _shell_sandbox._lab_read_only_paths()
+                                   + (reach[1] if reach else [])))
     return env_prefix + _sb.argv(plain, prof)
 
 
