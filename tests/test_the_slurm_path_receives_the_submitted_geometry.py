@@ -143,6 +143,19 @@ def test_the_slurm_record_keeps_the_geometry_and_the_payload_uses_it(
     )
 
 
+def test_execute_run_records_a_failing_payload(store_dir):
+    """execute_run's failure path persists status/error through update()."""
+    store = rt.RunStore(store_dir)
+    store.save(rt.RunRecord(id="nope", kind="application", name="not_registered",
+                            created_at=rt._now(), work_dir=str(store_dir),
+                            metrics={"cores": 1, "backend": "slurm"}))
+    with pytest.raises(ValueError, match="unknown application"):
+        rt.execute_run("nope", store_base=str(store_dir))
+    rec = store.get("nope")
+    assert rec.status == rt.RunStatus.FAILED.value
+    assert "unknown application" in rec.error
+
+
 def test_a_local_run_still_gets_its_geometry(store_dir, app, geom):
     """Control: the local path already worked — passes on base and branch."""
     store = rt.RunStore(store_dir)

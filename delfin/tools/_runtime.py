@@ -660,11 +660,13 @@ class Runtime:
                 return r
             self.store.update(run_id, _cancelled)
         except Exception as exc:  # noqa: BLE001 — record any failure
+            message = str(exc)   # exc is deleted at the end of the handler;
+                                 # the closure below must capture the message.
             def _failed(r: RunRecord):
                 r.status = RunStatus.FAILED.value
-                r.error = str(exc)
+                r.error = message
                 r.finished_at = _now()
-                r.events.append({"t": _now(), "event": "run_failed", "error": str(exc)})
+                r.events.append({"t": _now(), "event": "run_failed", "error": message})
                 return r
             self.store.update(run_id, _failed)
         finally:
@@ -781,9 +783,10 @@ def execute_run(run_id: str, store_base: Optional[str] = None) -> None:
             return r
         store.update(run_id, _finish)
     except Exception as exc:  # noqa: BLE001
+        message = str(exc)   # exc is deleted at the end of the handler
         def _failed(r):
             r.status = RunStatus.FAILED.value
-            r.error = str(exc)
+            r.error = message
             r.finished_at = _now()
             return r
         store.update(run_id, _failed)
