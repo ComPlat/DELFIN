@@ -396,3 +396,78 @@ def test_every_remote_script_goes_through_the_one_script_builder(monkeypatch):
         assert "SENTINEL-SCRIPT" in command, (
             f"{name} builds its own script instead of using _remote_script"
         )
+
+def test_the_dashboard_refresh_builds_its_command_through_the_keeper(tmp_path, monkeypatch):
+    """The real Remote Archive tab reaches the keeper through its Refresh button.
+
+    ``tab_remote_archive`` imports ``list_remote_entries`` at module load, so
+    the tab calls the refactored path directly.  RED on origin/main: the two
+    keepers do not exist there.
+    """
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import tab_remote_archive as remote
+    from delfin.dashboard.context import DashboardContext
+
+    assert getattr(remote_archive, "_remote_python_command", None) is not None
+    assert getattr(remote_archive, "_remote_script", None) is not None
+
+    for name in ("calc", "archive", "office"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    monkeypatch.setattr(
+        remote,
+        "load_transfer_settings",
+        lambda: {"host": HOST, "user": USER, "remote_path": ROOT, "port": PORT},
+    )
+
+    captured = []
+
+    def fake_ssh(host, user, port, remote_command):
+        captured.append(remote_command)
+        return json.dumps({
+            "root_path": ROOT,
+            "relative_path": "",
+            "entries": [{"name": "job_1", "relative_path": "job_1", "is_dir": True,
+                         "size": 0, "mtime": 0.0, "suffix": ""}],
+        })
+
+    monkeypatch.setattr(remote_archive, "_run_ssh_command", fake_ssh)
+    ctx = DashboardContext(
+        calc_dir=tmp_path / "calc",
+        archive_dir=tmp_path / "archive",
+        office_dir=tmp_path / "office",
+    )
+    ctx.run_js = lambda *a, **k: None
+    page, refs = remote.create_tab(ctx)
+    refresh_btn = _find_refresh_button(page)
+    refresh_btn.click()
+
+    assert captured, "Refresh must make the listing SSH call"
+    command = captured[-1]
+    assert command.startswith("python3 -c ")
+    assert "os.path.commonpath([target, root]) != root" in command
+    assert "Remote path escapes configured root." in command
+    assert any("job_1" in str(o) for o in refs["file_list"].options)
+    # And the keeper is the one that produced it.
+    monkeypatch.setattr(
+        remote_archive,
+        "_remote_python_command",
+        lambda script, *args: "SENTINEL-FROM-KEEPER",
+    )
+    refresh_btn.click()
+    assert captured[-1] == "SENTINEL-FROM-KEEPER"
+
+
+def _find_refresh_button(page):
+    """The tab's refresh button, found in the widget tree by its icon."""
+    stack = [page]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if getattr(node, "description", "") == "\U0001f504":
+            return node
+        stack.extend(getattr(node, "children", ()) or ())
+    raise AssertionError("the Remote Archive tab has no refresh button")
+
