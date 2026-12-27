@@ -162,6 +162,9 @@ class WorkflowJob:
     preserve_cores_optimal: bool = False  # Skip auto-tuning for explicit core allocations
     working_dir: Optional[Path] = None  # Working directory for job-specific process tracking
     precomplete_check: Optional[Callable[[], bool]] = None  # Recalc-aware pre-scheduler completion shortcut
+    # What the job computes, for its timeout: 'opt', 'freq', 'sp', or None
+    # (job_timeout_hours). Declared here; the pool never guesses it from job_id.
+    kind: Optional[str] = None
 
     # Cache original core preferences so dynamic scheduling can adjust per run.
     base_cores_min: int = field(init=False, repr=False)
@@ -1063,6 +1066,7 @@ class _WorkflowManager:
             kwargs={},
             estimated_duration=job.estimated_duration,
             working_dir=job.working_dir,
+            kind=job.kind,
         )
         pool_job.suppress_pool_logs = True
 
