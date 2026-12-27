@@ -59,6 +59,8 @@ def test_safe_bash_is_allowed(perms, cmd):
 
 @pytest.mark.parametrize("path", [
     "delfin/agent/api_client.py",
+    # The bash IO2 gate verdict, moved out of api_client.py.
+    "delfin/agent/local_tools/write_notes.py",
     "delfin/agent/engine.py",
     "delfin/agent/engine_parts/answer_caveats.py",
     "delfin/agent/engine_parts/steering_blocks.py",
