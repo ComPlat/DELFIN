@@ -123,8 +123,9 @@ def energetic_span(profile: Profile, pathway) -> Span:
             f"{'saddle' if not saddles else 'intermediate'} with an energy; "
             f"the span is a rise from an intermediate to a saddle")
 
-    dg_r = _reaction_free_energy(computed, profile, chosen)
     close = bool(profile.route.close_cycle)
+    dg_r = _reaction_free_energy(_one_turnover(computed, close), profile,
+                                 chosen)
 
     best: Optional[Tuple[float, str, str]] = None
     for index, (saddle_name, saddle_dg) in enumerate(saddles):
@@ -186,6 +187,24 @@ def _is_uncomputed(profile: Profile, pathway: Pathway, name: str) -> bool:
     return False
 
 
+def _one_turnover(computed: Sequence[Tuple[str, float, Kind]], close: bool
+                  ) -> Sequence[Tuple[str, float, Kind]]:
+    """*computed* without the closing state of a closed cycle.
+
+    ``close_cycle`` ends the pathway on its first state again (``build_profile``
+    appends the reference). That state is the start of the *next* turnover:
+    its free energy is ``G(first) + dg_r``, not the stored point of the first
+    state, which is the same name and therefore reads 0. Measuring ``dg_r``
+    to it gave 0 for every closed cycle, and the wrap-around term of the span
+    (Kozuch & Shaik) dropped out. One turnover runs from the first state to
+    the last state before the closing one -- the catalyst + product state --
+    and that is where ``dg_r`` is read.
+    """
+    if close and len(computed) > 1 and computed[-1][0] == computed[0][0]:
+        return computed[:-1]
+    return computed
+
+
 def _reaction_free_energy(computed: Sequence[Tuple[str, float, Kind]],
                           profile: Profile, pathway: Pathway) -> float:
     """The pathway's own dG: last minimum minus first state, in the route's unit.
@@ -193,8 +212,9 @@ def _reaction_free_energy(computed: Sequence[Tuple[str, float, Kind]],
     The *last minimum*, not the last state: a pathway that ends on a saddle
     (an uncomputed TS drawn as a hump, or a saddles-only route) would
     otherwise measure to the barrier and report a reaction energy that no
-    product has. When the route closes the cycle the closing state is the
-    reference, so the last minimum is the closing state by construction.
+    product has. For a closed cycle the caller passes one turnover
+    (:func:`_one_turnover`), so the last minimum is the catalyst + product
+    state and not the appended reference.
     """
     first = computed[0][1]
     minima = [dg for _name, dg, kind in computed if kind is not Kind.TS]

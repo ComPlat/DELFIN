@@ -236,8 +236,10 @@ class Route:
     #: fragment key -> concentration in mol/L when not 1 M (solvent as
     #: reactant). Only with ``standard_state == "1M"``.
     concentrations: Dict[str, float] = field(default_factory=dict)
-    #: catalytic cycle: repeat the reference at the end, shifted by the
-    #: reaction free energy of the cycle.
+    #: catalytic cycle: repeat the reference at the end as the start of the
+    #: next turnover, which lies at G(reference) + dG_r (the reaction free
+    #: energy of the cycle); the energetic span reads it so, the figure
+    #: draws it at the reference's own stored value.
     close_cycle: bool = False
     schema: str = SCHEMA
 
@@ -322,7 +324,8 @@ class Span:
     """Energetic span of one pathway (Kozuch & Shaik, Acc. Chem. Res. 2011,
     44, 101): the TOF-determining transition state and intermediate and the
     effective barrier, in kcal/mol. ``dg_r`` is the reaction free energy of
-    the pathway (last minus first state); for a pathway that is not a
+    the pathway (last minimum minus first state; for a closed cycle the last
+    minimum before the appended closing reference); for a pathway that is not a
     cycle ``delta_e`` is the largest TS-after-intermediate rise."""
     pathway: str
     tdts: str
