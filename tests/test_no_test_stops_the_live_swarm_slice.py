@@ -78,7 +78,12 @@ def test_an_emergency_stop_from_the_defaults_stops_no_live_slice(
 def test_a_stop_of_a_live_unit_raises_and_runs_nothing(recorded):
     for args in (("stop", LIVE), ("kill", LIVE), ("--quiet", "restart", LIVE),
                  ("stop", "delfin-test-1.slice", LIVE),
-                 ("disable", "--now", guard_install.UNIT)):
+                 ("disable", "--now", guard_install.UNIT),
+                 # freezing, thawing or re-weighting a unit changes it too
+                 # (a manual freeze check once froze another session's scope)
+                 ("freeze", LIVE), ("thaw", LIVE),
+                 ("set-property", "--runtime", LIVE, "CPUWeight=20"),
+                 ("freeze", "tmux-spawn-0000.scope")):
         with pytest.raises(guard_install.LiveUnitUnderTest):
             guard._systemctl(*args)
     assert _calls(recorded) == []
