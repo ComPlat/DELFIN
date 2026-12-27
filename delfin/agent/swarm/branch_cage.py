@@ -889,12 +889,14 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
         def _payload_refusal(self, url, h, perms):
             return None
 
-        def _refuse(self, conn, code: int, reason: str) -> None:
-            """``EgressProxy._refuse`` knows 403 and 407 (it records the 403);
-            every other code it labelled "Bad Gateway". The 400 and 503 this
-            proxy answers carry their own phrase."""
+        def _refuse(self, conn, code: int, reason: str, *,
+                    record: bool = True) -> None:
+            """``EgressProxy._refuse`` knows 403 and 407 (it records the 403,
+            unless ``record`` is False for a counted repeat); every other
+            code it labelled "Bad Gateway". The 400 and 503 this proxy
+            answers carry their own phrase."""
             if code in (403, 407):
-                return super()._refuse(conn, code, reason)
+                return super()._refuse(conn, code, reason, record=record)
             from http import HTTPStatus
             try:
                 phrase = HTTPStatus(code).phrase
