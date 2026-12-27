@@ -212,11 +212,12 @@ def _state_file() -> Path:
 
 
 def _load() -> dict:
-    try:
-        got = json.loads(_state_file().read_text())
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    """The stored ramp state; a damaged file is moved aside, not rebuilt
+    over (``state_file.read_json_for_write``)."""
+    from ..state_file import read_json_for_write
+    got, _aside = read_json_for_write(_state_file(), default={},
+                                      valid=lambda d: isinstance(d, dict))
+    return got
 
 
 def _save(st: dict) -> None:
