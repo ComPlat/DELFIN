@@ -71,6 +71,8 @@ def _built_profiles(tmp_path: Path, sections: dict[str, float]) -> Path:
 ])
 def test_a_built_profile_is_found_by_the_predictor_for_each_stage(
         tmp_path, monkeypatch, section, job_id, description, minutes):
+    from delfin.scheduler_profiles import infer_stage_key
+
     out = _built_profiles(tmp_path, {section: minutes})
     monkeypatch.setenv("DELFIN_SCHEDULER_STAGE_PROFILE_FILE", str(out))
     empty = tmp_path / "empty"
@@ -79,6 +81,10 @@ def test_a_built_profile_is_found_by_the_predictor_for_each_stage(
 
     hint = _manager()._get_duration_hint(job)
 
+    # The predictor's own key for this job must be the section's key, not
+    # a fallback like "other" that would silently make both sides agree.
+    assert infer_stage_key(job_id, description) == section, (
+        section, infer_stage_key(job_id, description))
     assert hint is not None, f"no profile found for {section} ({description})"
     assert abs(hint - minutes * 60.0) < 1.0, (section, hint)
 
@@ -97,7 +103,7 @@ def test_a_metrics_section_is_mapped_to_the_predictor_key(tmp_path, monkeypatch)
     assert hint is not None and abs(hint - 25.0 * 60.0) < 1.0, hint
 
 
-def test_built_profiles_are_stored_under_predictor_keys(tmp_path):
+def test_built_profiles_are_stored_under_predictor_keys(tmp_path, monkeypatch):
     """The built file's stage keys are exactly what infer_stage_key returns
     for the product job that produced the metrics section."""
     from delfin.scheduler_profiles import infer_stage_key
@@ -117,11 +123,11 @@ def test_built_profiles_are_stored_under_predictor_keys(tmp_path):
         infer_stage_key("frequency_s0", "S0 frequency calculation"),
     }
 
-
-def test_stages_that_already_had_predictor_keys_stay_found(tmp_path, monkeypatch):
-    """Control: initial and single_point were already reachable on main."""
-    out = _built_profiles(tmp_path, {"initial": 80.0, "single_point": 90.0})
-    monkeypatch.setenv("DELFIN_SCHEDULER_STAGE_PROFILE_FILE", str(out))
+    # Control: initial and single_point were already reachable on main,
+    # so a key that used to work must keep working.
+    monkeypatch.setenv("DELFIN_SCHEDULER_STAGE_PROFILE_FILE", str(
+        _built_profiles(tmp_path / "control", {"initial": 80.0,
+                                               "single_point": 90.0})))
     empty = tmp_path / "empty"
     empty.mkdir()
     initial = _job("classic_initial", "initial frequency & geometry optimization",

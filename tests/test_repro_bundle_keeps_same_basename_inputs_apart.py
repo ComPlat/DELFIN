@@ -41,7 +41,13 @@ def _crate(bundle: Path) -> dict:
 
 def test_two_inputs_with_one_basename_are_stored_apart(tmp_path):
     """`delfin repro export` stores both inputs under distinct paths and
-    the bundle's integrity check finds no tampered stored input."""
+    the bundle's integrity check finds no tampered stored input.
+
+    No program is run: ``resolve_program`` answers None, so ``run_bundle``
+    stops after its integrity check and the scratch-copy step (a test that
+    depends on a host's installed ``orca`` measures the host, not the
+    code).
+    """
     from delfin.cli import main as delfin_main
     from delfin.repro_bundle import run_bundle
 
@@ -62,13 +68,30 @@ def test_two_inputs_with_one_basename_are_stored_apart(tmp_path):
 
     # The integrity gate reads both stored inputs and finds no mismatch.
     wd = tmp_path / "wd"
-    rep = run_bundle(bundle, work_dir=wd)
+    rep = run_bundle(bundle, work_dir=wd, resolve_program=lambda _name: None)
     assert not any(c["verdict"] == "differs" for c in rep.checks), rep.checks
+    assert not any("no longer matches its recorded sha256" in c["note"]
+                   for c in rep.checks), rep.checks
     # The re-run scratch copy keeps the directory part, so neither input
     # overwrites the other there either.
     assert (wd / "sub" / "mol.xyz").read_text().startswith("2\n")
     assert (wd / "mol.xyz").read_text().startswith("3\n")
     assert delfin_main(["repro", "scan", str(bundle)]) == 0
+
+
+def test_export_refuses_an_input_path_with_a_backslash(tmp_path):
+    """A provenance input path carrying a backslash is refused at export;
+    it never becomes a manifest path (the base stored it verbatim)."""
+    from delfin.cli import main as delfin_main
+
+    run = _make_run(tmp_path)
+    (run / "sub\\mol.xyz").write_text("2\nwater\nO 0 0 0\nH 0 0 0.96\n")
+    rec = json.loads((run / "PROVENANCE.json").read_text())
+    rec["input_files"] = [{"path": "sub\\mol.xyz", "sha256": "x"}]
+    (run / "PROVENANCE.json").write_text(json.dumps(rec))
+    bundle = tmp_path / "bundle_backslash"
+    assert delfin_main(["repro", "export", str(run), str(bundle)]) == 2
+    assert not bundle.exists()
 
 
 def test_export_refuses_two_provenance_entries_with_one_path(tmp_path):
