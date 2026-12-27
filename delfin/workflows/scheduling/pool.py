@@ -1,6 +1,7 @@
 """Dynamic Core Pool Management for optimal resource utilization."""
 
 import logging
+import math
 import sys
 import threading
 import time
@@ -128,6 +129,16 @@ class PoolJob:
     # borrowed cores); released exactly once, when the job ends.
     pool_cores_reserved: int = 0
     pool_memory_reserved: int = 0
+    # What the job is, declared by its submitter: 'opt', 'freq', 'sp' or None.
+    # Chooses its timeout (*_timeout_hours); never guessed from job_id.
+    kind: Optional[str] = None
+    # When the job started on its worker thread (the timeout clock starts here).
+    exec_start_time: Optional[float] = None
+    # Subprocesses the job started, as (pid, start ticks), and the largest CPU
+    # reading of each; cpu_clock_s is their sum (None: no reading yet).
+    process_ids: List[tuple] = field(default_factory=list)
+    cpu_readings: Dict[tuple, float] = field(default_factory=dict)
+    cpu_clock_s: Optional[float] = None
     last_progress_time: Optional[float] = None  # Last time job showed progress
 
     # Starvation Prevention
@@ -142,6 +153,10 @@ class DynamicCorePool:
     HEARTBEAT_S = 60.0
     #: CPU efficiency of the held cores below which a heartbeat warns of a stall.
     STALL_EFFICIENCY = 0.05
+    #: A job that uses no CPU is stopped after this many times its timeout in
+    #: wall-clock seconds (blocked for good); a /home stall or SIGSTOP of
+    #: hours does not reach it.
+    WALL_BACKSTOP_FACTOR = 10.0
 
     def __init__(self, total_cores: int, total_memory_mb: int, max_jobs: int = 4, config: Optional[Dict[str, Any]] = None,
                  metrics_dir: Optional[Path] = None):
@@ -160,12 +175,8 @@ class DynamicCorePool:
         # Configuration
         self.config = config or {}
 
-        # Configurable timeouts (in seconds)
-        self.enable_job_timeouts = self._parse_bool(self.config.get('enable_job_timeouts', 'yes'))
-        self.job_timeout_default = int(self.config.get('job_timeout_hours', 24)) * 3600
-        self.opt_timeout = int(self.config.get('opt_timeout_hours', 12)) * 3600
-        self.frequency_timeout = int(self.config.get('frequency_timeout_hours', 36)) * 3600
-        self.sp_timeout = int(self.config.get('sp_timeout_hours', 6)) * 3600
+        # Configurable timeouts (in seconds); a missing key takes its default.
+        self.apply_timeout_settings(self.config)
 
         # Feature flags
         self.enable_adaptive_parallelism = self._parse_bool(self.config.get('enable_adaptive_parallelism', 'yes'))
@@ -883,6 +894,7 @@ class DynamicCorePool:
                 # Set job context so child jobs can detect their parent
                 _set_current_job_id(job.job_id)
                 _set_current_job_cores(allocated_cores)
+                job.exec_start_time = time.time()
                 measured = getattr(self, "_events", None) is not None
                 if getattr(self, "enable_performance_metrics", False) or measured:
                     # Metrics only: when the job really starts on its thread,
@@ -1149,6 +1161,9 @@ class DynamicCorePool:
                 self._resource_event.wait(timeout=5)
                 self._resource_event.clear()
 
+                # CPU clocks of the running jobs (reads /proc; outside the lock).
+                self._sample_job_cpu_clocks()
+
                 with self._under_lock():
                     utilization = (self._allocated_cores / self.total_cores) * 100
 
@@ -1184,30 +1199,106 @@ class DynamicCorePool:
             except Exception as e:
                 _pool_log(logging.ERROR, f"Resource monitor error: {e}")
 
-    def _get_job_timeout(self, job_id: str) -> Optional[float]:
-        """Determine timeout for a job based on its type.
+    #: (config key, attribute, default hours) of the job-timeout limits.
+    #: The defaults are the CONTROL template's (delfin/define.py), so a config
+    #: built without the keys (GUPPY, dashboard, tests) runs with the values
+    #: the manual and the CONTROL key help name.
+    _TIMEOUT_KEYS = (('job_timeout_hours', 'job_timeout_default', 36.0),
+                     ('opt_timeout_hours', 'opt_timeout', 14.0),
+                     ('frequency_timeout_hours', 'frequency_timeout', 36.0),
+                     ('sp_timeout_hours', 'sp_timeout', 3.0))
 
-        Args:
-            job_id: The job identifier
+    def apply_timeout_settings(self, config: Dict[str, Any]) -> None:
+        """Set the kill policy from a run's config; a missing key takes its default.
 
-        Returns:
-            Timeout in seconds, or None if timeouts are disabled
+        The pool is kept across runs with the same resources. Each run's
+        initialize() states the whole policy: without this the first
+        initialize in a process (a GUPPY minimal config, say) fixed it for
+        every later run, and a later run without the keys kept an earlier
+        run's "yes". Missing enable_job_timeouts means off. Hours may be
+        fractional (1.5); a value that is not a finite number above zero (nan,
+        inf, 0, -2) is ignored with a warning and the default is used -- nan
+        would compare false everywhere and silently switch the limit off.
+        """
+        self.enable_job_timeouts = self._parse_bool(config.get('enable_job_timeouts', 'no'))
+        for key, attr, default_hours in self._TIMEOUT_KEYS:
+            hours = default_hours
+            if key in config:
+                try:
+                    given = float(config[key])
+                except (TypeError, ValueError):
+                    given = None
+                if given is not None and math.isfinite(given) and given > 0:
+                    hours = given
+                else:
+                    _pool_log(logging.WARNING,
+                              "Ignoring %s=%r: not a finite number of hours above zero; using %g",
+                              key, config[key], default_hours)
+            setattr(self, attr, hours * 3600.0)
+
+    def _get_job_timeout(self, job: Any) -> Optional[float]:
+        """The computing-time limit of a job in seconds; None when timeouts are off.
+
+        Chosen by the kind the submitter declared on the job ('freq', 'opt',
+        'sp'), never guessed from its id: 'sp' is in 'esd_phosp_T1_S0' and
+        'opt' in every pipeline stage 'trunk_NN_opt...'. A job without a kind
+        gets the LARGEST configured limit (job_timeout_hours and the opt, freq
+        and sp limits): whatever the job is, it is never stopped earlier than
+        under any limit that could apply to it. The kind-specific lines are
+        therefore only upper bounds until submitters declare kinds.
         """
         # If timeouts are globally disabled, return None (no timeout)
         if not self.enable_job_timeouts:
             return None
 
-        job_id_lower = job_id.lower()
-
-        # Check job type and return appropriate timeout
-        if 'frequency' in job_id_lower or 'freq' in job_id_lower:
+        kind = str(getattr(job, "kind", None) or "").strip().lower()
+        if kind in ("freq", "frequency"):
             return self.frequency_timeout
-        elif 'opt' in job_id_lower or 'optimization' in job_id_lower:
+        if kind in ("opt", "optimization", "optimisation"):
             return self.opt_timeout
-        elif 'sp' in job_id_lower or 'single_point' in job_id_lower:
+        if kind in ("sp", "single_point"):
             return self.sp_timeout
-        else:
-            return self.job_timeout_default
+        return max(self.job_timeout_default, self.opt_timeout,
+                   self.frequency_timeout, self.sp_timeout)
+
+    def note_job_process(self, job_id: Optional[str], pid: int) -> None:
+        """Count a subprocess (ORCA, xtb, ...) toward a running job's CPU clock.
+
+        Called when the job's thread starts the process (the global job
+        manager does it for every registered subprocess). The job is the one
+        running on the calling thread, never guessed from directories or ids.
+        """
+        if not job_id:
+            return
+        start = _pm.process_start_ticks(pid)
+        with self._under_lock():
+            job = self._running_jobs.get(job_id)
+            if job is not None:
+                job.process_ids.append((int(pid), start))
+
+    def _sample_job_cpu_clocks(self) -> None:
+        """Read the CPU time of every running job's processes (outside the lock).
+
+        A job's clock is the CPU seconds of the subprocesses its thread
+        started (note_job_process) and everything they started. The largest
+        reading of each process over the job's life is kept, so a process
+        that ended still counts with its last reading. A job that started no
+        subprocess has no CPU clock; only the wall-clock backstop applies.
+        """
+        if not self.enable_job_timeouts:
+            return
+        with self._under_lock():
+            jobs = [(job, list(job.process_ids)) for job in self._running_jobs.values()
+                    if job.process_ids]
+        for job, procs in jobs:
+            seen = job.cpu_readings
+            for pid, start in procs:
+                if start is None or _pm.process_start_ticks(pid) != start:
+                    continue  # gone (its last reading stays) or the pid was reused
+                cpu = _pm.tree_cpu_seconds(pid)
+                if cpu is not None:
+                    seen[(pid, start)] = max(seen.get((pid, start), 0.0), cpu)
+            job.cpu_clock_s = sum(seen.values())
 
     def _detect_stuck_jobs(self):
         """Detect and handle stuck or timed-out jobs.
@@ -1215,6 +1306,16 @@ class DynamicCorePool:
         Called by resource monitor (expects lock is held).
         Automatically terminates jobs that are severely stuck.
         Uses configurable timeouts based on job type.
+
+        The clock is computing time, not the wall clock: the CPU seconds of
+        the job's processes (``_sample_job_cpu_clocks``) per allocated core,
+        counted from the job's start on its thread. A job that waits -- for
+        a stalled /home, for a core on a loaded node, stopped by SIGSTOP --
+        uses no CPU and cannot run out of it, so whether a job is killed no
+        longer depends on the machine's load. Any job still running after
+        WALL_BACKSTOP_FACTOR times its limit in wall-clock seconds is stopped
+        too (blocked for good); it is the only clock for a job without a CPU
+        reading (it started no subprocess, or /proc cannot say).
 
         Warns only twice per job:
         1. When job first exceeds max_duration (3× estimated)
@@ -1224,17 +1325,30 @@ class DynamicCorePool:
         jobs_to_kill = []
 
         for job_id, job in self._running_jobs.items():
-            if job.actual_start_time is None:
+            started = job.exec_start_time or job.actual_start_time
+            if started is None:
                 continue
 
-            runtime = now - job.actual_start_time
-
             # Get job-type-specific timeout
-            stuck_kill_threshold = self._get_job_timeout(job_id)
+            stuck_kill_threshold = self._get_job_timeout(job)
 
             # Skip timeout checks if timeouts are disabled
             if stuck_kill_threshold is None:
                 continue
+
+            wall = now - started
+            backstop = stuck_kill_threshold * self.WALL_BACKSTOP_FACTOR
+            if job.cpu_clock_s is not None:
+                runtime = job.cpu_clock_s / max(1, job.allocated_cores)
+                over_cpu = runtime > stuck_kill_threshold
+                time_left = min(stuck_kill_threshold - runtime, backstop - wall)
+            else:
+                runtime = wall
+                over_cpu = False
+                time_left = backstop - wall
+            over = over_cpu or wall > backstop
+            # The limit the job is measured against right now, for the messages.
+            shown_limit = stuck_kill_threshold if job.cpu_clock_s is not None else backstop
 
             # Calculate max allowed duration
             max_duration = job.max_duration if job.max_duration is not None else (job.estimated_duration * 3)
@@ -1246,25 +1360,28 @@ class DynamicCorePool:
             warnings = self._stuck_job_warnings[job_id]
 
             # Warning: One hour before auto-terminate (first time only)
-            time_until_shutdown = stuck_kill_threshold - runtime
+            time_until_shutdown = time_left
             if time_until_shutdown <= 3600 and time_until_shutdown > 0 and not warnings['warned_near_shutdown']:
                 _pool_log(logging.WARNING,
-                    f"Job {job_id} will be auto-terminated in {time_until_shutdown/60:.0f} minutes "
-                    f"(running {runtime/3600:.1f}h / max {stuck_kill_threshold/3600:.1f}h)"
+                    f"Job {job_id} will be auto-terminated in about {time_until_shutdown/60:.0f} minutes "
+                    f"(computing {runtime/3600:.1f}h / max {shown_limit/3600:.1f}h)"
                 )
                 warnings['warned_near_shutdown'] = True
 
             # Check if job exceeded timeout → Start staged termination
-            if runtime > stuck_kill_threshold:
+            if over:
                 # Initialize termination state if not exists
                 if job_id not in self._termination_state:
                     self._termination_state[job_id] = {
                         'soft_kill_time': now,
                         'warned_before_hard_kill': False
                     }
+                    clock = ("CPU time per core" if over_cpu else
+                             f"wall clock (backstop {self.WALL_BACKSTOP_FACTOR:g}x the limit)")
                     _pool_log(logging.ERROR,
-                        f"Job {job_id} exceeded timeout: running for {runtime/3600:.1f}h, "
-                        f"max allowed {stuck_kill_threshold/3600:.1f}h. "
+                        f"Job {job_id} exceeded timeout by {clock}: "
+                        f"{(runtime if over_cpu else wall)/3600:.1f}h, "
+                        f"max allowed {(stuck_kill_threshold if over_cpu else backstop)/3600:.1f}h. "
                         f"Sending SIGTERM (soft kill), will hard-kill after 1h grace period."
                     )
                     jobs_to_kill.append((job_id, job, 'soft'))
