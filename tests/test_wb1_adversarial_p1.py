@@ -47,7 +47,24 @@ def test_rule3_uppercase_ma_marker_is_still_minimally_augmented():
 
 # ---------------------------------------------------------- rule 4
 def test_rule4_fires_for_pt_without_rel():
+    # 6-31G* brings no ECP: Pt runs all-electron and non-relativistic.
+    rules = _rules(_step("sp", metals=["Pt"], basis="6-31G*"))
+    assert ("relativistic-required", "sp", "warning") in rules
+    rules = _rules(_step("sp", metals=["Pt"], basis="pcseg-1"))
+    assert ("relativistic-required", "sp", "warning") in rules
+
+
+def test_rule4_silent_for_pt_with_the_def2_ecp():
+    # def2-TZVP brings the small-core def2-ECP on Pt (Rb-Rn), which carries
+    # the scalar-relativistic effects of the core: Pt-L 0.017 A vs the
+    # crystal on six COD Pt complexes, ZORA 0.015 A. A treatment, not none.
     rules = _rules(_step("sp", metals=["Pt"], basis="def2-TZVP"))
+    assert ("relativistic-required", "sp", "warning") not in rules
+
+
+def test_rule4_fires_for_an_actinide_with_def2():
+    # ORCA has no def2-ECP for U: def2 there is no relativistic route.
+    rules = _rules(_step("sp", metals=["U"], basis="def2-TZVP"))
     assert ("relativistic-required", "sp", "warning") in rules
 
 

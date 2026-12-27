@@ -26,8 +26,13 @@ from delfin.tools.pipeline import PipelineTemplate
 
 # ── Redox potential: trunk + oxidation/reduction branches ──────────────
 
-redox_potential = PipelineTemplate("redox_potential", defaults={
+# {mult} is the NEUTRAL species' multiplicity: it reaches the trunk steps
+# (xTB pre-opt, neutral opt and freq); the branches set mult_ox/mult_red.
+# A caller who leaves it out gets 1, as before.
+redox_potential = PipelineTemplate(
+    "redox_potential", param_defaults={"mult": 1}, defaults={
     "charge": "{charge}",
+    "mult": "{mult}",
     "method": "{method}",
     "basis": "{basis}",
 })
