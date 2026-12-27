@@ -49,11 +49,9 @@ def _norm(v: Any) -> str:
 
 
 #: The parameters that identify one level of theory. The integration grid
-#: belongs here: ORCA energies computed at different DefGrid schemes
-#: differ (DefGrid2 is the shipped default — dictionary grid.defgrid2,
-#: "defaults": "default since ORCA 5.0", manual §2.10), so a chain that
-#: switches the grid mid-way does not yield comparable energy
-#: differences.
+#: belongs here: ORCA energies computed at different DefGrid schemes differ
+#: (DefGrid2 is the default since ORCA 5.0, manual §2.10), so a chain that
+#: switches the grid mid-way does not yield comparable energy differences.
 _LEVEL_KEYS = ("method", "basis", "dispersion", "solvent",
                "solvent_model", "grid")
 
@@ -197,10 +195,9 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
 
 
 #: The rule ids this module emits. A consumer that must name CHAIN
-#: findings specifically (the submit verdict, calc_policy._chain_verdict_
-#: lines via science_gate.control_chain_findings) filters on this set —
-#: the owner of the rules lists them here so no consumer keeps a second
-#: copy that can drift.
+#: findings specifically (the submit verdict, delfin/agent/chain_verdict.py)
+#: filters on this set — the owner of the rules lists them here so no
+#: consumer keeps a second copy that can drift.
 CHAIN_RULES = frozenset({
     "level-consistency", "solvent-inconsistent",
     "freq-after-opt-missing", "ts-freq-missing", "ts-irc-missing",
