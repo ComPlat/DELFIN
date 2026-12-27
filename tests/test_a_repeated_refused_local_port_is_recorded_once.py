@@ -36,13 +36,53 @@ def _quiet_ownership(monkeypatch):
 
 
 @contextlib.contextmanager
-def _proxy(recorded: list):
+def _proxy(recorded: list, repeats: list | None = None):
     p = EP.EgressProxy(allowed_domains=[], allowed_ports=(80, 443),
-                       on_refusal=recorded.append)
+                       on_refusal=recorded.append,
+                       on_repeats=(repeats if repeats is not None else []).append)
     try:
         yield p
     finally:
         p.close()
+
+
+def test_eight_refusals_are_one_record_and_one_count_of_seven():
+    """The trail stays complete: the 7 repeats are written once, as a count,
+    when the proxy closes (and when the session ends, below)."""
+    recorded: list = []
+    repeats: list = []
+    with _proxy(recorded, repeats) as p:
+        for _ in range(8):
+            assert _through(p, "http://127.0.0.1:11434/").startswith("HTTP/1.1 403")
+        assert repeats == []                      # counted, not yet written
+    assert len(recorded) == 1, recorded
+    assert len(repeats) == 1, repeats
+    row = repeats[0]
+    assert (row["host"], row["port"], row["count"]) == ("127.0.0.1", 11434, 7)
+    assert row["first"] <= row["last"]
+
+
+def test_the_count_is_written_when_the_session_ends():
+    repeats: list = []
+    with _proxy([], repeats) as p:
+        for _ in range(3):
+            _through(p, "http://127.0.0.1:11434/")
+        p._forget(id(None), "")                   # the process token's session
+        assert [r["count"] for r in repeats] == [2]
+    assert len(repeats) == 1                      # flushed once, not again at close
+
+
+def test_the_count_reaches_the_security_log_and_not_the_turns_denials(monkeypatch):
+    from delfin.agent import egress_repeats as ER
+    from delfin.agent import security_events as SE
+    from delfin.agent import turn_outcome
+    denied: list = []
+    monkeypatch.setattr(turn_outcome, "denied", lambda *a: denied.append(a))
+    ER.record({"host": "127.0.0.1", "port": 11434, "count": 7,
+               "first": 0.0, "last": 60.0})
+    ev = next(e for e in SE.recent(20) if e.kind == "egress_denied_repeats")
+    assert "127.0.0.1:11434 refused 7 more time(s)" in ev.detail
+    assert not ev.blocked and denied == []
 
 
 def test_a_repeated_loopback_model_port_is_refused_every_time_and_recorded_once():
