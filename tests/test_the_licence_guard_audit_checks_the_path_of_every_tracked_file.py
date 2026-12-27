@@ -3,7 +3,7 @@
 ``run_package()`` walked ``tracked_text_files()`` and scanned CONTENT only:
 it never called ``check_path()``, although ``run_staged()`` and
 ``run_paths()`` both do.  A committed ``data/sample.gbw`` or
-``reports/ccdc_fragment_index_v3.json`` whose content carries no QM
+``reports/ccdc_index_v3.json`` whose content carries no QM
 signature and no forbidden string was therefore reported ``clean``.
 
 Input: a throwaway git repository under ``tmp_path`` holding two committed
@@ -62,12 +62,12 @@ def test_the_package_audit_refuses_a_tracked_forbidden_path(tmp_path):
     repo = _repo(tmp_path,
                  ("note.txt", "a tracked note\n"),
                  ("data/sample.gbw", "plain text, no QM signature\n"),
-                 ("reports/ccdc_fragment_index_v3.json",
+                 ("reports/ccdc_index_v3.json",
                   '{"note": "plain"}\n'))
     out = _run(repo, "--package")
     assert out.returncode == 1, out.stdout + out.stderr
     assert "data/sample.gbw" in out.stdout
-    assert "ccdc_fragment_index_v3.json" in out.stdout
+    assert "ccdc_index_v3.json" in out.stdout
 
 
 def test_the_package_audit_still_accepts_a_clean_tracked_tree(tmp_path):
