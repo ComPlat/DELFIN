@@ -77,6 +77,11 @@ _SLURM_OK_STATES = frozenset({"COMPLETED"})
 # missing a quarter of an hour later is not going to appear.
 _SLURM_ABSENT_GRACE_S = 900.0
 
+# How long a record writer waits for another writer's flock before giving
+# up. The critical section is a JSON read, a callback and one atomic write
+# — milliseconds — so a minute only ever means a wedged or hostile holder.
+_RECORD_LOCK_TIMEOUT_S = 60.0
+
 # ``RunHandle.wait`` used to default to no timeout at all with a 0.05 s poll:
 # a 20 Hz busy-wait on the login node, beside the queue it was waiting on,
 # that could not return while a record was stuck non-terminal. It now has a
@@ -214,25 +219,26 @@ def _reconcile_slurm_record(rec: "RunRecord", store: "RunStore") -> "RunRecord":
     if not new_status and note == prev_note:
         return rec
 
-    # Re-read before writing: the compute node may have finished between the
-    # query and now, and its result always wins over our inference.
-    fresh = store.get(rec.id)
-    if fresh is not None:
+    # Re-read before writing — inside the store's update critical section,
+    # so nothing can slip a write between our read and our save. The compute
+    # node may have finished between the query and now, and its result
+    # always wins over our inference.
+    def _fold(fresh: "RunRecord"):
         if fresh.done:
-            return fresh
+            return None                      # compute node's result stands
         fresh.metrics = {**(fresh.metrics or {}), **(rec.metrics or {})}
-        rec = fresh
-    rec.metrics["slurm_state"] = note
-    if new_status:
-        rec.status = new_status
-        rec.finished_at = rec.finished_at or _now()
-        if error:
-            rec.error = error
-        rec.events.append({"t": _now(), "event": "slurm_reconciled",
-                           "job_id": job_id, "state": note,
-                           "status": new_status})
-    store.save(rec)
-    return rec
+        fresh.metrics["slurm_state"] = note
+        if new_status:
+            fresh.status = new_status
+            fresh.finished_at = fresh.finished_at or _now()
+            if error:
+                fresh.error = error
+            fresh.events.append({"t": _now(), "event": "slurm_reconciled",
+                                 "job_id": job_id, "state": note,
+                                 "status": new_status})
+        return fresh
+    updated = store.update(rec.id, _fold)
+    return updated if updated is not None else rec
 
 
 def _apply_resources(pipeline, resources: Dict[str, Any]) -> None:
@@ -280,7 +286,9 @@ class RunStore:
     def __init__(self, base: Optional[Path | str] = None):
         self.base = Path(base) if base else _default_runs_dir()
         self.base.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        # Re-entrant: update() holds it across get→mutate→save, and save()
+        # takes it again inside that section.
+        self._lock = threading.RLock()
 
     def _path(self, run_id: str) -> Path:
         return self.base / f"{run_id}.json"
@@ -293,6 +301,33 @@ class RunStore:
             # store lives under ~/.delfin and holds work dirs and metrics.
             write_json_atomic(self._path(rec.id), asdict(rec), indent=2,
                               default=str)
+
+    def update(self, run_id: str, mutate):
+        """Read-modify-write one record as a single critical section.
+
+        ``mutate(record)`` runs while BOTH this process's thread lock and a
+        cross-process ``flock`` on ``<record>.lock`` are held; whatever the
+        callback returns (a record, or ``None`` to skip the save) is
+        persisted before the locks are released.  Multiple independent
+        writers exist for one record — the payload thread appending step
+        events, the slurm reconciliation rewriting it on a read, a cancel
+        request, the compute node's ``execute_run`` — and a bare
+        get/save pair lets the later save erase the earlier one's changes
+        wholesale (the lost-update race this replaces).  Returns the fresh
+        record, or ``None`` when it does not exist.
+        """
+        from delfin.agent.file_lock import DeadlineLock
+
+        with self._lock, DeadlineLock(self._path(run_id).with_suffix(".json.lock"),
+                                      _RECORD_LOCK_TIMEOUT_S):
+            rec = self.get(run_id)
+            if rec is None:
+                return None
+            changed = mutate(rec)
+            if changed is not None:
+                self.save(changed if isinstance(changed, RunRecord) else rec)
+                rec = changed if isinstance(changed, RunRecord) else rec
+            return rec
 
     def get(self, run_id: str) -> Optional[RunRecord]:
         p = self._path(run_id)
@@ -415,11 +450,10 @@ class Runtime:
     # -- event helpers -------------------------------------------------
 
     def _append_event(self, run_id: str, kind: str, data: Dict[str, Any]) -> None:
-        rec = self.store.get(run_id)
-        if rec is None:
-            return
-        rec.events.append({"t": _now(), "event": kind, **data})
-        self.store.save(rec)
+        def _add(rec: RunRecord):
+            rec.events.append({"t": _now(), "event": kind, **data})
+            return rec
+        self.store.update(run_id, _add)
 
     # -- submission ----------------------------------------------------
 
@@ -457,6 +491,10 @@ class Runtime:
             inputs=dict(inputs or {}), created_at=_now(),
             work_dir=str(work_dir),
             metrics={"cores": cores, "backend": backend, "resources": resources,
+                     # The geometry travels in the persisted record: the
+                     # slurm payload (execute_run) runs in another process
+                     # and can only read what the submit wrote here.
+                     **({"geometry": str(geometry)} if geometry else {}),
                      **({"slurm_time": slurm_time} if backend == "slurm" else {})},
         )
         self.store.save(rec)
@@ -488,11 +526,7 @@ class Runtime:
         rec = self.store.get(run_id)
         sbatch = shutil.which("sbatch")
         if sbatch is None:
-            if rec is not None:
-                rec.status = RunStatus.FAILED.value
-                rec.error = "sbatch not found — SLURM is not available on this host"
-                rec.finished_at = _now()
-                self.store.save(rec)
+            self._fail_record(run_id, "sbatch not found — SLURM is not available on this host")
             return
 
         from delfin.slurm_submit import normalize_time_limit, sbatch_command
@@ -501,11 +535,7 @@ class Runtime:
         try:
             time_limit = normalize_time_limit(metrics.get("slurm_time") or "24:00:00")
         except ValueError as problem:
-            if rec is not None:
-                rec.status = RunStatus.FAILED.value
-                rec.error = f"invalid SLURM time limit: {problem}"
-                rec.finished_at = _now()
-                self.store.save(rec)
+            self._fail_record(run_id, f"invalid SLURM time limit: {problem}")
             return
 
         wd = Path(work_dir) if work_dir else (self.store.base / run_id)
@@ -548,22 +578,35 @@ class Runtime:
             return
         if proc.returncode == 0:
             job_id = (proc.stdout or "").strip().split()[-1] if proc.stdout else ""
-            rec.metrics["slurm_job_id"] = job_id
-            rec.events.append({"t": _now(), "event": "slurm_submitted", "job_id": job_id})
+
+            def _submitted(r):
+                r.metrics["slurm_job_id"] = job_id
+                r.events.append({"t": _now(), "event": "slurm_submitted", "job_id": job_id})
+                return r
+            self.store.update(run_id, _submitted)
         else:
-            rec.status = RunStatus.FAILED.value
-            rec.error = f"sbatch failed: {(proc.stderr or '')[:300]}"
-            rec.finished_at = _now()
-        self.store.save(rec)
+            self._fail_record(run_id, f"sbatch failed: {(proc.stderr or '')[:300]}")
+
+    def _fail_record(self, run_id: str, error: str) -> None:
+        """Close a record as FAILED with *error* (submit-side refusals)."""
+        def _failed(r):
+            r.status = RunStatus.FAILED.value
+            r.error = error
+            r.finished_at = _now()
+            return r
+        self.store.update(run_id, _failed)
 
     def _run_application(self, run_id, name, cores, geometry, work_dir, inputs, cancel):
         rec = self.store.get(run_id)
         if rec is None:
             return
-        rec.status = RunStatus.RUNNING.value
-        rec.started_at = _now()
-        rec.events.append({"t": _now(), "event": "run_started", "name": name})
-        self.store.save(rec)
+
+        def _started(r):
+            r.status = RunStatus.RUNNING.value
+            r.started_at = _now()
+            r.events.append({"t": _now(), "event": "run_started", "name": name})
+            return r
+        self.store.update(run_id, _started)
 
         try:
             from delfin.tools._application import extract_outputs, get_application
@@ -597,32 +640,35 @@ class Runtime:
             )
             outputs = extract_outputs(app, pipeline, result)
 
-            rec = self.store.get(run_id)
-            rec.status = RunStatus.SUCCESS.value if result.ok else RunStatus.FAILED.value
-            rec.outputs = outputs
-            rec.finished_at = _now()
-            rec.metrics.update(
-                steps=len(result.results),
-                elapsed_s=round(sum(r.elapsed_seconds for r in result.all_results), 3),
-            )
-            rec.events.append({"t": _now(), "event": "run_finished", "status": rec.status})
-            self.store.save(rec)
+            def _finish(r: RunRecord):
+                r.status = RunStatus.SUCCESS.value if result.ok else RunStatus.FAILED.value
+                r.outputs = outputs
+                r.finished_at = _now()
+                r.metrics.update(
+                    steps=len(result.results),
+                    elapsed_s=round(sum(x.elapsed_seconds for x in result.all_results), 3),
+                )
+                r.events.append({"t": _now(), "event": "run_finished", "status": r.status})
+                return r
+            self.store.update(run_id, _finish)
 
         except _Cancelled:
-            rec = self.store.get(run_id)
-            if rec is not None:
-                rec.status = RunStatus.CANCELLED.value
-                rec.finished_at = _now()
-                rec.events.append({"t": _now(), "event": "run_cancelled"})
-                self.store.save(rec)
+            def _cancelled(r: RunRecord):
+                r.status = RunStatus.CANCELLED.value
+                r.finished_at = _now()
+                r.events.append({"t": _now(), "event": "run_cancelled"})
+                return r
+            self.store.update(run_id, _cancelled)
         except Exception as exc:  # noqa: BLE001 — record any failure
-            rec = self.store.get(run_id)
-            if rec is not None:
-                rec.status = RunStatus.FAILED.value
-                rec.error = str(exc)
-                rec.finished_at = _now()
-                rec.events.append({"t": _now(), "event": "run_failed", "error": str(exc)})
-                self.store.save(rec)
+            message = str(exc)   # exc is deleted at the end of the handler;
+                                 # the closure below must capture the message.
+            def _failed(r: RunRecord):
+                r.status = RunStatus.FAILED.value
+                r.error = message
+                r.finished_at = _now()
+                r.events.append({"t": _now(), "event": "run_failed", "error": message})
+                return r
+            self.store.update(run_id, _failed)
         finally:
             with self._lock:
                 self._cancels.pop(run_id, None)
@@ -658,9 +704,12 @@ class Runtime:
             if proc.returncode != 0:
                 return False
             if rec is not None and not rec.done:
-                rec.events.append({"t": _now(), "event": "slurm_cancel_requested",
-                                   "job_id": str(slurm_job)})
-                self.store.save(rec)
+                def _cancel_req(r: RunRecord):
+                    if not r.done:
+                        r.events.append({"t": _now(), "event": "slurm_cancel_requested",
+                                         "job_id": str(slurm_job)})
+                    return r
+                self.store.update(run_id, _cancel_req)
             # One state read decides whether the job is really over. scancel
             # is asynchronous, so "not terminal yet" is normal — the record
             # stays non-terminal and the next read reconciles it.
@@ -695,10 +744,12 @@ def execute_run(run_id: str, store_base: Optional[str] = None) -> None:
     if rec is None:
         raise SystemExit(f"unknown run {run_id!r}")
 
-    rec.status = RunStatus.RUNNING.value
-    rec.started_at = _now()
-    rec.events.append({"t": _now(), "event": "run_started", "name": rec.name})
-    store.save(rec)
+    def _mark_started(r):
+        r.status = RunStatus.RUNNING.value
+        r.started_at = _now()
+        r.events.append({"t": _now(), "event": "run_started", "name": rec.name})
+        return r
+    store.update(run_id, _mark_started)
 
     try:
         from delfin.tools._application import extract_outputs, get_application
@@ -711,27 +762,34 @@ def execute_run(run_id: str, store_base: Optional[str] = None) -> None:
         _apply_resources(pipeline, (rec.metrics or {}).get("resources") or {})
         result = pipeline.run(
             cores=cores,
+            # The geometry the submitter passed, carried in the record
+            # (metrics['geometry']) — without it a geometry-needing first
+            # step started geometry-less on the cluster while the identical
+            # local run succeeded.
+            geometry=(rec.metrics or {}).get("geometry") or None,
             work_dir=Path(rec.work_dir) if rec.work_dir else None,
         )
         outputs = extract_outputs(app, pipeline, result)
 
-        rec = store.get(run_id)
-        rec.status = RunStatus.SUCCESS.value if result.ok else RunStatus.FAILED.value
-        rec.outputs = outputs
-        rec.finished_at = _now()
-        rec.metrics.update(
-            steps=len(result.results),
-            elapsed_s=round(sum(r.elapsed_seconds for r in result.all_results), 3),
-        )
-        rec.events.append({"t": _now(), "event": "run_finished", "status": rec.status})
-        store.save(rec)
+        def _finish(r):
+            r.status = RunStatus.SUCCESS.value if result.ok else RunStatus.FAILED.value
+            r.outputs = outputs
+            r.finished_at = _now()
+            r.metrics.update(
+                steps=len(result.results),
+                elapsed_s=round(sum(x.elapsed_seconds for x in result.all_results), 3),
+            )
+            r.events.append({"t": _now(), "event": "run_finished", "status": r.status})
+            return r
+        store.update(run_id, _finish)
     except Exception as exc:  # noqa: BLE001
-        rec = store.get(run_id)
-        if rec is not None:
-            rec.status = RunStatus.FAILED.value
-            rec.error = str(exc)
-            rec.finished_at = _now()
-            store.save(rec)
+        message = str(exc)   # exc is deleted at the end of the handler
+        def _failed(r):
+            r.status = RunStatus.FAILED.value
+            r.error = message
+            r.finished_at = _now()
+            return r
+        store.update(run_id, _failed)
         raise
 
 
