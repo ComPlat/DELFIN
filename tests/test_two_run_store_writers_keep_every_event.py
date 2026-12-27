@@ -120,8 +120,10 @@ def test_a_cancel_request_is_written_as_an_event_by_the_shared_writer(
     successful scancel it must append the cancel-requested event through the
     same critical section — even though the run is NOT done yet (the event
     guard fires on the open record, not on a finished one)."""
-    seeded.update("race", lambda r: (
-        r.metrics.update({"backend": "slurm", "slurm_job_id": "4242"}), r)[1])
+    seeded.save(rt.RunRecord(id="race", kind="application", name="x",
+                             created_at=rt._now(),
+                             metrics={"backend": "slurm",
+                                      "slurm_job_id": "4242"}))
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/scancel")
 
     class _Proc:
