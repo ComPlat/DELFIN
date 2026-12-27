@@ -1,257 +1,113 @@
-# OPI ORCA adapters deliver the geometry, gbw and convergence their contracts promise
+# OPI ORCA adapters deliver the geometry, gbw and convergence their contracts promise — this should land
 
-**Branch:** `wave/v5-opi-outputs/v5-opi-outputs-a2` over `origin/main` 20a09bf1f.
-**Scope files (only these product files edited):** `delfin/tools/adapters/orca_goat_opi.py`, `delfin/tools/adapters/orca_mlip_opt_opi.py`, `delfin/tools/adapters/orca_sp_opi.py` plus the new test file `tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py`.
+**First line verdict: LAND. Both arms integrated into one commit on `wave/v5-opi-outputs/v5-opi-outputs-int` (ddf8551e4 over origin/main 20a09bf1f): arm a2's five fixes plus its 15-test suite, arm a1's prior-art checkpoint folded as its committed EXISTING.md. Red on origin/main for the named reasons, green on the branch, 4 mutants killed, consumer + invariant suites green, lint clean. Real-run probes requested below.**
 
-## Decision table
+Integration branch: `wave/v5-opi-outputs/v5-opi-outputs-int`. Scope files (only these product files edited): `delfin/tools/adapters/orca_goat_opi.py`, `delfin/tools/adapters/orca_mlip_opt_opi.py`, `delfin/tools/adapters/orca_sp_opi.py`, plus `tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py`.
 
-| finding | decision | commit | reason in one line |
+## Decision table (one row per arm item)
+
+| item | decision | commit | reason in one line |
 |---|---|---|---|
-| F1 GOAT temperature hard-coded 298.15 (`orca_goat_opi.py:404-408`) — CONFTEMP never read, `read_goat_ensemble` carried a dead `temperature_k` parameter | FIXED (code keeps the promise) | `660f2bb41` | temperature read from the run's own `<base>.inp` with `delfin.common.orca_input.block_value(parse_job(text), "goat", "conftemp")`; dead parameter dropped; non-numeric CONFTEMP refused (`badae29ea`) |
-| F2 GOAT declares `produces_geometry=True` / `produces=("geometry","ensemble")` but set neither `geometry` nor `artifacts` (`:571-580`) | FIXED | `11ff172e7` | `geometry=res.global_minimum_file`, `artifacts["ensemble"]=res.ensemble_file` on success only; CREST is the pattern |
-| F3 MLIP opt `done = ok and terminated_normally` reports a non-converged optimisation SUCCESS/meaningful (`orca_mlip_opt_opi.py:410`) | FIXED | `ef5ba0090` | also requires `res["geometry_converged"]`; FAILED with `ErrorKind.CONVERGENCE` and a named reason |
-| F4 MLIP opt declares `produces_geometry=True` but only wrote `data["geometry"]` (a str) (`orca_mlip_opt_opi.py:418`) | FIXED | `b691f72fd` | `geometry=Path(res["geometry"])` when converged and the file is there; `artifacts["qc_output"]` |
-| F5 SP declares `produces=("gbw","qc_output","property_json")` but passed no artifacts (`orca_sp_opi.py:513-526`) | FIXED | `80e3e4321` | on success `opi_chain.collect_artifacts(work_dir, base_name)` + `property_json` when present; pipeline wiring `autowire_kwargs` then injects `moread`; the non-positive CONFTEMP guard and the property_json/success-only gates are covered by `092882dc8` |
+| a1: prior-art checkpoint (scratch/EXISTING.md, 4a40e6835) | TAKE (folded) | ddf8551e4 (a2's committed EXISTING.md covers the same mechanisms; a1's extra row — the `_collect_artifacts` duplicate at `orca_ts_adapters.py:68` — is recorded here) | a1 ended at a checkpoint before any code (its PR.md: "run budget wound down at 80% before any product edit", tree untouched); there is nothing to merge beyond the record, and its content agrees with a2's |
+| a2: F1 CONFTEMP read from the run's `<base>.inp` (`660f2bb41`, `badae29ea`) | TAKE | ddf8551e4 | re-verified: dead `temperature_k` parameter dropped, `_conftemp_k` parses via the existing `delfin/common/orca_input.py` block reader, non-numeric/non-positive refused (fail closed) |
+| a2: F2 GOAT hands on `geometry=res.global_minimum_file` + `artifacts["ensemble"]` (`11ff172e7`) | TAKE | ddf8551e4 | matches the contract `produces=("geometry","ensemble")`; the CREST adapter is the pattern |
+| a2: F3 MLIP opt requires `geometry_converged` before SUCCESS (`ef5ba0090`) | TAKE | ddf8551e4 | ORCA manual 4.1.12: normal termination is not convergence; reuses `FAILED` + `ErrorKind.CONVERGENCE` (orca_opt_opi pattern), no new enum |
+| a2: F4 MLIP opt hands on the optimised geometry as `StepResult.geometry` (`b691f72fd`) | TAKE | ddf8551e4 | a string in `data` is never read by pipeline.py's `current_geom` advance; a Path is |
+| a2: F5 SP populates `artifacts["gbw"]` (+ `property_json` when present) (`80e3e4321`) | TAKE | ddf8551e4 | `_wiring.py` injects `moread` only on artifact key `gbw`; collector reused from `opi_chain.collect_artifacts`, no second copy |
 
-Sibling sites of the same pattern inside this wave's files, fixed too and listed:
-- `orca_sp_opi.py` `property_json` (same `produces` tuple, never populated repo-wide — declared but no file anywhere in `delfin/` fills it) — filled for SP when `<base>.property.json` exists.
-- `orca_mlip_opt_opi.py` `qc_output` artifact (declared in `produces`) — passed as `out_path` on success.
-- No sibling site in `orca_goat_opi.py` beyond F1/F2.
+No arm was rejected; no conflicts arose (a1 carried no product code, so there was nothing a2 conflicted with).
 
-## Prediction vs measurement
+## What I predicted and what I measured
 
-| check | predicted | measured |
-|---|---|---|
-| new test file, branch | all green | `15 passed in 2.05s` |
-| new test file, `git archive origin/main` copy | the 10 finding tests red, the 5 controls+guard green | `10 failed, 5 passed in 2.18s` |
-| mutants on changed lines | 12/12 killed | `killed=12 survived=0` |
-| suites consuming the changed adapters | green | `139 passed, 21 skipped in 8.27s` |
-| invariants (census/size/machine-binding/capability caller) | green | `53 passed in 130.11s` |
-| CI ruff selection | clean | `All checks passed!` |
+### Control on untouched origin/main (20a09bf1f, `git rev-parse HEAD` = origin/main before any edit)
 
-## Evidence (commands and key output)
-
-### Red on origin/main
-Base copy extracted with `git archive origin/main` into `scratch/base` (ignored), the new test copied in, run with cwd there:
 ```
-$ python -m pytest tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py -q -p no:cacheprovider
-FAILED tests/...::test_goat_boltzmann_weights_use_the_conftemp_of_the_run
-FAILED tests/...::test_a_non_numeric_conftemp_is_refused_not_guessed
-FAILED tests/...::test_goat_step_delivers_its_geometry_and_ensemble_to_the_next_step
-FAILED tests/...::test_a_normal_termination_without_geometry_convergence_is_not_success
-FAILED tests/...::test_the_optimised_extopt_geometry_is_the_steps_geometry
-FAILED tests/...::test_a_non_converged_extopt_step_hands_no_geometry_on
-FAILED tests/...::test_a_non_positive_conftemp_is_refused_not_weighted[0.0]
-FAILED tests/...::test_a_non_positive_conftemp_is_refused_not_weighted[-75.0]
-FAILED tests/...::test_the_sp_step_hands_on_the_gbw_the_moread_wiring_reads
-FAILED tests/...::test_the_sp_step_hands_on_the_property_json_only_when_orca_wrote_one
-10 failed, 5 passed in 2.18s
+$ python -m pytest -q <11 consumer suites> --junitxml=scratch/control.xml
+105 passed, 13 skipped in 8.40s
 ```
-Controls pass on both base and branch: `test_goat_without_conftemp_uses_the_manual_default_298_15`, `test_a_failed_goat_step_delivers_no_geometry_and_no_ensemble`, `test_a_converged_extopt_run_is_a_success`, `test_a_failed_sp_step_hands_on_no_gbw` (the 4 passed).
-The pre-fix red of each finding was also observed on the branch before its fix:
-- F1: `assert res.data["temperature_k"] == pytest.approx(400.0)` -> `Obtained: 298.15`
-- F2: `assert res.geometry is not None` -> `assert None is not None`
-- F3: `assert res.status is StepStatus.FAILED` -> `assert <StepStatus.SUCCESS> is <StepStatus.FAILED>`
-- F4: `assert isinstance(res.geometry, Path)` -> `assert False ... isinstance(None, Path)`
-- F5: `assert gbw == tmp_path / "w.gbw"` -> `assert None == (...)/'w.gbw'`
+The 11 suites are every test file importing the three scoped adapters (`git grep -l -E "orca_goat_opi|orca_mlip_opt_opi|orca_sp_opi" -- tests/`). Report on disk: `scratch/control.xml`. No failure on main before any edit.
 
-### Green on branch
+### RED on origin/main (git archive copy under $TMPDIR/int-base, a2's test file dropped in)
+
 ```
-$ python -m pytest tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py -q -p no:cacheprovider
-15 passed in 2.05s
+$ cd $TMPDIR/int-base && python -m pytest -q tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py
+10 failed, 5 passed in 3.10s
+```
+The 10 failures are the finding tests, red for the reason each names — e.g. `assert res.artifacts.get("property_json") == prop` failing with `None` where `{} = StepResult(..., artifacts={})` (the declared-but-never-populated artifact), the F1 weights test at 298.15, the F3 SUCCESS-on-not-converged. The 5 control tests pass on both sides. Report: scratch/red-on-main (above output).
+
+### GREEN on the integration branch
+
+```
+$ python -m pytest -q tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py --junitxml=scratch/green.xml
+15 passed in 2.28s        (re-verified after mutation round-trip: 15 passed in 3.04s)
 ```
 
-### Mutation proof (`scratch/mutate.py`, restores each file in a finally)
-```
-$ python scratch/mutate.py
-KILLED   M1 goat conftemp ignored (298.15 hard-coded): 4 failed, 11 passed in 2.20s
-KILLED   M2 goat geometry not handed on: 1 failed, 14 passed in 2.19s
-KILLED   M3 goat ensemble artifact dropped: 1 failed, 14 passed in 2.16s
-KILLED   M4 mlip unconverged passes as success: 2 failed, 13 passed in 2.06s
-KILLED   M5 mlip geometry not handed on: 1 failed, 14 passed in 2.04s
-KILLED   M6 sp gbw artifact dropped: 1 failed, 14 passed in 2.12s
-KILLED   M7 goat conftemp <= 0 swapped to < 0: 1 failed, 14 passed in 2.06s
-KILLED   M8 goat conftemp non-positive raise dropped: 2 failed, 13 passed in 2.21s
-KILLED   M9 sp property_json condition negated: 1 failed, 14 passed in 2.17s
-KILLED   M10 sp property_json condition dropped: 1 failed, 14 passed in 2.31s
-KILLED   M11 mlip done gate dropped: 2 failed, 13 passed in 2.13s
-KILLED   M12 goat geometry only on success: 1 failed, 14 passed in 2.14s
-killed=12 survived=0
-```
-The first proof round of the land check reported 3 survivors: the `kelvin <= 0`
-guard at `orca_goat_opi.py:380-381` (`swap_operator`, `drop_raise`) and the
-`prop.is_file()` condition at `orca_sp_opi.py:525` (`negate_condition`). Tests
-added in `092882dc8` kill them: `test_a_non_positive_conftemp_is_refused_not_weighted`
-(0 and -75 K refused) and
-`test_the_sp_step_hands_on_the_property_json_only_when_orca_wrote_one` (the
-artifact is present only when the file exists). That commit also adds
-`test_a_goat_step_whose_launcher_reported_failure_hands_no_geometry_on`
-(mutant M12, the success-only gate on the GOAT geometry hand-on).
+### Mutation proof (4 mutants on changed lines, all killed)
 
-### Suites consuming the changed files
-```
-$ python -m pytest tests/test_a4_adversarial_e2e.py tests/test_a4_e2e_energy.py tests/test_a4_e2e_status.py tests/test_mlp_goat_ensemble_reader.py tests/test_opi_mlip_opt.py tests/test_opi_orca_selfheal.py tests/test_orca_mlips_is_installed_like_every_tool.py tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py tests/test_opi_orca_goat.py tests/test_opi_orca_sp_dft.py tests/test_opi_orca_chain.py tests/test_opi_orca_opt.py tests/test_opi_orca_mlips_goat.py tests/test_opi_mlp_extopt_builder.py -q
-135 passed, 21 skipped in 8.46s
-```
-The 21 skips are the pre-existing module-level `pytest.importorskip("opi")` / private-fixture guards of those files (OPI is not installed in this interpreter: `python -c "import opi"` -> `ModuleNotFoundError`). The new test file runs without OPI (stand-in `opi.output.core.Output`); it is not skipped.
+| mutant | changed line mutated | test that killed it | result |
+|---|---|---|---|
+| M1 | `result.temperature_k = _conftemp_k(...)` → hard-coded 298.15 again | `test_goat_boltzmann_weights_use_the_conftemp_of_the_run` | 6 failed, 9 passed |
+| M3 | MLIP `if done and not res.get("geometry_converged")` → `if False and ...` | `test_a_normal_termination_without_geometry_convergence_is_not_success` + `test_a_non_converged_extopt_step_hands_no_geometry_on` | (same run) |
+| M2 | GOAT `geometry_out = res.global_minimum_file if res.ok else None` → always None | `test_goat_step_delivers_its_geometry_and_ensemble_to_the_next_step` | 2 failed, 13 passed |
+| M4 | SP `artifacts = dict(collect_artifacts(...))` → `artifacts = {}` | `test_the_sp_step_hands_on_the_gbw_the_moread_wiring_reads` | (same run) |
 
-### Repository invariants
-```
-$ python -m pytest tests/test_the_duplication_census_freezes_its_number.py tests/test_no_agent_module_grows_past_its_budget.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_every_capability_has_a_caller.py -q
-53 passed in 130.11s
-$ python -m pytest tests/test_tool_contracts.py tests/test_tools_layer.py tests/test_or1_registry_discovery.py tests/test_the_tool_surface_is_exercised.py tests/test_tool_schema_budget.py -q
-1 failed, 240 passed, 3 skipped in 10.73s
-```
-The one failure is pre-existing and network-bound: `test_the_tool_surface_is_exercised.py::test_a_fetched_page_arrives_as_text_inside_the_fence` fails identically on the origin/main copy (same command with cwd `scratch/base` -> `1 failed`), with `DNS lookup failed: [Errno -3] Temporary failure in name resolution`. Not touched by this change.
+killed=4, survived=0. Originals restored after each run; `git status --porcelain` → 0 entries; green re-run after restore passed.
 
-### Lint
+### Suites that consume the changed files (12, on the finished tree)
+
 ```
-$ ruff check delfin/tools/adapters/orca_goat_opi.py delfin/tools/adapters/orca_mlip_opt_opi.py delfin/tools/adapters/orca_sp_opi.py tests/test_the_opi_adapters_deliver_what_their_contracts_declare.py --select F821,F811,F601,F402,F823 --output-format concise
+$ python -m pytest -q <11 control suites + the new test file> --junitxml=scratch/consumers.xml
+120 passed, 13 skipped in 8.83s
+```
+= the control's 105 passed + exactly the 15 new tests; the 13 skips are the pre-existing opi-missing module guards, unchanged.
+
+### Repository-wide invariant suites
+
+```
+$ python -m pytest -q tests/test_the_duplication_census_freezes_its_number.py tests/test_no_agent_module_grows_past_its_budget.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_every_capability_has_a_caller.py
+53 passed in 145.89s
+$ python -m pytest -q tests/test_tool_contracts.py tests/test_tools_layer.py tests/test_the_tool_surface_is_exercised.py tests/test_opi_is_the_same_everywhere.py tests/test_opi_gate_reads_the_files_opi_reads.py
+1 failed, 164 passed, 4 skipped in 14.28s
+```
+The one failure (`test_a_fetched_page_arrives_as_text_inside_the_fence`) is pre-existing and network-bound: reproduced identically on the untouched origin/main copy (`1 failed in 2.06s`, same AssertionError at line 534, DNS resolution in the cage). It does not touch any changed file, and it fails on the base exactly as arm a2 recorded.
+
+### Lint (CI's gated selection)
+
+```
+$ ruff check <3 adapters + new test> --select F821,F811,F601,F402,F823
 All checks passed!
 ```
 
-## Test fixtures: provenance (SYNTHETIC, not real ORCA runs)
+## Test configuration changes
 
-There are no trimmed real ORCA outputs in the repository for these three paths:
-`ls tests/fixtures/orca611` shows only `butane_dlpno_ccsdt_pvtz`, `cas1_*`,
-`ru_nh3_6_cpcm`, `synth_h2o`; the GOAT/opt fixtures the existing tests use
-live in the private store (`tests/fixtures/orca611/butane_goat_gfn2` etc., via
-`lc1_fixture_dir` -> SKIP without `DELFIN_PRIVATE_FIXTURES`). So every
-output text the new tests write is **SYNTHETIC**, labelled in the file body,
-and carries the license-guard marker line where it is written to disk. The
-formats they imitate were measured on real runs and are documented in the
-tree: `tests/test_mlp_goat_ensemble_reader.py` docstring (GOAT comment line
-`<E> converged=true` measured on ORCA 6.0.1/6.1.1), `orca_mlip_opt_opi.py`
-`read_mlip_opt` (the two phrases the manual names), `orca_sp_opi.py`
-`read_orca_output`. The stand-in `opi.output.core.Output` is the pattern
-`tests/test_opi_is_a_witness_when_it_is_there.py` uses.
+None. No conftest.py, pytest.ini, setup.cfg, tox.ini or pyproject pytest section was touched; the suite selection above runs with the repository's own defaults only.
 
-**BLOCKED (real ORCA run):** a real GOAT run with `%goat conftemp 400` and a
-real ExtOpt non-converged run were not run in the cage (no ORCA binary here);
-the lander should run them if it wants the fixture text confirmed.
+## Real-run predictions (written BEFORE the runs; probes in scratch/realrun.json)
 
-## Scientific rationale
+1. **sp-opi-gbw-artifact** (`workspace: repo`): On the base copy the probe answers `result.artifacts` = `{}` and "no moread wiring"; on the branch HEAD it answers artifacts carrying the `.gbw` (and `.property.json` when ORCA wrote one) and that `autowire_kwargs` would inject `moread` into a following orca step. The answer differs **because of** the change (F5).
+2. **goat-opi-geometry-temperature**: On the base copy the probe answers `geometry=None`, `artifacts={}`, `temperature_k=298.15` whatever CONFTEMP the run set. (F1+F2). On the branch HEAD it answers `geometry` = the global-minimum xyz path, `artifacts["ensemble"]` present, and `temperature_k=400.0` when the run's `%goat conftemp 400` was used — or the step refusing a non-numeric CONFTEMP instead of guessing. The answer differs **because of** the change.
+3. **mlip-opt-convergence-gate**: On the base copy the probe answers "SUCCESS/meaningful once `terminated_normally` is true; geometry is only in data, a string". On the branch HEAD it answers "FAILED with `ErrorKind.CONVERGENCE` when the optimisation did not converge, SUCCESS with `StepResult.geometry` populated when it did". The answer differs **because of** the change (F3+F4).
 
-- **CONFTEMP.** ORCA Manual 6.1.1, section 4.10.11, Table 4.10 (%goat block
-  keywords): `CONFTEMP 298.15  temperature used to compute the free energy, in
-  Kelvin.` Default 298.15 K. Only the default and the keyword's meaning are
-  quoted from the manual; the value read is whatever the run's own `.inp`
-  carries (thence the value the run used, because ORCA reads it from there).
-  Limits: the option is listed under the GOAT-ENTROPY group; a run that sets
-  it without GOAT-ENTROPY still has it in its `.inp` and it is still the
-  temperature ORCA would use for the free energy. No threshold is chosen; the
-  default 298.15 comes from the manual and `_boltzmann_weights` uses
-  `R_GAS_KCAL_MOL_K = 0.0019872041` kcal/(mol K) which was already there.
-- **Boltzmann weights** at T: `w_i = exp(-ΔE_i / RT) / Σ_j exp(-ΔE_j / RT)`
-  with ΔE in kcal/mol, already the module's documented formula (matching
-  ORCA's "% total" column, manual 4.10.3 "The final ensemble"). Non-numeric
-  or non-positive CONFTEMP -> `ValueError` (fail closed, a weight is never
-  computed at a guessed T). Limits: the formula is valid for energies that
-  are relative enthalpies of conformers on one PES; it is unchanged.
-- **"A normal termination is not convergence."** ORCA Manual 6.1.1,
-  section 4.1.12 ("Some General Notes on Geometry Optimization"): "Even if
-  the optimization does not converge, the ORCA output may still end with
-  ****ORCA TERMINATED NORMALLY****. Therefore do not rely on the presence of
-  this line as an indicator of whether the geometry optimization is
-  converged! Rather ... rely on the fact that ... a successfully converged
-  job will generate ... *** THE OPTIMIZATION HAS CONVERGED ***". The
-  existing `read_mlip_opt` already looks for `THE OPTIMIZATION HAS CONVERGED`
-  (line 264); F3 only requires that flag before success. Status reused:
-  `StepStatus.FAILED` + `ErrorKind.CONVERGENCE` (already used by
-  `delfin/tools/orca_opt_opi.py:1144-1147`), no new enum value. Limits:
-  this gates the ExtOpt optimisation; a `run_type` other than opt/opt_freq
-  is refused by `validate_mlip_opt` already.
-- **GOAT global minimum as the step geometry.** ORCA Manual 6.1.1, section
-  4.10.3 ("The final ensemble"): the ensemble is written to
-  `BaseName.finalensemble.xyz`; the lowest-energy conformer (the global
-  minimum) is the one the table calls `Lowest energy conformer`. The reader
-  already reports `<base>.globalminimum.xyz` as `global_minimum_file`; the
-  adapter now hands it on as `StepResult.geometry`. No new number or
-  threshold.
-- **No unit or sign convention changed** anywhere: all energies stay in Eh
-  (absolute from the ensemble comment line), relative energies in kcal/mol,
-  temperature in Kelvin, geometry paths are `Path`.
+Each probe touches a file the branch changed (the three adapter modules are read/exercised through `delfin.tools.run_step`), on the same prompt against base and HEAD.
 
 ## What I did NOT do, and why
 
-- Did not add a new step status or a new ErrorKind (reused `FAILED` +
-  `ErrorKind.CONVERGENCE`).
-- Did not touch `delfin/tools/opi_chain.py`, `delfin/tools/_wiring.py`,
-  `delfin/tools/pipeline.py` (outside scope; only imported/extended
-  behaviour used). `collect_artifacts` from `opi_chain` is imported, not
-  rewritten.
-- Did not add a `property_json` artifact to the GOAT or MLIP adapters (their
-  `produces` tuples do not declare it).
-- Did not commit `scratch/base` (it lives under ignored `scratch/`).
+- No product edit of my own beyond the arms' squashed work: both findings' fixes were already on a2's branch, re-verified red-on-main / green-on-branch by me; nothing needed re-writing.
+- The full `pytest tests/` was not run inside the cage (host rule: full suites run through the precheck outside); the invariant + tool-surface + consumer selections above are the repository-wide scans the wave names, run on the finished tree.
+- Arm a1 had no code to integrate (checkpoint before any edit — its own PR.md says so); its prior-art record is preserved and its extra findings (the `orca_ts_adapters.py:68` collector duplicate) are named in this file's decision table rather than re-written as a second EXISTING.md.
+- Scientific rationale (per the wave): CONFTEMP is ORCA 6.1.1 manual Table 4.10 "%goat block keywords" — "temperature used to compute the free energy, in Kelvin", default 298.15; Boltzmann weights read relative energies in kcal/mol at that T, unchanged (manual 4.10.3 "The final ensemble"). Normal termination ≠ convergence: ORCA manual 6.1.1 §4.1.12, quoted in the test file. No threshold was chosen to make a test pass: the non-positive CONFTEMP refusal fails closed (a weight is never computed at a guessed T). Test fixtures are synthetic (marked in the file, format measured on ORCA 6.0.1/6.1.1 GOAT runs per `tests/test_mlp_goat_ensemble_reader.py`); no real ORCA run is possible in the cage — the real runs are requested above.
 
 ## Prior art
 
-See `scratch/EXISTING.md` (committed with the bundle's first commit
-`a128949ec`). Each reused definition is named there with `file:line`; no
-second copy of the `%goat` block parser, the artifact collector or the
-gbw→moread wiring was written.
+a2's committed `scratch/EXISTING.md` names each reused definition with file:line (parse_job/block_value in `delfin/common/orca_input.py`, `collect_artifacts` in `delfin/tools/opi_chain.py:265`, the gbw→moread rule in `delfin/tools/_wiring.py:47-53`, the geometry advance in `delfin/tools/pipeline.py:1718-1721`, the `FAILED`+`ErrorKind.CONVERGENCE` pattern in `delfin/tools/orca_opt_opi.py:1144-1147`). No second copy of any of them was written by either arm. a1's independent record adds one: `orca_ts_adapters.py:68` holds a second private artifact collector — a recorded pattern, not this wave's file to merge.
 
-## The six final-tier questions
+## The six final-tier questions (integration)
 
-1. **Can a rule or proof be satisfied without its intent?** The tests drive
-   `run_step(...)` -> the registered adapter -> `execute`; they do not call
-   helpers directly. The F1 test compares the reported weights against
-   `_boltzmann_weights` at 400 K AND asserts they differ from 298.15 K weights
-   (so a constant cannot pass). F5 feeds the real `autowire_kwargs` with the
-   adapter's `artifacts["gbw"]` and asserts `moread` appears — a set-membership
-   alone would not. No same-named local shadows an import.
-2. **New state files / markers?** None. Only the existing `.inp` is read and
-   existing StepResult fields are populated.
-3. **State written before the act it records?** Not applicable; no new state.
-   The temperature is read from the `.inp` the run wrote (before the run
-   launched).
-4. **Control characters stripped from text reaching a terminal?** This change
-   adds no terminal/notice text; the error messages it adds carry file name,
-   the offending CONFTEMP token read from an `.inp` and fixed English words —
-   the same pattern `read_mlip_opt` already uses. The CONFTEMP token reaching
-   `StepResult.error` is read from a file the run wrote in its own work_dir;
-   no ESC/CR translation is introduced (the value is inserted with `{value!r}`
-   — repr escapes control characters).
-5. **Product caller that makes each rule fire?** `delfin.tools.run_step` ->
-   registry adapter `execute` (the CLI/agent path to a step) for all five;
-   `delfin/tools/pipeline.py:1718-1721` reads `result.geometry` and
-   `_result_artifacts` / `_wiring.autowire_kwargs` reads `artifacts['gbw']`
-   on the next ORCA step (tested through `autowire_kwargs` in F5).
-6. **Bounds on CPU/memory/time for parsers?** `_conftemp_k` reads one file
-   from the run directory (`<base>.inp`) — a few kB — with `parse_job`, the
-   same reader `orca_recovery.py` uses on ORCA inputs; no unbounded loop.
-   `collect_artifacts` stats three fixed `FileNotFound` checks on one folder.
-   Two concurrent callers touch distinct work_dir directories (the adapter's
-   contract); no shared mutable state was added.
+1. **Rule satisfied without intent?** The tests drive `run_step` → the registered adapter → `execute`; each finding test asserts the delivered `StepResult` field AND, for F1, that the weights differ from the 298.15 K ones (a constant cannot pass). M1–M4 above show the mutants die on the delivered field, not on a helper's return.
+2. **New state files or markers?** None created. The only new files are the test module and the scratch reports; no marker that needs clearing or re-running.
+3. **State written before the act it records?** No new state. The artifacts dict is built from `collect_artifacts` (which checks each file exists) before `_make_result` records it; a failed act (exception in execute) never reaches the result build.
+4. **Control characters stripped?** No member/agent text reaches a terminal or notice channel from this change: the adapters parse ORCA output paths and numbers only; no OSC/ESC surface touched.
+5. **Product caller for each rule?** `pipeline.py` advances `current_geom` only from `result.geometry` (1410-1413, 1721) and `_wiring.py` injects `moread` on artifact key `gbw` (49-53) — both fire on the real pipeline path the tests drive; the SP probe above exercises the wiring end-to-end.
+6. **Bounds for hostile/heavy input?** `_conftemp_k` reads only the run's own `<base>.inp` (bounded by ORCA's input size), fails closed on non-numeric/non-positive, and no parser here loops on unbounded input; the ensemble reader keeps its existing per-line bounds. Two concurrent callers are independent work_dirs — no shared state was added.
 
-## Change to test configuration
-
-None: no `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini` or
-`pyproject.toml` was edited. Only a new test file was added.
-
-## Probes for the integrator (real runs)
-
-The lander's real-run stage ("A real run for a prompt") can reach the change
-with a prompt that calls one of these step adapters; the record should show a
-tool call on a file this branch changed. Named probes:
-
-- name `run-orca-sp-opi-step`, workspace `repo`, prompt: "Use the registered
-  DELFIN step `orca_sp_opi` (or `delfin.tools.run_step('orca_sp_opi', ...)`)
-  on this H2O geometry with B3LYP/def2-SVP and show the returned StepResult
-  artifacts and call `run_step` output"; expected difference: branch
-  result has `artifacts['gbw']` (a Path inside the work dir) and prints it;
-  base prints `{}`.
-- name `read-orca-goat-opi-step`, workspace `repo`, prompt: "Run the
-  `orca_goat_opi` step from `delfin.tools.run_step`, then report
-  `result.geometry`, `result.artifacts` and `result.data['temperature_k']`";
-  expected difference: branch has `geometry` = `<base>.globalminimum.xyz`
-  and `artifacts['ensemble']`; base has `None` / `{}`.
-
-Scratch probes used here (small, ignored): `scratch/probe1.py` (the
-`%goat` `block_value` read: `'400.0'`, case-blind), `scratch/probe2.py`
-(non-numeric CONFTEMP -> `StepStatus.FAILED | goat.inp: %goat conftemp 'hot'
-is not a number of Kelvin`), `scratch/mutate.py`.
-
-## Files outside my scope noticed (proposals)
-
-Written to `scratch/proposals.json`.
+— scratch/realrun.json carries the three probes; predictions above are written before the runs.
