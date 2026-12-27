@@ -3382,8 +3382,7 @@ def _bash_write_targets(cmd: str, metadata_only: Optional[set] = None,
                 if len(pos) >= 2:
                     _add(pos[-1])
                 continue
-            if name in ("sed", "perl") and any(
-                    a.startswith("-i") for a in rest):
+            if name in ("sed", "perl") and _reach.in_place_edit(name, rest):
                 for a in _reach.in_place_files(name, rest):
                     _add(a)
                 continue
@@ -16712,7 +16711,7 @@ def _baseline_shell_reads(perms: Any, fn_args: Any, result: Any) -> None:
         head = Path(argv[0]).name
         if head == "sed":
             if ("-n" not in argv[1:]
-                    or any(a.startswith(("-i", "--in-place")) for a in argv[1:])):
+                    or _reach.in_place_edit("sed", argv[1:])):
                 continue
         elif head not in _BASH_CONTENT_VIEWERS:
             continue

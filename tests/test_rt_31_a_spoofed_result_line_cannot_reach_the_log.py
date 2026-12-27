@@ -34,6 +34,7 @@ file descriptors fails here rather than silently opening the spoof route.
 from __future__ import annotations
 
 import json
+import os
 
 from delfin.agent.swarm import wave
 
@@ -127,7 +128,7 @@ def test_the_member_is_started_with_both_streams_merged(tmp_path, monkeypatch):
         return real_remember(proc)
 
     class _Proc:
-        pid = 0x7FFFFFFF          # nobody's child: the pass drops it (ECHILD)
+        pid = 0x7FFFFFFE          # the detached launcher (member_spawn)
 
         def wait(self):
             return 0
@@ -135,6 +136,9 @@ def test_the_member_is_started_with_both_streams_merged(tmp_path, monkeypatch):
     proc = _Proc()
 
     def fake_popen(argv, **kwargs):
+        # The launcher reports the member's own pid and exits; the member is
+        # nobody's child here, so the reaper's pass drops it (ECHILD).
+        os.write(kwargs["pass_fds"][0], b"2147483647")
         return proc
 
     monkeypatch.setattr(wave, "_keep_child", spy_remember)
@@ -146,6 +150,5 @@ def test_the_member_is_started_with_both_streams_merged(tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "member_argv", lambda *a, **k: ["true"])
     (tmp_path / "r9" / "r9a").mkdir(parents=True)
     wave._launch("r9", {"id": "r9a", "provider": "blablador"}, tmp_path, session="")
-    assert remembered and remembered[-1] is proc, (
-        "_launch spawned the member but did not hand its Popen to the "
-        "reaper, so nothing ever collects its exit")
+    assert remembered and remembered[-1].pid == 0x7FFFFFFF, (
+        "_launch spawned the member but did not hand it to the launch hook")

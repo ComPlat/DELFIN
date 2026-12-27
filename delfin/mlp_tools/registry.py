@@ -5,7 +5,8 @@ Extends (does not replace) ``delfin/mlp_tools/calculators.py``: the legacy
 this module adds a registry with declared capabilities, availability
 reporting, an opt-in ``device="auto"`` policy and fail-closed charge/spin
 handling.  New behaviour is opt-in: nothing in calculators.py changes its
-defaults.
+defaults; the charge/spin refusal (``refuse_unsupported_charge_spin``) is
+shared with calculators.py, which applies it as well.
 
 Design rules (task m1):
 - A backend whose package or weights are missing reports
@@ -597,6 +598,23 @@ def _cap_cpu_threads() -> None:
         pass
 
 
+def refuse_unsupported_charge_spin(backend: str, charge: int, mult: int) -> None:
+    """Raise ValueError when a nonzero charge or mult != 1 is requested
+    from a backend that cannot model charge or spin (only aimnet2 can).
+
+    Shared by this registry and the legacy ``calculators.create_calculator``
+    so the value is never silently dropped by a factory's ``**kwargs``.
+    """
+    spec = _SPECS[resolve(backend)]
+    if not spec.capabilities.charge_spin and (charge != 0 or mult != 1):
+        raise ValueError(
+            f"MLP backend '{spec.name}' does not support charge or spin "
+            f"multiplicity (charge={charge}, mult={mult} requested). "
+            f"Charge-aware backends: aimnet2. Refusing to compute "
+            f"silently wrong values."
+        )
+
+
 def create_calculator(
     backend: str,
     *,
@@ -630,13 +648,7 @@ def create_calculator(
             f"LICENSE_GUARD.md family 4."
         )
 
-    if not spec.capabilities.charge_spin and (charge != 0 or mult != 1):
-        raise ValueError(
-            f"MLP backend '{spec.name}' does not support charge or spin "
-            f"multiplicity (charge={charge}, mult={mult} requested). "
-            f"Charge-aware backends: aimnet2. Refusing to compute "
-            f"silently wrong values."
-        )
+    refuse_unsupported_charge_spin(spec.name, charge, mult)
 
     resolved = _resolve_device(device)
     logger.info("MLP registry: backend=%s device=%s charge=%d mult=%d",
