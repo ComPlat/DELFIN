@@ -78,3 +78,30 @@ def test_a_fixture_named_name_synth_out_is_compared_not_crashed(tmp_path, monkey
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "cas1_like" in out and "FileNotFoundError" not in out, out
+
+
+def test_a_fixture_with_no_energy_line_is_skipped_not_crashed(
+        tmp_path, monkeypatch, capsys):
+    """The committed cas1_*_synth.out files carry orbital occupations only.
+
+    A directory whose only output has no energy line must be skipped with a
+    named note and must never be handed to OPI as a run.
+    """
+    root = tmp_path / "orca611"
+    d = root / "cas1_no_energy"
+    d.mkdir(parents=True)
+    (d / "cas1_no_energy_synth.out").write_text(
+        "# SYNTHETIC test fixture written for DELFIN -- not ORCA output\n"
+        "Number of active orbitals ... 6\n"
+        "Number of active electrons ... 6\n",
+        encoding="utf-8",
+    )
+    module = _load_script()
+    module.FIXTURES = root
+    _install_fake_opi(monkeypatch)
+    rc = module.main()
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "cas1_no_energy" in out, out
+    assert "skipped" in out.lower(), out
+    assert "Mismatches / read errors: 0" in out, out
