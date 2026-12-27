@@ -728,6 +728,11 @@ _DELFIN_ENV_BEFORE_TEST: dict[str, dict[str, str]] = {}
 # so the session can name them once instead of failing them one at a time.
 _DELFIN_ENV_LEAKS: list[tuple[str, str, str, str]] = []
 
+# Tests after which ``os.environ`` was another object: each fails, and the
+# session names them once more at the end. OPI's Runner.run is wrapped in the
+# product (delfin/opi_environ.py); this catches anything else.
+_ENVIRON_REBOUND: list[str] = []
+
 
 def _delfin_env() -> dict:
     import os
@@ -815,6 +820,19 @@ def pytest_runtest_teardown(item, nextitem):
     """
     import os
 
+    # ---- os.environ itself -------------------------------------------
+    # Rebound to another object (OPI's ORCA runner did this before delfin
+    # wrapped it, delfin/opi_environ.py), every later setenv would stop
+    # reaching child processes. With OPI wrapped, a rebind left behind is a
+    # bug of the test or of the code it ran: reconnected here, so the
+    # DELFIN_* comparison below and the next test see the real environment,
+    # and the test fails at the end of this hook.
+    from delfin.opi_environ import reconnect
+
+    rebound = reconnect()
+    if rebound:
+        _ENVIRON_REBOUND.append(item.nodeid)
+
     # ---- DELFIN_* environment ----------------------------------------
     # Same shape of problem as the CWD below, and the one that actually
     # bites: the build flags are read from os.environ at call time, so a
@@ -846,16 +864,19 @@ def pytest_runtest_teardown(item, nextitem):
                     os.environ[key] = was
 
     before = _CWD_BEFORE_TEST.pop(item.nodeid, None)
-    if before is None:
-        return
     after = os.getcwd()
-    if after != before:
+    if before is not None and after != before:
         os.chdir(before)
         raise AssertionError(
             f"this test left the process in {after} instead of {before}; "
             "a chdir from a test must be undone (monkeypatch.chdir, or a "
             "try/finally), or every later relative path reads a "
             "different file")
+    if rebound:
+        raise AssertionError(
+            f"{item.nodeid} left os.environ bound to another object; every "
+            "later setenv would miss child processes (use monkeypatch.setattr "
+            "for a private mapping, or wrap the call like delfin/opi_environ.py)")
 
 
 #: Module singletons that accumulate across a process and are read back
@@ -959,8 +980,10 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.messenger.store", "_REFUSED_SEEN"),
     ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
     ("delfin.common.control_validator", "_LOGGED_NOTES"),
+    ("delfin.utils", "_RELATIVITY_NOTES_LOGGED"),
     ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
     ("delfin.dashboard.tool_install", "_PRESENT"),
+    ("delfin.weddell.cod_recal_switch", "_WARNED"),
 )
 
 
@@ -1271,6 +1294,21 @@ def _reset_workspace_trust_caches():
 
 
 @pytest.fixture(autouse=True)
+def _a_test_stops_the_mcp_servers_it_started():
+    """MCP registries are cached per workspace for the life of the process
+    (``mcp_client._REGISTRIES``), each holding live ``delfin.tools.mcp_server``
+    and ``delfin.ops_server`` children. Every test that builds a real client
+    in its own tmp workspace added a pair that ran until pytest exited (36 in
+    one chunk of the suite, 62 under another long run). Registries created
+    during the test are stopped after it; ones that existed before are kept."""
+    from delfin.agent import mcp_client as _mcp
+    with _mcp._REGISTRY_LOCK:  # read here, not in the product: test-only
+        before = frozenset(_mcp._REGISTRIES)
+    yield
+    _mcp.stop_registries(lambda key: key not in before)
+
+
+@pytest.fixture(autouse=True)
 def _no_host_settings_defaults(monkeypatch):
     """DELFIN_SETTINGS_DEFAULTS unset for every test.
 
@@ -1340,6 +1378,29 @@ def _subagent_enum() -> list:
             props = (fn.get("parameters") or {}).get("properties") or {}
             return list((props.get("subagent_type") or {}).get("enum") or [])
     return []
+
+
+@pytest.fixture(autouse=True)
+def _a_test_leaves_no_application_behind():
+    """The application registry (``_application._APP_REGISTRY``) is module
+    state, and the platform's workflow list is read from it. A test that
+    saved or registered an application of its own (``plain-name_1``,
+    ``saved_demo_app``, ``rt_app`` ...) left it there for the rest of the
+    process, and ``test_every_capability_is_measured`` then counted it as
+    a workflow nothing measures, in whichever CI shard ran it later
+    (2026-12-26). The built-in applications are registered first, so the
+    snapshot holds them; what a test adds is taken out after it, and the
+    discovery flag is put back so a user directory read under a test's
+    own ``DELFIN_APPLICATIONS_DIR`` is read again later."""
+    import delfin.tools.applications  # noqa: F401 -- the built-ins first
+    from delfin.tools import _application as _app
+    before = dict(_app._APP_REGISTRY)
+    discovered = _app._APP_DISCOVERED
+    yield
+    if _app._APP_REGISTRY != before:
+        _app._APP_REGISTRY.clear()
+        _app._APP_REGISTRY.update(before)
+    _app._APP_DISCOVERED = discovered
 
 
 @pytest.fixture(autouse=True)
@@ -2291,6 +2352,8 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
+    import _person_side
+    _person_side.install(config)
     # On a shared cluster login node only a small run (account suspension
     # 2026-11-10, issue #640; proportional since 16.12.): named test files,
     # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
@@ -2326,6 +2389,12 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "person_side: a child of this test acts as the person; skipped where "
+        "an agent's shell started the suite, a failure if that happens in CI "
+        "(the hook and the count: tests/TAXONOMY.md)",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
         "QM tool root for this test, instead of the per-test directory the "
         "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
@@ -2354,6 +2423,12 @@ def pytest_configure(config):
     for name in _CAGE_SESSION_VARS:
         if name in os.environ:
             _LIFELINE_SAVED[name] = os.environ.pop(name)
+    # The marker also stays in this process's START environment (and its
+    # parent shell's), which approval_guard.started_by_an_agent reads: the
+    # suite process is exempted by pid, in memory; its children are not
+    # (tests/_person_side.py skips the tests whose child acts as the person).
+    from delfin.agent import approval_guard as _approval_guard
+    _approval_guard._SUITE_PID = os.getpid()
     # A dashboard built by a test (a voila server, a create_tab without a
     # stand-in build) keeps its sessions in its kernel: it must never reach
     # the user's agent service, nor start one under /tmp. The tests of the
@@ -2456,6 +2531,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "running); listed with the test that ran next:")
         for nodeid, trip in outside[:40]:
             terminalreporter.write_line(f"  before {nodeid}: {trip}")
+    if _ENVIRON_REBOUND:
+        terminalreporter.write_sep(
+            "=", f"{len(_ENVIRON_REBOUND)} test(s) left os.environ rebound to another object")
+        terminalreporter.write_line(
+            "Each failed and was reconnected to the process environment; a dict "
+            "in its place stops setenv reaching child processes:")
+        for nodeid in _ENVIRON_REBOUND[:40]:
+            terminalreporter.write_line(f"  {nodeid}")
     if not _DELFIN_ENV_LEAKS:
         return
     by_test: dict[str, list[str]] = {}

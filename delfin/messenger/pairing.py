@@ -584,10 +584,10 @@ def _from_an_agent() -> bool:
     """True inside an agent's process tree (approval_guard's marker):
     pairing is the person's act, never an agent's."""
     try:
-        from delfin.agent.approval_guard import ENV_MARKER
+        from delfin.agent.approval_guard import inside_agent_session
     except ImportError:
         return False
-    return bool(os.environ.get(ENV_MARKER))
+    return inside_agent_session()
 
 
 def cli_main(argv: list[str], *, ask=input, out=print, timeout: float = 30.0) -> int:

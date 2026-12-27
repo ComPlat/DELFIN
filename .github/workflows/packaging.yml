@@ -45,7 +45,9 @@ jobs:
   distribution:
     name: distribution contents
     # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -94,7 +96,9 @@ jobs:
   dependency-licences:
     name: dependency licences
     # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The licences of what `pip install "delfin-complat[full]"` puts into an
@@ -143,7 +147,9 @@ jobs:
   reuse:
     name: REUSE compliance
     # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs only for a batch/* head (see the
+    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Every file has an SPDX licence and a copyright line, through the bulk

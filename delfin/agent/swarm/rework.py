@@ -144,6 +144,13 @@ def validate_record(rec: dict) -> dict:
     count is its length. ``findings`` carries the recipe's items: id,
     severity, file, line, failure, fix. ``probes`` (the reviewer's probe code)
     and ``priority`` are optional and carried through untouched.
+
+    One alias is accepted, not repaired: a reviewer that wrote a finding as
+    ``{title, how}`` means the recipe's ``{failure, fix}``, and the mapping
+    is one-to-one -- the canonical key wins when both are present, and a
+    finding still missing either half is refused below. The returned record
+    carries the mapped findings as copies; the caller's dicts are not
+    changed, so use the return value.
     """
     if not isinstance(rec, dict):
         raise RecordError("a review record is a JSON object")
@@ -162,9 +169,24 @@ def validate_record(rec: dict) -> dict:
     findings = rec.get("findings") or []
     if not isinstance(findings, list):
         raise RecordError(f"the findings of the record for PR {pr} are a list")
+    mapped: list[dict] = []
     for f in findings:
         if not isinstance(f, dict):
             raise RecordError(f"a finding in the record for PR {pr} is not an object")
+        f = dict(f)
+        # Reviewers write two spellings of the same two halves: the
+        # recipe's {failure, fix}, and {title, how}. Map the alias onto
+        # the canonical key BEFORE checking, so a finding said in either
+        # shape composes (the package brief reads f['failure'] and
+        # f['fix']). The canonical key wins when both are present, and
+        # then the alias stays as the reviewer wrote it (a title next to
+        # a failure is information, not a second spelling); an alias is
+        # moved only when it fills the canonical half. A mapped non-text
+        # value fails the type check below, so an unparseable half is
+        # refused, never carried.
+        for alias, canonical_key in (("title", "failure"), ("how", "fix")):
+            if alias in f and not str(f.get(canonical_key) or "").strip():
+                f[canonical_key] = f.pop(alias)
         wrong = [k for k in _FINDING_KEYS
                  if f.get(k) is not None and not isinstance(f.get(k), (str, int))]
         if wrong:
@@ -175,7 +197,8 @@ def validate_record(rec: dict) -> dict:
         if missing:
             raise RecordError(
                 f"finding {f.get('id')!r} is missing {', '.join(missing)}")
-    return rec
+        mapped.append(f)
+    return {**rec, "findings": mapped}
 
 
 def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
@@ -232,7 +255,7 @@ def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
             rec[key] = body[key]
         elif prior.get(key) is not None:
             rec[key] = prior[key]
-    validate_record(rec)
+    rec = validate_record(rec)
     target.parent.mkdir(parents=True, exist_ok=True)
     _write_private(target, rec)
     return target

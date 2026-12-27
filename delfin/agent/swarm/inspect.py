@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import wave
+from delfin.common.paths import is_within
 
 #: The timeline never prints more than this many rows, however long the log:
 #: a member that ran 200 turns is read through its counts and its flags, and
@@ -646,11 +647,9 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
 
 
 def _inside(path: str, worktree: str) -> bool:
-    try:
-        Path(path).resolve().relative_to(Path(worktree).resolve())
-        return True
-    except (OSError, ValueError):
-        return False
+    # One check, in one place (delfin.common.paths). Same reading, plus the
+    # link-loop case this used to LEAK as a RuntimeError out of resolve().
+    return is_within(path, worktree)
 
 
 # ---------------------------------------------------------------------------

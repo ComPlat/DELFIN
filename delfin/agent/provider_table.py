@@ -126,6 +126,9 @@ class ProviderRecord:
     #: Whether the endpoint reports token usage on every real answer, which
     #: is what lets an empty answer be told apart from a turn no model ran.
     usage_reports: bool = False
+    #: Whether the per-role model overrides (``agent.role_models``: sonnet,
+    #: haiku, opus) act: the agent tab switches to them for this provider only.
+    role_models: bool = False
 
 
 #: The table.  Order is the keyed-provider order, so ``keyed_providers()``
@@ -186,6 +189,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         tiers={"strong": "sonnet", "cheap": "haiku"},
         header=("x-api-key", "{}"),
         routes="anthropic",
+        role_models=True,
     ),
     "blablador": ProviderRecord(
         id="blablador",

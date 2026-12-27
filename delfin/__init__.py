@@ -17,3 +17,16 @@ def _apply_crystal_tables() -> None:
 
 
 _apply_crystal_tables()
+
+
+def _keep_the_environment_through_opi() -> None:
+    """OPI's ORCA runner rebinds ``os.environ`` to a dict (delfin/opi_environ.py);
+    its ``Runner.run`` is wrapped as soon as OPI is imported."""
+    try:
+        from delfin.opi_environ import install_hook
+        install_hook()
+    except Exception:  # noqa: BLE001 - never stops an import
+        pass
+
+
+_keep_the_environment_through_opi()
