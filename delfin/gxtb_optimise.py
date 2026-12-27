@@ -60,17 +60,26 @@ def _distance_of_pair(xyz_path: str, i: int, j: int) -> float:
 
 
 def optimise(xyz_path: str, *, charge: int = 0, uhf: int = 0,
-             held_atoms=None, timeout: float = 3600.0) -> dict:
-    """One g-xTB optimisation, free or held shell; energy, coords, constraints."""
-    binary = require()
-    if not gxtb.verify_binary(binary):
-        raise gxtb.GxtbNotFoundError(
-            "the g-xTB binary at " + binary + " failed the GFN2-probe "
-            "check: it answers --gxtb and --gfn 2 identically, so it is "
-            "an ordinary xtb, not the g-xTB build.  The optimisation "
-            "stage does not fall back to GFN2.")
+             held_atoms=None, timeout: float = 3600.0,
+             binary: Optional[str] = None, method_flags=None) -> dict:
+    """One g-xTB optimisation, free or held shell; energy, coords, constraints.
+
+    *binary* and *method_flags* (both or neither) run the same held-shell
+    optimisation with another xtb Hamiltonian -- the selection's energy head
+    (``SELECTION_ENERGY_MODE=opt`` with gfn2/gfnff) passes the ordinary xtb
+    and ``--gfn 2``.  Without them it is the g-xTB build, verified.
+    """
+    if binary is None or method_flags is None:
+        binary = require()
+        if not gxtb.verify_binary(binary):
+            raise gxtb.GxtbNotFoundError(
+                "the g-xTB binary at " + binary + " failed the GFN2-probe "
+                "check: it answers --gxtb and --gfn 2 identically, so it is "
+                "an ordinary xtb, not the g-xTB build.  The optimisation "
+                "stage does not fall back to GFN2.")
+        method_flags = ["--gxtb"]
     folder = str(Path(xyz_path).parent)
-    flags = ["--gxtb", "--opt"]
+    flags = [*method_flags, "--opt"]
     constraints = ""
     if held_atoms:
         # xtb holds internal coordinates only: $constrain atoms: on one

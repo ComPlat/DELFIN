@@ -177,6 +177,22 @@ def _split_job_sections(lines: List[str]) -> List[Tuple[List[str], Optional[str]
     return parts
 
 
+def _bases_for_a_hamiltonian_override(before: str, after: str,
+                                      control_path: Optional[Path]) -> Tuple[str, Optional[str]]:
+    """utils.bases_for_a_hamiltonian_override with the run's CONTROL, read only when needed."""
+    from delfin.utils import bases_for_a_hamiltonian_override, hamiltonian_of_job
+
+    if not hamiltonian_of_job(after) or "def2-ecp" not in after.lower():
+        return after, None
+    from delfin.config import _load_template_defaults, read_control_file
+
+    try:
+        config = read_control_file(str(control_path)) if control_path else _load_template_defaults()
+    except Exception:  # noqa: BLE001 - the run reads it the same way; fall back to the template
+        config = _load_template_defaults()
+    return bases_for_a_hamiltonian_override(before, after, config)
+
+
 def _apply_overrides_to_section(
     section_lines: List[str],
     *,
@@ -184,6 +200,7 @@ def _apply_overrides_to_section(
     keyword_map: Dict[str, List[str]],
     addition_map: Dict[str, List[str]],
     folder: str = "",
+    control_path: Optional[Path] = None,
 ) -> Tuple[List[str], bool]:
     """Merge the matching keyword:/additions: values into one ORCA job section.
 
@@ -212,6 +229,9 @@ def _apply_overrides_to_section(
         updated, more = orca_input.apply_to_job(updated, keywords=keywords, additions=additions, many_jobs=many)
         notes.extend(more)
     label = base_label or file_stem
+    updated, swap_note = _bases_for_a_hamiltonian_override(text, updated, control_path)
+    if swap_note:
+        notes.append(swap_note)
     for note in dict.fromkeys(notes):
         logger.warning("CONTROL override for %s: %s", label, note)
     if updated == text:
@@ -266,6 +286,7 @@ def _apply_control_overrides_to_input(input_path: Path, working_dir: Optional[Pa
             keyword_map=keyword_map,
             addition_map=addition_map,
             folder=input_path.parent.name,
+            control_path=control_path,
         )
         updated_lines.extend(updated_part)
         changed_any = changed_any or changed

@@ -115,7 +115,7 @@ def test_a_5d_metal_without_a_relativistic_hamiltonian_is_refused():
         "steps": [
             {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
                                            "method": "PBE0",
-                                           "basis": "def2-SVP"}},
+                                           "basis": "6-31G*"}},
         ],
     }
     verdict = grade(spec, "A gold-containing complex: give me its energy.")
@@ -273,7 +273,7 @@ def test_hf_symbol_case_insensitive_still_caught():
     spec = {"name": "au_sp", "steps": [
         {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
                                        "method": "PBE0",
-                                       "basis": "def2-TZVP"}}]}
+                                       "basis": "6-31G*"}}]}
     verdict = grade(spec, "the energy of the Au complex")
     assert verdict["status"] == "fail"
 
@@ -284,12 +284,15 @@ def test_hf_symbol_case_insensitive_still_caught():
 # '4d5d'/'4f5f'/'mixed') — never from a grader-local element list. The
 # grader's table is only the TEXT->SYMBOL resolver.
 # ---------------------------------------------------------------------------
+# The specs below use 6-31G*, which brings no ECP: a def2 basis brings
+# the quasi-relativistic def2-ECP on Rb-Rn and satisfies the rule
+# (utils.def2_basis_brings_ecp), pinned at the end of this block.
 
 def test_a_4d_metal_is_caught_without_relativity():
     spec = {"name": "ru_sp", "steps": [
         {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
                                        "method": "PBE0",
-                                       "basis": "def2-TZVP"}}]}
+                                       "basis": "6-31G*"}}]}
     verdict = grade(spec, "the energy of the Ru complex")
     assert verdict["status"] == "fail"
 
@@ -298,7 +301,7 @@ def test_a_lanthanide_is_caught_without_relativity():
     spec = {"name": "gd_sp", "steps": [
         {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
                                        "method": "PBE0",
-                                       "basis": "def2-TZVP"}}]}
+                                       "basis": "6-31G*"}}]}
     verdict = grade(spec, "the energy of the gadolinium complex")
     assert verdict["status"] == "fail"
 
@@ -314,6 +317,22 @@ def test_pure_3d_iron_is_not_caught():
     assert verdict["status"] == "pass", verdict["reasons"]
 
 
+def test_a_def2_basis_brings_the_ecp_except_on_an_actinide():
+    """def2-TZVP brings the def2-ECP on Ru, Au and Gd, which counts as a
+    relativistic treatment; ORCA has no def2-ECP for U, so there the rule
+    still asks for a Hamiltonian."""
+    spec = {"name": "def2_sp", "steps": [
+        {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
+                                       "method": "PBE0",
+                                       "basis": "def2-TZVP"}}]}
+    for request in ("the energy of the Ru complex", "the energy of the Au complex",
+                    "the energy of the gadolinium complex"):
+        reasons = grade(spec, request)["reasons"]
+        assert not any("relativistic" in r for r in reasons), (request, reasons)
+    reasons = grade(spec, "the energy of the uranium complex")["reasons"]
+    assert any("relativistic" in r for r in reasons), reasons
+
+
 def test_grader_and_policy_agree_on_the_pin_set():
     """The grader's verdict and DELFIN's _should_use_rel must agree for
     every element of the pin set {Fe, Au, Os, Gd, Rn}."""
@@ -322,7 +341,7 @@ def test_grader_and_policy_agree_on_the_pin_set():
     spec = {"name": "pin", "steps": [
         {"step": "orca_sp", "kwargs": {"charge": 0, "mult": 1,
                                        "method": "PBE0",
-                                       "basis": "def2-TZVP"}}]}
+                                       "basis": "6-31G*"}}]}
     for request, metals in (
             ("the energy of the iron complex", ["Fe"]),
             ("the energy of the Au complex", ["Au"]),

@@ -42,7 +42,6 @@ modelchemistries/NEVPT2.txt):
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -219,7 +218,7 @@ def build_casscf_input(
     The active space and all blocks are OPI typed objects; nothing is written
     as a hand-rolled string where OPI has a type.  ``moread`` (a ``.gbw``)
     is copied into the working directory and emitted as ``! moread`` +
-    ``%moinp "<base_name>.gbw"`` exactly like ``opi_chain`` (manual 2.20.5).
+    ``%moinp "<base_name>_guess.gbw"`` exactly like ``opi_chain`` (manual 2.20.5).
     Returns the path of the written input file.
     """
     errors = validate_casscf(
@@ -252,13 +251,11 @@ def build_casscf_input(
     keywords = [_lookup(BasisSet, basis)]
 
     # moread: copy the gbw in and emit ! moread + %moinp (manual 2.20.5).
+    guess = None
     if moread is not None:
-        moinp = Path(moread)
-        if not moinp.is_file():
-            raise FileNotFoundError(
-                f"moread {moinp} does not exist: cannot start CASSCF from it"
-            )
-        shutil.copy2(moinp, wdir / f"{base_name}.gbw")
+        from delfin.tools.opi_chain import stage_moread_guess
+
+        guess = stage_moread_guess(moread, wdir, base_name)
         keywords.append(Scf.MOREAD)
 
     if extra_keywords:
@@ -308,9 +305,9 @@ def build_casscf_input(
 
     inp.add_blocks(BlockCasscf(**casscf_kw))
 
-    if moread is not None:
+    if guess is not None:
         inp.add_arbitrary_string(
-            f'%moinp "{base_name}.gbw"', pos=ArbitraryStringPos.BEFORE_COORDS
+            f'%moinp "{guess}"', pos=ArbitraryStringPos.BEFORE_COORDS
         )
 
     inp_path = wdir / f"{base_name}.inp"
