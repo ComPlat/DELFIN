@@ -7,8 +7,9 @@
   only MANTA's settings show, and only for MANTA; on a login node the
   metal-complex constructors offer to build in the job instead.
 * ③ the calculation (DELFIN workflow -- the default --, global optimisation
-  only, Fukui) comes first; the CONTROL stands whole under the workflow, and
-  for GOAT and Fukui folds to one line of what they take from it. The field
+  only, Fukui, ...) comes first; the CONTROL stands whole for every one of
+  them, with one check under it: the validator's verdict and what the
+  calculation takes from the CONTROL, each thing said once. The field
   starts without input_file, NAME, SMILES, PAL and maxcore -- the tab fills
   those -- and an older CONTROL that names PAL or maxcore still works.
 * ④ the resources stand above VALIDATE and SUBMIT; SUBMIT checks the CONTROL
@@ -25,7 +26,7 @@ import pytest
 
 from delfin.config import set_control_value, validate_control_text
 from delfin.dashboard import submit_form as sf
-from delfin.define import TEMPLATE
+from delfin.define import OLD_TEMPLATE, TEMPLATE
 
 WATER_XYZ = "3\nwater\nO 0.000 0.000 0.000\nH 0.000 0.757 0.587\nH 0.000 -0.757 0.587\n"
 
@@ -159,16 +160,51 @@ def test_one_method_one_button_and_only_its_settings(tab):
     assert pressed == ["AUTO", "MANTA"]
 
 
-def test_building_in_the_job_sets_the_converter(tab, monkeypatch):
+def test_building_in_the_job_is_step2_and_start_smiles(tab, monkeypatch):
+    # No "Build it in the job" button (user, 24.12.2026: fewer buttons):
+    # choosing the method in step ② already writes its converter, and
+    # Compute = Start SMILES sends the SMILES for the job to build. On a
+    # login node the heavy methods say so in a hint, without a button.
     refs, _ctx = tab
     from delfin import hpc_guard
     monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: True)
     refs["build_method"].value = "RXEMBED"
     assert refs["cluster_row"].layout.display == ""
-    refs["build_in_job_button"].click()
+    assert "Start SMILES" in refs["cluster_row"].children[0].value
     assert "smiles_converter=RXEMBED" in refs["control_widget"].value
     refs["build_method"].value = "QUICK"
     assert refs["cluster_row"].layout.display == "none"
+
+
+def test_no_validate_and_no_build_in_job_button(tab):
+    # The line under the CONTROL checks live and SUBMIT validates anyway;
+    # step ② writes the builder. Neither button is left, nor a way to reach
+    # it through the tab's references.
+    import ipywidgets as widgets
+
+    from delfin.dashboard import tab_submit
+    refs, ctx = tab
+    for name in ("handle_validate_control", "build_in_job_button", "validate_button"):
+        assert name not in refs, name
+    widget, _refs = tab_submit.create_tab(ctx)
+    seen, todo = [], [widget]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, widgets.Button):
+            seen.append(node.description)
+        todo.extend(getattr(node, "children", ()) or ())
+    assert "SUBMIT JOB" in seen
+    assert "VALIDATE CONTROL" not in seen and "Build it in the job" not in seen
+
+
+def test_the_check_line_shows_every_error_and_no_dead_reference():
+    from delfin.dashboard import submit_steps
+    errors = ["Placeholder [CHARGE] must be replaced", "Placeholder [SOLVENT] must be replaced",
+              "Placeholder [METHOD] must be set"]
+    line = submit_steps.control_check_html("delfin", "", errors)
+    for error in errors:
+        assert error.split()[1] in line
+    assert "VALIDATE" not in line and "more" not in line
 
 
 def test_batch_is_the_third_way_in(tab):
@@ -245,6 +281,106 @@ def test_submit_checks_the_control_and_writes_the_forms_resources(tab, capsys):
     assert "PAL=16" in written and "maxcore=2000" in written
 
 
+def _converter_lines(text):
+    return [line for line in text.splitlines() if line.startswith("smiles_converter=")]
+
+
+# ---------------------------------------------------------------------------
+# One truth for the builder: the CONTROL's smiles_converter line (user,
+# 24.12.2026: "what if step ② is skipped and one goes straight to the
+# CONTROL -- then it has to be defined there"). Step ② and the line follow
+# each other; the job builds with the line.
+# ---------------------------------------------------------------------------
+
+def _sent_control_of(refs, ctx, capsys, name, box=None, field=None):
+    """SUBMIT with *box* in the input (and *field* in the CONTROL); the
+    first job's CONTROL as written."""
+    refs["control_widget"].value = _ready_control(field or refs["control_widget"].value)
+    if box is not None:
+        refs["coords_widget"].value = box
+    refs["job_name_widget"].value = name
+    refs["handle_submit"](object())
+    assert ctx.backend.calls, _out(refs, capsys)
+    folder = next(p for p in sorted(ctx.calc_dir.iterdir()) if p.name.startswith(name))
+    return (folder / "CONTROL.txt").read_text()
+
+
+def test_the_untouched_field_is_not_rewritten_on_show(tab):
+    refs, ctx = tab
+    assert refs["control_widget"].value == sf.control_for_the_field(ctx.default_control)
+    assert refs["build_method"].value == "AUTO"
+
+
+def test_step2_writes_the_builder_line_of_the_field(tab):
+    refs, _ctx = tab
+    control = refs["control_widget"]
+    refs["build_method"].value = "MANTA"
+    assert _converter_lines(control.value) == ["smiles_converter=MANTA"]
+    refs["build_method"].value = "CONVERT"
+    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
+    refs["build_method"].value = "UFF"                     # no job converter: no write
+    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
+
+
+def test_the_builder_line_of_the_field_moves_step2(tab):
+    refs, _ctx = tab
+    control, method = refs["control_widget"], refs["build_method"]
+    control.value = set_control_value(control.value, "smiles_converter", "RXEMBED")
+    assert method.value == "RXEMBED"
+    control.value = set_control_value(control.value, "smiles_converter", "NORMAL")
+    assert method.value == "CONVERT"
+    control.value = set_control_value(control.value, "smiles_converter", "GUPPY")
+    assert method.value == "MANTA"
+    assert _converter_lines(control.value) == ["smiles_converter=GUPPY"]  # not rewritten
+    method.value = "UFF"
+    control.value = set_control_value(control.value, "charge", "1")  # another line
+    assert method.value == "UFF"                           # the builder line did not move
+
+
+def test_step2_skipped_the_job_builds_with_the_fields_line(tab, capsys):
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "MANTA")
+    written = _sent_control_of(refs, ctx, capsys, "m", "CCO", field)
+    assert _converter_lines(written) == ["smiles_converter=MANTA"]
+
+
+def test_a_placeholder_builder_takes_step2s_in_sight(tab, capsys, monkeypatch):
+    # Submitting a typed SMILES over the template's choice list used to fail
+    # validation; the tab writes step ②'s builder into the field first, where
+    # the person sees it.
+    from delfin.dashboard import tab_submit
+    monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
+    refs, ctx = tab
+    control = refs["control_widget"]
+    assert _converter_lines(control.value)[0].startswith("smiles_converter=[")
+    refs["coords_widget"].value = "CCO"
+    control.value = _ready_control(control.value)
+    # Before SUBMIT, the line under the CONTROL says which builder goes in.
+    assert "AUTO" in refs["control_check"].value and "SUBMIT" in refs["control_check"].value
+    refs["keep_input_checkbox"].value = True              # the field stays to be seen
+    written = _sent_control_of(refs, ctx, capsys, "p", "CCO")
+    assert _converter_lines(written) == ["smiles_converter=AUTO"]
+    assert _converter_lines(control.value) == ["smiles_converter=AUTO"]
+
+
+def test_a_batch_builds_with_the_fields_line_too(tab, capsys):
+    refs, ctx = tab
+    field = set_control_value(refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    refs["submit_input_mode"].value = "batch"
+    refs["smiles_batch_widget"].value = "b1;CCO\n"
+    written = _sent_control_of(refs, ctx, capsys, "b1", field=field)
+    assert _converter_lines(written) == ["smiles_converter=RXEMBED"]
+
+
+def test_coordinates_keep_the_control_byte_for_byte(tab, capsys):
+    # The job builds nothing from an XYZ: the choice list stays as it was.
+    refs, ctx = tab
+    field = refs["control_widget"].value
+    written = _sent_control_of(refs, ctx, capsys, "x", WATER_XYZ)
+    assert _converter_lines(written) == _converter_lines(field)
+    assert _converter_lines(refs["control_widget"].value) == _converter_lines(field)
+
+
 def test_global_optimisation_only_is_the_control_without_redox(tab, capsys):
     refs, ctx = tab
     refs["control_widget"].value = _ready_control(refs["control_widget"].value)
@@ -264,23 +400,61 @@ def _timer_that_fires_now(_delay, function):
 
 
 def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, monkeypatch):
-    # The workflow's method=[classic|manually|OCCUPIER] is left untouched: a
-    # bare global optimisation sets it, so VALIDATE passes -- and so must the line.
+    # The global optimisation shows its short field; the method and the
+    # module lines are completed at submit (submit_form.control_as_submitted),
+    # and VALIDATE checks what is sent: it passes once charge and solvent are
+    # answered -- and so must the line.
     from delfin.dashboard import tab_submit
     monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
     refs, _ctx = tab
     refs["coords_widget"].value = WATER_XYZ
     refs["calculation_widget"].value = "goat"
     field = refs["control_widget"].value
-    assert "method=[classic|manually|OCCUPIER]" in field
+    assert "global_optimizer=" in field
+    assert "method=" not in field.replace("global_opt_method=", "")
+    assert "calc_initial=" not in field
     for key, value in (("charge", "0"), ("solvent", "water")):
         field = set_control_value(field, key, value)
     refs["control_widget"].value = field
-    refs["handle_validate_control"](object())
-    assert "CONTROL.txt looks valid." in _out(refs, capsys)
     assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
-    refs["calculation_widget"].value = "delfin"           # the workflow needs the method
+    # Back on the workflow from an untouched GOAT template: the field shows
+    # the workflow's template again, whose method=[classic|manually|OCCUPIER]
+    # is still to be answered -- the line says so.
+    refs["control_widget"].value = sf.control_for_the_field(sf.calculation_templates()["goat"])
+    refs["calculation_widget"].value = "delfin"
+    assert refs["control_widget"].value == sf.control_for_the_field(_ctx.default_control)
     assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
+
+
+def test_back_on_the_workflow_the_field_shows_the_big_template_again(tab):
+    """delfin -> goat -> delfin: a GOAT-only CONTROL left in the field would
+    send the workflow as a bare global optimisation (calc_initial=no)."""
+    refs, ctx = tab
+    big = sf.control_for_the_field(ctx.default_control)
+    assert refs["control_widget"].value == big
+    refs["calculation_widget"].value = "goat"
+    assert refs["control_widget"].value == sf.control_for_the_field(
+        sf.calculation_templates()["goat"])
+    refs["calculation_widget"].value = "delfin"
+    assert refs["control_widget"].value == big
+
+
+def test_an_untouched_small_template_gives_way_to_the_next_one(tab):
+    refs, _ctx = tab
+    templates = sf.calculation_templates()
+    for kind in ("goat", "fukui", "hyperpol_xtb", "tadf_xtb", "co2", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == sf.control_for_the_field(templates[kind]), kind
+
+
+def test_a_changed_control_stays_through_every_switch(tab):
+    refs, _ctx = tab
+    refs["calculation_widget"].value = "goat"
+    typed = set_control_value(refs["control_widget"].value, "charge", "-1")
+    refs["control_widget"].value = typed
+    for kind in ("fukui", "hyperpol_xtb", "tadf_xtb", "co2", "delfin", "goat"):
+        refs["calculation_widget"].value = kind
+        assert refs["control_widget"].value == typed, kind
 
 
 def test_global_optimisation_only_switches_the_other_modules_off(tab, capsys):
@@ -331,23 +505,112 @@ def test_goat_and_fukui_say_what_they_take_from_the_control():
     assert sf.settings_from_control("delfin", text) == []  # the workflow reads all of it
 
 
-def test_the_control_is_whole_for_the_workflow_and_one_line_for_the_others(tab):
+def test_a_value_never_reaches_over_a_line_end():
+    # The old head (OLD_TEMPLATE) has an empty multiplicity_global_opt= right above
+    # a line of dashes; the value of the empty key is empty, not the dashes
+    # (user, 24.12.2026: "multiplicity ------").
+    assert "multiplicity_global_opt=\n---" in OLD_TEMPLATE
+    assert sf._value_of(OLD_TEMPLATE, "multiplicity_global_opt") == ""
+    goat = {word: (value, state)
+            for word, value, state in sf.settings_from_control("goat", OLD_TEMPLATE)}
+    assert goat["multiplicity"] == ("", "default")
+    # ...and a site's own only_GOAT.txt never gets the dashes carried in.
+    site = "charge=0\nmultiplicity_global_opt=\nglobal_optimizer=GOAT\n"
+    assert "multiplicity_global_opt=---" not in sf.only_global_optimisation(OLD_TEMPLATE, site)
+
+
+def test_any_empty_key_is_empty_whatever_line_follows():
+    # Not only a row of dashes: every "key=" without a value read the next
+    # line, a normal key=value line included, because \s matches the line end.
+    for after in ("solvent=water", "------", "8"):
+        text = f"charge=\n{after}\nPAL=\n{after}\nmaxcore=\n{after}\n"
+        assert sf._value_of(text, "charge") == "", after
+        assert sf.resources_a_reader_of_the_control_sees(text) == \
+            sf.resources_a_reader_of_the_control_sees(""), after
+        # an emptied charge is still filled from the SMILES
+        assert sf._needs_smiles_charge(text, {}) is True, after
+        from delfin.dashboard.input_processing import parse_resource_settings
+        assert parse_resource_settings(text) == (None, None), after
+    for good in ("charge=2\nsolvent=water\n", "  charge = 2 \nx=1\n"):
+        assert sf._value_of(good, "charge") == "2"
+        assert sf._needs_smiles_charge(good, {}) is False
+
+
+def test_the_control_is_whole_for_every_calculation(tab):
+    # User, 24.12.2026: "einfach immer wie das erste" -- the CONTROL text
+    # stands open for every calculation, with no Edit CONTROL.txt button.
+    from pathlib import Path
+
+    from delfin.dashboard import submit_steps, tab_submit
     refs, _ctx = tab
-    calc, control, fold = refs["calculation_widget"], refs["control_widget"], refs["control_fold"]
-    assert calc.value == "delfin"
-    assert control.layout.display == "" and fold.row.layout.display == "none"
-    calc.value = "goat"
-    assert control.layout.display == "none" and fold.row.layout.display == ""
-    assert "From CONTROL.txt:" in fold.line.value and "charge" in fold.line.value
-    fold.edit.value = True                                 # the whole text, on request
-    assert control.layout.display == ""
-    fold.edit.value = False
-    calc.value = "fukui"
-    assert control.layout.display == "none" and "functional" in fold.line.value
-    control.value = set_control_value(control.value, "charge", "2")
-    assert "charge <b>2</b>" in fold.line.value            # follows the text
-    calc.value = "delfin"
-    assert control.layout.display == "" and fold.row.layout.display == "none"
+    calc, control = refs["calculation_widget"], refs["control_widget"]
+    assert "control_fold" not in refs
+    for _label, value in sf.CALCULATIONS:
+        calc.value = value
+        assert control.layout.display != "none", value
+    for module in (submit_steps, tab_submit):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert "Edit CONTROL.txt" not in source and "class ControlFold" not in source
+
+
+def test_one_check_under_the_control_says_each_thing_once():
+    from delfin.dashboard.submit_steps import control_check_html
+    text = ("charge=[CHARGE]\nsolvent=[SOLVENT]\nimplicit_solvation_model=CPCM\n"
+            "multiplicity_global_opt=\n-----\nglobal_opt_method=XTB2\n")
+    errors = ["Placeholder [CHARGE] must be replaced with the total charge"]
+    shown = control_check_html("goat", text, errors)
+    assert shown.count("[CHARGE]") == 1                    # the validator's, once
+    assert "charge not set" not in shown                   # not again below it
+    assert "solvation CPCM" in shown and "method XTB2" in shown
+    assert "solvent not set" in shown                       # open, and only here
+    assert "---" not in shown
+    assert "font-size:12px" in shown and "✗" in shown
+    assert "From CONTROL.txt" not in shown
+    fine = control_check_html("goat", set_control_value(text, "charge", "0"), [])
+    assert "✓ CONTROL looks valid" in fine and "charge 0" in fine
+    # The workflow reads all of the CONTROL: the check line alone.
+    assert control_check_html("delfin", text, []) == \
+        "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
+
+
+def test_the_check_line_names_what_goat_takes(tab, monkeypatch):
+    from delfin.dashboard import tab_submit
+    monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
+    refs, _ctx = tab
+    refs["coords_widget"].value = WATER_XYZ
+    refs["calculation_widget"].value = "fukui"
+    check = refs["control_check"].value
+    assert "functional" in check and "From CONTROL.txt" not in check
+    refs["control_widget"].value = set_control_value(
+        refs["control_widget"].value, "functional", "PBE0")
+    assert "functional PBE0" in refs["control_check"].value
+
+
+def test_the_run_plan_names_the_builder_of_the_control(tab):
+    # One truth: the sentence names the CONTROL's builder line, for a single
+    # structure and a batch alike; with the line still a choice list, the
+    # builder step ② shows (it goes into the line at SUBMIT); coordinates
+    # are computed as they are.
+    refs, _ctx = tab
+    plan, compute = refs["plan_row"], refs["compute"]
+    refs["coords_widget"].value = "CCO"                    # Shown frame, a SMILES
+    assert "Builds with AUTO" in plan.sentence.value       # the choice list: step ②'s
+    refs["control_widget"].value = set_control_value(
+        refs["control_widget"].value, "smiles_converter", "RXEMBED")
+    assert "Builds with RXEMBED" in plan.sentence.value
+    compute.choose_option("smiles")
+    refs["build_method"].value = "MANTA"                   # writes the line
+    assert "Builds with MANTA" in plan.sentence.value
+    refs["build_method"].value = "UFF"                     # no job converter: line stays
+    assert "Builds with MANTA" in plan.sentence.value
+    refs["submit_input_mode"].value = "batch"
+    refs["smiles_batch_widget"].value = "b1;CCO\n"
+    assert "Builds with MANTA" in plan.sentence.value
+    refs["submit_input_mode"].value = "text"
+    refs["smiles_batch_widget"].value = ""
+    refs["coords_widget"].value = WATER_XYZ
+    compute.choose_option("shown")
+    assert "as it is" in plan.sentence.value
 
 
 def test_the_viewer_tools_appear_with_a_structure(tab):
