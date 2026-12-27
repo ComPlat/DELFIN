@@ -77,3 +77,13 @@ def test_single_quoted_count_still_quoted():
 def test_typographic_quoted_count_control():
     assert vg.scan_for_count_vs_enumeration(
         _text("Ich habe \u201e31 PDF-Dateien\u201c verifiziert:")) == []
+
+
+def test_a_closed_single_quoted_span_does_not_quote_the_rest_of_the_line():
+    # A closed 'fast' span earlier on the line ends before the count: the
+    # count after it is a claim, as it was before the contraction fix.
+    body = "Use the 'fast' mode: I verified 31 PDF-Dateien."
+    assert not vg._is_quoted(body, body.index("31"))
+    pairs = vg.scan_for_count_vs_enumeration(
+        _text("Im 'fast'-Modus habe ich 31 PDF-Dateien verifiziert:"))
+    assert pairs == [(31, 29)]

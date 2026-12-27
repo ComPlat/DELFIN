@@ -223,15 +223,16 @@ _QUOTE_PAIRS = (('"', '"'), ("`", "`"), ("\u201e", "\u201c"), ("\u201a", "\u2018
                 ("\u00ab", "\u00bb"), ("'", "'"))
 
 
-# A straight apostrophe opens a quotation only where a word cannot end:
-# at the line start or after whitespace, or when it opens a word
-# (''quoted'', 'quoted text'). A word-internal apostrophe — "I've",
-# "doesn't" — is a contraction, and the bare parity count read every
-# English contraction anywhere earlier on the line as an open quote,
-# which silently disarmed both count guards for the whole rest of the
+# A word-internal apostrophe -- "I've", "doesn't" -- is a contraction,
+# not a quotation mark. The bare parity count read every English
+# contraction anywhere earlier on the line as an open quote, which
+# silently disarmed both count guards for the whole rest of the
 # paragraph (the 2026-12-26 exploration replayed it: "I've verified 31
-# PDF-Dateien" above a list of 29 returned no flag at all).
-_APOSTROPHE_OPENS = re.compile(r"(?:^|[\s(])'")
+# PDF-Dateien" above a list of 29 returned no flag at all). Contractions
+# are removed before the parity count; every other apostrophe still
+# opens or closes a quote, so a closed span ('fast') earlier on the line
+# leaves the rest of it unquoted, as before.
+_CONTRACTION_APOSTROPHE = re.compile(r"(?<=\w)'(?=\w)")
 
 
 def _is_quoted(body: str, pos: int) -> bool:
@@ -247,7 +248,7 @@ def _is_quoted(body: str, pos: int) -> bool:
     prefix = body[line_start:pos]
     for opener, closer in _QUOTE_PAIRS:
         if opener == "'":
-            if len(_APOSTROPHE_OPENS.findall(prefix)) % 2 == 1:
+            if _CONTRACTION_APOSTROPHE.sub("", prefix).count("'") % 2 == 1:
                 return True
         elif opener == closer:
             if prefix.count(opener) % 2 == 1:
