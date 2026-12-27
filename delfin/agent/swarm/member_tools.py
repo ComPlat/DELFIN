@@ -19,6 +19,13 @@ What goes first on the member's PATH, existing directories only:
 * the operator's toolchain directory (``benchmark_runner.toolchain_bin``:
   ``$DELFIN_TOOLCHAIN_BIN``, else ``~/micromamba/envs/delfin-toolchains/bin``
   -- node, npm, cargo, go; bun when it is installed there);
+* the Bun environment (:data:`BUN_ENV`, conda-forge ``bun``), found BY NAME
+  in this host's environment layout (``repo_python.env_prefixes``:
+  ``CONDA_ENVS_PATH``, ``MAMBA_ROOT_PREFIX/envs``, the active prefix's
+  siblings) and beside the toolchain environment. Its own environment, not
+  the toolchain one: there it would have downgraded nodejs. The binary
+  loads the libraries in the prefix's ``lib/``, which the cage reads because
+  a ``bin`` entry on the PATH grants its whole prefix;
 * Bun's own install place, ``~/.bun/bin``, when a ``bun`` is in it. Its
   prefix ``~/.bun`` holds Bun's package cache and no credential (Bun's
   registry settings live in ``~/.bunfig.toml`` and ``~/.npmrc``, outside it).
@@ -33,8 +40,26 @@ import os
 from pathlib import Path
 
 
+#: The environment NAME Bun is installed in; never a path (a path here would
+#: be one host's layout committed as everybody's).
+BUN_ENV = "delfin-bun"
+
+
 def _bun_home_bin() -> Path:
     return Path.home() / ".bun" / "bin"
+
+
+def _has_bun(bin_dir: Path) -> bool:
+    return (bin_dir / "bun").is_file() and os.access(bin_dir / "bun", os.X_OK)
+
+
+def _bun_env_bin(toolchain: Path | None) -> Path | None:
+    """``bin`` of the first :data:`BUN_ENV` prefix holding a runnable bun."""
+    from .repo_python import env_prefixes
+    candidates = list(env_prefixes(BUN_ENV))
+    if toolchain is not None and toolchain.parent.parent.name == "envs":
+        candidates.append(toolchain.parent.parent / BUN_ENV)
+    return next((c / "bin" for c in candidates if _has_bun(c / "bin")), None)
 
 
 def tool_dirs() -> list[str]:
@@ -44,9 +69,9 @@ def tool_dirs() -> list[str]:
     tc = toolchain_bin()
     if tc is not None:
         out.append(str(tc))
-    bun = _bun_home_bin()
-    if (bun / "bun").is_file() and os.access(bun / "bun", os.X_OK):
-        out.append(str(bun))
+    for bun in (_bun_env_bin(tc), _bun_home_bin()):
+        if bun is not None and _has_bun(bun):
+            out.append(str(bun))
     hidden = str(Path.home() / ".delfin")
     return [d for d in out
             if not (os.path.realpath(d) + os.sep).startswith(
