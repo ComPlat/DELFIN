@@ -205,3 +205,51 @@ def test_a_short_prefix_name_stays_refused_control(tmp_path):
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 1, out
     assert "credential_assignment" in out
+
+
+# F6: key: value lines in JSON/YAML configs are credential assignments too.
+def test_a_json_key_colon_value_credential_is_refused(tmp_path):
+    """SECRET_GUARD.md lists .json/.yaml/.yml under credential assignments,
+    but origin/main's pattern required '=' so `"api_key": "..."` never matched."""
+    _plant(tmp_path, "settings.json",
+           '{\n  "api_key": "' + _PLAIN + '"\n}\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "settings.json" in out
+    assert "credential_assignment" in out
+
+
+def test_a_yaml_password_colon_value_is_refused(tmp_path):
+    """`password: <literal>` in a .yaml file is caught through the colon form."""
+    _plant(tmp_path, "deploy.yaml", f"password: {_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "deploy.yaml" in out
+    assert "credential_assignment" in out
+
+
+def test_a_colon_key_that_only_starts_like_a_keyword_stays_silent_control(tmp_path):
+    """Control: `authoritative_source:` and `secret_ref: cred:<name>` are not
+    credentials; the keyword must be a whole name segment."""
+    _plant(tmp_path, "deploy.yaml",
+           "authoritative_source: https://example.com/abc\n"
+           "secret_ref: cred:lamp_plug\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
+
+
+def test_an_equals_assignment_stays_refused_control(tmp_path):
+    """Control: the '=' form keeps working on both base and branch."""
+    _plant(tmp_path, "config.yaml", f"api_key = {_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
+
+
+def test_a_shell_expansion_value_is_not_weakened_control(tmp_path):
+    """Control: only a shell default expansion (`${VAR:-x}`) is not a literal;
+    a plain expansion in a value is still refused on both base and branch."""
+    _plant(tmp_path, "config.yaml", "DB_PASSWORD=${FOO}/bar\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
