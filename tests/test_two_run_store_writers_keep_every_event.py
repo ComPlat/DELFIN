@@ -112,3 +112,31 @@ def test_sequential_appends_all_survive(seeded):
         runtime._append_event("race", "tick", {"i": i})
     assert seeded.get("race").events[-1]["i"] == 9
     assert len([e for e in seeded.get("race").events if e["event"] == "tick"]) == 10
+
+
+def test_a_cancel_request_is_written_as_an_event_by_the_shared_writer(
+        seeded, monkeypatch):
+    """Runtime.cancel is one of the record writers the finding names: after a
+    successful scancel it must append the cancel-requested event through the
+    same critical section — even though the run is NOT done yet (the event
+    guard fires on the open record, not on a finished one)."""
+    seeded.update("race", lambda r: (
+        r.metrics.update({"backend": "slurm", "slurm_job_id": "4242"}), r)[1])
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/scancel")
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: _Proc())
+    # Scheduler still says RUNNING: the record stays open — the event must
+    # still have been written.
+    monkeypatch.setattr(rt, "_slurm_query", lambda job_id: "RUNNING")
+
+    ok = rt.Runtime(store=seeded).cancel("race")
+
+    assert ok is True
+    events = [e.get("event") for e in seeded.get("race").events]
+    assert "slurm_cancel_requested" in events, (
+        f"cancel did not persist its event; events={events}")
