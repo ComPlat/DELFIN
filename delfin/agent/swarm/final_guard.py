@@ -87,6 +87,61 @@ def is_report_only(run: str, task: dict | None) -> bool:
     return str(run).startswith(REPORT_ONLY_PREFIX)
 
 
+#: A report-only member's deliverable (the explorers' rules name it) and the
+#: fields every finding in it carries, with their types. The land side's
+#: verifier drops an entry missing any of them, so an entry that would be
+#: dropped there is not a delivery here either.
+FINDINGS_FILE = "scratch/findings.json"
+FINDINGS_SUMMARY = "scratch/FINDINGS.md"
+FINDING_FIELDS = {"file": str, "line": int, "symbol": str, "claim": str,
+                  "evidence": str, "severity": str, "reproduction": str}
+FINDING_SEVERITIES = ("high", "medium", "low")
+
+
+def _finding_valid(entry) -> bool:
+    """One findings.json entry with every required field of its type, a
+    severity of the three, and a file that names something."""
+    if not isinstance(entry, dict):
+        return False
+    for name, kind in FINDING_FIELDS.items():
+        value = entry.get(name)
+        if not isinstance(value, kind) or isinstance(value, bool):
+            return False
+        if kind is str and not value.strip():
+            return False
+    return (entry["severity"] in FINDING_SEVERITIES
+            and entry["file"].strip() != "None")
+
+
+def report_delivered(wt) -> bool:
+    """Whether the report-only member in worktree ``wt`` left its report.
+
+    Its deliverable is ``scratch/findings.json``, a JSON list it rewrites
+    after every finding. Delivered: the file parses as a list holding at
+    least one schema-valid finding (:func:`_finding_valid`), or it is the
+    empty list AND ``scratch/FINDINGS.md`` exists -- the explorers' written
+    "nothing real found", which the rules count as a valid result. The empty
+    list alone is what a member writes in its first minute, so it proves
+    nothing. Read through ``member_files`` (no link is followed: the file is
+    the member's to write). Measured over the 7 days to 2026-12-24: 151 of
+    313 undelivered holds were explorers, which end with zero commits by
+    design; in the x-explore-4 run, members held as undelivered had
+    findings.json with 2 and 5 valid entries on disk."""
+    from . import member_files
+    if not wt:
+        return False
+    try:
+        data = json.loads(member_files.read_text(wt, FINDINGS_FILE,
+                                                 limit=8 * 1024 * 1024))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, list):
+        return False
+    if not data:
+        return member_files.is_regular(wt, FINDINGS_SUMMARY)
+    return any(_finding_valid(e) for e in data)
+
+
 def ended_on_output_ceiling(log: Path) -> bool:
     """Whether the LAST session in member log ``log`` was stopped by the
     engine's per-turn output backstop. Only the notices between the last
@@ -213,7 +268,9 @@ def final_guard(run: str, tid: str) -> dict | None:
         error text is named in the hold; a person or the mass-failure alarm
         decides.
       * 'budget'/'timeout' with ZERO commits on its branch -- the run spent
-        its allowance and left nothing measurable.
+        its allowance and left nothing measurable. A report-only member
+        (:func:`is_report_only`) whose report is on disk
+        (:func:`report_delivered`) did deliver and is not held.
       * an INTEGRATOR whose ``scratch/PR.md`` claims what nothing in its
         worktree shows -- :func:`claim_gate.integrator_end` resumes it once
         with the findings, then holds it. This runs for every ending, not
@@ -234,12 +291,18 @@ def final_guard(run: str, tid: str) -> dict | None:
         return None
     res = wave._last_result(Path(a["log"]))
     stop = str(res.get("stop_reason") or "")
+    task = a.get("task") or {}
     if stop in ENDED_WITHOUT_ANSWER:
-        if not (stop != "error" and (branch_commits(run, a.get("task") or {}, a) or 0) > 0):
+        # A report-only member delivers its report, not a commit: a budget or
+        # timeout ending with the report on disk closes like a commit does.
+        delivered = stop != "error" and (
+            (branch_commits(run, task, a) or 0) > 0
+            or (is_report_only(run, task)
+                and report_delivered(str(a.get("worktree") or ""))))
+        if not delivered:
             if not wave.never_started(Path(a["log"])):
                 if stop == "budget":
-                    resumed = ceiling_resume(run, tid, res, Path(a["log"]),
-                                             a.get("task") or {})
+                    resumed = ceiling_resume(run, tid, res, Path(a["log"]), task)
                     if resumed:
                         return resumed
                 err = str(res.get("error") or "")[:160]

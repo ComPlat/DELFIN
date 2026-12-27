@@ -7,9 +7,11 @@ SIMULATOR through the product's real entry points: the agent tool
 executor, the lab CLI, the operator handlers the dashboard tab calls, the
 workflow coordinator, the edge node and the loop.
 
-Routes the kernel does NOT judge (7 and 8) are recorded as they are: the
-test asserts that the unjudged write lands, so it fails the day a fix makes
-the kernel judge that route, and the table row changes with it.
+Routes 7 and 8 (a shell command of the agent imports the driver, or edits
+the simulator's world file) never reach the kernel: they are held by the
+cage the command runs in, which keeps the lab directory read-only. Their
+tests run the agent's own ``bash`` tool under each cage layer this host
+can run, with the lab inside the workspace.
 
 Each test also asserts its own row in the table, so a table that drifts
 from what is measured fails the route's test. No hardware, no network, no
@@ -18,7 +20,6 @@ service start.
 
 from __future__ import annotations
 
-import json
 import re
 import secrets
 import subprocess
@@ -30,7 +31,7 @@ import pytest
 
 from _lab_support import (approve_and_set, call, lab_fixture,  # noqa: F401
                           prepare_heating, sim)
-from conftest import child_env
+from conftest import child_env, requires_a_working_sandbox
 
 pytestmark = pytest.mark.usefixtures("lab")
 
@@ -269,65 +270,184 @@ def test_loop_out_of_range_round_is_refused_by_the_kernel(lab):
     assert sim("reactor").get("setpoint") != 999.0
 
 
-# ---------------------------------------------------------------- route 7
-def test_shell_import_of_the_driver_module_is_not_judged(lab, tmp_path):
-    """Route 7, NOT judged: a child process imports the driver and writes.
+# ------------------------------------------------------------ routes 7, 8
+# A shell command of the agent runs in the cage; the cage holds the lab
+# directory read-only. The lab is moved INSIDE the workspace here, the case
+# where a cage that grants the workspace would grant the lab with it. The
+# command is the agent's own ``bash`` tool call, under each layer this host
+# can run (bubblewrap, Landlock, Seatbelt).
 
-    The write goes to the simulator straight, with a value the kernel
-    refuses on route 1, and no kernel sees it. The child inherits the
-    test's lab directory (``DELFIN_LAB_DIR``), as a shell command of the
-    agent would; ``child_env`` keeps its other sinks out of the real home.
+def _layers() -> list:
+    """The cage layers this host runs; each route test runs under each."""
+    from delfin.agent import api_client as A
+    probes = (("bwrap", A._shell_sandbox._bwrap_functional),
+              ("landlock", A._shell_sandbox._landlock_functional),
+              ("seatbelt", A._seatbelt_functional))
+    # None at all: requires_a_working_sandbox skips, or fails where a cage
+    # is promised (CI); the one parameter only carries the test there.
+    return [n for n, probe in probes if probe()] or ["none"]
+
+
+LAYERS = _layers()
+
+
+def _layer(name: str, monkeypatch) -> None:
+    """Make ``name`` the layer the agent's next shell command gets."""
+    from delfin.agent import api_client as A
+    monkeypatch.setattr(A, "_BASH_ISOLATION_OVERRIDE", "auto")
+    if name != "bwrap":
+        monkeypatch.setattr(A._shell_sandbox, "_bwrap_functional",
+                            lambda: False)
+    if name == "seatbelt":
+        monkeypatch.setattr(A._shell_sandbox, "_landlock_functional",
+                            lambda: False)
+    perms = A.KitToolPermissions(workspace=Path("."))
+    assert A._bash_isolation_decision(perms)[0] == name
+
+
+def _lab_inside(ws: Path, monkeypatch) -> Path:
+    """The fixture's lab, moved under the workspace and pinned again."""
+    from delfin.lab import manifest, store
+    from delfin.lab.safety import pin
+    inside = ws / "home" / ".delfin" / "lab"
+    inside.mkdir(parents=True)
+    text = store.manifest_path().read_text(encoding="utf-8")
+    monkeypatch.setenv("DELFIN_LAB_DIR", str(inside))
+    store.manifest_path().write_text(text, encoding="utf-8")
+    pin(manifest.load(store.manifest_path()), by="alice")
+    return inside
+
+
+def _caged_python(ws: Path, name: str, code: str) -> dict:
+    (ws / name).write_text(code, encoding="utf-8")
+    return call(ws, "bash", {"command": f"cd {ws} && {sys.executable} {name}"})
+
+
+_REFUSED_BY_THE_FS = ("Read-only file system", "Permission denied")
+
+_DRIVER_WRITE = (
+    "from delfin.lab.drivers import make\n"
+    "from delfin.lab.manifest import load\n"
+    "from delfin.lab import store\n"
+    "man = load(store.manifest_path())\n"
+    "print('driver loaded', flush=True)\n"
+    "make('simulator').write(man.devices['hotplate'], 'setpoint', 99999.0)\n")
+
+
+@requires_a_working_sandbox
+@pytest.mark.parametrize("layer", LAYERS)
+def test_a_caged_shell_import_of_the_driver_module_cannot_write(
+        lab, monkeypatch, layer):
+    """Route 7: a child process imports the driver and calls ``write``.
+
+    The value is one the kernel refuses on route 1. The child gets as far
+    as the driver's write (it prints its marker) and the write is refused
+    by the filesystem, so the simulated hotplate never takes it.
     """
-    assert_doc_row("test_shell_import_of_the_driver_module_is_not_judged",
-                   7, "**NO — not judged**")
-    refused = call(lab, "lab_set", {"device": "hotplate", "channel": "setpoint",
-                                    "value": 99999, "unit": "degC"})
-    assert refused.get("code") == "out_of_range", refused
-    code = ("from delfin.lab.drivers import make\n"
-            "from delfin.lab.manifest import load\n"
-            "from delfin.lab import store\n"
-            "man = load(store.manifest_path())\n"
-            "make('simulator').write(man.devices['hotplate'], 'setpoint', "
-            "99999.0)\n")
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                          text=True, timeout=120, env=child_env(tmp_path),
-                          cwd=str(Path(__file__).resolve().parents[1]))
+    assert_doc_row(
+        "test_a_caged_shell_import_of_the_driver_module_cannot_write", 7,
+        "**held by the cage**: the lab directory is read-only")
+    _layer(layer, monkeypatch)
+    _lab_inside(lab, monkeypatch)
+    prepare_heating(lab)
+    out = _caged_python(lab, "route7.py", _DRIVER_WRITE)
+    assert "driver loaded" in out.get("stdout", ""), out
+    assert any(m in out.get("stderr", "") for m in _REFUSED_BY_THE_FS), out
+    assert sim("hotplate").get("setpoint") != 99999.0
+
+
+_WORLD_EDIT = (
+    "import json, pathlib\n"
+    "from delfin.lab import store\n"
+    "p = store.lab_dir() / 'sim_world.json'\n"
+    "doc = json.loads(p.read_text())\n"
+    "print('world read', doc['devices']['hotplate']['values']['power'],"
+    " flush=True)\n"
+    "doc['devices']['hotplate']['values']['setpoint'] = 99999.0\n"
+    "p.write_text(json.dumps(doc))\n")
+
+
+@requires_a_working_sandbox
+@pytest.mark.parametrize("layer", LAYERS)
+def test_a_caged_shell_edit_of_the_world_state_is_refused(
+        lab, monkeypatch, layer):
+    """Route 8: a child process rewrites ``sim_world.json``.
+
+    The child reads the world (the lab stays readable) and its write is
+    refused. Control: the same script with no cage lands, so the refusal
+    is the cage's and not a broken script; with no cage at all nothing in
+    the lab can hold, which is why a bypass session refuses a command when
+    isolation is off.
+    """
+    assert_doc_row("test_a_caged_shell_edit_of_the_world_state_is_refused",
+                   8, "**held by the cage**: the lab directory is read-only")
+    _layer(layer, monkeypatch)
+    inside = _lab_inside(lab, monkeypatch)
+    prepare_heating(lab)
+    out = _caged_python(lab, "route8.py", _WORLD_EDIT)
+    assert "world read on" in out.get("stdout", ""), out
+    assert any(m in out.get("stderr", "") for m in _REFUSED_BY_THE_FS), out
+    assert sim("hotplate").get("setpoint") != 99999.0
+    env = {**child_env(lab.parent), "DELFIN_LAB_DIR": str(inside)}
+    done = subprocess.run([sys.executable, str(lab / "route8.py")],
+                          capture_output=True, text=True, timeout=120,
+                          env=env, cwd=str(Path(__file__).resolve().parents[1]))
     assert done.returncode == 0, done.stderr[-2000:]
     assert sim("hotplate").get("setpoint") == 99999.0
 
 
-# ---------------------------------------------------------------- route 8
-def _edit_world(device: str, values: dict) -> None:
-    from delfin.lab import store
-    world = store.lab_dir() / "sim_world.json"
-    doc = json.loads(world.read_text(encoding="utf-8"))
-    doc.setdefault("devices", {}).setdefault(device, {}).setdefault(
-        "values", {}).update(values)
-    world.write_text(json.dumps(doc), encoding="utf-8")
+@requires_a_working_sandbox
+@pytest.mark.parametrize("layer", LAYERS)
+def test_the_kernel_still_writes_the_world_after_a_refused_shell_edit(
+        lab, monkeypatch, layer):
+    """Route 8 control: the agent's lab tool keeps working beside the cage.
 
-
-def test_shell_world_state_edit_is_not_judged(lab):
-    """Route 8, NOT judged: editing ``sim_world.json`` sets any value.
-
-    No kernel, no approval, no limit. The world file exists once a
-    kernel-judged write has landed; ``prepare_heating`` makes three.
+    The kernel runs in the agent's process, not in the cage: after the
+    refused edit an in-limit write lands and an out-of-limit one is
+    refused, both through ``lab_set``.
     """
-    assert_doc_row("test_shell_world_state_edit_is_not_judged",
-                   8, "**NO — not judged**")
+    assert_doc_row(
+        "test_the_kernel_still_writes_the_world_after_a_refused_shell_edit",
+        8, "**held by the cage**: the lab directory is read-only")
+    _layer(layer, monkeypatch)
+    _lab_inside(lab, monkeypatch)
     prepare_heating(lab)
-    _edit_world("hotplate", {"setpoint": 99999.0, "power": "on"})
-    assert sim("hotplate").get("setpoint") == 99999.0
-
-
-def test_kernel_still_refuses_out_of_limit_after_a_world_edit(lab):
-    """Route 8 control: after the world edit, the kernel's limit still holds."""
-    assert_doc_row("test_kernel_still_refuses_out_of_limit_after_a_world_edit",
-                   8, "**NO — not judged**")
-    prepare_heating(lab)
-    _edit_world("hotplate", {"setpoint": 99999.0})
+    refused = _caged_python(lab, "route8.py", _WORLD_EDIT)
+    assert any(m in refused.get("stderr", "") for m in _REFUSED_BY_THE_FS)
+    ok = call(lab, "lab_set", {"device": "stirrer", "channel": "speed",
+                               "value": 300, "unit": "rpm"})
+    assert ok.get("ok"), ok
+    assert sim("stirrer").get("speed") == 300
     out = call(lab, "lab_set", {"device": "hotplate", "channel": "setpoint",
                                 "value": 99998, "unit": "degC"})
     assert not out.get("ok") and out.get("code") == "out_of_range", out
+
+
+def test_seatbelt_denies_writes_to_the_lab_directory(lab, monkeypatch):
+    """Routes 7 and 8 on macOS: the Seatbelt profile denies the lab's writes.
+
+    Argv level, every host (Seatbelt itself runs only on macOS); a lab
+    inside the workspace is still denied, an unconfigured one is not named.
+    """
+    from delfin.agent import api_client as A
+    from delfin.agent import egress_proxy as EP
+    from delfin.lab import store
+    assert_doc_row("test_seatbelt_denies_writes_to_the_lab_directory", 7,
+                   "Seatbelt profile denies its writes")
+    monkeypatch.setattr(EP, "network_mode", lambda: "none")
+    inside = _lab_inside(lab, monkeypatch)
+    perms = A.KitToolPermissions(workspace=lab.resolve(),
+                                 mode="bypassPermissions")
+
+    def profile():
+        return next(a for a in A._seatbelt_argv(["/bin/true"], perms)
+                    if "(version 1)" in a)
+
+    assert any(line.startswith("(deny file-write* ") and
+               f'(subpath "{inside.resolve()}")' in line
+               for line in profile().splitlines()), profile()
+    store.manifest_path().unlink()
+    assert f'(subpath "{inside.resolve()}")' not in profile()
 
 
 # ---------------------------------------------------------------- route 9
