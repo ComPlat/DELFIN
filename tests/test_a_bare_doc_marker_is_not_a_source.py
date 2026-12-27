@@ -65,3 +65,16 @@ def test_no_marker_still_flags_the_method_claim():
         "B3LYP/def2-TZVP gives the best geometry.", corpus=_corpus())
     assert any(c.code == "claim-no-source" and c.level == "error"
                for c in claims), claims
+
+
+def test_the_cite_sources_skill_no_longer_offers_a_bare_marker():
+    """The skill the agent follows must not teach the marker the audit
+    now reports: a bare «doc» is named only as what is not a source."""
+    from pathlib import Path
+
+    import delfin.agent as agent_pkg
+
+    skill = (Path(agent_pkg.__file__).parent / "pack" / "skills"
+             / "cite-sources.md").read_text(encoding="utf-8")
+    assert "(whole document)" not in skill
+    assert "is not a source" in skill
