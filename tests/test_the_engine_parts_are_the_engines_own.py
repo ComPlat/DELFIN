@@ -79,3 +79,60 @@ def test_a_part_imports_first_in_a_fresh_interpreter(path, tmp_path):
         timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "False"
+
+
+# --- step 2: the steering and status blocks (engine_parts/steering_blocks.py)
+
+_STEERING_CONSTANTS = ("_STEERING_ROLES", "_MID_TURN_STEERING_KEYS",
+                       "_DRAINED_STEERING_KEYS", "_MAX_STEERING_REFRESHES",
+                       "_FOREIGN_TASKS_TURN_CAP")
+
+
+@pytest.mark.parametrize("name", _STEERING_CONSTANTS)
+def test_a_moved_steering_constant_is_the_engines_constant(name):
+    """The constants left engine.py with the blocks; the old path still
+    hands out the same object, so ``engine.X`` and the part agree."""
+    from delfin.agent import engine
+    from delfin.agent.engine_parts import steering_blocks
+
+    assert getattr(engine, name) is getattr(steering_blocks, name)
+
+
+def test_the_steering_part_is_inherited():
+    from delfin.agent.engine_parts.steering_blocks import SteeringBlocksMixin
+
+    assert SteeringBlocksMixin in AgentEngine.__mro__
+    for name in ("_steering_blocks", "_drain_turn_steering",
+                 "_build_context_status_block", "_note_stray_write"):
+        assert name not in vars(AgentEngine), name
+        assert getattr(AgentEngine, name) is vars(SteeringBlocksMixin)[name]
+
+
+def test_a_monkeypatch_on_the_engine_bites_inside_a_moved_block(monkeypatch):
+    """A moved block calls its helpers through ``self``: a patch on
+    ``AgentEngine`` reaches it, and undoing it restores the part's own."""
+    from delfin.agent.engine_parts.steering_blocks import SteeringBlocksMixin
+
+    eng = AgentEngine.__new__(AgentEngine)
+    eng.messages = [{"role": "user", "content": "hello"}]
+    assert eng._build_unmet_delegation_block() == ""
+    monkeypatch.setattr(AgentEngine, "_delegation_was_requested",
+                        lambda self: True)
+    assert eng._build_unmet_delegation_block().startswith(
+        "# Open request: delegation")
+    monkeypatch.undo()
+    assert AgentEngine._delegation_was_requested \
+        is SteeringBlocksMixin._delegation_was_requested
+    assert eng._build_unmet_delegation_block() == ""
+
+
+def test_a_moved_lazy_import_reaches_its_own_module(monkeypatch):
+    """The moved bodies import lazily one package level deeper; a patch on
+    the module they import from still bites at call time."""
+    from delfin.agent import repo_error_hints
+
+    monkeypatch.setattr(repo_error_hints, "user_hint",
+                        lambda text: f"hint for {text}")
+    eng = AgentEngine.__new__(AgentEngine)
+    eng._note_repo_errors("worktree")
+    assert eng._build_repo_errors_block() == "hint for worktree"
