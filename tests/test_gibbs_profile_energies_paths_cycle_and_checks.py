@@ -108,13 +108,18 @@ def test_close_cycle_drops_a_reference_written_again_at_the_end():
 
 
 def test_close_cycle_keeps_a_pathway_that_only_ends_on_the_reference():
-    """A line that reaches the reference without starting there keeps it."""
-    records = [_record("A", g=-100.0), _record("B", g=-99.5)]
+    """A line that reaches the reference without starting there keeps it:
+    only a pathway that starts on the reference repeats it."""
+    records = [_record("A", g=-100.0), _record("B", g=-99.5),
+               _record("C", g=-99.8)]
     states = [State("A", ("A",), Kind.MINIMUM),
-              State("B", ("B",), Kind.MINIMUM)]
-    route = _route(states, [Pathway("p", ("B", "A"))], close_cycle=True)
+              State("B", ("B",), Kind.MINIMUM),
+              State("C", ("C",), Kind.MINIMUM)]
+    route = _route(states, [Pathway("p", ("B", "A")),
+                            Pathway("q", ("B", "C", "A"))], close_cycle=True)
     profile = gp_energies.build_profile(route, records)
     assert profile.route.pathways[0].states == ("B", "A")
+    assert profile.route.pathways[1].states == ("B", "C", "A")
 
 
 def test_close_cycle_off_leaves_the_pathway_exactly_as_written():
