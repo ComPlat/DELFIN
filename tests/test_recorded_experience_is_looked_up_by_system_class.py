@@ -653,3 +653,21 @@ def test_a_store_path_with_a_home_tilde_is_expanded(tmp_path, monkeypatch):
     assert exp.store_path() == str(tmp_path / "exp.jsonl")
     monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {})
     assert exp.store_path() == ""
+
+
+def test_the_advice_is_fenced_as_notes_not_as_repository_conventions(
+        tmp_path, monkeypatch):
+    # The reference fence tells the model to treat its text as the
+    # project's conventions (commands, style, branch and commit rules);
+    # recorded run outcomes are background, so they carry the notes header.
+    import delfin.user_settings as us
+    from delfin.agent import turn_context
+    store = _store(tmp_path)
+    monkeypatch.setattr(
+        us, "load_declared_settings",
+        lambda *a, **k: {"orca": {"experience_records": str(store)}})
+    block = turn_context.experience_context(
+        _engine_with_written_input(tmp_path, FENO_INPUT))
+    assert "Recorded ORCA experience" in block
+    assert "notes from earlier sessions" in block
+    assert "conventions" not in block

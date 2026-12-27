@@ -210,11 +210,14 @@ def experience_context(engine: Any) -> str:
             return ""
         from . import untrusted
         from .project_memory import _fence_nonce
-        # Deterministic nonce (same scheme as the project-instruction
-        # fence): the block stays byte-stable between turns while the
-        # advice is unchanged, so the prompt prefix keeps its cache.
-        return untrusted.wrap_reference("orca experience records", text,
-                                        nonce=_fence_nonce(text))
+        # Recorded run outcomes are background for the input being
+        # written, not the project's conventions: the notes fence, as for
+        # recalled memory. Deterministic nonce (same scheme as the
+        # project-instruction fence): the block stays byte-stable between
+        # turns while the advice is unchanged, so the prompt prefix keeps
+        # its cache.
+        return untrusted.wrap_as("notes", "orca experience records", text,
+                                 nonce=_fence_nonce(text))
     except Exception:
         return ""
 
