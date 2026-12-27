@@ -202,7 +202,19 @@ class _WorkflowManager:
         parent_job_cores = get_current_job_cores()
         nested_mode = parent_job_id is not None and parent_job_cores is not None
 
-        self.total_cores = max(1, int(parent_job_cores if nested_mode else global_mgr.total_cores))
+        # The single accounting seam: the docstring of
+        # get_effective_cores_for_workflow names this the place where
+        # parallel-workflow sharing will be accounted. The nested branch
+        # reads the parent job's cores directly (a nested job is not a
+        # workflow sharing the global pool); the non-nested branch goes
+        # through the method, so the sharing logic has ONE seam to land
+        # in instead of each workflow reading the counter directly.
+        if nested_mode:
+            self.total_cores = max(1, int(parent_job_cores))
+        else:
+            self.total_cores = max(
+                1, int(global_mgr.get_effective_cores_for_workflow(
+                                f"{label}: non-nested workflow cores")))
         self.maxcore_mb = max(256, _parse_int(config.get('maxcore'), fallback=1000))
 
         if max_jobs_override is not None and max_jobs_override > 0:

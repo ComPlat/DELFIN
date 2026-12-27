@@ -213,7 +213,17 @@ def _anion_reason(spec: dict, steps: List[dict]) -> Optional[str]:
     weakly and a plain def2-SVP/TZVP tail cannot describe it."""
     for s in steps:
         kw = s.get("kwargs", {}) or {}
-        if int(kw.get("charge") or 0) < 0:
+        raw_charge = kw.get("charge")
+        # A draft spec carries the template's placeholders ({charge},
+        # {method}, {basis}) — resolve_spec fills them, and a bare
+        # int(placeholder) crashes here. A placeholder carries no charge
+        # information: nothing to check, no reason to invent. A numeric
+        # string ("-1", as a JSON/YAML spec may carry it) is a charge.
+        try:
+            charge = int(raw_charge or 0)
+        except (TypeError, ValueError):
+            continue
+        if charge < 0:
             basis = _norm(kw.get("basis"))
             if basis and not any(m in basis for m in _DIFFUSE_MARKERS):
                 return (f"anion without diffuse functions: basis '{basis}' "

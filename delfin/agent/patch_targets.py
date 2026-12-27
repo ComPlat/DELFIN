@@ -41,6 +41,7 @@ from pathlib import Path
 # rest of this file uses, so no caller changed.
 from .shell_words import _git_subcommand  # noqa: F401
 from .shell_words import _strip_redirections
+from .shell_words import _WRAPPER_VALUE_OPTS
 
 
 class _Unknowable:
@@ -257,32 +258,9 @@ def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
 
 
 #: Commands that run the rest of their argument list as a command, with the
-#: options of each that take a separate value.
-_WRAPPERS: dict[str, frozenset] = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S",
-                      "--split-string"}),
-    "command": frozenset(),
-    "builtin": frozenset(),
-    "exec": frozenset({"-a"}),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "nohup": frozenset(),
-    "time": frozenset({"-f", "--format", "-o", "--output"}),
-    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output",
-                         "--error"}),
-    "ionice": frozenset({"-c", "--class", "-n", "--classdata", "-p",
-                         "-P", "-u"}),
-    "chrt": frozenset(),
-    "taskset": frozenset(),
-    "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host",
-                       "-p", "--prompt", "-C", "--close-from", "-r",
-                       "--role", "-t", "--type", "-U", "--other-user",
-                       "-T", "--command-timeout", "-D", "--chdir"}),
-    "doas": frozenset({"-u", "-C"}),
-    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E",
-                        "-e", "-I", "-i", "-L", "-l", "-n", "--max-args",
-                        "-P", "--max-procs", "-s", "--max-chars"}),
-}
+#: options of each that take a separate value: the one table, in
+#: ``shell_words`` (``_WRAPPER_VALUE_OPTS``), that ``_command_words`` reads too.
+_WRAPPERS = _WRAPPER_VALUE_OPTS
 
 
 def _unwrap(argv: list[str], base: Path,

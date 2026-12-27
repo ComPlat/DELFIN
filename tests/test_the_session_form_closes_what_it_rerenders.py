@@ -19,18 +19,25 @@ shows the instrument measures the site under test and not the whole kernel.
 
 The last test is the other control: closing what a render drops must not close
 what it keeps -- the rows still displayed stay usable.
+
+The instrument counts the widgets the test's own thread opens and closes
+(``ledger``), not the kernel-wide ``_instances``: the tab's refresh loop and
+timers left by earlier tests in the same worker run on other threads and may
+open widgets of their own while a repeat runs, which a whole-kernel count
+reads as a leak of the form.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
 pytest.importorskip("ipywidgets")
 
 import ipywidgets as widgets  # noqa: E402
-from ipywidgets.widgets.widget import _instances  # noqa: E402
+from ipywidgets.widgets.widget import Widget  # noqa: E402
 
 from delfin.dashboard import agent_sessions as AS  # noqa: E402
 from delfin.dashboard import folder_browser as FB  # noqa: E402
@@ -54,8 +61,55 @@ def _rows(box):
     return [w for w in box.children if isinstance(w, widgets.Button)]
 
 
+class _Ledger:
+    """Open widgets added by the actions of the thread that made the ledger:
+    every comm this thread opens counts +1, every open comm it closes -1.
+    Another thread's widgets (a refresh tick, a timer) are not counted."""
+
+    def __init__(self):
+        self._thread = threading.get_ident()
+        self.opened = 0
+        self.closed = 0
+
+    def reset(self) -> None:
+        self.opened = self.closed = 0
+
+    @property
+    def net(self) -> int:
+        return self.opened - self.closed
+
+    def say(self) -> str:
+        return (f"{self.net} widgets left open "
+                f"({self.opened} opened, {self.closed} closed)")
+
+    def _mine(self) -> bool:
+        return threading.get_ident() == self._thread
+
+
 @pytest.fixture
-def form(tmp_path, monkeypatch):
+def ledger(monkeypatch):
+    book = _Ledger()
+    real_open, real_close = Widget.open, Widget.close
+
+    def counted_open(self):
+        was_closed = self.comm is None
+        real_open(self)
+        if was_closed and self.comm is not None and book._mine():
+            book.opened += 1
+
+    def counted_close(self):
+        was_open = self.comm is not None
+        real_close(self)
+        if was_open and self.comm is None and book._mine():
+            book.closed += 1
+
+    monkeypatch.setattr(Widget, "open", counted_open)
+    monkeypatch.setattr(Widget, "close", counted_close)
+    return book
+
+
+@pytest.fixture
+def form(ledger, tmp_path, monkeypatch):
     """The New-session form of a real session tab, opened in a test home."""
     from delfin.agent import scheduler as S
     from delfin.dashboard.context import DashboardContext
@@ -100,7 +154,7 @@ def form(tmp_path, monkeypatch):
 
 # -- the path suggestion list, rebuilt on every keystroke ---------------------
 
-def test_typing_a_path_leaves_no_suggestion_widgets_behind(form):
+def test_typing_a_path_leaves_no_suggestion_widgets_behind(form, ledger):
     _root, form, me = form
     suggest = next(w for w in _walk(form["suggest"])
                    if "delfin-path-suggest" in getattr(w, "_dom_classes", ()))
@@ -108,23 +162,23 @@ def test_typing_a_path_leaves_no_suggestion_widgets_behind(form):
     box.value = str(me) + "/"
     shown = tuple(suggest.children)
     assert len(shown) >= 3, "the fixture's home lists several folders"
-    before = len(_instances)
+    ledger.reset()
     for _ in range(10):
         box.value = str(me) + "/p"
         box.value = str(me) + "/"
     # The same list twice over: the buttons on screen are the ones from the
     # last render and every earlier set is closed.
     assert all(w.comm is not None for w in suggest.children)
-    assert len(_instances) - before <= len(shown) * 3, (
-        f"{len(_instances) - before} widgets opened by 20 keystrokes over a "
+    assert ledger.net <= len(shown) * 3, (
+        f"{ledger.net} widgets opened by 20 keystrokes over a "
         f"{len(shown)}-row list")
 
 
 # -- the folder browser, rebuilt on every navigation -------------------------
 
-def test_navigating_the_folder_browser_leaves_no_rows_behind(form):
+def test_navigating_the_folder_browser_leaves_no_rows_behind(form, ledger):
     _root, form, me = form
-    before = len(_instances)
+    ledger.reset()
     for i in range(10):
         form["folder_open"].value = json.dumps({"path": str(me / "projects"),
                                                 "at": i})
@@ -134,12 +188,12 @@ def test_navigating_the_folder_browser_leaves_no_rows_behind(form):
     assert all(c.comm is not None for c in form["folder_bar"].children)
     # Back where it started: the listing is the same, so the open widgets
     # are the same ones -- 20 navigations may not accumulate a set each.
-    assert len(_instances) - before <= len(rows) * 3, (
-        f"{len(_instances) - before} widgets opened by 20 navigations over a "
+    assert ledger.net <= len(rows) * 3, (
+        f"{ledger.net} widgets opened by 20 navigations over a "
         f"{len(rows)}-row listing")
 
 
-def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
+def test_going_into_folders_and_back_leaves_no_widgets_behind(form, ledger):
     """The same, counted as absolute growth per repeat: the listing is
     rebuilt on every navigation."""
     _root, form, me = form
@@ -153,11 +207,11 @@ def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
     form["folder_open"].value = json.dumps({"path": projects})
     form["folder_open"].value = json.dumps({"path": str(me)})
 
-    before = len(_instances)
+    ledger.reset()
     for _ in range(REPEATS):
         form["folder_open"].value = json.dumps({"path": projects})
         form["folder_open"].value = json.dumps({"path": str(me)})
-    assert len(_instances) <= before
+    assert ledger.net <= 0, ledger.say()
 
     # What is on screen is open: nothing displayed was closed on the way.
     shown = list(form["folders"].children) + list(form["folder_bar"].children)
@@ -169,30 +223,30 @@ def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
 
 # -- quick access, rebuilt on every New click --------------------------------
 
-def test_reopening_the_form_leaves_no_quick_access_widgets_behind(form):
+def test_reopening_the_form_leaves_no_quick_access_widgets_behind(form, ledger):
     _root, form, me = form
-    before = len(_instances)
+    ledger.reset()
     for _ in range(10):
         form["new"].click()
     quick = _open(form["folder_quick"])
     assert quick, "the quick-access row lists the known folders"
     assert all(w.comm is not None for w in form["folder_quick"].children)
-    assert len(_instances) - before <= len(quick) * 2, (
-        f"{len(_instances) - before} widgets opened by 10 New clicks over a "
+    assert ledger.net <= len(quick) * 2, (
+        f"{ledger.net} widgets opened by 10 New clicks over a "
         f"{len(quick)}-row quick-access row")
 
 
-def test_the_new_button_leaves_no_widgets_behind(form):
+def test_the_new_button_leaves_no_widgets_behind(form, ledger):
     """The same as absolute growth per New press: the row is rebuilt."""
     _root, form, me = form
     first = [b.tooltip for b in form["folder_quick"].children
              if isinstance(b, widgets.Button)]
     assert first, "quick access has entries"
 
-    before = len(_instances)
+    ledger.reset()
     for _ in range(REPEATS):
         form["new"].click()
-    assert len(_instances) <= before
+    assert ledger.net <= 0, ledger.say()
 
     quick = form["folder_quick"].children
     assert all(w.comm is not None for w in quick)
@@ -201,33 +255,33 @@ def test_the_new_button_leaves_no_widgets_behind(form):
 
 # -- the consent row ---------------------------------------------------------
 
-def test_the_consent_row_leaves_no_widgets_behind(form):
+def test_the_consent_row_leaves_no_widgets_behind(form, ledger):
     """Start on a plain folder asks, Cancel hides it; repeated. Continue and
     Cancel are permanent: they are kept, never closed and put back dead."""
     _root, form, me = form
     form["workdir"].value = str(me / "plain")
     form["own_worktree"].value = True
 
-    before = len(_instances)
+    ledger.reset()
     for _ in range(REPEATS):
         form["start"].click()
         assert form["consent_yes"].comm is not None, "the consent row is shown"
         form["consent_no"].click()
-    assert len(_instances) <= before
+    assert ledger.net <= 0, ledger.say()
     assert form["consent_yes"].comm is not None and form["consent_no"].comm is not None
 
 
 # -- the controls ------------------------------------------------------------
 
-def test_the_session_sidebar_never_leaked(form):
+def test_the_session_sidebar_never_leaked(form, ledger):
     """Control: the sidebar kept its rows by session key before the fix too,
     so it reads 0 growth on both sides -- it shows the instrument measures
     the site under test and not the whole kernel."""
     _root, form, me = form
-    before = len(_instances)
+    ledger.reset()
     for _ in range(REPEATS):
         form["folder_open"].value = ""          # an empty value changes nothing
-    assert len(_instances) == before
+    assert ledger.net == 0, ledger.say()
 
 
 def test_the_button_a_person_just_clicked_is_not_closed_under_them(form):
