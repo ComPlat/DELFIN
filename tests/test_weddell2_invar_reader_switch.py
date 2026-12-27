@@ -33,8 +33,8 @@ def test_on_leg_topodiag_stable_under_permutation():
     out = _run_leg(True)
     permlines = [ln for ln in out.splitlines() if ln.startswith("perm ")]
     # The invariant path holds topodiag stable: with WEDDELL2_INVARIANT=1
-    # topodiag_missing is on the base frame and on every permuted frame or on
-    # none (the missing bond is resolved order-free).  It used to read "on
+    # topodiag_missing is on the base frame and on every permuted frame (the
+    # stretched C-C is found order-free on all 9).  It used to read "on
     # none": the invariant rows carried no 'dist', so the stretched C-C was
     # priced at the floor severity 3.0 and merged under core_bond; with the
     # real distance it outranks core_bond on every frame alike.  The residual
@@ -43,6 +43,6 @@ def test_on_leg_topodiag_stable_under_permutation():
     # of the invariance track).
     baseline = [ln for ln in out.splitlines() if ln.startswith("base ")]
     carries = {"topodiag_missing" in ln for ln in permlines + baseline}
-    assert len(permlines) == 8 and len(carries) == 1
+    assert len(permlines) == 8 and carries == {True}
     n_hard = [int(ln.split("n_hard=")[1].split()[0]) for ln in permlines]
     assert all(n in (n_hard[0], n_hard[0] + 1) for n in n_hard)
