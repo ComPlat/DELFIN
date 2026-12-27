@@ -160,6 +160,12 @@ class Scheduler:
         self.path = path or _DEFAULT_PATH
         self._entries: dict[str, ScheduleEntry] = {}
         self._removed: set[str] = set()
+        # The ``disabled`` flag of every entry as this process last read it
+        # from, or wrote it to, the file. A difference from what is on disk
+        # now was written by another process and is adopted; no difference
+        # means the in-memory state is the newer one (a disable decided here
+        # and not yet saved, or an enable just set before saving it).
+        self._disk_disabled: dict[str, bool] = {}
         self._lock = threading.RLock()
         self._fire_callback: Optional[Callable[[ScheduleEntry], None]] = None
         # One per open dashboard session: (key, callback, owns), where
@@ -220,11 +226,18 @@ class Scheduler:
         So both of the things a user reaches for to stop a scheduled agent
         run did not stop it -- and these runs spend money unattended.
 
-        Everything adopted here only ever STOPS work. A disable is taken
-        and never un-taken, so a local stale-disable is not undone by an
-        older file; a deletion is honoured and recorded in ``_removed``, or
-        the next merge-on-write would resurrect it. Nothing here can start
-        something the user did not ask for.
+        A deletion is honoured and recorded in ``_removed``, or the next
+        merge-on-write would resurrect it. A disable made elsewhere is
+        adopted -- and so is an enable: ``scheduler enable`` is a user's
+        act, and a running scheduler that absorbed the disable used to
+        write its stale ``disabled = True`` straight back over the enable
+        on its next save, silently undoing the documented repair route.
+
+        Which side changed is known from ``_disk_disabled``: the flag as
+        this process last read or wrote it. A local disable not yet saved
+        leaves the disk value equal to the recorded one and so is kept;
+        only a disk value that MOVED since this process last saw it is
+        taken, in whichever direction it moved.
 
         Locally-owned firing state -- last_fired_at, fire_count,
         next_fire_at -- is never overwritten from the file, which is why
@@ -237,20 +250,55 @@ class Scheduler:
         for key, ent in on_disk.items():
             if key in self._removed:
                 continue
-            mine = self._entries.get(key)
-            if mine is None:
+            if key not in self._entries:
                 self._entries[key] = ent
-            elif ent.disabled and not mine.disabled:
-                mine.disabled = True
-                mine.disabled_reason = (ent.disabled_reason
-                                        or mine.disabled_reason)
+                self._disk_disabled[key] = bool(ent.disabled)
+        self._adopt_disabled_from_disk(on_disk)
         for key in [k for k in self._entries
                     if k not in on_disk and k not in self._removed]:
             self._entries.pop(key, None)
             self._removed.add(key)
+            self._disk_disabled.pop(key, None)
+
+    def _adopt_disabled_from_disk(
+            self, on_disk: dict[str, ScheduleEntry]) -> None:
+        """Take another process's ``disabled`` change for held entries.
+
+        ``self._disk_disabled`` is the flag as this process last saw it on
+        disk, so a different value in ``on_disk`` was written by another
+        process and is adopted -- a disable or an explicit enable alike.
+        Without the recorded baseline a local disable not yet saved and an
+        external enable look identical. Where no baseline exists (an entry
+        adopted before the field), the old one-way rule stands: adopt a
+        disable, never undo one.
+        """
+        for key, ent in on_disk.items():
+            if key in self._removed:
+                continue
+            mine = self._entries.get(key)
+            if mine is None:
+                continue
+            known = self._disk_disabled.get(key)
+            if known is None:
+                if ent.disabled and not mine.disabled:
+                    mine.disabled = True
+                    mine.disabled_reason = (ent.disabled_reason
+                                            or mine.disabled_reason)
+            elif ent.disabled != known:
+                mine.disabled = bool(ent.disabled)
+                if ent.disabled:
+                    mine.disabled_reason = (ent.disabled_reason
+                                            or mine.disabled_reason)
+                else:
+                    mine.disabled_reason = ""
+                    mine.fail_count = 0
+            self._disk_disabled[key] = bool(ent.disabled)
 
     def _load(self) -> None:
-        self._entries.update(self._read_file())
+        loaded = self._read_file()
+        self._entries.update(loaded)
+        self._disk_disabled = {k: bool(e.disabled)
+                               for k, e in loaded.items()}
 
     def _quarantine_unreadable(self) -> Path | None:
         """Move an unreadable ``cron.json`` aside and return where it went.
@@ -384,11 +432,18 @@ class Scheduler:
                     "in that file only. Schedule those again, then delete "
                     "it.")
                 merged = {}
+            # Take any disabled change another process made since this one
+            # last read the file, in either direction, before merging --
+            # a schedule created here must not write a stale flag back over
+            # a disable (or an enable) made elsewhere.
+            self._adopt_disabled_from_disk(merged)
             merged.update(self._entries)
             for entry_id in self._removed:
                 merged.pop(entry_id, None)
             self._write_json(self.path,
                              {"entries": [asdict(e) for e in merged.values()]})
+            self._disk_disabled = {k: bool(e.disabled)
+                                   for k, e in merged.items()}
             owners = self._read_owners()
             if any(entry_id not in merged for entry_id in owners):
                 self._write_json(self._owners_path(), {
