@@ -111,7 +111,10 @@ class _LocalWorkflowPool:
         future.add_done_callback(_done)
         return job.job_id
 
-    def wait_for_completion(self, timeout: Optional[float] = None) -> bool:
+    def wait_for_completion(self, timeout: Optional[float] = None,
+                            job_ids: Optional[Iterable[str]] = None) -> bool:
+        # job_ids: accepted for the DynamicCorePool interface; this pool runs
+        # only the jobs of the one manager that owns it, so it waits for all.
         deadline = time.time() + timeout if timeout else None
         with self._condition:
             while self._running_jobs or self._queued_jobs or self._futures:
@@ -249,6 +252,9 @@ class _WorkflowManager:
         self._failed: Dict[str, str] = {}
         self._skipped: Dict[str, List[str]] = {}
         self._inflight: Set[str] = set()
+        # Ids this manager handed to the pool: the jobs run() waits for at
+        # the end (not every job of every workflow on the shared pool).
+        self._submitted_pool_ids: Set[str] = set()
         self._job_start_times: Dict[str, float] = {}  # Track when jobs started
         self._lock = threading.RLock()
         self._event = threading.Event()
@@ -898,7 +904,9 @@ class _WorkflowManager:
                 self._event.wait(timeout=0.1)
                 self._event.clear()
 
-        self.pool.wait_for_completion()
+        with self._lock:
+            own_jobs = sorted(self._submitted_pool_ids)
+        self.pool.wait_for_completion(job_ids=own_jobs)
 
         # Summary logging
         total_jobs = len(self._jobs)
@@ -1072,6 +1080,8 @@ class _WorkflowManager:
                 self._inflight.discard(job.job_id)
                 self._job_start_times.pop(job.job_id, None)
             raise
+        with self._lock:
+            self._submitted_pool_ids.add(job.job_id)
 
     @staticmethod
     def _job_order_key(job: WorkflowJob):

@@ -5,7 +5,7 @@ import time
 import queue
 from concurrent.futures import ThreadPoolExecutor, Future
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, Iterable, List, Optional, Any, Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import count
@@ -74,6 +74,10 @@ class PoolJob:
     child_jobs: List[str] = field(default_factory=list)  # IDs of child jobs spawned by this job
     borrowed_cores: int = 0  # Cores borrowed from parent job
     lent_cores: int = 0  # Cores lent to child jobs
+    # What the job reserved from the pool itself (0 for a child running on
+    # borrowed cores); released exactly once, when the job ends.
+    pool_cores_reserved: int = 0
+    pool_memory_reserved: int = 0
     last_progress_time: Optional[float] = None  # Last time job showed progress
 
     # Starvation Prevention
@@ -87,6 +91,13 @@ class DynamicCorePool:
     def __init__(self, total_cores: int, total_memory_mb: int, max_jobs: int = 4, config: Optional[Dict[str, Any]] = None):
         self.total_cores = total_cores
         self.total_memory_mb = total_memory_mb
+        # One executor thread for every job the pool may count as running.
+        # Every job holds at least one core, so no more than total_cores jobs
+        # can run at once; workflows raise max_concurrent_jobs above pal_jobs
+        # (determine_effective_slots). With an executor only pal_jobs wide,
+        # the pool reserved cores for jobs that sat in the executor's queue
+        # with no thread to run them. Threads are created on demand.
+        self._executor_width = max(1, int(total_cores), int(max_jobs))
         self.max_concurrent_jobs = max_jobs
         self._original_max_jobs = max_jobs  # Store original for adaptive parallelism
 
@@ -115,6 +126,9 @@ class DynamicCorePool:
         self._job_queue = queue.PriorityQueue()
         self._completed_jobs: List[str] = []
         self._failed_jobs: List[str] = []
+        # Latest outcome per job id ('completed' / 'failed'), for waiting on
+        # one's own jobs (wait_for_completion(job_ids=...)).
+        self._job_outcomes: Dict[str, str] = {}
         self._job_counter = count()
 
         # Performance metrics tracking
@@ -122,7 +136,7 @@ class DynamicCorePool:
         self._job_metrics = defaultdict(list) if self.enable_performance_metrics else None
 
         # Execution
-        self._executor = ThreadPoolExecutor(max_workers=max_jobs)
+        self._executor = ThreadPoolExecutor(max_workers=self._executor_width)
         self._futures: Dict[str, Future] = {}
         self._shutdown = False
         self._resource_event = threading.Event()
@@ -151,6 +165,26 @@ class DynamicCorePool:
         self._scheduler_thread.start()
 
         logger.info(f"Dynamic Core Pool initialized: {total_cores} cores, {total_memory_mb}MB memory")
+
+    @property
+    def max_concurrent_jobs(self) -> int:
+        """How many jobs the pool runs at once."""
+        return self._max_concurrent_jobs
+
+    @max_concurrent_jobs.setter
+    def max_concurrent_jobs(self, value: int) -> None:
+        """Set a deliberate slot limit (a workflow's choice).
+
+        Never above the executor width: a job counted as running must have a
+        thread to run on. Adaptive parallelism may lower the limit after
+        failures, but it recovers only up to this deliberate value -- a
+        workflow's 1 stays 1.
+        """
+        # A pool assembled without __init__ (tests) has no executor to bound it.
+        width = getattr(self, "_executor_width", None)
+        slots = max(1, int(value) if width is None else min(int(value), width))
+        self._slot_target = slots
+        self._max_concurrent_jobs = slots
 
     @staticmethod
     def _parse_bool(value: Any) -> bool:
@@ -248,6 +282,11 @@ class DynamicCorePool:
                         )
 
         job.retry_count = 0
+        outcomes = getattr(self, "_job_outcomes", None)  # None: pool built without __init__
+        if outcomes is not None:
+            with self._lock:
+                # A resubmitted id starts without the outcome of its last run.
+                outcomes.pop(job.job_id, None)
         now = time.time()
         job.next_retry_time = now
         if job.queue_time is None:
@@ -391,11 +430,10 @@ class DynamicCorePool:
         Auto-corrects accounting errors when safe to do so.
         """
         try:
-            # Count pool-allocated cores (excluding borrowed cores)
+            # Count pool-allocated cores (what each job reserved from the pool)
             total_allocated = sum(
-                job.allocated_cores
+                job.pool_cores_reserved
                 for job in self._running_jobs.values()
-                if job.borrowed_cores == 0
             )
 
             # CRITICAL: Pool accounting mismatch check
@@ -539,7 +577,19 @@ class DynamicCorePool:
         this drains the queue, iterates in priority order, and starts
         the first job that fits the currently available resources.
         Jobs that don't fit are returned to the queue without penalty.
+
+        Drain, allocation and start happen under one hold of the pool lock.
+        Taken separately, two scheduling threads (scheduler, monitor,
+        completion callbacks) both saw the same free cores and started both
+        jobs -- more cores than the pool owns -- and a drained job sat in
+        neither the queue nor the running set, so wait_for_completion could
+        return while it was on its way. executor.submit does not block.
         """
+        with self._lock:
+            return self._start_best_fitting_job_locked()
+
+    def _start_best_fitting_job_locked(self) -> bool:
+        """Body of _try_start_best_fitting_job; the caller holds the pool lock."""
         # Drain all jobs from the queue into a temporary list
         candidates = []
         try:
@@ -561,7 +611,24 @@ class DynamicCorePool:
         started_job = False
         remaining = []
 
-        for priority_value, scheduled_time, counter, job in candidates:
+        try:
+            started_job = self._start_one_candidate(candidates, now, remaining)
+        finally:
+            # Put all non-started jobs back into the queue, whatever a start
+            # raised (executor shut down under us): a drained job is never lost.
+            for item in remaining:
+                self._job_queue.put(item)
+
+        return started_job
+
+    def _start_one_candidate(self, candidates, now, remaining) -> bool:
+        """Start the first candidate that fits; every other one goes to ``remaining``.
+
+        Returns whether a job was started. If starting raises, the candidates
+        not yet looked at are added to ``remaining`` before the error goes on.
+        """
+        started_job = False
+        for index, (priority_value, scheduled_time, counter, job) in enumerate(candidates):
             # Already started a job this round — keep remaining jobs as-is
             if started_job:
                 remaining.append((priority_value, scheduled_time, counter, job))
@@ -578,32 +645,48 @@ class DynamicCorePool:
                 # This job fits — start it
                 job.retry_count = 0
                 job.next_retry_time = 0.0
-                self._start_job(job, cores)
-                started_job = True
-                # Don't add to remaining — it's running now
+                try:
+                    # False: it no longer fit or the pool is closing; then
+                    # _start_job has already put it back or booked it.
+                    started_job = self._start_job(job, cores)
+                except BaseException:
+                    remaining.extend(candidates[index + 1:])
+                    raise
+                # Don't add to remaining — it's running (or _start_job kept it)
             else:
                 # Job doesn't fit right now — re-queue without backoff penalty
                 # (it's not the job's fault resources are occupied)
                 remaining.append((priority_value, scheduled_time, counter, job))
-
-        # Put all non-started jobs back into the queue
-        for item in remaining:
-            self._job_queue.put(item)
-
         return started_job
 
-    def _start_job(self, job: PoolJob, allocated_cores: int):
-        """Start a job with allocated resources (either from pool or borrowed from parent)."""
+    def _start_job(self, job: PoolJob, allocated_cores: int) -> bool:
+        """Start a job with allocated resources (either from pool or borrowed from parent).
+
+        Returns True when the job runs. False when the pool is shutting down or
+        the job no longer fits (it is back in the queue then).
+        """
         with self._lock:
             # Check if pool is shutting down
             if self._shutdown:
                 logger.debug(f"Pool shutting down, cannot start job {job.job_id}")
-                return
+                return False
 
             # Reserve resources only if not using borrowed cores
             if job.borrowed_cores == 0:
+                if (allocated_cores > self.total_cores - self._allocated_cores
+                        or job.memory_mb > self.total_memory_mb - self._allocated_memory):
+                    # The allocation was computed against an older state
+                    # (a caller outside _try_start_best_fitting_job): never
+                    # book more than the pool owns; the job waits its turn.
+                    logger.debug(f"Job {job.job_id} no longer fits; back to the queue")
+                    self._job_queue.put((job.priority.value - job.priority_boost,
+                                         time.time(), next(self._job_counter), job))
+                    return False
                 self._allocated_cores += allocated_cores
                 self._allocated_memory += job.memory_mb
+                # What this job took from the pool -- and all it gives back.
+                job.pool_cores_reserved = allocated_cores
+                job.pool_memory_reserved = job.memory_mb
 
             job.allocated_cores = allocated_cores
             job.actual_start_time = time.time()
@@ -636,12 +719,27 @@ class DynamicCorePool:
                     _set_current_job_cores(None)
                     _set_current_job_id(None)
 
-            # Submit to executor
-            future = self._executor.submit(execute_with_cores)
+            # Submit to executor. If it refuses (shut down, interpreter
+            # exiting), nothing stays booked for a job that never runs.
+            try:
+                future = self._executor.submit(execute_with_cores)
+            except BaseException:
+                self._running_jobs.pop(job.job_id, None)
+                if job.pool_cores_reserved or job.pool_memory_reserved:
+                    self._allocated_cores -= job.pool_cores_reserved
+                    self._allocated_memory -= job.pool_memory_reserved
+                    job.pool_cores_reserved = 0
+                    job.pool_memory_reserved = 0
+                job.allocated_cores = 0
+                job.actual_start_time = None
+                self._job_queue.put((job.priority.value - job.priority_boost,
+                                     time.time(), next(self._job_counter), job))
+                raise
             self._futures[job.job_id] = future
 
             # Set completion callback
             future.add_done_callback(lambda f: self._job_completed(job.job_id, f))
+            return True
 
     def _job_completed(self, job_id: str, future: Future):
         """Handle job completion and resource release.
@@ -707,6 +805,9 @@ class DynamicCorePool:
                             child = self._running_jobs[child_id]
                             if child.borrowed_cores > 0:
                                 self._allocated_cores += child.borrowed_cores
+                                self._allocated_memory += child.memory_mb
+                                child.pool_cores_reserved += child.borrowed_cores
+                                child.pool_memory_reserved += child.memory_mb
                                 logger.error(
                                     f"Auto-recovery: Child {child_id} converted {child.borrowed_cores} "
                                     f"borrowed cores → pool allocation"
@@ -717,16 +818,22 @@ class DynamicCorePool:
                 # Force cleanup to prevent core leak
                 job.lent_cores = 0
 
-            # Release pool resources only if job was using pool cores
-            if job.borrowed_cores == 0:
-                self._allocated_cores -= job.allocated_cores
-                self._allocated_memory -= job.memory_mb
+            # Release exactly what the job reserved from the pool. A child on
+            # borrowed cores reserved nothing: return_borrowed_cores above has
+            # just set its borrowed_cores to 0, and testing that released pool
+            # cores and memory the child never took while the parent still
+            # held them.
+            self._allocated_cores -= job.pool_cores_reserved
+            self._allocated_memory -= job.pool_memory_reserved
+            job.pool_cores_reserved = 0
+            job.pool_memory_reserved = 0
 
             duration = time.time() - job.actual_start_time if job.actual_start_time else 0
 
             try:
                 result = future.result()
                 self._completed_jobs.append(job_id)
+                self._job_outcomes[job_id] = "completed"
 
                 # PERFORMANCE METRICS: Track job completion
                 if self._job_metrics is not None:
@@ -743,6 +850,7 @@ class DynamicCorePool:
                 # in a library call) is a failed job, not a job that vanishes
                 # from the books. The job thread is gone; nothing to re-raise.
                 self._failed_jobs.append(job_id)
+                self._job_outcomes[job_id] = "failed"
 
                 # PERFORMANCE METRICS: Track job failure
                 if self._job_metrics is not None:
@@ -787,8 +895,12 @@ class DynamicCorePool:
                         f"Pool: {self._allocated_cores} → {self._allocated_cores + cores_to_convert}/{self.total_cores}"
                     )
 
-                    # Allocate from pool to replace borrowed cores
+                    # Allocate from pool to replace borrowed cores (and the
+                    # memory, which the borrowing child never booked)
                     self._allocated_cores += cores_to_convert
+                    self._allocated_memory += child.memory_mb
+                    child.pool_cores_reserved += cores_to_convert
+                    child.pool_memory_reserved += child.memory_mb
                     child.borrowed_cores = 0
                     child.parent_job_id = None  # Orphan the child
                     orphaned_count += 1
@@ -1162,20 +1274,25 @@ class DynamicCorePool:
             reason = f"MODERATE failure rate ({failure_rate:.0%})"
 
         else:
-            # Success rate OK - try to restore parallelism gradually
-            if self.max_concurrent_jobs < self._original_max_jobs:
+            # Success rate OK - try to restore parallelism gradually, up to
+            # the deliberate limit (configured, or set by a workflow) -- never
+            # above it: a workflow that chose 1 slot keeps 1.
+            target = getattr(self, "_slot_target", self._original_max_jobs)
+            if self.max_concurrent_jobs < target:
                 new_max = min(
-                    self._original_max_jobs,
+                    target,
                     self.max_concurrent_jobs + 1
                 )
                 reason = f"recovering from previous failures ({failure_rate:.0%})"
             else:
                 return  # All good, no action needed
 
-        # Apply changes if different from current
+        # Apply changes if different from current. Only the current limit
+        # moves; the deliberate limit stays what the workflow chose.
         if new_max != self.max_concurrent_jobs:
             old_max = self.max_concurrent_jobs
-            self.max_concurrent_jobs = new_max
+            width = getattr(self, "_executor_width", new_max)
+            self._max_concurrent_jobs = max(1, min(new_max, width))
 
             logger.warning(
                 f"⚠️  ADAPTIVE PARALLELISM: {reason}\n"
@@ -1183,11 +1300,49 @@ class DynamicCorePool:
                 f"   Stats: {len(self._completed_jobs)} completed, {len(self._failed_jobs)} failed"
             )
 
-    def wait_for_completion(self, timeout: Optional[float] = None) -> bool:
-        """Wait for all jobs to complete."""
+    def wait_for_completion(self, timeout: Optional[float] = None,
+                            job_ids: Optional[Iterable[str]] = None) -> bool:
+        """Wait for jobs to complete.
+
+        Args:
+            timeout: Seconds to wait at most (None: no limit).
+            job_ids: Wait for these jobs only -- the caller's own. Without
+                it, waits until the whole pool is idle, including the jobs of
+                every other workflow sharing it.
+
+        Returns:
+            True when none of the awaited jobs failed (for ``job_ids``: none
+            of those; otherwise: no failed job in the pool), False on failure
+            or timeout.
+
+        Raises:
+            RuntimeError: when called from inside a job of this pool in a way
+                that would wait for that job itself (the pool can never be
+                idle while the caller runs) -- a deadlock until the walltime.
+        """
         deadline = time.time() + timeout if timeout else None
+        wanted = None if job_ids is None else set(job_ids)
+
+        current = get_current_job_id()
+        if current is not None and (wanted is None or current in wanted):
+            with self._lock:
+                inside = current in self._running_jobs
+            if inside:
+                raise RuntimeError(
+                    f"wait_for_completion() called from inside pool job {current} would wait "
+                    f"for that job itself; wait for the jobs it submitted (job_ids=...) or use "
+                    f"a local pool"
+                )
 
         def _all_done() -> bool:
+            # Holds the pool lock (condition): a job being moved from the
+            # queue to the running set is never in neither.
+            if wanted is not None:
+                if any(jid in self._running_jobs for jid in wanted):
+                    return False
+                with self._job_queue.mutex:
+                    queued = {item[3].job_id for item in self._job_queue.queue}
+                return not (queued & wanted)
             return (not self._running_jobs and
                     self._job_queue.empty() and
                     not any(f.running() for f in self._futures.values()))
@@ -1204,6 +1359,15 @@ class DynamicCorePool:
         if self.enable_performance_metrics and self._job_metrics:
             self.print_performance_metrics()
 
+        if wanted is not None:
+            with self._lock:
+                lost = sorted(jid for jid in wanted if self._job_outcomes.get(jid) == "failed")
+            if lost:
+                # The caller gets only part of what it waited for: say so,
+                # by id, so a ranking over the rest is never silent.
+                logger.warning("%d of %d awaited job(s) did not complete: %s",
+                               len(lost), len(wanted), ", ".join(lost[:20]))
+            return not lost
         return len(self._failed_jobs) == 0
 
     def get_status(self) -> Dict[str, Any]:
