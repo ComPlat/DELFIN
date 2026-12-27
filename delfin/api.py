@@ -4657,6 +4657,21 @@ def kill_all_user_jobs(
         jobs = list_active_calculations()
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+    # list_active_calculations reports a backend it could not ask as
+    # [{"error": ...}] instead of raising; never read that as "no jobs".
+    list_errors = [
+        str(job.get("error"))
+        for job in jobs
+        if isinstance(job, dict) and job.get("error")
+        and not (job.get("job_id") or job.get("id"))
+    ]
+    if list_errors:
+        return {
+            "ok": False,
+            "error": "; ".join(list_errors),
+            "cancelled": [],
+            "total": 0,
+        }
     candidates = []
     for job in jobs:
         status = (job.get("status") or "").upper()
