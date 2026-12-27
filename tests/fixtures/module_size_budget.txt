@@ -94,9 +94,9 @@ function	585	delfin/dashboard/structure_editor.py::build.on_submit_optimize
 function	416	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
 function	1291	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
 function	1067	delfin/dashboard/structure_editor.py::build.on_submit_scan_run._work
-function	17800	delfin/dashboard/tab_agent.py::create_tab
+function	17777	delfin/dashboard/tab_agent.py::create_tab
 function	333	delfin/dashboard/tab_agent.py::create_tab._ensure_engine
-function	4867	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
+function	4855	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
 function	3161	delfin/dashboard/tab_agent.py::create_tab._on_send
 function	2581	delfin/dashboard/tab_agent.py::create_tab._on_send._worker
