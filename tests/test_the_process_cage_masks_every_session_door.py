@@ -16,8 +16,7 @@ import socket
 import subprocess
 import sys
 
-import pytest
-
+from conftest import requires_a_working_sandbox
 from delfin.agent import shell_sandbox
 
 
@@ -49,8 +48,7 @@ def test_every_existing_door_is_masked(tmp_path, monkeypatch):
         srv.close()
 
 
-@pytest.mark.skipif(not shell_sandbox._process_cage_functional(),
-                    reason="bwrap cannot build the process cage here")
+@requires_a_working_sandbox
 def test_a_caged_command_cannot_connect_to_a_door_socket(tmp_path, monkeypatch):
     door_sock = tmp_path / "docker.sock"
     srv = socket.socket(socket.AF_UNIX)
@@ -66,7 +64,7 @@ def test_a_caged_command_cannot_connect_to_a_door_socket(tmp_path, monkeypatch):
                  "else:\n print('CONNECTED')\n")
         argv = shell_sandbox._in_process_cage(
             [sys.executable, "-I", "-c", probe, str(door_sock)], tmp_path)
-        assert argv[0] == "bwrap"
+        assert argv[0] == "bwrap", ("no process cage on a host that runs a caged command", argv)
         r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
         assert r.stdout.strip() == "REFUSED", (r.stdout, r.stderr)
     finally:

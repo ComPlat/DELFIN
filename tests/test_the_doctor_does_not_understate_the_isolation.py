@@ -28,6 +28,7 @@ import pytest
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
 from delfin.agent import doctor as D
+from conftest import the_filesystem_is_walled
 
 
 _ATTENDED = ("default", "acceptEdits", "plan")
@@ -64,12 +65,7 @@ def _walled(mode: str, workspace) -> bool:
     perms = A.KitToolPermissions(workspace=workspace, mode=mode)
     parts = [str(p) for p in
              A._bash_isolation_argv("true", str(workspace), perms)]
-    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
-        return True
-    if "--fs" in parts:
-        i = parts.index("--fs")
-        return i + 1 < len(parts) and parts[i + 1] != "0"
-    return False
+    return the_filesystem_is_walled(parts)
 
 
 def _row(ctx=None):

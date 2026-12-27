@@ -11,10 +11,7 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import subprocess
-
-import pytest
 
 _PI = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "pi"
 
@@ -31,8 +28,6 @@ esac
 """
 
 
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("tar") is None,
-                    reason="needs bash and tar")
 def test_landlock_runs_the_uploaded_copy_not_the_agents(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

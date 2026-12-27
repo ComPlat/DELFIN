@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import cli as agent_cli
+from conftest import the_filesystem_is_walled
 
 
 class _Recorder:
@@ -198,29 +199,6 @@ def _is_a_refusal(argv) -> bool:
     return any("refused:" in str(part) for part in argv)
 
 
-def _the_filesystem_is_walled(argv) -> bool:
-    """Whether this argv confines the command to the workspace.
-
-    Not the same question as "does the word bwrap appear". bwrap builds
-    two different things here: the WALL (`--ro-bind / /` plus the
-    workspace bound writable) and the process CAGE (`--dev-bind / /`,
-    which unshares the pid namespace and shuts the session doors and
-    leaves the filesystem exactly as it is). `agent.bash_isolation` is
-    the switch for the first; DELFIN_PROCESS_CAGE is the switch for the
-    second. A test that reads argv[0] cannot tell them apart, and once
-    the cage existed, "bwrap" stopped meaning "contained".
-    """
-    parts = [str(p) for p in argv]
-    # bwrap wall: the root bound read-only. A ``--ro-bind /dev/null <file>``
-    # is the cage masking one session door (a socket), not a wall.
-    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
-        return True
-    if "--fs" in parts:         # landlock_exec wrapper: --fs 0 is no wall
-        i = parts.index("--fs")
-        return i + 1 < len(parts) and parts[i + 1] != "0"
-    return False
-
-
 def test_isolate_is_consulted_before_the_settings_file(monkeypatch, tmp_path):
     """The override decides where the settings file said otherwise.
 
@@ -236,7 +214,7 @@ def test_isolate_is_consulted_before_the_settings_file(monkeypatch, tmp_path):
 
     settled = api_client._bash_isolation_argv("echo hi", str(ws), perms)
     assert not _is_a_refusal(settled), "isolation off runs the command"
-    assert not _the_filesystem_is_walled(settled)
+    assert not the_filesystem_is_walled(settled)
 
     api_client.set_bash_isolation_override("bwrap")
     try:
@@ -263,7 +241,7 @@ def test_the_setting_decides_when_no_flag_was_given(monkeypatch, tmp_path):
     settled = api_client._bash_isolation_argv("echo hi", str(ws), perms)
     assert settled and settled[0] == "bwrap"
     # ... and it is the wall, not the cage: argv[0] is "bwrap" for both.
-    assert _the_filesystem_is_walled(settled)
+    assert the_filesystem_is_walled(settled)
 
 
 @pytest.mark.parametrize("cage", [False, True])
@@ -286,7 +264,7 @@ def test_isolation_off_is_honoured_where_a_person_reads_the_command(
                                 cage=cage)
 
     settled = api_client._bash_isolation_argv("echo hi", str(ws), perms)
-    assert not _the_filesystem_is_walled(settled)
+    assert not the_filesystem_is_walled(settled)
     assert not _is_a_refusal(settled)
 
 
@@ -327,13 +305,13 @@ def test_isolation_off_leaves_the_cage_standing(monkeypatch, tmp_path):
     settled = api_client._bash_isolation_argv("echo hi", str(ws), perms)
     assert settled[0] == "bwrap" and "--dev-bind" in settled, settled
     assert "--unshare-pid" in settled, "the cage is what is left"
-    assert not _the_filesystem_is_walled(settled)
+    assert not the_filesystem_is_walled(settled)
 
     # And the cage's own switch takes it away, where the wall's did not.
     monkeypatch.setenv(api_client._PROCESS_CAGE_ENV, "off")
     bare = api_client._bash_isolation_argv("echo hi", str(ws), perms)
     assert "bwrap" not in [str(p) for p in bare], bare
-    assert not _the_filesystem_is_walled(bare)
+    assert not the_filesystem_is_walled(bare)
 
 
 def test_the_host_answers_nothing_these_tests_ask(monkeypatch, tmp_path):
@@ -364,7 +342,7 @@ def test_the_wall_and_the_cage_are_told_apart(monkeypatch, tmp_path):
     """The reader this file now asserts through, pinned on real argvs.
 
     Written out rather than trusted, because the whole repair rests on
-    it: if `_the_filesystem_is_walled` answered "bwrap in argv" the two
+    it: if `the_filesystem_is_walled` answered "bwrap in argv" the two
     tests above would pass for the wrong reason and fail again the next
     time the cage changed shape.
     """
@@ -376,11 +354,15 @@ def test_the_wall_and_the_cage_are_told_apart(monkeypatch, tmp_path):
                      "--fs", "0", "--net", "open", "--", "/bin/bash"]
     walled_landlock = ["/usr/bin/python", "-I", "landlock_exec.py",
                        "--fs", "/ws", "--net", "open", "--", "/bin/bash"]
-    assert not _the_filesystem_is_walled(cage)
-    assert _the_filesystem_is_walled(wall)
-    assert not _the_filesystem_is_walled(open_landlock)
-    assert _the_filesystem_is_walled(walled_landlock)
-    assert not _the_filesystem_is_walled(["/bin/bash", "-c", "echo hi"])
+    assert not the_filesystem_is_walled(cage)
+    # The cage masks a session door that is a file (the Docker socket on
+    # a CI runner) with a read-only /dev/null: still no wall.
+    door = cage[:5] + ["--ro-bind", "/dev/null", "/var/run/docker.sock"] + cage[5:]
+    assert not the_filesystem_is_walled(door)
+    assert the_filesystem_is_walled(wall)
+    assert not the_filesystem_is_walled(open_landlock)
+    assert the_filesystem_is_walled(walled_landlock)
+    assert not the_filesystem_is_walled(["/bin/bash", "-c", "echo hi"])
 
 
 def test_isolation_that_cannot_be_delivered_is_announced(tmp_path, capsys,

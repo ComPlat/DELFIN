@@ -2053,6 +2053,27 @@ def requires_a_working_sandbox(fn):
     )(fn)
 
 
+def the_filesystem_is_walled(argv) -> bool:
+    """Whether this argv confines the command's filesystem to its grants.
+
+    Not the same question as "does the word bwrap appear", nor as "does
+    ``--ro-bind`` appear". bwrap builds two different things: the WALL
+    (``--ro-bind / /`` plus the workspace bound writable) and the process
+    CAGE (``--dev-bind / /``, which unshares the pid namespace and masks
+    the session doors, a door that is a file with ``--ro-bind /dev/null
+    <file>``, and leaves the filesystem as it is). ``agent.bash_isolation``
+    switches the first, DELFIN_PROCESS_CAGE the second. The Landlock
+    wrapper walls with ``--fs <n>``; ``--fs 0`` is no wall.
+    """
+    parts = [str(p) for p in argv]
+    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
+        return True
+    if "--fs" in parts:
+        i = parts.index("--fs")
+        return i + 1 < len(parts) and parts[i + 1] != "0"
+    return False
+
+
 def sandbox_refusal_reason() -> str:
     """Why :func:`sandbox_is_functional` said no, in the product's words.
 
