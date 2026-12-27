@@ -438,9 +438,7 @@ def _tmp_binds_for_the_helper(helper_file, write_binds) -> list[str]:
     at ``import delfin.common`` (measured in a real run, whose code copy
     lives under ``/tmp``). The package is code, bound read-only, and
     nothing beside it in the checkout comes with it."""
-    def _under(p: str, root: str) -> bool:
-        root = root.rstrip("/") or "/"
-        return p == root or p.startswith(root + "/")
+    from ..common.paths import is_within
 
     roots = []
     for r in write_binds:
@@ -452,7 +450,7 @@ def _tmp_binds_for_the_helper(helper_file, write_binds) -> list[str]:
     for needed in dict.fromkeys((str(Path(helper_file).resolve().parent.parent),
                                  str(Path(sys.executable).resolve().parent.parent),
                                  str(Path(sys.prefix).resolve()))):
-        if _under(needed, "/tmp") and not any(_under(needed, r) for r in roots):
+        if is_within(needed, "/tmp") and not any(is_within(needed, r) for r in roots):
             out += ["--ro-bind", needed, needed]
     return out
 

@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 
 import delfin
-from conftest import requires_a_working_sandbox
+from conftest import child_env, requires_a_working_sandbox
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
 
@@ -66,10 +66,9 @@ print(json.dumps({"rc": r.returncode, "out": r.stdout, "err": r.stderr[-3000:],
 @pytest.fixture
 def code_under_tmp():
     """The running ``delfin`` package copied below ``/tmp`` (a real run's
-    code copy sits there), and a workspace and a HOME beside it."""
-    if not shell_sandbox._bwrap_functional():
-        pytest.skip("bubblewrap does not run here: the tmpfs /tmp cage is "
-                    "what this measures")
+    code copy sits there), and a workspace and a HOME beside it. The
+    tests using it carry ``requires_a_working_sandbox``, which skips them
+    without a cage, or fails them where one is promised."""
     top = Path(tempfile.mkdtemp(prefix="delfin-cagepkg-", dir="/tmp"))
     try:
         code = top / "code"
@@ -85,9 +84,9 @@ def code_under_tmp():
 def _caged(top: Path, command: str) -> dict:
     import json
     code = top / "code"
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
-           "HOME": str(top / "home"), "PYTHONPATH": str(code),
-           "OMP_NUM_THREADS": "1"}
+    env = child_env(top)
+    env.update({"LANG": "C.UTF-8", "PYTHONPATH": str(code),
+                "OMP_NUM_THREADS": "1"})
     p = subprocess.run([sys.executable, "-P", "-c", _DRIVER, str(code),
                         str(top / "ws"), command],
                        cwd=str(top / "ws"), env=env, capture_output=True,
