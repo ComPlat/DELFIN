@@ -140,6 +140,7 @@ _DEFAULTS = {
     # provider serves a package is the operator's measured decision, and one
     # provider's daily quota is shared with people.
     "rework_roster": None,
+    "excluded_models": ["kit.*"],       # roster.excluded_model: never started unless removed
     "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
