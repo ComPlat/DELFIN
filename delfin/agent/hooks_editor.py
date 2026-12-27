@@ -7,17 +7,25 @@ to register a simple PreToolUse / PostToolUse hook.
 
 All writers are best-effort and idempotent: failure to write surfaces
 as a return value, never an exception.
+
+One exception is deliberate: a settings file that exists but cannot be
+parsed is NOT written over. These functions read-modify-write the file,
+and reading a damaged file as ``{}`` used to make the next write replace
+it with a file holding only the hook just added -- one trailing comma in
+a hand-edit cost every other setting, with no copy kept (op05-6). The
+write path reads through ``state_file``, this repository's one answer for
+that: the damaged bytes are kept aside, and the caller is told what could
+not be carried over. The listing path may stay lenient.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
 from . import hooks as _hooks
+from . import state_file as _state_file
 
 
 _USER_SETTINGS = Path.home() / ".delfin" / "settings.json"
@@ -32,25 +40,34 @@ _USER_SETTINGS = Path.home() / ".delfin" / "settings.json"
 _VALID_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop")
 
 
-def _read_settings(path: Path | None = None) -> dict[str, Any]:
-    path = _USER_SETTINGS if path is None else path
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {}
+def _holds_settings(data: Any) -> bool:
+    """Whether a parsed settings file has the shape a hook is added to.
+
+    Measured (op05-6): a settings.json carrying one trailing comma -- a
+    hand-edit slip -- read as ``{}`` here, and the next ``/hooks add``
+    wrote back a file holding only ``hooks`` and ``_meta``: every allow
+    pattern, the default mode, every other setting, gone with no copy
+    kept. A document that parses but is not a settings object (``[]``,
+    ``null``, ``{"hooks": []}``) is the same damage; the writers hand this
+    check to the owner, which moves such a file aside like one that does
+    not parse.
+    """
+    return isinstance(data, dict) and isinstance(data.get("hooks") or {},
+                                                 dict)
 
 
 def _write_settings(data: dict[str, Any], path: Path | None = None) -> None:
+    """Replace the settings file atomically, 0600.
+
+    The fixed ``<name>.tmp`` this used is not safe for two writers
+    of one file (one renames the other's half-written file into place);
+    ``state_file.write_json_atomic`` is the repository's one atomic JSON
+    writer, and with ``indent=2`` (no trailing newline -- the default,
+    which is what this writer always wrote) it writes exactly the bytes
+    this writer always wrote.
+    """
     path = _USER_SETTINGS if path is None else path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False),
-                   encoding="utf-8")
-    tmp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _state_file.write_json_atomic(path, data, mode=0o600, indent=2)
 
 
 def list_hooks(workspace: Path | str | None = None) -> list[dict]:
@@ -123,7 +140,15 @@ def add_hook(
     settings_path: Path | None = None,
 ) -> dict:
     """Append a hook to the user-global settings.json. Returns the
-    persisted record so the caller can echo it back to the user."""
+    persisted record so the caller can echo it back to the user.
+
+    On a settings file that exists but cannot be parsed the hook is
+    still stored (it is what the user asked for), the undamaged bytes are
+    kept aside, and :class:`state_file.StateFileUnreadable` is raised
+    after the write naming where they went -- every other setting that
+    could not be carried over is in that file. The dashboard renders the
+    message; ignoring it is a caller's choice, being silent is not.
+    """
     if event not in _VALID_EVENTS:
         raise ValueError(
             f"unknown event {event!r}; valid: {list(_VALID_EVENTS)}"
@@ -132,8 +157,9 @@ def add_hook(
         raise ValueError("command must be non-empty")
     settings_path = (_USER_SETTINGS if settings_path is None
                      else settings_path)
-    data = _read_settings(settings_path)
-    hooks_obj = data.setdefault("hooks", {})
+    data, moved = _state_file.read_json_for_write(
+        settings_path, default={}, valid=_holds_settings)
+    hooks_obj = data["hooks"] = data.get("hooks") or {}
     bucket = hooks_obj.setdefault(event, [])
     entry = {
         "matcher": matcher or "",
@@ -148,6 +174,16 @@ def add_hook(
     bucket.append(entry)
     data.setdefault("_meta", {})["last_modified"] = int(time.time())
     _write_settings(data, settings_path)
+    if moved is not None:
+        # The new hook IS stored; what could not be carried over is every
+        # OTHER setting in the kept file. Raised after the write so the
+        # caller does not repeat it, and naming the file rather than its
+        # contents -- the convention of memory_store.save_memory: the
+        # loss is never silent.
+        raise _state_file.StateFileUnreadable(
+            f"the settings file could not be read and was moved aside "
+            f"({moved.name}); the hook was stored, and the settings that "
+            "file held are in it and are no longer in use")
     return {"event": event, "matcher": matcher, "command": command,
             "settings_path": str(settings_path)}
 
@@ -160,14 +196,32 @@ def remove_hook(
 ) -> dict | None:
     """Remove the ``index``-th hook entry for ``event`` from the user
     settings file. Returns the removed entry or ``None`` if no such
-    record existed."""
+    record existed.
+
+    A file that cannot be parsed is refused untouched
+    (:class:`state_file.StateFileUnreadable`, the rule of
+    ``memory_store.delete_memory``): removing one hook from a store that
+    cannot be read would mean writing a settings file built from
+    nothing, and deleting is not the moment to decide a file's fate.
+    Nothing is quarantined here, so there is always a file left that a
+    person can repair and retry.
+    """
     if event not in _VALID_EVENTS:
         raise ValueError(
             f"unknown event {event!r}; valid: {list(_VALID_EVENTS)}"
         )
     settings_path = (_USER_SETTINGS if settings_path is None
                      else settings_path)
-    data = _read_settings(settings_path)
+    try:
+        data = _state_file.read_json(settings_path, default={}, strict=True)
+    except _state_file.StateFileUnreadable as exc:
+        raise _state_file.StateFileUnreadable(
+            f"{settings_path}: {exc}; nothing was removed") from None
+    if not _holds_settings(data):
+        # Valid JSON of the wrong shape: same damage, same refusal, and
+        # nothing written -- see _holds_settings for the reason.
+        raise _state_file.StateFileUnreadable(
+            f"{settings_path} holds no settings object; nothing was removed")
     hooks_obj = data.get("hooks") or {}
     bucket = hooks_obj.get(event) or []
     if not (0 <= index < len(bucket)):
