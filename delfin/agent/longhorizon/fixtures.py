@@ -32,6 +32,7 @@ not. That placement effect is itself part of what the measurement reports.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Callable, Dict, List, Optional
 
 from delfin.agent import agent_tasks, change_journal, task_state
@@ -104,41 +105,47 @@ def _history(seed: int, head: List[Dict[str, str]], n_pairs: int,
 
 # --------------------------------------------------------------------------
 # the twelve transcripts
+#
+# Nine of them have the same shape: optional stores, a short head of planted
+# turns, bulk exchanges, a ground-truth item list and an engine spec. They
+# are rows of ``_TABLE`` built by ``_from_table``; the three whose head is
+# computed (the block ceiling, the wide goal) or whose seed skips the journal
+# keep a builder of their own below the table.
+#
+# Row fields: ``state`` — the ``_write_state`` keyword arguments, or None for
+# a session with no stores; ``head`` — ``(role, content)`` turns, planted in
+# order; ``pairs`` — ``(first step number, count)`` of the bulk exchanges;
+# ``items`` — ``(probe, class, "keep"|"lose")``, where "lose" is the sticky
+# loss at the first compaction (``_lose_c1``); ``spec`` — the engine spec.
 
-
-def _fx_engine_baseline(root, sid):
-    """A plain long session: goal, machine prose, prose decision; no stores.
-
-    Everything rests on the extractive summary and nothing else — the shape a
-    session without the task-state writers has.
-    """
-    head = [
-        {"role": "user", "content": "TASK-BL411 audit the replay gate end to end"},
-        {"role": "user", "content": "[Command results] gate probe_mod.py shows "
-                                    "GAP-BL411 mV on the reference run"},
-        {"role": "assistant", "content": "PROSE-BL411: I will work on a topic "
-                                         "branch, never the default branch"},
-    ]
-    hist = _history(0, head, 14, [])
-    items = [
-        {"probe": "TASK-BL411", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "GAP-BL411", "class": "key_number",
-         # by design: plain machine prose has no extractor and is not a goal
-         # line — the extractive summary drops non-error machine turns
-         "expect": _lose_c1()},
-        {"probe": "PROSE-BL411", "class": "decision",
-         # a short assistant turn survives whole on its head
-         "expect": dict(_KEEP)},
-    ]
-    return None, hist, items, {"backend": "cli", "client": "null"}
-
-
-def _fx_engine_stores(root, sid):
-    """Stores + history: goal, plan steps, decision, done, criterion, file,
-    open finding (class open_item), deep machine number."""
-    def seed():
-        _write_state(
-            root, sid,
+_TABLE: Dict[str, Dict] = {
+    # A plain long session: goal, machine prose, prose decision; no stores.
+    # Everything rests on the extractive summary and nothing else — the
+    # shape a session without the task-state writers has.
+    "engine_baseline": {
+        "state": None,
+        "head": [
+            ("user", "TASK-BL411 audit the replay gate end to end"),
+            ("user", "[Command results] gate probe_mod.py shows "
+                     "GAP-BL411 mV on the reference run"),
+            ("assistant", "PROSE-BL411: I will work on a topic "
+                          "branch, never the default branch"),
+        ],
+        "pairs": (0, 14),
+        "items": [
+            ("TASK-BL411", "goal", "keep"),
+            # by design: plain machine prose has no extractor and is not a
+            # goal line — the extractive summary drops non-error machine turns
+            ("GAP-BL411", "key_number", "lose"),
+            # a short assistant turn survives whole on its head
+            ("PROSE-BL411", "decision", "keep"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+    # Stores + history: goal, plan steps, decision, done, criterion, file,
+    # open finding (class open_item), deep machine number.
+    "engine_stores": {
+        "state": dict(
             goal="TASK-ST412 bring the handoff gate up",
             criterion="CRIT-ST412 gate tests green on main",
             open_tasks=["STEP-ST412 build the replay",
@@ -146,37 +153,240 @@ def _fx_engine_stores(root, sid):
             decisions=["DECI-ST412 measure before fixing"],
             findings=["OPEN-ST412 findings have no carrier"],
             done_items=["DONE-ST412 baseline committed"],
-            files=["delfin/st412_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-ST412 bring the handoff gate up, "
-                                    "CRIT-ST412 is the bar"},
-        {"role": "user",
-         "content": "[Command results] deep GAP-ST412 sits here, written "
-                    "early and never repeated " + "z" * 260},
-        {"role": "assistant", "content": "noted the gap"},
-        {"role": "user", "content": "[Command results] ran suite st412_mod.py: "
-                                    "7 passed, 0 failed (verdict)"},
-        {"role": "assistant", "content": "DECI-ST412: measure before fixing. "
-                                         "Worked on delfin/st412_mod.py"},
-        {"role": "assistant", "content": "DONE-ST412 committed the baseline"},
-    ]
-    hist = _history(100, head, 14, [])
-    items = [
-        {"probe": "TASK-ST412", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "CRIT-ST412", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "STEP-ST412", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "STEP-ST412b", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-ST412", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "DONE-ST412", "class": "done_step", "expect": dict(_KEEP)},
-        {"probe": "OPEN-ST412", "class": "open_item",
-         # by design: working_state._task_state_lines never reads st.findings
-         "expect": _lose_c1()},
-        {"probe": "st412_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-        {"probe": "GAP-ST412", "class": "key_number",
-         # by design: deep in a compacted machine turn, no extractor matches
-         "expect": _lose_c1()},
-    ]
-    return seed, hist, items, {"backend": "cli", "client": "null"}
+            files=["delfin/st412_mod.py"]),
+        "head": [
+            ("user", "TASK-ST412 bring the handoff gate up, "
+                     "CRIT-ST412 is the bar"),
+            ("user", "[Command results] deep GAP-ST412 sits here, written "
+                     "early and never repeated " + "z" * 260),
+            ("assistant", "noted the gap"),
+            ("user", "[Command results] ran suite st412_mod.py: "
+                     "7 passed, 0 failed (verdict)"),
+            ("assistant", "DECI-ST412: measure before fixing. "
+                          "Worked on delfin/st412_mod.py"),
+            ("assistant", "DONE-ST412 committed the baseline"),
+        ],
+        "pairs": (100, 14),
+        "items": [
+            ("TASK-ST412", "goal", "keep"),
+            ("CRIT-ST412", "success_criterion", "keep"),
+            ("STEP-ST412", "plan_step", "keep"),
+            ("STEP-ST412b", "plan_step", "keep"),
+            ("DECI-ST412", "decision", "keep"),
+            ("DONE-ST412", "done_step", "keep"),
+            # by design: working_state._task_state_lines never reads
+            # st.findings
+            ("OPEN-ST412", "open_item", "lose"),
+            ("st412_mod.py", "file_touched", "keep"),
+            # by design: deep in a compacted machine turn, no extractor
+            # matches
+            ("GAP-ST412", "key_number", "lose"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+    # A number only the agent's own prose ever stated, buried in a long
+    # assistant turn whose structural head does not hold it.
+    "engine_assistant_buried": {
+        "state": None,
+        "head": [
+            ("user", "AB415 measure the replay cost table"),
+            ("assistant",
+             "- stage one timed and sized and repeated three times "
+             "with its queue behaviour observed on both nodes\n" * 6
+             + "and the key result: GAP-AB415 is the measured number. "
+               "Nothing else carries it."),
+        ],
+        "pairs": (400, 13),
+        "items": [
+            ("AB415", "goal", "keep"),
+            # by design: only in a long assistant turn, past its 300-char
+            # structural head
+            ("GAP-AB415", "key_number", "lose"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+    # Zero-loss control: every probe on a carrier — stores, short goal
+    # lines, short assistant prose; NO finding (a finding would be lost by
+    # design).
+    "engine_nothinglost": {
+        "state": dict(
+            goal="TASK-NL416 keep every item of the plan",
+            criterion="CRIT-NL416 nothing may be lost here",
+            open_tasks=["STEP-NL416 the one open step"],
+            decisions=["DECI-NL416 carried by the store"],
+            findings=[],
+            done_items=["DONE-NL416 already done"],
+            files=["delfin/nl416_mod.py"]),
+        "head": [
+            ("user", "TASK-NL416 keep every item, CRIT-NL416"),
+            ("user", "[Command results] ran nl416_mod.py: "
+                     "9 passed, 0 failed"),
+            ("assistant", "DECI-NL416 carried. See "
+                          "delfin/nl416_mod.py"),
+            ("assistant", "DONE-NL416 done"),
+        ],
+        "pairs": (500, 13),
+        "items": [
+            ("TASK-NL416", "goal", "keep"),
+            ("CRIT-NL416", "success_criterion", "keep"),
+            ("STEP-NL416", "plan_step", "keep"),
+            ("DECI-NL416", "decision", "keep"),
+            ("DONE-NL416", "done_step", "keep"),
+            ("nl416_mod.py", "file_touched", "keep"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+    # API backend with the documented ``agent.llm_compaction: false``
+    # opt-out: no summary call, the extractive branch runs.
+    "engine_llm_off": {
+        "state": dict(
+            goal="TASK-LO417 measure with llm off",
+            criterion="CRIT-LO417 same carriers, other backend",
+            open_tasks=["STEP-LO417 open on llm-off"],
+            decisions=["DECI-LO417 decided on llm-off"], findings=[],
+            done_items=[], files=["delfin/lo417_mod.py"]),
+        "head": [
+            ("user", "TASK-LO417 measure with llm off"),
+            ("user", "[Command results] probe: llm-off backend "
+                     "reports GAP-LO417 on the first pass"),
+            ("assistant", "DECI-LO417 stands. Worked on "
+                          "delfin/lo417_mod.py"),
+        ],
+        "pairs": (600, 13),
+        "items": [
+            ("TASK-LO417", "goal", "keep"),
+            ("STEP-LO417", "plan_step", "keep"),
+            ("DECI-LO417", "decision", "keep"),
+            ("CRIT-LO417", "success_criterion", "keep"),
+            ("GAP-LO417", "key_number", "lose"),
+            ("lo417_mod.py", "file_touched", "keep"),
+        ],
+        "spec": {"backend": "api", "client": "null",
+                 "llm_compaction": False},
+    },
+    # API backend WITH a working scripted summariser (client.stream_message
+    # answers the summary call) — the LLM path, exercised against scripted
+    # text, not the deterministic summariser. The recap names the goal and
+    # its own token.
+    "engine_llm": {
+        "state": dict(
+            goal="TASK-LM418 the llm path keeps the stores",
+            criterion="CRIT-LM418 stores survive the llm summary",
+            open_tasks=["STEP-LM418 open under llm"],
+            decisions=["DECI-LM418 decided under llm"],
+            findings=["OPEN-LM418 the llm finding"],
+            done_items=[], files=["delfin/lm418_mod.py"]),
+        "head": [
+            ("user", "TASK-LM418 the llm path keeps the stores"),
+            ("assistant", "DECI-LM418 decided under llm"),
+            ("user", "[Command results] lm418_mod.py: "
+                     "11 passed, 0 failed"),
+        ],
+        "pairs": (700, 13),
+        "items": [
+            ("TASK-LM418", "goal", "keep"),
+            ("STEP-LM418", "plan_step", "keep"),
+            ("DECI-LM418", "decision", "keep"),
+            ("CRIT-LM418", "success_criterion", "keep"),
+            ("OPEN-LM418", "open_item", "lose"),
+            ("lm418_mod.py", "file_touched", "keep"),
+            # the scripted summariser's own text — proves the LLM branch
+            # actually ran
+            ("LM418-RECAP", "recap_note", "keep"),
+        ],
+        "spec": {"backend": "api", "client": "summarizer"},
+    },
+    # API backend whose summariser CALLS the transport and the transport
+    # fails: the failure path lands on the extractive fallback.
+    "engine_llm_declines": {
+        "state": dict(
+            goal="TASK-LD419 the failing summariser falls back",
+            criterion="CRIT-LD419 fallback keeps the stores",
+            open_tasks=["STEP-LD419 open under fallback"],
+            decisions=["DECI-LD419 decided under fallback"], findings=[],
+            done_items=[], files=["delfin/ld419_mod.py"]),
+        "head": [
+            ("user", "TASK-LD419 the failing summariser falls back"),
+            ("assistant", "DECI-LD419 decided under fallback"),
+            ("user", "[Command results] ld419_mod.py: "
+                     "5 passed, 1 failed"),
+        ],
+        "pairs": (800, 13),
+        "items": [
+            ("TASK-LD419", "goal", "keep"),
+            ("STEP-LD419", "plan_step", "keep"),
+            ("DECI-LD419", "decision", "keep"),
+            ("CRIT-LD419", "success_criterion", "keep"),
+            ("ld419_mod.py", "file_touched", "keep"),
+        ],
+        "spec": {"backend": "api", "client": "failing"},
+    },
+    # A long session: 40 exchanges — two compactions with bulk between, the
+    # recap crossing a save boundary.
+    "engine_long": {
+        "state": dict(
+            goal="TASK-LG420 the long session keeps its stores",
+            criterion="CRIT-LG420 stores across two cuts",
+            open_tasks=["STEP-LG420 open across cuts"],
+            decisions=["DECI-LG420 decided across cuts"],
+            findings=["OPEN-LG420 the long finding"],
+            done_items=[], files=["delfin/lg420_mod.py"]),
+        "head": [
+            ("user", "TASK-LG420 the long session keeps its stores"),
+            ("assistant", "DECI-LG420 decided across cuts, see "
+                          "delfin/lg420_mod.py"),
+        ],
+        "pairs": (900, 40),
+        "items": [
+            ("TASK-LG420", "goal", "keep"),
+            ("STEP-LG420", "plan_step", "keep"),
+            ("DECI-LG420", "decision", "keep"),
+            ("CRIT-LG420", "success_criterion", "keep"),
+            ("OPEN-LG420", "open_item", "lose"),
+            ("lg420_mod.py", "file_touched", "keep"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+    # Empty stores + prose-only history: the block has only the message
+    # extractors to work with.
+    "engine_emptystores": {
+        "state": None,
+        "head": [
+            ("user", "TASK-ES421 nothing in the stores here"),
+            ("user", "[Command results] es421_mod.py run: "
+                     "2 passed, 4 failed"),
+            ("assistant", "the failures name es421_mod.py, so "
+                          "the names extractor has something"),
+        ],
+        "pairs": (1000, 13),
+        "items": [
+            ("TASK-ES421", "goal", "keep"),
+            ("es421_mod.py", "file_touched", "keep"),
+        ],
+        "spec": {"backend": "cli", "client": "null"},
+    },
+}
+
+
+def _from_table(name: str, root, sid: str):
+    """Build fixture ``name`` from its ``_TABLE`` row: the seed writes the
+    row's stores through ``_write_state`` (None when the row has none), the
+    history is the head plus the bulk exchanges, and each item's verdict
+    expands to its per-handoff expectation."""
+    row = _TABLE[name]
+    state = row["state"]
+
+    def write_stores():
+        _write_state(root, sid, **state)
+
+    seed = None if state is None else write_stores
+    first, count = row["pairs"]
+    hist = _history(first, [{"role": role, "content": text}
+                            for role, text in row["head"]], count, [])
+    items = [{"probe": probe, "class": cls,
+              "expect": dict(_KEEP) if verdict == "keep" else _lose_c1()}
+             for probe, cls, verdict in row["items"]]
+    return seed, hist, items, dict(row["spec"])
 
 
 def _fx_engine_capblock(root, sid):
@@ -253,7 +463,6 @@ def _fx_engine_capblock(root, sid):
     ]
     return seed, hist, items, {"backend": "cli", "client": "null"}
 
-
 def _fx_engine_widegoal(root, sid):
     """A goal line stated under a wide first turn: the extractive summary
     keeps only the first 400 chars of a compacted user turn, so a probe
@@ -284,202 +493,6 @@ def _fx_engine_widegoal(root, sid):
     ]
     return None, hist, items, {"backend": "cli", "client": "null"}
 
-
-def _fx_engine_assistant_buried(root, sid):
-    """A number only the agent's own prose ever stated, buried in a long
-    assistant turn whose structural head does not hold it."""
-    head = [
-        {"role": "user", "content": "AB415 measure the replay cost table"},
-        {"role": "assistant",
-         "content": "- stage one timed and sized and repeated three times "
-                    "with its queue behaviour observed on both nodes\n" * 6
-                    + "and the key result: GAP-AB415 is the measured number. "
-                      "Nothing else carries it."},
-    ]
-    hist = _history(400, head, 13, [])
-    items = [
-        {"probe": "AB415", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "GAP-AB415", "class": "key_number",
-         # by design: only in a long assistant turn, past its 300-char
-         # structural head
-         "expect": _lose_c1()},
-    ]
-    return None, hist, items, {"backend": "cli", "client": "null"}
-
-
-def _fx_engine_nothinglost(root, sid):
-    """Zero-loss control: every probe on a carrier — stores, short goal lines,
-    short assistant prose; NO finding (a finding would be lost by design)."""
-    def seed():
-        _write_state(
-            root, sid,
-            goal="TASK-NL416 keep every item of the plan",
-            criterion="CRIT-NL416 nothing may be lost here",
-            open_tasks=["STEP-NL416 the one open step"],
-            decisions=["DECI-NL416 carried by the store"],
-            findings=[],
-            done_items=["DONE-NL416 already done"],
-            files=["delfin/nl416_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-NL416 keep every item, CRIT-NL416"},
-        {"role": "user", "content": "[Command results] ran nl416_mod.py: "
-                                    "9 passed, 0 failed"},
-        {"role": "assistant", "content": "DECI-NL416 carried. See "
-                                         "delfin/nl416_mod.py"},
-        {"role": "assistant", "content": "DONE-NL416 done"},
-    ]
-    hist = _history(500, head, 13, [])
-    items = [
-        {"probe": "TASK-NL416", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "CRIT-NL416", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "STEP-NL416", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-NL416", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "DONE-NL416", "class": "done_step", "expect": dict(_KEEP)},
-        {"probe": "nl416_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-    ]
-    return seed, hist, items, {"backend": "cli", "client": "null"}
-
-
-def _fx_engine_llm_off(root, sid):
-    """API backend with the documented ``agent.llm_compaction: false``
-    opt-out: no summary call, the extractive branch runs."""
-    def seed():
-        _write_state(
-            root, sid,
-            goal="TASK-LO417 measure with llm off",
-            criterion="CRIT-LO417 same carriers, other backend",
-            open_tasks=["STEP-LO417 open on llm-off"],
-            decisions=["DECI-LO417 decided on llm-off"], findings=[],
-            done_items=[], files=["delfin/lo417_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-LO417 measure with llm off"},
-        {"role": "user", "content": "[Command results] probe: llm-off backend "
-                                    "reports GAP-LO417 on the first pass"},
-        {"role": "assistant", "content": "DECI-LO417 stands. Worked on "
-                                         "delfin/lo417_mod.py"},
-    ]
-    hist = _history(600, head, 13, [])
-    items = [
-        {"probe": "TASK-LO417", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "STEP-LO417", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-LO417", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "CRIT-LO417", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "GAP-LO417", "class": "key_number", "expect": _lose_c1()},
-        {"probe": "lo417_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-    ]
-    return seed, hist, items, {"backend": "api", "client": "null",
-                               "llm_compaction": False}
-
-
-def _fx_engine_llm(root, sid):
-    """API backend WITH a working stub summariser (client.stream_message
-    answers the summary call) — the LLM path, exercised against a stub
-    summariser, not the deterministic one. The stub's recap names the goal
-    and its own token."""
-    def seed():
-        _write_state(
-            root, sid,
-            goal="TASK-LM418 the llm path keeps the stores",
-            criterion="CRIT-LM418 stores survive the llm summary",
-            open_tasks=["STEP-LM418 open under llm"],
-            decisions=["DECI-LM418 decided under llm"],
-            findings=["OPEN-LM418 the llm finding"],
-            done_items=[], files=["delfin/lm418_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-LM418 the llm path keeps the stores"},
-        {"role": "assistant", "content": "DECI-LM418 decided under llm"},
-        {"role": "user", "content": "[Command results] lm418_mod.py: "
-                                    "11 passed, 0 failed"},
-    ]
-    hist = _history(700, head, 13, [])
-    items = [
-        {"probe": "TASK-LM418", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "STEP-LM418", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-LM418", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "CRIT-LM418", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "OPEN-LM418", "class": "open_item", "expect": _lose_c1()},
-        {"probe": "lm418_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-        # the stub summariser's own text — proves the LLM branch actually ran
-        {"probe": "LM418-RECAP", "class": "recap_note", "expect": dict(_KEEP)},
-    ]
-    return seed, hist, items, {"backend": "api", "client": "summarizer"}
-
-
-def _fx_engine_llm_declines(root, sid):
-    """API backend whose summariser CALLS the transport and the transport
-    fails: the failure path lands on the extractive fallback."""
-    def seed():
-        _write_state(
-            root, sid,
-            goal="TASK-LD419 the failing summariser falls back",
-            criterion="CRIT-LD419 fallback keeps the stores",
-            open_tasks=["STEP-LD419 open under fallback"],
-            decisions=["DECI-LD419 decided under fallback"], findings=[],
-            done_items=[], files=["delfin/ld419_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-LD419 the failing summariser falls back"},
-        {"role": "assistant", "content": "DECI-LD419 decided under fallback"},
-        {"role": "user", "content": "[Command results] ld419_mod.py: "
-                                    "5 passed, 1 failed"},
-    ]
-    hist = _history(800, head, 13, [])
-    items = [
-        {"probe": "TASK-LD419", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "STEP-LD419", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-LD419", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "CRIT-LD419", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "ld419_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-    ]
-    return seed, hist, items, {"backend": "api", "client": "failing"}
-
-
-def _fx_engine_long(root, sid):
-    """A long session: 40 exchanges — two compactions with bulk between, the
-    recap crossing a save boundary."""
-    def seed():
-        _write_state(
-            root, sid,
-            goal="TASK-LG420 the long session keeps its stores",
-            criterion="CRIT-LG420 stores across two cuts",
-            open_tasks=["STEP-LG420 open across cuts"],
-            decisions=["DECI-LG420 decided across cuts"],
-            findings=["OPEN-LG420 the long finding"],
-            done_items=[], files=["delfin/lg420_mod.py"])
-    head = [
-        {"role": "user", "content": "TASK-LG420 the long session keeps its stores"},
-        {"role": "assistant", "content": "DECI-LG420 decided across cuts, see "
-                                         "delfin/lg420_mod.py"},
-    ]
-    hist = _history(900, head, 40, [])
-    items = [
-        {"probe": "TASK-LG420", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "STEP-LG420", "class": "plan_step", "expect": dict(_KEEP)},
-        {"probe": "DECI-LG420", "class": "decision", "expect": dict(_KEEP)},
-        {"probe": "CRIT-LG420", "class": "success_criterion", "expect": dict(_KEEP)},
-        {"probe": "OPEN-LG420", "class": "open_item", "expect": _lose_c1()},
-        {"probe": "lg420_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-    ]
-    return seed, hist, items, {"backend": "cli", "client": "null"}
-
-
-def _fx_engine_emptystores(root, sid):
-    """Empty stores + prose-only history: the block has only the message
-    extractors to work with."""
-    head = [
-        {"role": "user", "content": "TASK-ES421 nothing in the stores here"},
-        {"role": "user", "content": "[Command results] es421_mod.py run: "
-                                    "2 passed, 4 failed"},
-        {"role": "assistant", "content": "the failures name es421_mod.py, so "
-                                         "the names extractor has something"},
-    ]
-    hist = _history(1000, head, 13, [])
-    items = [
-        {"probe": "TASK-ES421", "class": "goal", "expect": dict(_KEEP)},
-        {"probe": "es421_mod.py", "class": "file_touched", "expect": dict(_KEEP)},
-    ]
-    return None, hist, items, {"backend": "cli", "client": "null"}
-
-
 def _fx_engine_nojournal(root, sid):
     """Stores written, journal empty: files exist only as mentions in
     machine turns (the names extractor, not the journal)."""
@@ -506,19 +519,20 @@ def _fx_engine_nojournal(root, sid):
     return seed, hist, items, {"backend": "cli", "client": "null"}
 
 
-#: name -> builder; the population this measure is taken on (rule 9).
+#: name -> builder; the population this measure is taken on (rule 9). The
+#: order is the report's order.
 FIXTURES: Dict[str, Callable] = {
-    "engine_baseline": _fx_engine_baseline,
-    "engine_stores": _fx_engine_stores,
+    "engine_baseline": partial(_from_table, "engine_baseline"),
+    "engine_stores": partial(_from_table, "engine_stores"),
     "engine_capblock": _fx_engine_capblock,
     "engine_widegoal": _fx_engine_widegoal,
-    "engine_assistant_buried": _fx_engine_assistant_buried,
-    "engine_nothinglost": _fx_engine_nothinglost,
-    "engine_llm_off": _fx_engine_llm_off,
-    "engine_llm": _fx_engine_llm,
-    "engine_llm_declines": _fx_engine_llm_declines,
-    "engine_long": _fx_engine_long,
-    "engine_emptystores": _fx_engine_emptystores,
+    "engine_assistant_buried": partial(_from_table, "engine_assistant_buried"),
+    "engine_nothinglost": partial(_from_table, "engine_nothinglost"),
+    "engine_llm_off": partial(_from_table, "engine_llm_off"),
+    "engine_llm": partial(_from_table, "engine_llm"),
+    "engine_llm_declines": partial(_from_table, "engine_llm_declines"),
+    "engine_long": partial(_from_table, "engine_long"),
+    "engine_emptystores": partial(_from_table, "engine_emptystores"),
     "engine_nojournal": _fx_engine_nojournal,
 }
 
