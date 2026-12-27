@@ -785,3 +785,39 @@ def test_a_normal_drag_on_one_molecule_is_not_touched_by_the_guard(editor):
     again = imd_hand.replay_log(log, engine)
     assert all(np.array_equal(a['x'], b['x'])
                for a, b in zip(again.records, run.records))
+
+
+def test_an_scf_failure_mid_drag_is_retried_and_md_goes_on(editor):
+    """One SCF failure on the hand path: the ladder's fresh calculator
+    answers, MD runs on, nothing is said about a failure."""
+    part, state, box, calls = editor
+    md = part.submit_md
+    make = md.make_engine
+    once = {'armed': False}
+
+    def flaky(*args, **kw):
+        engine = make(*args, **kw)
+
+        def run(x):
+            if once['armed']:
+                once['armed'] = False
+                raise RuntimeError('SCF not converged in 250 cycles')
+            return engine(x)
+        return run
+    md.make_engine = flaky
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _command(part, 'gfngrab', '10')
+    moved = _where(box.value).copy()
+    moved[10] += (0.0, 0.0, 0.3)
+    _drag(part, moved)
+    assert _wait(lambda: md.session.hand is not None)
+    once['armed'] = True
+    assert _wait(lambda: md.ladder.rescues == [1])
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    assert state.get('imd_run') and md.failure is None
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+    _quiet(part, state, 30)
+    assert 'MD stopped:' not in part.mol_status.value.split('<details')[0]

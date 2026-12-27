@@ -44,6 +44,7 @@ import numpy as np
 
 from . import climb as _climb
 from . import editor_md_check as _check
+from . import editor_md_ladder as _ladder
 from . import editor_saddle_press as _press
 from . import imd as _imd
 from . import imd_hand as _hand
@@ -443,7 +444,13 @@ class MDPanel:
         h['remember']('interactive MD')
         seed = int.from_bytes(os.urandom(4), 'little')
         self.failure = None
-        self.watched = Watched(engine, lambda: bool(state.get('imd_stop')),
+        numbers, cores = parsed['numbers'], self.cores
+        self.ladder = _ladder.Ladder(
+            engine, lambda where: self.make_engine(
+                numbers, where, method, charge, uhf, solvent, cores,
+                accuracy=ACCURACY), failed=EngineFailed)
+        self.watched = Watched(self.ladder,
+                               lambda: bool(state.get('imd_stop')),
                                on_free=lambda: h['schedule'](self._engine_free))
         try:
             self.session = _hand.HandSession(parsed['masses'], bohr,
