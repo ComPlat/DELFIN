@@ -1381,6 +1381,29 @@ def _subagent_enum() -> list:
 
 
 @pytest.fixture(autouse=True)
+def _a_test_leaves_no_application_behind():
+    """The application registry (``_application._APP_REGISTRY``) is module
+    state, and the platform's workflow list is read from it. A test that
+    saved or registered an application of its own (``plain-name_1``,
+    ``saved_demo_app``, ``rt_app`` ...) left it there for the rest of the
+    process, and ``test_every_capability_is_measured`` then counted it as
+    a workflow nothing measures, in whichever CI shard ran it later
+    (2026-12-26). The built-in applications are registered first, so the
+    snapshot holds them; what a test adds is taken out after it, and the
+    discovery flag is put back so a user directory read under a test's
+    own ``DELFIN_APPLICATIONS_DIR`` is read again later."""
+    import delfin.tools.applications  # noqa: F401 -- the built-ins first
+    from delfin.tools import _application as _app
+    before = dict(_app._APP_REGISTRY)
+    discovered = _app._APP_DISCOVERED
+    yield
+    if _app._APP_REGISTRY != before:
+        _app._APP_REGISTRY.clear()
+        _app._APP_REGISTRY.update(before)
+    _app._APP_DISCOVERED = discovered
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_wide_memory(tmp_path, monkeypatch):
     """Keep the user-scoped stores out of the real ``~/.delfin``.
 
