@@ -1,6 +1,6 @@
 """A d-count OCCUPIER candidate is computed once, and nothing finished is overwritten.
 
-With OCCUPIER_sequence_source=dcount the candidate index names the spin
+With OCCUPIER_candidates=dcount the candidate index names the spin
 configuration (input105 is m=5, input1051 BrokenSym 5,1), so a candidate keeps
 its files when the list around it changes, and its files never meet the fixed
 sequence's input1..input7.  A d-count candidate is decided by the input
@@ -98,7 +98,7 @@ def _run_stage(stage, sequence, monkeypatch, *, recalc, dcount=True, charge=1, u
     monkeypatch.setenv("DELFIN_RECALC", "1" if recalc else "0")
     config = {"OCCUPIER_compare": "FSPE", "enable_auto_recovery": "no"}
     if dcount:
-        config.update({"OCCUPIER_sequence_source": "dcount", "_occupier_dcount_parent": PARENT})
+        config.update({"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": PARENT})
     prefix = stage.name.replace("_OCCUPIER", "")
     jobs, _best = ofe._create_occupier_fob_jobs(
         folder_name=stage.name, folder_path=stage, stage_prefix=prefix,
@@ -238,7 +238,7 @@ def test_the_fixed_path_writes_and_skips_as_before(tmp_path, orca, monkeypatch):
         folder_name=keyed.name, folder_path=keyed, stage_prefix="b", sequence=FIXED_EVEN,
         sequence_label="even_seq", total_cores=8,
         global_config={"OCCUPIER_compare": "FSPE", "enable_auto_recovery": "no",
-                       "OCCUPIER_sequence_source": "fixed"},
+                       "OCCUPIER_candidates": "auto"},
         ensure_setup=lambda: keyed, source_folder=None, metals=["Fe"], metal_basisset=None,
         main_basisset="def2-SVP", solvent="", occ_results={}, stage_charge=1,
     )
@@ -313,7 +313,7 @@ def test_a_d_count_winner_is_handed_on_by_its_index(tmp_path, orca, monkeypatch,
     for key, value in (("charge", "0"), ("method", "OCCUPIER"), ("solvent", "water"),
                        ("smiles_converter", "NORMAL"), ("SMILES", "Cl[Fe](Cl)Cl")):
         text = set_control_value(text, key, value)
-    text += "\nOCCUPIER_sequence_source=dcount\n"
+    text += "\nOCCUPIER_candidates=dcount\n"
     (root / "CONTROL.txt").write_text(text)
     root_config = parse_control_text(text)
     assert record_parent(root_config, root)["d"] == 5
@@ -371,7 +371,7 @@ def test_a_d_count_winner_is_handed_on_by_its_index(tmp_path, orca, monkeypatch,
 GOLDEN = Path(__file__).parent / "fixtures" / "occupier_fixed_path_golden_main.json"
 
 
-@pytest.mark.parametrize("source", [None, "fixed"])
+@pytest.mark.parametrize("source", [None, "same", "new_only"])
 def test_the_fixed_path_matches_what_main_computed(tmp_path, monkeypatch, source):
     """Golden from an origin/main snapshot (agent_workspace OCC_DCOUNT_2712/golden_fixed_path.py)."""
     import json
@@ -379,15 +379,24 @@ def test_the_fixed_path_matches_what_main_computed(tmp_path, monkeypatch, source
     from delfin.config import parse_control_text, set_control_value
     from delfin.define import TEMPLATE
     from delfin.occupier_sequences import resolve_sequences_for_delta
+    from delfin.common.control_validator import validate_control_config
 
+    # None: only the older OCCUPIER_method; "same": OCCUPIER_candidates says the same as it;
+    # "new_only": only OCCUPIER_candidates (validated, so OCCUPIER_method follows it)
+    extra_key = source
     golden = json.loads(GOLDEN.read_text())
-    extra = {} if source is None else {"OCCUPIER_sequence_source": source}
     for method in ("auto", "manually"):
         text = set_control_value(set_control_value(TEMPLATE, "charge", "0"), "method", "OCCUPIER")
-        text = set_control_value(text, "solvent", "water") + f"\nOCCUPIER_method={method}\n"
-        text += "".join(f"{k}={v}\n" for k, v in extra.items())
+        text = set_control_value(text, "solvent", "water")
+        if extra_key != "new_only":
+            text += f"\nOCCUPIER_method={method}\n"
+        if extra_key is not None:
+            text += f"\nOCCUPIER_candidates={method}\n"
         for delta in range(-3, 4):
-            got = json.loads(json.dumps(resolve_sequences_for_delta(parse_control_text(text), delta)))
+            config = parse_control_text(text)
+            if extra_key == "new_only":
+                config = validate_control_config(config)
+            got = json.loads(json.dumps(resolve_sequences_for_delta(config, delta)))
             assert got == golden["resolver"][f"{method}:{delta}"], (method, delta)
 
     calls, ran = [], []
@@ -426,7 +435,7 @@ def test_the_fixed_path_matches_what_main_computed(tmp_path, monkeypatch, source
         jobs, _best = ofe._create_occupier_fob_jobs(
             folder_name=stage.name, folder_path=stage, stage_prefix="a", sequence=FIXED_EVEN,
             sequence_label="even_seq", total_cores=8,
-            global_config={"OCCUPIER_compare": "FSPE", "enable_auto_recovery": "no", **extra},
+            global_config={"OCCUPIER_compare": "FSPE", "enable_auto_recovery": "no", **({} if extra_key is None else {"OCCUPIER_candidates": "auto"})},
             ensure_setup=lambda: stage, source_folder=None, metals=["Fe"], metal_basisset=None,
             main_basisset="def2-SVP", solvent="", occ_results={}, stage_charge=1,
         )

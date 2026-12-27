@@ -172,7 +172,7 @@ def _thermally_populated(sequence, boltzmann_weights):
 
 
 def _sequence_source_note(config, sequence, is_even) -> str:
-    """The OCCUPIER.txt line naming where the sequence came from (OCCUPIER_sequence_source=dcount only).
+    """The OCCUPIER.txt line naming where the sequence came from (OCCUPIER_candidates=dcount only).
 
     Written in the stage folder (the report runs there), so the parent record
     is found beside or above it.  Outside dcount mode "" and the report is

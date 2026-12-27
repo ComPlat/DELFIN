@@ -1,4 +1,4 @@
-"""OCCUPIER spin candidates derived from the metal d-electron count (OCCUPIER_sequence_source=dcount).
+"""OCCUPIER spin candidates derived from the metal d-electron count (OCCUPIER_candidates=dcount).
 
 Today's OCCUPIER computes one fixed list of spin configurations per electron
 parity (define.py, ``OCCUPIER_sequence_profiles``: m 1,3,5 or 2,4,6 with
@@ -107,7 +107,7 @@ def is_dcount_sequence(sequence) -> bool:
 # Fe(V/VI), Co(V), Ni(IV)+ in a ligand field, Pt(VI), Au(V) -- are left out on
 # purpose).  Outside the window the reading is more likely an error of the bond
 # cut than the chemistry: the archive held Fe(VII) and Fe(VI) readings.  An
-# explicit OCCUPIER_metal_oxidation_state is the user's statement and is not
+# explicit metal_oxidation_state is the user's statement and is not
 # filtered.
 PLAUSIBLE_OXIDATION_STATES: Dict[str, Tuple[int, int]] = {
     "Sc": (3, 3), "Ti": (2, 4), "V": (2, 5), "Cr": (0, 6), "Mn": (1, 7), "Fe": (0, 4),

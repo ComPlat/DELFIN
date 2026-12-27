@@ -67,7 +67,7 @@ def prepare_occ_folder_2_only_setup(folder_name: str, source_occ_folder: str,
                 config = {}
 
         from delfin.occupier_dcount_source import ensure_parent_record
-        ensure_parent_record(config, original_cwd)  # OCCUPIER_sequence_source=dcount only
+        ensure_parent_record(config, original_cwd)  # OCCUPIER_candidates=dcount only
 
         # Read occupier file from original directory
         original_cwd_path = Path.cwd()

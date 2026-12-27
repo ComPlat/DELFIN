@@ -425,7 +425,7 @@ def _create_occupier_fob_jobs(
         else None
     )
     recalc_enabled = str(os.environ.get("DELFIN_RECALC", "0")).lower() in ("1", "true", "yes", "on")
-    # d-count candidates (OCCUPIER_sequence_source=dcount) are always decided by
+    # d-count candidates (OCCUPIER_candidates=dcount) are always decided by
     # the input written now, as after a CONTROL edit: no input left on disk under
     # their index decides them, and no pre-scheduling shortcut marks them done.
     dcount_candidates_here = dcount_mode(global_config) and is_dcount_sequence(sequence)

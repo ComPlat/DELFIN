@@ -2235,27 +2235,65 @@ def _as_occupier_method(value: Any) -> str:
         return "auto"
     raise ValueError("must be auto or manually")
 
-OCCUPIER_SEQUENCE_SOURCE_HELP = (
-    "Where OCCUPIER's spin candidates come from. fixed (default): the even/odd sequences of "
-    "OCCUPIER_sequence_profiles, as before. dcount: built per charge from the metal's d-electron count "
-    "in the starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction "
-    "both the metal-centred and the ligand-centred states (one or two ligand radicals, with broken "
-    "symmetry only between real spin centres). Without a SMILES (and without "
-    "OCCUPIER_metal_oxidation_state), with several metals or an implausible oxidation state the fixed "
-    "sequence is used and OCCUPIER.txt says why."
+OCCUPIER_CANDIDATES_HELP = (
+    "Where OCCUPIER's spin candidates come from. auto (default): the fixed even/odd ladder of "
+    "OCCUPIER_sequence_profiles, later stages derived from the previous winner. manually: you give "
+    "every sequence yourself. dcount: built per charge from the metal's d-electron count in the "
+    "starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction both "
+    "the metal-centred and the ligand-centred states (one or two ligand radicals, with broken symmetry "
+    "only between real spin centres). Without a SMILES (and without metal_oxidation_state), with "
+    "several metals or an implausible oxidation state dcount uses the fixed ladder and OCCUPIER.txt "
+    "says why. The older key OCCUPIER_method=auto|manually is still read; where both are set and "
+    "disagree, OCCUPIER_candidates wins."
 )
-OCCUPIER_METAL_OXIDATION_STATE_HELP = (
-    "With OCCUPIER_sequence_source=dcount: the oxidation state of the metal in the starting structure "
+METAL_OXIDATION_STATE_HELP = (
+    "With OCCUPIER_candidates=dcount: the oxidation state of the metal in the starting structure "
     "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
     "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
 )
 
 
-def _as_occupier_sequence_source(value: Any) -> str:
-    text = str(value or "fixed").strip().lower() or "fixed"
-    if text in {"fixed", "dcount"}:
+def _as_occupier_candidates(value: Any) -> str:
+    text = str(value or "auto").strip().lower() or "auto"
+    if text in {"manual", "manually"}:
+        return "manually"
+    if text in {"auto", "dcount"}:
         return text
-    raise ValueError("must be fixed or dcount")
+    raise ValueError("must be auto, manually or dcount")
+
+
+_CANDIDATES_WARNED: set = set()
+
+
+def resolve_occupier_candidates(config) -> str:
+    """auto, manually or dcount: OCCUPIER_candidates, else the older OCCUPIER_method.
+
+    OCCUPIER_candidates replaced OCCUPIER_method (auto|manually) and adds
+    dcount.  A CONTROL with only the older key reads as before.  Where both
+    are set and disagree, the new key wins and the run says so (dcount and
+    auto agree: dcount builds on the auto workflow).
+    """
+    method_raw = str(config.get("OCCUPIER_method", "") or "").strip()
+    try:
+        method = _as_occupier_method(method_raw) if method_raw else ""
+    except ValueError:
+        method = ""
+    explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
+    if not explicit:
+        return method or "auto"
+    try:
+        resolved = _as_occupier_candidates(explicit)
+    except ValueError:
+        return method or "auto"
+    implied = "manually" if resolved == "manually" else "auto"
+    if method and method != implied and (resolved, method_raw) not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add((resolved, method_raw))
+        logger.warning(
+            "CONTROL sets OCCUPIER_candidates=%s and OCCUPIER_method=%s, which disagree. "
+            "Using OCCUPIER_candidates=%s; drop OCCUPIER_method to settle it.",
+            resolved, method_raw, resolved,
+        )
+    return resolved
 
 
 def _as_metal_oxidation_state(value: Any) -> str:
@@ -3045,12 +3083,12 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("deltaSCF_SOSCFHESSUP", _as_soscfhessup, default="LSR1",
              help="Hessian update for the SOSCF optimiser in deltaSCF excited-state jobs: LSR1 (default), LBFGS, LPOWELL, or LBOFILL."),
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
-             help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
-    FieldSpec("OCCUPIER_sequence_source", _as_occupier_sequence_source, default="fixed",
-             help=OCCUPIER_SEQUENCE_SOURCE_HELP,
-             allowed="one of: fixed, dcount (empty = fixed)"),
-    FieldSpec("OCCUPIER_metal_oxidation_state", _as_metal_oxidation_state, default="",
-             help=OCCUPIER_METAL_OXIDATION_STATE_HELP,
+             help="Older name of OCCUPIER_candidates (auto or manually), still read: how OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures). OCCUPIER_candidates wins where both are set."),
+    FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
+             help=OCCUPIER_CANDIDATES_HELP,
+             allowed="one of: auto, manually, dcount (empty = auto, or what OCCUPIER_method says)"),
+    FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
+             help=METAL_OXIDATION_STATE_HELP,
              allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
              help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
@@ -3935,6 +3973,15 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             validated["OCCUPIER_compare"] = (
                 "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
             )
+
+    # OCCUPIER_candidates replaced OCCUPIER_method.  Without the new key the
+    # older one decides, as before, and OCCUPIER_candidates mirrors it; with
+    # it, OCCUPIER_method follows (dcount builds on the auto workflow), so
+    # every reader of OCCUPIER_method sees the same choice.
+    candidates = resolve_occupier_candidates(config)
+    validated["OCCUPIER_candidates"] = candidates
+    if str(config.get("OCCUPIER_candidates", "") or "").strip():
+        validated["OCCUPIER_method"] = "manually" if candidates == "manually" else "auto"
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)

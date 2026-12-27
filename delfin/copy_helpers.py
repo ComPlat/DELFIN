@@ -238,7 +238,7 @@ def prepare_occ_folder_only_setup(folder_name, charge_delta=0, parent_dir: Optio
         print(f"[{folder_name}] Warning: could not parse CONTROL.txt ({exc}); auto sequences may fall back.")
         parent_config = {}
 
-    # OCCUPIER_sequence_source=dcount: the parent d count of this run, read once
+    # OCCUPIER_candidates=dcount: the parent d count of this run, read once
     ensure_parent_record(parent_config, parent_dir)
     shutil.copy(control_source, folder / "CONTROL.txt")
     print(f"[{folder_name}] Copied CONTROL.txt.")

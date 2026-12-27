@@ -171,7 +171,7 @@ def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
                                 parity_hint: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
     """Return copies of even/odd sequences for a specific charge delta.
 
-    With OCCUPIER_sequence_source=dcount the list of the stage's electron parity
+    With OCCUPIER_candidates=dcount the list of the stage's electron parity
     comes from the parent d count (delfin/occupier_dcount_source.py); when that
     cannot be read, the fixed sequences below stand, and the log says why.
     """

@@ -1,13 +1,13 @@
-"""Where OCCUPIER_sequence_source=dcount gets the parent d count, and how its candidates are kept.
+"""Where OCCUPIER_candidates=dcount gets the parent d count, and how its candidates are kept.
 
-OCCUPIER_sequence_source=fixed (the default) never reaches this module: every
+OCCUPIER_candidates=auto or manually (auto is the default) never reaches this module: every
 caller asks :func:`dcount_mode` first, so a run without the key writes the same
 inputs, names and OCCUPIER.txt as before.
 
 The parent d count is read once per run, from the SMILES only -- the CONTROL
 ``SMILES=`` or a SMILES in the input file -- by DELFIN's bond cut
 (``delfin/manta/_oxidation_state._ox_cut_full``) with the CONTROL charge as the
-total charge, or from ``OCCUPIER_metal_oxidation_state`` when the user states
+total charge, or from ``metal_oxidation_state`` when the user states
 it.  Start coordinates alone never give a d count: DELFIN's xyz-to-SMILES
 assigned the ligand charges so that the d count from coordinates agreed with
 the SMILES in 57 of 158 archived runs.  With a stated oxidation state and no
@@ -51,8 +51,8 @@ from delfin.occupier_dcount import (
 
 logger = logging.getLogger(__name__)
 
-SOURCE_KEY = "OCCUPIER_sequence_source"
-OXIDATION_STATE_KEY = "OCCUPIER_metal_oxidation_state"
+SOURCE_KEY = "OCCUPIER_candidates"
+OXIDATION_STATE_KEY = "metal_oxidation_state"
 RECORD_NAME = ".delfin_occ_dcount_parent.json"
 _CONFIG_KEY = "_occupier_dcount_parent"
 _ROMAN = ["0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"]
@@ -60,8 +60,11 @@ _NOTED: set = set()
 
 
 def dcount_mode(config: Optional[Dict[str, Any]]) -> bool:
-    """Whether the CONTROL asks for d-count candidates (OCCUPIER_sequence_source=dcount)."""
-    return str((config or {}).get(SOURCE_KEY, "fixed") or "fixed").strip().lower() == "dcount"
+    """Whether the CONTROL asks for d-count candidates (OCCUPIER_candidates=dcount)."""
+    if not config:
+        return False
+    from delfin.common.control_validator import resolve_occupier_candidates
+    return resolve_occupier_candidates(config) == "dcount"
 
 
 # ----------------------------------------------------------------- the parent
@@ -136,7 +139,7 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
                        xyz_elements: Optional[List[str]] = None) -> Dict[str, Any]:
     """The parent metal, its oxidation state and d count, or a status saying why not.
 
-    ``oxidation_state`` (OCCUPIER_metal_oxidation_state) replaces the bond cut
+    ``oxidation_state`` (metal_oxidation_state) replaces the bond cut
     and is not filtered by the plausibility window.  Without a SMILES the
     start geometry's elements (``xyz_elements``) give the metal, and only
     with a stated oxidation state: the d count is never read from coordinates.
@@ -408,7 +411,7 @@ def sequence_note(config: Dict[str, Any], delta: int, sequence, is_even: Optiona
     found, text = dcount_resolution(config, delta, parity)
     if is_dcount_sequence(sequence) and found is not None:
         return f"Sequence source: {text}"
-    return f"Sequence source: fixed sequence (OCCUPIER_sequence_source=dcount fell back: {text})"
+    return f"Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: {text})"
 
 
 # --------------------------------------------------------------- smart recalc

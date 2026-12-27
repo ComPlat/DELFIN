@@ -1,8 +1,8 @@
 """OCCUPIER takes its spin candidates from the d count only when the CONTROL asks for it.
 
-OCCUPIER_sequence_source=fixed (the default) leaves every sequence as it was.
+OCCUPIER_candidates=auto or manually (or only the older OCCUPIER_method) leaves every sequence as it was.
 With dcount the parent d count is read from the SMILES (or the stated
-OCCUPIER_metal_oxidation_state); no SMILES, several metals or an implausible
+metal_oxidation_state); no SMILES, several metals or an implausible
 oxidation state keep the fixed sequence, and OCCUPIER.txt says which source
 was used and why.
 """
@@ -18,6 +18,7 @@ from delfin.config import parse_control_text, set_control_value
 from delfin.define import TEMPLATE
 from delfin.occupier_dcount import is_dcount_sequence
 from delfin.occupier_dcount_source import (
+    dcount_mode,
     RECORD_NAME,
     dcount_resolution,
     load_parent,
@@ -52,12 +53,12 @@ def test_the_control_charge_counts_not_the_smiles_charge():
 
 def test_an_implausible_oxidation_state_falls_back_with_a_reason():
     info = parent_from_smiles("[O][Fe]([O])([O])[O]", -1)        # Fe(VII)
-    assert info["status"] == "implausible" and "OCCUPIER_metal_oxidation_state" in info["reason"]
+    assert info["status"] == "implausible" and "metal_oxidation_state" in info["reason"]
 
 
 def test_a_stated_oxidation_state_replaces_the_cut():
     info = parent_from_smiles("Cl[Fe](Cl)Cl", 0, "+2")
-    assert (info["os"], info["d"], info["source"]) == (2, 6, "OCCUPIER_metal_oxidation_state")
+    assert (info["os"], info["d"], info["source"]) == (2, 6, "metal_oxidation_state")
     assert parent_from_smiles("Cl[Fe](Cl)Cl", 0, "eleven")["status"] == "override_invalid"
 
 
@@ -77,13 +78,13 @@ def test_the_smiles_comes_from_control_or_from_the_input_file(tmp_path):
 
 
 def test_the_parent_is_recorded_for_every_stage(tmp_path, monkeypatch):
-    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
+    config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
     record_parent(config, tmp_path)
     assert json.loads((tmp_path / RECORD_NAME).read_text())["d"] == 5
     stage = tmp_path / "ox_step_1_OCCUPIER"
     stage.mkdir()
     monkeypatch.chdir(stage)
-    stage_config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 1}
+    stage_config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 1}
     assert load_parent(stage_config, 1)[0]["d"] == 5
 
 
@@ -98,14 +99,14 @@ def test_nothing_is_recorded_in_the_fixed_mode(tmp_path):
 @pytest.mark.parametrize("delta", [-2, -1, 0, 1, 2])
 def test_the_fixed_mode_resolves_exactly_as_before(method, delta):
     config = _config(OCCUPIER_method=method)
-    keyed = _config(OCCUPIER_method=method, OCCUPIER_sequence_source="fixed")
+    keyed = _config(OCCUPIER_method=method, OCCUPIER_candidates=method)
     assert resolve_sequences_for_delta(config, delta) == _resolve_fixed_sequences_for_delta(_config(OCCUPIER_method=method), delta)
     assert resolve_sequences_for_delta(keyed, delta) == resolve_sequences_for_delta(config, delta)
 
 
 @pytest.mark.parametrize("delta, key", [(0, "odd_seq"), (1, "even_seq"), (-1, "even_seq"), (-2, "odd_seq")])
 def test_the_dcount_mode_puts_the_d_count_list_under_the_stage_parity(delta, key):
-    config = _config(OCCUPIER_method="manually", OCCUPIER_sequence_source="dcount")
+    config = _config(OCCUPIER_candidates="dcount")
     config["_occupier_dcount_parent"] = FE3
     bundle = resolve_sequences_for_delta(config, delta, "even" if key == "even_seq" else "odd")
     assert is_dcount_sequence(bundle[key])
@@ -114,7 +115,7 @@ def test_the_dcount_mode_puts_the_d_count_list_under_the_stage_parity(delta, key
 
 
 def test_a_parity_the_d_count_cannot_give_keeps_the_fixed_list():
-    config = _config(OCCUPIER_method="manually", OCCUPIER_sequence_source="dcount")
+    config = _config(OCCUPIER_candidates="dcount")
     config["_occupier_dcount_parent"] = FE3
     bundle = resolve_sequences_for_delta(config, 0, "even")
     assert not is_dcount_sequence(bundle.get("even_seq"))
@@ -123,40 +124,58 @@ def test_a_parity_the_d_count_cannot_give_keeps_the_fixed_list():
 
 def test_without_a_record_the_fixed_list_stands(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    config = _config(OCCUPIER_method="manually", OCCUPIER_sequence_source="dcount")
+    config = _config(OCCUPIER_candidates="dcount")
     bundle = resolve_sequences_for_delta(config, 1, "even")
     assert bundle == _resolve_fixed_sequences_for_delta(config, 1, "even")
 
 
 def test_occupier_txt_names_the_source_only_in_dcount_mode():
-    config = {"OCCUPIER_sequence_source": "dcount", "_occupier_dcount_parent": FE3}
+    config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": FE3}
     seq, _ = dcount_resolution(config, 1, "even")
     note = sequence_note(config, 1, seq, True)
     assert note.startswith("Sequence source: d count: parent Fe(III) d5")
-    fallback = sequence_note({"OCCUPIER_sequence_source": "dcount",
+    fallback = sequence_note({"OCCUPIER_candidates": "dcount",
                               "_occupier_dcount_parent": {"status": "no_smiles", "reason": "no SMILES"}},
                              1, [{"index": 1, "m": 1, "BS": ""}], True)
-    assert fallback == "Sequence source: fixed sequence (OCCUPIER_sequence_source=dcount fell back: no SMILES)"
+    assert fallback == "Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: no SMILES)"
     assert sequence_note({}, 1, seq, True) == ""
 
 
 # ------------------------------------------------------------ the CONTROL keys
 
-def test_the_keys_are_validated_and_default_to_the_fixed_sequence():
+def test_the_keys_are_validated_and_default_to_auto():
     validated = validate_control_config(_config())
-    assert validated["OCCUPIER_sequence_source"] == "fixed"
-    assert validated["OCCUPIER_metal_oxidation_state"] == ""
-    validated = validate_control_config(_config(OCCUPIER_sequence_source="DCOUNT",
-                                                OCCUPIER_metal_oxidation_state="+3"))
-    assert validated["OCCUPIER_sequence_source"] == "dcount"
+    assert validated["OCCUPIER_candidates"] == "auto" and validated["OCCUPIER_method"] == "auto"
+    assert validated["metal_oxidation_state"] == ""
+    validated = validate_control_config(_config(OCCUPIER_candidates="DCOUNT", metal_oxidation_state="+3"))
+    assert validated["OCCUPIER_candidates"] == "dcount" and validated["OCCUPIER_method"] == "auto"
     with pytest.raises(Exception):
-        validate_control_config(_config(OCCUPIER_sequence_source="maybe"))
+        validate_control_config(_config(OCCUPIER_candidates="maybe"))
     with pytest.raises(Exception):
-        validate_control_config(_config(OCCUPIER_metal_oxidation_state="+12"))
+        validate_control_config(_config(metal_oxidation_state="+12"))
+
+
+def test_the_older_occupier_method_is_still_read():
+    validated = validate_control_config(_config(OCCUPIER_method="manually"))
+    assert (validated["OCCUPIER_candidates"], validated["OCCUPIER_method"]) == ("manually", "manually")
+    assert not dcount_mode(validated)
+
+
+def test_occupier_candidates_wins_over_a_contradicting_occupier_method(caplog):
+    import delfin.common.control_validator as cv
+    cv._CANDIDATES_WARNED.clear()
+    with caplog.at_level("WARNING"):
+        validated = validate_control_config(_config(OCCUPIER_method="manually", OCCUPIER_candidates="dcount"))
+    assert (validated["OCCUPIER_candidates"], validated["OCCUPIER_method"]) == ("dcount", "auto")
+    assert dcount_mode(validated)
+    assert any("OCCUPIER_candidates=dcount" in r.getMessage() and "disagree" in r.getMessage()
+               for r in caplog.records)
+    validated = validate_control_config(_config(OCCUPIER_method="auto", OCCUPIER_candidates="manually"))
+    assert validated["OCCUPIER_method"] == "manually"
 
 
 def test_the_template_is_unchanged():
-    assert "OCCUPIER_sequence_source" not in TEMPLATE
+    assert "OCCUPIER_candidates" not in TEMPLATE and "metal_oxidation_state" not in TEMPLATE
 
 
 # ------------------------------------------------- the record belongs to its run
@@ -164,7 +183,7 @@ def test_the_template_is_unchanged():
 def _recorded_run(tmp_path, **extra):
     root = tmp_path / "run"
     root.mkdir()
-    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0, **extra}
+    config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0, **extra}
     record_parent(config, root)
     stage = root / "red_step_1_OCCUPIER"
     stage.mkdir()
@@ -172,7 +191,7 @@ def _recorded_run(tmp_path, **extra):
 
 
 def test_the_record_holds_what_it_was_read_from(tmp_path):
-    root, _ = _recorded_run(tmp_path, OCCUPIER_metal_oxidation_state="+2")
+    root, _ = _recorded_run(tmp_path, metal_oxidation_state="+2")
     record = json.loads((root / RECORD_NAME).read_text())
     assert (record["smiles"], record["charge"], record["override"]) == ("Cl[Fe](Cl)Cl", 0, "+2")
     assert record["root"] == str(root.resolve()) and record["d"] == 6
@@ -180,18 +199,18 @@ def test_the_record_holds_what_it_was_read_from(tmp_path):
 
 @pytest.mark.parametrize("edit, word", [
     ({"SMILES": "Cl[Co](Cl)Cl"}, "SMILES"),
-    ({"OCCUPIER_metal_oxidation_state": "+2"}, "OCCUPIER_metal_oxidation_state"),
+    ({"metal_oxidation_state": "+2"}, "metal_oxidation_state"),
     ({"charge": 3}, "charge"),
 ])
 def test_a_stage_whose_control_says_otherwise_keeps_the_fixed_list(tmp_path, monkeypatch, edit, word):
     _root, stage = _recorded_run(tmp_path)
     monkeypatch.chdir(stage)
-    stage_config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": -1, **edit}
+    stage_config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": -1, **edit}
     assert load_parent(stage_config, -1)[0] is None
     seq, why = dcount_resolution(stage_config, -1, "even")
     assert seq is None and word in why
     assert sequence_note(stage_config, -1, [{"index": 1}], True).startswith(
-        "Sequence source: fixed sequence (OCCUPIER_sequence_source=dcount fell back:")
+        "Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back:")
 
 
 def test_a_record_copied_from_another_run_is_not_used(tmp_path, monkeypatch):
@@ -200,7 +219,7 @@ def test_a_record_copied_from_another_run_is_not_used(tmp_path, monkeypatch):
     (other / "initial_OCCUPIER").mkdir(parents=True)
     (other / RECORD_NAME).write_bytes((root / RECORD_NAME).read_bytes())
     monkeypatch.chdir(other / "initial_OCCUPIER")
-    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
+    config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
     record, why = load_parent(config, 0)
     assert record is None and "another run folder" in why
     monkeypatch.setenv("DELFIN_OCC_ROOT", str(root))       # a foreign run's root in the environment
@@ -222,7 +241,7 @@ def test_a_record_that_cannot_be_written_means_the_fixed_list(tmp_path, monkeypa
         return real_replace(src, dst)
 
     monkeypatch.setattr("delfin.occupier_dcount_source.os.replace", refuse)
-    config = {"OCCUPIER_sequence_source": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
+    config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
     record = record_parent(config, root)
     assert record["status"] == "record_failed"
     assert not (root / RECORD_NAME).exists(), "no stale record is left for the stages"
@@ -241,8 +260,8 @@ def _xyz_run(tmp_path, body):
 
 def test_an_xyz_start_with_a_stated_oxidation_state_takes_the_d_count(tmp_path):
     root = _xyz_run(tmp_path, "Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\nCl 2.2 0.0 0.0\nCl 0.0 2.2 0.0\n")
-    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0,
-              "OCCUPIER_metal_oxidation_state": "+3"}
+    config = {"OCCUPIER_candidates": "dcount", "input_file": "start.txt", "charge": 0,
+              "metal_oxidation_state": "+3"}
     record = record_parent(config, root)
     assert (record["status"], record["metal"], record["d"]) == ("ok", "Fe", 5)
     seq, note = dcount_resolution(config, 0, "odd")
@@ -251,15 +270,15 @@ def test_an_xyz_start_with_a_stated_oxidation_state_takes_the_d_count(tmp_path):
 
 def test_an_xyz_start_without_an_oxidation_state_keeps_the_fixed_list(tmp_path):
     root = _xyz_run(tmp_path, "Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\n")
-    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0}
+    config = {"OCCUPIER_candidates": "dcount", "input_file": "start.txt", "charge": 0}
     assert record_parent(config, root)["status"] == "no_smiles"
     assert dcount_resolution(config, 0, "odd")[0] is None
 
 
 def test_an_xyz_start_with_two_metals_keeps_the_fixed_list(tmp_path):
     root = _xyz_run(tmp_path, "2\ncomment\nFe 0.0 0.0 0.0\nFe 0.0 0.0 2.6\nCl 0.0 2.2 0.0\n")
-    config = {"OCCUPIER_sequence_source": "dcount", "input_file": "start.txt", "charge": 0,
-              "OCCUPIER_metal_oxidation_state": "+3"}
+    config = {"OCCUPIER_candidates": "dcount", "input_file": "start.txt", "charge": 0,
+              "metal_oxidation_state": "+3"}
     assert record_parent(config, root)["status"] == "multinuclear"
 
 
@@ -273,7 +292,7 @@ def test_the_legacy_stage_setup_records_the_parent_and_writes_the_d_count_list(t
     text = set_control_value(text, "solvent", "water")
     text = set_control_value(text, "input_file", "input.txt")
     text = set_control_value(text, "smiles_converter", "NORMAL")
-    (root / "CONTROL.txt").write_text(text + "\nOCCUPIER_sequence_source=dcount\n")
+    (root / "CONTROL.txt").write_text(text + "\nOCCUPIER_candidates=dcount\n")
     (root / "input.txt").write_text("Cl[Fe](Cl)Cl\n")
     (root / "start.txt").write_text("Fe 0.0 0.0 0.0\nCl 0.0 0.0 2.2\nCl 2.2 0.0 0.0\nCl 0.0 2.2 0.0\n")
     monkeypatch.chdir(root)
@@ -294,6 +313,6 @@ def test_a_broken_fixed_resolution_is_not_swallowed_when_no_d_count_list_stands_
     monkeypatch.setattr(seqs, "_resolve_fixed_sequences_for_delta", broken)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(RuntimeError):
-        seqs.resolve_sequences_for_delta({"OCCUPIER_sequence_source": "dcount"}, 1, "even")
-    config = {"OCCUPIER_sequence_source": "dcount", "_occupier_dcount_parent": FE3}
+        seqs.resolve_sequences_for_delta({"OCCUPIER_candidates": "dcount"}, 1, "even")
+    config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": FE3}
     assert is_dcount_sequence(seqs.resolve_sequences_for_delta(config, 1, "even")["even_seq"])
