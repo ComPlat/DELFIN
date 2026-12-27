@@ -16,7 +16,7 @@ import _package_ast
 from delfin.agent.api_client import KitToolPermissions
 
 
-from conftest import requires_a_working_sandbox
+from conftest import requires_a_working_sandbox, the_filesystem_is_walled
 
 
 @pytest.fixture
@@ -323,7 +323,7 @@ def _assert_no_filesystem_isolation(argv):
     It may still run in the process cage, which holds in every filesystem
     mode (test_nothing_an_agent_command_starts_outlives_it)."""
     assert argv[-3:] == ["/bin/bash", "-c", "echo hi"]
-    assert "--ro-bind" not in argv
+    assert not the_filesystem_is_walled(argv), argv
 
 
 def test_bash_isolation_default_setting_is_auto():

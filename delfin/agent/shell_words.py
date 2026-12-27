@@ -65,6 +65,38 @@ _COMMAND_WRAPPERS = frozenset({"sudo", "command", "exec", "env", "nohup",
 
 
 
+#: Commands that run the rest of their argument list as a command, with the
+#: options of each that take a separate value (``patch_targets._unwrap`` and
+#: ``_command_words`` both step over such an option together with its value).
+_WRAPPER_VALUE_OPTS: dict[str, frozenset] = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S",
+                      "--split-string"}),
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "nohup": frozenset(),
+    "time": frozenset({"-f", "--format", "-o", "--output"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output",
+                         "--error"}),
+    "ionice": frozenset({"-c", "--class", "-n", "--classdata", "-p",
+                         "-P", "-u"}),
+    "chrt": frozenset(),
+    "taskset": frozenset(),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host",
+                       "-p", "--prompt", "-C", "--close-from", "-r",
+                       "--role", "-t", "--type", "-U", "--other-user",
+                       "-T", "--command-timeout", "-D", "--chdir"}),
+    "doas": frozenset({"-u", "-C"}),
+    # GNU xargs' -i, -e and -l take their value attached or not at all
+    # (``-i{}``): a separate word after them is the command.
+    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E",
+                        "-I", "-L", "-n", "--max-args",
+                        "-P", "--max-procs", "-s", "--max-chars"}),
+}
+
+
 _GH_OPTS_WITH_VALUE = frozenset({"--hostname", "--repo", "-R"})
 
 
@@ -79,11 +111,29 @@ def _command_words(cmd: str) -> list:
             words = shlex.split(part)
         except ValueError:
             words = part.split()
-        while words and (words[0] in _COMMAND_WRAPPERS
-                         or words[0].startswith("-")
-                         or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])
-                         or re.match(r"^\d+(?:\.\d+)?[smhd]?$", words[0])):
-            words = words[1:]
+        while words:
+            head = words[0]
+            if os.path.basename(head) in _COMMAND_WRAPPERS:
+                # The wrapper's options, each with the SEPARATE value it
+                # takes (``env -u FOO``, ``timeout -s KILL``, ``xargs -I {}``):
+                # dropped one word at a time, the value became the program.
+                takes = _WRAPPER_VALUE_OPTS.get(os.path.basename(head),
+                                                frozenset())
+                words = words[1:]
+                while words and words[0].startswith("-") and words[0] != "-":
+                    opt = words[0]
+                    words = words[1:]
+                    if opt == "--":
+                        break
+                    if opt in takes and words:
+                        words = words[1:]
+                continue
+            if (head.startswith("-")
+                    or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head)
+                    or re.match(r"^\d+(?:\.\d+)?[smhd]?$", head)):
+                words = words[1:]
+                continue
+            break
         if words:
             out.append([os.path.basename(words[0])] + words[1:])
     return out
