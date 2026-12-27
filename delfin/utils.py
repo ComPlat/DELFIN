@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
 
@@ -240,12 +241,206 @@ def _should_use_rel(found_metals: List[str]) -> bool:
     return cls in ('4d5d', '4f5f', 'mixed')
 
 
+# relativity=none with a heavy metal: def2 bases plus def2-ECP.
+#
+# The *_rel bases (ZORA-def2-*, SARC-ZORA-*, x2c-*, SARC/J) are all-electron
+# sets contracted for a scalar-relativistic Hamiltonian. Written without one
+# (relativity=none) they give a silently NON-relativistic all-electron run:
+# ORCA 6.1.1 accepts ZORA-def2-SVP + SARC-ZORA-TZVP + SARC/J without ZORA and
+# prints no warning, and Pt-L bonds came out 0.07 A too long (COD study of
+# 13 Ru/Os/Pt complexes, 2026-12-25). For relativity=none DELFIN therefore
+# writes the def2 family instead: the non-relativistic main_basisset and
+# metal_basisset, the def2-ECP ORCA attaches to every def2 atom from Rb on
+# (it carries the scalar-relativistic effects of the core), and def2/J.
+#
+# ORCA 6.1.1 has def2 orbital bases and def2-ECPs for H-Rn, lanthanides
+# included (orca_exportbasis -b def2-TZVP), but none for the actinides or the
+# 6d elements; a system with one of those keeps the *_rel bases and is told
+# that relativity=none runs it non-relativistically.
+#
+# ORCA attaches the def2-ECP only through a def2 MAIN basis: a per-atom
+# NewGTO "def2-TZVP" under main_basisset=6-31G* runs the metal all-electron
+# with an ECP valence basis (Pd: NEL 48, no ECP section). So the def2-ECP is
+# written explicitly, NewECP "def2-ECP" end, on every atom that gets a def2
+# basis by NewGTO; with a def2 main basis that equals the automatic ECP
+# (Ru and Pt single points identical to 1e-12 Eh, ORCA 6.1.1).
+_DEF2_ECP_FIRST_Z = 37   # Rb: def2 attaches the def2-ECP from here on
+_DEF2_LAST_Z = 86        # Rn: last element with a def2 basis in ORCA 6.1.1
+_DEF2_ECP_MAIN_DEFAULT = "def2-SVP"
+_DEF2_ECP_METAL_DEFAULT = "def2-TZVP"
+_DEF2_ECP_AUX_DEFAULT = "def2/J"
+_DEF2_ECP_TAG = 'NewECP "def2-ECP" end'
+_RELATIVITY_NOTES_LOGGED: set = set()
+_RELATIVITY_NOTES_LOCK = threading.Lock()
+
+
+def _heavy_metals(found_metals: List[str]) -> List[str]:
+    """The 4d/5d/4f/5f metals of ``found_metals``, in their order."""
+    return [m for m in found_metals if m in _TM_D45 or m in _TM_F]
+
+
+def _has_def2_ecp(symbol: str) -> bool:
+    """True when ORCA 6.1.1 has a def2 basis with def2-ECP for ``symbol``."""
+    z = _ATOM_ELECTRONS.get(symbol)
+    return z is not None and _DEF2_ECP_FIRST_Z <= z <= _DEF2_LAST_Z
+
+
+def _is_relativistic_basis(name: Optional[str]) -> bool:
+    """A basis (or aux set) contracted for a scalar-relativistic Hamiltonian.
+
+    ZORA-/DKH-recontracted def2 and old-* sets, SARC/SARC2 (orbital and /J,
+    /JK), the x2c family and the Douglas-Kroll cc-*-DK sets.
+    """
+    upper = str(name or "").strip().upper()
+    if not upper:
+        return False
+    return ("ZORA" in upper or "DKH" in upper or upper.startswith("SARC")
+            or upper.startswith("X2C") or upper.endswith("-DK")
+            or upper.endswith("-DK3"))
+
+
+def _is_def2_orbital_basis(name: Optional[str]) -> bool:
+    """A non-relativistic def2 orbital basis (def2-SVP, def2-TZVP(-f), ma-def2-*, ...)."""
+    upper = str(name or "").strip().upper()
+    return "DEF2-" in upper and "/" not in upper and not _is_relativistic_basis(upper)
+
+
+def def2_basis_brings_ecp(basis: Optional[str], metals: List[str]) -> bool:
+    """True when ``basis`` is a def2 orbital basis and every 4d/5d/4f/5f metal
+    in ``metals`` has a def2-ECP (Rb-Rn): the quasi-relativistic ECP route.
+
+    The small-core def2-ECPs carry the scalar-relativistic effects of the core;
+    on 13 COD Ru/Os/Pt complexes def2 + ECP gave Pt-L bonds within 0.017 A of
+    the crystal, ZORA 0.015 A. False without a heavy metal, for an actinide or
+    6d element, and for any basis that is not def2 (6-31G*, pcseg-1, ...).
+    """
+    heavy = _heavy_metals(list(metals or []))
+    return (bool(heavy) and _is_def2_orbital_basis(basis)
+            and all(_has_def2_ecp(m) for m in heavy))
+
+
+def def2_ecp_tag(symbol: str, basis: Optional[str], found_metals: List[str],
+                 config: Dict[str, Any]) -> str:
+    """``NewECP "def2-ECP" end`` for an atom that gets the def2 ``basis`` by
+    NewGTO under the relativity=none switch, if ORCA has a def2-ECP for it;
+    otherwise "" (no switch, a non-def2 basis, or an element below Rb)."""
+    sym = str(symbol or "").strip().capitalize()
+    if (_is_def2_orbital_basis(basis) and _has_def2_ecp(sym)
+            and relativity_none_uses_def2_ecp(found_metals, config)):
+        return _DEF2_ECP_TAG
+    return ""
+
+
+def def2_ecp_tag_for_keywords(symbol: str, basis: Optional[str], keywords: str) -> str:
+    """``NewECP "def2-ECP" end`` for an atom a writer gives the def2 ``basis`` by
+    NewGTO under the "!" line ``keywords``, when that line's own basis brings
+    no ECP; otherwise "".
+
+    ORCA attaches the def2-ECP only through a def2 (or ma-def2) main basis: a
+    NewGTO never loads one, so under 6-31G* or pcseg-1 a Pd with NewGTO
+    "def2-TZVP" ran all-electron in an ECP valence basis. With a def2 main
+    basis the ECP is there already and nothing is added, so those inputs stay
+    as they were; with ZORA/X2C/DKH on the line no ECP is added either.
+    For writers outside the CONTROL basis policy (CO2 coordinator, agent ORCA
+    step); the policy's own writers use metal_basis_tag.
+    """
+    sym = str(symbol or "").strip().capitalize()
+    if not (_is_def2_orbital_basis(basis) and _has_def2_ecp(sym)):
+        return ""
+    words = str(keywords or "").split()
+    if any(w.upper() in _REL_HAMILTONIAN_TOKENS for w in words):
+        return ""
+    # a 3c composite (r2SCAN-3c, B97-3c, PBEh-3c ...) brings its own def2-mTZVP(P)
+    # basis and with it the def2-ECP
+    if any(_is_def2_orbital_basis(w) or w.upper().endswith("-3C") for w in words):
+        return ""
+    return _DEF2_ECP_TAG
+
+
+def metal_basis_tag(symbol: str, basis: str, found_metals: List[str],
+                    config: Dict[str, Any]) -> str:
+    """What a coordinate line gets for its per-atom basis: ``NewGTO "b" end``,
+    followed by the explicit def2-ECP where def2_ecp_tag asks for it."""
+    tag = f'NewGTO "{basis}" end'
+    ecp = def2_ecp_tag(symbol, basis, found_metals, config)
+    return f"{tag}   {ecp}" if ecp else tag
+
+
+def element_of_coordinate_line(line: str) -> str:
+    """Element symbol at the start of an XYZ / ORCA coordinate line ("" if none)."""
+    parts = str(line or "").split()
+    if not parts:
+        return ""
+    match = _ELEM_FROM_TOKEN.match(parts[0])
+    return match.group(1).capitalize() if match else ""
+
+
+def relativity_none_uses_def2_ecp(found_metals: List[str], config: Dict[str, Any]) -> bool:
+    """True when DELFIN writes def2 bases + def2-ECP + def2/J for this system.
+
+    That is: a 4d/5d/4f/5f metal is present (``_should_use_rel``), the
+    CONTROL asks for no scalar-relativistic Hamiltonian (relativity=none, or
+    the key missing), and ORCA has a def2-ECP for every heavy metal present.
+    """
+    if not _should_use_rel(found_metals) or _rel_method_token(config):
+        return False
+    return all(_has_def2_ecp(m) for m in _heavy_metals(found_metals))
+
+
+def relativity_basis_note(found_metals: List[str], config: Dict[str, Any]) -> Optional[str]:
+    """One line saying why a heavy-metal system with relativity=none gets the
+    bases it gets, or None when relativity is set or no heavy metal is present."""
+    if not _should_use_rel(found_metals) or _rel_method_token(config):
+        return None
+    heavy = ", ".join(_heavy_metals(found_metals))
+    if relativity_none_uses_def2_ecp(found_metals, config):
+        main = _def2_or_default(config.get("main_basisset", ""), _DEF2_ECP_MAIN_DEFAULT)
+        metal = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
+        aux = _def2_or_default(config.get("aux_jk", ""), _DEF2_ECP_AUX_DEFAULT)
+        tail = ("not the ZORA/SARC bases, which need a relativistic Hamiltonian (set "
+                "relativity=ZORA, X2C or DKH for an all-electron relativistic run)")
+        if not _is_def2_orbital_basis(metal):
+            return (f"relativity=none with a heavy metal ({heavy}): DELFIN writes {main}, "
+                    f"{metal} on {heavy} as given and {aux}, {tail}; metal_basisset={metal} "
+                    f"is not a def2 basis, so DELFIN adds no def2-ECP: NewGTO loads no ECP, "
+                    f"give its ECP explicitly if it needs one")
+        return (f"relativity=none with a heavy metal ({heavy}): DELFIN writes {main}, "
+                f"{metal} with the def2-ECP on {heavy} and {aux}, {tail}")
+    missing = ", ".join(m for m in _heavy_metals(found_metals) if not _has_def2_ecp(m))
+    return (f"relativity=none with {missing}: ORCA has no def2-ECP for it, so DELFIN keeps "
+            f"the relativistic bases and the run is NOT relativistic (set relativity=ZORA, "
+            f"X2C or DKH)")
+
+
+def _log_relativity_note(found_metals: List[str], config: Dict[str, Any]) -> None:
+    """Log the relativity note once per process and system."""
+    note = relativity_basis_note(found_metals, config)
+    if not note:
+        return
+    with _RELATIVITY_NOTES_LOCK:
+        if note in _RELATIVITY_NOTES_LOGGED:
+            return
+        _RELATIVITY_NOTES_LOGGED.add(note)
+    logger.warning("[utils] %s", note)
+
+
+def _def2_or_default(value: Any, default: str) -> str:
+    """The configured non-relativistic basis, or ``default`` when it is empty
+    or itself a relativistic contraction (that would bring the mismatch back)."""
+    text = str(value or "").strip()
+    if not text or _is_relativistic_basis(text):
+        return default
+    return text
+
+
 def select_rel_and_aux(found_metals: List[str], config: Dict[str, Any]) -> Tuple[str, str, bool]:
     """Select relativity method and auxiliary basis sets based on metal composition.
 
     Implements intelligent basis set policy:
     - 3d metals only: non-relativistic with standard auxiliary sets
     - 4d/5d metals: relativistic methods with appropriate auxiliary sets
+    - 4d/5d metals with relativity=none: no Hamiltonian keyword and the
+      non-relativistic aux_jk (default def2/J), see relativity_none_uses_def2_ecp
 
     Args:
         found_metals: List of transition metal symbols found
@@ -255,27 +450,54 @@ def select_rel_and_aux(found_metals: List[str], config: Dict[str, Any]) -> Tuple
         Tuple of (relativity_token, auxiliary_basis, use_relativistic_flag)
     """
     if _should_use_rel(found_metals):
+        if relativity_none_uses_def2_ecp(found_metals, config):
+            aux = _def2_or_default(config.get("aux_jk", ""), _DEF2_ECP_AUX_DEFAULT)
+            return "", aux, True
         return _rel_method_token(config), str(config.get("aux_jk_rel", "")).strip(), True
     return "", str(config.get("aux_jk", "")).strip(), False
 
 
-def set_main_basisset(found_metals: List[str], config: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+def first_sphere_takes_the_metal_basis(found_metals: List[str], config: Dict[str, Any]) -> bool:
+    """Whether the first coordination sphere may carry the per-atom metal basis.
+
+    Never when the job carries ZORA/X2C/DKH (a 4d/5d/4f metal under a
+    relativistic relativity line, select_rel_and_aux): its metal basis is
+    then a SARC-type set, defined for heavy elements only, and ORCA stops on
+    a light donor ("no main basis functions"). A 3d-only system is written
+    without a Hamiltonian whatever relativity says, and relativity=none
+    writes def2; there the sphere follows CONTROL. One rule for the classic,
+    OCCUPIER, ESD, CO2 and Fukui writers.
+    """
+    return not select_rel_and_aux(list(found_metals or []), config)[0]
+
+
+def set_main_basisset(found_metals: List[str], config: Dict[str, Any], *,
+                      log_note: bool = True) -> Tuple[str, Optional[str]]:
     """Select appropriate basis sets based on transition metal composition.
 
     Implements basis set selection policy:
     - 3d metals: standard basis sets (def2-SVP family)
     - 4d/5d metals: relativistic basis sets (ZORA-def2-SVP family)
+    - 4d/5d metals with relativity=none: main_basisset (default def2-SVP)
+      and metal_basisset (default def2-TZVP), ORCA adds the def2-ECP
     - No metals: main basis only, no per-atom overrides
 
     Args:
         found_metals: List of transition metal symbols detected
         config: Configuration with basis set preferences
+        log_note: log the relativity=none note (off for checks and indexing
+            that read a configuration without writing an input from it)
 
     Returns:
         Tuple of (main_basisset, metal_basisset_or_None)
     """
     use_rel = _should_use_rel(found_metals)
-    if use_rel:
+    if use_rel and log_note:
+        _log_relativity_note(found_metals, config)
+    if use_rel and relativity_none_uses_def2_ecp(found_metals, config):
+        main = _def2_or_default(config.get("main_basisset", ""), _DEF2_ECP_MAIN_DEFAULT)
+        metal = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
+    elif use_rel:
         main  = str(config.get("main_basisset_rel", "")).strip() or "ZORA-def2-SVP"
         metal = str(config.get("metal_basisset_rel", "")).strip() or None
     else:
@@ -297,12 +519,199 @@ def resolve_level_of_theory(
     main_basisset: Optional[str] = None,
     metal_basisset: Optional[str] = None,
 ) -> Tuple[str, Optional[str], str, str]:
-    """Resolve basis and relativity tokens for ORCA input generation."""
+    """Resolve basis and relativity tokens for ORCA input generation.
+
+    An explicit ``main_basisset``/``metal_basisset`` wins, except that with
+    relativity=none on a heavy metal (relativity_none_uses_def2_ecp) a
+    relativistic contraction handed in is replaced by the def2 choice, so no
+    caller can bring ZORA/SARC bases back without their Hamiltonian.
+    """
     auto_main, auto_metal = set_main_basisset(found_metals, config)
+    if relativity_none_uses_def2_ecp(found_metals, config):
+        if _is_relativistic_basis(main_basisset):
+            main_basisset = None
+        if _is_relativistic_basis(metal_basisset):
+            metal_basisset = None
     main = main_basisset or auto_main
     metal = metal_basisset or auto_metal
     rel_token, aux_jk, _ = select_rel_and_aux(found_metals, config)
     return main, metal, rel_token, aux_jk
+
+
+_REL_HAMILTONIAN_TOKENS = frozenset({"ZORA", "X2C", "DKH", "DKH1", "DKH2", "IORA"})
+_NEWGTO_ON_LINE = re.compile(r'NewGTO\s+"([^"]+)"', re.IGNORECASE)
+_NEWGTO_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"([^"]+)"', re.IGNORECASE)
+
+
+def _is_orbital_basis_name(word: str) -> bool:
+    """A word of a "!" line that names a def2 or relativistic orbital basis
+    (not a Hamiltonian, an aux set, a solvation model or a 3c composite)."""
+    upper = str(word or "").upper()
+    if "/" in upper or "(" in upper or upper in _REL_HAMILTONIAN_TOKENS:
+        return False
+    return _is_def2_orbital_basis(upper) or _is_relativistic_basis(upper)
+
+
+def level_of_theory_from_inp(text: str, found_metals: List[str]) -> Optional[Dict[str, str]]:
+    """The level of theory an ORCA input DELFIN wrote actually states.
+
+    For a finished run the method is what its input said, not what today's
+    policy would choose (an old relativity=none run has ZORA bases in its
+    input). Reads the first job only (up to $new_job):
+    * rel_token: ZORA/X2C/DKH/... on any of its "!" lines;
+    * main: the first def2 or relativistic orbital basis on its "!" lines,
+      "" for anything else (a 3c composite, 6-31G*, a solvation keyword), so
+      a caller keeps its own value there;
+    * aux: the first /J, /JK set or AutoAux;
+    * metal: the NewGTO on a metal's coordinate line, else the NewGTO of a
+      metal in a %basis block.
+    None when there is no "!" line; a part it cannot find is "".
+    """
+    job = re.split(r"(?im)^\s*\$new_job\b", str(text or ""), maxsplit=1)[0]
+    lines = job.splitlines()
+    words = [w for ln in lines if ln.strip().startswith("!") for w in ln.strip()[1:].split()]
+    if not any(ln.strip().startswith("!") for ln in lines):
+        return None
+    rel = next((w for w in words if w.upper() in _REL_HAMILTONIAN_TOKENS), "")
+    main = next((w for w in words if _is_orbital_basis_name(w)), "")
+    aux = next((w for w in words if w.upper().endswith(("/J", "/JK")) or w.upper() == "AUTOAUX"), "")
+    metal_syms = {str(m).strip().capitalize() for m in found_metals or []}
+    metal = ""
+    for line in lines:
+        if element_of_coordinate_line(line) in metal_syms:
+            match = _NEWGTO_ON_LINE.search(line)
+            if match:
+                metal = match.group(1)
+                break
+    if not metal:
+        for match in _NEWGTO_IN_BLOCK.finditer(job):
+            if match.group(1).capitalize() in metal_syms:
+                metal = match.group(2)
+                break
+    return {"rel_token": rel, "main": main, "aux": aux, "metal": metal}
+
+
+_HAMILTONIAN_RELATIVITY = {"ZORA": "zora", "IORA": "zora", "X2C": "x2c",
+                           "DKH": "dkh", "DKH1": "dkh", "DKH2": "dkh2"}
+_ECP_ON_ATOM_LINE = re.compile(r'NewGTO\s+"[^"]+"\s+end\s+NewECP\s+"def2-ECP"\s+end', re.IGNORECASE)
+_ECP_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"[^"]+"\s+end[ \t]*\n[ \t]*'
+                           r'NewECP\s+\1\s+"def2-ECP"\s+end', re.IGNORECASE)
+_ECP_LEFT = re.compile(r'[ \t]*NewECP\s+(?:[A-Za-z]{1,2}\s+)?"def2-ECP"\s+end', re.IGNORECASE)
+
+
+def hamiltonian_on_bang_lines(job_text: str) -> str:
+    """The scalar-relativistic Hamiltonian a job's "!" lines name ("" if none).
+
+    Whole words only, a "#" comment cut off: ``x2c-TZVPall`` is a basis, not
+    X2C, and ``# no DKH here`` is no keyword.
+    """
+    for line in str(job_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("!"):
+            continue
+        for word in stripped[1:].split("#", 1)[0].split():
+            if word.upper() in _HAMILTONIAN_RELATIVITY:
+                return word.upper()
+    return ""
+
+
+# The % block options that set the scalar-relativistic Hamiltonian of a job:
+# "%rel method DKH end" and "%method Relativity DKH2 end" (ORCA 6.1 manual).
+_HAMILTONIAN_BLOCK_OPTION = {"%rel": "method", "%method": "relativity"}
+
+
+def hamiltonian_of_job(job_text: str) -> str:
+    """The scalar-relativistic Hamiltonian one ORCA job asks for ("" if none).
+
+    The "!" lines (hamiltonian_on_bang_lines), else ``%rel ... method X ... end``
+    or ``%method ... Relativity X ... end``, one-line or over several lines.
+    Whole words only, every "#" comment cut off; "method = DKH", "method=DKH"
+    and method "DKH" are read alike, as ORCA reads them. A %method block
+    without Relativity names none.
+    """
+    found = hamiltonian_on_bang_lines(job_text)
+    if found:
+        return found
+    words = [w for line in str(job_text or "").splitlines()
+             if not line.strip().startswith("!")
+             for w in line.split("#", 1)[0].replace("=", " ").replace('"', " ")
+             .replace("'", " ").split()]
+    option = None
+    for i, word in enumerate(words):
+        low = word.lower()
+        if low.startswith("%"):
+            option = _HAMILTONIAN_BLOCK_OPTION.get(low)
+        elif low == "end":
+            option = None
+        elif option and low == option and i + 1 < len(words):
+            value = words[i + 1].upper()
+            if value in _HAMILTONIAN_RELATIVITY:
+                return value
+    return ""
+
+
+def bases_for_a_hamiltonian_override(before: str, after: str,
+                                     config: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+    """One job a CONTROL keyword:/additions: override has just given ZORA, X2C or DKH.
+
+    ``before`` is the job as DELFIN wrote it, ``after`` with the override
+    merged (orca._apply_control_overrides_to_input). A job written under the
+    relativity=none switch carries def2 bases with the explicit def2-ECP;
+    with a relativistic Hamiltonian on top that is a mixture ORCA must not
+    get. This job then gets the bases DELFIN writes for that Hamiltonian
+    (main_basisset_rel, metal_basisset_rel, aux_jk_rel, as resolve_level_of_theory
+    picks them) and loses its def2-ECPs; every other job keeps def2 + ECP.
+    Returns (text, note); note is None when nothing had to change.
+    """
+    hamiltonian = hamiltonian_of_job(after)
+    if not hamiltonian or hamiltonian_of_job(before) or not _ECP_LEFT.search(after):
+        return after, None
+    heavy = []
+    for line in after.splitlines():
+        if _ECP_ON_ATOM_LINE.search(line):
+            heavy.append(element_of_coordinate_line(line))
+    heavy += [m.group(1).capitalize() for m in _ECP_IN_BLOCK.finditer(after)]
+    heavy = list(dict.fromkeys(h for h in heavy if h))
+    if not heavy:
+        # an ECP in a form this does not read: never leave it next to the
+        # Hamiltonian, and say so
+        return (_ECP_LEFT.sub("", after),
+                f"it sets {hamiltonian} on a job written for relativity=none; its def2-ECP "
+                f"was removed, check that job's bases")
+    main, _metal, _rel, aux = resolve_level_of_theory(heavy, config)
+    rel_config = dict(config, relativity=_HAMILTONIAN_RELATIVITY[hamiltonian])
+    main_rel, metal_rel, _rel_token, aux_rel = resolve_level_of_theory(heavy, rel_config)
+    # an empty *_rel key leaves that word as it was rather than write "None"
+    swap = {str(old).lower(): new for old, new in ((main, main_rel), (aux, aux_rel)) if old and new}
+    lines = []
+    for line in after.splitlines(keepends=True):
+        if line.strip().startswith("!"):
+            body, newline = line.rstrip("\r\n"), line[len(line.rstrip("\r\n")):]
+            words = body.split(" ")
+            line = " ".join(swap.get(w.lower(), w) if w else w for w in words) + newline
+        elif metal_rel:
+            line = _ECP_ON_ATOM_LINE.sub(f'NewGTO "{metal_rel}" end', line)
+        else:
+            # no metal_basisset_rel: the metal takes the job's main basis, as
+            # DELFIN writes it under ZORA/X2C/DKH without one
+            line = re.sub(r"[ \t]*" + _ECP_ON_ATOM_LINE.pattern, "", line, flags=re.IGNORECASE)
+        lines.append(line)
+    text = "".join(lines)
+    if metal_rel:
+        text = _ECP_IN_BLOCK.sub(lambda m: f'NewGTO {m.group(1)} "{metal_rel}" end', text)
+    else:
+        text = re.sub(r"[ \t]*" + _ECP_IN_BLOCK.pattern + r"[ \t]*\n?", "", text, flags=re.IGNORECASE)
+    text = _ECP_LEFT.sub("", text)
+    # what the job now says, which an override's own basis may have decided
+    written = level_of_theory_from_inp(text, heavy) or {}
+    main_now = written.get("main") or "its own main basis"
+    aux_now = written.get("aux") or "its own auxiliary basis"
+    metal_now = (f"{written['metal']} on {', '.join(heavy)}" if written.get("metal")
+                 else f"the main basis on {', '.join(heavy)} (metal_basisset_rel is empty)")
+    note = (f"it sets {hamiltonian} on a job written for relativity=none, so this job is "
+            f"written with {main_now}, {metal_now} and {aux_now}, without the def2-ECP; "
+            f"the other jobs keep the def2 bases with the def2-ECP")
+    return text, note
 
 
 # ------------------------------------------------------------------------------------

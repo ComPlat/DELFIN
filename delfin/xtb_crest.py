@@ -354,6 +354,9 @@ def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
     if choice["device"] == "cuda":
         print(f"GOAT GPU before the run: {gpu_status() or 'not readable'}.")
     goat_options = {"nworkers": plan.nworkers} if plan.nworkers else None
+    if str(config.get("goat_freeze_cistrans") or "no").strip().lower() == "yes":
+        goat_options = dict(goat_options or {})
+        goat_options["freezecistrans"] = True
     oet_info = None
     if plan.provider == "oet":
         oet_info = detect_oet()
@@ -417,11 +420,47 @@ def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
         print("XTB_GOAT.globalminimum.xyz not found!")
         return
 
+    result_xyz = _stereo_gated_result(config, work, _find_goat_ensemble(work),
+                                      xyz, work_input, "MLIP GOAT")
     tmp_xyz = cwd / "_tmp_goat.xyz"
-    shutil.copyfile(xyz, tmp_xyz)
+    shutil.copyfile(result_xyz, tmp_xyz)
     _strip_xyz_header(tmp_xyz, work_input)
     tmp_xyz.unlink(missing_ok=True)
     print(f"GOAT geometry updated and copied back to {work_input.name}.")
+
+
+def _stereo_gated_result(config, work: Path, ensemble: Path, minimum: Path,
+                         start_path: Path, label: str) -> Path:
+    """The structure a global-optimiser stage continues with.
+
+    ``global_opt_stereo_gate`` off (the default, also when the key is
+    absent or holds anything but report or pick): *minimum*, nothing else
+    is read or written. report: *minimum*; a warning when its E/Z or R/S is
+    not the one the SMILES orders, ``stereo_gate.json`` either way. pick:
+    when *minimum* is flipped, the lowest frame of *ensemble* that is the
+    ordered molecule, else the start structure (*start_path*) when its own
+    stereo is confirmed, else *minimum* with a loud warning
+    (delfin/common/stereo_gate.py: apply_gate). A result the gate cannot
+    judge -- the SMILES of another species, as a stability-constant
+    species run inherits it, an unreadable ensemble, no graph mapping --
+    stays *minimum*. The optimiser's own files are never rewritten, and no
+    gate failure ends the stage.
+    """
+    gate_mode = str((config or {}).get("global_opt_stereo_gate") or "off").strip().lower()
+    if gate_mode not in ("report", "pick"):
+        return minimum
+    smiles = str((config or {}).get("SMILES") or "").strip()
+    try:
+        from delfin.common.stereo_gate import apply_gate
+        gate_result = apply_gate(smiles, ensemble, gate_mode, work, label,
+                                 minimum_path=minimum, start_path=start_path)
+    except Exception as exc:  # noqa: BLE001 - the gate never ends a stage
+        logging.warning("%s: stereo gate failed (%s); the minimum is used "
+                        "as today.", label, exc)
+        return minimum
+    if gate_result is None or gate_result[0] is None:
+        return minimum
+    return gate_result[0]
 
 
 def _find_gxtb_for_goat():
@@ -465,8 +504,14 @@ def XTB_GOAT(multiplicity, charge, config):
 
     _goat_keyword = _as_global_opt_method(config.get("global_opt_method"))
     _method_token = _goat_keyword or config["xTB_method"]
+    freeze = str(config.get("goat_freeze_cistrans") or "no").strip().lower()
+    freeze_block = ""
+    if freeze == "yes":
+        # the one writer of a %goat block, the same text the MLIP path gets
+        from delfin.mlp_tools.orca_mlips import goat_block_text
+        freeze_block = goat_block_text({"freezecistrans": True}) + "\n"
     modify_file2(str(inp),
-                 f"!{_method_token} GOAT \n%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
+                 f"!{_method_token} GOAT \n{freeze_block}%pal nprocs {cores_limit} end\n*xyz {charge} {multiplicity}\n",
                  "\n*\n")
     print("File was successfully updated.")
 
@@ -480,13 +525,37 @@ def XTB_GOAT(multiplicity, charge, config):
         print("XTB_GOAT.globalminimum.xyz not found!")
         return
 
+    result_xyz = _stereo_gated_result(config, work, _find_goat_ensemble(work),
+                                      xyz, work_input, "GOAT")
     tmp_xyz = cwd / "_tmp_goat.xyz"
-    shutil.copyfile(xyz, tmp_xyz)
+    shutil.copyfile(result_xyz, tmp_xyz)
     _strip_xyz_header(tmp_xyz, work_input)
     tmp_xyz.unlink(missing_ok=True)
     print(f"GOAT geometry updated and copied back to {work_input.name}.")
 
-def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt", crest_dir="CREST"):
+
+def _find_goat_ensemble(work: Path) -> Path:
+    """The GOAT ensemble to gate: ORCA's ``*.finalensemble.xyz`` when the
+    run wrote one (lowest frames first), else the minimum as a 1-frame
+    ensemble."""
+    for candidate in sorted(work.glob("*.finalensemble.xyz")):
+        return candidate
+    return work / "XTB_GOAT.globalminimum.xyz"
+
+
+def _find_crest_ensemble(work: Path, crest_best: Path) -> Path:
+    """The CREST ensemble to gate: ``crest_conformers.xyz`` (CREST's ranked
+    conformers, lowest first, the first one is ``crest_best.xyz``) when the
+    stage continues with CREST's own best; else the single structure the
+    stage continues with (a CENSO pick is not the first CREST conformer, so
+    the CREST order says nothing about it)."""
+    conformers = work / "crest_conformers.xyz"
+    if crest_best.name == "crest_best.xyz" and conformers.exists():
+        return conformers
+    return crest_best
+
+
+def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt", crest_dir="CREST", config=None):
     print("\nstarting CREST\n")
     crest_cores, _ = _resolve_global_job_limits(PAL)
     input_path = Path(input_file)
@@ -587,6 +656,9 @@ def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt
             logging.warning("CENSO post-processing failed: %s. Using CREST best.", exc)
 
     # mirror the result up one level (strip header)
+    crest_best = _stereo_gated_result(
+        config, work, _find_crest_ensemble(work, crest_best), crest_best,
+        input_path, "CREST")
     tmp_xyz = cwd / "_tmp_crest.xyz"
     shutil.copyfile(crest_best, tmp_xyz)
     _strip_xyz_header(tmp_xyz, input_path)

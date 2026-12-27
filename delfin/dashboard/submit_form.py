@@ -66,25 +66,170 @@ RESOURCE_DEFAULTS: Dict[str, Tuple[int, int, str]] = {
     # few cores, modest memory, and CO2 rides the full OCCUPIER chain.
     "hyperpol_xtb": (4, 2000, "12:00:00"),
     "tadf_xtb": (4, 2000, "12:00:00"),
+    # Thermodynamics runs the classic chain (initial OPT + FREQ) and then its
+    # own ORCA jobs: the workflow's resources.
+    "thermodynamics": (48, 4500, "48:00:00"),
     "co2": (48, 4500, "48:00:00"),
 }
 
-#: The CONTROL each calculation kind starts from: the big template for the
-#: DELFIN workflow, the small ones for the independent blocks, and the full
+#: The CONTROL each calculation kind's field starts from: the big template
+#: for the DELFIN workflow (ctx.default_control), only what a person decides
+#: for the global optimisation, Fukui and the two xTB runs (their *_FIELD;
+#: the rest is completed at submit, completed_for_the_run), and the full
 #: template with the CO2 block for CO2 coordination. Live values, so the
-#: NEW_TEMPLATE_READY switch selects the head each entry shows.
+#: NEW_TEMPLATE_READY switch selects the head the CO2 entry shows.
 def calculation_templates() -> Dict[str, str]:
     from delfin.define import (
-        HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE)
+        GOAT_ONLY_FIELD, FUKUI_FIELD, HYPERPOL_XTB_FIELD, TADF_XTB_FIELD, THERMODYNAMICS_FIELD,
+        CO2_COORDINATION_TEMPLATE)
     return {
-        "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE,
-        "tadf_xtb": TADF_XTB_TEMPLATE,
+        "goat": GOAT_ONLY_FIELD,
+        "fukui": FUKUI_FIELD,
+        "hyperpol_xtb": HYPERPOL_XTB_FIELD,
+        "tadf_xtb": TADF_XTB_FIELD,
+        "thermodynamics": THERMODYNAMICS_FIELD,
         "co2": CO2_COORDINATION_TEMPLATE,
     }
 
-#: The kinds of run, as the Calculation dropdown offers them.
-#: hyperpol_xTB, tadf_xTB and CO2 coordination are the independent and
-#: CO2 entries behind their own templates (delfin/define.py:
+
+#: The whole CONTROL a job of each short-field entry is sent with: every key
+#: its run reads (delfin/define.py, docs/CALC_TYPES_MAP.md section 0).
+def job_templates() -> Dict[str, str]:
+    from delfin.define import (
+        GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE, HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE,
+        THERMODYNAMICS_TEMPLATE)
+    return {"goat": GOAT_ONLY_TEMPLATE, "fukui": FUKUI_TEMPLATE,
+            "hyperpol_xtb": HYPERPOL_XTB_TEMPLATE, "tadf_xtb": TADF_XTB_TEMPLATE,
+            "thermodynamics": THERMODYNAMICS_TEMPLATE}
+
+
+_KEY_VALUE_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*?)[ \t\r]*$", re.MULTILINE)
+
+
+def _keys_named_in(control_text: str) -> set:
+    return {key for key, _value in _KEY_VALUE_LINE.findall(str(control_text or ""))}
+
+
+def is_a_control_of_its_own(calculation: str, field_text: str) -> bool:
+    """Whether the field holds a CONTROL of its own, not the entry's short field.
+
+    A short field names what a person decides there and the few lines they
+    add, ``method=`` among them; a CONTROL of its own -- the big template,
+    an older job's CONTROL.txt, the entry's whole template -- names most of
+    what the template would fill in. So: the text names at least half as
+    many keys the field does not show as the template holds beyond the
+    field (a key the template lacks counts too). No single key decides: a
+    ``method`` line said "full CONTROL" before, and switched the completion
+    off for a short field that only named the method.
+    """
+    template = job_templates().get(calculation)
+    if template is None:
+        return True
+    field_keys = _keys_named_in(calculation_templates()[calculation]) | set(KEYS_THE_TAB_FILLS)
+    left_to_the_template = _keys_named_in(template) - field_keys
+    named_beyond_the_field = _keys_named_in(field_text) - field_keys
+    return 2 * len(named_beyond_the_field) >= len(left_to_the_template)
+
+
+#: The runs that read the CONTROL without template defaults: cli_fukui
+#: (parse_control_text, delfin/cli_fukui.py), so a key its CONTROL lacks is
+#: a key the run does not have, never the template's value.
+RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS: tuple[str, ...] = ("fukui",)
+
+
+def _new_head_only_keys() -> set:
+    """The keys NEW_TEMPLATE's head added to the old one (PRESET, SELECTION,
+    GUPPY: the funnel behind a SMILES build). read_control_file fills no
+    missing key with them (its defaults are OLD_TEMPLATE's), so an older
+    CONTROL runs without the funnel (#1456)."""
+    from delfin.define import NEW_TEMPLATE, OLD_TEMPLATE
+    return _keys_named_in(NEW_TEMPLATE) - _keys_named_in(OLD_TEMPLATE)
+
+
+def completed_for_the_run(calculation: str, field_text: str) -> str:
+    """The CONTROL a job of *calculation* is sent with, from the field.
+
+    A short field becomes the entry's whole template (job_templates) with
+    every line of the field written over it -- the field wins, and a key the
+    template lacks is added at the end. A CONTROL of its own
+    (is_a_control_of_its_own) is sent as it stands, as before the short
+    fields; for a run that reads no template defaults
+    (RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS) the keys it lacks are added at the
+    end, at the template's value, and no line of it changes. A text that
+    names none of the new head's funnel keys gets none of them. The DELFIN
+    workflow and CO2 entries show their whole template: their field is sent
+    as it stands too.
+    """
+    text = str(field_text or "")
+    template = job_templates().get(calculation)
+    if template is None:
+        return text
+    named = _keys_named_in(text)
+    left_out = set() if named & _new_head_only_keys() else _new_head_only_keys()
+    pairs = [(key, value) for key, value in _KEY_VALUE_LINE.findall(control_for_the_field(template))
+             if key not in left_out]
+    if is_a_control_of_its_own(calculation, text):
+        if calculation not in RUNS_THAT_READ_NO_TEMPLATE_DEFAULTS:
+            return text
+        for key, value in pairs:
+            if key not in named:
+                text = set_control_value(text, key, value)
+        return text
+    completed = control_for_the_field(template)
+    for key in left_out:
+        completed = _key_line(key).sub("", completed)
+    for key, value in _KEY_VALUE_LINE.findall(text):
+        completed = set_control_value(completed, key, value)
+    return completed
+
+
+#: The line the tab writes into the field itself: step 2's builder
+#: (submit_plan.couple_builder) and the builder SUBMIT fills into an open
+#: line (submit_plan.builder_into). A field that differs from a template only
+#: there is still that template, untouched by the person.
+LINES_THE_TAB_WRITES: tuple[str, ...] = ("smiles_converter",)
+
+
+def _without_the_lines_the_tab_writes(text: str) -> str:
+    for key in LINES_THE_TAB_WRITES:
+        text = _key_line(key).sub("", text)
+    return text.strip()
+
+
+def template_for_the_switch(calculation: str, field_text: str,
+                            default_control: str) -> Optional[str]:
+    """What the CONTROL field shows when the entry becomes *calculation*.
+
+    The entry's template -- the big one for the DELFIN workflow -- while the
+    field is empty or still holds one of the templates untouched, up to the
+    lines the tab writes itself (LINES_THE_TAB_WRITES), so goat -> delfin
+    does not leave a GOAT-only CONTROL to be sent as the workflow. A builder
+    on that line which is not the template's own goes with the switch.
+    ``None`` when the field holds text of the person's own, which is never
+    replaced.
+    """
+    templates = {**calculation_templates(), "delfin": default_control}
+    if calculation not in templates:
+        return None
+    shown = control_for_the_field(templates[calculation])
+    typed = str(field_text or "")
+    if not typed.strip():
+        return shown
+    bare = _without_the_lines_the_tab_writes(typed)
+    source = next((control_for_the_field(text) for text in templates.values()
+                   if _without_the_lines_the_tab_writes(control_for_the_field(text)) == bare),
+                  None)
+    if source is None:
+        return None
+    for key in LINES_THE_TAB_WRITES:
+        value = (_value_of(typed, key) or "").strip()
+        if value and not _is_a_choice_list(value) and value != (_value_of(source, key) or "").strip():
+            shown = set_control_value(shown, key, value)
+    return shown
+
+#: The kinds of run, as the Calculation dropdown offers them. Every entry
+#: but the DELFIN workflow has its own template (calculation_templates;
+#: delfin/define.py: GOAT_ONLY_TEMPLATE, FUKUI_TEMPLATE,
 #: HYPERPOL_XTB_TEMPLATE, TADF_XTB_TEMPLATE, CO2_COORDINATION_TEMPLATE).
 CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("DELFIN workflow (CONTROL.txt)", "delfin"),
@@ -92,11 +237,12 @@ CALCULATIONS: Tuple[Tuple[str, str], ...] = (
     ("Fukui indices", "fukui"),
     ("xTB hyperpolarizability (sTD-DFT-xTB)", "hyperpol_xtb"),
     ("xTB TADF screening (sTDA / sTD-DFT)", "tadf_xtb"),
+    ("Thermodynamics (stability constant)", "thermodynamics"),
     ("CO2 coordination", "co2"),
 )
 
-_PAL_LINE = re.compile(r"^\s*PAL\s*=\s*(\d+)\s*$", re.MULTILINE)
-_MAXCORE_LINE = re.compile(r"^\s*maxcore\s*=\s*(\d+)\s*$", re.MULTILINE)
+_PAL_LINE = re.compile(r"^[ \t]*PAL[ \t]*=[ \t]*(\d+)[ \t\r]*$", re.MULTILINE)
+_MAXCORE_LINE = re.compile(r"^[ \t]*maxcore[ \t]*=[ \t]*(\d+)[ \t\r]*$", re.MULTILINE)
 
 
 def resources_in_control(control_text: str) -> Tuple[Optional[int], Optional[int]]:
@@ -165,7 +311,10 @@ _CARRIED_INTO_A_SITE_TEMPLATE: Tuple[str, ...] = (
     "multiplicity_global_opt", "xTB_method",
 )
 
-_VALUE_LINE = r"^\s*{key}\s*=\s*(.*?)\s*$"
+#: One ``key=value`` line. Blanks, not ``\s``: ``\s`` matches the line end,
+#: so an empty ``multiplicity_global_opt=`` read the template's next line
+#: (its row of dashes) as its value.
+_VALUE_LINE = r"^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t\r]*$"
 
 
 def _value_of(control_text: str, key: str) -> Optional[str]:
@@ -177,9 +326,10 @@ def _is_a_choice_list(value: str) -> bool:
     return value.startswith("[") and value.endswith("]")
 
 
-#: What a calculation other than the DELFIN workflow reads from the CONTROL
-#: (the workflow reads all of it): key, the word the form shows, and whether
-#: the run needs it set (else an empty value means its default).
+#: What the check line under the CONTROL names for a short-field entry: keys
+#: of its field (define.py *_FIELD) -- the DELFIN workflow and CO2 read the
+#: whole CONTROL. Key, the word the line shows, and whether the run needs it
+#: set (else an empty value means its default).
 SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
     "goat": (("charge", "charge", True),
              ("multiplicity_global_opt", "multiplicity", False),
@@ -187,11 +337,30 @@ SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
              ("solvent", "solvent", False),
              ("global_opt_method", "method", False)),
     "fukui": (("charge", "charge", True),
+              ("multiplicity_global_opt", "multiplicity", False),
               ("functional", "functional", True),
               ("main_basisset", "basis", True),
               ("disp_corr", "dispersion", False),
               ("implicit_solvation_model", "solvation", False),
               ("solvent", "solvent", False)),
+    "hyperpol_xtb": (("charge", "charge", True),
+                     ("multiplicity_global_opt", "multiplicity", False),
+                     ("implicit_solvation_model", "solvation", False),
+                     ("solvent", "solvent", False),
+                     ("hyperpol_xTB_engine", "engine", False),
+                     ("hyperpol_xTB_wavelengths", "wavelengths", False)),
+    "tadf_xtb": (("charge", "charge", True),
+                 ("multiplicity_global_opt", "multiplicity", False),
+                 ("implicit_solvation_model", "solvation", False),
+                 ("solvent", "solvent", False),
+                 ("tadf_xTB_excited_method", "excited states", False)),
+    "thermodynamics": (("charge", "charge", True),
+                       ("multiplicity_global_opt", "multiplicity", False),
+                       ("implicit_solvation_model", "solvation", False),
+                       ("solvent", "solvent", False),
+                       ("thermodynamics_mode", "mode", True),
+                       ("functional", "functional", True),
+                       ("main_basisset", "basis", True)),
 }
 
 
@@ -229,15 +398,21 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
     nothing waits on an OCCUPIER tree, every other module off
     (:data:`MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION`), and the optimiser it
     names -- GOAT unless it names CREST. A site that keeps its own
-    ``only_GOAT.txt`` keeps it: that file is the base, and the field's charge, solvent, converter and
-    global-optimisation keys are carried into it where the field sets them.
+    ``only_GOAT.txt`` keeps it: that file is the base, and the field's
+    charge, solvent, converter and global-optimisation keys are carried into
+    it where the person set them. A value the untouched GOAT field already
+    holds (its AUTO builder, its CPCM) is nobody's choice and leaves the
+    site's own; so is a value only the completion adds, which is why the
+    caller hands the field here, not the completed text.
     """
     text = str(control_text or "")
     if site_template:
         base = str(site_template)
+        untouched = calculation_templates()["goat"]
         for key in _CARRIED_INTO_A_SITE_TEMPLATE:
-            value = _value_of(text, key)
-            if value and not _is_a_choice_list(value):
+            value = (_value_of(text, key) or "").strip()
+            if (value and not _is_a_choice_list(value)
+                    and value != (_value_of(untouched, key) or "").strip()):
                 base = set_control_value(base, key, value)
         return base
     named = (_value_of(text, "global_optimizer") or "").strip().upper()
@@ -249,6 +424,69 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
                        ("reduction_steps", ""),
                        *MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION):
         text = set_control_value(text, key, value)
+    return text
+
+
+#: The switch each entry runs by, as (the key the run reads, the line the
+#: tab writes where none is there): the thermodynamics phase gates on
+#: stability_constant (thermodynamics= is its alias), the xTB screens on
+#: their own block switch. Like the GOAT rewrite, a CONTROL of its own in
+#: the entry runs the entry's calculation, never a plain workflow.
+SWITCH_OF_THE_ENTRY: dict[str, tuple[str, str]] = {
+    "thermodynamics": ("stability_constant", "thermodynamics"),
+    "hyperpol_xtb": ("hyperpol_xTB", "hyperpol_xTB"),
+    "tadf_xtb": ("tadf_xTB", "tadf_xTB"),
+}
+
+
+def _with_the_switch_on(control_text: str, read_as: str, written_as: str) -> str:
+    """*control_text* with every line the run reads as *read_as* (the key or
+    an alias, config._CONTROL_KEY_ALIASES) saying yes, ``written_as=yes``
+    where none is there."""
+    from delfin.config import _canonicalize_control_key
+    text = str(control_text or "")
+    keys = {key for key in _keys_named_in(text)
+            if _canonicalize_control_key(key) == read_as} or {written_as}
+    for key in sorted(keys):
+        text = set_control_value(text, key, "yes")
+    return text
+
+
+def entry_problems(calculation: str, control_text: str) -> list[str]:
+    """What keeps the CONTROL SUBMIT sends (control_as_submitted) from
+    running as the entry: a thermodynamics run with method=none, where the
+    phase needs the complex's free energy from initial.out -- auto mode, or
+    a reaction naming {input} -- and only a method phase writes that file
+    (stability_constant._find_initial_output)."""
+    if calculation != "thermodynamics":
+        return []
+    from delfin.config import parse_control_text
+    config = parse_control_text(str(control_text or ""))
+    method = str(config.get("method") or "").strip().lower()
+    mode = str(config.get("stability_constant_mode") or "").strip().lower()
+    reaction = str(config.get("stability_reaction") or "")
+    if method not in ("", "none") or (mode == "reaction" and "{input}" not in reaction):
+        return []
+    return [f"Thermodynamics with method={method or 'none'}: the phase takes the complex's "
+            "free energy from initial.out (auto mode, or a reaction naming {input}), and only "
+            "a method phase writes it. Set method=classic, manually or OCCUPIER."]
+
+
+def control_as_submitted(calculation: str, field_text: str,
+                         site_goat_template: Callable[[], Optional[str]] = lambda: None) -> str:
+    """The CONTROL a job of *calculation* gets from the field, before the
+    input and the resources go in: the field completed (completed_for_the_run),
+    a global optimisation only rewritten (only_global_optimisation; a site's
+    only_GOAT.txt -- *site_goat_template()* -- as its base takes what the
+    person set in the field), and the thermodynamics and xTB entries with
+    their switch on, whatever the CONTROL says (SWITCH_OF_THE_ENTRY). Every
+    other entry is sent as completed."""
+    text = completed_for_the_run(calculation, field_text)
+    if calculation == "goat":
+        site = site_goat_template()
+        text = only_global_optimisation(field_text if site else text, site)
+    elif calculation in SWITCH_OF_THE_ENTRY:
+        text = _with_the_switch_on(text, *SWITCH_OF_THE_ENTRY[calculation])
     return text
 
 
@@ -451,7 +689,7 @@ def _needs_smiles_charge(control_content, extras):
     if charge_extra is not None:
         v = charge_extra.strip()
         return not v or v == '[CHARGE]'
-    m = re.search(r'(?m)^charge\s*=\s*(.*)$', control_content, re.IGNORECASE)
+    m = re.search(_VALUE_LINE.format(key='charge'), control_content, re.IGNORECASE | re.MULTILINE)
     if not m:
         return True
     val = m.group(1).strip()
