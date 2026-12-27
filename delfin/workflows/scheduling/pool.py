@@ -647,7 +647,18 @@ class DynamicCorePool:
         """Handle job completion and resource release.
 
         Includes orphaned child handling and resource cleanup validation.
+        Waiters are woken and waiting jobs scheduled whatever the booking
+        raised: otherwise wait_for_completion sleeps until the next event.
         """
+        try:
+            self._book_job_completion(job_id, future)
+        finally:
+            # Try to start waiting jobs now that resources are free
+            self._try_rebalance_resources()
+            self._signal_state_change()
+
+    def _book_job_completion(self, job_id: str, future: Future):
+        """Release the job's resources and book it as completed or failed."""
         with self._lock:
             if job_id not in self._running_jobs:
                 return
@@ -727,18 +738,18 @@ class DynamicCorePool:
                         f"Job {job_id} completed in {duration:.1f}s, "
                         f"freed {job.allocated_cores} {source} cores"
                     )
-            except Exception as e:
+            except BaseException as e:  # noqa: BLE001
+                # SystemExit/KeyboardInterrupt raised inside a job (sys.exit
+                # in a library call) is a failed job, not a job that vanishes
+                # from the books. The job thread is gone; nothing to re-raise.
                 self._failed_jobs.append(job_id)
 
                 # PERFORMANCE METRICS: Track job failure
                 if self._job_metrics is not None:
                     self._record_job_metrics(job_id, duration, job.allocated_cores, success=False)
 
-                logger.error(f"Job {job_id} failed after {duration:.1f}s: {e}")
-
-        # Try to start waiting jobs now that resources are free
-        self._try_rebalance_resources()
-        self._signal_state_change()
+                reason = e if isinstance(e, Exception) else f"{e.__class__.__name__}: {e}"
+                logger.error(f"Job {job_id} failed after {duration:.1f}s: {reason}")
 
     def _handle_orphaned_children(self, parent_job: PoolJob):
         """Handle children whose parent is completing/dying.

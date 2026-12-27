@@ -687,7 +687,13 @@ class _WorkflowManager:
                 pending[job_id] = job
 
             if not pending:
-                any_running = bool(self._inflight)
+                with self._lock:
+                    # A finished job is never in flight (defensive: such an
+                    # entry would keep this loop waiting forever).
+                    self._inflight.difference_update(
+                        self._completed | set(self._failed) | set(self._skipped)
+                    )
+                    any_running = bool(self._inflight)
                 if not any_running:
                     try:
                         status = self.pool.get_status()
@@ -1018,7 +1024,10 @@ class _WorkflowManager:
 
             try:
                 job.work(cores)
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001
+                # SystemExit/KeyboardInterrupt too: a job that is neither
+                # completed nor failed stays in _inflight and run() waits
+                # for it forever.
                 self._mark_failed(job.job_id, exc)
                 raise
             else:
@@ -1049,10 +1058,20 @@ class _WorkflowManager:
         )
         pool_job.suppress_pool_logs = True
 
-        self.pool.submit_job(pool_job)
+        # In flight BEFORE the pool can run it: a job that fails fast (missing
+        # input file) may finish before submit_job returns, and a job marked
+        # finished first and in flight second never leaves _inflight -- run()
+        # then waits for it forever at 0 % CPU.
         with self._lock:
             self._inflight.add(job.job_id)
             self._job_start_times[job.job_id] = time.time()
+        try:
+            self.pool.submit_job(pool_job)
+        except BaseException:
+            with self._lock:
+                self._inflight.discard(job.job_id)
+                self._job_start_times.pop(job.job_id, None)
+            raise
 
     @staticmethod
     def _job_order_key(job: WorkflowJob):
