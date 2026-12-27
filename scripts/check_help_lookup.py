@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """One-shot syntax + allowed-completeness check for the help feature.
 
-Usage: python scripts/check_help_lookup.py [--commit]
+Usage: python scripts/check_help_lookup.py
 Verifies in-process (login-node-safe, no pytest):
-  1. syntax of the three touched modules
+  1. syntax of the modules named in FILES
   2. every CONTROL key resolves allowed values (spec.allowed or table)
   3. lookup finds every key and tab; misses are explicit
-Exit code 0 = all good; 1 = named gaps.
+Takes no options. Exit code 0 = all good; 1 = named gaps.
 """
 import ast
 import sys
@@ -27,7 +27,13 @@ FILES = [
 ]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        # A flag the script does not implement is refused, never ignored.
+        print(f"usage: {sys.argv[0]}  (unexpected argument: {args[0]})",
+              file=sys.stderr)
+        return 2
     ok = True
     for f in FILES:
         try:
