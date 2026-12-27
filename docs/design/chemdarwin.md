@@ -261,10 +261,18 @@ which is what a library of whole scaffolds wants.
 
 Measured end to end (2026-12-26) at depth 1: the three NLO libraries on that
 seed give 99 molecules and 98 distinct transformations, each recorded as what
-came out and what went in — `O=[N+]([O-])[*:1] >> [*:1]C1=C(C#N)C(C)(C)OC1=
-C(C#N)C#N  # tricyanofuran (TCF)` is the step from the seed to the published
-FTC-type chromophore, and grafting the (E)-vinylene bridge back into the cut
-that removed it returns the seed unchanged, stereochemistry included. The two
+came out and what went in. The step from the seed to the published FTC-type
+chromophore is
+
+```text
+O=[N+]([O-])[*:1] >> [*:1]C1=C(C#N)C(C)(C)OC1=C(C#N)C#N  # TCF
+```
+
+and grafting the (E)-vinylene bridge back into the cut that removed it
+returns the seed unchanged, stereochemistry included, on every call: RDKit
+2026.03 derives the configuration of a grafted double bond from the bond
+directions only sometimes (58 of 200 identical calls), so `graft` reads it
+back itself. The two
 TADF libraries on DMAC-TRZ give 60 molecules and 59 transformations with the
 same code and no setting that names a property.
 
