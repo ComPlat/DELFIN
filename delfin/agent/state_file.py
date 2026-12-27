@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -219,6 +220,27 @@ def write_json_atomic(path: str | Path, data: Any, *,
                               require_existing=require_existing)
 
 
+#: Highest mode a NEW file gets from ``write_bytes_atomic``: owner rwx,
+#: group and world read/execute; never group/world write, never
+#: setuid/setgid/sticky.
+_NEW_FILE_MODE_CAP = 0o755
+
+#: Highest mode a PRESERVED destination mode is copied as: everything but
+#: world write and setuid/setgid/sticky.
+_PRESERVED_MODE_CAP = 0o775
+
+
+def _cap_preserved_mode(path: Path, mode: int) -> int:
+    """*mode* without the bits ``_PRESERVED_MODE_CAP`` excludes; a bit that
+    is dropped is logged with the path, so the narrowing is visible."""
+    capped = mode & _PRESERVED_MODE_CAP
+    if capped != mode:
+        logging.getLogger(__name__).warning(
+            "%s had mode %o; rewritten as %o (world write and "
+            "setuid/setgid/sticky are not carried over)", path, mode, capped)
+    return capped
+
+
 def write_bytes_atomic(path: str | Path, payload: bytes, *,
                        mode: int = 0o600, fsync_dir: bool = False,
                        chmod_after: int | None = None,
@@ -246,6 +268,18 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
     ``mkstemp`` already set at creation, a filesystem that refuses chmod
     must still get its record, while for the default the chmod staying
     fatal is what guarantees the store is never briefly left wider.
+
+    Both modes are capped before the chmod. A *mode* for a new file loses
+    any group or world write bit and the setuid/setgid/sticky bits
+    (``_NEW_FILE_MODE_CAP``): the callers pass 0600, or 0644 for result
+    files and workspace files other users of a shared directory read, and
+    none of them may hand out write access. A preserved mode keeps the
+    owner, group and read bits -- group write included, which a shared
+    group project directory relies on -- but not world write and not
+    setuid/setgid/sticky (``_PRESERVED_MODE_CAP``): a rewrite by the agent
+    must not recreate a file anyone on the host can change, and a bit
+    dropped that way is logged, not dropped silently. No caller loses
+    read access through either cap.
     The return is True
     when the rename happened, False when *require_existing* skipped it.
     """
@@ -254,7 +288,7 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
     keep_mode: int | None = None
     if preserve_mode:
         try:
-            keep_mode = os.stat(p).st_mode & 0o7777
+            keep_mode = _cap_preserved_mode(p, os.stat(p).st_mode & 0o7777)
         except OSError:
             keep_mode = None
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp",
@@ -268,11 +302,11 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
                 pass
         elif mode_best_effort:
             try:
-                os.chmod(tmp, mode)
+                os.chmod(tmp, mode & _NEW_FILE_MODE_CAP)
             except OSError:
                 pass
         else:
-            os.chmod(tmp, mode)
+            os.chmod(tmp, mode & _NEW_FILE_MODE_CAP)
         view = memoryview(payload)
         while view:
             written = os.write(fd, view)

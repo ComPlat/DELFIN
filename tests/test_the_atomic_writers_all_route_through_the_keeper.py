@@ -86,6 +86,49 @@ def test_write_bytes_atomic_preserve_mode_falls_back_to_mode_when_new(tmp_path):
     assert stat.S_IMODE(p.stat().st_mode) == 0o644
 
 
+def test_write_bytes_atomic_preserve_mode_keeps_group_write(tmp_path):
+    """A file in a shared group directory (0664) stays group-writable: the
+    preserved-mode cap removes only world write and the special bits."""
+    p = tmp_path / "shared.inp"
+    p.write_text("old\n")
+    os.chmod(p, 0o664)
+    state_file.write_bytes_atomic(p, b"new\n", preserve_mode=True)
+    assert stat.S_IMODE(p.stat().st_mode) == 0o664
+
+
+def test_write_bytes_atomic_preserve_mode_drops_world_write_and_says_so(
+        tmp_path, caplog):
+    """A world-writable or setuid destination is not recreated that way;
+    every read bit survives and the narrowing is logged."""
+    import logging
+    for before, after in ((0o666, 0o664), (0o4755, 0o755), (0o2777, 0o775)):
+        p = tmp_path / f"f{before:o}"
+        p.write_text("old\n")
+        os.chmod(p, before)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=state_file.__name__):
+            state_file.write_bytes_atomic(p, b"new\n", preserve_mode=True,
+                                          mode_best_effort=True)
+        assert p.read_text() == "new\n"
+        assert stat.S_IMODE(p.stat().st_mode) == after, oct(before)
+        assert any(f"{before:o}" in r.getMessage() for r in caplog.records)
+
+
+def test_write_bytes_atomic_new_file_mode_never_grants_write_to_others(
+        tmp_path):
+    """The *mode* of a new file is capped at 0755: a caller passing a
+    group/world-writable mode still gets a file only its owner can change;
+    0600 and 0644, the modes the callers pass, are unchanged."""
+    for mode, want in ((0o600, 0o600), (0o644, 0o644), (0o666, 0o644),
+                       (0o4777, 0o755)):
+        for best_effort in (False, True):
+            p = tmp_path / f"n{mode:o}{best_effort}"
+            state_file.write_bytes_atomic(p, b"x\n", mode=mode,
+                                          mode_best_effort=best_effort)
+            assert stat.S_IMODE(p.stat().st_mode) == want, (oct(mode),
+                                                            best_effort)
+
+
 def test_write_bytes_atomic_require_existing_leaves_a_dropped_file_dropped(tmp_path):
     """refresh_record's check: renamed only while the destination exists;
     the return says whether the rename happened."""
