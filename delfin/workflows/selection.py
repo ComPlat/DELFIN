@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (Any, Callable, Dict, Hashable, List, Mapping, Optional, Protocol,
@@ -84,6 +85,12 @@ class SelectionSettings:
     keep_hard: bool = False
     max_frames: int = 200
     judge_workers: int = 4
+    # SELECTION_ENERGY (delfin.workflows.selection_energy); none = WEDDELL's order.
+    energy_method: str = "none"
+    energy_mode: str = "sp"
+    energy_k: int = 10
+    energy_tie_kcal: float = 0.0
+    energy_timeout_s: float = 600.0
 
     @property
     def is_weddell(self) -> bool:
@@ -162,7 +169,18 @@ def selection_settings(config: Mapping[str, Any]) -> SelectionSettings:
         pal = int(float(str(config.get("PAL") or 4)))
     except (TypeError, ValueError):
         pal = 4
+    from delfin.workflows.selection_energy import energy_method_of, energy_mode_of
+    try:
+        tie = float(_setting_text(config, "SELECTION_ENERGY_TIE") or 0.0)
+        tie = tie if math.isfinite(tie) and tie > 0 else 0.0
+    except ValueError:
+        tie = 0.0
     return SelectionSettings(
+        energy_method=energy_method_of(_setting_text(config, "SELECTION_ENERGY")),
+        energy_mode=energy_mode_of(_setting_text(config, "SELECTION_ENERGY_MODE")),
+        energy_k=_setting_count(config, "SELECTION_ENERGY_K", 10, 1, 200),
+        energy_tie_kcal=tie,
+        energy_timeout_s=float(_setting_count(config, "SELECTION_ENERGY_TIMEOUT", 600, 10, 86400)),
         mode=mode if mode in SELECTION_MODES else "NONE",
         ranking=ranking if ranking in RANKINGS else "CRYSTAL",
         scope=scope if scope in SCOPES else "ISOMERS_CONFORMERS",
@@ -422,12 +440,27 @@ def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: 
 
 
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
-                    pattern: Optional[str]) -> List[Candidate]:
+                    pattern: Optional[str], energy: Any = None) -> List[Candidate]:
     """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): no hard
     finding first, then the crystal frequency of the frame's arrangement under
     *pattern* (R2, when a table is given), then clean before not judged, then
     the tool preference (MANTA2 first among equals), then the tool's own
-    emitted order.  A broken frame has no arrangement."""
+    emitted order.  A broken frame has no arrangement.
+
+    *energy* (a :class:`delfin.workflows.selection_energy.EnergyRequest`,
+    SELECTION_ENERGY) puts the first K clean frames of that order in energy
+    order, the order above breaking ties; the unjudged and hard frames go
+    behind every clean one.  ``None`` or method none: the order above."""
+    ordered = _weddell_order(candidates, table=table, pattern=pattern)
+    if energy is None or not energy.on:
+        return ordered
+    from delfin.workflows.selection_energy import reorder_by_energy
+    return reorder_by_energy(ordered, energy)
+
+
+def _weddell_order(candidates: List[Candidate], *, table: Optional[CrystalTable],
+                   pattern: Optional[str]) -> List[Candidate]:
+    """:func:`rank_candidates` without the energy."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
     class _Freq:
@@ -532,18 +565,41 @@ class SelectionResult:
     ranking_used: str
     report_path: Path
     notes: List[str]
+    energy: Optional[Dict[str, Any]] = None     # what SELECTION_ENERGY did (None: off)
+
+
+def _energy_request(settings: SelectionSettings, smiles: str, candidates: List[Candidate],
+                    context: Any) -> Any:
+    """The SELECTION_ENERGY request, or ``None`` when it is off."""
+    if settings.energy_method in ("", "none"):
+        return None
+    from delfin.workflows import selection_energy as se
+    if context is None:
+        # Outside the funnel: its resolution with no multiplicity given.
+        context = se.funnel_energy_context(
+            smiles, candidates[0].coords if candidates else [], multiplicities=(),
+            override=None, rank_multiplicity=None)
+    return se.EnergyRequest(method=settings.energy_method, mode=settings.energy_mode,
+                            k=settings.energy_k, tie_kcal=settings.energy_tie_kcal,
+                            context=context, workers=settings.judge_workers,
+                            timeout_s=settings.energy_timeout_s)
 
 
 def run_selection(candidates: List[Candidate], *, smiles: str, settings: SelectionSettings,
                   workdir: Path, versions: Optional[Mapping[str, Any]] = None,
                   weddell_config: str = "default", judge: Optional[JudgeFn] = None,
                   notes: Sequence[str] = (),
-                  deadline_cuts: Optional[List[Dict[str, Any]]] = None) -> SelectionResult:
+                  deadline_cuts: Optional[List[Dict[str, Any]]] = None,
+                  energy_context: Any = None) -> SelectionResult:
     """Judge, rank, gate and scope *candidates*; write SELECT/selection_report.json.
 
     *deadline_cuts*: the stages a time limit already cut short (the builds);
     a judge the time limit stopped on some frames is appended to it, and the
     report carries ``deadline_truncated`` and the cuts only when there is one.
+
+    *energy_context* (:class:`delfin.workflows.selection_energy.EnergyContext`)
+    is the charge and the multiplicities the funnel ranks the frames at; it
+    is read only under SELECTION_ENERGY.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     report_notes = list(notes)
@@ -585,7 +641,11 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
             report_notes.append("no crystal-table row for this coordination pattern: the "
                                 "frames keep the CLEAN order (R1)")
 
-    ordered = rank_candidates(candidates, table=table, pattern=pattern)
+    energy = _energy_request(settings, smiles, candidates, energy_context)
+    ordered = rank_candidates(candidates, table=table, pattern=pattern, energy=energy)
+    if energy is not None:
+        report_notes.append(f"SELECTION_ENERGY={energy.method} ({energy.mode}): the first "
+                            f"{energy.k} clean frames are in energy order")
     kept, drops, gate_note = hard_gate(ordered, settings.keep_hard)
     report_notes.append(gate_note)
     selected = apply_scope(kept, settings)
@@ -632,6 +692,8 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         # Only a run a time limit cut carries these keys.
         report["deadline_truncated"] = True
         report["deadline_cuts"] = [dict(c) for c in deadline_cuts]
+    if energy is not None:
+        report["selection_energy"] = energy.record
     report_path = workdir / "selection_report.json"
     report_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     with (workdir / "selected.xyz").open("w", encoding="utf-8") as handle:
@@ -640,4 +702,5 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
                          f"{'HARD ' if c.hard else ''}{c.tool} {c.label}\n")
             handle.write("\n".join(c.coords) + "\n")
     return SelectionResult(selected=selected, ranking_used=ranking_used,
-                           report_path=report_path, notes=report_notes)
+                           report_path=report_path, notes=report_notes,
+                           energy=energy.record if energy is not None else None)
