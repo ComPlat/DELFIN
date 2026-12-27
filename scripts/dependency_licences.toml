@@ -144,6 +144,49 @@ includes odf/teletype.py is under GPL-3.0 terms. Installed by the extras
 [agent] and [office] only.
 """
 
+[[package]]
+name = "crem"
+licence = "BSD License"
+spdx = "BSD-3-Clause"
+reviewed = "2026-12-24"
+reason = """
+DrrDom/crem (Polishuk et al.), CReM: chemically reasonable mutations by
+fragment replacement. The reviewed terms are the LICENSE.txt of the upstream
+repository, BSD-3-Clause, read in docs/design/chemdarwin-licence-audit.md.
+NOT a dependency of DELFIN and NOT installed by any change here: no extra
+pulls it, the licence job never sees it, and delfin/chemdarwin/space.py
+imports it only under guard (CReMSource refuses by name when it is absent).
+An operator who installs it into their own environment to run
+``delfin chemdarwin space --source crem:mutate`` gets the terms from this
+entry; the entry's "licence" string is the classifier string pip-licenses
+reports for a BSD package and must be re-read against the installed
+metadata the first time the package actually appears in a licence report
+(tests/test_the_crem_source_mutates_from_a_database_the_caller_supplies.py
+pins the entry's presence and its not-installed wording).
+"""
+
+[[package]]
+name = "selfies"
+licence = "Apache Software License"
+spdx = "Apache-2.0"
+reviewed = "2026-12-26"
+reason = """
+aspuru-guzik-group/selfies (Krenn et al.), the SELFIES string representation
+in which every token sequence decodes to a valid molecule. The reviewed
+terms are the LICENSE of the upstream repository, Apache-2.0, read in
+docs/design/chemdarwin-licence-audit.md and confirmed against the installed
+distribution's metadata (selfies 2.2.0, "License :: OSI Approved :: Apache
+Software License"). NOT a dependency of DELFIN and NOT installed by any
+change here: no extra pulls it, the licence job never sees it, and
+delfin/chemdarwin/strings.py imports it only under guard (SelfiesSource
+refuses by name when it is absent). An operator who installs it into their
+own environment to run ``delfin chemdarwin space --source selfies:mutate``
+gets the terms from this entry. The STONED edit set the module implements
+comes from the paper (Chem. Sci. 12, 7079 (2021)), not from
+the-matter-lab/stoned-selfies, which carries no licence file at all --
+no line of that repository is used.
+"""
+
 
 # Extras the "dependency licences" job does not install. It installs
 # `.[full]` (core + chem + agent + docs + office, see packaging.yml);

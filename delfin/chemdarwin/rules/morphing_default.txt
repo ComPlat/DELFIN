@@ -1,0 +1,11 @@
+# The shipped default rule set of the morphing:ruleset operator: the two
+# reactions the library's single-SMARTS operators already hold, in the rule-
+# file format delfin/chemdarwin/rules.py reads. This is ONE source: the
+# operator's rule set is loaded from here by name (see
+# operators.default_rules_text), and the two operators' SMARTS are pinned
+# equal to these lines by
+# tests/test_the_shipped_rule_sets_have_one_source.py. Editing one side
+# without the other fails that test -- the drift DEFAULT_RULES used to allow.
+# rules: 2
+[CX4:1][OX2H1:2]>>[CX4:1][NH2:2]  # mutation:oh_to_nh2
+[cH:1].[cH:2]>>[c:1][c:2]  # crossover:biaryl
