@@ -22,6 +22,7 @@ so the energy is the second column as requested.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -431,9 +432,32 @@ def gxtb_screen_energy_binary() -> str:
     return gxtb.require()
 
 
+#: g-xTB single points already computed in this process, keyed by
+#: (build, coordinate sha256, charge, uhf): the selection's energy head
+#: (SELECTION_ENERGY=gxtb) and this screen ask the same question of the same
+#: frame, and the second asker gets the first answer.  Bounded, oldest out.
+GXTB_SCREEN_CACHE_MAX = 2048
+_GXTB_SCREEN_CACHE: Dict[Tuple[str, str, int, int], float] = {}
+_GXTB_SCREEN_CACHE_LOCK = threading.Lock()
+
+
 def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
-    """One g-xTB single point on ``xyz``, gas phase, through the shared helper."""
+    """One g-xTB single point on ``xyz``, gas phase, through the shared helper.
+
+    ``xyz`` may be the bare ``Sym x y z`` rows the screen holds: the build
+    reads ``frame.xyz`` as an xyz file and stops ("abnormal termination")
+    without the atom-count line, so the rows get one here.
+    """
     binary = gxtb_screen_energy_binary()
+    first = xyz.lstrip().split("\n", 1)[0].strip()
+    if not first.isdigit():
+        rows = [line for line in xyz.strip().splitlines() if line.strip()]
+        xyz = f"{len(rows)}\n\n" + "\n".join(rows) + "\n"
+    key = (binary, hashlib.sha256(xyz.encode()).hexdigest(), int(charge), int(uhf))
+    with _GXTB_SCREEN_CACHE_LOCK:
+        cached = _GXTB_SCREEN_CACHE.get(key)
+    if cached is not None:
+        return cached
     tmpdir = tempfile.mkdtemp(prefix="guppy-screen-gxtb-")
     try:
         xyz_path = os.path.join(tmpdir, "frame.xyz")
@@ -441,9 +465,13 @@ def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
             handle.write(xyz)
         energy, _ = gxtb.run(binary, xyz_path, timeout=3600.0,
                              charge=int(charge), uhf=int(uhf))
-        return energy
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+    with _GXTB_SCREEN_CACHE_LOCK:
+        _GXTB_SCREEN_CACHE[key] = energy
+        while len(_GXTB_SCREEN_CACHE) > GXTB_SCREEN_CACHE_MAX:
+            _GXTB_SCREEN_CACHE.pop(next(iter(_GXTB_SCREEN_CACHE)), None)
+    return energy
 
 
 def _screen_start_geometries(

@@ -10847,30 +10847,8 @@ def create_tab(ctx):
                     except Exception:
                         pass
                 col_values = [_extract_values(c, content, json_data) for c in cols]
-                row_count = max((len(vs) for vs in col_values), default=1)
-                for row_idx in range(row_count):
-                    row = [job_label]
-                    for c, values in zip(cols, col_values):
-                        is_all = c.get('occ') == 'all'
-                        if not values or values == ['—']:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                        elif row_idx < len(values):
-                            v = values[row_idx]
-                            if isinstance(v, tuple):
-                                row.append(_format_table_output_value(v[0]))
-                                if is_all:
-                                    row.append(str(v[1]) if v[1] is not None else '—')
-                            else:
-                                row.append(_format_table_output_value(v))
-                                if is_all:
-                                    row.append('—')
-                        else:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                    rows.append(row)
+                rows.extend(calc_table.table_rows(job_label, cols, col_values,
+                                                  _format_table_output_value))
         calc_table_output.value = _render_extract_table_html(headers, rows)
         import csv as _csv
         import io
@@ -11168,7 +11146,7 @@ def create_tab(ctx):
         if document is None or not _docx.is_editable(document):
             return
         state['docx_edit'] = {'active': True}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         path = Path(state['docx_path'])
         _calc_render_docx(path, document, path.name,
                           _calc_sheet_size_str(path.stat().st_size))
@@ -11181,7 +11159,7 @@ def create_tab(ctx):
             calc_text_cancel_btn.description = 'Really discard?'
             return
         state['docx_edit'] = {}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         _calc_text_reset_buttons()
         path = Path(state['docx_path'])
         # Re-read: the blocks on screen hold the discarded text.
@@ -11246,9 +11224,7 @@ def create_tab(ctx):
         # a re-read shows that; text and emphasis are already on screen.
         restyled = any(isinstance(v, dict) and (v.get('style') or v.get('align'))
                        for v in edits.values()) or bool(inserts or drops)
-        state['docx_pending'] = {}
-        state['docx_inserts'] = []
-        state['docx_drops'] = []
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         state['docx_doc'] = _docx.read_document(path)
         state['file_content'] = state['docx_doc'].text
         saved = f'{count} paragraph{"" if count == 1 else "s"} saved'
@@ -12169,14 +12145,14 @@ def create_tab(ctx):
         # selection change -- a stray click must not discard someone's work.
         state['sheet_view'] = {}
         state['text_edit'] = {}
-        # Word: unsaved block edits are deliberately not kept across a
-        # selection change. They address paragraphs of the document that was
-        # open, and replaying them into another one would write into whatever
-        # paragraph happens to carry that index.
+        # Word: unsaved edits (blocks, Enter, Backspace) are deliberately not
+        # kept across a selection change. They address paragraphs of the
+        # document that was open; replayed into another one they would write
+        # into (or drop) whatever paragraph happens to carry that index.
         state['docx_doc'] = None
         state['docx_path'] = ''
         state['docx_edit'] = {}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         state['docx_hits'] = []
         state['sheet_hits'] = []
         state['search_kind'] = 'text'
