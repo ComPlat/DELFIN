@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .types import (
     R_KCAL, GibbsProfileError, Kind, Pathway, Profile, Selectivity, Span,
+    ends_on_a_closing_repeat,
 )
 
 #: A dG difference below this (kcal/mol) is not a difference: two saddles of a
@@ -124,8 +125,9 @@ def energetic_span(profile: Profile, pathway) -> Span:
             f"the span is a rise from an intermediate to a saddle")
 
     close = bool(profile.route.close_cycle)
-    dg_r = _reaction_free_energy(_one_turnover(computed, close), profile,
-                                 chosen)
+    dg_r = _reaction_free_energy(
+        _one_turnover(states_on, computed, close, profile.route.reference),
+        profile, chosen)
 
     best: Optional[Tuple[float, str, str]] = None
     for index, (saddle_name, saddle_dg) in enumerate(saddles):
@@ -192,22 +194,29 @@ def _is_uncomputed(profile: Profile, pathway: Pathway, name: str) -> bool:
     return False
 
 
-def _one_turnover(computed: Sequence[Tuple[str, float, Kind]], close: bool
-                  ) -> Sequence[Tuple[str, float, Kind]]:
+def _one_turnover(states_on: Sequence[Tuple[str, Optional[float], Kind]],
+                  computed: Sequence[Tuple[str, float, Kind]], close: bool,
+                  reference: str) -> Sequence[Tuple[str, float, Kind]]:
     """*computed* without the closing state of a closed cycle.
 
     ``build_profile`` already ends a closed pathway on its catalyst + product
-    state; a pathway that still repeats its first state at the end (a profile
-    built by hand, or read from an export made before 27.12.2026) is cut
-    here. That repeated state is the start of the *next* turnover:
-    its free energy is ``G(first) + dg_r``, not the stored point of the first
-    state, which is the same name and therefore reads 0. Measuring ``dg_r``
-    to it gave 0 for every closed cycle, and the wrap-around term of the span
-    (Kozuch & Shaik) dropped out. One turnover runs from the first state to
-    the last state before the closing one -- the catalyst + product state --
-    and that is where ``dg_r`` is read.
+    state; a pathway that still repeats the reference after that minimum (a
+    profile built by hand, or read from an export made before 27.12.2026) is
+    cut here. That repeated state is the start of the *next* turnover: its
+    free energy is ``G(first) + dg_r``, not the stored point of the
+    reference, which is the same name and therefore reads 0. Measuring
+    ``dg_r`` to it gave 0 for every closed cycle, and the wrap-around term of
+    the span (Kozuch & Shaik) dropped out.
+
+    The rule is :func:`~.types.ends_on_a_closing_repeat` on the whole line
+    (*states_on*, humps included): a reference right after a saddle is the
+    catalyst + product state at ``dg_r = 0`` and stays.
     """
-    if close and len(computed) > 1 and computed[-1][0] == computed[0][0]:
+    names = [name for name, _dg, _kind in states_on]
+    kinds = {name: kind for name, _dg, kind in states_on}
+    if close and ends_on_a_closing_repeat(
+            names, lambda name: kinds.get(name, Kind.MINIMUM), reference) \
+            and computed and computed[-1][0] == reference:
         return computed[:-1]
     return computed
 
@@ -364,6 +373,20 @@ def analyse(profile: Profile) -> Profile:
                 f"pathway {pathway.label!r}: {', '.join(humps)} was never "
                 f"computed; no span is drawn through it and any span quoted "
                 f"for this line is a lower bound")
+        if profile.route.close_cycle and computed \
+                and computed[-1].kind is Kind.TS:
+            # A closed cycle needs its catalyst + product state: dg_r is read
+            # there. Without one after the last saddle it falls back to the
+            # last minimum, which is an intermediate, not the product.
+            minima = [point.state for point in computed
+                      if point.kind is not Kind.TS
+                      and point.dg_kcal is not None]
+            warnings.append(
+                f"pathway {pathway.label!r}: the closed cycle ends on the "
+                f"saddle {computed[-1].state}, with no catalyst + product "
+                f"state after it; dg_r is read from "
+                f"{minima[-1] if minima else 'no minimum'} -- add the product "
+                f"state, or the reference if the cycle is thermoneutral")
         try:
             spans.append(energetic_span(profile, pathway))
         except GibbsProfileError as exc:

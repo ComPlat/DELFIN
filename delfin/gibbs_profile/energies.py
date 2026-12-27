@@ -41,7 +41,8 @@ from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 from .types import (
     HARTREE_TO_KCAL, KCAL_TO_KJ, SMALL_IMAG_CM, STANDARD_STATES,
     GibbsProfileError, Kind, Pathway, Profile, ProfilePoint, Route,
-    SpeciesRecord, concentration_shift_kcal, standard_state_shift_kcal,
+    SpeciesRecord, concentration_shift_kcal, ends_on_a_closing_repeat,
+    standard_state_shift_kcal,
 )
 
 #: The route's ``energy`` values and what each one reads a fragment's G from.
@@ -500,16 +501,23 @@ def _close_cycles(route: Route) -> Route:
     one point, so a repeated reference can only be drawn and read at 0 -- a
     step uphill by ``|dg_r|`` that no reaction makes. The line therefore ends
     on the catalyst + product state, which already sits at ``dg_r``, and a
-    reference written again at the end of a pathway is dropped here
-    (decided 27.12.2026). ``analysis`` closes the cycle itself: the
-    wrap-around term of the span carries ``dg_r``.
+    reference written again at the end of a pathway after that minimum is
+    dropped here (decided 27.12.2026). A reference right after a saddle is
+    kept: it is the catalyst + product state itself, at ``dg_r = 0``. The
+    rule is :func:`~.types.ends_on_a_closing_repeat`, shared with
+    ``analysis``. ``analysis`` closes the cycle itself: the wrap-around term
+    of the span carries ``dg_r``.
     """
     reference = route.reference
+    kinds = {state.name: state.kind for state in route.states}
+
+    def kind_of(name: str) -> Kind:
+        return kinds.get(name, Kind.MINIMUM)
+
     closed: list[Pathway] = []
     for pathway in route.pathways:
         states = tuple(pathway.states)
-        if len(states) > 1 and states[-1] == reference \
-                and reference in states[:-1]:
+        if ends_on_a_closing_repeat(states, kind_of, reference):
             states = states[:-1]
         closed.append(Pathway(label=pathway.label, states=states))
     return replace(route, pathways=tuple(closed))
