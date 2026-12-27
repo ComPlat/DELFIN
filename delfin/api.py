@@ -5025,7 +5025,7 @@ def run_calc_option(
                 f"For {opt}: select the file in the calc browser, set "
                 f"the (Options) dropdown to '{opt}', then click the "
                 f"action button. From the agent: ACTION: /calc select "
-                f"<file>; ACTION: /calc options {opt}."
+                f"<file>; ACTION: /ui calc-options value {opt}."
             ),
         }
     return {

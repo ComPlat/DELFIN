@@ -215,3 +215,25 @@ def test_two_plots_in_the_same_second_get_different_png_paths(tmp_path, monkeypa
     assert first["error"] == "" and second["error"] == ""
     assert first["path"] != second["path"], (first["path"], second["path"])
     assert Path(first["path"]).exists() and Path(second["path"]).exists()
+
+
+# ---------------------------------------------------------------------------
+# F6 — the ui_only hint names a command the dashboard implements
+# ---------------------------------------------------------------------------
+
+def test_run_calc_option_hint_names_the_real_dashboard_route(tmp_path):
+    """The hint told the agent to emit 'ACTION: /calc options <opt>', a
+    command the dashboard does not implement (only /calc select/open/ls/
+    read/tail/info/tree/search exist; the options dropdown is driven by
+    /ui calc-options value ...). The agent followed the hint and got
+    'Unknown command'."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "run.inp").write_text("! PBE0 def2-SVP Opt\n", encoding="utf-8")
+    data = json.loads(ops_server.tool_run_calc_option(
+        str(folder), "Print Mode", target_file="run.inp",
+    ))
+    assert data["ui_only"] is True, data
+    hint = data["hint"]
+    assert "/calc options" not in hint, hint
+    assert "/ui calc-options value" in hint, hint
