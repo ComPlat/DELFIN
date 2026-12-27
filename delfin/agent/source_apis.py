@@ -443,7 +443,10 @@ def _pubchem_lookup(route: str, value: str) -> dict:
     path = urllib.parse.quote(value, safe="")
     url = (f"https://{_PUBCHEM_HOST}/rest/pug/compound/{route}/{path}"
            f"/property/{_PUBCHEM_PROPS}/JSON")
-    key = "pubchem:" + route + ":" + value.lower()
+    # A SMILES is case-sensitive (c aromatic, C aliphatic), so it keys on
+    # its exact spelling; names and InChIKeys are case-insensitive.
+    ident = value if route == "smiles" else value.lower()
+    key = "pubchem:" + route + ":" + ident
     hit = _cached(key)
     if hit is not None:
         return dict(hit)
