@@ -247,9 +247,18 @@ def live_cap(cfg: dict | None = None) -> int:
     cfg = cfg if cfg is not None else wave.settings()
     hard = int(cfg.get("max_live") or 0)
     got = target(cfg)
-    if got is None:
-        return hard
-    return min(hard, got) if hard else got
+    if got is not None:
+        hard = min(hard, got) if hard else got
+    # The host's headroom (``host_headroom``), when that block is on: one
+    # more limit, the smallest wins. 0 here would read "no limit", so an
+    # allowance of 0 is held at 1 -- the start gate (``host_room``) is what
+    # refuses every start while the headroom allows none.
+    from . import host_headroom
+    room = host_headroom.allowance(cfg)
+    if room is not None:
+        room = max(1, room)
+        hard = min(hard, room) if hard else room
+    return hard
 
 
 # -- the members' own records ---------------------------------------------------------
@@ -855,10 +864,45 @@ def view(cfg: dict | None = None) -> dict:
             "last": st.get("last") or (rows[-1] if rows else {})}
 
 
+def tick_step(lim: dict, members: list[dict], outside: str, host_readings,
+              now, index=None) -> dict:
+    """Decide how many members may be live, from what they measured.
+
+    Called once per guard tick, after the envelope: the decision's only
+    inputs are the members' own turn records, the host the guard just read,
+    and the limits the person set. It never overrides the guard -- while the
+    host is outside the envelope the size is held, and a stop (the flag,
+    checked by the guard) returns before this is reached. Off by default;
+    with ``agent.swarm.autoscale`` unset this is one dict and no work.
+    ``host_readings`` and ``now`` are the guard's own seams (callables), read
+    here inside the ``try``. ``index`` is the tick's once-only member-join
+    reader, shared with the per-model decision; a join it cannot read raises
+    inside the ``try`` here, so this decision answers ``error`` like any
+    other failure.
+    """
+    try:
+        return step(lim, outside=outside, live=members, host=host_readings(),
+                    now=now(), index=index)
+    except Exception as exc:      # a size must never stop the tick's real work
+        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def view_safe() -> dict:
+    """Why the swarm is the size it is, for ``wave status``: the last decision,
+    and how many there have been. ``{"enabled": False}`` while
+    ``agent.swarm.autoscale`` is unset, which is the shipped state and the only
+    thing a person saw before this. Never raises: a size view must never break
+    status."""
+    try:
+        return view()
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
            "member_index", "member_key", "member_of", "member_records",
            "resolve_index", "settings_block", "shared_index",
-           "step", "target", "view"]
+           "step", "target", "tick_step", "view", "view_safe"]
 
 
 def own_cap_full(provider: str, model: str, cfg: dict, live: list[dict]) -> bool:
