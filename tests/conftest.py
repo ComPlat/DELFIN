@@ -15,6 +15,14 @@ from pathlib import Path
 
 import pytest
 
+# The shipped swarm slice is the live one: ``systemctl --user stop`` on it ends
+# every member running on the host. Set before any test module is imported
+# (collection included) and inherited by every child a test starts, so
+# ``swarm.guard_install._systemctl`` refuses a stop, kill or restart of any
+# unit that is not a test's own (``delfin-test-*``). Measured 2026-12-27: the
+# live slice was stopped five times by suite runs.
+os.environ["DELFIN_UNDER_TEST_SUITE"] = "1"
+
 # The suite runs every test in one process, and a process maps one C++
 # runtime: the first library that needs it decides for all later ones.
 # Test files import PyMuPDF directly (importorskip), past the product's
@@ -1603,6 +1611,25 @@ def _the_test_run_is_nobody_s_unattended_run(monkeypatch):
     for var in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL",
                 "DELFIN_REMOTE_CLIENT"):
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_names_the_live_swarm_slice(monkeypatch):
+    """Every test's swarm settings name a slice of its own.
+
+    ``wave._DEFAULTS["slice"]`` is the live swarm's slice, and a test that
+    builds its settings from the defaults (``dict(wave._DEFAULTS, ...)``) and
+    reaches ``guard.emergency_stop`` ran ``systemctl --user stop`` on it:
+    ``tests/_swarm_misuse.Rig`` drove ``swarm wave emergency-stop`` twice and
+    stopped every running member on the host (2026-12-27). The refusal in
+    ``guard_install._systemctl`` is the second line: it raises on a stop of
+    any non-test unit while the suite runs, child processes included."""
+    try:
+        from delfin.agent.swarm import wave
+    except Exception:
+        return
+    monkeypatch.setitem(wave._DEFAULTS, "slice",
+                        "delfin-test-%d.slice" % os.getpid())
 
 
 @pytest.fixture(autouse=True)
