@@ -7,6 +7,8 @@ from pathlib import Path
 
 from ..common.banners import build_standard_banner
 from ..utils import (
+    level_of_theory_from_inp,
+    relativity_basis_note,
     search_transition_metals,
     select_rel_and_aux,
     get_git_commit_info,
@@ -104,6 +106,32 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
         except Exception:
             metals = []
     rel_token, aux_jk_token, _use_rel = select_rel_and_aux(metals, config)
+    # A finished run is reported with the level of theory its input states
+    # (initial.inp), not re-derived with today's policy: an old
+    # relativity=none run has ZORA bases in its input, a new one def2 + ECP.
+    # Only a part that differs is taken over, so a run written by this
+    # policy reports exactly as before.
+    ran_differs = False
+    try:
+        inp_path = output_dir / "initial.inp"
+        ran = (level_of_theory_from_inp(inp_path.read_text(encoding="utf-8", errors="replace"),
+                                        metals) if inp_path.is_file() else None)
+    except OSError:
+        ran = None
+    # Only an input that names its basis (level_of_theory_from_inp gives
+    # "" for a 3c composite, 6-31G* or a solvation keyword) is taken over,
+    # Hamiltonian included; a part it does not state keeps the derived value.
+    if ran is not None and ran["main"]:
+        def _differs(stated, derived):
+            return bool(stated) and str(stated).lower() != str(derived or "").lower()
+        if _differs(ran["main"], main_basisset):
+            main_basisset, ran_differs = ran["main"], True
+        if _differs(ran["metal"], metal_basisset):
+            metal_basisset, ran_differs = ran["metal"], True
+        if _differs(ran["aux"], aux_jk_token):
+            aux_jk_token, ran_differs = ran["aux"], True
+        if str(ran["rel_token"]).upper() != str(rel_token or "").upper():
+            rel_token, ran_differs = ran["rel_token"], True
 
     # solvent helper (argument OR config fallback)
     def _solv_name():
@@ -378,6 +406,12 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
 
         if metals_line:
             output_parts.append(metals_line)
+
+        # Why a heavy-metal run with relativity=none has the bases it has
+        # (def2 + def2-ECP, utils.relativity_basis_note); None otherwise.
+        relativity_note = None if ran_differs else relativity_basis_note(metals, config)
+        if relativity_note:
+            output_parts.append(f"Note: {relativity_note}")
 
         if method_esd_block:
             output_parts.append("")
