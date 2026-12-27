@@ -104,3 +104,40 @@ def test_staged_scan_finds_a_key_header_in_a_staged_binary(tmp_path, monkeypatch
     rc, out = _cli(["--staged"])
     assert rc == 1, out
     assert "private_key" in out
+
+
+# F5: a key-material file name is reported even when its bytes are binary.
+def test_tree_scan_reports_a_binary_p12_key_file(tmp_path):
+    """run_tree took a binary branch that called only scan_binary and never
+    check_path, so certs/cert.p12 (a name _SECRET_PATH_RE lists) was silent."""
+    _plant(tmp_path, "certs/cert.p12", "")
+    (tmp_path / "certs" / "cert.p12").write_bytes(
+        b"\x30\x82\x01\x00" + b"binary key material " * 4)
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "certs/cert.p12" in out
+    assert "secret_path" in out
+
+
+def test_tracked_scan_reports_a_binary_p12_key_file(tmp_path, monkeypatch):
+    """run_all has the same binary branch and must report the name too."""
+    _git_repo(tmp_path)
+    _plant(tmp_path, "certs/cert.p12", "")
+    (tmp_path / "certs" / "cert.p12").write_bytes(
+        b"\x30\x82\x01\x00" + b"binary key material " * 4)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "certs/cert.p12"],
+                   check=True)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli([])
+    assert rc == 1, out
+    assert "certs/cert.p12" in out
+    assert "secret_path" in out
+
+
+def test_a_plain_png_stays_clean_control(tmp_path):
+    """Control: an ordinary binary without a key name or header is clean."""
+    _plant(tmp_path, "images/logo.png", "")
+    (tmp_path / "images" / "logo.png").write_bytes(
+        bytes([0x89]) + b"PNG\r\n\x1a\n" + b"\x00\x01\x02")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
