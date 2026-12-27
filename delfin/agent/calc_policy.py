@@ -1323,7 +1323,8 @@ def check_delfin_control(text: str, base_dir: Path,
         converts = len([l for l in geometry_text.splitlines()
                         if l.strip()]) == 1 and len(
                             geometry_text.split()) == 1
-        errors = validate_control_text(text, converts_smiles=converts)
+        errors = validate_control_text(text, converts_smiles=converts,
+                                       geometry_text=geometry_text)
     else:
         errors = validate_control_text(text)
     if errors:

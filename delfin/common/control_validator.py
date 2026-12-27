@@ -2720,6 +2720,16 @@ def _is_placeholder_literal(value: Any, literal: str) -> bool:
     return str(value or "").strip() == literal
 
 
+#: What every multiplicity_oxN / multiplicity_redN help says about who reads it.
+_REDOX_MULTIPLICITY_HELP = (
+    "Ignored with method=OCCUPIER: OCCUPIER picks multiplicity and broken symmetry "
+    "per charge itself from its sequence. Needed only for method=manually; "
+    "empty = parity-correct default (the run's starting multiplicity when its parity "
+    "fits this charge, otherwise 1 or 2). A set value that does not fit the "
+    "electron count of this charge is refused with the allowed neighbours M-1 / M+1, "
+    "never changed.")
+
+
 CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("NAME", _as_str, default="",
              help="Project name, used in file names and reports. Optional."),
@@ -3012,44 +3022,44 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
              help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
+             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
     FieldSpec("BrokenSym_0", _as_str, default="",
              help="MANUALLY mode: broken-symmetry orbital pairing for the neutral state, e.g. 1,1 means occupy alpha orbital 1 and beta orbital 1 in exchange. Empty = plain multiplicity calculation without BS.",
              allowed="comma-separated orbital indices like 1,1 or 2,1 (empty = no BS)"),
     FieldSpec("multiplicity_ox1", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +1 redox state; further oxidation steps follow as multiplicity_ox2, multiplicity_ox3.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +1 redox state (charge + 1); further oxidation steps follow as multiplicity_ox2, multiplicity_ox3. " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_ox1", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +1 state, same format as BrokenSym_0; further steps ox2, ox3.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_ox2", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +2 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +2 redox state (charge + 2). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_ox2", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +2 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_ox3", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +3 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +3 redox state (charge + 3). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_ox3", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +3 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red1", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -1 redox state; further reduction steps as multiplicity_red2, multiplicity_red3.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -1 redox state (charge - 1); further reduction steps as multiplicity_red2, multiplicity_red3. " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_red1", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -1 state, same format as BrokenSym_0; further steps red2, red3.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red2", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -2 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -2 redox state (charge - 2). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_red2", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -2 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red3", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -3 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -3 redox state (charge - 3). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (empty = parity-correct default)"),
     FieldSpec("BrokenSym_red3", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -3 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
@@ -3791,6 +3801,21 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
                     _validate_sequence_list(block["even_seq"], f"sequence block #{block_idx} even_seq")
                 if "odd_seq" in block:
                     _validate_sequence_list(block["odd_seq"], f"sequence block #{block_idx} odd_seq")
+
+    # Cross-field: a BrokenSym_* pair set for a redox state against the
+    # multiplicity set for it, by the rules occupier_sequence_problems applies
+    # to the OCCUPIER sequences (delfin.common.spin_parity). No electron count
+    # is needed for these; the multiplicities against the electron count are
+    # checked where the structure is known (config.validate_control_text with
+    # the Submit geometry or the CONTROL's SMILES, and cli.py at the run start).
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
+    bs_errors, bs_warnings = redox_broken_sym_findings(validated)
+    errors.extend(bs_errors)
+    for note in bs_warnings:
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
 
     # Also report dispersion/functional compatibility if both fields parse.
     disp_raw = config.get("disp_corr", "")

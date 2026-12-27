@@ -211,17 +211,20 @@ def hints_for_the_check_line(control_text: str) -> list:
 
 
 def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
-                     field_text: str, step2_method: str):
+                     field_text: str, step2_method: str, geometry_text=None):
     """What the line under the CONTROL says about *control_text*, the text
     SUBMIT sends: (errors, notes). Errors are the validator's and the
     entry's (submit_form.entry_problems); notes the tool SUBMIT installs
     first, VALIDATE's hints, why step ② and the builder line differ, and the
-    builder SUBMIT writes into an open line of *field_text*."""
+    builder SUBMIT writes into an open line of *field_text*. *geometry_text*
+    is the structure in the input box (None for a batch): the validator
+    checks the multiplicities set against its electrons."""
     from delfin.config import validate_control_text
 
     from . import submit_plan as _submit_plan
     from . import tool_install as _tool_install
-    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles,
+                                    geometry_text=geometry_text)
               + _submit_form.entry_problems(calculation, control_text))
     notes = [_tool_install.missing_note(control_text, input_is_smiles=input_is_smiles),
              *hints_for_the_check_line(control_text),
@@ -233,7 +236,7 @@ def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
 
 
 def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True,
-                      calculation: str = ""):
+                      calculation: str = "", geometry_text=None):
     """VALIDATE's report on *control_text*: its lines, and whether nothing blocks.
 
     Errors -- the validator's and what keeps the text from running as
@@ -241,11 +244,13 @@ def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = Tru
     (_hints_by_title) and the tools SUBMIT installs first -- the same rule
     it installs by -- do not. The one
     report: SUBMIT prints it, the agent's /control validate shows it.
+    *geometry_text* as in check_line_parts.
     """
     from delfin.config import validate_control_text
 
     from . import tool_install as _tool_install
-    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles,
+                                    geometry_text=geometry_text)
               + _submit_form.entry_problems(calculation, control_text))
     lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
              else ["CONTROL.txt looks valid."] if ok_line else [])

@@ -700,7 +700,8 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
     return merged
 
 
-def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None) -> List[str]:
+def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None,
+                          geometry_text: Optional[str] = None) -> List[str]:
     """Validate CONTROL.txt content and return a list of errors (empty if valid).
 
     Collects ALL validation errors instead of stopping at the first one.
@@ -711,6 +712,11 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     no file to look at here, so a caller that knows — the Submit tab knows what
     is in its input box — should say; otherwise only the CONTROL file's own
     SMILES key can answer.
+
+    `geometry_text` is the structure the run starts from (coordinate lines or
+    a SMILES), when the caller has it: with it, or with the CONTROL's SMILES,
+    a set multiplicity_0/oxN/redN that does not fit its state's electron
+    count is an error naming the allowed neighbours.
     """
     all_errors: List[str] = []
 
@@ -778,7 +784,44 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
         if err not in all_errors:
             all_errors.append(err)
 
+    # The multiplicities set for the redox states must fit their electron
+    # counts. Known here only from the structure: the geometry the caller
+    # hands over (the Submit tab's input), else the CONTROL's SMILES. Without
+    # either the run checks at its start, where DELFIN counts the electrons
+    # itself (cli.py, after calculate_total_electrons_txt).
+    from delfin.common.spin_parity import redox_parity_errors
+
+    if "charge" not in placeholder_keys:
+        for err in redox_parity_errors(
+                config, _neutral_electrons_of_structure(config, geometry_text)):
+            if err not in all_errors:
+                all_errors.append(err)
+
     return all_errors
+
+
+def _neutral_electrons_of_structure(config: Dict[str, Any],
+                                    geometry_text: Optional[str]) -> Optional[int]:
+    """Sum of the atomic numbers (hydrogens included) of the run's structure, None when unknown.
+
+    ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
+    CONTROL's SMILES key; read with the agent's CONTROL policy readers
+    (calc_policy.geometry_text_symbols / electrons_of), the count the Submit
+    check of a DELFIN job already uses.
+    """
+    text = geometry_text if geometry_text and str(geometry_text).strip() else None
+    if text is None:
+        smiles = str(config.get("SMILES") or "").strip()
+        if not smiles or _is_placeholder_value(smiles):
+            return None
+        text = smiles
+    try:
+        from delfin.agent.calc_policy import electrons_of, geometry_text_symbols
+
+        symbols = geometry_text_symbols(str(text))
+        return electrons_of(symbols) if symbols else None
+    except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
+        return None
 
 
 def _esd_parse_transitions(val: Any) -> List[str]:
@@ -797,8 +840,12 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
     electron count, and site A carries the larger number.  An older sequence
     profile had BrokenSym 3,2 and 5,2 in the even sequence and 4,2 and 6,2 in
     the odd one: 146 archived OCCUPIER runs stopped on "multiplicity (4) is
-    even and number of electrons (242) is even -> impossible".
+    even and number of electrons (242) is even -> impossible".  The rules
+    are delfin.common.spin_parity's, which the manual BrokenSym_* keys
+    are checked with too.
     """
+    from delfin.common.spin_parity import broken_symmetry_misfits
+
     sources = []
     for block in config.get("_occupier_sequence_blocks") or []:
         if isinstance(block, dict):
@@ -831,17 +878,18 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
             except ValueError:
                 problems.append(f"{where}: BS {bs!r} is not two numbers NA,NB")
                 continue
-            if ((na + nb) % 2 == 0) != (parity == "even"):
+            misfits = broken_symmetry_misfits(na, nb, m, parity)
+            if "parity" in misfits:
                 problems.append(
                     f"{where}: BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
                     f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
                 )
-            elif abs(na - nb) + 1 != m:
+            elif "multiplicity" in misfits:
                 problems.append(
                     f"{where}: BrokenSym {na},{nb} is a multiplicity-{abs(na - nb) + 1} state, "
                     f"listed as m={m}"
                 )
-            if na < nb:
+            if "order" in misfits:
                 problems.append(f"{where}: BrokenSym {na},{nb} -- ORCA wants site A to carry the larger number")
     return list(dict.fromkeys(problems))
 

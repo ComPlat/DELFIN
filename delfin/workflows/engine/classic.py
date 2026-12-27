@@ -2095,6 +2095,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
     base_charge = _parse_int(config.get('charge'))
     base_multiplicity = _parse_int(kwargs.get('ground_multiplicity'), fallback=1)
     esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
+    _warn_classic_lowest_spin(config, metals)
 
     initial_job_id: Optional[str] = None
 
@@ -2557,7 +2558,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
         def make_work(idx: int, bs_key: str, mult_key: str) -> Callable[[int], None]:
             def _work(cores: int) -> None:
                 charge = base_charge + idx
-                multiplicity = _parse_int(config.get(mult_key), fallback=1)
+                multiplicity = _manual_redox_multiplicity(
+                    config, mult_key, charge, total_electrons_txt, f"ox_step_{idx}")
                 broken_sym = _extract_manual_broken_sym(config.get(bs_key, ""))
 
                 read_xyz_and_create_input3(
@@ -2655,7 +2657,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
         def make_work(idx: int, bs_key: str, mult_key: str) -> Callable[[int], None]:
             def _work(cores: int) -> None:
                 charge = base_charge - idx
-                multiplicity = _parse_int(config.get(mult_key), fallback=1)
+                multiplicity = _manual_redox_multiplicity(
+                    config, mult_key, charge, total_electrons_txt, f"red_step_{idx}")
                 broken_sym = _extract_manual_broken_sym(config.get(bs_key, ""))
 
                 read_xyz_and_create_input3(
@@ -2744,6 +2747,74 @@ def _parse_int(value: Any, fallback: int = 0) -> int:
         return int(str(value).strip())
     except Exception:  # noqa: BLE001
         return fallback
+
+
+#: Config entry in which cli.py lists the multiplicity slots the CONTROL left
+#: empty and it filled with the run's starting multiplicity.
+DERIVED_MULTIPLICITY_KEYS = "_multiplicity_derived_keys"
+
+
+def _manual_redox_multiplicity(config: Dict[str, Any], mult_key: str, charge: int,
+                               neutral_electrons: Any, label: str) -> int:
+    """The multiplicity a method=manually redox job runs with.
+
+    A value the CONTROL sets runs as set; one the electron count of
+    ``charge`` cannot have stops the job before ORCA with the validator's
+    message (cli.py refuses it at the run start already). An empty slot,
+    which cli.py fills with the run's starting multiplicity, keeps that
+    value when its parity fits this charge, as before; otherwise it takes
+    the parity-correct default (1 for an even, 2 for an odd electron count,
+    delfin.common.spin_parity) instead of a multiplicity ORCA refuses. So
+    every input that ran before is written unchanged, and only the case
+    that stopped on the parity runs now.
+    """
+    from delfin.common.spin_parity import (multiplicity_fits_electrons,
+                                           multiplicity_parity_error,
+                                           parity_default_multiplicity)
+
+    raw = config.get(mult_key)
+    value = None if raw is None or str(raw).strip() == "" else _parse_int(raw, fallback=None)
+    neutral = _parse_int(neutral_electrons, fallback=0)
+    if neutral <= 0:
+        return value if value is not None else 1
+    electrons = neutral - charge
+    derived = mult_key in (config.get(DERIVED_MULTIPLICITY_KEYS) or ())
+    if value is not None and not derived:
+        if multiplicity_fits_electrons(value, electrons):
+            return value
+        raise RuntimeError(multiplicity_parity_error(mult_key, value, charge, electrons))
+    if value is not None and multiplicity_fits_electrons(value, electrons):
+        return value
+    default = parity_default_multiplicity(electrons)
+    inherited = (f" and the starting multiplicity {value} does not fit"
+                 if value is not None else "")
+    logger.info(
+        "[manually] %s is empty%s: %s (charge %+d, %d electrons) runs with the "
+        "parity-correct default multiplicity %d, the lowest spin its parity allows. "
+        "For a transition-metal centre of unknown spin, method=OCCUPIER searches "
+        "the spin state.", mult_key, inherited, label, charge, electrons, default)
+    return default
+
+
+def _warn_classic_lowest_spin(config: Dict[str, Any], metals: Any) -> None:
+    """Say once per classic run that its redox states are lowest-spin, when that matters.
+
+    Only with transition metals in the structure and an oxidation or
+    reduction step switched on. Nothing changes in what classic computes.
+    """
+    found = [str(m) for m in (metals or []) if str(m).strip()]
+    steps = [config.get('oxidation_steps'), config.get('reduction_steps')]
+    if not found or not any(_step_enabled(raw, step) for raw in steps for step in (1, 2, 3)):
+        return
+    logger.warning(
+        "[classic] method=classic computes every oxidised and reduced state in the "
+        "lowest spin state its electron parity allows (multiplicity 1 or 2). With "
+        "transition metals (%s) that is often not the ground state: a low-spin "
+        "Co(III) d6 complex reduced to Co(II) is usually a high-spin d7 quartet, a "
+        "high-spin Fe(III) d5 a sextet. Classic also cannot tell whether the "
+        "electron leaves or enters the metal or a redox-active ligand. Use "
+        "method=OCCUPIER to search the spin state of each charge.",
+        ", ".join(dict.fromkeys(found)))
 
 
 def _normalize_tokens(raw: Any) -> Set[str]:

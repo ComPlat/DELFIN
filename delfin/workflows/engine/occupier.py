@@ -21,6 +21,7 @@ from delfin.occupier_sequences import resolve_sequences_for_delta
 from delfin.imag import run_IMAG
 from delfin.orca import run_orca_with_intelligent_recovery
 from delfin.common.paths import pushd
+from delfin.common.spin_parity import parity_default_multiplicity
 from delfin.occupier_flat_extraction import _cwd_lock
 from delfin.xyz_io import read_xyz_and_create_input3
 from delfin.workflows.engine.classic import (
@@ -564,7 +565,7 @@ def build_occupier_jobs(
     def _parity_aligned_default(delta: int) -> int:
         if neutral_electrons is not None:
             actual = neutral_electrons - (base_charge + delta)
-            return 1 if (actual % 2 == 0) else 2
+            return parity_default_multiplicity(actual)
         if multiplicity_guess is not None:
             base_even = (multiplicity_guess % 2 == 1)
             stage_even = base_even if (delta % 2 == 0) else not base_even

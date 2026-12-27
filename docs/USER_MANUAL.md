@@ -585,14 +585,16 @@ or `ESD_PHOSP_NROOTS`.
 
 | Key | Description |
 |-----|-------------|
-| `multiplicity_0` | Multiplicity for initial state |
+| `multiplicity_0` | Multiplicity of the state at `charge`; empty lets the starting multiplicity stand (`multiplicity_global_opt`, else the parity of the electron count). With `method=OCCUPIER` the initial OCCUPIER run picks it itself |
 | `BrokenSym_0` | Broken symmetry specification for initial state; not applied by `method=manually`, whose initial job runs without one (OCCUPIER and `--imag` read it) |
-| `multiplicity_ox1` / `BrokenSym_ox1` | First oxidation step |
-| `multiplicity_ox2` / `BrokenSym_ox2` | Second oxidation step |
-| `multiplicity_ox3` / `BrokenSym_ox3` | Third oxidation step |
-| `multiplicity_red1` / `BrokenSym_red1` | First reduction step |
-| `multiplicity_red2` / `BrokenSym_red2` | Second reduction step |
-| `multiplicity_red3` / `BrokenSym_red3` | Third reduction step |
+| `multiplicity_ox1` / `BrokenSym_ox1` | First oxidation step (charge + 1) |
+| `multiplicity_ox2` / `BrokenSym_ox2` | Second oxidation step (charge + 2) |
+| `multiplicity_ox3` / `BrokenSym_ox3` | Third oxidation step (charge + 3) |
+| `multiplicity_red1` / `BrokenSym_red1` | First reduction step (charge - 1) |
+| `multiplicity_red2` / `BrokenSym_red2` | Second reduction step (charge - 2) |
+| `multiplicity_red3` / `BrokenSym_red3` | Third reduction step (charge - 3) |
+
+The `multiplicity_ox*` / `multiplicity_red*` keys are ignored with `method=OCCUPIER`: OCCUPIER picks multiplicity and broken symmetry per charge itself from its sequence. They are needed only for `method=manually`; empty = parity-correct default (the run's starting multiplicity when its parity fits that charge, otherwise 1 or 2, logged as an INFO line). A set multiplicity must fit the electron count of its charge (N_q = N_0 - q electrons; M odd exactly when N_q is even): otherwise validation refuses it and names the allowed neighbours M-1 / M+1, it is never changed. A set `BrokenSym_*` pair NA,NB must have the parity of the multiplicity set with it; a pair that is a state of another multiplicity than |NA-NB|+1, or with NA < NB, is a warning. With `method=classic` the oxidised and reduced states run in the lowest spin state their parity allows; with transition metals present a warning says so once per run.
 
 ### Level of Theory
 

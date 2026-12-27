@@ -2226,7 +2226,18 @@ def main(argv: list[str] | None = None) -> int:
     
         total_electrons = total_electrons_txt - charge
         is_even = (total_electrons % 2 == 0)
-    
+
+        # A multiplicity the CONTROL sets for a redox state must fit that
+        # state's electron count. Validation without a structure (a CONTROL
+        # text alone) cannot count the electrons; DELFIN does here, so the
+        # run stops before any job, with the message the Submit check gives.
+        from delfin.common.spin_parity import redox_parity_errors
+        parity_errors = redox_parity_errors(config, total_electrons_txt)
+        if parity_errors:
+            for problem in parity_errors:
+                logger.error("CONTROL.txt: %s", problem)
+            return _finalize(1)
+
         try:
             cfg_mult_raw = config.get('multiplicity_global_opt') if config is not None else None
             cfg_mult = int(cfg_mult_raw) if cfg_mult_raw not in (None, "") else None
@@ -2257,6 +2268,9 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if config.get(mult_key) in (None, ''):
                 config[mult_key] = multiplicity
+                # method=manually tells these from values the file set
+                # (classic._manual_redox_multiplicity).
+                config.setdefault('_multiplicity_derived_keys', []).append(mult_key)
     
         metals_list = list(metals) if metals else []
     

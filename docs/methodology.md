@@ -72,7 +72,7 @@ DELFIN implements three primary calculation modes:
 #### Manual Method
 - **Purpose**: User-defined calculation sequences
 - **Implementation**: Flexible workflow based on CONTROL.txt specifications
-  - Uses the same parallel orchestrator but honours explicit `multiplicity_ox<n>`/`multiplicity_red<n>` and `BrokenSym_ox<n>`/`BrokenSym_red<n>` entries from `CONTROL.txt`
+  - Uses the same parallel orchestrator but honours explicit `multiplicity_ox<n>`/`multiplicity_red<n>` and `BrokenSym_ox<n>`/`BrokenSym_red<n>` entries from `CONTROL.txt`; an empty multiplicity slot takes the parity-correct default, a set one that does not fit the electron count of its charge is refused
 
 ### Input File Preparation
 
