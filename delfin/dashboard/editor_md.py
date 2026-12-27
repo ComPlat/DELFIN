@@ -527,6 +527,12 @@ class MDPanel:
                     # session goes back to the last step the engine answered.
                     self.failure = oops
                     back_to_the_last_converged_step(run)
+                    # That step can lie inside a frame that was never
+                    # streamed: stream it now, so the picture ends on what
+                    # the box will hold.
+                    path.append([round(float(v), 4)
+                                 for v in run.angstrom().ravel()])
+                    h['stream'](self.run_id, path, follow=True)
                     break
                 if run.hand is not None and not one_piece(self.symbols,
                                                           run.angstrom()):

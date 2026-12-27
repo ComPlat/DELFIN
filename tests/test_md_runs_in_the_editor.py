@@ -444,8 +444,21 @@ def test_the_held_atom_is_drawn_where_the_log_has_it_and_escape_lets_go(editor):
     assert any('setMdHand(' in one and ',false,' in one for one in told)
 
 
+def _shown_last(part):
+    frames = json.loads(part.submit_gfn_frame.value).get('frames') or []
+    return np.array(frames[-1], dtype=float).reshape(-1, 3)
+
+
+def _due(md, offset):
+    """True on an engine call that evaluates a step at *offset* in its frame."""
+    run = md.session
+    return run is not None and md.running() and run.step % 4 == offset
+
+
+@pytest.mark.parametrize('offset', [0, 1, 2, 3])
 @pytest.mark.parametrize('how', ['raises', 'nan'])
-def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
+def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how,
+                                                                    offset):
     """The engine fails 1-2 s into a drag: MD stops, the box and the picture
     hold the last geometry the engine answered for, the status says so in
     one line, nothing non-finite is drawn or kept, and Undo is the start."""
@@ -459,7 +472,7 @@ def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
         engine = make(*args, **kw)
 
         def run(x):
-            if broken['on']:
+            if broken['on'] and _due(md, offset):
                 if how == 'raises':
                     raise RuntimeError('SCC did not converge in 250 cycles')
                 return float('nan'), np.full_like(x, np.nan)
@@ -492,6 +505,10 @@ def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
         return np.linalg.norm(a[:, None] - a[None], axis=-1)
     assert np.abs(distances(kept) - distances(last * 0.52917721067)).max() < 1e-9
     assert np.array_equal(run.x, last)
+    assert np.array_equal(run.v, run.records[-1]['v'])
+    assert run.u == run.records[-1]['U']
+    # The box is the last frame the picture was given, at any offset.
+    assert np.abs(kept - _shown_last(part)).max() < 6e-5
     # 2) One line: failed, stopped, the converged frame kept.
     head = part.mol_status.value.split('<details')[0]
     assert 'MD stopped:' in head and 'last converged frame is kept' in head
@@ -515,7 +532,9 @@ def test_an_engine_failure_mid_drag_keeps_the_last_converged_frame(editor, how):
     assert np.abs(_where(box.value) - kept).max() < 1e-6
 
 
-def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor):
+@pytest.mark.parametrize('offset', [0, 1, 2, 3])
+def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor,
+                                                                offset):
     """An engine call hangs mid-drag: Stop ends MD within 2 s, the box holds
     the last converged frame, the status is one line, nothing else computes
     until the hung call ends, and its answer never lands."""
@@ -530,7 +549,7 @@ def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor):
         engine = make(*args, **kw)
 
         def run(x):
-            if hang['on']:
+            if hang['on'] and _due(md, offset):
                 entered.set()
                 release.wait(30)
                 return engine(x + 0.3)          # a late answer, never used
@@ -564,6 +583,9 @@ def test_stop_ends_md_within_two_seconds_while_the_engine_hangs(editor):
     last = run.records[-1]['x']
     assert np.array_equal(last, answered[-1])
     assert np.abs(distances(kept) - distances(last * 0.52917721067)).max() < 1e-9
+    assert np.array_equal(run.x, last)
+    assert np.array_equal(run.v, run.records[-1]['v'])
+    assert np.abs(kept - _shown_last(part)).max() < 6e-5
     head = part.mol_status.value.split('<details')[0]
     assert 'MD stopped: the calculation did not finish' in head
     assert 'last converged frame is kept' in head
