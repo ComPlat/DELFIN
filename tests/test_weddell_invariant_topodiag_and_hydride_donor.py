@@ -98,6 +98,16 @@ def test_with_the_switch_a_detached_metal_is_still_decoordinated(monkeypatch):
     assert _decoord(rec)
 
 
+@pytest.mark.parametrize("d", [2.8, 3.0, 3.4])
+def test_with_the_switch_an_h_beyond_an_m_h_bond_is_no_donor(monkeypatch, d):
+    # The M-H limit is covalent(M) + covalent(H) + 0.4 A (2.13 A for Fe), not
+    # the heavy-donor limit covalent(M) + 2.2 A (3.62 A for Fe): an H at
+    # 2.8-3.4 A is no bond, so the metal stays detached even with the switch.
+    monkeypatch.setenv("WEDDELL2_HYDRIDE_DONOR", "1")
+    rec = WSA.whole_system_realism(*_octahedron_xv5("Fe", "H", d), top=20)
+    assert _decoord(rec)
+
+
 def test_a_complex_with_heavy_donors_reads_the_same_either_way(monkeypatch):
     syms, P = _octahedron_xv5("Co", "N", 1.95)
     syms = list(syms) + ["H"]
