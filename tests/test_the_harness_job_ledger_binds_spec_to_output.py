@@ -161,6 +161,61 @@ def test_a_refusal_cannot_carry_the_refused_value():
     assert not any(ch.isdigit() for ch in blob)
 
 
+def test_an_unknown_record_kind_is_refused_and_all_kinds_are_named():
+    """The refusal names the five record kinds the ledger defines."""
+    L = _ledger_module()
+    with pytest.raises(L.LedgerError) as exc:
+        L.record_from_dict({"kind": "Alien"})
+    message = str(exc.value)
+    assert "unknown ledger record kind" in message
+    for kind in ("SpecAccepted", "JobStarted", "JobEnded", "Receipt",
+                 "Refusal"):
+        assert kind in message, (kind, message)
+
+
+def test_a_jobended_refuses_outputs_that_are_not_a_mapping():
+    """outputs is a mapping of relative path -> sha256, never a list."""
+    L = _ledger_module()
+    with pytest.raises(L.LedgerError) as exc:
+        L.JobEnded(job_id="job-1", exit_code=0, outputs=["probe.out"])
+    assert "outputs must be a mapping" in str(exc.value)
+
+
+def test_a_receipt_refuses_a_meaning_other_than_evidenced():
+    """The one meaning a number that reaches an answer can carry."""
+    L = _ledger_module()
+    with pytest.raises(L.LedgerError) as exc:
+        L.Receipt(
+            receipt_id="receipt-1", job_id="job-1", artifact="probe.out",
+            artifact_hash=_O, reader="orca_read", quantity="energy",
+            species="H2O", method="PBE0/def2-SVP", value=-76.4, unit="J",
+            meaning="guess")
+    assert "evidenced" in str(exc.value)
+    assert "guess" in str(exc.value)
+
+
+def test_a_refusal_keeps_its_id_fields_as_strings_and_its_lists_as_tuples():
+    """subject_id/artifact_id are strings; reason_codes/check_names are
+    tuples -- the shape its to_dict JSON relies on."""
+    L = _ledger_module()
+    r = L.Refusal(subject_id="receipt-x",
+                  reason_codes=("not_evidenced",),
+                  check_names=("scf_converged",), artifact_id="probe.out")
+    assert r.subject_id == "receipt-x"
+    assert isinstance(r.subject_id, str)
+    assert r.artifact_id == "probe.out"
+    assert isinstance(r.artifact_id, str)
+    assert r.reason_codes == ("not_evidenced",)
+    assert isinstance(r.reason_codes, tuple)
+    assert r.check_names == ("scf_converged",)
+    assert isinstance(r.check_names, tuple)
+    d = r.to_dict()
+    assert d["subject_id"] == "receipt-x"
+    assert d["artifact_id"] == "probe.out"
+    assert d["reason_codes"] == ["not_evidenced"]
+    assert d["check_names"] == ["scf_converged"]
+
+
 def test_the_ledger_survives_a_process_restart(tmp_path):
     """Write in one subprocess, load in another: it is re-read from disk,
     never rebuilt from a transcript."""
