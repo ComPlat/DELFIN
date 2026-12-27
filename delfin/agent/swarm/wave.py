@@ -1430,7 +1430,7 @@ def _refuse_on_a_login_node() -> None:
 
 def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
                     reroute: dict, live: dict, caps: dict, ready,
-                    quota_room) -> dict | None:
+                    quota_room, listed) -> dict | None:
     """``pick``, moved to a sibling with room, or the next task that fits.
 
     Two defects met here (2026-12-05 review, P1). The fallback pick -- the one
@@ -1442,20 +1442,20 @@ def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
     fallback never moved a task at all.
 
     Every task this returns has been through the same two steps: the model to
-    start on is ``room(...)``'s answer, and if that is not the model the task
-    asked for, the task is rewritten to the sibling and the move is recorded in
-    ``reroute`` so the run's log names it. A task with no room on its model or
-    any sibling is skipped, never returned unchanged.
+    start on is ``room(...)``'s answer and passes ``held_by_roster`` (F4: the
+    fallback and the sibling reroute skipped the roster gate), and if not the
+    model asked for, the task is rewritten to the sibling and recorded in
+    ``reroute``. No room or roster on it or any sibling: skipped.
     """
-    from . import capacity
+    from . import capacity, roster as _roster
 
     def fits(t: dict) -> dict | None:
         """``t`` with the model it should start on, or None when it cannot."""
-        want = str(t.get("model") or "")
-        got = capacity.room(want, everyone, cfg,
-                            str(t.get("provider") or "")) if want else ""
-        if want and not got:
-            return None
+        prov, want = str(t.get("provider") or ""), str(t.get("model") or "")
+        got = capacity.room(want, everyone, cfg, prov) if want else ""
+        if want and (not got
+                     or _roster.held_by_roster(prov, got, fetched=listed)):
+            return None                      # no room, or not listed
         if want and got != want:
             reroute[t["id"]] = (want, got)
             return dict(t, model=got)
@@ -1658,7 +1658,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             reroute: dict = {}
             if pick is not None:
                 pick = _pick_with_room(pick, queue, everyone, cfg, reroute,
-                                       live, caps, ready, _quota_room)
+                                       live, caps, ready, _quota_room, listed)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
