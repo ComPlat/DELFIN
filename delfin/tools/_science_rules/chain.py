@@ -188,7 +188,7 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
 
 
 #: The rule ids this module emits. A consumer that must name CHAIN
-#: findings specifically (the submit verdict, delfin/agent/chain_verdict.py)
+#: findings specifically (the submit verdict, delfin/agent/calc_policy.py)
 #: filters on this set — the owner of the rules lists them here so no
 #: consumer keeps a second copy that can drift.
 CHAIN_RULES = frozenset({
