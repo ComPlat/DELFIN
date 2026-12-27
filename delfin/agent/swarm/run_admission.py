@@ -145,9 +145,15 @@ def wait_for_light(env: Mapping[str, str], *, clock: Callable[[], float],
 
 
 def _open_slot(path: Path) -> int | None:
+    """A descriptor on one slot file, created 0600 when missing. The file
+    holds no data: it is only an ``flock`` target, and every run that
+    contends for it runs as the same user, so no other user needs to read
+    it. The read-only fallback opens a slot file that exists in a view the
+    run cannot write; ``flock`` takes an exclusive lock on a read-only
+    descriptor too."""
     for flags in (os.O_RDWR | os.O_CREAT, os.O_RDONLY):
         try:
-            return os.open(path, flags | getattr(os, "O_CLOEXEC", 0), 0o644)
+            return os.open(path, flags | getattr(os, "O_CLOEXEC", 0), 0o600)
         except OSError:
             continue
     return None

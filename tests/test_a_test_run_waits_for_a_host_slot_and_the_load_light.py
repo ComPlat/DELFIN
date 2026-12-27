@@ -128,6 +128,50 @@ def test_a_killed_holder_frees_its_slot(tmp_path):
         proc.stdout.close()
 
 
+def test_a_slot_file_is_created_private_to_its_user(tmp_path):
+    """A slot file holds no data and every contender runs as the same user:
+    it is created 0600 whatever the umask, not readable by other users."""
+    import stat
+    slots = tmp_path / "slots"
+    old = os.umask(0)
+    try:
+        fd = acquire_slot({ENV_DIR: str(slots), ENV_MAX: "2"},
+                          sleep=lambda s: None, say=lambda ln: None)
+    finally:
+        os.umask(old)
+    assert fd is not None
+    os.close(fd)
+    made = sorted(slots.iterdir())
+    assert made
+    for f in made:
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600, f
+
+
+def test_a_read_only_slot_file_still_takes_the_lock(tmp_path):
+    """The O_RDONLY fallback: a 0400 slot file (a view the run cannot
+    write) still yields a descriptor that holds the exclusive lock, and a
+    second taker sees it held."""
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    slot = slots / "slot-000"
+    slot.write_text("")
+    os.chmod(slot, 0o400)
+    if os.access(slot, os.W_OK):
+        pytest.skip("this user can write a 0400 file (root); no read-only view")
+    fd = acquire_slot({ENV_DIR: str(slots), ENV_MAX: "1"},
+                      sleep=lambda s: None, say=lambda ln: None)
+    assert fd is not None
+    try:
+        probe = os.open(slot, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+    finally:
+        os.close(fd)
+
+
 def test_a_green_light_starts_at_once(tmp_path):
     clock = _Clock(time.time())
     env = {ENV_LIGHT: str(_light(tmp_path, "GRUEN"))}
