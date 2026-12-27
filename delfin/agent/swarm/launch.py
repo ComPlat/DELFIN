@@ -266,7 +266,9 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
       patterns (an existing pattern is never dropped),
     - ``write_allow_globs`` is narrowed to the member's owned scope
       INTERSECTED with whatever is already there (never widened); a fresh
-      member gets exactly its owned scope,
+      member gets exactly its owned scope, and an intersection that comes
+      out empty is refused (:class:`PolicyError`), because an empty list
+      means no write scope at all,
     - the permission mode is never written as bypass: the member starts
       in the mode the person named for its package in the spec
       (``permission_mode``, see :func:`member_mode`), else ``default`` --
@@ -278,7 +280,7 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     tighten-only in ``kit_settings._merge``, so reading the file back
     through ``kit_settings.load`` on the worktree yields the same policy).
     """
-    from .policy import deny_patterns_for
+    from .policy import PolicyError, deny_patterns_for
     from .. import kit_settings as _ks
 
     wt = repo_dir / member["worktree"]
@@ -320,6 +322,18 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
         merged_globs = [g for g in scope if g in set(existing_globs)]
     else:
         merged_globs = scope
+    # An EMPTY list is not "nothing may be written": the write gate reads
+    # no globs as no write scope at all (api_client._write_in_scope), i.e.
+    # the whole worktree. An owned scope that shares no glob with what the
+    # worktree already allows (another spelling, or another package) would
+    # have widened the member to everything; it is refused instead.
+    if not merged_globs:
+        raise PolicyError(
+            f"member {member.get('name') or member['worktree']!r}: its owned "
+            f"scope {scope} shares no glob with the write scope its worktree "
+            f"already has {existing_globs}; an empty write scope would allow "
+            f"every path, so the launch is refused (align the spec's owned "
+            f"globs with the worktree, or start the member in a new one)")
 
     # never a bypass mode: valid non-bypass modes pass through, everything
     # else (bypass included) falls back to the safe default.
