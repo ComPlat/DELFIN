@@ -49,13 +49,20 @@ from .campaign import (
     validate_manifest,
 )
 from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
+from .rules import load_pattern_file
 from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
 from .space import (
     MAX_MOLECULES_DEFAULT,
+    MODEL_PREFIX,
+    MODEL_WEIGHTS_KEY,
+    RANDOM_SAMPLE_NAME,
     STRATEGIES,
+    Gate,
+    RuleSetSource,
     build_space,
     get_source,
     get_strategy,
+    ruleset_path,
     source_names,
     space_record,
 )
@@ -115,7 +122,32 @@ def build_parser() -> argparse.ArgumentParser:
                      help="operators this run may draw from (default: every "
                           "registered one that fits the parent budget). "
                           "Names an arity-3 operator such as "
-                          "morphing:ruleset, which the default set skips.")
+                          "morphing:ruleset, which the default set skips. "
+                          "A SPACE SOURCE may be named here too -- "
+                          "ruleset:<path>, fragment:<path>, selfies:mutate, "
+                          "crem:mutate|grow|link, model:command, "
+                          "operator:<name> -- and then breeds inside the "
+                          "scoring loop under this run's budget, cache, "
+                          "niche map and evidence record. The data such a "
+                          "source needs goes in --source-data, and a "
+                          "source given none is refused by name before "
+                          "anything is measured.")
+    # The same flag, the same spelling and the same refusals as the space
+    # verb's: one definition of a library or a database serves both verbs,
+    # and a person who built a space can breed with it by changing the verb.
+    run.add_argument("--source-data", action="append", default=[],
+                     metavar="NAME=PATH", dest="source_data",
+                     help="data one named space source needs, as NAME=PATH "
+                          "(repeatable), e.g. --source-data "
+                          "crem:mutate=fragments.db")
+    run.add_argument("--forbidden-file", default=None, metavar="PATH",
+                     help="pattern file applied to every product of every "
+                          "named space source: a newly formed match blocks "
+                          "the candidate before it costs an oracle call")
+    run.add_argument("--protected-file", default=None, metavar="PATH",
+                     help="pattern file applied to every product of every "
+                          "named space source: a match of the parent's "
+                          "that must survive")
     run.add_argument("--rules", default=None,
                      help="reaction-SMARTS rule file (SMARTS  # name per "
                           "line) registered as operators for this run")
@@ -128,7 +160,14 @@ def build_parser() -> argparse.ArgumentParser:
                      help="descriptor axis the map is gridded on "
                           "(repeatable; default heavy_atoms). Names: "
                           "heavy_atoms, mol_wt, logp, tpsa, "
-                          "molar_refractivity, num_rings, frac_csp3")
+                          "molar_refractivity, num_rings, frac_csp3, "
+                          "conjugated_span, backbone_twist. The last two "
+                          "read the conjugated core rather than the whole "
+                          "molecule, and refuse a candidate with no "
+                          "donor-acceptor backbone (counted as "
+                          "undescribable); backbone_twist embeds 64 "
+                          "conformers per molecule, measured at 1.4-1.7 s "
+                          "for a chromophore")
     run.add_argument("--archive-bins", type=int, default=None,
                      help=f"bin count per archive axis (default "
                           f"{ARCHIVE_BINS_DEFAULT})")
@@ -171,10 +210,38 @@ def build_parser() -> argparse.ArgumentParser:
                        metavar="NAME",
                        help="a space source (repeatable). Available: "
                             + ", ".join(source_names()))
-    space.add_argument("--strategy", default="exhaustive",
-                       choices=sorted(STRATEGIES),
-                       help="which molecules each round expands "
-                            "(default exhaustive)")
+    # Sources that work FROM DATA the caller owns (a CReM fragment
+    # database, a reaction collection) get it here, never through an
+    # implicit download: DELFIN neither ships nor fetches those files.
+    # NAME is the source name, PATH a file; its sha256 goes into the
+    # record's definition, so the space names the exact data it grew from.
+    space.add_argument("--source-data", action="append", default=[],
+                       metavar="NAME=PATH", dest="source_data",
+                       help="data one source needs, as NAME=PATH "
+                            "(repeatable), e.g. "
+                            "--source-data crem:mutate=fragments.db")
+    # The rule-set source's chemist's constraints, read by the SAME loader
+    # as the rule file itself (load_pattern_file: refused with the line
+    # number, never silently dropped). The dashboard's tab starts with the
+    # shipped forbidden patterns in its box; reproducing the tab's run
+    # through the command line needs the same constraints, so they are
+    # files, not free text on the command line -- text typed here could
+    # never be identified in the record afterwards.
+    space.add_argument("--forbidden-file", default=None, metavar="PATH",
+                       help="pattern file applied to EVERY source: a newly "
+                            "formed match blocks a candidate")
+    space.add_argument("--protected-file", default=None, metavar="PATH",
+                       help="pattern file applied to EVERY source: a match "
+                            "of the parent's that must survive")
+    space.add_argument("--strategy", default=None,
+                        choices=sorted(STRATEGIES),
+                        help="which molecules each round expands "
+                             "(default exhaustive)")
+    space.add_argument("--sample", type=int, default=None, metavar="N",
+                       help="draw at most N molecules of each round's shell "
+                            "from the RNG seed instead of expanding the "
+                            "whole shell; selects the random strategy and "
+                            "marks the space 'sampled'")
     space.add_argument("--depth", type=int, default=1,
                        help="how many rounds to grow; 1 is the seeds' "
                             "immediate neighbourhood (default 1)")
@@ -191,6 +258,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _source_data_map(pairs: list[str], wanted: list[str],
+                     ) -> dict[str, str]:
+    """``--source-data NAME=PATH`` repeated, as ``{NAME: PATH}``.
+
+    Refused, by name: a pair without ``=``, a NAME no requested source
+    has (a typo would silently withhold the data from the source that
+    needed it), and the same NAME twice. The paths themselves are checked
+    by ``get_source`` -- it is what answers exit 2 with the name.
+    """
+    data: dict[str, str] = {}
+    for pair in pairs:
+        name, sep, path = pair.partition("=")
+        if not sep or not name or not path:
+            raise ValueError(f"--source-data needs NAME=PATH, got {pair!r}")
+        if name in data:
+            raise ValueError(f"--source-data names {name!r} more than once")
+        if name not in wanted:
+            raise ValueError(
+                f"--source-data names {name!r}, which no --source of this "
+                f"run asks for; the sources given are {sorted(set(wanted))}")
+        data[name] = path
+    return data
+
+
 def _space_cli(args, parser: argparse.ArgumentParser) -> int:
     """``delfin chemdarwin space``: build the space, write space.json.
 
@@ -202,25 +293,121 @@ def _space_cli(args, parser: argparse.ArgumentParser) -> int:
         # Sorted and de-duplicated: a source named twice would be counted
         # twice in the record, and the record is what the comparison between
         # methods is read from.
-        sources = [get_source(name) for name in sorted(set(args.source))]
-        strategy = get_strategy(args.strategy)
+        wanted = sorted(set(args.source))
+        # The model family needs TWO paths: the program and, optionally,
+        # the weights it should load. The weights key is not a source name,
+        # so it is admitted explicitly and only when a model source was
+        # named -- a --source-data model:weights= without a model source
+        # would otherwise be read and dropped.
+        if any(name.startswith(MODEL_PREFIX) for name in wanted):
+            wanted = sorted(set(wanted) | {MODEL_WEIGHTS_KEY})
+        data = _source_data_map(args.source_data, wanted)
+        sources = []
+        for name in wanted:
+            if ruleset_path(name):
+                # The pattern files belong to the rule-set sources; an
+                # operator source has no constraint boxes to fill, and
+                # naming them alongside one would silently do nothing.
+                sources.append(RuleSetSource(
+                    ruleset_path(name),
+                    forbidden_file=args.forbidden_file,
+                    protected_file=args.protected_file))
+            else:
+                sources.append(get_source(name, data))
+        # The constraints apply to EVERY source's products, not only to the
+        # rule set's: a string edit, a fragment graft and a database
+        # mutation can each break the chromophore the caller named. The
+        # rule-set source keeps its own copy as well -- its engine filters
+        # before it ever returns a candidate -- so a rule set is guarded
+        # once inside and once here, and neither is double-counted (what
+        # the engine stopped never reaches the gate).
+        gate = None
+        if args.forbidden_file or args.protected_file:
+            gate = Gate(
+                forbidden=(load_pattern_file(args.forbidden_file)
+                           if args.forbidden_file else ()),
+                protected=(load_pattern_file(args.protected_file)
+                           if args.protected_file else ()))
+        if args.sample is not None:
+            # --sample IS the random strategy with a named size; pairing it
+            # with a strategy that expands everything would silently ignore
+            # one of the two flags, so the refusal names the contradiction.
+            if args.strategy not in (None, RANDOM_SAMPLE_NAME):
+                parser.error(
+                                 f"--sample N cannot be combined with --strategy "
+f"{args.strategy!r}: {args.strategy} expands every "
+f"molecule of the shell, --sample draws at most N of "
+f"them. Use --strategy {RANDOM_SAMPLE_NAME} or drop "
+f"--sample.")
+            strategy = STRATEGIES[RANDOM_SAMPLE_NAME](args.sample)
+        else:
+            strategy = get_strategy(args.strategy or "exhaustive")
         space = build_space(args.seed, sources, strategy, depth=args.depth,
                             max_molecules=args.max_molecules,
-                            rng=random.Random(args.rng_seed))
+                            rng=random.Random(args.rng_seed), gate=gate)
     except (KeyError, ValueError) as exc:
-        # An unknown source or strategy, an unreadable seed, or a source
-        # that needs data it was not given: all argument mistakes, answered
-        # by the command line (exit 2) rather than by a traceback.
-        parser.error(exc.args[0] if exc.args else str(exc))
+        # An unknown source or strategy, an unreadable seed, a source
+        # that needs data it was not given, or a --source-data path that
+        # is not a file: all argument mistakes, answered by the command
+        # line (exit 2) rather than by a traceback.
+        message = exc.args[0] if exc.args else str(exc)
+        # Refusal text interpolates caller-supplied paths, and a path is
+        # data, not terminal code: a control character inside it (ESC
+        # opening a terminal escape, the OSC terminators a forged line
+        # needs) would reach the terminal unstripped. The SAME guard
+        # load_pattern_file applies to pattern lines (rules.py), applied
+        # at the sink every refusal passes through, so no spelling of a
+        # path can smuggle one past a per-loader check.
+        stripped = "".join(
+            c if not (ord(c) < 32 or 127 <= ord(c) < 160) else "�"
+            for c in message)
+        parser.error(stripped)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # What data each source was built from, path and sha256 together: a
+    # path says where the database lived, the digest says WHICH database
+    # it was. Computed AFTER the build so a refused build leaves no record
+    # that quotes a file it never read; only sources that ran get a line.
+    source_data = {}
+    for source in sources:
+        database = getattr(source, "database", None)
+        if database is None:
+            continue
+        # "Only sources that ran get a line" -- the comment above says so,
+        # and this loop is what makes it true: a source that was refused
+        # (the crem package absent, the database unreadable) proposed
+        # nothing, and a digest beside its name would tell the reader the
+        # space grew from a database it never read. The per-source
+        # counter is the build's own witness: no proposals, no line.
+        if space.per_source.get(source.name, {}).get("proposed", 0) == 0:
+            continue
+        source_data[source.name] = {
+            "path": database,
+            "sha256": source.digest(),
+        }
     record = space_record(space, {
         "seeds": list(space.seeds),
         "sources": [s.name for s in sources],
         "strategy": strategy.name,
+        # The size the random strategy really drew with: --sample when it
+        # was given, the strategy's own default when --strategy random was,
+        # null for a strategy that draws nothing. What the build DID, not
+        # what the caller typed.
+        "sample": getattr(strategy, "n", None),
         "depth": args.depth,
         "max_molecules": args.max_molecules,
         "rng_seed": args.rng_seed,
+        "source_data": source_data,
+        # The constraints the space was built under, patterns and all: a
+        # space built with a protected chromophore and one built without
+        # are different spaces, and the file name alone would not say
+        # which patterns were in it.
+        "constraints": {
+            "forbidden_file": args.forbidden_file,
+            "forbidden": list(gate.forbidden) if gate else [],
+            "protected_file": args.protected_file,
+            "protected": list(gate.protected) if gate else [],
+        },
     })
     path = out_dir / "space.json"
     # Sorted keys and no timestamp, like the run record: the same definition
@@ -282,6 +469,15 @@ def run_cli(argv: list[str]) -> int:
     registered: list[str] = []
     try:
         try:
+            # A named space source gets its data and its constraints here,
+            # keyed exactly as the space verb keys them. A NAME no operator
+            # of this run asks for is refused rather than silently dropped,
+            # and a pattern file RDKit cannot read is refused with its line
+            # number -- both before the first measurement.
+            asked = sorted(set(args.operators or declared["operators"] or []))
+            if any(name.startswith(MODEL_PREFIX) for name in asked):
+                asked = sorted(set(asked) | {MODEL_WEIGHTS_KEY})
+            source_data = _source_data_map(args.source_data, asked)
             config = RunConfig(seed=args.seed, budget=args.budget,
                                oracle=args.oracle,
                                seeds=(declared["seeds"]
@@ -291,6 +487,13 @@ def run_cli(argv: list[str]) -> int:
                                archive_bins=args.archive_bins,
                                operators=(args.operators
                                           or declared["operators"] or None),
+                               source_data=source_data,
+                               forbidden=(load_pattern_file(
+                                   args.forbidden_file)
+                                   if args.forbidden_file else ()),
+                               protected=(load_pattern_file(
+                                   args.protected_file)
+                                   if args.protected_file else ()),
                                # Where an oracle that runs a binary writes.
                                # The run directory is the one the user asked
                                # for, so a measurement never lands in the
