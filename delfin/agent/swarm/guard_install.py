@@ -106,7 +106,7 @@ UNDER_TEST_ENV = "DELFIN_UNDER_TEST_SUITE"
 _CHANGING_VERBS = frozenset({
     "stop", "kill", "restart", "try-restart", "reload-or-restart",
     "try-reload-or-restart", "start", "enable", "disable", "mask", "isolate",
-    "freeze"})
+    "freeze", "thaw", "set-property", "reset-failed", "daemon-reload", "unmask", "link", "revert"})
 
 TEST_UNIT_PREFIX = "delfin-test-"
 
