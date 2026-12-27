@@ -7,15 +7,16 @@ after* each header, so a nucleus whose own block carries no A(Tot) row was
 handed the NEXT nucleus's tensor: an O header followed by an H block with
 A(Tot) 1/2/3 produced an ATensor for O with H's values.
 
-Red on main for exactly that reason (the finding's probe, below).  Driven
-through the public reader ``read_eprnmr_output`` as well as the module
-reader, so a mis-bounded block cannot survive either path.
+Every test is red on main for exactly that reason (a nucleus without its own
+row receiving another nucleus's values); the well-formed two-nucleus case is
+asserted inside the same functions so a reader that stops parsing blocks
+entirely fails too.
 
-The output text is a trimmed copy of the fixture layout in
+The output text follows the layout of the fixture in
 tests/test_opi_orca_eprnmr.py (itself transcribed from the ORCA 6.1 manual,
 epr.txt 5.22.2.2 — "Raw HFC matrix" block per nucleus with the A(Tot) row);
 no energies here are physical, only the block STRUCTURE matters for this
-finding, and the control case checks that structure is still parsed.
+finding.
 """
 import pytest
 
@@ -45,9 +46,10 @@ BOTH = (
 )
 
 
-def test_a_nucleus_without_its_own_row_gets_no_tensor():
+def test_reader_bounds_each_nucleus_to_its_own_block():
     tensors = _read_a_tensors(PROBE)
     elements = [t.element for t in tensors]
+    # (RED on main: O was in the list carrying H's values.)
     assert "O" not in elements, (
         "oxygen was given the hydrogen block's A(Tot) values: the reader "
         "must bound its search to each nucleus's own block — got "
@@ -57,23 +59,20 @@ def test_a_nucleus_without_its_own_row_gets_no_tensor():
     assert len(h) == 1
     assert h[0].principal_MHz == pytest.approx((1.0, 2.0, 3.0))
     assert h[0].iso_MHz == pytest.approx(2.0)
-
-
-def test_each_nucleus_keeps_its_own_tensor():
-    # control, green before and after: with complete blocks both nuclei are
-    # read, each from its own block.
-    tensors = _read_a_tensors(BOTH)
-    assert [t.element for t in tensors] == ["O", "H"]
-    assert tensors[0].principal_MHz == pytest.approx(
+    # Complete blocks still parse, each nucleus from its own block (kills a
+    # mutant that stops reading blocks after the first or drops valid ones).
+    both = _read_a_tensors(BOTH)
+    assert [t.element for t in both] == ["O", "H"]
+    assert both[0].principal_MHz == pytest.approx(
         (13.2095, -45.6036, -45.6036))
-    assert tensors[1].principal_MHz == pytest.approx((1.1, 2.2, 3.3))
+    assert both[1].principal_MHz == pytest.approx((1.1, 2.2, 3.3))
 
 
 def test_public_reader_does_not_steal_the_next_nucleus_tensor(tmp_path):
     # Same mis-bounded-block text through the module's public reader, on a
     # terminated + converged output (the structure of the manual-derived
     # fixture in tests/test_opi_orca_eprnmr.py, with nucleus 1O's A(Tot)
-    # row removed).
+    # row removed).  (RED on main: O received H's A(Tot) here too.)
     (tmp_path / "eprnmr.out").write_text(
         "Nucleus   1O : A:ISTP=  17 I=  2.5 P= -12.4633 MHz.au**3\n"
         "Raw HFC matrix (all values in MHz):\n"

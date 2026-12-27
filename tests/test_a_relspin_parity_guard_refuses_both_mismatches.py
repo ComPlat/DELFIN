@@ -10,12 +10,12 @@ even-multiplicity case was rejected, so one H atom (1 electron) asked as a
 singlet (mult=1 — an impossible state: a single electron cannot pair to
 S=0) passed validation and would launch a meaningless job.
 
-Red on main for exactly that reason: the H/mult=1 request carries no
-multiplicity refusal.  Driven through the registered tool's ``execute``
-entry point and the module's public ``validate_relspin``.
+Every test is red on main for exactly that reason (the missing refusal);
+the physically allowed states are asserted inside the same functions so a
+mutant that over-refuses or drops the forced-parity wording fails too.
+Driven through the registered tool's ``execute`` entry point and the
+module's public ``validate_relspin``.
 """
-import pytest
-
 from delfin.tools.adapters.orca_relspin_opi import (
     OrcaRelSpinOpiAdapter,
     validate_relspin,
@@ -32,37 +32,28 @@ def _parity_errors(elements, mult):
     return [e for e in errors if "multiplicity" in e]
 
 
-def test_odd_electron_count_with_odd_multiplicity_is_refused():
+def test_parity_guard_refuses_both_mismatches_and_keeps_valid_states():
     # 1 electron (H) with mult=1: N+M even -> impossible; must be refused.
+    # (RED on main: the guard accepted it — this is the finding.)
     errs = _parity_errors(["H"], 1)
     assert errs, (
         "one electron forced into a singlet (mult=1) is physically "
         "impossible, but validation accepted it"
     )
-    assert "even" in errs[0], (
+    assert "force an even" in errs[0], (
         "the refusal must name the multiplicity parity the electron count "
         f"forces, got: {errs[0]}"
     )
-
-
-def test_odd_electron_doublet_is_accepted():
-    # control, green before and after: physically allowed states must stay
-    # accepted — 1 electron with mult=2, and 2 electrons with mult=1 (He
-    # singlet).  Kills any mutant that flips the parity test to reject
-    # valid requests or always rejects.
-    assert _parity_errors(["H"], 2) == []
-    assert _parity_errors(["He"], 1) == []
-
-
-def test_even_electron_count_with_even_multiplicity_still_refused():
-    # control, green before and after: the case the guard already caught,
-    # asserted on the exact refusal content so a mutant that keeps only the
-    # odd-electron branch (or drops the forced-parity word) fails here.
+    # The case the guard already caught, on its exact refusal content.
     errs = _parity_errors(["He"], 2)
     assert errs, "2 electrons with mult=2 is impossible and must be refused"
     assert "2 electrons" in errs[0], errs[0]
     assert "force an odd" in errs[0], errs[0]
     assert "got 2" in errs[0], errs[0]
+    # Physically allowed states must stay accepted (kills over-refusal
+    # mutants): 1 electron doublet, 2 electrons singlet.
+    assert _parity_errors(["H"], 2) == []
+    assert _parity_errors(["He"], 1) == []
 
 
 def test_execute_refuses_the_impossible_quartet_before_launching(tmp_path):
@@ -70,7 +61,8 @@ def test_execute_refuses_the_impossible_quartet_before_launching(tmp_path):
     # impossible spin state with its reason, without an ORCA binary and
     # without writing an input.  The ZFS job takes 1 electron (H) with
     # mult=3: N+M even, and the parity guard fires before any OPI import,
-    # so this needs neither ORCA nor opi installed.
+    # so this needs neither ORCA nor opi installed.  (RED on main: the
+    # request passed the guard and died later on the missing opi import.)
     res = OrcaRelSpinOpiAdapter().execute(
         tmp_path, cores=1, job="zfs", functional="PBE0", basis="def2-TZVP",
         elements=["H"], coordinates=XYZ, charge=0, mult=3,
