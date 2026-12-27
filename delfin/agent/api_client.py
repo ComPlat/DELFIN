@@ -67,6 +67,7 @@ from .shell_sandbox import (  # noqa: F401
     _landlock_argv,
     _tmp_binds_for_the_helper,
     _refusal_argv,
+    _lab_read_only_paths,
     _announce_isolation_via_landlock,
     _PROCESS_CAGE_ENV,
     _PROCESS_CAGE_UNSET,
