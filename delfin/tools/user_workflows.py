@@ -211,12 +211,54 @@ def _apply_edits(spec: Dict[str, Any], *, add: Optional[List[Dict[str, Any]]] = 
                 replaced = True
         if not replaced:
             raise KeyError(f"no step matched replace={sorted(replace)}")
-    if overrides:
-        spec = dict(spec)
-        spec["defaults"] = dict(spec.get("defaults", {}), **overrides)
     spec = dict(spec)
-    spec["steps"] = steps + [dict(a) for a in (add or [])]
+    steps = steps + [dict(a) for a in (add or [])]
+    if overrides:
+        spec["defaults"] = dict(spec.get("defaults", {}), **overrides)
+        steps = [_bind_overrides(s, overrides) for s in steps]
+        if spec.get("branches"):
+            spec["branches"] = {
+                b: [_bind_overrides(s, overrides) for s in bsteps]
+                for b, bsteps in spec["branches"].items()}
+    spec["steps"] = steps
     return spec
+
+
+def _bind_overrides(step: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve every placeholder of an overridden parameter in one step.
+
+    A serialized template step carries its inherited parameters as
+    placeholders (``"mult": "{mult}"``); a step value beats the spec
+    ``defaults``, so an override placed only there would never reach the
+    step, and the build would fill the caller's or the template's default
+    instead. Binding the placeholder here makes the override the value of
+    that parameter. A concrete step value (the xTB step's ``"XTB2"``) and
+    a placeholder of another parameter (``"{mult_ox}"``) stay as they are.
+    """
+    from delfin.tools._serialize import _RESERVED
+    from delfin.tools.pipeline import _resolve_value
+
+    def _bind(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: _bind(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_bind(v) for v in value]
+        if not isinstance(value, str) or "{" not in value:
+            return value
+        try:
+            return _resolve_value(value, overrides)
+        except TypeError as exc:
+            raise ValueError(
+                f"override does not fit placeholder {value!r} in step "
+                f"{step.get('label', step.get('step'))!r}: {exc}") from exc
+
+    out = dict(step)
+    if isinstance(out.get("kwargs"), dict):
+        out["kwargs"] = {k: _bind(v) for k, v in out["kwargs"].items()}
+    for k, v in step.items():
+        if k not in _RESERVED:
+            out[k] = _bind(v)
+    return out
 
 
 def extend_template(name: str, *, add: Optional[List[Dict[str, Any]]] = None,
@@ -229,7 +271,9 @@ def extend_template(name: str, *, add: Optional[List[Dict[str, Any]]] = None,
 
     ``add`` steps go last; ``remove``/``replace`` match a step by its label
     (falling back to the step name); ``overrides`` extend the spec's
-    ``defaults``. The source template or saved file is read-only here:
+    ``defaults`` and bind the placeholder of each overridden parameter in
+    every step, so ``overrides={"mult": 3}`` reaches each step that takes
+    ``{mult}`` and wins over a value the caller passes at build. The source template or saved file is read-only here:
     a fresh dict is returned, the original stays untouched.
     """
     spec = dict(_source_dict(name, root=root))
