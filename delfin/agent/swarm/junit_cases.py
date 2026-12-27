@@ -84,14 +84,29 @@ def _root(report):
 
 
 def _file_of(case: str) -> str:
-    """The test FILE a JUnit ``classname.name`` case belongs to.
+    """The test FILE a JUnit ``classname.name`` case (or a pytest node id
+    ``tests/dir/test_x.py::TestC::test_y``) belongs to.
 
-    A classname is the module path with dots (``tests.dir.test_x``); this turns
-    it back into the path reading order uses (``tests/dir/test_x.py``) so it can
-    be compared with a diff's file names.
+    A classname is the module path with dots (``tests.dir.test_x``), plus the
+    class for a test inside one (``tests.dir.test_x.TestC``); this turns it
+    back into the path reading order uses (``tests/dir/test_x.py``) so it can
+    be compared with a diff's file names. Pytest collects a class only when its
+    name starts with ``Test`` (no ``python_classes`` override here), so the
+    trailing segments that start with an upper-case letter are classes, nested
+    ones included; kept, they made ``tests/dir/test_x/TestC.py``, a path no
+    diff holds, and a failing class case of an added file was classified
+    nowhere. A parametrized name keeps its id (``test_y[1.5]``) out of the
+    split. A COLLECTION-time case (``subtree_case``) has the package as its
+    classname, with a leading dot, and the module as its name
+    (``.tests.test_new``): there the name is the file, not a function.
     """
-    module, _, _name = case.rpartition(".")
-    return module.lstrip(".").replace(".", "/") + ".py"
+    if "::" in case:
+        return case.split("::", 1)[0]
+    parts = case.split("[", 1)[0].split(".")
+    parts = parts[1:] if case.startswith(".") else parts[:-1]
+    while len(parts) > 1 and parts[-1][:1].isupper():
+        parts.pop()
+    return "/".join(parts) + ".py"
 
 
 def subtree_case(got: dict[str, str], node: str) -> str:

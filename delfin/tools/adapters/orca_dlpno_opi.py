@@ -66,7 +66,6 @@ the ``.out`` text, where ORCA prints it (T1(DLPNO) line).
 from __future__ import annotations
 
 import re
-import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -377,21 +376,16 @@ def build_dlpno_input(
         # same form ``run_opi_job`` writes: ``! moread`` + ``%moinp``).  The
         # file is copied next to the input so ORCA finds it by name; a
         # dangling reference is refused rather than written.
-        moread_src = Path(moread)
-        src = moread_src if moread_src.is_file() else moread_src.with_suffix(".gbw")
-        if not src.is_file():
-            raise FileNotFoundError(
-                f"MOREAD gbw {src} does not exist (refused to write a "
-                "dangling MORead reference)"
-            )
-        shutil.copy2(src, work_dir / f"{base_name}.gbw")
+        from delfin.tools.opi_chain import stage_moread_guess
+
+        guess = stage_moread_guess(moread, work_dir, base_name)
         inp.add_simple_keywords("MOREAD")
         # ``pos`` is keyword-only in OPI 2.0.0
         # (``add_arbitrary_string(self, string, /, *, pos=None)``); passing it
         # positionally raises TypeError the first time a chain really wires
         # orbitals into this step.
         inp.add_arbitrary_string(
-            f'%moinp "{base_name}.gbw"', pos=ArbitraryStringPos.BEFORE_COORDS)
+            f'%moinp "{guess}"', pos=ArbitraryStringPos.BEFORE_COORDS)
 
     atoms = [
         Atom(str(el), coordinates=(float(x), float(y), float(z)))

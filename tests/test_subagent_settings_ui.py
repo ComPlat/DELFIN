@@ -25,10 +25,12 @@ def test_widgets_defined():
 def test_save_paths_write_subagents_keys():
     # Both the dedicated "Save agent extras" handler and the main settings
     # save must persist the three keys under agent.subagents.
-    assert _SRC.count("'max_wall_s': int(subagent_wall_input.value") >= 2
-    # Persisted via a merge dict (so hand-set keys survive), both paths.
-    assert "payload['agent']['subagents'] = subs" in _SRC
-    assert "settings_payload['agent']['subagents'] = _subs" in _SRC
+    # Both write through one function, so the keys are written once.
+    assert "'max_wall_s': int(subagent_wall_input.value" in _SRC
+    assert "_put_agent_extras(payload.setdefault('agent', {}))" in _SRC
+    assert "_put_agent_extras(settings_payload['agent'])" in _SRC
+    # Persisted via a merge dict (so hand-set keys survive).
+    assert "merged('subagents', {" in _SRC
 
 
 def test_load_path_reads_subagents_keys():

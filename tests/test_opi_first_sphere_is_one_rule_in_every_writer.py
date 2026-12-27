@@ -317,4 +317,6 @@ def test_the_opi_occupier_writer_tags_like_its_decision(tmp_path, metal, relativ
     )
     written = _sphere_tags(_sphere_geometry_lines(Path(path).read_text(encoding="utf-8")))
     assert written == _sphere_occupier_opi_decision(metal, config)
+    # The OPI OCCUPIER adapter resolves its bases like run_OCCUPIER, so the
+    # two writers agree for a heavy metal under ZORA too.
     assert written == _sphere_occupier(tmp_path, metal, config)
