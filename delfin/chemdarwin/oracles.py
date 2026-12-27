@@ -126,6 +126,59 @@ class PenalisedLogP:
         return -abs(float(Crippen.MolLogP(mol)) - self.target)
 
 
+def _measured_on_a_geometry(candidate: Candidate, *, seam, geometry_of, gate,
+                            decisions: dict, launch: str,
+                            nothing: str) -> float:
+    """The number *seam* measures on *candidate*'s embedded geometry.
+
+    The one path both geometry-based oracles take, named once instead of
+    twice: canonicalise, ask the seam whether it can measure here at all,
+    embed, let the calculation policy judge the launch (its answer kept in
+    *decisions*, keyed by the canonical SMILES), then measure.
+
+    Args:
+        seam: the adapter in :mod:`delfin.agent.chemdarwin.oracle` that runs
+            the programs; it offers ``unavailable()`` and ``measure()``.
+        geometry_of: the oracle's own embedder, which keeps its cache.
+        gate: the calculation policy, or ``None`` for no policy.
+        decisions: where the policy's answer per structure is recorded.
+        launch: what a refusal calls this run ("xTB run").
+        nothing: the message for a seam that measured nothing.
+
+    SKIPPED and FAILED are both "no number" to a search loop, and they are
+    still told apart: SKIPPED means the measurement could not happen
+    (``OracleUnavailable``), FAILED that it happened and gave nothing
+    (``OracleFailure``). The seam's own reason is kept either way, so the
+    run's failures list says which of the two it was.
+    """
+    key = canonical(candidate.smiles)
+    if key is None:
+        raise OracleFailure(
+            f"{candidate.smiles!r} is not a molecule, so there is nothing "
+            f"to measure")
+    why = seam.unavailable()
+    if why:
+        # Nothing is written for a measurement that cannot happen here.
+        raise OracleUnavailable(why)
+    geometry = geometry_of(key)
+    if gate is not None:
+        refused = gate(geometry, geometry.parent)
+        decisions[key] = {
+            "admitted": not refused,
+            "reason": (str(refused) if refused
+                       else "admitted by the calculation policy"),
+        }
+        if refused:
+            raise OracleUnavailable(
+                f"the calculation policy refused the {launch}: {refused}")
+    result = seam.measure(geometry.parent, geometry=geometry)
+    if result.status is StepStatus.SKIPPED:
+        raise OracleUnavailable(result.error or nothing)
+    if result.status is not StepStatus.SUCCESS or result.value is None:
+        raise OracleFailure(result.error or nothing)
+    return float(result.value)
+
+
 @register_oracle
 class XtbGapOracle:
     """An xTB measurement behind the same seam as the two cheap descriptors.
@@ -207,35 +260,11 @@ class XtbGapOracle:
 
     def score(self, candidate: Candidate) -> float:
         """The declared property for *candidate*, or ``OracleFailure``."""
-        key = canonical(candidate.smiles)
-        if key is None:
-            raise OracleFailure(
-                f"{candidate.smiles!r} is not a molecule, so there is nothing "
-                f"to measure")
-        why = self._xtb.unavailable()
-        if why:
-            # Nothing is written for a measurement that cannot happen here.
-            raise OracleUnavailable(why)
-        geometry = self._geometry(key)
-        if self._gate is not None:
-            refused = self._gate(geometry, geometry.parent)
-            self.policy_decisions[key] = {
-                "admitted": not refused,
-                "reason": (str(refused) if refused
-                           else "admitted by the calculation policy"),
-            }
-            if refused:
-                raise OracleUnavailable(
-                    f"the calculation policy refused the xTB run: {refused}")
-        result = self._xtb.measure(geometry.parent, geometry=geometry)
-        if result.status is StepStatus.SKIPPED:
-            raise OracleUnavailable(result.error or "no xTB measurement")
-        if result.status is not StepStatus.SUCCESS or result.value is None:
-            # SKIPPED and FAILED are the same thing to a search loop: no
-            # number. The seam's reason is kept so the run's failures list
-            # says which of the two it was.
-            raise OracleFailure(result.error or "no xTB measurement")
-        return float(result.value)
+        return _measured_on_a_geometry(
+            candidate, seam=self._xtb, geometry_of=self._geometry,
+            gate=self._gate, decisions=self.policy_decisions,
+            launch="xTB run", nothing="no xTB measurement")
+
 
     def _geometry(self, key: str) -> Path:
         """The xyz for canonical *key*, embedded once and reused."""
@@ -511,35 +540,12 @@ class BetaHrsOracle:
 
     def score(self, candidate: Candidate) -> float:
         """beta for *candidate*, or `OracleFailure` / `OracleUnavailable`."""
-        key = canonical(candidate.smiles)
-        if key is None:
-            raise OracleFailure(
-                f"{candidate.smiles!r} is not a molecule, so there is nothing "
-                f"to measure")
-        why = self._hyperpol.unavailable()
-        if why:
-            # Nothing is written for a measurement that cannot happen here.
-            raise OracleUnavailable(why)
-        geometry = self._geometry(key)
-        if self._gate is not None:
-            refused = self._gate(geometry, geometry.parent)
-            self.policy_decisions[key] = {
-                "admitted": not refused,
-                "reason": (str(refused) if refused
-                           else "admitted by the calculation policy"),
-            }
-            if refused:
-                raise OracleUnavailable(
-                    f"the calculation policy refused the response run: "
-                    f"{refused}")
-        result = self._hyperpol.measure(geometry.parent, geometry=geometry)
-        if result.status is StepStatus.SKIPPED:
-            raise OracleUnavailable(
-                result.error or "no hyperpolarisability measurement")
-        if result.status is not StepStatus.SUCCESS or result.value is None:
-            raise OracleFailure(
-                result.error or "no hyperpolarisability measurement")
-        return float(result.value)
+        return _measured_on_a_geometry(
+            candidate, seam=self._hyperpol, geometry_of=self._geometry,
+            gate=self._gate, decisions=self.policy_decisions,
+            launch="response run",
+            nothing="no hyperpolarisability measurement")
+
 
     def _geometry(self, key: str) -> Path:
         """The xyz for canonical *key*, embedded once and reused."""
