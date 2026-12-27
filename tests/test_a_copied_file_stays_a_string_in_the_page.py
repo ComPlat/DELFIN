@@ -13,6 +13,7 @@ Driven through the real tabs on files in ``tmp_path``.
 
 from __future__ import annotations
 
+import inspect
 import json
 import pathlib
 import re
@@ -69,3 +70,21 @@ def test_the_calculations_browser_copies_a_file_as_a_string(tmp_path, monkeypatc
     refs["calc_copy_btn"].click()
     _assert_string_only(scripts)
 
+
+def test_the_remote_archive_copies_a_file_as_a_string(tmp_path, monkeypatch):
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import tab_remote_archive as remote
+
+    monkeypatch.setattr(
+        remote, "load_transfer_settings",
+        lambda: {"host": "remote.invalid", "user": "nobody",
+                 "remote_path": str(tmp_path / "remote"), "port": 22})
+    scripts = []
+    ctx = _ctx(tmp_path, scripts)
+    _page, refs = remote.create_tab(ctx)
+    handler = refs["copy_btn"]._click_handlers.callbacks[0]
+    # The tab's own state dict, as a remote file read would have filled it.
+    inspect.getclosurevars(handler).nonlocals["state"]["file_content"] = HOSTILE
+    scripts.clear()
+    refs["copy_btn"].click()
+    _assert_string_only(scripts)
