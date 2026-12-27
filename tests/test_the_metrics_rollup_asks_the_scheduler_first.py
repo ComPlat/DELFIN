@@ -28,13 +28,13 @@ def store(tmp_path) -> rt.RunStore:
     return rt.RunStore(tmp_path / "runs")
 
 
-def _slurm_record_gone_past_grace(store: rt.RunStore) -> rt.RunRecord:
+def _slurm_record_gone_past_grace(store: rt.RunStore, rid: str = "deadrun") -> rt.RunRecord:
     """A slurm-backed RUNNING record whose job the scheduler no longer knows,
     absent since well past the grace window, with 10 s of elapsed time."""
     rec = rt.RunRecord(
-        id="deadrun", kind="application", name="opt", created_at=rt._now(),
+        id=rid, kind="application", name="opt", created_at=rt._now(),
         status=rt.RunStatus.RUNNING.value, work_dir="/tmp/wd",
-        metrics={"cores": 4, "backend": "slurm", "slurm_job_id": "9999",
+        metrics={"cores": 4, "backend": "slurm", "slurm_job_id": "9" + rid[-1] * 3,
                  "elapsed_s": 10.0,
                  "slurm_absent_since": time.time() - rt._SLURM_ABSENT_GRACE_S - 60},
     )
@@ -48,9 +48,10 @@ def _answer(state, monkeypatch):
 
 def test_the_rollup_counts_a_dead_slurm_run_as_failed(store, monkeypatch):
     """Red on the base: store.list() bypasses the reconciliation the read
-    path promises, so this record was counted 'running' for ever."""
-    _slurm_record_gone_past_grace(store)
-    _answer("", monkeypatch)          # scheduler does not know the id
+    path promises, so these records were counted 'running' for ever."""
+    _slurm_record_gone_past_grace(store, "deadrun")
+    _slurm_record_gone_past_grace(store, "deadtwo")
+    _answer("", monkeypatch)          # scheduler does not know the ids
 
     m = aggregate_runs(store)
 
@@ -58,7 +59,7 @@ def test_the_rollup_counts_a_dead_slurm_run_as_failed(store, monkeypatch):
         "a run the scheduler forgot past the grace is not running; "
         f"rollup said {m['by_status']}"
     )
-    assert m["by_status"].get("failed", 0) == 1
+    assert m["by_status"].get("failed", 0) == 2
     assert m["by_application"]["opt"]["success_rate"] == 0.0
 
 
