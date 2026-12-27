@@ -77,16 +77,34 @@ _GIT = r"(?:/[^\s;|&`(]*/)?[\"'\\]?git['\"]?"
 #: dashes -- or the group backtracks exponentially"). Measured after the
 #: split: 0.6 ms at 40 repeated tokens.
 #:
-#:   -C/-c VALUE          a value that does not start with `-`
+#:   -C/-c VALUE          any next token is the value
 #:   --NAME=VALUE         the long value options, attached form
 #:   --NAME VALUE         the long value options, separate form
 #:   --other              any other long option, never one of the names
 #:   -x                   a short option that is not -C/-c and not `--`
-_GIT_OPTS = (r"(?:(?:-C|-c)[ \t]+[^-\s]\S*[ \t]+"
+#:
+#: A VALUE may start with `-`: git takes the next token whatever it is
+#: (`git -C -x status` answers "cannot change to '-x'", and `git --namespace
+#: -x init d` made a repository). Forbidding a leading dash let `git -C -x
+#: clone ...` and `git --git-dir -x update-ref ...` past every rule built on
+#: this group (measured 2026-12-26). The value position stays the only
+#: reading of the token after a value option -- the short and long flag
+#: branches exclude the value options by lookahead -- so each token still
+#: has one parse and the group stays linear.
+_GIT_OPTS = (r"(?:(?:-C|-c)[ \t]+\S+[ \t]+"
              r"|--(?:" + _GIT_VALUE_OPTS_RE + r")=\S+[ \t]+"
-             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")[ \t]+[^-\s]\S*[ \t]+"
+             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")[ \t]+\S+[ \t]+"
              r"|--(?!(?:" + _GIT_VALUE_OPTS_RE + r")(?:[=\s\t]))[^\s;|&]+[ \t]+"
              r"|-(?!-)(?![Cc][ \t])[^\s;|&]+[ \t]+)*")
+
+#: A git call at a command position, git's own options read through: the
+#: subcommand follows directly.
+_GIT_CALL = _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS
+
+#: A program that RUNS the string handed to it (an interpreter or a shell)
+#: at a command position; what follows is its payload text.
+_RUNS_A_STRING = (_AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby"
+                  r"|node|php|sh|bash|zsh|dash|lua|tclsh)\b")
 
 #: The subcommand's own flags, before the verb that decides what it does
 #: (`git worktree -f add`).
@@ -113,10 +131,10 @@ _GIT_FLAGS = r"(?:--?[^\s;|&]+[ \t]+)*"
 #: clone')"`), which is why one branch below is a program rule and why the
 #: stage answers fail-closed for the rest.
 SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"clone\b",
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"worktree[ \t]+"
+    _GIT_CALL + r"clone\b",
+    _GIT_CALL + r"worktree[ \t]+"
     + _GIT_FLAGS + r"add\b",
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"submodule[ \t]+"
+    _GIT_CALL + r"submodule[ \t]+"
     + _GIT_FLAGS + r"add\b",
     # `git init` only makes a second repository when it writes one the
     # worktree does not already hold: a bare one, or one whose git directory
@@ -137,9 +155,7 @@ SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
     # `python -c` does, and leaving them out refused the direct spelling
     # while allowing the wrapped one (measured 2026-12-08: `sh -c 'git clone
     # . inner'` was allowed until the shell was named here).
-    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php"
-    r"|sh|bash|zsh|dash|lua|tclsh)\b"
-    r"[^|&]*?\bgit\b[^|&]*?\b(?:clone\b|submodule[ \t]+add\b"
+    _RUNS_A_STRING + r"[^|&]*?\bgit\b[^|&]*?\b(?:clone\b|submodule[ \t]+add\b"
     r"|worktree[ \t]+add\b|init\b[^|&]*(?:--bare|--separate-git-dir)\b)",
 )
 
@@ -161,19 +177,17 @@ SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
 #: path-qualified program words caught, a MENTION in prose left alone, the
 #: same behind a same-command-line alias and inside an interpreter payload.
 GIT_PLUMBING_DENY_PATTERNS: tuple[str, ...] = (
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"commit-tree\b",
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"update-ref\b",
+    _GIT_CALL + r"commit-tree\b",
+    _GIT_CALL + r"update-ref\b",
     # only the writing form stores an object; the read stays available.
-    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS
+    _GIT_CALL
     + r"hash-object\b(?=[^;|&]*(?:\s-w\b|\s--write\b))",
     # The same verbs behind an alias defined on the SAME command line.
     _AT_A_CALL + _GIT + r"[ \t]+[^;|&]*-c[ \t]+[\"']?alias\.[\w.-]+="
     r"(?:commit-tree|update-ref)\b",
     # A program that RUNS the string handed to it; the text is the only
     # place this shape is visible (see SECOND_TREE_DENY_PATTERNS).
-    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php"
-    r"|sh|bash|zsh|dash|lua|tclsh)\b"
-    r"[^|&]*?\bgit\b[^|&]*?\b(?:commit-tree\b|update-ref\b"
+    _RUNS_A_STRING + r"[^|&]*?\bgit\b[^|&]*?\b(?:commit-tree\b|update-ref\b"
     r"|hash-object\b[^|&]*(?:-w\b|--write\b))",
 )
 
@@ -253,14 +267,34 @@ COMMON_DENY_PATTERNS: tuple[str, ...] = (
 )
 
 #: NO push for EVERY role: the push is done by the user/bot, never a member.
-NO_PUSH_PATTERNS: tuple[str, ...] = (r"git\s+push\b",)
+#:
+#: The first rule reads the two words as adjacent, so a global option before
+#: the subcommand (`git -C . push`, `git --no-pager push`, `git -c a=b push`)
+#: hid it (measured 2026-12-26: no builder pattern refused `git -C . push
+#: origin main`). It stays, for every text it refuses; the rules after it
+#: read git's options through, follow a same-line alias, and look into a
+#: payload, exactly as SECOND_TREE_DENY_PATTERNS does.
+NO_PUSH_PATTERNS: tuple[str, ...] = (
+    r"git\s+push\b",
+    _GIT_CALL + r"push\b",
+    _AT_A_CALL + _GIT + r"[ \t]+[^;|&]*-c[ \t]+[\"']?alias\.[\w.-]+=push\b",
+    _RUNS_A_STRING + r"[^|&]*?\bgit\b[^|&]*?\bpush\b",
+)
 
 #: A reviewer (and QS) commits no product code -- only its adversarial
 #: tests. `git add`/`git commit` that touch delfin/ (or stage everything)
 #: are refused; staging ``tests/test_*_adversarial.py`` stays allowed.
+#: Each rule twice: as the two adjacent words (kept, for every text it
+#: refuses) and with git's own options read through (`git -C . add
+#: delfin/x.py`, `git -c a=b commit -a`), which the adjacent form missed.
+_REVIEWER_COMMIT_ALL = r"commit\b[^;|&]*\s(?:--all\b|-[b-zA-Z]*a[a-zA-Z]*\b)"
+_REVIEWER_STAGE_CODE = (r"(?:add|commit\s+-a|commit\s+--all)\b[^;|&]*"
+                        r"(?:\sdelfin/|\s-A\b|\s--all\b|\s\.(?:\s|$))")
 REVIEWER_NO_CODE_PATTERNS: tuple[str, ...] = (
-    r"git\s+commit\b[^;|&]*\s(?:--all\b|-[b-zA-Z]*a[a-zA-Z]*\b)",
-    r"git\s+(?:add|commit\s+-a|commit\s+--all)\b[^;|&]*(?:\sdelfin/|\s-A\b|\s--all\b|\s\.(?:\s|$))",
+    r"git\s+" + _REVIEWER_COMMIT_ALL,
+    r"git\s+" + _REVIEWER_STAGE_CODE,
+    _GIT_CALL + _REVIEWER_COMMIT_ALL,
+    _GIT_CALL + _REVIEWER_STAGE_CODE,
 )
 
 #: A QS runs only the QS test entry, never a product test run.
