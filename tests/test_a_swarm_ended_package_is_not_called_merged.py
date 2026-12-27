@@ -98,8 +98,9 @@ def test_a_branch_with_no_work_is_not_merged(repo, sessions):
 
 
 def test_a_branch_verified_merged_reads_merged(repo, sessions):
-    """Control on the other side: once the branch is merged into the base,
-    the package reads 'merged'."""
+    """The control that passes on both sides: a branch whose commit IS in
+    the base reads 'merged'; the branch carries work, so the verify path
+    is exercised."""
     _git(repo, "checkout", "-q", "-b", "swarm/notes-builder")
     (repo / "notes.txt").write_text("one line\n")
     _git(repo, "add", "notes.txt")
@@ -125,6 +126,7 @@ def test_the_cli_reports_ended_for_an_unmerged_ended_member(
 
 
 def test_a_package_with_a_live_member_is_not_merged(repo, sessions):
-    """Control (green on both sides): a member still active is building."""
+    """A package with a member still active reads 'building', never
+    'merged' because a sibling's session ended."""
     assert swarm_status._phase_of(
         [{"health": "active"}, {"health": "ended"}]) == "building"
