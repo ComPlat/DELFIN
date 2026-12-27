@@ -185,6 +185,13 @@ def load_watched(path: Path | None = None) -> dict:
     ``{"jobs": {...}, ...}``; ``{"jobs": {}}`` for anything
     :func:`read_watch_file` refuses or a ``jobs`` that is no mapping.
 
+    A ``jobs`` value that is not itself a mapping is dropped: the file
+    sits in a model-writable workspace, and a string or number under a job
+    id used to reach ``_kind(j, e or {})`` in ``check_agent_jobs`` (and
+    ``info.get(...)`` in ``check_once``) as an ``AttributeError``, which
+    killed the daemon's poll and the turn start rather than reading as an
+    unknown job. A non-mapping value is no watch entry this module wrote.
+
     The empty view is the answer for every caller, the turn start
     included: it never blocks and never raises. No warning is emitted --
     the file sits in a model-writable workspace and is read on every
@@ -196,8 +203,11 @@ def load_watched(path: Path | None = None) -> dict:
     data = read_watch_file(path or _WATCHED_PATH)
     if data is None:
         return {"jobs": {}}
-    if not isinstance(data.get("jobs", {}), dict):
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
         data["jobs"] = {}
+    elif any(not isinstance(v, dict) for v in jobs.values()):
+        data["jobs"] = {k: v for k, v in jobs.items() if isinstance(v, dict)}
     return data
 
 
