@@ -1305,7 +1305,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files
+    from . import member_files, member_spawn
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
@@ -1362,11 +1362,10 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     with open(log, "ab") as fh:
         # cwd is the run root, not the worktree: ``python -m`` puts the cwd
         # first on sys.path, and a member must run the installed DELFIN,
-        # never the tree it edits.
-        proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
-                                cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
-                                stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
-        _keep_child(proc)
+        # never the tree it edits. Detached: no child of this process (member_spawn).
+        proc = member_spawn.spawn(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
+                                  cwd=str(root()), env=env, stdout=fh, stderr=subprocess.STDOUT)
+        _keep_child(proc)            # the fixtures' launch hook; the reaper drops it (ECHILD)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.

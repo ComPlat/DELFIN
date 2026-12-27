@@ -368,6 +368,18 @@ def _iter_locator_candidates(locator: str) -> Iterable[str]:
             yield stripped
 
 
+def active_env_bin_dir() -> Path:
+    """The running interpreter's own ``bin`` directory.
+
+    The resolver searches it for every tool, after the explicit settings and
+    before PATH, so a tool installed into the same environment as DELFIN is
+    found without a PATH entry. One function, so that both the search and
+    its description (``where_tool_is_looked_for``) name the same place, and
+    so that a test can replace the place with one of its own.
+    """
+    return Path(sys.executable).resolve().parent
+
+
 def _iter_tool_candidates(spec: ToolSpec) -> Iterable[tuple[str, str]]:
     if spec.name in _CSP_TOOL_NAMES or any(a in _CSP_TOOL_NAMES for a in spec.aliases):
         for csp_dir in iter_csp_tools_bin_dirs():
@@ -388,7 +400,7 @@ def _iter_tool_candidates(spec: ToolSpec) -> Iterable[tuple[str, str]]:
             for candidate in _candidate_variants(value, spec):
                 yield candidate, f"env:{key}"
 
-    active_bin_dir = Path(sys.executable).resolve().parent
+    active_bin_dir = active_env_bin_dir()
     for target in spec.which_targets or (spec.name,):
         active_candidate = active_bin_dir / target
         if active_candidate.exists():
@@ -562,7 +574,7 @@ def where_tool_is_looked_for(name: str) -> list[str]:
     if spec.prefer_qm_tools:
         places += qm_bins
     places += ["$" + binary_env_var_name(spec.name)] + ["$" + k for k in spec.env_vars]
-    places.append(str(Path(sys.executable).resolve().parent))
+    places.append(str(active_env_bin_dir()))
     places.append("PATH (" + ", ".join(targets) + ")")
     if spec.locator_command:
         places.append(spec.locator_command)

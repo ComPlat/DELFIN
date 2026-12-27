@@ -110,7 +110,7 @@ def test_the_field_is_loaded_saved_and_laid_out():
     # loaded back, or the field shows a default over a value already chosen
     assert "max_action_rounds_input.value = int(" in src
     # written by the button next to it
-    assert "['agent']['max_action_rounds'] = int(" in src
+    assert "agent['max_action_rounds'] = int(" in src
     # and reachable on the page
     assert "widgets.HBox([max_action_rounds_input" in src
 
@@ -120,7 +120,9 @@ def test_both_limits_are_written_by_the_same_button():
     the report's "not reliably saved" would survive this change."""
     src = inspect.getsource(TS)
     i = src.index("def _on_agentopt_save")
-    body = src[i:src.index("agentopt_save_btn.on_click", i)]
+    assert "_put_agent_extras(" in src[i:src.index("agentopt_save_btn.on_click", i)]
+    i = src.index("def _put_agent_extras")
+    body = src[i:src.index("def _on_agentopt_save", i)]
     assert "max_tool_rounds" in body
     assert "max_action_rounds" in body
 
