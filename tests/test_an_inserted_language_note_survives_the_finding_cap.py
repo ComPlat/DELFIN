@@ -85,3 +85,22 @@ def test_edit_under_the_cap_still_flags_the_new_line(perms):
                 "x = 1", "# Neuer Kommentar: die Ausgabe\nx = 2")
     assert NOTE_MARKER in out, out
     assert "Neuer Kommentar" in _note(out)
+
+
+def test_notebook_edit_below_the_cap_of_legacy_german_lines_is_flagged(perms):
+    """Sibling site: the notebook scan gets the same predicate, so a code
+    cell whose legacy lines fill the cap still reports the inserted line."""
+    import json
+    content = json.dumps({
+        "cells": [
+            {"cell_type": "code", "source": LEGACY, "outputs": [],
+             "execution_count": None, "metadata": {}},
+            {"cell_type": "code", "source": "x = 1", "outputs": [],
+             "execution_count": None, "metadata": {}},
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    }, indent=1)
+    out = _edit(perms, "cap.ipynb", content, "x = 1",
+                "# Neuer Kommentar: die Ausgabe")
+    assert NOTE_MARKER in out, out
+    assert "Neuer Kommentar" in _note(out)

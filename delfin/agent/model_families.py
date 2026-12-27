@@ -173,8 +173,7 @@ def family_of(model: str, *, checked: str | None = None) -> str:
     is_alias = (base.startswith(_ALIAS_PREFIXES)
                 or stripped.lower().startswith(_ALIAS_PREFIXES))
     if checked is not None and is_alias:
-        # The listing names the alias without the gateway prefix.
-        return checked_family(stripped, checked)
+        return checked_family(model, checked)
     known = lookup(model) or (lookup(stripped) if stripped != model else "")
     if known:
         return known
