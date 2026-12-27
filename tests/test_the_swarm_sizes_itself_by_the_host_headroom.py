@@ -471,7 +471,27 @@ def test_a_member_start_points_tmpdir_at_its_folder(rig, monkeypatch):
     want = member_tmp.folder(rig["cfg"]["cfg"], "r5", "a")
     assert seen["TMPDIR"] == str(want) and want.is_dir()
     assert seen["DELFIN_PAUSED_S_FILE"] == str(host_headroom.paused_file("r5", "a"))
-    assert rig["rec"].calls == []           # not scoped: no slice call
+    # The rig's process sits in a scope of the swarm slice: its properties are set.
+    assert rig["rec"].calls == [("set-property", "--runtime", SLICE, "CPUWeight=20",
+                                 "MemoryHigh=700G", "MemoryMax=900G")]
+
+
+def test_a_process_outside_the_slice_sets_no_slice_property(rig, monkeypatch):
+    monkeypatch.setattr(host_headroom, "_proc_cgroup", lambda pid: (
+        "0::/user.slice/user-1.slice/user@1.service/app.slice/tmux-spawn-x.scope\n"))
+    assert not host_headroom.after_spawn(rig["cfg"]["cfg"], 4242)["applied"]
+    assert rig["rec"].calls == []
+
+
+def test_the_observer_reads_frozen_time_as_no_silence(rig, tmp_path):
+    log = tmp_path / "m.log"
+    log.write_text("x")
+    os.utime(log, (T0 - 70 * 60,) * 2)
+    assert host_headroom.silent_min({}, log, T0) == pytest.approx(70.0)
+    frozen = {"frozen_intervals": [[T0 - 65 * 60, T0]]}
+    assert host_headroom.silent_min(frozen, log, T0) == pytest.approx(5.0)
+    assert host_headroom.silent_min({"frozen_since": T0 - 10}, log, T0) == 0.0
+    assert host_headroom.silent_min({}, tmp_path / "missing.log", T0) == 0.0
 
 
 def test_the_folder_of_every_ended_member_is_removed(rig):
@@ -503,6 +523,25 @@ def test_orphans_go_after_a_day_and_only_below_the_prefix(rig):
     assert removed == ["gone/b"]
     assert young.is_dir() and not old.exists()
     assert (outside / "keep").exists()
+
+
+def test_an_orphan_with_a_fresh_file_inside_is_kept(rig):
+    cfg = rig["cfg"]["cfg"]
+    p = member_tmp.prepare(cfg, "gone", "busy", {})
+    (p / "deep").mkdir()
+    (p / "deep" / "f").write_text("still written")
+    old = time.time() - 25 * 3600
+    os.utime(p, (old, old))
+    os.utime(p / "deep", (old, old))
+    assert member_tmp.sweep(cfg) == [] and p.is_dir()
+
+
+def test_a_test_never_sweeps_the_shipped_temp_root(rig, monkeypatch):
+    seen = []
+    monkeypatch.setattr(member_tmp, "_remove", lambda top, path: seen.append(path))
+    assert member_tmp.sweep(dict(rig["cfg"]["cfg"],
+                                 member_tmp_root=wave._DEFAULTS["member_tmp_root"])) == []
+    assert seen == []
 
 
 def test_a_start_sweeps_the_orphans(rig, monkeypatch):

@@ -24,7 +24,7 @@ it is bounded and always cleaned up:
   ended (a clean end, a stop, a crash, a kill while frozen) -- the tick sees
   every end, a scope hook would miss a reboot;
 * the tick and each ``wave start`` remove folders that belong to no member
-  of any run once they are older than ``member_tmp_orphan_h`` hours (a run
+  of any run once nothing in them changed for ``member_tmp_orphan_h`` hours (a run
   deleted by hand, a waves root moved).
 
 Only directories strictly below the swarm's own prefix are ever removed,
@@ -80,6 +80,22 @@ def size_bytes(path: Path) -> int:
     return total
 
 
+def _newest_mtime(path: Path) -> float:
+    """The newest mtime in the tree (links not followed): a folder a live
+    member still writes into is never old, whatever its top's mtime says."""
+    try:
+        newest = path.lstat().st_mtime
+    except OSError:
+        return float("inf")          # cannot tell: treat as young
+    for dirpath, dirnames, filenames in os.walk(path, onerror=lambda e: None):
+        for name in filenames + dirnames:
+            try:
+                newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
 def _remove(top: Path, path: Path) -> bool:
     """Remove ``path`` if it is a real directory strictly below ``top``."""
     try:
@@ -101,9 +117,11 @@ def sweep(cfg: dict, now: float | None = None) -> list[str]:
     once; one whose member is alive stays (frozen or not); one that names
     no member of any run is removed only past ``member_tmp_orphan_h`` --
     younger, it may be a start that has not written its state yet."""
-    from . import wave
+    from . import host_headroom, wave
     now = time.time() if now is None else float(now)
     top = root(cfg)
+    if host_headroom._under_test() and top == root(host_headroom.DEFAULTS):
+        return []            # a test's waves root never judges the live folders
     if not top.is_dir() or top.is_symlink():
         return []
     orphan_s = float(cfg.get("member_tmp_orphan_h") or 24.0) * 3600.0
@@ -121,11 +139,7 @@ def sweep(cfg: dict, now: float | None = None) -> list[str]:
                 if wave.member_alive(a):
                     continue
             else:
-                try:
-                    age = now - path.lstat().st_mtime
-                except OSError:
-                    continue
-                if age < orphan_s:
+                if now - _newest_mtime(path) < orphan_s:
                     continue
             if _remove(top, path):
                 removed.append(f"{run_dir.name}/{path.name}")
@@ -134,6 +148,15 @@ def sweep(cfg: dict, now: float | None = None) -> list[str]:
         except OSError:
             pass
     return removed
+
+
+def sweep_quietly(cfg: dict) -> list[str]:
+    """:func:`sweep` for the start and the tick (``wave._sweep_real_runs``);
+    never raises."""
+    try:
+        return sweep(cfg)
+    except Exception:
+        return []
 
 
 def check_sizes(members: list[dict], cfg: dict, now: float | None = None) -> dict:
@@ -170,7 +193,10 @@ def check_sizes(members: list[dict], cfg: dict, now: float | None = None) -> dic
 
 
 def tick(members: list[dict], cfg: dict, now: float | None = None) -> dict:
-    return {"sizes": check_sizes(members, cfg, now), "removed": sweep(cfg, now)}
+    """The size check; the sweep runs in ``wave._sweep_real_runs``, which
+    every tick and every start call first."""
+    return {"sizes": check_sizes(members, cfg, now)}
 
 
-__all__ = ["check_sizes", "folder", "prepare", "root", "size_bytes", "sweep", "tick"]
+__all__ = ["check_sizes", "folder", "prepare", "root", "size_bytes", "sweep",
+           "sweep_quietly", "tick"]

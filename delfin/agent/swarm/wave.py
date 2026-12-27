@@ -55,7 +55,7 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, landline   # host_room: lazy inside readers, it imports guard
+from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
@@ -120,29 +120,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE,
-    # Set on the slice where members are started (``host_headroom.
-    # apply_slice``): the swarm yields CPU to everything else on the host
-    # (weight 20 against the default 100), is pressed back into reclaim at
-    # 700G and capped at 900G as a whole. "" leaves a property alone.
-    # IOWeight is not set: the host's /home is ZFS, which ignores it.
-    "slice_cpu_weight": 20,
-    "slice_memory_high": "700G",
-    "slice_memory_max": "900G",
-    # The host watch's headroom as the swarm's ceiling and its ROT as a
-    # pause (``swarm/host_headroom.py``): {"max": 40, "path": "",
-    # "stale_s": 180, "ramp_step": 10, "ramp_every_s": 300, "quiet_window":
-    # true, "quiet_from_min": 20, "quiet_to_min": 35}. Unset (None) is OFF
-    # and the shipped state; {} turns it on with those defaults.
-    "host_headroom": None,
-    # Each member's TMPDIR, a folder of its own on the local disk
-    # (``swarm/member_tmp.py``): ``<root>-<uid>/<run>/<tid>``. A member
-    # whose folder grows past ``member_tmp_max_gb`` is paused, the folder
-    # of an ended member is removed by the tick, and one that names no
-    # member at all after ``member_tmp_orphan_h`` hours.
-    "member_tmp_root": "/tmp/delfin-swarm-tmp",
-    "member_tmp_max_gb": 20,
-    "member_tmp_orphan_h": 24,
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -1344,13 +1322,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
                    list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
-    from . import host_headroom, member_tmp
-    # The member's temp files on the local disk, in a folder of its own
-    # (TMPDIR; its caged commands' scratch and pytest's basetemp follow).
-    member_tmp.prepare(cfg, run, tid, env)
-    # Where the member's frozen intervals are written; its own wall-clock
-    # ceiling does not count them (``budget_ledger.paused_s``).
-    env["DELFIN_PAUSED_S_FILE"] = str(host_headroom.paused_file(run, tid))
+    host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
@@ -1393,12 +1365,10 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         # cwd is the run root, not the worktree: ``python -m`` puts the cwd
         # first on sys.path, and a member must run the installed DELFIN,
         # never the tree it edits. Detached: no child of this process (member_spawn).
-        argv = _scoped(member_argv(run, task, session=session, cfg=cfg), cfg)
-        proc = member_spawn.spawn(argv, cwd=str(root()), env=env, stdout=fh,
-                                  stderr=subprocess.STDOUT)
+        proc = member_spawn.spawn(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
+                                  cwd=str(root()), env=env, stdout=fh, stderr=subprocess.STDOUT)
         _keep_child(proc)            # the fixtures' launch hook; the reaper drops it (ECHILD)
-    if argv and argv[0] == "systemd-run":
-        host_headroom.apply_slice(cfg)   # the slice exists once a scope is in it
+    host_headroom.after_spawn(cfg, proc.pid)          # slice properties, once in the slice
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1516,12 +1486,12 @@ def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
 
 
 def _sweep_real_runs() -> list:
-    """The real runs' leftover temporary trees removed
-    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
-    on each tick (``guard``)."""
+    """The real runs' leftover trees and the members' ended or orphaned temp folders
+    removed (``realrun.sweep_stale_run_dirs``, ``member_tmp.sweep``); never raises.
+    Called at each wave start and on each tick (``guard``)."""
     try:
         from . import realrun
-        return realrun.sweep_stale_run_dirs()
+        return member_tmp.sweep_quietly(settings()) + realrun.sweep_stale_run_dirs()
     except Exception:
         return []
 
@@ -1567,11 +1537,6 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
-    try:                 # ended members' and orphaned temp folders
-        from . import member_tmp
-        member_tmp.sweep(settings())
-    except Exception:
-        pass
     refuse_launch(run)                       # the one start path, every caller
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
@@ -2205,7 +2170,7 @@ def status(run: str) -> dict:
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
                                   if p.strip()]
         rows.append(row)
-    from . import weakness  # lazy: weakness imports this module
+    from . import autoscale, weakness  # lazy: both import this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "roster_gaps": (st.get("roster_gap") or {}),
@@ -2214,8 +2179,7 @@ def status(run: str) -> dict:
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
-            "autoscale": _size_view(),
-            "host_headroom": _host_view()}
+            "autoscale": autoscale.view_safe(), "host_headroom": host_headroom.view_safe()}
 
 
 def _rework_close_rows() -> list[dict]:
@@ -2293,28 +2257,6 @@ def packages(run: str) -> list[dict]:
     return [out[pkg] for pkg in sorted(out)]
 
 
-def _host_view() -> dict:
-    """The host watch's light, headroom and root disk, and the size they
-    allow; ``{"enabled": False}`` while ``agent.swarm.host_headroom`` is
-    unset."""
-    try:
-        from . import host_headroom
-        return host_headroom.view()
-    except Exception as exc:      # never break status
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
-
-def _size_view() -> dict:
-    """Why the swarm is the size it is: the last decision, and how many there
-    have been. ``{"enabled": False}`` while ``agent.swarm.autoscale`` is unset,
-    which is the shipped state and the only thing a person saw before this."""
-    try:
-        from . import autoscale
-        return autoscale.view()
-    except Exception as exc:      # a size view must never break status
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
-
 # -- events ------------------------------------------------------------------------
 
 def _events_path(run: str) -> Path:
@@ -2370,15 +2312,8 @@ def _observe(run: str, silent_min: float) -> list[dict]:
                                   pr_md=_member_file(wt, "scratch/PR.md"),
                                   realrun_asked=_member_file(wt, "scratch/realrun.json")))
                 seen[key] = time.time()
-        elif a.get("frozen_since"):
-            pass                 # paused by the host guard: not silent
         else:
-            try:
-                last = log.stat().st_mtime
-                from .host_headroom import frozen_overlap
-                idle = (time.time() - last - frozen_overlap(a, last, time.time())) / 60
-            except OSError:
-                idle = 0
+            idle = host_headroom.silent_min(a, log)   # frozen time is not silence
             key = f"silent:{tid}:{a['pid']}:{int(idle // silent_min)}"
             if idle >= silent_min and key not in seen:
                 new.append(record(run, "silent", tid, idle_min=round(idle)))
