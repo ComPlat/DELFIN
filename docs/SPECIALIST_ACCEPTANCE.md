@@ -17,6 +17,8 @@ MCP tool or a routing row is added; those are printed by `--measure`.
 | `department` | which department the preset belongs to | the shipped file's frontmatter |
 | `prompt role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
 | `load` | does its shipped file record a load problem | `subagents.validate_preset` over that file |
+| `stations` | which shipped station files name this preset | `stations.spec.load_station_file` over `delfin/agent/pack/stations/*.yaml`, `-` when none |
+| `station load` | does every such station file load cleanly | the errors `load_station_file` returns over those files, `ok` or `-` |
 
 A row with `prompt role = no` is a specialist the product offers for delegation and
 cannot compose a prompt for: the delegate path would run it while every
@@ -24,28 +26,28 @@ role-scoped entrance refuses it. That was the state of five presets before
 this report existed.
 
 
-| specialist | department | prompt role | load |
-|---|---|---|---|
-| `chemistry-reviewer` | - | yes | ok |
-| `chemotion-eln` | lab | yes | ok |
-| `code-reviewer` | - | yes | ok |
-| `data-extractor` | - | yes | ok |
-| `explore` | - | yes | ok |
-| `friction-analyst` | - | yes | ok |
-| `general-purpose` | - | yes | ok |
-| `irc-checker` | reactivity | yes | ok |
-| `lab-specialist` | - | yes | ok |
-| `metal-smiles-builder` | structure | yes | ok |
-| `method-researcher` | - | yes | ok |
-| `method-reviewer` | - | yes | ok |
-| `plan` | - | yes | ok |
-| `reactivity-department` | reactivity | yes | ok |
-| `security-reviewer` | - | yes | ok |
-| `swarm-lead` | - | yes | ok |
-| `ts-finder` | reactivity | yes | ok |
-| `verifier` | - | yes | ok |
-| `workflow-operator` | - | yes | ok |
-| `xyz-editor` | structure | yes | ok |
+| specialist | department | prompt role | stations | station load | load |
+|---|---|---|---|---|---|
+| `chemistry-reviewer` | - | yes | - | - | ok |
+| `chemotion-eln` | lab | yes | - | - | ok |
+| `code-reviewer` | - | yes | - | - | ok |
+| `data-extractor` | - | yes | - | - | ok |
+| `explore` | - | yes | - | - | ok |
+| `friction-analyst` | - | yes | - | - | ok |
+| `general-purpose` | - | yes | - | - | ok |
+| `irc-checker` | reactivity | yes | - | - | ok |
+| `lab-specialist` | - | yes | - | - | ok |
+| `metal-smiles-builder` | structure | yes | - | - | ok |
+| `method-researcher` | - | yes | - | - | ok |
+| `method-reviewer` | - | yes | - | - | ok |
+| `plan` | - | yes | - | - | ok |
+| `reactivity-department` | reactivity | yes | - | - | ok |
+| `security-reviewer` | - | yes | - | - | ok |
+| `swarm-lead` | - | yes | - | - | ok |
+| `ts-finder` | reactivity | yes | - | - | ok |
+| `verifier` | - | yes | - | - | ok |
+| `workflow-operator` | - | yes | - | - | ok |
+| `xyz-editor` | structure | yes | - | - | ok |
 
 ## Reading the table
 

@@ -49,7 +49,7 @@ the main session always reports, and an unknown key (``report``,
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field as _dc_field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
@@ -99,7 +99,8 @@ class Station:
     harness: str = ""
     checks: tuple[str, ...] = ()
     result: str = RESULT_DEFAULT
-    params: Mapping[str, Any] = MappingProxyType({})
+    params: Mapping[str, Any] = _dc_field(
+        default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
