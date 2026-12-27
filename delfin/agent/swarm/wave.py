@@ -63,11 +63,7 @@ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
 
-#: The slice every live member runs in. The test suite replaces
-#: ``_DEFAULTS["slice"]`` with a slice of its own; this name stays the
-#: shipped one, for the checks that a test never reaches it.
-LIVE_SLICE = "delfin-swarm.slice"
-
+LIVE_SLICE = "delfin-swarm.slice"  # shipped name; tests swap _DEFAULTS["slice"]
 _DEFAULTS = {
     "waves_root": "~/delfin-waves",
     "max_parallel": 4,
