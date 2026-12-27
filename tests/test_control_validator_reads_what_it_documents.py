@@ -4,8 +4,9 @@ Six places where the validator's word and its behaviour parted:
 
 * PAL is documented as a positive core count, but any integer passed --
   a negative PAL went verbatim into ``%pal nprocs -4``.  PAL=0 stays
-  accepted (the delfin run replaces a falsy PAL with the detected CPU
-  count, delfin/cluster_utils.py auto_configure_resources) and is logged.
+  accepted (only the delfin CLI run replaces a falsy PAL, via
+  delfin/cluster_utils.py auto_configure_resources, and only when it
+  detects available CPUs) and is logged once per process.
 * ri_jkx kept a second candidate built with the old pattern
   ``r"[-_\\s]"``, which in a raw string strips the LETTER s.  Words that
   are no RI keyword (sri, rijks, RIs) passed and were written verbatim
@@ -40,11 +41,17 @@ def test_a_negative_pal_is_refused(pal):
         cv.validate_control_config({**BASE, "PAL": pal})
 
 
-def test_pal_zero_is_still_accepted_and_logged(caplog):
+def test_pal_zero_is_still_accepted_and_logged_once(caplog):
+    cv._warn_pal_zero_once.cache_clear()
     with caplog.at_level(logging.WARNING, logger=cv.logger.name):
         validated = cv.validate_control_config({**BASE, "PAL": "0"})
+        cv.validate_control_config({**BASE, "PAL": "0"})
     assert validated["PAL"] == 0
-    assert any("PAL=0" in r.getMessage() for r in caplog.records)
+    notes = [r.getMessage() for r in caplog.records if "PAL=0" in r.getMessage()]
+    assert len(notes) == 1
+    # it says where 0 is replaced, and that it is not replaced elsewhere
+    assert "only when it detects available CPUs" in notes[0]
+    assert "otherwise PAL stays 0" in notes[0]
 
 
 def test_a_positive_pal_is_read_as_before():

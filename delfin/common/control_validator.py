@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
+import functools
 import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -1018,16 +1019,28 @@ def _as_positive_int(value: Any) -> int:
 def _as_pal(value: Any) -> int:
     """PAL: the total CPU cores, a positive integer.
 
-    0 stays accepted: the delfin run replaces a falsy PAL with the detected
-    CPU count (delfin/cluster_utils.py auto_configure_resources), and a
-    CONTROL file may rely on that; validate_control_config logs it.  A
-    negative PAL was never a core count: it went verbatim into
-    ``%pal nprocs -4``.
+    0 stays accepted because a CONTROL file may rely on one path: the
+    ``delfin`` CLI run calls delfin/cluster_utils.py
+    auto_configure_resources, which replaces a falsy PAL with the detected
+    CPU count (capped at the local-run limit outside a scheduler job) --
+    but only when it detects available CPUs.  Every other path keeps
+    PAL=0.  validate_control_config logs it once per process.  A negative
+    PAL was never a core count: it went verbatim into ``%pal nprocs -4``.
     """
     parsed = _as_int(value)
     if parsed < 0:
         raise ValueError("must be a positive integer (total CPU cores)")
     return parsed
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_pal_zero_once() -> None:
+    """Log the PAL=0 note once per process, not on every validation."""
+    logger.warning(
+        "CONTROL validation: PAL=0 is not a core count. Only the delfin CLI "
+        "run replaces it (auto_configure_resources), and only when it "
+        "detects available CPUs; otherwise PAL stays 0. Set PAL to the "
+        "cores the run may use.")
 
 
 def _as_etkdg_conformer_count(value: Any) -> int:
@@ -3910,10 +3923,7 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         logger.warning("CONTROL validation: %s", note)
 
     if validated.get("PAL") == 0:
-        logger.warning(
-            "CONTROL validation: PAL=0 is not a core count; the delfin run "
-            "replaces it with the detected CPU count. Set PAL to the cores "
-            "the run may use.")
+        _warn_pal_zero_once()
 
     for w in validated.get("manta_alias_warnings", []):
         logger.warning("CONTROL validation: %s", w)
