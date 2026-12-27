@@ -247,9 +247,18 @@ def live_cap(cfg: dict | None = None) -> int:
     cfg = cfg if cfg is not None else wave.settings()
     hard = int(cfg.get("max_live") or 0)
     got = target(cfg)
-    if got is None:
-        return hard
-    return min(hard, got) if hard else got
+    if got is not None:
+        hard = min(hard, got) if hard else got
+    # The host's headroom (``host_headroom``), when that block is on: one
+    # more limit, the smallest wins. 0 here would read "no limit", so an
+    # allowance of 0 is held at 1 -- the start gate (``host_room``) is what
+    # refuses every start while the headroom allows none.
+    from . import host_headroom
+    room = host_headroom.allowance(cfg)
+    if room is not None:
+        room = max(1, room)
+        hard = min(hard, room) if hard else room
+    return hard
 
 
 # -- the members' own records ---------------------------------------------------------

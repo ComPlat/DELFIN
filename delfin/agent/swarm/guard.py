@@ -1207,6 +1207,13 @@ def _tick(start_tasks: bool) -> dict:
         # (measured 2026-12-05: a hit tick started a queued task).
         _save(st)
         return did
+    # The host watch's headroom: the size ramp, the pause on ROT and the
+    # members' temp folders, before anything starts this pass.
+    try:
+        from . import host_headroom
+        did["host_headroom"] = host_headroom.tick(members)
+    except Exception as exc:
+        did["host_headroom"] = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     # The per-model caps, decided from the same evidence and in the same
     # pass: ``start`` reads them when it picks the next task, so a decision
     # is a size for the models it names and not a number in a file.
@@ -1487,6 +1494,8 @@ def find_stalls(lim: dict | None = None, now: float | None = None,
                 if hit:
                     out.append({**at, **hit})
                 continue
+            if a.get("frozen_since"):
+                continue                  # paused by the host guard, not stalled
             try:
                 last = Path(a["log"]).stat().st_mtime
             except OSError:
@@ -1502,7 +1511,9 @@ def find_stalls(lim: dict | None = None, now: float | None = None,
             started = a.get("started")
             if isinstance(started, (int, float)) and started > last:
                 last = float(started)
-            idle = (now - last) / 60
+            # Time a member spent frozen is not time it was silent.
+            from .host_headroom import frozen_overlap
+            idle = (now - last - frozen_overlap(a, last, now)) / 60
             # A member whose log is still EMPTY has not reached a turn yet: its
             # start-up is still going, and that is not a silent answer (a
             # stalled model turn). The two get different budgets and different
@@ -1519,7 +1530,8 @@ def find_stalls(lim: dict | None = None, now: float | None = None,
             # killed from outside is the outside-kill case the stage owns --
             # not a start-up.
             if wave.log_is_empty(a["log"]):
-                up_min = ((now - float(started)) / 60
+                up_min = ((now - float(started)
+                           - frozen_overlap(a, float(started), now)) / 60
                           if isinstance(started, (int, float)) else idle)
                 if up_min >= float(lim["stall_start_min"]):
                     out.append({**at, "kind": "start-hung", "min": round(up_min),
