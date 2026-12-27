@@ -97,7 +97,49 @@ def unit_text(every_s: int = 60, python: str = "") -> str:
     ])
 
 
+#: Set by the test suite's conftest at import, so a child process a test
+#: starts (it loads no conftest) carries the marker too.
+UNDER_TEST_ENV = "DELFIN_UNDER_TEST_SUITE"
+
+#: ``systemctl`` verbs that end, start or rewire a unit. Under the test suite
+#: they may name only a unit of a test's own (``delfin-test-*``).
+_CHANGING_VERBS = frozenset({
+    "stop", "kill", "restart", "try-restart", "reload-or-restart",
+    "try-reload-or-restart", "start", "enable", "disable", "mask", "isolate",
+    "freeze"})
+
+TEST_UNIT_PREFIX = "delfin-test-"
+
+
+class LiveUnitUnderTest(RuntimeError):
+    """A test reached a ``systemctl`` call that would change a live unit."""
+
+
+def _refuse_a_live_unit_under_test(args: tuple) -> None:
+    """Refuse a state-changing ``systemctl`` call on a unit that is not a
+    test's own, while the test suite runs.
+
+    The shipped slice name is the live swarm's: a test that reached
+    ``emergency_stop`` with the default settings stopped every running
+    member on the host (2026-11-24, five times on 2026-12-27). The error is
+    not an ``OSError``/``SubprocessError``, so no caller's fallback swallows
+    it and the test fails where the call was made."""
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get(UNDER_TEST_ENV)):
+        return
+    words = [str(a) for a in args if not str(a).startswith("-")]
+    if not words or words[0] not in _CHANGING_VERBS:
+        return
+    live = [u for u in words[1:] if not u.startswith(TEST_UNIT_PREFIX)]
+    if live:
+        raise LiveUnitUnderTest(
+            f"systemctl --user {' '.join(map(str, args))}: refused under the test "
+            f"suite -- {', '.join(live)} is not a test's own unit "
+            f"({TEST_UNIT_PREFIX}*). Name a test slice in the settings or stub "
+            f"guard._systemctl.")
+
+
 def _systemctl(*args: str) -> subprocess.CompletedProcess:
+    _refuse_a_live_unit_under_test(args)
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
 
 
