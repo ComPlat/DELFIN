@@ -57,7 +57,6 @@ clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
 clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
 clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
 clone-size	291	delfin/workflows/engine/classic.py::execute_classic_workflows|delfin/workflows/engine/classic.py::execute_manually_workflows
-clone-size	265	delfin/xyz_io.py::read_and_modify_file|delfin/xyz_io.py::read_xyz_and_create_input3
 clone-size	254	delfin/tools/adapters/orca_opt_freq_opi.py::OrcaFreqOpiAdapter.execute|delfin/tools/adapters/orca_opt_freq_opi.py::OrcaOptFreqOpiAdapter.execute
 clone-size	254	delfin/tools/adapters/orca_relspin_opi.py::build_soc_tddft_input|delfin/tools/adapters/orca_relspin_opi.py::build_zfs_input
 clone-size	230	delfin/analysis_tools/conformer_shape_classification.py::diene_conformation|delfin/analysis_tools/conformer_shape_classification.py::double_bond_geometry
