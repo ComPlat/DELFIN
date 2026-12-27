@@ -96,3 +96,28 @@ def test_a_complete_tree_still_prints_the_tables_and_succeeds(
     assert module.main([]) == 0
     out = capsys.readouterr().out
     assert "QCPAS" in out and "PPRPP E_00" in out
+
+
+def test_markdown_mode_prints_the_methodology_tables(
+        tmp_path, monkeypatch, capsys):
+    """``--markdown`` must print the table markdown, not the text report."""
+    module = _load_script()
+    monkeypatch.setattr(module, "STATS_DIR", _write_tree(
+        tmp_path, pprpp_e00_exp=["0,30", "0,31", "0,32", "0,33"]))
+    assert module.main(["--markdown"]) == 0
+    out = capsys.readouterr().out
+    assert out.lstrip().startswith("| Set | N raw |"), out[:200]
+    assert "| QCPAS |" in out, out[:400]
+    assert "raw:" not in out, "text report printed instead of the markdown table"
+
+
+def test_markdown_mode_reports_an_empty_set_as_an_error(
+        tmp_path, monkeypatch, capsys):
+    """--markdown goes through the same data guard as the text report."""
+    module = _load_script()
+    monkeypatch.setattr(module, "STATS_DIR", _write_tree(
+        tmp_path, pprpp_e00_exp=["", "", "", ""]))
+    rc = module.main(["--markdown"])
+    out = capsys.readouterr()
+    assert rc == 1, f"--markdown ignored the empty set:\n{out.out}{out.err}"
+    assert "PPRPP E_00" in (out.out + out.err)
