@@ -98,19 +98,19 @@ _EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[A-Za-z]{2,}$")
 def contact_email() -> str:
     """The person's optional contact address for polite API use, or "".
 
-    ``DELFIN_CONTACT_EMAIL`` wins; else ``literature.contact_email`` in the
-    user settings file, read without writing it. Never a built-in value.
+    ``DELFIN_CONTACT_EMAIL`` wins; else ``literature.contact_email`` as
+    the declared settings files have it (the personal file over the
+    account's defaults layer, through
+    ``user_settings.load_declared_settings``), read without writing it.
+    Never a built-in value.
     """
     raw = os.environ.get("DELFIN_CONTACT_EMAIL", "").strip()
     if not raw:
         try:
-            from delfin.user_settings import get_settings_path
-            path = get_settings_path()
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8") or "{}")
-                lit = data.get("literature") if isinstance(data, dict) else None
-                if isinstance(lit, dict):
-                    raw = str(lit.get("contact_email") or "").strip()
+            from delfin.user_settings import load_declared_settings
+            lit = load_declared_settings().get("literature")
+            if isinstance(lit, dict):
+                raw = str(lit.get("contact_email") or "").strip()
         except Exception:
             raw = ""
     return raw if _EMAIL_RE.match(raw) else ""
