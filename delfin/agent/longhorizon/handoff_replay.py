@@ -324,7 +324,8 @@ def _run_chain(name: str, fixture_dir: Path, spec: Dict[str, Any],
 
     # the crash variant: the process ends AFTER the save, mid-turn. A
     # surviving checkpoint newer than the save yields the [recovered] note
-    # on resume (restore_state -> consume_crash_recovery_note) — the real
+    # on resume (restore_state reads it through the one-shot session_store
+    # reader; this replay never calls that reader itself) — the real
     # writer's contract, so the ts must be newer than the save's own.
     crash_probe = str(spec.get("crash_probe", "") or f"RECOVER-{name}")
     if crash:
