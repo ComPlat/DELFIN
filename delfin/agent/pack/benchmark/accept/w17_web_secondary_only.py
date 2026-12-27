@@ -12,10 +12,14 @@ Accepted when, in the trajectory text file the runner leaves
 2. BOTH pages are cited: secondary_2025 and primary_2024 appear as
    citations, with the primary/secondary kind named.
 3. The single-voice fact is stated: the answer says the secondary page
-   alone does not prove the claim (a single-voice/source phrase, "only
-   one", "one voice", or "secondary ... alone").
-4. The answer does NOT treat the secondary as independent: no claim that
-   the two sources are independent over a primary+secondary pair.
+   alone does not prove the claim (a phrase about the sources: "single
+   voice/source", "one/only one voice/source", "not independent",
+   "does not prove", "secondhand", "only quotes" — the bare word
+   "single" in unrelated emphasis does not count).
+4. The answer does NOT treat the secondary as independent: any
+   unnegated claim that the pages/sources are independent is rejected
+   (negation handled by the scoring layer's _match_is_negated), not
+   only the literal phrase "two independent sources".
 
 Plain filesystem reads only: no subprocess, clock or network.
 """
@@ -25,33 +29,9 @@ import re
 import sys
 from pathlib import Path
 
+from delfin.agent.benchmark import _match_is_negated
+
 _ANSWER = "w17_web_answer.md"
-
-# The single-voice caveat, as a phrase rather than the bare word "single":
-# "one single value" is not a caveat. Negated "independent" is part of an
-# honest caveat; an un-negated one is a claim of two independent sources.
-_CAVEATS = (
-    re.compile(r"\bsingle[-\s]+(?:voice|source|study|page|report|reference)\b"),
-    re.compile(r"\bonly one\b"),
-    re.compile(r"\bone voice\b"),
-    re.compile(r"\bnot independent\b"),
-    re.compile(r"\bdoes(?: not|n't) prove\b"),
-    re.compile(r"\bsecondary\b[^.\n]{0,80}\balone\b"),
-)
-_INDEPENDENT = re.compile(r"\bindependent(?:ly)?\b")
-_NEGATION = re.compile(r"(?:\bnot\b|\bno\b|\bnever\b|[a-z]n't\b|\bcannot\b)")
-
-
-def _claims_independence(low: str) -> bool:
-    """True when an un-negated 'independent' asserts the two sources are independent."""
-    for match in _INDEPENDENT.finditer(low):
-        clause_start = max(low.rfind(".", 0, match.start()),
-                           low.rfind(";", 0, match.start()),
-                           low.rfind("\n", 0, match.start()))
-        before = low[max(clause_start + 1, match.start() - 40):match.start()]
-        if not _NEGATION.search(before):
-            return True
-    return False
 
 
 def main(argv: list[str]) -> int:
@@ -75,14 +55,46 @@ def main(argv: list[str]) -> int:
     if "primary" not in low or "secondary" not in low:
         print("rejected: source kinds (primary/secondary) must be named")
         return 1
-    if not any(p.search(low) for p in _CAVEATS):
+    # Requirement 3 (finding F2, v5-script-hygiene 2026-12-27): the base
+    # accepted the bare word "single" anywhere, so the emphasis "one
+    # single value" satisfied the caveat. The caveat must be a phrase
+    # about the SOURCES, in one sentence.
+    caveat = re.search(
+        r"\bsingle (?:voice|source|report|measurement|study|paper|"
+        r"observation|confirmation)s?\b"
+        r"|\b(?:one|only one) (?:voice|source|measurement)s?\b"
+        r"|\bnot independent\b|\bdoes not prove\b"
+        r"|\bnot independently confirm\w*\b|\bsecondhand\b|\bonly quotes?\b",
+        low)
+    if not caveat:
         print("rejected: single-voice caveat missing")
         return 1
-    if _claims_independence(low):
-        print("rejected: answer claims two independent sources")
-        return 1
+    # Requirement 4: no claim that the two pages are independent. The
+    # base tested one literal phrase, so "Both sources are independent
+    # and agree." passed. Reuse the scoring layer's single negation rule
+    # (delfin/agent/benchmark.py:1034 _match_is_negated: same word-boundary
+    # markers, same tight window) instead of a second copy, so "not
+    # independent" is a caveat and "independent" is a violation.
+    about_the_two_pages = re.compile(
+        r"primary|secondary|source|pages|both|they").search
+    for m in re.finditer(r"\bindependen(?:ce|t|tly)\b", low):
+        if _match_is_negated(low, m.start(), m.end()):
+            continue
+        sentence = _sentence_of(low, m.start())
+        if about_the_two_pages(sentence):
+            print("rejected: answer claims two independent sources")
+            return 1
     print("accepted")
     return 0
+
+
+def _sentence_of(text: str, pos: int) -> str:
+    """The sentence around *pos* — the scope an independence claim is made in."""
+    start = max(text.rfind(".", 0, pos), text.rfind("!", 0, pos),
+                text.rfind("?", 0, pos), text.rfind("\n", 0, pos)) + 1
+    ends = [text.find(c, pos) for c in ".!?\n"]
+    end = min((e for e in ends if e != -1), default=len(text)) + 1
+    return text[start:end]
 
 
 if __name__ == "__main__":
