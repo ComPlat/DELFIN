@@ -682,7 +682,10 @@ def read_zfs_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                                  error="ORCA did not terminate normally")
     z = read_zfs_parameters(wdir, base_name)
     if z is None:
-        return OrcaRelSpinResult(ok=True, work_dir=wdir,
+        # Fail closed: a ZFS step without its D_Tensor record has no
+        # result, however normally ORCA ended — ok=True here would map to
+        # StepStatus.SUCCESS with a null D/E in the data.
+        return OrcaRelSpinResult(ok=False, work_dir=wdir,
                                  output_file=wdir / f"{base_name}.out",
                                  job="zfs", terminated_normally=True,
                                  meaningful=False, error="no D_Tensor record")
@@ -1017,8 +1020,13 @@ class OrcaRelSpinOpiAdapter(StepAdapter):
     category = "relativistic"
     produces_geometry = False
     consumes = ()
-    produces = ("result.json",)
-    requires_python = ()
+    # Vocabulary tags (delfin/tools/_spec.py): the step writes an .inp, runs
+    # ORCA, and reads D/E back from the .property.json — the same pair the
+    # orca_eprnmr_opi sibling declares.  ("result.json" was not in the
+    # vocabulary and no such artifact was ever written; the typed values go
+    # into StepResult.data.)
+    produces = ("qc_output", "property_json")
+    requires_python = ("opi",)
 
     def execute(self, work_dir: Path, *, cores: int = 1,
                 **kwargs: Any) -> StepResult:
