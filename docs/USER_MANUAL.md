@@ -98,6 +98,7 @@ pip install -e .
 
 ```bash
 pip install -e ".[agent,docs,dev]"      # the agent, the MCP servers, the test tools
+pip install -e ".[office]"              # formula results, .ods/.odt reading (formulas: EUPL-1.1+, odfpy: GPL in part; not in [agent])
 pip install -e ".[analysis,mlp]"        # analysis wrappers and ML potentials
 pip install -e ".[pymol]"               # PyMOL: ESP, dipole and orbital pictures in the reports
 ```
