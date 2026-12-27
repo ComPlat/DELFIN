@@ -12,7 +12,15 @@ from __future__ import annotations
 import pytest
 
 from delfin.config import occupier_sequence_problems
-from delfin.occupier_dcount import dcount_candidates, dcount_sequence, spin_ladder
+from delfin.occupier_dcount import (
+    candidate_index,
+    dcount_candidates,
+    dcount_sequence,
+    is_dcount_sequence,
+    parse_oxidation_state,
+    plausible_oxidation_state,
+    spin_ladder,
+)
 
 
 def _problems(seq, electrons_even):
@@ -44,14 +52,15 @@ def test_every_derived_sequence_passes_the_orca_convention_check(metal, d, delta
         return
     seq = result.sequence
     assert _problems(seq, electrons_even) == []
-    assert [e["index"] for e in seq] == list(range(1, len(seq) + 1))
+    assert [e["index"] for e in seq] == [candidate_index(e["m"], e["BS"]) for e in seq]
+    by_index = {e["index"]: e for e in seq}
     assert len(_pairs(seq)) == len(seq)
     for e in seq:
-        assert 0 <= e["from"] < e["index"]
+        assert e["from"] == 0 or e["from"] in {x["index"] for x in seq[:seq.index(e)]}
         if e["BS"]:
             na, nb = (int(x) for x in e["BS"].split(","))
-            assert nb == 1
-            source = seq[e["from"] - 1]
+            assert nb in (1, 2)
+            source = by_index[e["from"]]
             assert source["BS"] == "" and source["m"] == na + nb + 1
     assert seq[0]["from"] == 0
     assert len(result.origins) == len(seq)
@@ -134,14 +143,51 @@ def test_ligand_radical_pairs_also_pass_the_orca_convention_check(d, delta):
         return
     assert _problems(seq, electrons_even) == []
     for e in seq:
-        assert 0 <= e["from"] < e["index"]
+        assert e["from"] == 0 or e["from"] in {x["index"] for x in seq[:seq.index(e)]}
         if e["BS"]:
             na, nb = (int(x) for x in e["BS"].split(","))
-            assert seq[e["from"] - 1]["m"] == na + nb + 1
+            assert {x["index"]: x for x in seq}[e["from"]]["m"] == na + nb + 1
 
 
-def test_a_doubly_reduced_d10_complex_gets_the_ligand_diradical_only_on_request():
-    off = _pairs(dcount_sequence(d_parent=10, delta=-2, metal="Zn", electrons_even=True))
+def test_a_doubly_reduced_d10_complex_also_gets_the_ligand_diradical():
+    off = _pairs(dcount_sequence(d_parent=10, delta=-2, metal="Zn", electrons_even=True, ligand_radical_pairs=False))
     on = _pairs(dcount_sequence(d_parent=10, delta=-2, metal="Zn", electrons_even=True, ligand_radical_pairs=True))
     assert off == {(1, "")}
     assert on == {(1, ""), (3, ""), (1, "1,1")}
+
+
+def test_a_candidate_index_names_its_spin_configuration():
+    assert candidate_index(5) == 105
+    assert candidate_index(5, "5,1") == 1051
+    assert candidate_index(3, "4,2") == 1042
+    seq = dcount_sequence(d_parent=5, delta=1, metal="Fe", electrons_even=True)
+    assert is_dcount_sequence(seq)
+    assert {e["index"] for e in seq} >= {101, 103, 105, 107, 1011, 1031, 1051}
+    assert not is_dcount_sequence([{"index": 1, "m": 1, "BS": ""}, {"index": 4, "m": 3, "BS": ""}])
+    assert not is_dcount_sequence([])
+
+
+def test_a_new_candidate_does_not_move_the_others():
+    without = {(e["m"], e["BS"]): e["index"] for e in dcount_sequence(
+        d_parent=6, delta=-2, metal="Fe", electrons_even=True, ligand_radical_pairs=False)}
+    with_pairs = {(e["m"], e["BS"]): e["index"] for e in dcount_sequence(
+        d_parent=6, delta=-2, metal="Fe", electrons_even=True)}
+    assert set(without.items()) <= set(with_pairs.items())
+
+
+@pytest.mark.parametrize("text, value", [("+3", 3), ("3", 3), ("III", 3), ("0", 0), ("", None), ("viii", 8)])
+def test_an_oxidation_state_is_read_as_written(text, value):
+    assert parse_oxidation_state(text) == value
+
+
+@pytest.mark.parametrize("text", ["-1", "+9", "three", "3.5"])
+def test_an_oxidation_state_out_of_range_is_refused(text):
+    with pytest.raises(ValueError):
+        parse_oxidation_state(text)
+
+
+def test_the_plausibility_window_refuses_iron_seven_and_cobalt_six():
+    assert plausible_oxidation_state("Fe", 3) and plausible_oxidation_state("Fe", 2)
+    assert not plausible_oxidation_state("Fe", 7) and not plausible_oxidation_state("Fe", 6)
+    assert not plausible_oxidation_state("Co", 6) and not plausible_oxidation_state("Co", 5)
+    assert plausible_oxidation_state("Os", 8) and not plausible_oxidation_state("Sn", 2)

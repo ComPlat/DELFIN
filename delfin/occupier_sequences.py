@@ -169,7 +169,27 @@ def _infer_parity_hint(config: Dict[str, Any], delta: int) -> Optional[str]:
 
 def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
                                 parity_hint: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
-    """Return copies of even/odd sequences for a specific charge delta."""
+    """Return copies of even/odd sequences for a specific charge delta.
+
+    With OCCUPIER_sequence_source=dcount the list of the stage's electron parity
+    comes from the parent d count (delfin/occupier_dcount_source.py); when that
+    cannot be read, the fixed sequences below stand, and the log says why.
+    """
+    from .occupier_dcount_source import dcount_bundle, dcount_mode
+    if not dcount_mode(config):
+        return _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
+    try:
+        bundle = _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
+    except Exception as exc:  # noqa: BLE001 - auto rules fed a d-count winner index
+        logger.warning("OCCUPIER: the fixed sequence for charge %+d could not be built (%s)", delta, exc)
+        bundle = {}
+    derived, _note = dcount_bundle(config, delta, bundle, parity_hint or _infer_parity_hint(config, delta))
+    return derived if derived is not None else bundle
+
+
+def _resolve_fixed_sequences_for_delta(config: Dict[str, Any], delta: int,
+                                       parity_hint: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """The fixed even/odd sequences of a charge delta (OCCUPIER_method auto or manual)."""
     manual_bundle = _resolve_manual_sequences(config, delta)
     parity_target = parity_hint or _infer_parity_hint(config, delta)
     method = str(config.get("OCCUPIER_method", "auto") or "auto").strip().lower()

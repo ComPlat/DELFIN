@@ -2235,6 +2235,39 @@ def _as_occupier_method(value: Any) -> str:
         return "auto"
     raise ValueError("must be auto or manually")
 
+OCCUPIER_SEQUENCE_SOURCE_HELP = (
+    "Where OCCUPIER's spin candidates come from. fixed (default): the even/odd sequences of "
+    "OCCUPIER_sequence_profiles, as before. dcount: built per charge from the metal's d-electron count "
+    "in the starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction "
+    "both the metal-centred and the ligand-centred states (one or two ligand radicals, with broken "
+    "symmetry only between real spin centres). Without a SMILES, with several metals or an implausible "
+    "oxidation state the fixed sequence is used and OCCUPIER.txt says why."
+)
+OCCUPIER_METAL_OXIDATION_STATE_HELP = (
+    "With OCCUPIER_sequence_source=dcount: the oxidation state of the metal in the starting structure "
+    "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES."
+)
+
+
+def _as_occupier_sequence_source(value: Any) -> str:
+    text = str(value or "fixed").strip().lower() or "fixed"
+    if text in {"fixed", "dcount"}:
+        return text
+    raise ValueError("must be fixed or dcount")
+
+
+def _as_metal_oxidation_state(value: Any) -> str:
+    from delfin.occupier_dcount import parse_oxidation_state
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    try:
+        parse_oxidation_state(text)
+    except ValueError as exc:
+        raise ValueError(f"must be {exc}") from None
+    return text
+
 
 def _as_ap_method(value: Any) -> int | None:
     """Coerce APMethod tokens into ORCA-compatible integers."""
@@ -3011,6 +3044,12 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Hessian update for the SOSCF optimiser in deltaSCF excited-state jobs: LSR1 (default), LBFGS, LPOWELL, or LBOFILL."),
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
              help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
+    FieldSpec("OCCUPIER_sequence_source", _as_occupier_sequence_source, default="fixed",
+             help=OCCUPIER_SEQUENCE_SOURCE_HELP,
+             allowed="one of: fixed, dcount (empty = fixed)"),
+    FieldSpec("OCCUPIER_metal_oxidation_state", _as_metal_oxidation_state, default="",
+             help=OCCUPIER_METAL_OXIDATION_STATE_HELP,
+             allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
              help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),

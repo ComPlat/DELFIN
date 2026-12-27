@@ -1,10 +1,10 @@
-"""OCCUPIER spin candidates derived from the metal d-electron count (not wired in yet).
+"""OCCUPIER spin candidates derived from the metal d-electron count (OCCUPIER_sequence_source=dcount).
 
 Today's OCCUPIER computes one fixed list of spin configurations per electron
 parity (define.py, ``OCCUPIER_sequence_profiles``: m 1,3,5 or 2,4,6 with
 BrokenSym variants), whatever the metal.  A Cr(III) d3 centre is then also
 optimised as a sextet, which three d electrons cannot form, and a Fe(III) d5
-centre gets BrokenSym 4,2 and 5,2, two-centre states of a complex that has
+centre gets BrokenSym 3,2 and 5,2, two-centre states of a complex that has
 one spin centre.  This module builds the list from the d count instead.
 
 Chemistry (ligand-field picture, one metal):
@@ -24,8 +24,8 @@ Chemistry (ligand-field picture, one metal):
   m = |NA-NB| + 1 (Noodleman 1981; ORCA manual, BrokenSym).
 * k electrons (|delta| = k): the ligand takes j = 0..k of them and the metal
   the rest; an even j leaves the ligand closed-shell (catecholate -> quinone),
-  an odd j leaves one ligand radical.  At most one ligand radical in this
-  version.
+  an odd j leaves one ligand radical, an even j >= 2 may also leave two
+  (``ligand_radical_pairs``).  No more than two ligand radicals.
 * ``from`` (which earlier candidate's geometry, and wavefunction when
   ``pass_wavefunction=yes``, seeds this one): the lowest plain multiplicity
   starts from the input structure (0), every higher plain multiplicity from
@@ -42,7 +42,9 @@ count (a radical ligand already in the parent, or a wrong oxidation state)
 
 Pure functions: no I/O, no configuration, no RDKit.  Output entries have the
 keys of today's sequences ({"index", "m", "BS", "from"}), so selection and
-evaluation stay as they are.
+evaluation stay as they are; the index names the configuration
+(:func:`candidate_index`), so its files keep their names when the list changes.
+Where the parent d count comes from: ``delfin/occupier_dcount_source.py``.
 """
 from __future__ import annotations
 
@@ -57,6 +59,72 @@ for _row, _symbols in (
 ):
     for _sym in _symbols.split():
         _ROW_OF_METAL[_sym] = _row
+
+
+# Candidate indices name the spin configuration, not its place in the list:
+# m without BrokenSym -> 100 + m (input105.inp is m=5), BrokenSym NA,NB ->
+# 1000 + 10*NA + NB (input1051.inp is BrokenSym 5,1).  A candidate keeps its
+# files when the list around it changes, and the range never meets the fixed
+# sequences (index 1..99), whose files a stage computed earlier may hold.
+DCOUNT_INDEX_MIN = 101
+
+
+def candidate_index(m: int, bs: str = "") -> int:
+    """The fixed index (and so the file names input<i>.*) of one spin configuration."""
+    bs = str(bs or "").strip()
+    if not bs:
+        return 100 + int(m)
+    na, nb = (int(x) for x in bs.split(","))
+    return 1000 + 10 * na + nb
+
+
+def is_dcount_sequence(sequence) -> bool:
+    """Whether every entry of *sequence* carries a d-count candidate index."""
+    try:
+        return bool(sequence) and all(int(e["index"]) >= DCOUNT_INDEX_MIN for e in sequence)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+# Oxidation states a metal takes in molecular complexes often enough to trust a
+# value read from a SMILES (textbook ranges, kept generous; the rare extremes --
+# Fe(V/VI), Co(V), Ni(IV)+ in a ligand field, Pt(VI), Au(V) -- are left out on
+# purpose).  Outside the window the reading is more likely an error of the bond
+# cut than the chemistry: the archive held Fe(VII) and Fe(VI) readings.  An
+# explicit OCCUPIER_metal_oxidation_state is the user's statement and is not
+# filtered.
+PLAUSIBLE_OXIDATION_STATES: Dict[str, Tuple[int, int]] = {
+    "Sc": (3, 3), "Ti": (2, 4), "V": (2, 5), "Cr": (0, 6), "Mn": (1, 7), "Fe": (0, 4),
+    "Co": (0, 4), "Ni": (0, 3), "Cu": (1, 3), "Zn": (2, 2),
+    "Y": (3, 3), "Zr": (2, 4), "Nb": (1, 5), "Mo": (0, 6), "Tc": (1, 7), "Ru": (0, 8),
+    "Rh": (0, 4), "Pd": (0, 4), "Ag": (1, 3), "Cd": (2, 2),
+    "La": (3, 3), "Hf": (2, 4), "Ta": (1, 5), "W": (0, 6), "Re": (0, 7), "Os": (0, 8),
+    "Ir": (0, 5), "Pt": (0, 4), "Au": (1, 3), "Hg": (1, 2),
+}
+
+
+def plausible_oxidation_state(metal: str, oxidation_state: int) -> bool:
+    """Whether *oxidation_state* lies in the window of PLAUSIBLE_OXIDATION_STATES."""
+    window = PLAUSIBLE_OXIDATION_STATES.get(str(metal or "").strip().capitalize())
+    return window is not None and window[0] <= int(oxidation_state) <= window[1]
+
+
+def parse_oxidation_state(value) -> Optional[int]:
+    """'+3', '3', 'III' -> 3; empty -> None.  ValueError for anything else."""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    roman = {"0": 0, "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8}
+    upper = text.upper().lstrip("+")
+    if upper in roman and not upper.isdigit():
+        return roman[upper]
+    try:
+        number = int(text)
+    except ValueError:
+        raise ValueError("an oxidation state such as +3, 3 or III") from None
+    if not 0 <= number <= 8:
+        raise ValueError("an oxidation state between 0 and +8")
+    return number
 
 
 def metal_row(symbol: str) -> Optional[str]:
@@ -100,7 +168,7 @@ def dcount_candidates(
     n_metals: int = 1,
     electrons_even: Optional[bool] = None,
     prune_heavy_high_spin: bool = False,
-    ligand_radical_pairs: bool = False,
+    ligand_radical_pairs: bool = True,
 ) -> DcountCandidates:
     """Spin candidates of the species ``delta`` electrons away from the parent.
 
@@ -119,8 +187,8 @@ def dcount_candidates(
         ligand: a ligand triplet (S_L = 1) coupled to the metal spin S_M
         (ferro m = 2 S_M + 3; antiferro BrokenSym max(2S_M,2),min(2S_M,2)),
         and for a closed-shell metal (S_M = 0) the open-shell ligand singlet
-        BrokenSym 1,1.  Off by default (not in the version agreed for step 1;
-        the archive measurement asks for it at the second reduction).
+        BrokenSym 1,1.  On by default: with them the list held 64 more archived
+        winners, nearly all at the second and third reduction.
     """
     if n_metals != 1:
         return DcountCandidates(None, f"{n_metals} metal centres: multinuclear complexes use the fixed sequence")
@@ -187,15 +255,15 @@ def dcount_candidates(
     index_of_plain: Dict[int, int] = {}
     previous_index = 0
     for m in sorted(plain):
-        index = len(sequence) + 1
+        index = candidate_index(m, "")
         source = index_of_plain.get(m - 2, previous_index)
         sequence.append({"index": index, "m": m, "BS": "", "from": source})
         origins.append(tuple(plain[m]))
         index_of_plain[m] = index
         previous_index = index
     for na, nb in sorted(broken, key=lambda pair: (abs(pair[0] - pair[1]) + 1, pair)):
-        index = len(sequence) + 1
         m = abs(na - nb) + 1
+        index = candidate_index(m, f"{na},{nb}")
         source = index_of_plain[na + nb + 1]
         sequence.append({"index": index, "m": m, "BS": f"{na},{nb}", "from": source})
         origins.append(tuple(broken[(na, nb)]))

@@ -171,6 +171,25 @@ def _thermally_populated(sequence, boltzmann_weights):
     return populated
 
 
+def _sequence_source_note(config, sequence, is_even) -> str:
+    """The OCCUPIER.txt line naming where the sequence came from (OCCUPIER_sequence_source=dcount only).
+
+    Written in the stage folder (the report runs there), so the parent record
+    is found beside or above it.  Outside dcount mode "" and the report is
+    byte-identical to before.
+    """
+    from ..occupier_dcount_source import attach_parent_record, dcount_mode, sequence_note
+    if not dcount_mode(config):
+        return ""
+    try:
+        cfg = dict(config)
+        attach_parent_record(cfg, Path.cwd())
+        return sequence_note(cfg, infer_species_delta(), sequence, is_even)
+    except Exception as exc:  # noqa: BLE001 - a note must never stop the report
+        logger.debug("OCCUPIER sequence source note failed: %s", exc)
+        return ""
+
+
 def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, solvent, config, main_basisset, sequence):
     """Generate the OCCUPIER summary report using the revised selection logic.
 
@@ -881,6 +900,9 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
     if boltzmann_warning:
         info_block += f"{boltzmann_warning}\n"
     info_block += f"{spin_note}\n"
+    source_note = _sequence_source_note(config, sequence, is_even)
+    if source_note:
+        info_block += f"{source_note}\n"
     warning_block = f"{info_block}\n" if info_block else "\n\n"
 
     # ----------------------- write report --------------------------------------
@@ -1431,6 +1453,9 @@ def generate_summary_report_OCCUPIER_safe(duration, fspe_values, is_even, charge
     if boltzmann_warning:
         info_block += f"{boltzmann_warning}\n"
     info_block += f"{spin_note}\n"
+    source_note = _sequence_source_note(config, sequence, is_even)
+    if source_note:
+        info_block += f"{source_note}\n"
     warning_block = f"{info_block}\n" if info_block else "\n\n"
 
     # ----------------------- write report --------------------------------------

@@ -29,6 +29,8 @@ from .utils import (
     search_transition_metals,
 )
 from .reporting import generate_summary_report_OCCUPIER
+from .occupier_dcount import is_dcount_sequence
+from .occupier_dcount_source import adopt_finished_candidate, attach_parent_record, dcount_mode, keep_output_aside
 from .orca import run_orca
 from .xyz_io import (
     build_qmmm_block,
@@ -1178,7 +1180,12 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
         )
 
         species_delta = infer_species_delta(base)
-        seq_bundle = resolve_sequences_for_delta(config, species_delta)
+        dcount_stage = dcount_mode(config)
+        if dcount_stage:
+            attach_parent_record(config, base)
+            seq_bundle = resolve_sequences_for_delta(config, species_delta, "even" if is_even else "odd")
+        else:
+            seq_bundle = resolve_sequences_for_delta(config, species_delta)
 
         method_token = str(config.get("OCCUPIER_method", "auto") or "auto").strip().lower()
         if method_token == "auto" and seq_bundle:
@@ -1194,6 +1201,9 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
         if not sequence:
             logger.error(f"No sequence found under '{seq_key}' in CONTROL.txt.")
             return
+        # d-count candidates are decided by what their input says, never by an
+        # input left on disk under their index (no pre-scheduling shortcut)
+        dcount_candidates_here = dcount_stage and is_dcount_sequence(sequence)
 
         # Helper to build filename stems: 1 -> "input", n>=2 -> "input{n}"
         def _stem(i: int, base: str = "input") -> str:
@@ -1484,6 +1494,19 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                         fspe_results[idx] = parsed_val
                     return
 
+                if dcount_candidates_here and recalc:
+                    # A d-count candidate is decided by what its input says:
+                    # the same calculation under another index is taken over,
+                    # a finished output of another input is kept aside.
+                    if adopt_finished_candidate(resolve_path(workdir), idx) is not None \
+                            and _should_skip_orca(inp, out):
+                        parsed_val = finder(out)
+                        with results_lock:
+                            fspe_results[idx] = parsed_val
+                        return
+                    if smart_recalc.outputs_complete(resolve_path(inp), resolve_path(out)):
+                        keep_output_aside(resolve_path(inp), resolve_path(out))
+
                 # Check for competing ORCA processes that might block execution
                 check_and_warn_competing_processes(inp)
 
@@ -1523,7 +1546,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                     work=make_work(entry),
                     description=f"FoB index {idx}",
                     dependencies=dependencies_map.get(idx, set()),
-                    precomplete_check=lambda _inp=precomplete_inp, _out=precomplete_out: _should_skip_orca(str(_inp), str(_out)),
+                    precomplete_check=(None if dcount_candidates_here else (lambda _inp=precomplete_inp, _out=precomplete_out: _should_skip_orca(str(_inp), str(_out)))),
                 )
                 cores_bounds = manager.derive_core_bounds(hint=job.description)
                 job.cores_min, job.cores_optimal, job.cores_max = cores_bounds

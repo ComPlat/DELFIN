@@ -11,6 +11,7 @@ from .config import OCCUPIER_parser, shift_control_charge
 from .common.paths import ensure_relative_link
 from .smart_recalc import first_configuration_finished
 from .occupier import run_OCCUPIER
+from .occupier_dcount_source import attach_parent_record, dcount_mode
 from .occupier_sequences import (
     infer_species_delta,
     resolve_sequences_for_delta,
@@ -85,7 +86,11 @@ def read_occupier_file(
         stage_config = config or {}
 
     species_delta = infer_species_delta(folder)
-    seq_bundle = resolve_sequences_for_delta(stage_config, species_delta)
+    if dcount_mode(stage_config):
+        attach_parent_record(stage_config, folder)
+        seq_bundle = resolve_sequences_for_delta(stage_config, species_delta, parity.replace("_seq", ""))
+    else:
+        seq_bundle = resolve_sequences_for_delta(stage_config, species_delta)
     sequence = seq_bundle.get(parity) or stage_config.get(parity, [])
     entry = next((item for item in sequence if item["index"] == min_fspe_index), None)
     if not entry:
