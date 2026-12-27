@@ -323,9 +323,23 @@ def scan_binary(relpath: str, blob: bytes) -> list[tuple[int, str, str]]:
 # ---------------------------------------------------------------------------
 
 
+class GitError(RuntimeError):
+    """git could not answer (not a work tree, timeout, missing command)."""
+
+
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True,
-                          timeout=120).stdout
+    """Run git and fail closed: an empty stdout from a failed git must never
+    be read as 'nothing tracked'."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, text=True,
+                              timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"git {' '.join(args)}: {exc}") from exc
+    if done.returncode != 0:
+        why = (done.stderr or "").strip().splitlines()
+        raise GitError(f"git {' '.join(args)} failed"
+                       + (f": {why[-1]}" if why else ""))
+    return done.stdout
 
 
 def tracked_files() -> list[str]:
@@ -438,12 +452,19 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--tree", type=Path, metavar="DIR",
                     help="scan a directory tree without git (tests, audits)")
     args = ap.parse_args(argv)
-    if args.tree:
-        violations = run_tree(args.tree)
-    elif args.staged:
-        violations = run_staged()
-    else:
-        violations = run_all()
+    try:
+        if args.tree:
+            violations = run_tree(args.tree)
+        elif args.staged:
+            violations = run_staged()
+        else:
+            violations = run_all()
+    except GitError as exc:
+        print(f"🚫 SECRET GUARD: cannot scan ({exc}).")
+        print("   Not inside a git work tree — run `git ls-files` there, or")
+        print("   scan a directory without git: python scripts/secret_guard.py"
+              " --tree DIR")
+        return 2
     if violations:
         print("🚫 SECRET GUARD: possible secret(s) — BLOCKED")
         for v in violations:

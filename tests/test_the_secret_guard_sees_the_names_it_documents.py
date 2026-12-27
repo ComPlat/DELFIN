@@ -141,3 +141,39 @@ def test_a_plain_png_stays_clean_control(tmp_path):
         bytes([0x89]) + b"PNG\r\n\x1a\n" + b"\x00\x01\x02")
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 0, out
+
+
+# F4: outside a git work tree the guard must fail closed, not report clean.
+def test_whole_tree_scan_fails_closed_outside_a_git_work_tree(tmp_path,
+                                                               monkeypatch):
+    """No .git: origin/main's _git returned git's empty stdout, so the CLI
+    printed 'clean' and exited 0 while both files were refused by --tree."""
+    _plant(tmp_path, "notes.txt",
+           "-----BEGIN " + "RSA PRIVATE" + " KEY-----\nX\n")
+    _plant(tmp_path, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli([])
+    assert rc == 2, out
+    assert "--tree" in out
+    assert "clean" not in out.lower()
+
+
+def test_tree_flag_still_refuses_the_same_files_control(tmp_path, monkeypatch):
+    """Control: --tree reports the same directory without any git."""
+    _plant(tmp_path, "notes.txt",
+           "-----BEGIN " + "RSA PRIVATE" + " KEY-----\nX\n")
+    _plant(tmp_path, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "notes.txt" in out and "app.yaml" in out
+
+
+def test_staged_scan_fails_closed_outside_a_git_work_tree(tmp_path,
+                                                          monkeypatch):
+    """--staged has no tree to fall back on: it refuses and says why."""
+    _plant(tmp_path, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 2, out
+    assert "clean" not in out.lower()
