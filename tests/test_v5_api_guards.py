@@ -152,3 +152,17 @@ def test_prepare_recalc_falls_back_only_for_a_value_the_largest_inp_lacks(tmp_pa
     plan = json.loads(ops_server.tool_prepare_recalc(str(folder)))
     assert plan["maxcore"] == 1500, plan
     assert plan["pal"] == 40, plan
+
+
+# ---------------------------------------------------------------------------
+# F5 — list_tools filters are both case-insensitive substring matches
+# ---------------------------------------------------------------------------
+
+def test_list_tools_category_filter_is_a_case_insensitive_substring():
+    """The docstring promises both filters are case-insensitive substring
+    matches, but category was compared for exact equality -- a partial
+    category answered [] while the same word as query answered tools."""
+    full = json.loads(ops_server.tool_list_tools(category="plotting"))
+    partial = json.loads(ops_server.tool_list_tools(category="PLOT"))
+    assert full, "fixture: the catalog has plotting tools"
+    assert partial == full, (len(partial), len(full))

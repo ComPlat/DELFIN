@@ -3835,7 +3835,7 @@ def list_tools(category: str = "", query: str = "") -> list[dict]:
     q = (query or "").strip().lower()
     out = []
     for entry in _TOOL_CATALOG:
-        if cat and entry["category"].lower() != cat:
+        if cat and cat not in entry["category"].lower():
             continue
         if q and (q not in entry["name"].lower()
                   and q not in entry["summary"].lower()
