@@ -33,8 +33,9 @@ data; this one covers the keys themselves.
   `.cfg`, `.toml`, `.yaml`, `.yml`, `.json`, `.sh`, `.bash`, and any file
   under a `configs/` directory). A quoted key is read too (`"api_key":`).
   A shell default expansion (`${VAR:-default}`) and the colon form of a
-  bare lowercase hex value are not literals; the `=` form still reports
-  the hex one.
+  24-character lowercase hex reviewer mark (`secrets.token_hex(12)` in
+  `ratings/`) are not literals; the `=` form still reports the mark, and
+  a longer hex value under a colon key is reported.
 - high-entropy tokens: Shannon entropy ≥ 3.8 over ≥ 20 chars with mixed
   case AND ≥ 15 % digits (machine-generated credentials are
   near-random over base62; this excludes all-lowercase hex digests and

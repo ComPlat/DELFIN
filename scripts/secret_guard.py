@@ -96,10 +96,11 @@ _PLACEHOLDER = re.compile(
 # Binary files are scanned by the literal fast-path only.
 
 
-# A bare lowercase hex run is an integrity digest or a public name mark (the
-# high-entropy rule documents the same exclusion); the '=' form still reports
-# it, the ':' form would newly match the reviewer identity mark in ratings/.
-_LOWER_HEX = re.compile(r"^[0-9a-f]{16,}$")
+# The ratings reviewer mark is secrets.token_hex(12) -- 24 lowercase hex
+# characters (delfin/review_team.py `_token`), a public name mark rather
+# than a credential. Only that exact length is skipped, in the ':' form
+# only, so a longer lowercase hex value under a credential key is reported.
+_REVIEWER_MARK = re.compile(r"^[0-9a-f]{24}$")
 # A shell default expansion (`${SLURM_JOB_ID:-0}`) is resolved from the
 # environment at run time: it is not a literal credential. Measured on the
 # tree: the only such assignment is export DELFIN_RUN_TOKEN="slurm_${...}".
@@ -112,7 +113,7 @@ def _not_a_literal(value: str, *, colon: bool = False) -> bool:
         return True
     if _SHELL_DEFAULT.search(value):
         return True
-    return colon and bool(_LOWER_HEX.match(value))
+    return colon and bool(_REVIEWER_MARK.match(value))
 
 
 def _assignment_rule() -> tuple[str, re.Pattern]:
