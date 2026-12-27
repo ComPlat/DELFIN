@@ -70,7 +70,10 @@ def test_an_empty_pprpp_column_names_the_set_instead_of_dividing_by_zero(
     text = out.out + out.err
     assert rc == 1, f"an empty E_00 column was not reported as an error:\n{text}"
     assert "PPRPP E_00" in text, f"the message does not name the empty set:\n{text}"
-    assert "no data" in text.lower(), f"the message does not say there is no data:\n{text}"
+    assert "no data available for pprpp e_00" in text.lower(), (
+        f"an empty set must say there is no data for it, not blame R2:\n{text}")
+    assert "r2" not in text.lower(), (
+        f"an empty set has no data at all; the R2 wording misdescribes it:\n{text}")
 
 
 def test_a_single_row_set_names_the_set_instead_of_dividing_by_zero(
