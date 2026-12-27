@@ -64,3 +64,17 @@ def test_backticked_assignment_in_orca_context_still_fires():
     # The content-gate pin: inline code is a claim, fences are not.
     fired = [k for k, _ in _fired("In ORCA gilt `foobarbaz = 5` im %scf-Block.")]
     assert "foobarbaz" in fired
+
+
+def test_fenced_orca_input_is_still_judged():
+    # ORCA input is usually shown fenced: an invented keyword assigned
+    # inside a fenced %block is still a claim and must still fire.
+    namespace = vg.load_orca_namespace()
+    if not namespace or "foobarbaz" in namespace:
+        import pytest
+        pytest.skip("no ORCA namespace loaded here")
+    text = "Das Input:\n```\n%scf\n  foobarbaz = 5\nend\n```\n"
+    fired = [k for k, r in _fired(text) if r == "unknown"]
+    assert "foobarbaz" in fired
+    text = "Das Input:\n```orca\n! B3LYP def2-SVP\n%geom\n  foobarbaz = 5\nend\n```\n"
+    assert "foobarbaz" in [k for k, r in _fired(text) if r == "unknown"]
