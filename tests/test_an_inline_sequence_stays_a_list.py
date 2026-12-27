@@ -129,7 +129,7 @@ def test_read_control_file_reads_it_as_a_list_too(tmp_path):
 
 
 def test_a_redox_stage_falling_back_to_the_top_level_list_prints_its_settings(tmp_path, capsys):
-    cfg = OCCUPIER_parser(str(_isl_put_control(tmp_path, _isl_control_text(OLD_PROFILE, method="manual"))))
+    cfg = OCCUPIER_parser(str(_isl_put_control(tmp_path, _isl_control_text(OLD_PROFILE, method="manually"))))
     # The run knows its electron count: the bundle of red_step_2 (delta -2)
     # then holds the odd sequence only, and the even one is the top-level list.
     cfg["_neutral_electrons"] = 101
@@ -196,3 +196,25 @@ def test_the_spec_keeps_its_help_and_a_broken_sequence_is_still_refused():
         assert specs[key].help and specs[key].allowed
     with pytest.raises(ValueError, match="even_seq must be a list of mappings"):
         cv.validate_control_config({"even_seq": "not a list"})
+
+
+def test_the_selection_path_reads_the_top_level_list_on_the_fallback(tmp_path):
+    """The reader that hands the chosen candidate to the next step
+    (copy_helpers.read_occupier_file) takes the same top-level list when the
+    bundle lacks the parity: the preferred index maps to its multiplicity and
+    BrokenSym exactly as written in the sequence."""
+    from delfin.copy_helpers import read_occupier_file
+
+    cfg = OCCUPIER_parser(str(_isl_put_control(tmp_path, _isl_control_text(OLD_PROFILE, method="manually"))))
+    cfg["_neutral_electrons"] = 101
+    folder = tmp_path / "red_step_2_OCCUPIER"
+    folder.mkdir()
+    (folder / "OCCUPIER.txt").write_text(
+        "OCCUPIER summary\n(Preferred Index: 5)\n(Electron number: is_even)\n", encoding="utf-8")
+    assert list(resolve_sequences_for_delta(cfg, -2)) == ["odd_seq"]
+
+    multiplicity, broken_sym, index, _gbw = read_occupier_file(
+        folder, "OCCUPIER.txt", None, None, None, cfg, verbose=False, skip_file_copy=True)
+
+    assert (multiplicity, index) == (3, 5)
+    assert broken_sym == "%scf BrokenSym 3,1 end"
