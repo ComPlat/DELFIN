@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import builder_proof, gitrefs, land_stale, landcheck, landline, realrun, wave
+from . import builder_proof, gitrefs, land_stale, landcheck, landline, realrun, run_admission, wave
 from .land_hold import _land_hold, _land_hold_release  # noqa: F401
 
 MAX_PARALLEL_RUNS = 6
@@ -1771,6 +1771,10 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
             return {"id": tid, "did": "land-test running",
                     "why": f"detached pid {running.read_text().strip()}; the tick only polls"}
         running.unlink(missing_ok=True)
+        infra = run_admission.take_infra_wait(run, tid)
+        if infra and _measured(run, tid) is None:   # the host's, never a verdict
+            return {"id": tid, "did": "land-test infra wait",
+                    "why": f"{infra}; not a verdict, it runs again"}
         if _measured(run, tid) is None:
             wave.record(run, "land_selfcheck_failed", tid,
                         error="the duty process ended without writing a result")
