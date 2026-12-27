@@ -33,7 +33,7 @@ where it was: nothing here overwrites the source run.
 
 A bundle's manifest is untrusted input (a received bundle, or one edited
 after export). ``run`` therefore re-runs only a plain calculation command
-that ``delfin.repro_command`` admits — installed xtb/crest/orca, the
+that ``delfin.repro_command`` admits — installed xtb/orca, the
 calculation policy's limits, no shell, a scrubbed environment — and
 compares against values re-derived from the stored files, never against
 the manifest's own claims. The tolerance is this module's, not the
