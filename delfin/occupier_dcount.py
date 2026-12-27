@@ -1,0 +1,207 @@
+"""OCCUPIER spin candidates derived from the metal d-electron count (not wired in yet).
+
+Today's OCCUPIER computes one fixed list of spin configurations per electron
+parity (define.py, ``OCCUPIER_sequence_profiles``: m 1,3,5 or 2,4,6 with
+BrokenSym variants), whatever the metal.  A Cr(III) d3 centre is then also
+optimised as a sextet, which three d electrons cannot form, and a Fe(III) d5
+centre gets BrokenSym 4,2 and 5,2, two-centre states of a complex that has
+one spin centre.  This module builds the list from the d count instead.
+
+Chemistry (ligand-field picture, one metal):
+
+* ``d^n`` alone: total spin from low spin S = (n mod 2)/2 to high spin
+  S = min(n, 10-n)/2 in steps of one (Hund's rule bounds the top, pairing the
+  bottom).  Intermediate spins of d4-d7 lie in between; the low-spin end of
+  d2, d3, d4 and d8 (singlet d2/d8, doublet d3) is reached only in low symmetry
+  (square-planar d8, oxo d2) and is kept because the ladder cannot see the
+  geometry.  d0, d9 and d10 have one state each.
+* One-electron oxidation or reduction: the electron leaves or enters the
+  metal (``d^(n-1)`` / ``d^(n+1)``) OR a ligand (metal stays ``d^n``, one
+  ligand radical, S_L = 1/2).  Both are always offered.  A metal spin S_M
+  with a ligand radical couples ferromagnetically (m = 2 S_M + 2, plain
+  unrestricted) or antiferromagnetically: ORCA ``BrokenSym NA,NB`` with
+  NA = 2 S_M unpaired electrons on the metal and NB = 1 on the ligand,
+  m = |NA-NB| + 1 (Noodleman 1981; ORCA manual, BrokenSym).
+* k electrons (|delta| = k): the ligand takes j = 0..k of them and the metal
+  the rest; an even j leaves the ligand closed-shell (catecholate -> quinone),
+  an odd j leaves one ligand radical.  At most one ligand radical in this
+  version.
+* ``from`` (which earlier candidate's geometry, and wavefunction when
+  ``pass_wavefunction=yes``, seeds this one): the lowest plain multiplicity
+  starts from the input structure (0), every higher plain multiplicity from
+  the one two below it, and every BrokenSym NA,NB from the plain state with
+  NA+NB unpaired electrons -- the high-spin state ORCA converges first before
+  it flips site B.
+* 4d/5d metals: the large ligand-field splitting makes high spin rare; the
+  high-spin end of d4-d6 is kept by default (last in the list, labelled
+  optional) and dropped only on request, never silently.
+
+No d count, several metals, or an electron parity that contradicts the d
+count (a radical ligand already in the parent, or a wrong oxidation state)
+-> no sequence; the caller keeps today's fixed even/odd sequence and says so.
+
+Pure functions: no I/O, no configuration, no RDKit.  Output entries have the
+keys of today's sequences ({"index", "m", "BS", "from"}), so selection and
+evaluation stay as they are.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+_ROW_OF_METAL: Dict[str, str] = {}
+for _row, _symbols in (
+    ("3d", "Sc Ti V Cr Mn Fe Co Ni Cu Zn"),
+    ("4d", "Y Zr Nb Mo Tc Ru Rh Pd Ag Cd"),
+    ("5d", "La Hf Ta W Re Os Ir Pt Au Hg"),
+):
+    for _sym in _symbols.split():
+        _ROW_OF_METAL[_sym] = _row
+
+
+def metal_row(symbol: str) -> Optional[str]:
+    """'3d', '4d' or '5d' for a d-block metal symbol, else None."""
+    return _ROW_OF_METAL.get(str(symbol or "").strip().capitalize())
+
+
+def spin_ladder(d_count: int) -> List[int]:
+    """Multiplicities 2S+1 of a ``d^n`` centre, low spin first.
+
+    S runs from (n mod 2)/2 to min(n, 10-n)/2 in steps of one:
+    d3 -> [2, 4], d5 -> [2, 4, 6], d6 -> [1, 3, 5], d8 -> [1, 3], d10 -> [1].
+    """
+    n = int(d_count)
+    if n < 0 or n > 10:
+        raise ValueError(f"d count {n} outside 0..10")
+    low = n % 2
+    high = min(n, 10 - n)
+    return [two_s + 1 for two_s in range(low, high + 1, 2)]
+
+
+@dataclass
+class DcountCandidates:
+    """The derived sequence, or None with the reason the caller falls back."""
+
+    sequence: Optional[List[Dict[str, object]]]
+    reason: str = ""
+    origins: List[Tuple[str, ...]] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+
+
+def _sign(value: int) -> int:
+    return (value > 0) - (value < 0)
+
+
+def dcount_candidates(
+    *,
+    d_parent: Optional[int],
+    delta: int,
+    metal: str,
+    n_metals: int = 1,
+    electrons_even: Optional[bool] = None,
+    prune_heavy_high_spin: bool = False,
+    ligand_radical_pairs: bool = False,
+) -> DcountCandidates:
+    """Spin candidates of the species ``delta`` electrons away from the parent.
+
+    d_parent: d count of the metal in the parent (charge delta 0) structure,
+        None when it could not be determined.
+    delta: charge change against the parent: +k for the k-th oxidation,
+        -k for the k-th reduction, 0 for the parent itself.
+    metal: element symbol of the metal centre.
+    n_metals: number of d-block metal atoms; only 1 is handled here.
+    electrons_even: electron parity of this species when known; a parity the
+        d count cannot give means the d count is wrong for this structure.
+    prune_heavy_high_spin: drop the high-spin end of d4-d6 for 4d/5d metals
+        (named in ``notes``); default keeps it as the last plain candidate.
+    ligand_radical_pairs: for an even number j >= 2 of electrons on the
+        ligands, also offer two ligand radicals instead of a closed-shell
+        ligand: a ligand triplet (S_L = 1) coupled to the metal spin S_M
+        (ferro m = 2 S_M + 3; antiferro BrokenSym max(2S_M,2),min(2S_M,2)),
+        and for a closed-shell metal (S_M = 0) the open-shell ligand singlet
+        BrokenSym 1,1.  Off by default (not in the version agreed for step 1;
+        the archive measurement asks for it at the second reduction).
+    """
+    if n_metals != 1:
+        return DcountCandidates(None, f"{n_metals} metal centres: multinuclear complexes use the fixed sequence")
+    row = metal_row(metal)
+    if row is None:
+        return DcountCandidates(None, f"{metal!r} is not a d-block metal with a known group")
+    if d_parent is None:
+        return DcountCandidates(None, "d count not determinable: fixed sequence")
+    d0 = int(d_parent)
+    if d0 < 0 or d0 > 10:
+        return DcountCandidates(None, f"d count {d0} outside 0..10: fixed sequence")
+    delta = int(delta)
+    if electrons_even is not None and ((d0 + delta) % 2 == 0) != bool(electrons_even):
+        return DcountCandidates(
+            None,
+            f"electron parity ({'even' if electrons_even else 'odd'}) contradicts d{d0} at charge delta "
+            f"{delta:+d}: radical ligand or wrong oxidation state, fixed sequence",
+        )
+
+    k = abs(delta)
+    s = _sign(delta)
+    notes: List[str] = []
+    plain: Dict[int, List[str]] = {}
+    broken: Dict[Tuple[int, int], List[str]] = {}
+
+    def _ladder(d_m: int) -> List[int]:
+        ladder = spin_ladder(d_m)
+        if prune_heavy_high_spin and row in ("4d", "5d") and 4 <= d_m <= 6 and len(ladder) >= 3:
+            notes.append(f"{row} d{d_m}: high-spin m={ladder[-1]} dropped on request")
+            return ladder[:-1]
+        return ladder
+
+    def _hs_label(d_m: int, m_m: int) -> str:
+        if row in ("4d", "5d") and 4 <= d_m <= 6 and m_m == spin_ladder(d_m)[-1]:
+            return ",optional-4d5d-high-spin"
+        return ""
+
+    for j in range(k + 1):
+        d_m = d0 - s * (k - j)
+        if d_m < 0 or d_m > 10:
+            notes.append(f"metal d{d_m} impossible: {k - j} electron(s) cannot go to the metal")
+            continue
+        for m_m in _ladder(d_m):
+            tag = _hs_label(d_m, m_m)
+            if j % 2 == 0:
+                origin = "metal" if j == 0 else "ligand-closed-shell"
+                plain.setdefault(m_m, []).append(f"{origin}:d{d_m}:m{m_m}{tag}")
+                if ligand_radical_pairs and j >= 2:
+                    two_s_m = m_m - 1
+                    plain.setdefault(m_m + 2, []).append(f"ligand-pair-ferro:d{d_m}:m{m_m}{tag}")
+                    pair = (max(two_s_m, 2), min(two_s_m, 2)) if two_s_m > 0 else (1, 1)
+                    broken.setdefault(pair, []).append(f"ligand-pair-bs:d{d_m}:m{m_m}{tag}")
+                continue
+            two_s_m = m_m - 1
+            plain.setdefault(m_m + 1, []).append(f"ligand-radical-ferro:d{d_m}:m{m_m}{tag}")
+            if two_s_m > 0:
+                broken.setdefault((two_s_m, 1), []).append(f"ligand-radical-bs:d{d_m}:m{m_m}{tag}")
+
+    if not plain:
+        return DcountCandidates(None, f"no spin state for d{d0} at charge delta {delta:+d}: fixed sequence", notes=notes)
+
+    sequence: List[Dict[str, object]] = []
+    origins: List[Tuple[str, ...]] = []
+    index_of_plain: Dict[int, int] = {}
+    previous_index = 0
+    for m in sorted(plain):
+        index = len(sequence) + 1
+        source = index_of_plain.get(m - 2, previous_index)
+        sequence.append({"index": index, "m": m, "BS": "", "from": source})
+        origins.append(tuple(plain[m]))
+        index_of_plain[m] = index
+        previous_index = index
+    for na, nb in sorted(broken, key=lambda pair: (abs(pair[0] - pair[1]) + 1, pair)):
+        index = len(sequence) + 1
+        m = abs(na - nb) + 1
+        source = index_of_plain[na + nb + 1]
+        sequence.append({"index": index, "m": m, "BS": f"{na},{nb}", "from": source})
+        origins.append(tuple(broken[(na, nb)]))
+    return DcountCandidates(sequence, "", origins, notes)
+
+
+def dcount_sequence(**kwargs) -> Optional[List[Dict[str, object]]]:
+    """The sequence of :func:`dcount_candidates`, or None (caller keeps the fixed one)."""
+    return dcount_candidates(**kwargs).sequence
