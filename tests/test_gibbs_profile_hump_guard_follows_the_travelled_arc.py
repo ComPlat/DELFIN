@@ -12,12 +12,14 @@ from __future__ import annotations
 import pytest
 
 from delfin.gibbs_profile import analysis as gp_analysis
+from delfin.gibbs_profile import energies as gp_energies
 from delfin.gibbs_profile.types import (
     Kind, Pathway, Profile, ProfilePoint, Route, State,
 )
 
 
-def _profile(energies: dict, line, *, close_cycle: bool) -> Profile:
+def _profile(energies: dict, line, *, close_cycle: bool,
+             closed_like_build_profile: bool = False) -> Profile:
     """A one-pathway profile from ``{state: dG}``; ``None`` marks a hump."""
     states, points = [], []
     for name, value in energies.items():
@@ -29,12 +31,35 @@ def _profile(energies: dict, line, *, close_cycle: bool) -> Profile:
                   states=tuple(states), pathways=(Pathway("L", tuple(line)),),
                   units="kcal/mol", close_cycle=close_cycle,
                   temperature_k=298.15)
+    if closed_like_build_profile:
+        # the shape build_profile hands on: the reference appended to close
+        route = gp_energies._close_cycles(route)
     return Profile(route=route, points=tuple(points), records=())
 
 
 # A 0 -> TS1 30 -> B 5 -> C 10 -> TS3 (hump). dG_r = C - A = 10.
 _HUMP_AT_END = {"A": 0.0, "TS1": 30.0, "B": 5.0, "C": 10.0, "TS3": None}
 _HUMP_AT_END_LINE = ("A", "TS1", "B", "C", "TS3")
+
+
+def test_exergonic_cycle_in_build_profile_shape_skips_the_hump():
+    """A 0, TS1 20, B -15, TS2 hump, C -8, back to A (dG_r = 0).
+
+    The line is closed the way build_profile closes it, by appending the
+    reference A. B -> TS1 round the cycle crosses TS2, so it is no span; the
+    old guard checked the direct arc B..TS1 (empty) and reported
+    20 - (-15) = 35. C -> A -> TS1 misses the hump: 20 - (-8) = 28, larger
+    than A -> TS1 (20), so that is the span.
+    """
+    profile = _profile({"A": 0.0, "TS1": 20.0, "B": -15.0, "TS2": None,
+                        "C": -8.0},
+                       ("A", "TS1", "B", "TS2", "C"), close_cycle=True,
+                       closed_like_build_profile=True)
+    assert profile.route.pathways[0].states[-1] == "A"
+    span = gp_analysis.energetic_span(profile, "L")
+    assert span.dg_r == pytest.approx(0.0, abs=1e-9)
+    assert span.delta_e == pytest.approx(28.0, abs=0.01)
+    assert (span.tdts, span.tdi) == ("TS1", "C")
 
 
 def test_closed_cycle_never_spans_round_the_cycle_through_a_hump():
