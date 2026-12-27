@@ -16,7 +16,10 @@ def test_the_recalc_crest_wrapper_forwards_the_input_file(monkeypatch):
     wrappers, _ = cli_recalc.setup_recalc_mode()
     got = wrappers["run_crest_workflow"](12, "water", 0, 1, "input.txt")
     assert got == "ok"
-    assert seen == [(12, "water", 0, 1, "input.txt", "CREST")]
+    assert seen == [(12, "water", 0, 1, "input.txt", "CREST", None)]
+    # The CONTROL reaches CREST under --recalc too (its stereo gate reads it).
+    wrappers["run_crest_workflow"](12, "water", 0, 1, "input.txt", config={"k": "v"})
+    assert seen[-1][-1] == {"k": "v"}
 
 
 def test_the_wrapper_takes_every_argument_the_real_function_takes():
