@@ -272,12 +272,12 @@ def _station_cells() -> "tuple[dict[str, tuple[str, str]], str]":
     (``stations.spec.load_station_file``), exactly as the ``load`` column
     reads a preset through ``validate_preset``. A file that fails to load
     contributes NOTHING to the ``stations`` cell (a broken file's claims
-    are not evidence) and its errors go into the ``station load`` cell of
-    every preset the report prints -- the file is named, because a person
-    reading the report needs to know which one.
+    are not evidence) and its errors are returned as the second element,
+    which :func:`render` prints under the table. A broken file names no
+    preset, so it must not overwrite the cell of a preset that is fine.
 
-    The second element is an empty string on success, or a reason the
-    files could not be read at all (then both cells are ``-``).
+    The second element is an empty string on success, or the error text
+    (also when the files could not be read at all).
     """
     stations_dir = _pack_stations_dir()
     if stations_dir is None:
@@ -421,14 +421,13 @@ def build_rows() -> "list[dict]":
         if fields.get("filename"):
             problems = _shipped_load_problems(fields["filename"])
         station_cell, station_load = station_cells.get(name, ("-", "-"))
-        if station_problem:
-            station_load = "**" + station_problem[:60] + "**"
         rows.append({
             "name": name,
             "department": fields["department"],
             "role": _role_ok(name),
             "stations": station_cell,
             "station_load": station_load,
+            "station_problems": station_problem,
             "load": _load_cell(problems),
         })
     return rows
@@ -472,6 +471,11 @@ def render() -> str:
     lines.append(f"- `{len(loaded_bad)}` preset(s) whose own shipped file "
                  "records a load problem"
                  + (f": {', '.join(loaded_bad)}." if loaded_bad else "."))
+    station_problem = (rows[0].get("station_problems") if rows else "") or ""
+    if station_problem:
+        lines.append(f"- A shipped station file does not load: "
+                     f"{station_problem[:400]}. Its claims are not counted "
+                     "in the `stations` column.")
     lines.append("- A department switch that is off removes its presets from "
                  "the registry entirely, so they are absent from this table "
                  "rather than shown as unreachable.")

@@ -87,3 +87,56 @@ def test_check_fails_on_a_copy_with_one_station_cell_changed(tmp_path):
     proc = _run("--check", "--file", str(copy))
     assert proc.returncode != 0, "a changed station cell passed --check"
     assert "stale" in (proc.stdout + proc.stderr), proc.stderr[-300:]
+
+
+def _copy_tree(dest: pathlib.Path) -> pathlib.Path:
+    """A copy of everything the report reads, and its own doc."""
+    import shutil
+    shutil.copytree(REPO / "delfin", dest / "delfin",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (dest / "scripts").mkdir(parents=True)
+    for name in ("specialist_acceptance.py", "routing_matrix_w43s1.py"):
+        shutil.copy2(REPO / "scripts" / name, dest / "scripts" / name)
+    (dest / "docs").mkdir(parents=True)
+    shutil.copy2(REPO / "docs" / "SPECIALIST_ACCEPTANCE.md",
+                 dest / "docs" / "SPECIALIST_ACCEPTANCE.md")
+    (dest / "tests" / "fixtures").mkdir(parents=True)
+    shutil.copy2(REPO / "tests" / "fixtures" / "specialist_routing_w43s1.yaml",
+                 dest / "tests" / "fixtures" / "specialist_routing_w43s1.yaml")
+    return dest
+
+
+def _run_in(tree: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(tree / "scripts" / "specialist_acceptance.py"),
+         *args],
+        cwd=str(tree), capture_output=True, text=True, timeout=600,
+        env={**_child_env(), "PYTHONPATH": str(tree)})
+
+
+def test_a_planted_station_file_fills_both_station_cells(tmp_path):
+    """Not all '-': a station file naming a preset shows there and loads
+    cleanly, while a broken one puts its error in the station load cell."""
+    tree = _copy_tree(tmp_path / "tree")
+    stations = tree / "delfin" / "agent" / "pack" / "stations"
+    stations.mkdir(parents=True, exist_ok=True)
+    (stations / "ok-graph.yaml").write_text(
+        "id: ok-graph\nversion: 1\ndescription: probe\nstations:\n"
+        "  - name: plan\n    preset: explore\n", encoding="utf-8")
+    (stations / "bad-graph.yaml").write_text(
+        "id: bad-graph\nversion: 1\ndescription: probe\nstations:\n"
+        "  - name: plan\n    preset: ghost-preset\n", encoding="utf-8")
+    proc = _run_in(tree, "--stdout")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = {ln.split("|")[1].strip().strip("`"): ln
+            for ln in proc.stdout.splitlines()
+            if ln.startswith("| `") and "specialist" not in ln}
+    explore = rows["explore"]
+    cells = [c.strip() for c in explore.strip("|").split("|")]
+    assert cells[3] == "ok-graph.yaml", explore
+    # The valid file loads; the broken one names no preset (a broken file is
+    # not evidence) and does NOT spoil the cell of the preset that is fine.
+    assert cells[4] == "ok", explore
+    # The broken file's error is reported under the table, named.
+    assert any("does not load" in ln and "ghost-preset" in ln
+               for ln in proc.stdout.splitlines()), proc.stdout[-800:]
