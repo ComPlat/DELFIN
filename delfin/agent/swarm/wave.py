@@ -1305,7 +1305,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files, member_spawn
+    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
@@ -1316,7 +1316,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
-               DELFIN_AGENT_LABEL=f"{run}/{tid}",
+               DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
                DELFIN_CAGE_HIDE=os.pathsep.join(
                    list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
     if cfg.get("harness"):
