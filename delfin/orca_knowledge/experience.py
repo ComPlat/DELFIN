@@ -798,8 +798,9 @@ def store_path() -> str:
         from delfin.user_settings import load_declared_settings
 
         settings = load_declared_settings()
-        return str((settings.get("orca") or {}).get(
+        raw = str((settings.get("orca") or {}).get(
             "experience_records") or "").strip()
+        return os.path.expanduser(raw) if raw else ""
     except Exception:  # noqa: BLE001 - settings unreadable: off
         return ""
 

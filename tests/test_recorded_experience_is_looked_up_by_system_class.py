@@ -640,3 +640,16 @@ def test_one_malformed_store_record_does_not_silence_the_others():
                                 [bad_class, bad_metals, bad_atoms] + good)
     assert len(hits) == 2
     assert all(h["run_hash"] for h in hits)
+
+
+def test_a_store_path_with_a_home_tilde_is_expanded(tmp_path, monkeypatch):
+    # A settings value written as "~/..." names the user's own file; it is
+    # expanded the way a shell would, not read as a directory called "~".
+    import delfin.user_settings as us
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        us, "load_declared_settings",
+        lambda *a, **k: {"orca": {"experience_records": "~/exp.jsonl"}})
+    assert exp.store_path() == str(tmp_path / "exp.jsonl")
+    monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {})
+    assert exp.store_path() == ""
