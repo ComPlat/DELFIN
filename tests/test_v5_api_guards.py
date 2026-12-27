@@ -68,3 +68,36 @@ def test_move_to_archive_still_refuses_archive_and_moves_from_calc(tmp_path):
     ))
     assert moved["ok"] is True
     assert (arch / "foo").is_dir()
+
+
+# ---------------------------------------------------------------------------
+# F2 — a listing failure must never be reported as "nothing to kill"
+# ---------------------------------------------------------------------------
+
+def test_kill_all_user_jobs_fails_when_the_listing_failed(monkeypatch):
+    """list_active_calculations answers [{'error': ...}] when the backend
+    cannot list. kill_all_user_jobs iterated that dict, found no job_id and
+    returned ok: True, total: 0 -- a failure read as a clean success."""
+    monkeypatch.setattr(delfin_api, "list_active_calculations",
+                        lambda: [{"error": "sbatch: not found"}])
+    data = json.loads(ops_server.tool_kill_all_user_jobs(allow_mutate=True))
+    assert data["ok"] is False, data
+    assert "sbatch: not found" in data.get("error", ""), data
+    assert data.get("cancelled", []) == []
+
+
+def test_kill_all_user_jobs_still_lists_and_cancels_real_jobs(monkeypatch):
+    """Control: an ordinary listing still yields candidates and cancels
+    exactly those when allow_mutate=True."""
+    cancelled: list[str] = []
+    monkeypatch.setattr(delfin_api, "list_active_calculations",
+                        lambda: [{"job_id": "111", "status": "RUNNING"},
+                                 {"job_id": "222", "status": "PENDING"}])
+    monkeypatch.setattr(delfin_api, "cancel_calculation",
+                        lambda jid, allow_mutate: cancelled.append(jid)
+                        or {"ok": True, "job_id": jid})
+    data = json.loads(ops_server.tool_kill_all_user_jobs(
+        only_running=True, allow_mutate=True))
+    assert data["ok"] is True, data
+    assert data["cancelled"] == ["111"]
+    assert data["total"] == 1
