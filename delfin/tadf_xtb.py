@@ -233,24 +233,30 @@ def _write_xyz_inputs(input_xyz: str, label: str, workdir: Path) -> tuple[Path, 
 
 def _write_xyz_text_inputs(xyz_text: str, label: str, workdir: Path) -> tuple[Path, Path]:
     raw_lines = [line.rstrip() for line in str(xyz_text).splitlines()]
-    content_lines = [line for line in raw_lines if line.strip()]
-    if not content_lines:
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    if not raw_lines:
         raise RuntimeError("XYZ input text is empty")
 
     coord_lines: list[str]
     xyz_lines: list[str]
     try:
-        atom_count = int(content_lines[0].strip())
+        atom_count = int(raw_lines[0].strip())
     except ValueError:
-        coord_lines = content_lines
+        # No atom-count header: keep the old verbatim behaviour.
+        coord_lines = [line for line in raw_lines if line.strip()]
         xyz_lines = [str(len(coord_lines)), label, *coord_lines]
     else:
         if atom_count < 1:
             raise RuntimeError("XYZ atom count must be positive")
-        if len(content_lines) < atom_count + 2:
+        # Count records on the raw lines: line 2 of an XYZ frame is a free
+        # comment line and may be empty, so a blank line here is a record,
+        # not whitespace to drop (same rule as the file twin
+        # _write_xyz_inputs).
+        if len(raw_lines) < atom_count + 2:
             raise RuntimeError("XYZ input text is incomplete")
-        xyz_lines = content_lines[: atom_count + 2]
-        coord_lines = xyz_lines[2:]
+        xyz_lines = raw_lines[: atom_count + 2]
+        coord_lines = [line for line in xyz_lines[2:] if line.strip()]
 
     start_path = workdir / "start.txt"
     start_path.write_text("\n".join(coord_lines) + "\n", encoding="utf-8")
