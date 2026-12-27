@@ -325,6 +325,11 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
     happen."""
     def land_them():
         from . import land
+        # Every named run passes the run rule first, as at the CLI door:
+        # ``..`` or an absolute path would otherwise be read (and logged
+        # into) outside the waves root, and an unknown name crashed.
+        for run in runs or ():
+            run_gate.require_started(run)
         lines: list[str] = []
         results = land.land(list(runs) if runs else None, dry_run=not push,
                             only={member} if member else None, log=lines.append)
