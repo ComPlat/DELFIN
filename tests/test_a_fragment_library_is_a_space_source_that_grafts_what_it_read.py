@@ -146,6 +146,51 @@ def test_putting_the_bridge_back_returns_the_seed_unchanged(tmp_path):
     assert SEED in products, sorted(p for p in products if p)[:5]
 
 
+def test_the_bridge_goes_back_the_same_way_on_every_call(tmp_path):
+    """The control case must hold on EVERY call, not on some.
+
+    ``Chem.molzip`` carries the piece's bond directions into the product
+    but does not always derive the configuration from them: with RDKit
+    2026.03 the (E)-vinylene bridge, whose two reference atoms are both
+    attachment points, came back configured in 58 of 200 identical calls
+    and flat in the other 142 (RDKit 2025.03 kept it in all 200). A graft
+    that answers two different molecules to the same question puts both
+    into the space and scores whichever it happened to produce, so the
+    repetition is the assertion here.
+    """
+    from delfin.chemdarwin.fragments import cuts_of, graft, load_fragment_file
+
+    path = _library(tmp_path, "[*:1]/C=C/[*:2]  # (E)-vinylene\n")
+    fragment = load_fragment_file(path)[0]
+    cuts = [cut for cut in cuts_of(SEED) if cut.arity == 2]
+    answers = {graft(cut, fragment)[0] for _ in range(25) for cut in cuts}
+    assert SEED in answers, sorted(a for a in answers if a)
+    assert "CN(C)c1ccc(C=Cc2ccc([N+](=O)[O-])cc2)cc1" not in answers, (
+        "the same graft also answered the molecule without a configuration")
+
+
+def test_a_cis_bridge_comes_back_cis(tmp_path):
+    """Reading the configuration back reads the one the library declared.
+
+    The (Z)-vinylene bridge grafted into the cut that took the (E) one out
+    gives the (Z)-stilbene on every call, never the (E) seed: a product
+    that merely carried "a configuration" would make the library's cis
+    bridge into the trans molecule nobody asked for.
+    """
+    from rdkit import Chem
+
+    from delfin.chemdarwin.fragments import cuts_of, graft, load_fragment_file
+
+    path = _library(tmp_path, "[*:1]/C=C\\[*:2]  # (Z)-vinylene\n")
+    fragment = load_fragment_file(path)[0]
+    cuts = [cut for cut in cuts_of(SEED) if cut.arity == 2]
+    cis_seed = Chem.MolToSmiles(Chem.MolFromSmiles(
+        "CN(C)c1ccc(/C=C\\c2ccc([N+](=O)[O-])cc2)cc1"))
+    answers = {graft(cut, fragment)[0] for _ in range(25) for cut in cuts}
+    assert cis_seed in answers, sorted(a for a in answers if a)
+    assert SEED not in answers, "the cis bridge came back trans"
+
+
 def test_a_product_keeps_the_configuration_the_cut_did_not_touch(tmp_path):
     from delfin.chemdarwin.space import FragmentSource
 
