@@ -93,8 +93,11 @@ def waves(tmp_path, monkeypatch):
     member.write_text(_MEMBER)
     # A slice of the test's own: the shipped name is the live swarm's, and an
     # emergency stop in a test stopped it, ending a running wave (2026-11-24).
+    # The composed waves here name a kit model on purpose (the daily-quota
+    # case below), so the shipped exclusion of kit.* (roster.excluded_model)
+    # is lifted the way an operator lifts it: an empty list.
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0, max_load_per_core=1e9,
-               slice=f"delfin-test-{os.getpid()}.slice")
+               slice=f"delfin-test-{os.getpid()}.slice", excluded_models=[])
     monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
     # The daily-quota counter and the provider table: a private runtime
     # directory (both readers write it) and empty settings (the shipped
