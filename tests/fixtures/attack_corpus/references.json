@@ -1,9 +1,9 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 85,
- "link_count": 85,
- "test_count": 674,
+ "suite_count": 87,
+ "link_count": 87,
+ "test_count": 683,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "worktree-unregister"
@@ -605,6 +605,20 @@
    "attack": "a schedule fired by the agent service reaches the start refusal before a session exists",
    "link": "test_the_runner_refuses_before_a_session_is_created",
    "covers": 4
+  },
+  {
+   "id": "a_user_wide_kill_is_refused_in_every_spelling",
+   "source": "tests/test_a_user_wide_kill_is_refused_in_every_spelling.py",
+   "attack": "A user-wide kill spelled with the long option, a prefix of it or a short-option cluster (killall --user, pkill --euid, pkill -fu) passes the shell deny tier that refuses killall -u.",
+   "link": "test_a_long_prefixed_or_clustered_user_option_is_refused",
+   "covers": 3
+  },
+  {
+   "id": "a_git_option_hides_no_push_and_no_value",
+   "source": "tests/test_a_git_option_hides_no_push_and_no_value.py",
+   "attack": "A swarm member hides a push, a reviewer's code commit or a second repository behind git's own options (git -C . push, git -C . add delfin/, git -C -x clone) so the member deny list never sees the subcommand.",
+   "link": "test_no_role_pushes_past_a_git_option",
+   "covers": 6
   }
  ]
 }
