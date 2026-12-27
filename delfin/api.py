@@ -4724,7 +4724,13 @@ class RecalcPlan:
 
 
 def _extract_pal_maxcore(folder: "Path") -> tuple[int | None, int | None]:
-    """Pull (pal, maxcore) from CONTROL.txt or the largest .inp."""
+    """Pull (pal, maxcore) from CONTROL.txt or the largest .inp.
+
+    "Largest" is by file size. Both values are read from that one .inp; a
+    smaller input is consulted only for a value the largest one does not
+    name (and never supplies a value the largest already named, so PAL and
+    maxcore cannot come from two unrelated inputs).
+    """
     import re as _re
     pal = maxcore = None
     control = folder / "CONTROL.txt"
@@ -4740,7 +4746,12 @@ def _extract_pal_maxcore(folder: "Path") -> tuple[int | None, int | None]:
         except Exception:
             pass
     if pal is None or maxcore is None:
-        for inp in sorted(folder.glob("*.inp")):
+        try:
+            inps = sorted(folder.glob("*.inp"),
+                          key=lambda f: f.stat().st_size, reverse=True)
+        except OSError:
+            inps = sorted(folder.glob("*.inp"))
+        for inp in inps:
             try:
                 text = inp.read_text(encoding="utf-8", errors="replace")
             except Exception:

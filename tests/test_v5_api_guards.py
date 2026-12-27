@@ -101,3 +101,54 @@ def test_kill_all_user_jobs_still_lists_and_cancels_real_jobs(monkeypatch):
     assert data["ok"] is True, data
     assert data["cancelled"] == ["111"]
     assert data["total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# F3 — PAL/maxcore come from the largest .inp, not mixed across files
+# ---------------------------------------------------------------------------
+
+def test_prepare_recalc_reads_both_resources_from_the_largest_inp(tmp_path):
+    """The largest .inp by size holds PAL 16 / maxcore 4000; a smaller .inp
+    that happens to sort first alphabetically holds 8 / 500. The plan must
+    report the largest input's pair, never the alphabetically-first one."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "a_first.inp").write_text(
+        "! PBE0 def2-SVP Opt\n%pal nprocs 8 end\n%maxcore 500\n"
+        "* xyz 0 1\nC 0 0 0\n*\n",
+        encoding="utf-8",
+    )
+    (folder / "b_second.inp").write_text(
+        "! PBE0 def2-SVP Opt\n%pal nprocs 16 end\n%maxcore 4000\n"
+        "* xyz 0 1\n"
+        + "".join(f"C {i * 0.1:.1f} 0 0\n" for i in range(120))
+        + "*\n",
+        encoding="utf-8",
+    )
+    assert (folder / "b_second.inp").stat().st_size > (folder / "a_first.inp").stat().st_size
+    plan = json.loads(ops_server.tool_prepare_recalc(str(folder)))
+    assert plan["pal"] == 16, plan
+    assert plan["maxcore"] == 4000, plan
+    assert plan["valid"] is True, plan
+
+
+def test_prepare_recalc_falls_back_only_for_a_value_the_largest_inp_lacks(tmp_path):
+    """Largest .inp names only maxcore; a smaller .inp names PAL. The plan
+    takes maxcore from the largest and fills only the missing PAL from the
+    smaller file, not the smaller file's maxcore."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "a_first.inp").write_text(
+        "! PBE0 def2-SVP Opt\n%pal nprocs 40 end\n%maxcore 900\n"
+        "* xyz 0 1\nC 0 0 0\n*\n",
+        encoding="utf-8",
+    )
+    (folder / "b_second.inp").write_text(
+        "! PBE0 def2-SVP Opt\n%maxcore 1500\n* xyz 0 1\n"
+        + "".join(f"C {i * 0.1:.1f} 0 0\n" for i in range(120))
+        + "*\n",
+        encoding="utf-8",
+    )
+    plan = json.loads(ops_server.tool_prepare_recalc(str(folder)))
+    assert plan["maxcore"] == 1500, plan
+    assert plan["pal"] == 40, plan
