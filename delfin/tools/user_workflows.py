@@ -234,6 +234,9 @@ def _bind_overrides(step: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str
     instead. Binding the placeholder here makes the override the value of
     that parameter. A concrete step value (the xTB step's ``"XTB2"``) and
     a placeholder of another parameter (``"{mult_ox}"``) stay as they are.
+    Only step arguments are bound: the reserved fields (``label``,
+    ``condition``, ...) are copied verbatim, and the input step is never
+    changed in place.
     """
     from delfin.tools._serialize import _RESERVED
     from delfin.tools.pipeline import _resolve_value
@@ -243,9 +246,7 @@ def _bind_overrides(step: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str
             return {k: _bind(v) for k, v in value.items()}
         if isinstance(value, list):
             return [_bind(v) for v in value]
-        if not isinstance(value, str) or "{" not in value:
-            return value
-        try:
+        try:  # a non-string or a string without "{" comes back unchanged
             return _resolve_value(value, overrides)
         except TypeError as exc:
             raise ValueError(
