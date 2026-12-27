@@ -133,8 +133,8 @@ def test_the_workflow_runs_the_check_on_the_core_and_the_chemistry_stack():
     job = job[:job.index("\n  reuse:")]
     # Since 1.5.0 the chemistry stack is the [chem] extra; a plain `pip
     # install .` would leave openbabel-wheel, rdkit and the rest unjudged.
-    # [full] = chem + agent + docs: the agent's own extras (formulas,
-    # schedula and odfpy among them) are judged too, not only the stack.
+    # [full] = chem + agent + docs + office: the document extras (formulas,
+    # schedula and odfpy, [office] only) are judged too, not only the stack.
     assert 'pip install ".[full]"\n' in job, "the check must see core + [full]"
     extras = tomllib.loads((REPO / "pyproject.toml").read_text())[
         "project"]["optional-dependencies"]
