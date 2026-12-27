@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 import delfin.agent.api_client as api
 from delfin.agent.local_tools import write_notes
@@ -36,13 +37,13 @@ def test_the_old_path_hands_out_the_same_object(name):
     assert getattr(write_notes, name).__module__ == write_notes.__name__
 
 
-def test_the_new_module_imports_alone():
+def test_the_new_module_imports_alone(tmp_path):
     root = Path(write_notes.__file__).resolve().parents[3]
     code = ("import sys; import delfin.agent.local_tools.write_notes as w; "
             "print('delfin.agent.api_client' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], cwd=root, text=True,
                          capture_output=True, check=True,
-                         env={"PYTHONPATH": str(root), "PATH": "/usr/bin:/bin"})
+                         env=dict(child_env(tmp_path), PYTHONPATH=str(root)))
     assert out.stdout.strip() == "False", out.stdout + out.stderr
 
 
