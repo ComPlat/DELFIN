@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import json
 import os
 import re
@@ -1076,7 +1077,28 @@ def precheck(argv: list[str]) -> int:
     parser.add_argument("-h", "--help", action="help",
                         help="show this help message and exit")
     args = parser.parse_args(argv)
+    # A full precheck (the invariant suites, the two whole-suite collections,
+    # a CI shard) starts under ONE host-wide admission -- the load light, then
+    # a test slot: ``run_admission``, the call the swarm lander's test duty
+    # makes too. It decides when the checks start, never which. A pins-only
+    # run of a few files is targeted, and goes straight on.
+    # A host that never admits the run (ROT, or every slot held, for hours)
+    # ends it UNRUN with its own exit status: an infra wait, not a failure.
+    from delfin.agent.swarm.run_admission import (
+        INFRA_WAIT_EXIT, AdmissionTimeout, admitted_test_run)
+    full = (not args.skip_invariants or not args.skip_collection
+            or args.shard is not None)
+    try:
+        with (admitted_test_run("delfin-dev precheck") if full
+              else contextlib.nullcontext()):
+            return _precheck_checks(args)
+    except AdmissionTimeout as exc:
+        print(f"precheck NOT RUN: {exc}", file=sys.stderr)
+        return INFRA_WAIT_EXIT
 
+
+def _precheck_checks(args: "argparse.Namespace") -> int:
+    """The checks of :func:`precheck`, on its parsed arguments."""
     changed = changed_files(args.diff)
     pins = select_pins(changed)
     # A deleted test file is still in the diff, but pytest cannot run it. A

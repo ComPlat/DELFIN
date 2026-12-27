@@ -1198,8 +1198,7 @@ def create_tab(ctx):
         return _input_is_a_smiles(coords_widget.value.strip())
 
     def _print_validation(control_text, *, input_is_smiles, ok_line=True):
-        """VALIDATE's report on *control_text* (submit_steps.validation_report);
-        True when nothing blocks."""
+        """VALIDATE's report (submit_steps.validation_report); True when nothing blocks."""
         lines, nothing_blocks = _submit_steps.validation_report(
             control_text, input_is_smiles=input_is_smiles, ok_line=ok_line,
             calculation=calculation_widget.value)

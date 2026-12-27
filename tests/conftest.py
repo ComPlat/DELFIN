@@ -1381,6 +1381,29 @@ def _subagent_enum() -> list:
 
 
 @pytest.fixture(autouse=True)
+def _a_test_leaves_no_application_behind():
+    """The application registry (``_application._APP_REGISTRY``) is module
+    state, and the platform's workflow list is read from it. A test that
+    saved or registered an application of its own (``plain-name_1``,
+    ``saved_demo_app``, ``rt_app`` ...) left it there for the rest of the
+    process, and ``test_every_capability_is_measured`` then counted it as
+    a workflow nothing measures, in whichever CI shard ran it later
+    (2026-12-26). The built-in applications are registered first, so the
+    snapshot holds them; what a test adds is taken out after it, and the
+    discovery flag is put back so a user directory read under a test's
+    own ``DELFIN_APPLICATIONS_DIR`` is read again later."""
+    import delfin.tools.applications  # noqa: F401 -- the built-ins first
+    from delfin.tools import _application as _app
+    before = dict(_app._APP_REGISTRY)
+    discovered = _app._APP_DISCOVERED
+    yield
+    if _app._APP_REGISTRY != before:
+        _app._APP_REGISTRY.clear()
+        _app._APP_REGISTRY.update(before)
+    _app._APP_DISCOVERED = discovered
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_wide_memory(tmp_path, monkeypatch):
     """Keep the user-scoped stores out of the real ``~/.delfin``.
 
@@ -2329,6 +2352,8 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
+    import _person_side
+    _person_side.install(config)
     # On a shared cluster login node only a small run (account suspension
     # 2026-11-10, issue #640; proportional since 16.12.): named test files,
     # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
@@ -2364,6 +2389,12 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "person_side: a child of this test acts as the person; skipped where "
+        "an agent's shell started the suite, a failure if that happens in CI "
+        "(the hook and the count: tests/TAXONOMY.md)",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
         "QM tool root for this test, instead of the per-test directory the "
         "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
@@ -2392,6 +2423,12 @@ def pytest_configure(config):
     for name in _CAGE_SESSION_VARS:
         if name in os.environ:
             _LIFELINE_SAVED[name] = os.environ.pop(name)
+    # The marker also stays in this process's START environment (and its
+    # parent shell's), which approval_guard.started_by_an_agent reads: the
+    # suite process is exempted by pid, in memory; its children are not
+    # (tests/_person_side.py skips the tests whose child acts as the person).
+    from delfin.agent import approval_guard as _approval_guard
+    _approval_guard._SUITE_PID = os.getpid()
     # A dashboard built by a test (a voila server, a create_tab without a
     # stand-in build) keeps its sessions in its kernel: it must never reach
     # the user's agent service, nor start one under /tmp. The tests of the

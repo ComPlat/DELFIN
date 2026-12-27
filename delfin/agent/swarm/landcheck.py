@@ -1294,22 +1294,16 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
     that lacks a suite -- and silently drops one the bundle removes. So the
     base's listing is what the harness compares against: a suite main HAS and
     the branch does not is a removal, and a removal is a person's decision.
+
+    The deleted paths come from :func:`changed_paths`, so a diff git refused
+    RAISES (its caller in ``run`` records the class as NOT MEASURED) instead
+    of reading as "the bundle removes no invariant".
     """
     from . import land
-    try:
-        got = _git(["diff", "--name-status", f"{base}...{rev}"], wt).stdout.splitlines()
-    except Exception:
-        return []
-    out = []
-    for line in got:
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].startswith("D"):
-            continue
-        path = parts[-1].strip()
+    return sorted(
+        path for path in changed_paths(wt, base, rev, diff_filter="D")
         if path in land.INVARIANT_SUITES or (
-                path.startswith("tests/test_every_") and path.endswith(".py")):
-            out.append(path)
-    return sorted(out)
+            path.startswith("tests/test_every_") and path.endswith(".py")))
 
 
 # ---------------------------------------------------------------------------
@@ -2064,9 +2058,19 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     from . import proof_steps           # the steps a builder's proof shares
+    from .run_admission import AdmissionTimeout, admitted_test_run, note_infra_wait
     try:
-        _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest, run=run)
+        # The caged runs (merged tree, added tests on main, the mutation
+        # proof) start under the host-wide admission. Its wait is the host's
+        # load, never this bundle's: it moves ``started`` so the budget the
+        # measurement reads (``left``) is untouched, and it is reported apart.
+        with admitted_test_run("land self-check") as waited:
+            started += waited
+            result["admission_wait_s"] = round(waited, 1)
+            _measure(wt, base_sha, result, timeout=timeout, cap=cap,
+                     started=started, caged_pytest=caged_pytest, run=run)
+    except AdmissionTimeout as exc:     # nothing ran: no record, no verdict
+        return note_infra_wait(run, tid, result, exc)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
