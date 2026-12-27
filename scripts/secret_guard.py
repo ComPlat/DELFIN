@@ -422,6 +422,10 @@ def findings_for(relpath: str, text: str) -> list[tuple[int, str, str]]:
 def run_tree(root: Path) -> list[str]:
     violations: list[str] = []
     old_cwd = Path.cwd()
+    # Resolve BEFORE the chdir: a relative root would otherwise re-resolve
+    # against the changed cwd and the walk would visit nothing (vacuous
+    # "clean" for a tree that holds findings).
+    root = root.resolve()
     os.chdir(root)
     try:
         for path in sorted(root.rglob("*")):

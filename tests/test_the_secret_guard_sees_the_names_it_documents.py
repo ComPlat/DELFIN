@@ -169,6 +169,39 @@ def test_tree_flag_still_refuses_the_same_files_control(tmp_path, monkeypatch):
     assert "notes.txt" in out and "app.yaml" in out
 
 
+def test_a_relative_tree_path_still_scans(tmp_path, monkeypatch):
+    """F8 (real run, base side): --tree with a RELATIVE path scanned nothing.
+
+    run_tree chdirs into root before walking root.rglob('*'); a relative
+    root re-resolves against the changed cwd, the walk visits zero files,
+    and the CLI reports a vacuous 'clean' for a tree that holds a
+    credential assignment. The finding must be reported, on the CLI verb
+    the hook actually calls.
+    """
+    tree = tmp_path / "scratch-rel-tree"
+    tree.mkdir()
+    _plant(tree, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    # Relative path, exactly as a person would type it.
+    rc, out = _cli(["--tree", "scratch-rel-tree"])
+    assert rc == 1, out
+    assert "app.yaml" in out, out
+    assert "credential_assignment" in out or "credential" in out.lower(), out
+
+
+def test_a_relative_tree_path_control_absolute_still_refuses(tmp_path, monkeypatch):
+    """Control: the same tree scanned by ABSOLUTE path refuses on both
+    base and branch, so the new test's red side is the relative path, not
+    the scan itself."""
+    tree = tmp_path / "scratch-rel-tree"
+    tree.mkdir()
+    _plant(tree, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--tree", str(tree)])
+    assert rc == 1, out
+    assert "app.yaml" in out, out
+
+
 def test_staged_scan_fails_closed_outside_a_git_work_tree(tmp_path,
                                                           monkeypatch):
     """--staged has no tree to fall back on: it refuses and says why."""
