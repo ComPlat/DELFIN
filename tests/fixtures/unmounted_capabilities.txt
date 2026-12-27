@@ -51,16 +51,9 @@ test-only	_bypass_failure_asks	delfin/agent/api_client.py
 # capability; what would decide a delete is a product need to run
 # keyless, which does not exist.
 test-only	_disabled_keyring_factory	delfin/agent/credentials.py
-# category_names STAYS, and the reason is the measure's own weak spot: this
-# test counts any mention of a name, so `from .compaction_quality import
-# category_names` in the funnel module would close the row without anything
-# in the product ever calling it. It would read as reached and be no more
-# reached than before. The product gets the seven category names from the
-# report's own keys (record_compaction writes them as it receives them), so
-# there is nothing here for a product caller to want. Mounting it needs a
-# consumer that iterates the categories in a fixed order -- a renderer or
-# the long-run metric -- which is its own change, not a line in an import.
-test-only	category_names	delfin/agent/compaction_quality.py
+# category_names is mounted by compaction_report._loss_shares: the report
+# iterates the seven keep-list categories in a fixed order to render its
+# per-category table, which is the consumer this row was waiting for.
 test-only	for_files	delfin/agent/verify_recipe.py
 # optional_stream_kwargs (compaction_policy.py) is TEST-ONLY, measured
 # 2026-12-13 on the one-compaction-policy bundle: nothing in delfin/ names

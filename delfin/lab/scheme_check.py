@@ -6,8 +6,9 @@ plus the ``source`` the structures came from ("page 3, scheme 2").
 Output: a verdict -- per structure whether RDKit can parse and sanitise
 it, its canonical SMILES, molecular formula and formal charge -- and, for
 the scheme as a whole, whether the reaction is chemically possible as
-drawn: every product element must already be on the left side (mass
-cannot appear from nothing), and the formal charge must balance.
+drawn: every product element, hydrogen included, must already be on the
+left side (mass cannot appear from nothing), and the formal charge must
+balance.
 
 WHAT THIS IS FOR. The structures a model reads off a PDF page or a scheme
 picture are a guess until RDKit has seen them. The one product that
@@ -118,9 +119,13 @@ def _species(smiles: str) -> dict:
             entry["inchikey_error"] = f"no InChIKey from RDKit: {exc}"
         entry["formula"] = rdMolDescriptors.CalcMolFormula(mol)
         entry["charge"] = Chem.GetFormalCharge(mol)
-        entry["elements"] = sorted({a.GetSymbol()
-                                    for a in mol.GetAtoms()
-                                    if a.GetAtomicNum() > 1})
+        # Hydrogen counts whether it is drawn ([H], [CH4]) or implicit (C):
+        # implicit hydrogens are not atoms of the graph, so they are read
+        # off each heavy atom, and both spellings give the same set.
+        entry["elements"] = sorted(
+            {a.GetSymbol() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+            | ({"H"} if any(a.GetAtomicNum() == 1 or a.GetTotalNumHs() > 0
+                            for a in mol.GetAtoms()) else set()))
         if entry["formula"] in ("(none)", ""):
             entry.update(ok=False, error="no atoms after sanitisation")
             return entry

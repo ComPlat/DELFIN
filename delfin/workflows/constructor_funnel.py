@@ -115,7 +115,10 @@ def funnel_plan(config: Mapping[str, Any], converter: str, smiles: str = "") -> 
             plan.best = best_construction(smiles)
         installed = auto_builder.installed_tools()
         plan.tools = auto_builder.route(smiles, installed, thorough=plan.thorough,
-                                        note=plan.notes.append)
+                                        note=plan.notes.append,
+                                        environ={key: _key_text(config, key)
+                                                 for key in ("AUTO_ORGANIC_ROUTE",
+                                                             "ETKDG_CONFORMERS")})
         plan.substitutable = True
         plan.notes.append(f"AUTO ({auto_builder.RULE_TABLE_VERSION}): "
                           f"{' + '.join(plan.tools)} build; installed: {', '.join(installed)}")
@@ -216,6 +219,8 @@ def _build_one(tool: str, smiles: str, settings: Mapping[str, Any],
     options = None
     if tool == "mecobi" and _key_text(config, "MECOBI_RELAX").lower() in ("no", "false", "0", "off"):
         options = {"relax": False}
+    if tool == "etkdg" and _key_text(config, "ETKDG_CONFORMERS"):
+        options = {"conformers": _key_text(config, "ETKDG_CONFORMERS")}
     frames, error = external_builders.build_frames(tool, smiles, options=options)
     out = [(_coord_rows_of(body), label) for body, _n, label in frames or []
            if _coord_rows_of(body)]
@@ -249,6 +254,10 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
         if frames:
             built[tool] = frames
             log.append(f"{tool}: {len(frames)} frame(s)")
+            from delfin.common.external_builders import partial_ensemble_note
+            note = partial_ensemble_note(label for _rows, label in frames)
+            if note:
+                log.append(f"{tool}: {note}")
             logger.info("Constructor funnel: %s built %d frame(s).", tool, len(frames))
             continue
         log.append(f"{tool} failed: {error}")
@@ -352,8 +361,27 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
 # The run
 # --------------------------------------------------------------------------
 
+def _selection_energy_context(smiles, plan, funnel_cfg, settings, candidates):
+    """SELECTION_ENERGY's charge and multiplicities: the screen's own (None when off)."""
+    if plan.selection.energy_method in ("", "none") or not candidates:
+        return None
+    from delfin.workflows.selection_energy import funnel_energy_context
+    return funnel_energy_context(
+        smiles, candidates[0].coords, multiplicities=funnel_cfg["multiplicities"] or (),
+        override=plan.multiplicity_override, rank_multiplicity=funnel_cfg["multiplicity"],
+        solvent=settings["manta_solvent"])
+
+
+def _energy_summary(record):
+    if record is None:
+        return None
+    from delfin.workflows.selection_energy import energy_summary
+    return energy_summary(record)
+
+
 def _write_funnel_start_info(smiles, start_path, *, survivors,
-                            isomer_rank, settings, versions) -> None:
+                            isomer_rank, settings, versions,
+                            selection_energy=None) -> None:
     """Write start_info.json beside the winner frame (best-effort, never raises).
 
     Every value comes from what actually ran: the tool that built the winner,
@@ -428,6 +456,8 @@ def _write_funnel_start_info(smiles, start_path, *, survivors,
             "point_group": _frame_point_group(start_path),
             "smiles": smiles,
         }
+        if selection_energy:
+            payload["methods"]["selection_energy"] = selection_energy
         write_start_info_json(start_path, payload)
     except Exception as exc:                          # noqa: BLE001
         logger.warning("Constructor funnel: start_info.json not written (%s).",
@@ -489,13 +519,16 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
         from delfin.common.best_version import resolved_versions
         versions = resolved_versions(smiles)
 
+    energy_record = None
     if plan.selection.is_weddell:
         from delfin.workflows.selection import run_selection
         result = run_selection(candidates, smiles=smiles, settings=plan.selection,
                                workdir=job / "SELECT", versions=versions,
                                weddell_config=versions.get("weddell_config", "default"),
-                               notes=plan.notes + build_log)
-        chosen = result.selected
+                               notes=plan.notes + build_log,
+                               energy_context=_selection_energy_context(
+                                   smiles, plan, funnel_cfg, settings, candidates))
+        chosen, energy_record = result.selected, result.energy
     else:
         chosen = list(candidates)
         if plan.branches > 1:
@@ -561,6 +594,8 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
         "solvation": settings["manta_solvation"] or "gas phase",
         "start_file": start_path.name,
     }
+    if energy_record is not None:
+        guppy_settings["selection_energy"] = _energy_summary(energy_record)
     (job / "guppy_settings.json").write_text(json.dumps(guppy_settings, indent=2, default=str),
                                              encoding="utf-8")
 
@@ -630,7 +665,8 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
                 len(coord_lines))
     _write_funnel_start_info(smiles, start_path,
                              survivors=survivors, isomer_rank=isomer_rank,
-                             settings=settings, versions=versions)
+                             settings=settings, versions=versions,
+                             selection_energy=_energy_summary(energy_record))
 
     if plan.branches > 1:
         rows = []
