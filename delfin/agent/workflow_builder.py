@@ -603,6 +603,19 @@ def build_workflow(request: str, *, base_template: Optional[str] = None,
     spec.setdefault("description", request.strip()[:200])
     control_text = _control_text_for(request, spec)
     checks = run_checks(spec, system_size=system_size, geometry=geometry)
+    # Grade the draft with the full grader (physics rules, coverage,
+    # lint justification, cost-vs-budget): the five mandatory checks gate
+    # the build; the grade is the advisory audit layer on top, carried in
+    # the result so every product caller of build_workflow gets it.
+    from delfin.agent.workflow_grader import grade as _grade
+    try:
+        checks["grade"] = _grade(spec, request)
+    except ValueError as exc:
+        # grade refuses a spec without a name the same way validate_spec
+        # does; the mandatory checks already refused it too, so the grade
+        # verdict is recorded as the refusal, never swallowed.
+        checks["grade"] = {"status": "fail", "reasons": [str(exc)],
+                           "findings": {}}
     # The CONTROL the specialist writes is checked by the same chain: an
     # error here is a finding returned verbatim, never a silently shipped
     # input (the same rule the spec's own checks follow).
