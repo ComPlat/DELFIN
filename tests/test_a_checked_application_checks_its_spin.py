@@ -43,7 +43,7 @@ from delfin.agent import api_client as ac
 from delfin.agent import calc_policy as cp
 
 APP = "conformer_dG"          # takes a {mult}
-NO_MULT_APP = "redox_potential"   # the application chooses the spin
+NO_MULT_APP = "no_mult_app"   # stands in for a saved spec with no {mult}
 ETHANOL = "CCO"               # 26 electrons when neutral
 
 
@@ -100,8 +100,23 @@ def test_what_cannot_be_read_is_not_admitted(inputs, why):
     assert why in v.reason, v.reason
 
 
-def test_an_application_that_chooses_its_own_spin_needs_no_mult():
-    """redox_potential has no {mult}: the multiplicity is not an input,
+@pytest.fixture
+def no_mult_spec(monkeypatch):
+    """Every shipped application now binds {mult}; a saved application
+    may still choose its spin itself, so a spec without one is supplied."""
+    real = cp._application_spec
+
+    def spec(name):
+        if name != NO_MULT_APP:
+            return real(name)
+        return {"name": NO_MULT_APP, "steps": [
+            {"step": "smiles_to_xyz", "kwargs": {"smiles": "{smiles}"}},
+            {"step": "orca_opt", "kwargs": {"charge": "{charge}", "mult": 2}}]}
+    monkeypatch.setattr(cp, "_application_spec", spec)
+
+
+def test_an_application_that_chooses_its_own_spin_needs_no_mult(no_mult_spec):
+    """A spec with no {mult}: the multiplicity is not an input,
     so its absence is not an unread check -- and the summary must not
     claim a parity it did not test."""
     v = cp.judge_application_run(NO_MULT_APP, 1, inputs={
@@ -110,7 +125,7 @@ def test_an_application_that_chooses_its_own_spin_needs_no_mult():
     assert "chosen by the application" in v.summary
 
 
-def test_a_charge_beyond_the_nuclear_charge_is_not_admitted():
+def test_a_charge_beyond_the_nuclear_charge_is_not_admitted(no_mult_spec):
     v = cp.judge_application_run(NO_MULT_APP, 1, inputs={
         "smiles": "[H][H]", "charge": 3})
     assert v is not None and not v.admit
