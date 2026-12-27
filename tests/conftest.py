@@ -980,6 +980,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.messenger.store", "_REFUSED_SEEN"),
     ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
     ("delfin.common.control_validator", "_LOGGED_NOTES"),
+    ("delfin.utils", "_RELATIVITY_NOTES_LOGGED"),
     ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
     ("delfin.dashboard.tool_install", "_PRESENT"),
     ("delfin.weddell.cod_recal_switch", "_WARNED"),

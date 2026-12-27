@@ -24,6 +24,7 @@ the second (``delfin-agent swarm wave land``).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -122,6 +123,8 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
 
     def fake_popen(argv, **kwargs):
         seen.update(kwargs.get("env") or {})
+        # The detached launcher (member_spawn) reports the member's pid.
+        os.write(kwargs["pass_fds"][0], b"2147483647")
         return _Proc()
 
     monkeypatch.setattr(wave.subprocess, "Popen", fake_popen)
