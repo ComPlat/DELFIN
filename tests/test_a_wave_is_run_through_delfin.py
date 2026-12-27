@@ -481,7 +481,7 @@ def test_an_emergency_stop_in_a_test_never_reaches_the_live_slice(waves):
     guard.emergency_stop("test")
     guard.clear_stop()
     assert waves["systemctl"] == [["stop", f"delfin-test-{os.getpid()}.slice"]]
-    assert wave._DEFAULTS["slice"] not in json.dumps(waves["systemctl"])
+    assert wave.LIVE_SLICE not in json.dumps(waves["systemctl"])
 
 
 def test_a_run_keeps_its_limit_when_the_tick_starts_the_rest(waves):

@@ -63,6 +63,7 @@ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
 
+LIVE_SLICE = "delfin-swarm.slice"  # shipped name; tests swap _DEFAULTS["slice"]
 _DEFAULTS = {
     "waves_root": "~/delfin-waves",
     "max_parallel": 4,
@@ -119,7 +120,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": "delfin-swarm.slice",
+    "slice": LIVE_SLICE,
     # Set on the slice where members are started (``host_headroom.
     # apply_slice``): the swarm yields CPU to everything else on the host
     # (weight 20 against the default 100), is pressed back into reclaim at
