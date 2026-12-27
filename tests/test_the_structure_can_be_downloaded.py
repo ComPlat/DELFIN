@@ -82,6 +82,6 @@ def test_the_submit_tab_shows_it_beside_copy_only_with_atoms():
     from pathlib import Path
     text = (Path(__file__).resolve().parent.parent / 'delfin' / 'dashboard'
             / 'tab_submit.py').read_text()
-    assert '[xyz_copy_btn, xyz_download_btn, xyz_copy_status]' in text
+    assert '[xyz_copy_btn, _editor.xyz_download_btn, xyz_copy_status]' in text
     row = text.index('xyz_copy_row = widgets.HBox(')
     assert 'tools_with_a_structure(' in text[row:row + 600]
