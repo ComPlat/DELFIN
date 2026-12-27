@@ -26,7 +26,7 @@ Four consumers, one reading (:func:`read`):
   silent nor stalled: the stall readers subtract the frozen intervals
   (:func:`frozen_overlap`), and the member's own wall-clock ceiling reads
   its frozen intervals from ``<run>/<tid>.paused_s`` (``budget_ledger``);
-* the slice -- :func:`apply_slice` sets CPUWeight, MemoryHigh and MemoryMax
+* the slice -- :func:`after_spawn` sets CPUWeight, MemoryHigh and MemoryMax
   on the swarm slice where members are started. IOWeight is not set: the
   host's ``/home`` is ZFS, which does not honour the io controller.
 
@@ -64,6 +64,32 @@ _DEFAULTS = {
     "quiet_window": True,
     "quiet_from_min": 20,
     "quiet_to_min": 35,
+}
+
+#: The ``agent.swarm`` settings this module and ``member_tmp`` add, spread
+#: into ``wave._DEFAULTS`` (kept here so the wave module stays within its
+#: size budget).
+DEFAULTS = {
+    # Set on the slice where members are started (:func:`after_spawn`): the
+    # swarm yields CPU to everything else on the host (weight 20 against the
+    # default 100), is pressed back into reclaim at 700G and capped at 900G
+    # as a whole. "" leaves a property alone. IOWeight is not set: the
+    # host's /home is ZFS, which ignores it.
+    "slice_cpu_weight": 20,
+    "slice_memory_high": "700G",
+    "slice_memory_max": "900G",
+    # The host watch's headroom as the swarm's ceiling and its ROT as a
+    # pause: a dict over ``_DEFAULTS`` below. Unset (None) is OFF and the
+    # shipped state; {} turns it on with those defaults.
+    "host_headroom": None,
+    # Each member's TMPDIR, a folder of its own on the local disk
+    # (``member_tmp``): ``<root>-<uid>/<run>/<tid>``. A member whose folder
+    # grows past ``member_tmp_max_gb`` is paused, the folder of an ended
+    # member is removed by the tick, and one that names no member at all
+    # after ``member_tmp_orphan_h`` hours.
+    "member_tmp_root": "/tmp/delfin-swarm-tmp",
+    "member_tmp_max_gb": 20,
+    "member_tmp_orphan_h": 24,
 }
 
 _LIGHTS = ("GRUEN", "GELB", "ROT")
@@ -286,6 +312,49 @@ def view(cfg: dict | None = None) -> dict:
             "quiet_window": in_quiet_window(auto)}
 
 
+def view_safe() -> dict:
+    """:func:`view` for ``wave status``; never raises."""
+    try:
+        return view()
+    except Exception as exc:      # never break status
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+# -- the member's start -------------------------------------------------------------
+
+def member_env(cfg: dict, run: str, tid: str, env: dict) -> None:
+    """What a member's start adds to its environment: its temp folder on the
+    local disk (TMPDIR; its caged commands' scratch and pytest's basetemp
+    follow) and where its frozen intervals are written, which its own
+    wall-clock ceiling does not count (``budget_ledger.paused_s``)."""
+    from . import member_tmp
+    member_tmp.prepare(cfg, run, tid, env)
+    env["DELFIN_PAUSED_S_FILE"] = str(paused_file(run, tid))
+
+
+def after_spawn(cfg: dict, pid: int) -> dict:
+    """The slice properties, set once the member's process is in a scope of
+    the swarm slice (so the slice exists); nothing for a process that is not
+    (no user service manager, or a start that was not scoped)."""
+    if not member_scope(int(pid), str(cfg.get("slice") or "")):
+        return {"applied": False, "why": "not in the swarm slice"}
+    return apply_slice(cfg)
+
+
+def silent_min(a: dict, log: Path, now: float | None = None) -> float:
+    """Minutes the member's log has not grown, without the time it was
+    frozen; 0 while it is frozen (a paused member is not silent) and when
+    the log cannot be read."""
+    if a.get("frozen_since"):
+        return 0.0
+    now = time.time() if now is None else float(now)
+    try:
+        last = Path(log).stat().st_mtime
+    except OSError:
+        return 0.0
+    return (now - last - frozen_overlap(a, last, now)) / 60
+
+
 # -- the slice ----------------------------------------------------------------------
 
 def _under_test() -> bool:
@@ -485,10 +554,14 @@ def enforce(members: list[dict], cfg: dict | None = None,
 
 def tick(members: list[dict], now: float | None = None) -> dict:
     """Everything this module does once per guard tick: the ramp, the
-    pause, and the members' temp folders (``member_tmp.tick``)."""
-    from . import member_tmp, wave
-    cfg = wave.settings()
+    pause, and the members' temp folders (``member_tmp.tick``). Never
+    raises: the host step must never cost the tick its real work."""
     out: dict = {}
+    try:
+        from . import member_tmp, wave
+        cfg = wave.settings()
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     try:
         out["ramp"] = step(cfg, now)
         out["pause"] = enforce(members, cfg, now)
@@ -501,7 +574,8 @@ def tick(members: list[dict], now: float | None = None) -> dict:
     return out
 
 
-__all__ = ["allowance", "apply_slice", "config", "default_path", "desired",
+__all__ = ["DEFAULTS", "after_spawn", "allowance", "apply_slice", "config", "default_path", "desired",
            "enforce", "freeze_member", "frozen_overlap", "in_quiet_window",
-           "member_scope", "paused_file", "ramp", "read", "slice_properties",
-           "start_refusal", "step", "thaw_member", "tick", "view"]
+           "member_env", "member_scope", "paused_file", "ramp", "read",
+           "silent_min", "slice_properties", "start_refusal", "step",
+           "thaw_member", "tick", "view", "view_safe"]
