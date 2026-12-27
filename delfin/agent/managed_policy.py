@@ -48,12 +48,15 @@ Semantics:
   ``only_allow`` matches narrowly (``permission_rules.within_only_allow``)
   and bounds the auto-allow list, the user's allow rules and the caged
   admission alike: outside it, none of them answers a question.
-* A disallowed mode is replaced by ``default`` (``plan`` when ``default``
-  is disallowed too) wherever a mode is set: the permissions object, a
-  mode adopted inside a call, ``/permissions``. An interactive session
-  started with the mode named explicitly on the command line refuses to
-  start instead; an unattended run, and a mode read from a settings file,
-  fall back and say so.
+* A disallowed mode is replaced by ``default`` (when ``default`` is
+  disallowed too: ``plan``, then the remaining modes in :data:`MODES`
+  order; a permitted mode is never replaced) wherever a mode is set: the
+  permissions object, a mode adopted inside a call, ``/permissions``.
+  When the policy disallows every mode, ``coerce_mode`` stays fail-closed
+  at ``plan`` and ``launch_decision`` refuses to start the session. An
+  interactive session started with the mode named explicitly on the
+  command line refuses to start instead; an unattended run, and a mode
+  read from a settings file, fall back and say so.
 * ``require_isolation``: a shell command never runs unsandboxed (the
   ``off``/``auto`` settings are treated as ``bwrap``, whose fallbacks are
   Landlock, Seatbelt or a refusal). On a host without a working layer an
@@ -337,11 +340,18 @@ def _merge(pol: Policy, data: dict, src: Source) -> None:
     elif backend:
         pol.container_backend = backend
         pol.require_isolation = True
-    net = data.get("network") or {}
-    if isinstance(net, dict) and net.get("allowed_domains_max") is not None:
-        pol.allowed_domains_max += (tuple(
-            d.strip().lower().rstrip(".")
-            for d in _strings(net.get("allowed_domains_max"))),)
+    net = data.get("network")
+    if net is not None and not isinstance(net, dict):
+        errors.append(f"{where}: 'network' is not an object")
+    elif net is not None:
+        for key in net:
+            if key != "allowed_domains_max":
+                errors.append(f"{where}: network.{key} is not a managed network key "
+                              "(allowed_domains_max)")
+        if net.get("allowed_domains_max") is not None:
+            pol.allowed_domains_max += (tuple(
+                d.strip().lower().rstrip(".")
+                for d in _strings(net.get("allowed_domains_max"))),)
     if data.get("disable_classifier_off"):
         pol.disable_classifier_off = True
     if "auto_ssh_hosts_max" in data:
@@ -539,15 +549,38 @@ def backend_refusal(backend: str, provider: str = "") -> Optional[str]:
             "cage. Start the session on another provider (e.g. --provider kit).")
 
 
+#: The fallback order for a mode the policy disallows: the two documented
+#: fallbacks first (``default``, then ``plan``), then the remaining
+#: restricted modes in order of increasing width. ``bypassPermissions``
+#: is never a fallback -- a restriction layer may not widen what runs
+#: unasked. When the policy bans every ladder mode there is no fallback:
+#: ``coerce_mode`` holds ``plan`` fail-closed and ``launch_decision``
+#: refuses the start.
+_MODE_LADDER = ("default", "plan", "diff_approval", "acceptEdits")
+
+
 def coerce_mode(mode: str) -> str:
-    """``mode``, or the fallback when the policy disallows it."""
+    """``mode``, or a permitted fallback when the policy disallows it.
+
+    The fallback ladder walks ``default`` first, then the remaining modes
+    in :data:`MODES` order; ``bypassPermissions`` is never a fallback -- a
+    restriction layer may not widen what runs unasked. The returned mode
+    is never one the policy disallows -- the old ``default if ... else
+    plan`` ladder returned ``plan`` even when ``plan`` was disallowed
+    too. When the policy disallows every mode there is no permitted mode
+    to choose; ``plan`` is kept fail-closed and ``launch_decision`` refuses
+    to start a session instead.
+    """
     pol = load()
     if not pol.active:
         return mode
     banned = disallowed_modes(pol)
     if mode not in banned:
         return mode
-    return "default" if "default" not in banned else "plan"
+    for candidate in _MODE_LADDER:
+        if candidate not in banned:
+            return candidate
+    return "plan"
 
 
 def mode_refusal(mode: str) -> Optional[str]:
@@ -570,7 +603,9 @@ def launch_decision(requested: str, *, explicit: bool,
 
     An attended session refuses to start when the person named a
     disallowed mode on the command line, or when isolation is required and
-    missing; anything else falls back with a note."""
+    missing, and every session refuses when the policy disallows every
+    mode (no permitted fallback exists); anything else falls back with a
+    note."""
     pol = load()
     if not pol.active:
         return requested, "", False
@@ -587,6 +622,14 @@ def launch_decision(requested: str, *, explicit: bool,
     if explicit and attended:
         return requested, f"refused --permission-mode {refusal}", True
     fallback = coerce_mode(requested)
+    banned = disallowed_modes(pol)
+    if fallback in banned:
+        # Every mode is disallowed: there is no permitted mode to start
+        # the session in, so refusing is the only honest answer.
+        return fallback, (f"managed policy disallows every mode "
+                          f"({_first_source(pol)}): every fallback mode is "
+                          f"disallowed, so {requested} cannot be replaced "
+                          "with a permitted mode; " + refusal), True
     return fallback, (f"managed policy: {requested} -> {fallback}; "
                       + refusal), False
 

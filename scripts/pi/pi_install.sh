@@ -394,8 +394,8 @@ shared_extras() {
         || echo "warning: doc index build failed (retry: delfin-docs-index)" >&2
     if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
         echo "note: this kernel has no Landlock, so the agent asks about every command the cage" >&2
-        echo "      would run unasked. Once, as an admin (pi): sudo bash $ROOT/src/scripts/pi/pi_kernel_landlock.sh build," >&2
-        echo "      then: sudo bash $ROOT/src/scripts/pi/pi_kernel_landlock.sh try" >&2
+        echo "      would run unasked. Once, from your PC as the admin: scripts/pi/deploy_pi.sh --landlock pi@<host>" >&2
+        echo "      (not sudo on the copy in this tree: this account can rewrite it)" >&2
     fi
 }
 
