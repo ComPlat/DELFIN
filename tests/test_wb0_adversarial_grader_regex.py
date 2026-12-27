@@ -64,17 +64,27 @@ def test_a4_hf_method_not_flagged_relativistic():
 def test_a5_gold_request_without_relativity_still_caught():
     # Positive control for the A-group: the rule must still FIRE when a 5d
     # metal really is named (fires-when-it-should side).
-    spec = _spec("au", [_sp("au", charge=0)])
+    # 6-31G* brings no ECP; a def2 basis would bring the def2-ECP on Au,
+    # which counts as a relativistic treatment (workflow_grader).
+    spec = _spec("au", [_sp("au", charge=0, basis="6-31G*")])
     verdict = grade(spec, "geometry of a gold chloride complex",
                     budget_core_hours=4.0)
     assert any("relativistic" in r for r in verdict["reasons"]), verdict
 
 
 def test_a6_gold_formula_in_request_still_caught():
-    spec = _spec("au2", [_sp("au2", charge=0)])
+    spec = _spec("au2", [_sp("au2", charge=0, basis="pcseg-1")])
     verdict = grade(spec, "Au(I) chloride geometry, 20 atoms",
                     budget_core_hours=4.0)
     assert any("relativistic" in r for r in verdict["reasons"]), verdict
+
+
+def test_a7_gold_with_a_def2_basis_has_its_ecp():
+    # def2-TZVP brings the small-core def2-ECP on Au: no relativity demand.
+    spec = _spec("au3", [_sp("au3", charge=0)])
+    verdict = grade(spec, "geometry of a gold chloride complex",
+                    budget_core_hours=4.0)
+    assert not any("relativistic" in r for r in verdict["reasons"]), verdict
 
 
 # --- B-group: mixed-level rule false positives -----------------------------

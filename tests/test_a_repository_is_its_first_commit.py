@@ -214,8 +214,10 @@ def test_both_save_paths_write_the_key():
     """The panel has its own save button and the tab has a save-all; a key
     written by only one of them changes back the next time the other runs."""
     src = _tab_source()
-    assert "payload['agent']['memory_key'] = str(" in src
-    assert "settings_payload['agent']['memory_key'] = str(" in src
+    # Both buttons write the agent extras through one function.
+    assert "agent['memory_key'] = str(" in src
+    assert "_put_agent_extras(payload.setdefault('agent', {}))" in src
+    assert "_put_agent_extras(settings_payload['agent'])" in src
 
 
 def test_the_load_path_reads_it_back():
