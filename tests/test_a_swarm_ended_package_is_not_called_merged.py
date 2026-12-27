@@ -130,3 +130,41 @@ def test_a_package_with_a_live_member_is_not_merged(repo, sessions):
     'merged' because a sibling's session ended."""
     assert swarm_status._phase_of(
         [{"health": "active"}, {"health": "ended"}]) == "building"
+
+
+def test_package_merged_is_false_without_a_repo_or_an_ended_member():
+    """Kills the mutant at ``status.py:310``: the empty/no-ended-member
+    guard of ``_package_merged`` must return ``False`` -- a package with
+    no repository, or whose members are not all ended, has NO merge
+    evidence, and flipping the guard's ``False`` to ``True`` would let a
+    bare ended-member package read ``merged`` through the primary caller
+    ``_phase_of`` (status.py:296)."""
+    assert swarm_status._package_merged("", []) is False
+    assert swarm_status._package_merged("", [{"health": "ended"}]) is False
+    assert swarm_status._package_merged(
+        "/tmp/unused", [{"health": "active"}, {"health": "ended"}]) is False
+
+
+def test_package_merged_fails_closed_when_git_cannot_answer(
+        repo, sessions, monkeypatch):
+    """Kills the mutant at ``status.py:327``: ``_branch_merged``'s
+    ``except`` arm must return ``False`` -- a git that cannot answer is
+    NOT merged (fail closed). Flipping that ``False`` to ``True`` would
+    let a broken git read ``merged`` through ``_phase_of``. Forced from
+    the product path ``collect_status`` by breaking ``base_ref``'s
+    lookup, so the ``except`` arm itself fires."""
+    from delfin.agent.swarm import base_ref
+    _git(repo, "branch", "swarm/notes-builder")
+    _git(repo, "checkout", "-q", "swarm/notes-builder")
+    (repo / "notes.txt").write_text("one line\n")
+    _git(repo, "add", "notes.txt")
+    _git(repo, "commit", "-qm", "work")
+    _git(repo, "checkout", "-q", "main")
+
+    def broken(repo_arg, base, *, timeout: int = 120) -> str:
+        raise OSError("git cannot answer")
+    monkeypatch.setattr(base_ref, "local_branch_tip", broken)
+    monkeypatch.setattr(base_ref, "remote_tracking_tip", broken)
+    assert swarm_status._package_merged(
+        str(repo), [{"health": "ended", "name": "notes-builder"}]) is False
+    assert _phase(repo) == "ended"
