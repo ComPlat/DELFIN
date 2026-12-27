@@ -136,3 +136,20 @@ def test_a_moved_lazy_import_reaches_its_own_module(monkeypatch):
     eng = AgentEngine.__new__(AgentEngine)
     eng._note_repo_errors("worktree")
     assert eng._build_repo_errors_block() == "hint for worktree"
+
+
+def test_the_moved_steering_constants_keep_their_values():
+    """The move carried the values unchanged: which roles get the blocks,
+    which re-send mid-turn, which drain, the refresh ceiling and how late
+    the open-work notice may come (the values on the commit before)."""
+    from delfin.agent import engine
+
+    assert engine._STEERING_ROLES == ("solo_agent", "dashboard_agent",
+                                      "office_agent")
+    assert engine._MID_TURN_STEERING_KEYS == frozenset({
+        "context_status", "open_tasks", "unmet_delegation", "unmet_tasklist",
+        "finished_jobs", "finished_subagents", "budget", "answered"})
+    assert engine._DRAINED_STEERING_KEYS == ("finished_jobs",
+                                             "finished_subagents", "answered")
+    assert engine._MAX_STEERING_REFRESHES == 6
+    assert engine._FOREIGN_TASKS_TURN_CAP == 7
