@@ -205,14 +205,24 @@ def test_the_moved_functions_still_answer_with_their_recorded_values():
         "find", "stat", "transition", "ts", "use"}
     # Mutant kill for subagent_routing.py:156/158 (drop_constant_element on
     # _SUFFIXES_DE and _SUFFIXES_EN): every suffix in both tuples must be
-    # removable by _stem from a made-up word, so deleting any one element
-    # changes a recorded answer. A tuple element dropped by a mutant leaves
-    # its probe word unstemmed and fails the pair below.
-    for tails, probe in ((SA._SUFFIXES_DE, "xauprfungen"),
-                         (SA._SUFFIXES_EN, "xaupringes")):
+    # removed EXACTLY from a neutral probe ("xyzq" ends in no suffix and
+    # keeps the remainder above the floor). An inequality ("the word
+    # changed") cannot kill a drop: the shorter tails ("en", "s", "e") and
+    # the other language's list still strip something. An exact answer
+    # can: with one element dropped, its probe ends with a shorter tail or
+    # none. Measured: this kills every drop except four equivalent ones --
+    # the duplicated "ismus" in _SUFFIXES_DE, and "er"/"s", which the
+    # other language's list strips identically.
+    # The tails are written out here, not read from the module: a loop over
+    # the mutated tuple would simply skip the dropped element.
+    de_tails = ("ungen", "ung", "heit", "keit", "chen", "lein", "ismus",
+                "ieren", "ierte", "ierst", "iert", "ier",
+                "ern", "em", "en", "er", "es", "e", "s")
+    en_tails = ("ization", "izations", "ing", "ities", "ity", "ies", "ers",
+                "er", "ed", "es", "s")
+    for tails, english in ((de_tails, False), (en_tails, True)):
         for tail in tails:
-            assert SA._stem(probe + tail, english=(tails is SA._SUFFIXES_EN)) \
-                != probe + tail
+            assert SA._stem("xyzq" + tail, english=english) == "xyzq", tail
     # Mutant kill for subagent_routing.py:408/416 (swap_operator on
     # ``len(w) - len(tail) >= 3``, both loops): the result floor is exactly
     # 3. A mutated operator (>, <=, <, ==, !=) moves the floor and one of
@@ -225,3 +235,8 @@ def test_the_moved_functions_still_answer_with_their_recorded_values():
     # it; "en" matches later and leaves 3 -> "abch". Pins that the floor
     # shifts WHICH tail wins, not just whether stemming happens.
     assert SA._stem("abchen", english=False) == "abch"
+    # The second loop (the other language's tails, line 416) has its own
+    # floor: a German tail on an english=True call reaches it only there.
+    assert SA._stem("abc" + "ung", english=True) == "abc"      # floor 3: stems
+    assert SA._stem("ab" + "ung", english=True) == "abung"     # too short
+    assert SA._stem("abcd" + "ung", english=True) == "abcd"    # above floor
