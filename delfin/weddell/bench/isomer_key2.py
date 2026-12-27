@@ -93,7 +93,9 @@ _PYRAMID_ELEMENTS = {"P", "As", "S", "Se", "Sb", "Te"}
 #: A frame with no H at all (a crystal without H positions): a three-connected
 #: C/Si/Ge this pyramidal stands for an sp3 centre whose H is not listed.  An
 #: sp3 centre with its H removed has a triple product near 0.77, an sp2 one
-#: near 0; between them 0.45 keeps a slightly bent sp2 atom out.
+#: near 0; between them 0.45 keeps a slightly bent sp2 atom out.  The switch
+#: is per frame: a single H anywhere (a hydride, one water H) turns implied H
+#: off for the WHOLE frame, and every C then needs its listed H again.
 IMPLIED_H_PYRAMID = 0.45
 _IMPLIED_H_ELEMENTS = {"C", "Si", "Ge"}
 _EXHAUSTIVE_MAX = 7
@@ -190,8 +192,10 @@ def _parities(syms, P, adj, full, col):
     neighbours in ``full``).  In a frame without any H a pyramidal
     three-connected C/Si/Ge (|triple product| >= IMPLIED_H_PYRAMID) is read
     as that centre with its H implied; before, the H-less frame lost the
-    parity.  N is not implied: an amine and its ammonium cannot be told
-    apart without the H positions."""
+    parity.  The switch is per frame: a single H anywhere (for example a
+    hydride) turns the implied H off for the whole frame.  N is not
+    implied: an amine and its ammonium cannot be told apart without the H
+    positions."""
     par = [0] * len(syms)
     implied_h = "H" not in syms
     for a in range(len(syms)):

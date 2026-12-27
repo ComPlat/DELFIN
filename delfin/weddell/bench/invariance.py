@@ -29,7 +29,9 @@ CLI:
       --transforms all --workers N --out DIR
 
 --smiles FILE holds one SMILES per line, in the order of the sorted *.xyz
-files (one line = that SMILES for every frame); --limit thins both alike.
+files (one line = that SMILES for every frame); an empty line means "no
+SMILES" for its frame and keeps its place (trailing empty lines are
+dropped); --limit thins both alike.
 """
 from __future__ import annotations
 
@@ -481,8 +483,13 @@ def main(argv=None):
     texts = _load_frames_dir(Path(args.frames))
     smiles = None
     if args.smiles:
+        # an empty line keeps its place as "no SMILES for this frame" (None),
+        # so it never shifts the mapping; only trailing empty lines go
         lines = [ln.strip() for ln in
-                 Path(args.smiles).read_text(encoding="utf-8").splitlines() if ln.strip()]
+                 Path(args.smiles).read_text(encoding="utf-8").splitlines()]
+        while lines and not lines[-1]:
+            lines.pop()
+        lines = [ln or None for ln in lines]
         if len(lines) == 1:
             smiles = lines[0]
         elif lines:

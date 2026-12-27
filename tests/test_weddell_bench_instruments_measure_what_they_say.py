@@ -1,8 +1,8 @@
 """WEDDELL bench instruments measure what their docstrings say.
 
-Bench tools only (delfin/weddell/bench/, plus one explain-switch key in
-full_verdict._dedup); no shipped verdict changes. Each test names the
-earlier reading it corrects:
+Bench tools only (delfin/weddell/bench/; full_verdict is not touched);
+no shipped verdict changes. Each test names the earlier reading it
+corrects:
 
 * invariance: the ensemble transforms judged frame 0 of the base against
   frame 0 of the reordered ensemble (a different frame), the per-detector
@@ -16,7 +16,9 @@ earlier reading it corrects:
 * isomer_key2: a C stereocentre read without its H (a crystal without H
   positions) lost its parity, against the docstring;
 * explain: the M-L sentence read 'kind' and 'source', which _dedup did not
-  carry, so every band was called a crystal band of a "bond".
+  carry, so every band was called a crystal band of a "bond"; 'source' is
+  now read only when it is a band source the detector writes (the battery
+  puts its detector key there), otherwise from the detail text.
 All structures are constructed here; no crystal data is read.
 """
 from __future__ import annotations
@@ -99,6 +101,25 @@ def test_smiles_file_one_per_line_goes_to_its_own_frame(tmp_path, monkeypatch):
                    "--out", str(tmp_path / "out")])
     assert rc == 0
     assert seen == [["C=O", "CO"]]
+
+
+def test_an_empty_smiles_line_keeps_its_frame_and_shifts_nothing(tmp_path, monkeypatch):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for k in range(3):
+        (frames / f"{k}.xyz").write_text(_xyz_block_xv5(0.0, f"frame {k}"))
+    # frame 1 has no SMILES; the trailing empty line is not a frame
+    (tmp_path / "smiles.txt").write_text("C=O\n\nCO\n\n")
+    seen = []
+
+    def recording_probe(texts, smiles=None, seed=0, workers=1):
+        seen.append(smiles)
+        return {"runs": [], "per_detector": {}}
+    monkeypatch.setattr(INV, "probe", recording_probe)
+    rc = INV.main(["--frames", str(frames), "--smiles", str(tmp_path / "smiles.txt"),
+                   "--out", str(tmp_path / "out")])
+    assert rc == 0
+    assert seen == [["C=O", None, "CO"]]
 
 
 def test_a_smiles_file_that_does_not_match_the_frames_is_refused(tmp_path):
@@ -215,3 +236,19 @@ def test_the_explain_sentence_names_the_band_the_detector_used(monkeypatch):
     crystal = dict(raw, detail=detail.replace("vs prior", "vs crystal"))
     (merged,) = _dedup([crystal])
     assert "crystal band" in explain_finding(merged, ["Ni", "N"])["basis"]
+
+
+def test_explain_reads_source_only_when_it_is_a_band_source(monkeypatch):
+    from delfin.weddell.bench.explain import explain_finding
+    monkeypatch.setenv("WEDDELL2_EXPLAIN", "1")
+    detail = ("Ni-N sigma bond 2.65A vs crystal 2.05A (delta +0.61A, crystal) -- "
+              "M-L donor built too long (near-decoordinated)")
+    raw = {"type": "ml-too-long", "where": "Ni0-N1", "detail": detail, "severity": 1.2,
+           "atoms": [0, 1], "build": 2.65, "expected": 2.045, "delta": 0.605,
+           "kind": "sigma", "band_lo": 1.639, "band_hi": 2.495}
+    # a detector key in 'source' is no band source: the detail decides
+    keyed = explain_finding(dict(raw, source="ml_bond_length"), ["Ni", "N"])
+    assert "crystal band" in keyed["basis"]
+    # a real band source in 'source' is read as such
+    row = explain_finding(dict(raw, source="row"), ["Ni", "N"])
+    assert "prior band" in row["basis"] and "source row" in row["basis"]
