@@ -35,6 +35,7 @@ What the wrapper guarantees, in the terms the conformance tests check:
 
 from __future__ import annotations
 
+import hashlib
 import math
 from pathlib import Path
 
@@ -79,6 +80,16 @@ class QEDOracle:
     """RDKit QED, higher is better. Cheap: no quantum chemistry at all."""
 
     name = "qed"
+    #: The words a manifest's objective.formula must name for this
+    #: oracle, and the words that may name the METHOD instead.
+    #: Declared by the oracle because reading them off its NAME is a
+    #: guess: the last word is the quantity for "qed" and "xtb_gap" and
+    #: not for a name spelled the other way round. "rdkit" is required
+    #: of one of the two fields because this measurement IS RDKit's: a
+    #: manifest whose method_version names another instrument describes
+    #: a different run.
+    quantity_words = ("qed",)
+    method_words = ("rdkit",)
 
     def score(self, candidate: Candidate) -> float:
         mol = mol_from_smiles(candidate.smiles)
@@ -97,6 +108,14 @@ class PenalisedLogP:
     """
 
     name = "penalised_logp"
+    #: The formula must name the logP, and the method must name RDKit,
+    #: whose Crippen implementation this is.
+    quantity_words = ("logp",)
+    method_words = ("rdkit",)
+    #: This oracle returns the DISTANCE to its target, not the quantity:
+    #: a manifest declaring "maximize logp" declares an objective the
+    #: run never had, so a bare signed quantity is refused for it.
+    objective_is_a_distance = True
     target = 2.0
 
     def score(self, candidate: Candidate) -> float:
@@ -141,6 +160,10 @@ class XtbGapOracle:
     """
 
     name = "xtb_gap"
+    #: The formula names the gap; "xtb" names the method and belongs in
+    #: measurement.method_version (xtb-6.7.1/gfn2).
+    quantity_words = ("gap",)
+    method_words = ("xtb",)
 
     def __init__(self, *, runner=None, work_root, charge: int = 0,
                  mult: int = 1, method: str = "gfn2",
@@ -163,6 +186,9 @@ class XtbGapOracle:
                 "go there, and defaulting to the current directory scattered "
                 "them into the caller's checkout")
         self.work_root = Path(work_root)
+        # Stored so the run record can name which property the score is a
+        # measurement of (``Run.record`` reads it back for the evidence).
+        self.property_name = property_name
         self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
                               method=method, property_name=property_name,
                               cores=cores, timeout_s=timeout_s)
@@ -171,6 +197,12 @@ class XtbGapOracle:
         # policy here, so every xTB launch is judged like any other.
         self._gate = gate
         self._geometries: dict[str, Path] = {}
+        #: Per canonical SMILES, what the calculation policy answered about
+        #: that launch: {"admitted": bool, "reason": str}. Empty while no
+        #: policy was given, so a reader can tell "admitted" from "never
+        #: asked" -- measured before this existed, the evidence record
+        #: reported admitted: true for a run no policy had seen.
+        self.policy_decisions: dict[str, dict] = {}
 
     def score(self, candidate: Candidate) -> float:
         """The declared property for *candidate*, or ``OracleFailure``."""
@@ -186,6 +218,11 @@ class XtbGapOracle:
         geometry = self._geometry(key)
         if self._gate is not None:
             refused = self._gate(geometry, geometry.parent)
+            self.policy_decisions[key] = {
+                "admitted": not refused,
+                "reason": (str(refused) if refused
+                           else "admitted by the calculation policy"),
+            }
             if refused:
                 raise OracleUnavailable(
                     f"the calculation policy refused the xTB run: {refused}")
@@ -224,7 +261,36 @@ class XtbGapOracle:
 
 
 def _safe_name(key: str) -> str:
-    """A filesystem-safe stem for a canonical SMILES."""
+    """A filesystem-safe stem for a canonical SMILES.
+
+    Truncating at 80 characters made two long molecules share one stem --
+    and so one directory: C*81 and C*82 both became the same name, and the
+    second record written there replaced the first. A truncated stem
+    therefore carries a digest of the WHOLE key, which keeps the name
+    inside 80 characters and distinct per molecule. Short names (every
+    molecule of a normal run) are unchanged.
+    """
+    out = []
+    for char in key:
+        if char.isalnum():
+            out.append(char)
+        else:
+            out.append(f"_{ord(char):x}")
+    text = "".join(out)
+    if len(text) > 80:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+        text = f"{text[:69]}_{digest}"
+    return text or "molecule"
+
+
+def _legacy_safe_name(key: str) -> str:
+    """The stem rule as it was before long keys carried a digest.
+
+    Evidence written by an earlier version of this package sits under the
+    truncated name, and a reader that only knows the new rule raises
+    FileNotFoundError on a tree it should be able to open. Readers try
+    the current name first and fall back to this one.
+    """
     out = []
     for char in key:
         if char.isalnum():
