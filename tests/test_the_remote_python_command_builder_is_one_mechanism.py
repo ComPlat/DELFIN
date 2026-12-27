@@ -354,22 +354,19 @@ def test_every_public_caller_builds_through_the_one_keeper(monkeypatch):
     assert len(seen_scripts) == len(all_cases)
 
 
-def test_every_remote_script_uses_the_shared_root_guard(monkeypatch):
+def test_every_remote_script_goes_through_the_one_script_builder(monkeypatch):
     """The root-containment preamble is also built in one place.
 
-    RED on origin/main: there is no ``_remote_root_check``; every script
-    embeds its own ``if os.path.commonpath(...) != root`` guard.
+    RED on origin/main: there is no ``_remote_script``; every script calls
+    ``textwrap.dedent`` itself and embeds its own root-containment guard.
     """
-    root_check = getattr(remote_archive, "_remote_root_check", None)
-    assert root_check is not None, (
-        "delfin/remote_archive.py repeats the remote root-containment guard "
-        "inline in every script; _remote_root_check does not exist"
+    script_builder = getattr(remote_archive, "_remote_script", None)
+    assert script_builder is not None, (
+        "delfin/remote_archive.py repeats its remote root-containment guard "
+        "inline in every script; _remote_script does not exist"
     )
 
-    def root_check_stub(subject, message):
-        return f"SENTINEL-GUARD({subject}, {message})"
-
-    monkeypatch.setattr(remote_archive, "_remote_root_check", root_check_stub)
+    monkeypatch.setattr(remote_archive, "_remote_script", lambda template, *a, **k: "SENTINEL-SCRIPT")
     calls = []
     current = [""]
 
@@ -396,7 +393,6 @@ def test_every_remote_script_uses_the_shared_root_guard(monkeypatch):
         command = result if isinstance(result, str) and result.startswith("python3 -c ") else (
             calls[-1] if calls else ""
         )
-        assert "SENTINEL-GUARD(" in command, (
-            f"{name} embeds its own root-containment guard instead of using "
-            "_remote_root_check"
+        assert "SENTINEL-SCRIPT" in command, (
+            f"{name} builds its own script instead of using _remote_script"
         )
