@@ -84,9 +84,7 @@ else, and nothing anywhere says so.  The graph looks; the chemist decides.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -380,21 +378,11 @@ def save(graph: Graph) -> None:
         'pending': [asdict(one) for one in graph.pending],
         'counters': dict(graph.counters),
     }
-    text = json.dumps(body, indent=2, ensure_ascii=False, sort_keys=False)
-    handle, temporary = tempfile.mkstemp(dir=str(root), prefix='.graph-',
-                                         suffix='.json')
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            out.write(text + '\n')
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, root / DOCUMENT)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    from delfin.agent.state_file import write_json_atomic
+    # mode_best_effort: mkstemp already creates the file 0600 and this
+    # writer never chmodded, so a filesystem refusing chmod keeps the graph.
+    write_json_atomic(root / DOCUMENT, body, indent=2, newline=True,
+                      mode_best_effort=True)
 
 
 def remember(graph: Graph, what: str, **fields: Any) -> None:

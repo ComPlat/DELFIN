@@ -288,7 +288,6 @@ def _editing():
 
 
 def _write(data: dict) -> None:
-    import tempfile
     key = _key(create=True)
     if key is None:
         _refuse("key file unreadable or of the wrong length")
@@ -298,16 +297,13 @@ def _write(data: dict) -> None:
             stream.write("2\n")
     data = {**{k: v for k, v in data.items() if k != "mac"}, "version": VERSION}
     data["mac"] = _mac(key, data)
-    fd, name = tempfile.mkstemp(dir=state_dir(), prefix='.pair-')
-    try:
-        with os.fdopen(fd, 'w') as stream:
-            json.dump(data, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, pair_file())
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    from delfin.agent import state_file as _sf
+    # json.dump's own defaults -- compact separators, NO indent, ensure_ascii
+    # True: indent=None here is what keeps the pairing file's exact on-disk
+    # shape. mode_best_effort: mkstemp already sets 0600 and this fork never
+    # chmodded, so a filesystem refusing chmod must not lose the pairing.
+    _sf.write_json_atomic(pair_file(), data, indent=None,
+                          mode_best_effort=True, ensure_ascii=True)
 
 
 def save(contact_id: str, *, person: str = OWNER, label: str = "",
