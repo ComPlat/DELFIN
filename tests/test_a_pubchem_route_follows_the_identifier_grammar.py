@@ -93,6 +93,10 @@ def test_route_follows_the_identifier_grammar(value, route, routes):
     ("CO2", "name"),
     ("C([H])(=O)/N", "smiles"),
     ("O=C(O)c1ccccc1", "smiles"),
+    # A broken SMILES: RDKit refuses the open ring, but it carries SMILES
+    # syntax marks and tokenizes as SMILES, so it stays on the smiles route
+    # (the adversarial suite pins the same fixture at CID 241).
+    ("CN1C=NC2=C1C=O", "smiles"),
     ("BSYNRYMUTXBXSQ-UHFFFAOYSA-N", "inchikey"),
 ])
 def test_route_stays_for_the_already_correct_identifiers(value, route, routes):
@@ -129,3 +133,8 @@ def test_the_grammar_choice_survives_without_rdkit(monkeypatch, routes):
     assert _route_for("tris(2-aminoethyl)amine", routes) == "name"
     assert _route_for("ethanol", routes) == "name"
     assert _route_for("C6H6", routes) == "name"
+    # An unpaired ring label is not a SMILES: the ring-pairing branch must
+    # reject it (a ring label opens and closes on its second appearance).
+    assert _route_for("C1CC", routes) == "name"
+    # Nor is a string with no atom at all.
+    assert _route_for("1", routes) == "name"
