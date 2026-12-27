@@ -173,7 +173,12 @@ def _reaches(profile: Profile, pathway: Pathway, minimum_name: str,
         # reached from it, and only a rise is a barrier.
         return None
     low, high = sorted((order.index(minimum_name), order.index(saddle_name)))
-    for name in order[low + 1:high]:
+    # The states actually travelled: forward, the arc between the two; round
+    # the cycle, from the intermediate to the end and from the start to the
+    # saddle -- the complement of the direct arc, which is never crossed.
+    travelled = (order[low + 1:high] if after
+                 else order[high + 1:] + order[:low])
+    for name in travelled:
         if _is_uncomputed(profile, pathway, name):
             return None
     return "cycle" if not after else "direct"
