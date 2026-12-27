@@ -501,24 +501,21 @@ def _smiles_tokens(text: str) -> Optional[list]:
 def _smiles_grammar(text: str) -> bool:
     """Whether *text* has SMILES grammar (no parser needed).
 
-    Tokens cover the whole string, branches and ring labels pair, there is an
-    atom, and an aromatic letter is inside a ring (an unringed ``o`` is a
-    name's letter, not a molecule's: ``Co``, ``In``, ``Sn`` are element
-    names).  It is the parser's approximation, used only when RDKit is not
-    installed.
+    Only reached when RDKit is not installed and *text* carries no SMILES
+    syntax mark: a text with ``(``, ``)``, ``=`` or another mark already
+    took the broken-SMILES branch of :func:`_is_smiles_identifier` (or
+    failed it and then failed to tokenize).  So the tokens here are atoms
+    and ring labels only: they must cover the whole string, ring labels
+    must pair, there must be an atom, and an aromatic letter needs a ring
+    (an unringed ``o`` is a name's letter, not a molecule's: ``Co``,
+    ``In``, ``Sn`` are element names).
     """
     tokens = _smiles_tokens(text)
     if tokens is None:
         return False
-    depth, open_rings, rings, atoms, aromatic = 0, set(), 0, 0, False
+    open_rings, rings, atoms, aromatic = set(), 0, 0, False
     for tok in tokens:
-        if tok == "(":
-            depth += 1
-        elif tok == ")":
-            depth -= 1
-            if depth < 0:
-                return False
-        elif tok.isdigit() or tok.startswith("%"):
+        if tok.isdigit() or tok.startswith("%"):
             rings += 1
             if tok in open_rings:
                 open_rings.discard(tok)
@@ -529,7 +526,7 @@ def _smiles_grammar(text: str) -> bool:
             atoms += 1
         elif tok.startswith("[") or tok.isalpha():
             atoms += 1
-    if depth or open_rings or not atoms:
+    if open_rings or not atoms:
         return False
     return not aromatic or rings > 0
 
