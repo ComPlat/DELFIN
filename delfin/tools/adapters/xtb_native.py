@@ -172,7 +172,14 @@ def _parse_float(pattern: str, text: str) -> Optional[float]:
 
 
 def _parse_energy(text: str) -> Optional[float]:
-    return _parse_float(r"total energy\s+(-?\d+\.\d+)\s*Eh", text)
+    # The LAST total energy. With --opt/--ohess the first hit is the
+    # SUMMARY of the input geometry. With --opt the last hit is the SUMMARY
+    # of the converged geometry; with --ohess it is the THERMODYNAMIC block
+    # and final TOTAL ENERGY, from the Hessian run's SCC at that same
+    # converged geometry (under ALPB about 5e-10 Eh from the opt SUMMARY,
+    # SCC convergence noise). A single point prints one value.
+    found = re.findall(r"total energy\s+(-?\d+\.\d+)\s*Eh", text, re.IGNORECASE)
+    return float(found[-1]) if found else None
 
 
 def _parse_gap(text: str) -> Optional[float]:
