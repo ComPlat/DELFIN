@@ -77,6 +77,15 @@ def test_the_broken_entry_is_paused_with_a_recorded_reason(store, key):
     rows = [r for r in schedules.runs() if r["id"] == broken["id"]]
     assert rows and rows[-1]["status"] == "failed"
     assert key in rows[-1]["text"] or "no time" in rows[-1]["text"]
+    # The exact branch the pause names: for a missing ``when`` it is
+    # _spec's own guard ("missing or empty"), not parse_when's generic
+    # "no schedule found at the start" -- dropping the guard's raise
+    # falls through to parse_when(None), whose wording this refuses.
+    # For ``tz`` the loop records its own wording ("its 'tz' is missing").
+    if key == "when":
+        assert "missing or empty" in rows[-1]["text"]
+    else:
+        assert "its 'tz' is missing" in rows[-1]["text"]
 
 
 def test_an_unknown_time_zone_name_also_pauses_only_that_entry(store):

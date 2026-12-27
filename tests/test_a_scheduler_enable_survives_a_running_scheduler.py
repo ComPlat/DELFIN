@@ -196,6 +196,30 @@ def test_an_enable_reaches_an_entry_this_process_disabled_and_saved(
     assert held.disabled_reason == ""
 
 
+def test_an_entry_without_a_baseline_adopts_the_disk_disable(cron, tmp_path):
+    """No recorded baseline (``_disk_disabled`` never saw the entry): the
+    one-way rule stands -- a disable read from disk is adopted. Negating
+    the adoption condition must fail here: the disable would be skipped."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    running = S.Scheduler(path=cron)
+    e1 = running.schedule_interval(every_seconds=3600, prompt="x",
+                                   workspace=str(ws))
+    # The docstring's no-baseline case: "an entry adopted before the
+    # field" -- the entry is held, but ``_disk_disabled`` never saw it.
+    running._disk_disabled.pop(e1.id, None)
+    assert e1.id not in running._disk_disabled
+
+    other = S.Scheduler(path=cron)
+    other._disable(other._entries[e1.id], "disable from elsewhere")
+    other._save()
+
+    running._absorb_external_changes()
+    held = {e.id: e for e in running.list_entries()}[e1.id]
+    assert held.disabled is True
+    assert held.disabled_reason == "disable from elsewhere"
+
+
 def test_an_enable_from_elsewhere_does_not_fire_an_unconfirmed_entry_twice(
         cron, tmp_path):
     """Control: the ordinary enabled entry behaves exactly as before."""
