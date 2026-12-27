@@ -43,9 +43,18 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\bscontrol\b[^;|&]*\bsuspend\b",
     # The same shape one layer down: killall -u ends every process a user
     # owns, which on a login node is their editor, their shell and their
-    # running calculations.
+    # running calculations. Every spelling the two programs accept: the
+    # long option (psmisc killall: --user; procps pkill: --euid for -u,
+    # --uid for -U), any unambiguous prefix of it (getopt_long takes
+    # `--us`, `--eu`, `--u`), and the short option inside a cluster or
+    # with its value attached (`-qu me`, `-uroot`, `-fU1000`): measured
+    # 2026-12-26, each spelling ran user-wide. The cluster form is read
+    # case-sensitively so that a signal name (`pkill -HUP`, `-USR1`) is
+    # not taken for the option.
     r"\bkillall\b[^;|&]*-u\b",
+    r"\bkillall\b[^;|&]*(?:\s--u|(?-i:\s-[a-z]*u))",
     r"\bpkill\b[^;|&]*(?:-u\b|--uid\b|-U\b)",
+    r"\bpkill\b[^;|&]*(?:\s--(?:eu|u)|(?-i:\s-[a-z]*(?:u|U(?!SR[12]\b))))",
     # Ending the machine, as a COMMAND. Matched anywhere in the line, this
     # refused `grep -rn "shutdown\\|def stop" engine.py` and, worse, a
     # `git commit -m "... on shutdown"` -- it read the commit message and
