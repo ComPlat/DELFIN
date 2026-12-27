@@ -152,7 +152,13 @@ _MATCHER_MODULES = ("german", "office",
                     "verify_guard_scoping", "verify_guard_claims",
                     "verify_guard_language", "verify_guard_functional",
                     "verify_guard_tables", "verify_guard_output",
-                    "api_client", "subagents", "memory_store", "prompt_loader",
+                    "api_client",
+                    # the routing core's German bridge moved here from
+                    # subagents (2026-12-25): the entry follows the content,
+                    # exactly as it did for the verify_guard split above --
+                    # subagents now carries no German at all, and the total
+                    # is unchanged (11 word-hits moved with the module).
+                    "subagent_routing", "memory_store", "prompt_loader",
                     # the completion check's German verbs and nouns moved
                     # here from api_client (2026-09-25)
                     "task_evidence")
