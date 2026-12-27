@@ -30,7 +30,8 @@ import pytest
 from delfin.gibbs_profile import analysis as gp_analysis
 from delfin.gibbs_profile import energies as gp_energies
 from delfin.gibbs_profile.types import (
-    HARTREE_TO_KCAL, Kind, Pathway, Route, SpeciesRecord, State)
+    HARTREE_TO_KCAL, Kind, Pathway, Profile, ProfilePoint, Route,
+    SpeciesRecord, State)
 
 ORDER = ("A", "TS1", "B", "TS2", "C")
 
@@ -190,3 +191,95 @@ def test_a_closing_state_written_by_hand_reads_the_same_as_an_appended_one():
     _, written = _closed_cycle_span(EXERGONIC, close_cycle=True,
                                     line=ORDER + ("A",))
     assert written == appended
+
+
+# --------------------------------------------------------------------------
+# a reference right after a saddle IS the catalyst + product state (dG_r = 0)
+
+def _built(energies: dict, line, *, close_cycle: bool = True):
+    names = tuple(energies)
+    records = [_cycle_record(name, energies[name]) for name in names]
+    states = [State(name, (name,),
+                    Kind.TS if name.startswith("TS") else Kind.MINIMUM)
+              for name in names]
+    route = Route(title="cycle", root=".", reference=names[0],
+                  states=tuple(states), pathways=(Pathway("cycle", line),),
+                  standard_state="1atm", close_cycle=close_cycle)
+    return gp_analysis.analyse(gp_energies.build_profile(route, records))
+
+
+DEGENERATE = {"A": 0.0, "TS1": 10.0, "B": -5.0, "TS2": 8.0}
+
+
+def test_a_reference_right_after_a_saddle_closes_a_thermoneutral_cycle():
+    """A, TS1, B, TS2, A: TS2 makes A itself, so dG_r = 0 and A stays.
+
+    K&S for the cycle as written: TS1 before B, so TS1 - B + 0 = 15; the
+    plain rises are TS1 - A = 10 and TS2 - B = 13. Cutting the A read dG_r
+    from B (-5), reported 13 with TS2/B and left the line on a saddle.
+    """
+    profile = _built(DEGENERATE, ("A", "TS1", "B", "TS2", "A"))
+    assert profile.route.pathways[0].states == ("A", "TS1", "B", "TS2", "A")
+    (span,) = profile.spans
+    assert span.dg_r == pytest.approx(0.0, abs=1e-6)
+    assert span.delta_e == pytest.approx(15.0, abs=1e-6)
+    assert (span.tdts, span.tdi) == ("TS1", "B")
+    assert not [w for w in profile.warnings if "ends on the saddle" in w]
+
+
+def test_a_closed_cycle_that_ends_on_a_saddle_is_warned_about():
+    """No catalyst + product state after the last saddle: dG_r falls back to
+    the last minimum, an intermediate -- the reader is told, and from where."""
+    profile = _built(DEGENERATE, ("A", "TS1", "B", "TS2"))
+    said = [w for w in profile.warnings if "ends on the saddle TS2" in w]
+    assert said and "dg_r is read from B" in said[0], profile.warnings
+
+
+def test_an_open_line_ending_on_a_saddle_is_not_warned_about():
+    profile = _built(DEGENERATE, ("A", "TS1", "B", "TS2"), close_cycle=False)
+    assert not [w for w in profile.warnings if "ends on the saddle" in w]
+
+
+# --------------------------------------------------------------------------
+# the analysis cuts a repeated reference itself (hand-made or old profiles)
+
+def _hand_made(line, energies=EXERGONIC):
+    """A closed profile built without ``build_profile``: nothing cut it."""
+    names = tuple(energies)
+    states = tuple(State(name, ("frag-" + name,),
+                         Kind.TS if name.startswith("TS") else Kind.MINIMUM)
+                   for name in names)
+    points = tuple(ProfilePoint(name, state.kind, energies[name], None,
+                                state.fragments)
+                   for name, state in zip(names, states))
+    route = Route(title="hand", root=".", reference=names[0], states=states,
+                  pathways=(Pathway("cycle", tuple(line)),),
+                  close_cycle=True)
+    return Profile(route=route, points=points, records=())
+
+
+def test_a_hand_made_profile_with_a_repeated_reference_reads_dg_r_to_c():
+    span = gp_analysis.energetic_span(_hand_made(ORDER + ("A",)), "cycle")
+    assert span.dg_r == pytest.approx(-20.0, abs=1e-6)
+    assert span.delta_e == pytest.approx(22.0, abs=1e-6)
+    assert (span.tdts, span.tdi) == ("TS2", "B")
+
+
+def test_an_export_made_before_the_fix_is_analysed_right_again():
+    """A JSON written while close_cycle still appended A keeps its stored
+    spans (from_dict reads them as they are); ``analyse`` recomputes them."""
+    old = _hand_made(ORDER + ("A",)).to_dict()
+    old["spans"] = [{"pathway": "cycle", "tdts": "TS2", "tdi": "C",
+                     "delta_e": 34.0, "dg_r": 0.0}]
+    read = Profile.from_dict(old)
+    assert read.spans[0].delta_e == pytest.approx(34.0)
+    (span,) = gp_analysis.analyse(read).spans
+    assert span.dg_r == pytest.approx(-20.0, abs=1e-6)
+    assert span.delta_e == pytest.approx(22.0, abs=1e-6)
+
+
+def test_a_hand_made_reference_after_a_saddle_is_not_cut():
+    span = gp_analysis.energetic_span(
+        _hand_made(("A", "TS1", "B", "TS2", "A"), DEGENERATE), "cycle")
+    assert span.dg_r == pytest.approx(0.0, abs=1e-6)
+    assert span.delta_e == pytest.approx(15.0, abs=1e-6)

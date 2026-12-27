@@ -39,7 +39,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from delfin.common import units as _units
 
@@ -212,6 +212,24 @@ class Pathway:
                    states=tuple(d["states"]))
 
 
+def ends_on_a_closing_repeat(names: Sequence[str], kind_of: Callable[[str], Kind],
+                             reference: str) -> bool:
+    """Whether the last state of a closed pathway is the reference repeated
+    as the start of the next turnover -- the one rule for cutting it.
+
+    True only when the pathway starts on *reference*, ends on it, and the
+    state before that end is a minimum: that minimum is the catalyst +
+    product state at ``dG_r`` and the repeated reference after it would read
+    0, a step no reaction makes. A reference right after a saddle is kept:
+    the step through that saddle makes the reference itself, so it *is* the
+    catalyst + product state, at ``dG_r = 0`` (a degenerate or thermoneutral
+    cycle written without a product state of its own).
+    """
+    return (len(names) > 2 and names[0] == reference
+            and names[-1] == reference
+            and kind_of(names[-2]) is not Kind.TS)
+
+
 @dataclass(frozen=True)
 class Route:
     """What ``route.yaml`` holds: which states, which pathways, measured
@@ -239,7 +257,9 @@ class Route:
     #: catalytic cycle: each pathway is one turnover and ends on the
     #: catalyst + product state at dG_r (the reaction free energy of the
     #: cycle); the energetic span closes the cycle through dG_r. A reference
-    #: repeated at the end is not drawn (it would read 0, not dG_r).
+    #: repeated after a minimum is not drawn (it would read 0, not dG_r);
+    #: right after a saddle it is the catalyst + product state at dG_r = 0
+    #: (see ends_on_a_closing_repeat).
     close_cycle: bool = False
     schema: str = SCHEMA
 
@@ -452,4 +472,5 @@ __all__ = [
     "standard_state_shift_kcal", "concentration_shift_kcal", "Kind",
     "GibbsProfileError", "SpeciesRecord", "State", "Pathway", "Route",
     "ProfilePoint", "Span", "Selectivity", "Profile",
+    "ends_on_a_closing_repeat",
 ]

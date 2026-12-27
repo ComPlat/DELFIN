@@ -235,21 +235,29 @@ def test_a_closed_cycle_draws_one_turnover_and_exports_without_a_save(
         panel, folder):
     """close_cycle: the line ends on catalyst + product (decided 27.12.2026).
 
-    The tab filled its edit box from the *built* route, which used to carry
-    the appended reference: the box then differed from route.yaml at once and
-    Export refused with "not saved" before anyone had edited a thing. The
-    edit box shows the route file; figure and table show one point per state.
+    route.yaml closes the line by naming the reference again after the
+    product. The built profile cuts that repeat (it would be drawn at 0);
+    the tab filled its edit box from the *built* route, so the box differed
+    from route.yaml at once and Export refused with "not saved" before
+    anyone had edited a thing. The edit box shows the route file; figure and
+    table show one point per state.
     """
     import dataclasses
 
     from delfin.gibbs_profile.route import dump_route
+    from delfin.gibbs_profile.types import Pathway
     route_path = folder / tab.ROUTE_NAME
     route = load_route(route_path)
-    dump_route(dataclasses.replace(route, close_cycle=True), route_path)
+    closed = tuple(Pathway(p.label, tuple(p.states) + (route.reference,))
+                   for p in route.pathways)
+    assert closed and all(p.states[0] == route.reference for p in closed)
+    dump_route(dataclasses.replace(route, close_cycle=True, pathways=closed),
+               route_path)
     panel._act(panel.open)
     assert panel.profile.route.close_cycle is True, _status(panel)
-    first = panel.profile.route.pathways[0].states
-    assert first[-1] != panel.profile.route.reference or len(first) == 1
+    assert panel._saved.pathways == closed
+    built = panel.profile.route.pathways[0].states
+    assert built == closed[0].states[:-1], "the repeat is cut in the profile"
     assert panel.figure.value.count('class="gibbs-spot') == 3
     assert panel.table.value.count("<tr>") == 1 + 3
     assert panel._edited() == panel._saved

@@ -178,11 +178,15 @@ def build_profile(route, records, *, allow_missing=False) -> Profile
   ends on its catalyst + product state, at the reaction free energy
   `dg_r` (that state minus the first state, i.e. catalyst + product minus
   catalyst + substrate). The cycle is closed by the energetic span, through
-  `dg_r`; it is not drawn as a return to the reference. A reference written
-  again at the end of a pathway is dropped: one name is one point, so it
-  could only be drawn at 0, a step uphill by `|dg_r|` that no reaction
-  makes (decided 27.12.2026). Figure, table, JSON and the dashboard tab all
-  end on catalyst + product.
+  `dg_r`; it is not drawn as a return to the reference. A pathway that
+  starts on the reference and repeats it at the end *after a minimum* loses
+  that repeat: one name is one point, so it could only be drawn at 0, a
+  step uphill by `|dg_r|` that no reaction makes (decided 27.12.2026).
+  Figure, table, JSON and the dashboard tab all end on catalyst + product.
+  A reference right *after a saddle* stays: that step makes the reference
+  itself, so it is the catalyst + product state at `dg_r = 0` (a degenerate
+  or thermoneutral cycle). A closed pathway that ends on a saddle is warned
+  about: `dg_r` then falls back to its last minimum.
 * **Refusals** (`GibbsProfileError`, message names state and file):
   unknown fragment key; composition or charge differs from the reference
   (`balance_difference`); a `ts` state without exactly one TS fragment;
