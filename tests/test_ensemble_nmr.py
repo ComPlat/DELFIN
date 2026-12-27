@@ -106,3 +106,40 @@ def test_analysis_summary_lists_censo_anmr_helpers():
     assert "ANMR" in tool_names
     assert "c2anmr" in tool_names
     assert "nmrplot" in tool_names
+
+
+def test_the_orca_version_is_asked_of_the_binary_when_its_path_names_none(tmp_path):
+    """The default /opt/orca symlink names no version; `orca -v` does."""
+    import stat
+    import sys
+
+    import pytest
+
+    if sys.platform.startswith("win"):
+        pytest.skip("a shell-script stand-in for ORCA needs a POSIX shell")
+    install = tmp_path / "orca"
+    install.mkdir()
+    binary = install / "orca"
+    binary.write_text("#!/bin/sh\n"
+                      "[ \"$1\" = \"-v\" ] && echo '   Program Version 6.1.1  -   RELEASE  -'"
+                      " && exit 2\nexit 1\n")
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    text = build_censo_anmr_rc(
+        solvent="chcl3",
+        resonance_frequency=400.0,
+        active_nuclei=("h",),
+        orca_path=str(binary),
+        xtb_path="/opt/xtb/xtb",
+    )
+    assert "orcaversion = 6.1.1" in text
+
+
+def test_the_install_path_names_the_version_when_orca_cannot_be_asked(tmp_path):
+    text = build_censo_anmr_rc(
+        solvent="chcl3",
+        resonance_frequency=400.0,
+        active_nuclei=("h",),
+        orca_path=str(tmp_path / "orca_6_0_1" / "orca"),  # not there
+        xtb_path="/opt/xtb/xtb",
+    )
+    assert "orcaversion = 6.0.1" in text

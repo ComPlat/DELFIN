@@ -182,7 +182,7 @@ def get_orca_override_hints(control_text: str) -> List[str]:
     from delfin.common.orca_overrides import findings
 
     try:
-        return findings(control_text)[1]
+        return findings(control_text)[1] + _hamiltonian_override_hints(control_text)
     except Exception:
         return []
 
@@ -1263,3 +1263,59 @@ def get_orca_name_hints(control_text: str) -> List[str]:
         return control_value_notes(config)
     except Exception:
         return []
+
+
+_RELATIVITY_KEYS = ("relativity", "main_basisset_rel", "metal_basisset_rel", "aux_jk_rel")
+
+
+def with_template_relativity(config: Dict[str, Any]) -> Dict[str, Any]:
+    """A free configuration dict read the way read_control_file reads a CONTROL.
+
+    read_control_file fills a missing ``relativity`` line from the template
+    (ZORA with its *_rel bases). A configuration that reaches a writer
+    without that pass -- a lenient fallback parse, an agent step's ``config``
+    kwarg -- had ``relativity`` simply absent, which the basis policy reads
+    as none (utils.relativity_none_uses_def2_ecp). Without the key the
+    template's relativity keys are filled in, so such a path writes what the
+    same CONTROL read with read_control_file writes. A dict that states
+    ``relativity`` is returned as a copy, unchanged.
+    """
+    out = dict(config or {})
+    if "relativity" in out:
+        return out
+    defaults = _load_template_defaults()
+    for key in _RELATIVITY_KEYS:
+        if key not in out and key in defaults:
+            out[key] = defaults[key]
+    return out
+
+
+def _hamiltonian_override_hints(control_text: str) -> List[str]:
+    """A keyword:/additions: entry that sets ZORA/X2C/DKH under relativity=none.
+
+    That job is then written with the relativistic bases instead of def2 +
+    def2-ECP (orca._apply_control_overrides_to_input); said at submit too,
+    not only in the run's log.
+    """
+    from delfin.common.orca_overrides import (_OVERRIDE_KEY_RE, is_pattern, normalize_target,
+                                              parse_override_text)
+    from delfin.utils import hamiltonian_of_job
+
+    match = re.search(r"(?im)^\s*relativity\s*=\s*([^\s#]*)", control_text or "")
+    if not match or match.group(1).strip().lower() != "none":
+        return []
+    hints = []
+    for key, kind, values in parse_override_text(control_text)[2]:
+        target = _OVERRIDE_KEY_RE.match(key)
+        if kind == "keyword" and (target is None or is_pattern(normalize_target(target.group(2)))):
+            # merge_keywords adds no relativity keyword to all or a pattern
+            # ("ZORA not added: this job has no relativity to replace")
+            continue
+        job = ("! " + " ".join(values)) if kind == "keyword" else "\n".join(values)
+        hamiltonian = hamiltonian_of_job(job)
+        if hamiltonian:
+            hints.append(f"{key}: sets {hamiltonian} while relativity=none; for a 4d/5d/4f metal "
+                         f"that job is written with the relativistic bases (main_basisset_rel, "
+                         f"metal_basisset_rel, aux_jk_rel) without the def2-ECP, the other jobs "
+                         f"keep def2 + def2-ECP")
+    return hints

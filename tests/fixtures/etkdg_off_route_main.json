@@ -1,0 +1,254 @@
+{
+ "CC(=O)Oc1ccccc1C(=O)O|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "CC(=O)Oc1ccccc1C(=O)O|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "CC(=O)Oc1ccccc1C(=O)O|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "CC(=O)Oc1ccccc1C(=O)O|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "CCO|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "CCO|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "CCO|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "CCO|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "C[C@@H](N)C(=O)O|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "C[C@@H](N)C(=O)O|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "C[C@@H](N)C(=O)O|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "C[C@@H](N)C(=O)O|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "C[N+](C)(C)C.[Cl-]|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "C[N+](C)(C)C.[Cl-]|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "C[N+](C)(C)C.[Cl-]|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "C[N+](C)(C)C.[Cl-]|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "[NH3][Co+2]([NH3])([NH3])([NH3])([NH3])Cl|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "[NH3][Co+2]([NH3])([NH3])([NH3])([NH3])Cl|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "[NH3][Co+2]([NH3])([NH3])([NH3])([NH3])Cl|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "[NH3][Co+2]([NH3])([NH3])([NH3])([NH3])Cl|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "[Pt](Cl)(Cl)([NH3])[NH3]|manta2,molassembler,rxembed,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "[Pt](Cl)(Cl)([NH3])[NH3]|manta2,molassembler,rxembed,normal|{}": {
+  "notes": [
+   "AUTO (auto-2026-12-18): manta2 + molassembler build; installed: manta2, molassembler, rxembed, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2",
+   "molassembler"
+  ]
+ },
+ "[Pt](Cl)(Cl)([NH3])[NH3]|manta2,normal|{\"AUTO_THOROUGH\": \"yes\"}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ },
+ "[Pt](Cl)(Cl)([NH3])[NH3]|manta2,normal|{}": {
+  "notes": [
+   "molassembler is not installed",
+   "molassembler is missing and rxembed is not installed: MANTA2 builds alone",
+   "AUTO (auto-2026-12-18): manta2 build; installed: manta2, normal",
+   "MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's isomer order and orders by energy only inside one isomer -- GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)"
+  ],
+  "tools": [
+   "manta2"
+  ]
+ }
+}

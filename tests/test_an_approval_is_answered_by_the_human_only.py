@@ -383,6 +383,7 @@ def test_no_room_path_is_widened_inside_the_bwrap_cage(
 
 # -- controls ---------------------------------------------------------------
 
+@pytest.mark.person_side
 def test_a_human_in_a_plain_shell_still_answers(home, tmp_path):
     rid, req = _pending(home)
     # child_env's private HOME, made the one the request waits in; its

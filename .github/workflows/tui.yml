@@ -153,8 +153,9 @@ jobs:
     name: binary (${{ matrix.target }})
     needs: test
     # Not required, and two of its four runners are scarce macOS images; a
-    # queue entry does not wait for it, so it does not build there.
-    if: ${{ github.event_name != 'merge_group' }}
+    # queue entry does not wait for it, so it does not build there. On a
+    # pull request it builds only for a batch/* head (the tier term of ci.yml).
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     # macOS hosted runners are scarce: GitHub cancels a job it cannot place
