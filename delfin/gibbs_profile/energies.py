@@ -492,13 +492,15 @@ def _unit_scale(route: Route) -> float:
 def _close_cycles(route: Route) -> Route:
     """*route* with the reference appended to every pathway that lacks it.
 
-    ``close_cycle`` is a promise the drawing makes: the last product of a
-    pathway is the starting material again, so the cycle's own dG is the sum
-    of its steps and equals zero. That only holds if the closing state is
-    really on the pathway -- otherwise ``analysis`` measures dG from the
-    first state to the last one listed, which is not the reaction it claims
-    to report. The reference is appended once, only where it is absent, and
-    only as a minimum: a cycle that closes on a saddle is not closed.
+    ``close_cycle`` is a promise the drawing makes: the catalyst comes back,
+    so the line returns to the starting state. The *catalyst* is regenerated,
+    the reaction is not undone: the closing state is the start of the next
+    turnover, at ``G(reference) + dg_r`` with ``dg_r`` the free energy of the
+    catalysed reaction (catalyst + product minus catalyst + substrate), not
+    zero. It carries the reference's name and therefore its stored point;
+    ``analysis`` knows this and reads ``dg_r`` over one turnover, up to the
+    last minimum before the closing state. The reference is appended once,
+    only where it is absent.
     """
     reference = route.reference
     closed: list[Pathway] = []

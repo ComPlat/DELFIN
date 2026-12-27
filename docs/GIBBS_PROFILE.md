@@ -175,7 +175,12 @@ def build_profile(route, records, *, allow_missing=False) -> Profile
   moves the profile). `units: kJ/mol` multiplies by `KCAL_TO_KJ` at the
   very end; every stored number says its unit through `route.units`.
 * `close_cycle`: the reference state is appended to each pathway once
-  more, shifted by the pathway's reaction free energy (last minus first).
+  more as the closing state, the start of the next turnover. Its free
+  energy is the reference's shifted by the pathway's reaction free energy
+  `dg_r` (last minimum before the closing state minus the first state, i.e.
+  catalyst + product minus catalyst + substrate); the energetic span reads
+  it that way. The figure and the table show it at the reference's own
+  stored value (one name, one point).
 * **Refusals** (`GibbsProfileError`, message names state and file):
   unknown fragment key; composition or charge differs from the reference
   (`balance_difference`); a `ts` state without exactly one TS fragment;
@@ -199,8 +204,10 @@ def analyse(profile) -> Profile      # returns the profile with spans and select
 ```
 
 * Energetic span (Kozuch & Shaik): TDTS, TDI, `delta_e`; with
-  `close_cycle` the cycle formula with `dg_r`; otherwise the largest rise
-  from an intermediate to a later TS.
+  `close_cycle` the cycle formula with `dg_r` (`T - I + dg_r` when the TS
+  comes before the intermediate), `dg_r` read over one turnover and never
+  to the appended closing reference; otherwise the largest rise from an
+  intermediate to a later TS.
 * Selectivity: where pathways leave one shared state through different
   TS, `ddg` vs the lowest TS and Boltzmann shares at `temperature_k`
   (e.g. `E:Z = 97:3`).
