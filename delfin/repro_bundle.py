@@ -246,7 +246,7 @@ def scan_text(text: str) -> list[str]:
 # export
 # ---------------------------------------------------------------------------
 
-def _store_file(src: Path, dst: Path) -> dict:
+def _store_file(src: Path, dst: Path, bundle: Path) -> dict:
     """Copy ``src`` into the bundle as ``dst``, redacted for text files.
 
     Returns the manifest entry (relative name + sha256 of the STORED
@@ -254,18 +254,20 @@ def _store_file(src: Path, dst: Path) -> dict:
     made safe (binary file carrying a leak, oversize, unreadable) —
     export is all-or-nothing.
     """
+    rel_path = dst.relative_to(bundle).as_posix()
     # Single choke point at export: a stored name carrying ESC, OSC 52, CR
     # or a newline is refused before anything is written — the manifest
     # entry, the directory listing and every printed finding derive from it.
-    if _name_has_control(dst.name):
+    if any(_name_has_control(part) for part in rel_path.split("/")):
         raise RuntimeError(
-            f"{_plain_name(dst.name)!r}: the file name carries a terminal "
+            f"{_plain_name(rel_path)!r}: the stored name carries a terminal "
             f"control character; refusing to store it")
     # A link is refused rather than followed: its target's bytes would be
     # stored under the link's name, and the target may sit outside the run.
     if src.is_symlink():
         raise RuntimeError(f"{_plain_name(src.name)}: is a symbolic link; "
                            f"refusing to store what it points at")
+    dst.parent.mkdir(parents=True, exist_ok=True)
     size = src.stat().st_size
     if size > _MAX_SCAN_BYTES:
         raise RuntimeError(f"{src.name}: {size} bytes exceeds the "
@@ -286,8 +288,9 @@ def _store_file(src: Path, dst: Path) -> dict:
             raise RuntimeError(f"{src.name}: {'; '.join(findings)}")
         dst.write_text(guarded, encoding="utf-8")
     # Path as the manifest and a reader address it: relative to the bundle
-    # root ("outputs/output.out"), so run_bundle's `root / path` is exact.
-    entry: dict = {"path": f"{dst.parent.name}/{dst.name}",
+    # root ("inputs/sub/mol.xyz", "outputs/output.out"), so run_bundle's
+    # `root / path` is exact and two inputs sharing a basename stay apart.
+    entry: dict = {"path": rel_path,
                    "sha256": cbatch_sha256_file(dst)}
     if dst.suffix.lower() in _VALUE_SUFFIXES:
         vals = key_values(dst.read_text(encoding="utf-8", errors="replace"))
@@ -417,13 +420,26 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
             src = _inside_run(run_root, str(ent.get("path", "")))
             if not src.is_file():
                 continue
-            stored = _store_file(src, inputs_dir / src.name)
+            rel = src.relative_to(run_root).as_posix()
+            if "\\" in rel or _name_has_control(rel):
+                raise RuntimeError(f"input path {_plain_name(rel)!r} carries "
+                                   "a character no bundle path may hold; "
+                                   "refusing to export it")
+            if rel in input_names:
+                raise RuntimeError(
+                    f"two inputs would be stored at inputs/{_plain_name(rel)}; "
+                    "refusing to overwrite one with the other")
+            stored = _store_file(src, inputs_dir / rel, bundle)
             stored["original_sha256"] = ent.get("sha256")
             input_entries.append(stored)
-            input_names.add(src.name)
+            input_names.add(rel)
 
         output_entries: list[dict] = []
-        skip = input_names | {PROVENANCE_FILE, "DELFIN_Data.json"}
+        # Outputs are the run root's top-level files; an input in a
+        # subdirectory does not make a top-level file of the same basename
+        # an output.
+        skip = {name for name in input_names if "/" not in name} | {
+            PROVENANCE_FILE, "DELFIN_Data.json"}
         listed = sorted(run_root.iterdir())
         if len(listed) > _MAX_FILES:
             raise RuntimeError(f"the run folder holds {len(listed)} entries; "
@@ -431,7 +447,7 @@ def export_bundle(result_dir: str | Path, bundle_dir: str | Path, *,
         for p in listed:
             if p.name in skip or not (p.is_file() or p.is_symlink()):
                 continue
-            output_entries.append(_store_file(p, outs_dir / p.name))
+            output_entries.append(_store_file(p, outs_dir / p.name, bundle))
         total = sum((bundle / e["path"]).stat().st_size
                     for e in input_entries + output_entries)
         if total > _MAX_TOTAL_BYTES:
@@ -609,18 +625,34 @@ class Report:
         return "\n".join(lines)
 
 
-_MANIFEST_PATH = re.compile(r"(inputs|outputs)/([^/\\]+)")
+def _manifest_rel(key: str, path: object) -> str | None:
+    """``path`` as a safe path under ``<key>/``, or None.
+
+    Inputs keep their run-relative directory part (two inputs sharing a
+    basename must not collide), so nested paths under ``inputs/`` are
+    valid; an absolute path, a ``..``/``.``/empty part, a backslash or a
+    control character is not, and neither is a path outside ``<key>/``.
+    """
+    if not isinstance(path, str) or "\\" in path or _name_has_control(path):
+        return None
+    head, sep, rest = path.partition("/")
+    if head != key or not sep or not rest:
+        return None
+    parts = rest.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return rest
 
 
 def _entries(crate: dict, key: str) -> list[dict]:
     """The manifest's ``inputs``/``outputs`` entries, each confined.
 
-    A path must name one plain file directly under ``inputs/`` or
-    ``outputs/`` of the bundle: an absolute path, a ``..``, a nested path
-    or a control character would let the integrity loop read and hash a
-    file outside the bundle (an existence and content oracle) or print an
-    escape. Raises ValueError, so the bundle is refused before anything
-    reads it.
+    A path must name one plain file under ``inputs/`` or ``outputs/`` of
+    the bundle (nested inputs keep their directory part): an absolute
+    path, a ``..``, a backslash or a control character would let the
+    integrity loop read and hash a file outside the bundle (an existence
+    and content oracle) or print an escape. Raises ValueError, so the
+    bundle is refused before anything reads it.
     """
     rows = crate.get(key) or []
     if not isinstance(rows, list):
@@ -628,12 +660,10 @@ def _entries(crate: dict, key: str) -> list[dict]:
     out: list[dict] = []
     for row in rows:
         path = row.get("path") if isinstance(row, dict) else None
-        m = _MANIFEST_PATH.fullmatch(path) if isinstance(path, str) else None
-        if (not m or m.group(1) != key or m.group(2) in (".", "..")
-                or _name_has_control(path)):
+        if _manifest_rel(key, path) is None:
             raise ValueError(f"manifest {key} path "
                              f"{_plain_name(str(path))!r} is not a file "
-                             f"directly under {key}/ of the bundle")
+                             f"under {key}/ of the bundle")
         out.append(row)
     return out
 
@@ -702,7 +732,7 @@ def run_bundle(bundle: str | Path, *, work_dir: str | Path | None = None,
     for kind, rows in (("input", inputs), ("output", outputs)):
         for row in rows:
             p = root / row["path"]
-            name = f"stored:{Path(row['path']).name}"
+            name = f"stored:{_manifest_rel(kind + 's', row['path'])}"
             if not p.is_file():
                 report.check(name, _UNAVAILABLE, stored=row.get("sha256"),
                              note=f"stored {kind} file missing")
@@ -783,7 +813,16 @@ def _rerun_into(report: Report, root: Path, inputs: list, outputs: list,
     scratch.mkdir(parents=True, exist_ok=True)
     for row in inputs:
         src = root / row["path"]
-        dst = scratch / src.name
+        rel = _manifest_rel("inputs", row["path"])
+        dst = scratch / rel
+        # A --work-dir may hold a link where the input's directory goes:
+        # removed, never followed, so a copy cannot land outside scratch.
+        parent = scratch
+        for part in Path(rel).parts[:-1]:
+            parent = parent / part
+            if parent.is_symlink() or parent.is_file():
+                parent.unlink()
+            parent.mkdir(exist_ok=True)
         # A --work-dir may hold a link of the same name: removed, never
         # followed. The copy is 0600: no bundle file is executable, so an
         # input naming ``./evil.sh`` finds nothing to run.
