@@ -249,7 +249,7 @@ def _relativistic_reason(request: str, steps: List[dict]) -> Optional[str]:
     systems do not, 4d/5d and lanthanides/actinides (4f/5f) and mixed
     systems do (delfin/utils.py:203-217) — must set a relativistic
     Hamiltonian in the spec."""
-    from delfin.utils import _should_use_rel
+    from delfin.utils import _should_use_rel, def2_basis_brings_ecp
 
     metals = _metals_of(request, steps)
     if not metals or not _should_use_rel(metals):
@@ -257,6 +257,11 @@ def _relativistic_reason(request: str, steps: List[dict]) -> Optional[str]:
     for s in steps:
         kw = s.get("kwargs", {}) or {}
         if _norm(kw.get("relativity")):
+            return None
+        # A def2 basis brings the quasi-relativistic def2-ECP on Rb-Rn
+        # (utils.def2_basis_brings_ecp); 6-31G*, pcseg-1 and the actinides
+        # still need a Hamiltonian.
+        if isinstance(kw.get("basis"), str) and def2_basis_brings_ecp(kw["basis"], metals):
             return None
     return (f"the metal set {sorted(set(metals))} needs a relativistic "
             f"Hamiltonian by DELFIN's policy (_should_use_rel): set "

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import datetime
 import json
 import os
 import sys
@@ -3159,8 +3158,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-
-
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
     """``oracle.measure`` under a wall-time ceiling.
 
@@ -3357,7 +3354,7 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     since_s = report_costs.RECENT_WINDOW_S
     raw = getattr(args, "since", "") or ""
     if raw:
-        parsed = _parse_since(raw)
+        parsed = report_costs.parse_since(raw)
         if parsed is None:
             print(f"usage: --since {raw!r} is not a date "
                   f"(expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)",
@@ -3404,26 +3401,6 @@ def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
         return 0
     print(_sb.format_table(data))
     return 0
-
-
-def _parse_since(raw: str) -> float | None:
-    """Seconds-since-epoch window for a ``--since`` value, or None.
-
-    A bare date means midnight local time; a stamp with a time is taken as
-    given. None is "not a date", never "0 seconds" -- a typo must not
-    silently report the last instant of history as if it were the window.
-    """
-    text = (raw or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
-                "%Y-%m-%d"):
-        try:
-            when = datetime.datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        return max(0.0, time.time() - when.timestamp())
-    return None
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -6272,39 +6249,11 @@ def build_parser() -> argparse.ArgumentParser:
     bench_sub = bench.add_subparsers(dest="bench_action", required=False)
 
     bench_run = bench_sub.add_parser("run", help="Run the suite vs a model")
-    bench_run.add_argument("--model", required=True,
-                           help="Model name (e.g. kit.deepseek-v4-flash, opus)")
-    bench_run.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_run.add_argument("--provider", default="",
-                           help="claude / openai / kit / blablador")
-    # Repeatable AND comma-separated. It used to be a plain single-value
-    # option, so `--task a --task b` silently kept only the last one:
-    # asking for six tasks ran one, and the run announced "on 1 tasks"
-    # as if that had been the request.
-    bench_run.add_argument("--task", default=[], action="append",
-                           help=("Task IDs (default: all). Comma-separated, "
-                                 "and the flag may be repeated — both forms "
-                                 "accumulate. Shell globs select a family: "
-                                 "--task 'generalist_*'"))
-    bench_run.add_argument("--lang", default="de", choices=["de", "en"],
-                           help=("Prompt language. en runs each selected "
-                                 "task's prompt_en under the id <id>.en and "
-                                 "skips tasks without one (default: de)"))
-    bench_run.add_argument("--max-tokens", type=int, default=0,
-                           dest="max_tokens")
-    bench_run.add_argument(
-        "--repeats", type=int, default=1,
-        help=("N retries per task to defeat single-sample noise; "
-              "result is median quality + majority success + quality_stdev "
-              "(default: 1)"),
-    )
-    bench_run.add_argument(
-        "--learning-home", default="", dest="learning_home",
-        help=("Keep the agent's state under DIR across runs, one lineage "
-              "per task and replicate: the two arms of a learning "
-              "measurement (PREREG_W15.md) pass the same DIR. Never the "
-              "user's home. Default: a fresh scratch home per attempt"),
-    )
+    # The run options live in bench_arms with the arm flag the pair needs
+    # (the `swarm`/cli_swarm pattern: parser and answering module in one
+    # file so they cannot drift).
+    from . import bench_arms as _barm
+    _barm.install_run_options(bench_run)
 
     bench_ls = bench_sub.add_parser("list", help="List packaged tasks")
     bench_ls.set_defaults(bench_action="list")
@@ -6567,11 +6516,17 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
+    from .cli_bench_lh import configure_parser as _lh_configure
+    _lh_configure(bench_sub)
+
     _configure_bench_ab_parser(bench_sub)
     _configure_bench_grounding_parser(bench_sub)
 
-    bench.set_defaults(func=cmd_bench, bench_action="run")
 
+    # The full-vs-baseline arm pair report (bench_arms).
+    from . import bench_arms as _barm2
+    _barm2.install_arms_verb(bench_sub)
+    bench.set_defaults(func=cmd_bench, bench_action="run")
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -6791,6 +6746,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="scoreboard_json",
         help="Print the report as JSON instead of a table")
     sb_p.set_defaults(func=_run_scoreboard_subcommand)
+
+    # compaction — read-only report on what survives a compaction, the
+    # context budget it ran against, and the turns a full context ended.
+    from .compaction_report import configure_parser as _compaction_configure
+    _compaction_configure(sub)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(

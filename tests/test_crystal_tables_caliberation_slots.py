@@ -33,6 +33,7 @@ CALIBRATION_FILES = {
     "_torsion_sigbands.tsv",
     "_pyramid_env_ceilings.py",
     "_cshm_bands.json",
+    "_embedded_bands.json",   # read with WEDDELL_COD_RECAL (detectors/_cod_recal.py)
 }
 
 #: The shipped calibration folder holds exactly these tables (plus CHECKSUMS,
@@ -223,4 +224,4 @@ def test_a_complete_folder_is_not_mixed(tmp_path):
     summary = tables_provenance(env)["summary"]
     assert summary["source"] == "CSD 2026.1", summary
     assert summary["mode"] == "replace", summary
-    assert summary["slots_from_folder"] == 18, summary
+    assert summary["slots_from_folder"] == 18, summary   # _embedded_bands.json counts only with WEDDELL_COD_RECAL on

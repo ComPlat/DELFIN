@@ -238,16 +238,17 @@ def test_new_clears_the_form(tab):
     assert refs['compute'].chosen == 'shown'
 
 
-def test_validate_names_every_job_and_a_taken_folder(tab, capsys):
+def test_the_plan_line_names_every_job_and_a_taken_folder(tab, capsys):
     refs, ctx = tab
     _built(refs)
     (ctx.calc_dir / 'w_2').mkdir()
     compute = refs['compute']
     compute.buttons['frames'].value = True
     compute.all_button.click()
-    refs['handle_validate_control'](object())
-    text = _out(refs, capsys)       # VALIDATE reports where SUBMIT does
-    assert 'w_1' in text and 'w_2' in text and 'already exists' in text
+    # No VALIDATE button (user, 24.12.2026): the plan line under Compute
+    # names every job SUBMIT would create, a taken folder in red.
+    plan = compute.plan.value
+    assert 'w_1' in plan and 'w_2 (exists already)' in plan
     refs['handle_submit'](object())
     assert ctx.backend.calls == []
 

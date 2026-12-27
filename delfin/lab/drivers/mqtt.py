@@ -71,8 +71,11 @@ Safety
 
 The device-side watchdog (``arm_watchdog``) is only armed when the
 firmware has a timer the driver can reach, i.e. when ``address.arm_topic``
-is set (Tasmota ``PulseTime`` and friends); else ``arm_watchdog`` returns
-False and the manifest should set ``device_watchdog: false``. An MQTT
+is set; else ``arm_watchdog`` returns
+False and the manifest should set ``device_watchdog: false``. A topic that
+ends in a Tasmota ``PulseTime`` command (``cmnd/heater/PulseTime1``)
+receives the deadline in the PulseTime encoding (0.1 s units up to 11.1 s,
+then seconds + 100); any other ``arm_topic`` receives whole seconds. An MQTT
 relay whose firmware has no timer stays safe through the kernel's own
 dead-man and a hardware watchdog relay (design doc, section "Dead-man").
 """
@@ -83,10 +86,12 @@ import contextlib
 import itertools
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Optional
 
 from .base import Driver, DriverCapabilities, DriverError, Health, Reading
+from .shelly_tasmota import _pulsetime_value
 
 
 def _credential(name: str) -> str:
@@ -119,6 +124,24 @@ _AVAIL = "/availability"
 
 def _addr(device: Any, key: str, default=None):
     return (device.address or {}).get(key, default)
+
+
+#: A Tasmota ``PulseTime`` command topic (``cmnd/<topic>/PulseTime1``): the
+#: firmware reads its payload as 1..111 = 0.1 s units, 112..64900 =
+#: seconds + 100, so a raw "30" would be a 3 s timer.
+_PULSETIME_TOPIC = re.compile(r"(?:^|/)pulsetime\d*$", re.IGNORECASE)
+
+
+def _arm_payload(arm_topic: str, seconds: float) -> str:
+    """The timer payload *arm_topic* expects for a *seconds* deadline.
+
+    A ``PulseTime`` topic gets the Tasmota encoding; any other timer topic
+    gets whole seconds, at least 1 -- ``int(0.5)`` would publish "0", which
+    a timer firmware reads as "disarm".
+    """
+    if _PULSETIME_TOPIC.search(arm_topic):
+        return str(_pulsetime_value(seconds))
+    return str(max(1, int(seconds)))
 
 
 def _cmd_topic(device: Any, channel: str) -> str:
@@ -394,10 +417,10 @@ class MqttDriver(Driver):
         arm_topic = _addr(device, "arm_topic")
         if not arm_topic:
             return False
-        # the firmware's timer command: ``arm_topic`` receives the deadline
-        # in whole seconds (Tasmota ``PulseTime`` and friends)
+        # the firmware's timer command, in the encoding the topic names
+        # (see _arm_payload)
         with self._transport(device, settle_state=False) as t:
-            t.publish(arm_topic, str(int(seconds)), _QOS)
+            t.publish(arm_topic, _arm_payload(arm_topic, seconds), _QOS)
         return True
 
     def disarm_watchdog(self, device: Any) -> None:

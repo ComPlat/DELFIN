@@ -449,8 +449,9 @@ def _default_engine_factory(repo_root: str, settings: dict | None = None):
             settings = {}
     agent_cfg = (settings or {}).get("agent") or {}
     cfg = watcher_settings(settings)
-    model = cfg["model"] or str(agent_cfg.get("model", "") or "")
-    provider, api_key = _resolve_provider_and_key(model, cfg["provider"])
+    from delfin.agent.job_monitor import _model_and_provider
+    model, provider_hint = _model_and_provider(cfg, agent_cfg)
+    provider, api_key = _resolve_provider_and_key(model, provider_hint)
     return AgentEngine(
         repo_dir=Path(repo_root or "."),
         backend=cfg["backend"] or str(agent_cfg.get("backend", "api") or "api"),

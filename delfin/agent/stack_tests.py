@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within
+
 _SUFFIX_STACK = {".rs": "cargo", ".go": "go", ".ts": "npm", ".tsx": "npm",
                  ".js": "npm", ".mjs": "npm", ".cjs": "npm"}
 
@@ -107,11 +109,9 @@ class Group:
 
 
 def _inside(p: Path, ws: Path) -> bool:
-    try:
-        p, ws = p.resolve(), ws.resolve()
-    except OSError:
-        return False
-    return p == ws or ws in p.parents
+    # One check, in one place (delfin.common.paths). Same reading, plus the
+    # link-loop case this used to LEAK as a RuntimeError out of resolve().
+    return is_within(p, ws)
 
 
 def _package_test_script(d: Path) -> Optional[bool]:
