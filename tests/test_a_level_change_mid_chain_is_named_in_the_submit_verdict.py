@@ -251,3 +251,24 @@ def test_chain_rules_survives_the_module_export_contract():
     assert "lint_chain" in chain_mod.__all__, chain_mod.__all__
     rules = chain_mod.CHAIN_RULES
     assert "level-consistency" in rules, sorted(rules)
+
+
+# ------------------------------------------- an override names one job only
+
+def test_an_override_changes_only_the_job_it_names():
+    """delfin.orca merges a keyword:<job> entry into the job it names only
+    (_apply_overrides_to_section matches %base or the file stem), so the
+    ESD step and a second override step keep the base level and carry
+    only their own delta. Red on the bundle head that carried the first
+    override's basis forward into every later step."""
+    cfg = parse_control_text(
+        BASE + "ESD_modul=yes\n"
+        + 'keyword:input2=["def2-TZVP"]\nkeyword:S1=["DefGrid3"]\n')
+    steps = {s["label"]: s["kwargs"]
+             for s in control_config_to_spec(cfg)["steps"]}
+    assert steps["CONTROL/keyword:input2"]["basis"].lower() == "def2-tzvp"
+    s1 = steps["CONTROL/keyword:s1"]
+    assert s1["grid"] == "defgrid3", s1
+    assert s1["basis"] == "def2-SVP", s1
+    assert steps["CONTROL/ESD"]["basis"] == "def2-SVP", steps["CONTROL/ESD"]
+    assert steps["CONTROL/ESD"]["grid"] == "defgrid2", steps["CONTROL/ESD"]

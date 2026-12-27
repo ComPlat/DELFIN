@@ -361,10 +361,11 @@ def control_config_to_spec(config: Mapping[str, Any], *,
     # see. It is emitted after the base sequence (the jobs run later than
     # the core opt+freq) as the orca_sp step: an SP at a different level
     # after the optimisation is exactly the incomparable energy
-    # difference Rule 1 exists for. The base kwargs carry the change
-    # FORWARD afterwards: delfin.orca merges the override into every
-    # later job, so an ESD run does use the new level, and a solvent
-    # change rides the same copy Rule 8 reads.
+    # difference Rule 1 exists for. Each override step is the base level
+    # plus its own delta, and the base kwargs stay the base: delfin.orca
+    # merges an override only into the job it names
+    # (_apply_overrides_to_section matches the job's %base or file stem),
+    # so every other job, ESD included, still runs at the base level.
     for delta in _override_level_kwargs(cfg):
         target = delta.pop("_target", "")
         over_kwargs = dict(kwargs)
@@ -372,13 +373,6 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         steps.append({"step": "orca_sp",
                       "label": f"CONTROL/keyword:{target}",
                       "kwargs": over_kwargs})
-        # REBIND, never mutate in place: the orca_opt/occupier/control
-        # steps hold the dict kwargs was bound to, and mutating it would
-        # rewrite their level after the fact and erase the very finding
-        # this loop exists to surface. The rebinding only propagates the
-        # new level to the steps emitted BELOW (ESD), which is what the
-        # run does with a merged override.
-        kwargs = over_kwargs
     if _text(cfg.get("ESD_modul")).lower() == "yes":
         steps.append({"step": "esd", "label": "CONTROL/ESD", "kwargs": dict(kwargs)})
     if not steps:
