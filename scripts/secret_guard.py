@@ -380,11 +380,12 @@ def run_tree(root: Path) -> list[str]:
             if not path.is_file() or ".git" in path.parts:
                 continue
             rel = path.relative_to(root).as_posix()
-            if rel.rsplit(".", 1)[-1].lower() in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+            if _has_binary_suffix(rel):
+                findings = check_path(rel)
                 try:
-                    findings = scan_binary(rel, path.read_bytes())
+                    findings.extend(scan_binary(rel, path.read_bytes()))
                 except OSError:
-                    findings = []
+                    pass
             else:
                 findings = findings_for(rel, _readable_text(rel))
             violations.extend(_fmt(rel, findings))
@@ -403,14 +404,14 @@ def run_all() -> list[str]:
     for rel in tracked_files():
         if rel in SELF_EXEMPT:
             continue
-        suffix = rel.rsplit(".", 1)[-1].lower()
-        if suffix in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+        findings = check_path(rel)
+        if _has_binary_suffix(rel):
             try:
-                findings = scan_binary(rel, Path(rel).read_bytes())
+                findings.extend(scan_binary(rel, Path(rel).read_bytes()))
             except OSError:
-                findings = []
+                pass
         else:
-            findings = findings_for(rel, _readable_text(rel))
+            findings.extend(scan_text(rel, _readable_text(rel)))
         violations.extend(_fmt(rel, findings))
     return violations
 
