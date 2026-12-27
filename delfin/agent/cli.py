@@ -3159,8 +3159,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-
-
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
     """``oracle.measure`` under a wall-time ceiling.
 
@@ -6537,6 +6535,9 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
+    from .cli_bench_lh import configure_parser as _lh_configure
+    _lh_configure(bench_sub)
+
     bench_ab = bench_sub.add_parser(
         "ab",
         help=("A before/after measurement with its own error bar: run the same "
@@ -6659,7 +6660,6 @@ def build_parser() -> argparse.ArgumentParser:
     from . import bench_arms as _barm2
     _barm2.install_arms_verb(bench_sub)
     bench.set_defaults(func=cmd_bench, bench_action="run")
-
 
     # credentials — secure key management
     cred = sub.add_parser(
