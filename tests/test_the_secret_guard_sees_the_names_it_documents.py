@@ -272,3 +272,44 @@ def test_a_configs_directory_outside_the_suffix_rule_stays_silent_control(tmp_pa
     _plant(tmp_path, "src/module.py", "value = 1\n")
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 0, out
+
+
+# F6 boundary: the reviewer identity mark is skipped only at its own shape.
+def test_a_24_hex_reviewer_mark_is_not_a_credential_control(tmp_path):
+    """Control: a ratings reviewer mark (24 lowercase hex, token_hex(12))
+    under a colon key is a public name mark, not a credential."""
+    mark = "ab" * 12
+    _plant(tmp_path, "ratings/demo/review_x.json",
+           '  "token": "' + mark + '",\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
+
+
+def test_a_longer_hex_token_under_a_colon_key_is_still_refused(tmp_path):
+    """A 32-char lowercase hex value is a credential-shaped literal, not the
+    24-char reviewer mark, so the colon form must report it."""
+    long_hex = "ab" * 16
+    _plant(tmp_path, "settings.json",
+           '  "api_key": "' + long_hex + '",\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
+
+
+def test_a_hex_value_under_an_equals_key_is_still_refused_control(tmp_path):
+    """Control: the '=' form never skipped a hex value, on base or branch."""
+    _plant(tmp_path, "config.yaml", f"api_key = {'ab' * 12}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
+
+
+def test_a_shell_default_expansion_value_stays_silent_control(tmp_path):
+    """Control: `export X_TOKEN="slurm_${SLURM_JOB_ID:-0}"` in a shell file is
+    a value resolved at run time, not a literal; the widened prefix makes it
+    match the rule, so the default-expansion skip keeps it silent (as it is
+    on the base, where the old 1-3 char prefix never matched the name)."""
+    _plant(tmp_path, "submit.sh",
+           'export DELFIN_RUN_TOKEN="slurm_${SLURM_JOB_ID:-0}"\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
