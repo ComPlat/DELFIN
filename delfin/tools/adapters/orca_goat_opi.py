@@ -254,9 +254,7 @@ def _boltzmann_weights(
     return tuple(e / total for e in exps)
 
 
-def read_goat_ensemble(
-    work_dir: Path, base_name: str, temperature_k: float = 298.15
-) -> dict:
+def read_goat_ensemble(work_dir: Path, base_name: str) -> dict:
     """Read the GOAT ensemble back from the run directory.
 
     Sources, per the manual (section 4.10.3 "The final ensemble"): the
@@ -269,7 +267,8 @@ def read_goat_ensemble(
     keyword form ``Energy <x>`` (no measured ORCA writes it) is read as
     relative kcal/mol, as before.  A comment line with no energy, or a
     file mixing both forms, raises ``ValueError`` (an energy is never
-    guessed).
+    guessed).  The ensemble temperature is not this function's business:
+    :func:`read_goat_output` reads the run's ``CONFTEMP``.
     """
     out: dict = {
         "energies_eh": (),
@@ -345,6 +344,47 @@ def read_goat_ensemble(
     return out
 
 
+def _conftemp_k(work_dir: Path, base_name: str) -> float:
+    """The temperature the run's ``%goat`` block asked for, in Kelvin.
+
+    ORCA manual 6.1.1, Table 4.10 (%goat block keywords): CONFTEMP 298.15
+    ``"temperature used to compute the free energy, in Kelvin"`` -- so a run
+    that did not set it is at 298.15 K, and one that did is at the value its
+    ``<base>.inp`` carries.  The block is read with DELFIN's own ORCA-input
+    reader (``delfin.common.orca_input.block_value``), which takes the last
+    value written, the way ORCA reads a repeated option.  A CONFTEMP that is
+    present but not a positive number raises ``ValueError``: a weight is
+    never computed at a guessed temperature.
+    """
+    inp = work_dir / f"{base_name}.inp"
+    if not inp.is_file():
+        return 298.15
+    try:
+        text = inp.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 298.15
+    from delfin.common.orca_input import OrcaInputError, block_value, parse_job
+
+    try:
+        value = block_value(parse_job(text), "goat", "conftemp")
+    except OrcaInputError:
+        return 298.15
+    if value is None or not str(value).strip():
+        return 298.15
+    try:
+        kelvin = float(str(value).split()[0])
+    except (ValueError, IndexError):
+        raise ValueError(
+            f"{inp.name}: %goat conftemp {value!r} is not a number of Kelvin"
+        ) from None
+    if kelvin <= 0:
+        raise ValueError(
+            f"{inp.name}: %goat conftemp {value!r} must be a positive "
+            "temperature in Kelvin"
+        )
+    return kelvin
+
+
 def _failure_lines(out_path: Path) -> tuple[str, ...]:
     """The .out lines that explain a failure (same marks as orca_sp_opi)."""
     if not out_path.is_file():
@@ -402,10 +442,11 @@ def read_goat_output(work_dir: Path, base_name: str) -> GoatResult:
         return result
 
     # The ensemble temperature: CONFTEMP in the %goat options is the manual's
-    # "temperature used to compute the free energy, in Kelvin" (default
-    # 298.15); the caller's options are re-read from the input file by OPI.
-    result.temperature_k = 298.15
-    ensemble = read_goat_ensemble(work_dir, base_name, result.temperature_k)
+    # "temperature used to compute the free energy, in Kelvin" (Table 4.10,
+    # default 298.15).  ORCA reads the option from the input file, so the
+    # run's own <base>.inp is where the value the run used is read from.
+    result.temperature_k = _conftemp_k(work_dir, base_name)
+    ensemble = read_goat_ensemble(work_dir, base_name)
     result.energies_kcal_mol = ensemble["energies_kcal_mol"]
     result.structures = ensemble["structures"]
     result.n_conformers = ensemble["n_conformers"]
@@ -568,12 +609,24 @@ class OrcaGoatOpiAdapter(StepAdapter):
             "findings": list(res.findings),
             "failure_lines": list(res.failure_lines),
         }
+        # What contract().produces declares is what a finished run hands on:
+        # the global minimum as the step's geometry (the lowest-energy
+        # conformer ORCA writes to <base>.globalminimum.xyz, manual 4.10.3)
+        # and the final ensemble as an artifact, by the same rule the CREST
+        # adapter uses (artifacts["ensemble"]).  Nothing is handed on by a
+        # run that did not finish.
+        geometry_out: Optional[Path] = res.global_minimum_file if res.ok else None
+        artifacts: dict[str, Path] = {}
+        if res.ok and res.ensemble_file is not None:
+            artifacts["ensemble"] = res.ensemble_file
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if res.ok else StepStatus.FAILED,
             work_dir,
             start,
+            geometry=geometry_out,
             output_file=res.ensemble_file or res.output_file,
+            artifacts=artifacts,
             data=data,
             error=res.error,
             error_kind=(ErrorKind.NONE if res.ok else ErrorKind.TOOL_FAILED),

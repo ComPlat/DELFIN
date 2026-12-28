@@ -22,6 +22,7 @@ registered, listed, shipped over the wire, and bound to from outside Python.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from delfin.tools._spec import ParamSpec
@@ -207,16 +208,36 @@ def _outputspec_from_dict(d: Dict[str, Any]) -> OutputSpec:
 def _label_result_map(pipeline, result) -> Dict[tuple, Any]:
     """Best-effort ``{(branch, label_or_stepname): StepResult}`` for a run.
 
-    Built by zipping the pipeline's declarative specs with the result list (1:1
-    for ordinary/looped steps).  Dynamically-inserted steps (``add_reactive``)
-    are not label-addressable; outputs referencing them resolve to ``None``.
+    Each trunk spec runs in the working directory ``{index:02d}_{label}``
+    (loop iterations add a ``_iter{n}`` suffix; steps inserted by
+    ``add_reactive`` run below the reactive spec's directory), so a spec is
+    paired with the result rows whose work dir carries that directory —
+    never by position: one spec may append several rows (reactive
+    insertions) or none (chain-state skip), which shifts every later slot
+    and made a positional zip read a named output from the wrong step.
+    Rows without a work dir (e.g. a spec that failed before its step ran)
+    carry no data anyway and resolve to ``None``.
     """
     out: Dict[tuple, Any] = {}
 
     def _index(branch: str, specs, results) -> None:
-        for spec, res in zip(specs, results):
-            out[(branch, spec.label)] = res
+        dirs: List[tuple] = []   # (work-dir parts, row) per result row
+        for res in results:
+            # A row is always addressable by its own step name (as before);
+            # label keys additionally need to match a spec's step directory.
             out.setdefault((branch, res.step_name), res)
+            wd = getattr(res, "work_dir", None)
+            parts = Path(str(wd)).parts if wd is not None else ()
+            dirs.append((parts, res))
+        for i, spec in enumerate(specs):
+            dirname = f"{i:02d}_{spec.label}"
+            row = None
+            for parts, res in dirs:
+                if any(p == dirname or p.startswith(dirname + "_iter")
+                       for p in parts):
+                    row = res   # last matching row = the spec's final state
+            if row is not None:
+                out[(branch, spec.label)] = row
 
     _index("", pipeline._trunk, result.results)
     for bname, bres in result.branch_results.items():
