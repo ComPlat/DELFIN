@@ -564,7 +564,8 @@ def lookup_compound(value: str) -> dict:
     (``/compound/name``, ``/compound/smiles``, ``/compound/inchikey``);
     the route is chosen from the identifier's grammar (a SMILES is parsed,
     never guessed from punctuation), and a SMILES is percent-quoted, never
-    sent raw.
+    sent raw. A SMILES made only of upper-case element letters (``CO``,
+    ``NBS``) is tried as a name first and as a SMILES when no name matches.
     """
     text = str(value or "").strip()
     if not text:
@@ -572,8 +573,24 @@ def lookup_compound(value: str) -> dict:
     if _INCHIKEY_RE.match(text):
         return _pubchem_lookup("inchikey", text)
     if _is_smiles_identifier(text):
+        if _reads_as_a_name_too(text):
+            # "CO", "NO", "NBS", "BOP": valid SMILES letters, but also a
+            # formula or an abbreviation. The name route answers for what
+            # a chemist means (carbon monoxide, not methanol); a string
+            # PubChem knows by no name (CCO, CCN) falls back to SMILES.
+            got = _pubchem_lookup("name", text)
+            if got.get("status") != "not_found":
+                return got
         return _pubchem_lookup("smiles", text)
     return _pubchem_lookup("name", text)
+
+
+def _reads_as_a_name_too(text: str) -> bool:
+    """A SMILES with no syntax mark, no ring label and no aromatic atom --
+    only upper-case element letters -- is also a formula or abbreviation."""
+    return (not _SMILES_MARK_RE.search(text)
+            and not any(ch.isdigit() or ch == "%" for ch in text)
+            and not any(ch in _AROMATIC for ch in text))
 
 
 # --- OpenAlex: scholarly search ------------------------------------------------

@@ -70,11 +70,8 @@ def _route_for(value: str, calls: list[str]) -> str:
 # and a NAME with parentheses must use the name route.  Red on main for the
 # reason the finding names; green with the grammar-based route choice.
 @pytest.mark.parametrize("value,route", [
-    ("CCO", "smiles"),
     ("c1ccccc1", "smiles"),
     ("C1CCCCC1", "smiles"),
-    ("CCC", "smiles"),
-    ("CCN", "smiles"),
     ("tris(2-aminoethyl)amine", "name"),
     ("D-(+)-glucose", "name"),
     ("bis(2-ethylhexyl) phthalate", "name"),
@@ -128,7 +125,6 @@ def test_the_grammar_choice_survives_without_rdkit(monkeypatch, routes):
     monkeypatch.setattr(builtins, "__import__", no_rdkit)
     monkeypatch.setitem(sys.modules, "rdkit", None)
     source_apis.clear_cache()
-    assert _route_for("CCO", routes) == "smiles"
     assert _route_for("c1ccccc1", routes) == "smiles"
     assert _route_for("tris(2-aminoethyl)amine", routes) == "name"
     assert _route_for("ethanol", routes) == "name"
@@ -138,3 +134,44 @@ def test_the_grammar_choice_survives_without_rdkit(monkeypatch, routes):
     assert _route_for("C1CC", routes) == "name"
     # Nor is a string with no atom at all.
     assert _route_for("1", routes) == "name"
+
+
+@pytest.fixture
+def name_misses(monkeypatch, routes):
+    """The name route answers 404 for the listed strings, like PubChem for a
+    SMILES that is no compound's name."""
+    import io
+    import urllib.error
+    misses: set[str] = set()
+    inner = source_apis.fetch_json
+
+    def fetch(url, **kw):
+        for m in misses:
+            if f"/compound/name/{m}/" in url:
+                routes.append(url)
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+        return inner(url, **kw)
+
+    monkeypatch.setattr(source_apis, "fetch_json", fetch)
+    return misses
+
+
+def _routes(value, calls):
+    calls.clear()
+    _lookup(value)
+    return [c[len(_PUBCHEM):].split("/", 1)[0] for c in calls
+            if c.startswith(_PUBCHEM) and "/synonyms/" not in c]
+
+
+# A formula or abbreviation that is also valid SMILES letters goes by its name
+# first: "CO" is carbon monoxide to a chemist, methanol as a SMILES.
+@pytest.mark.parametrize("value", ["CO", "NO", "NBS", "CSI", "BOP"])
+def test_letters_that_name_a_compound_take_the_name_route(value, routes, name_misses):
+    assert _routes(value, routes) == ["name"]
+
+
+# A plain-letter SMILES no compound is named by falls back to the smiles route.
+@pytest.mark.parametrize("value", ["CCO", "CCN", "CCC"])
+def test_letters_no_name_matches_fall_back_to_smiles(value, routes, name_misses):
+    name_misses.add(value)
+    assert _routes(value, routes) == ["name", "smiles"]
