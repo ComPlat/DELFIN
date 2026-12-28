@@ -414,6 +414,28 @@ def test_run_all_binary_branch_scans_binary_content_kills_460(tmp_path,
     assert "private_key" in out
 
 
+# F9: an underscore dotenv name is a credential store too.
+def test_an_underscore_dotenv_name_is_config_like(tmp_path):
+    """.env_api_tokens must be config-like so credential_assignment fires
+    on it: _is_config accepted only `.env` and `.env.` prefixed names, so
+    `KIT_TOOLBOX_API_KEY=...` inside `.env_api_tokens` scanned clean (rc 0)
+    on base AND branch (measured 2026-12-28, scratch/envfix-probe)."""
+    _plant(tmp_path, ".env_api_tokens", f"KIT_TOOLBOX_API_KEY={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert ".env_api_tokens" in out
+    assert "credential_assignment" in out
+
+
+def test_a_plain_dotenv_stays_refused_control(tmp_path):
+    """Control: the plain `.env` name keeps working on base, branch and
+    after the widening."""
+    _plant(tmp_path, ".env", f"KIT_TOOLBOX_API_KEY={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert "credential_assignment" in out
+
+
 def test_staged_flag_routes_to_run_staged_kills_496(tmp_path, monkeypatch):
     """Kills mutant at secret_guard.py:496 (negate_condition on
     'elif args.staged:' in main). Negating it routes --staged to run_all()

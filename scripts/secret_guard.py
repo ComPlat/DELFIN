@@ -178,7 +178,7 @@ _PRIVATE_NET_RE = re.compile(
 
 # Tracked file names that are key material or credential stores by name.
 _SECRET_PATH_RE = re.compile(
-    r"(?:^|/)(?:\.env(?:\.\w+)?|id_rsa(?:\.\w+)?|id_ed25519(?:\.\w+)?"
+    r"(?:^|/)(?:\.env(?:[._]\w+)?|id_rsa(?:\.\w+)?|id_ed25519(?:\.\w+)?"
     r"|credentials[^/]*\.json)$|(?:^|/)[^/]*\.p(?:em|12|fx)$")
 
 # ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ def _looks_like_credential_token(token: str) -> bool:
 
 def _is_config(relpath: str) -> bool:
     base = os.path.basename(relpath)
-    if base == ".env" or base.startswith(".env."):
+    if base == ".env" or base.startswith(".env.") or base.startswith(".env_"):
         return True
     # the LAST suffix decides: deploy.prod.yaml is a yaml config, not a
     # file whose extension is "prod.yaml".

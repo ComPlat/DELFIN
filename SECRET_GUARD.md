@@ -29,7 +29,8 @@ data; this one covers the keys themselves.
   `password|passwd|pwd|secret|token|api_key|apikey|auth|access_key|private_key`
   (any identifier before the keyword, so `KIT_TOOLBOX_API_KEY` matches)
   assigned a non-placeholder literal with `=` (or `:` for a whole-segment
-  key in JSON/YAML) in config-like files (`.env`, `.env.*`, `.ini`,
+  key in JSON/YAML) in config-like files (`.env`, `.env.*`, `.env_*`,
+  `.ini`,
   `.cfg`, `.toml`, `.yaml`, `.yml`, `.json`, `.sh`, `.bash`, and any file
   under a `configs/` directory). A quoted key is read too (`"api_key":`).
   A shell default expansion (`${VAR:-default}`) and the colon form of a
