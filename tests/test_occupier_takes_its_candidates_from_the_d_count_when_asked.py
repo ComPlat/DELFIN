@@ -373,3 +373,11 @@ def test_occupier_txt_says_the_oxidation_state_was_read_and_how_to_correct_it():
 def test_an_aryl_carbon_on_a_plain_bond_is_still_read():
     info = parent_from_smiles("Cl[Ni]c1ccccc1", 0)
     assert (info["status"], info["metal"], info["os"]) == ("ok", "Ni", 2), info
+
+
+def test_lower_case_pyridine_on_a_plain_bond_is_not_cut_unsanitised():
+    # RDKit cannot sanitise a neutral pyridine N with a third bond; the cut must
+    # not run on the molecule taken unsanitised (it would read an amide)
+    info = parent_from_smiles("Cl[Fe](Cl)(n1ccccc1)n1ccccc1", 0)
+    assert info["status"] == "smiles_unsanitisable", info
+    assert "metal_oxidation_state" in info["reason"]
