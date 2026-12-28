@@ -189,18 +189,33 @@ def test_J4_the_record_is_invariant_under_permutation_and_rotation():
 def test_J5_out_writes_the_picked_frames_in_pick_order_with_comments(tmp_path, capsys):
     frames, path = _four_frame_ensemble(tmp_path)
     import delfin.weddell.pick as pk
+    frames_xy = [(s, p) for s, p in frames]
+    from delfin.weddell.bench import fine_order as _fine
+    # (a) --sort input: pick order is input order; the file keeps the original comments
     picked_path = tmp_path / "picked.xyz"
     rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=4; ML(N)<2.05",
                     "--no-judge", "--sort", "input", "--top", "2", "--out", str(picked_path)])
     out = capsys.readouterr().out
     assert rc == 0, out
     assert picked_path.is_file()
-    from delfin.weddell.bench import fine_order as _fine
     back = [(c, s, p) for c, s, p in _fine.frames_of_xyz(picked_path.read_text(encoding="utf-8"))]
     assert len(back) == 2, out
     assert [c for c, _s, _p in back] == ["frame 0", "frame 1"]   # pick order, original comments
-    api = pk.pick([(s, p) for s, p in frames], ["CN=4; ML(N)<2.05"], None, judge=False,
-                  sort="input", top=2)
+    api = pk.pick(frames_xy, ["CN=4; ML(N)<2.05"], None, judge=False, sort="input", top=2)
+    for k, (_c, s, p) in zip(api["picked"], back):
+        assert s == list(frames[k][0])
+        assert np.allclose(p, frames[k][1], atol=1e-6)
+    # (b) --sort fine: the file keeps the FINE pick order, not the input order.  With no
+    # COD table every frame is unjudged and fine order falls back to input position, so
+    # the assertion is against the API's own fine order (what _write_frames must copy).
+    picked_fine = tmp_path / "picked_fine.xyz"
+    rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=4; ML(N)<2.05",
+                    "--no-judge", "--sort", "fine", "--top", "2", "--out", str(picked_fine)])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    back = [(c, s, p) for c, s, p in _fine.frames_of_xyz(picked_fine.read_text(encoding="utf-8"))]
+    api = pk.pick(frames_xy, ["CN=4; ML(N)<2.05"], None, judge=False, sort="fine", top=2)
+    assert [c for c, _s, _p in back] == [f"frame {k}" for k in api["picked"]]
     for k, (_c, s, p) in zip(api["picked"], back):
         assert s == list(frames[k][0])
         assert np.allclose(p, frames[k][1], atol=1e-6)
