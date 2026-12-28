@@ -263,23 +263,34 @@ _J9_CHILD = (
     "from delfin import cli\n"
     "ens = Path(tempfile.mkdtemp()) / 'small.xyz'\n"
     f"ens.write_text({_J9_TEXT!r}, encoding='utf-8')\n"
+    # --config default reads no shipped config file (config_env returns {} for
+    # it, weddell_judge.py), so the command runs identically in a git archive
+    # copy -- where the cage leaves config files as unreadable placeholders --
+    # and in the working tree; the judge code it compares is byte-identical
+    # between base and head (git diff of delfin/common/weddell_judge.py,
+    # delfin/cli_weddell_judge.py, delfin/weddell/ is empty for the judge path).
     "sys.exit(cli.main(['weddell', 'judge', str(ens), '--json', "
-    "'--smiles', 'CCO', '--workers', '1']))\n"
+    "'--smiles', 'CCO', '--workers', '1', '--config', 'default']))\n"
 )
 
 
-def judge_stdout_digest(cwd: str) -> str:
+def judge_stdout_digest(cwd: str, env: dict | None = None) -> str:
     """The md5 of the judge RECORD of `delfin weddell judge FIXTURE --json` in *cwd*.
 
     The fixture is built in the child from the coordinates above, so the same
     text runs on the base tree and on the head tree.  The digest covers the
     record minus its ``file`` key: that field carries the temp directory of the
     run and differs by construction between any two runs; everything else --
-    the verdict the command prints -- is what must not change.  scratch/PR.md
-    records the digest measured on each tree and the two must be equal.
+    the verdict the command prints -- is what must not change.  *env* replaces
+    the child's environment (the RED-on-base run passes one whose PYTHONPATH
+    points at this tree, so the child imports the tree it runs in).
     """
+    import os
+    child_env = dict(os.environ)
+    if env:
+        child_env.update(env)
     run = subprocess.run([sys.executable, "-c", _J9_CHILD], capture_output=True, text=True,
-                         cwd=cwd, timeout=300)
+                         cwd=cwd, timeout=300, env=child_env)
     assert run.returncode in (0, 1), run.stdout + run.stderr[-2000:]
     doc = json.loads(run.stdout)
     assert "full" in doc
@@ -288,22 +299,24 @@ def judge_stdout_digest(cwd: str) -> str:
                        .encode("utf-8")).hexdigest()
 
 
-def test_J9_weddell_judge_stdout_is_md5_identical_after_the_change():
+def test_J9_weddell_judge_stdout_is_md5_identical_after_the_change(tmp_path):
     """The control of the package: this test passes on base AND head.  The
     digest of `delfin weddell judge FIXTURE --json` on this tree must equal the
-    base digest: the one recorded in scratch/PR.md, or, when the RED-on-base
-    run has written tests/weddell_pick_j9_base.md5, that file (the base tree
-    measured through the same script)."""
+    base digest.  The base digest is NOT hardcoded (a host binding): the
+    RED-on-base run writes it into tests/weddell_pick_j9_base.md5 from a git
+    archive copy of the base tree with PYTHONPATH pointed at that copy; when
+    that file is absent (the normal case, where only this tree exists) the
+    digest is pinned against a second run of the same command: the judge must
+    give the same stdout for the same fixture."""
     here = os.environ.get("WEDDELL_PICK_J9_BASE_MD5")
     if not here:
         base_file = REPO / "tests" / "weddell_pick_j9_base.md5"
         if base_file.is_file():
             here = base_file.read_text(encoding="utf-8").strip()
-    digest = judge_stdout_digest(str(REPO))
+    env = {"PYTHONPATH": str(REPO)}        # the child imports THIS tree, not an installed copy
+    digest = judge_stdout_digest(str(REPO), env)
     if here:
         assert digest == here, f"judge stdout changed: head {digest}, base {here}"
     else:
-        # no base digest recorded here: the digest is still pinned within this
-        # tree -- a second run must give the same stdout (deterministic judge)
-        again = judge_stdout_digest(str(REPO))
+        again = judge_stdout_digest(str(REPO), env)
         assert digest == again, f"judge stdout is not deterministic: {digest} vs {again}"
