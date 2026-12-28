@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
+import functools
 import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -1015,6 +1016,33 @@ def _as_positive_int(value: Any) -> int:
     return parsed
 
 
+def _as_pal(value: Any) -> int:
+    """PAL: the total CPU cores, a positive integer.
+
+    0 stays accepted because a CONTROL file may rely on one path: the
+    ``delfin`` CLI run calls delfin/cluster_utils.py
+    auto_configure_resources, which replaces a falsy PAL with the detected
+    CPU count (capped at the local-run limit outside a scheduler job) --
+    but only when it detects available CPUs.  Every other path keeps
+    PAL=0.  validate_control_config logs it once per process.  A negative
+    PAL was never a core count: it went verbatim into ``%pal nprocs -4``.
+    """
+    parsed = _as_int(value)
+    if parsed < 0:
+        raise ValueError("must be a positive integer (total CPU cores)")
+    return parsed
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_pal_zero_once() -> None:
+    """Log the PAL=0 note once per process, not on every validation."""
+    logger.warning(
+        "CONTROL validation: PAL=0 is not a core count. Only the delfin CLI "
+        "run replaces it (auto_configure_resources), and only when it "
+        "detects available CPUs; otherwise PAL stays 0. Set PAL to the "
+        "cores the run may use.")
+
+
 def _as_etkdg_conformer_count(value: Any) -> int:
     """ETKDG_CONFORMERS: 1 .. etkdg_builder.ETKDG_CONFORMERS_MAX (2000)."""
     from delfin.common.etkdg_builder import ETKDG_CONFORMERS_MAX
@@ -1826,16 +1854,14 @@ def _as_ri_jkx(value: Any) -> str:
     if text.upper().replace("-", "").replace("_", "") == "NOSPLITRIJK":
         raise ValueError("NoSplitRIJK is a keyword ORCA 6.1.1 stops on (UNRECOGNIZED); "
                          "write NoSplitRIJ, which it reads")
-    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  The pattern
-    # used to be r"[-_\\s]", which in a raw string removes '-', '_', a
-    # backslash and the LETTER s (not whitespace), so every lower-case
-    # spelling with an s (rijcosx, nosfitting, splitrij) was refused; what
-    # that reading accepted is still accepted.  A space inside the word is
-    # not removed: ORCA reads "RIJ COSX" as two words and stops.
-    candidates = {re.sub(r"[-_\\s]", "", text).upper()}
-    if not re.search(r"\s", text):
-        candidates.add(re.sub(r"[-_]", "", text).upper())
-    if candidates & _RI_JKX_KEYWORDS:
+    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  A space
+    # inside the word is not removed: ORCA reads "RIJ COSX" as two words and
+    # stops.  The pattern used to be r"[-_\\s]", which in a raw string
+    # removes '-', '_', a backslash and the LETTER s; a candidate built with
+    # it let words that are no keyword through (sri, rijks, nosri -> RI,
+    # RIJK, NORI), and the value goes verbatim into the ORCA '!' line
+    # (delfin/xyz_io.py _build_bang_line), where ORCA stops on it.
+    if not re.search(r"\s", text) and re.sub(r"[-_]", "", text).upper() in _RI_JKX_KEYWORDS:
         return text
     raise ValueError(
         "must be one of: RI, NORI, SplitRIJ, NoSplitRIJ, RIJONX, RIJDX, "
@@ -1965,7 +1991,10 @@ def _as_properties_of_interest(value: Any) -> list[str] | str:
             return ""
         text = text.strip("[]").replace("'", "").replace('"', '')
         items = [item.strip() for item in text.split(",") if item.strip()]
-    normalized = [item.upper() for item in items]
+    normalized: list[str] = []
+    for item in (item.upper() for item in items):
+        # "both" is what the help and the error message name: IP and EA.
+        normalized.extend(("IP", "EA") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"IP", "EA"}:
             raise ValueError("must be IP, EA, both, or empty")
@@ -1999,7 +2028,10 @@ def _as_reorganisation_energy(value: Any) -> list[str] | str:
         "LAMDA+": "LAMBDA_P",
         "LAMDA-": "LAMBDA_M",
     }
-    normalized = [aliases.get(item.upper(), item.upper()) for item in items]
+    normalized: list[str] = []
+    for item in (aliases.get(item.upper(), item.upper()) for item in items):
+        # "both" is what the help and the error message name.
+        normalized.extend(("LAMBDA_P", "LAMBDA_M") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"LAMBDA_P", "LAMBDA_M"}:
             raise ValueError("must be lambda_p, lambda_m, both, or empty")
@@ -2744,7 +2776,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="System charge, required: an integer like -2, 0, or +3. In OCCUPIER workflows it is the redox state the walk starts from."),
     FieldSpec("multiplicity_global_opt", _as_int, allow_none=True,
              help="Override the multiplicity used for the pre-optimisation / global-optimisation stage."),
-    FieldSpec("PAL", _as_int, default=6,
+    FieldSpec("PAL", _as_pal, default=6,
              help="Total CPU cores for ORCA across the whole run. One pool hands them out: a job that can use more gets more when nothing else is waiting. pal_jobs caps how many jobs run at once."),
     FieldSpec("maxcore", _as_optional_positive_int, default=4500,
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
@@ -2876,7 +2908,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # docs/CONSTRUCTOR_FUNNEL.md).  Every key below is new; absent, each one
     # means what the run did before it existed.
     FieldSpec("PRESET", _as_preset, default="",
-             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, an advisory order of 3 spin states in the report. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
+             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined inside MANTA. STANDARD: AUTO, WEDDELL ranks against the crystal statistics and keeps the best 10 isomers (1 conformer each), gfn2 screen in WEDDELL order keeping 10, held-shell xTB optimisation, one spin state (MANTA_MULTIPLICITIES=auto), no GOAT (global_optimizer=none; GOAT on the funnel winner measured +4 pt crystal isomer, p 0.62, for about 14 core-hours per run). THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, keep 20, 2 branches. smiles_converter stays a required key for a SMILES run.",
              allowed="FAST, STANDARD or THOROUGH (empty = no preset)"),
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
@@ -3545,7 +3577,9 @@ def _manta_funnel_notes(validated: Mapping[str, Any]) -> list[str]:
             "and largely tied, so nothing measured which frames those should "
             "be. Set MANTA_SCREEN=gfn2 so the kept frames are the lowest ones.")
 
-    if optimise == 'none' and funnel['refine'] != 'none':
+    # MANTA refines only with MANTA_REFINE_TOPK > 0 (default 0: the winner
+    # goes to start.txt and global_optimizer refines it downstream).
+    if optimise == 'none' and funnel['refine'] != 'none' and funnel['refine_topk'] > 0:
         notes.append(
             "MANTA_OPT=none hands unoptimised builder geometries straight to "
             f"{funnel['refine'].upper()}. That is allowed, but the frames "
@@ -3657,15 +3691,6 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
         errors.append("OCCUPIER_method must be auto or manually")
-
-    # First pass: validate OCCUPIER_method to determine if tree validation is needed
-    occupier_method_raw = config.get("OCCUPIER_method", None)
-    occupier_method = "manually"  # default
-    if occupier_method_raw is not None and occupier_method_raw != "":
-        try:
-            occupier_method = _as_occupier_method(occupier_method_raw)
-        except Exception:  # noqa: BLE001
-            occupier_method = "manually"
 
     # Check if ESD_modul is enabled
     esd_modul_raw = config.get("ESD_modul", "no")
@@ -3934,6 +3959,9 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     for note in _manta_funnel_notes(validated):
         logger.warning("CONTROL validation: %s", note)
+
+    if validated.get("PAL") == 0:
+        _warn_pal_zero_once()
 
     for w in validated.get("manta_alias_warnings", []):
         logger.warning("CONTROL validation: %s", w)

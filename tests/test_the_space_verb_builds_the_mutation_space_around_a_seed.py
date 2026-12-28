@@ -449,8 +449,23 @@ def test_control_the_sources_are_whatever_the_registry_holds():
     # own operators into the same registry (and, run in one session with the
     # rule-file tests, leaves them there), so pinning three names would make
     # this control fail on test ORDER rather than on the seam it guards.
-    assert sorted(_space_module().source_names()) == [
+    # CReM sources are a second KIND of name the same function serves; the
+    # mapping claim holds per kind. A curated rule file became a source
+    # family with the ruleset package (ruleset:<path> is a source the moment
+    # it is named), so the non-operator half is the three CReM kinds, the
+    # string level's one kind, the model family's one kind, and the two
+    # file-family markers (a rule set and a fragment library) -- not one
+    # entry per file on disk, which source_names() cannot know.
+    names = _space_module().source_names()
+    assert sorted(n for n in names if n.startswith("operator:")) == [
         "operator:" + name for name in sorted(OPERATORS)]
+    assert {"crem:mutate", "crem:grow",
+            "crem:link"} <= set(names), (
+        "the CReM sources are offered whether or not the package is "
+        "importable, so the refusal can name them back to the caller")
+    assert [n for n in names if not n.startswith("operator:")] == sorted([
+        "crem:mutate", "crem:grow", "crem:link", "selfies:mutate",
+        "model:command", "ruleset:<path>", "fragment:<path>"])
 
 
 def test_a_seed_a_source_re_proposes_is_not_its_unique_contribution(tmp_path):
@@ -584,7 +599,15 @@ def test_the_sources_are_there_when_the_library_is_reached_first(tmp_path):
         "from delfin.chemdarwin.space import get_source, source_names\n"
         "names = source_names()\n"
         "assert names, 'no sources in a fresh interpreter'\n"
-        "source = get_source(names[0])\n"
+        "operators = [n for n in names if n.startswith('operator:')]\n"
+        "assert operators, 'no operator sources in a fresh interpreter'\n"
+        "source = get_source(operators[0])\n"
+        "missing = [k for k in ('crem:mutate', 'crem:grow', 'crem:link')\n"
+        "           if k not in names]\n"
+        "assert not missing, ('a fresh interpreter offers no CReM source '\n"
+        "                     f'{missing}; names were {names}')\n"
+        "crem_source = get_source('crem:mutate')\n"
+        "assert crem_source.name == 'crem:mutate'\n"
         "print(len(names), source.name)\n"
     )
     from conftest import child_env
