@@ -114,6 +114,19 @@ def test_a_branch_verified_merged_reads_merged(repo, sessions):
     assert _phase(repo) == "merged"
 
 
+def test_a_fast_forward_merged_branch_reads_merged(repo, sessions):
+    """The swarm's own `git merge swarm/<pkg>-builder` fast-forwards when
+    main has not moved: the branch tip then equals the base tip, and the
+    branch still carries work that landed."""
+    _git(repo, "checkout", "-q", "-b", "swarm/notes-builder")
+    (repo / "notes.txt").write_text("one line\n")
+    _git(repo, "add", "notes.txt")
+    _git(repo, "commit", "-qm", "work")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", "swarm/notes-builder")
+    assert _phase(repo) == "merged"
+
+
 def test_the_cli_reports_ended_for_an_unmerged_ended_member(
         repo, sessions, monkeypatch, capsys):
     """Through the CLI verb a person runs."""

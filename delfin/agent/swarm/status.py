@@ -325,9 +325,27 @@ def _branch_merged(repo: str, branch: str) -> bool:
         tip = base_ref.local_branch_tip(repo, branch)
     except Exception:
         return False
-    if not base_tip or not tip or tip == base_tip:
+    if not base_tip or not tip:
         return False
+    if tip == base_tip:
+        # A fast-forward merge (merge.py) leaves the branch at the base tip,
+        # exactly like a branch that never got a commit: the branch's own
+        # reflog tells them apart. Unreadable reflog -> not merged.
+        return _branch_committed(repo, branch)
     return landline.contains(repo, tip, base_tip)
+
+
+def _branch_committed(repo: str, branch: str) -> bool:
+    """Whether *branch*'s reflog records a commit made on it (fail-closed)."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "reflog", "show", "--format=%gs", f"refs/heads/{branch}"],
+            cwd=repo, capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+    except Exception:
+        return False
+    return any(line.startswith("commit") for line in out.splitlines())
 
 
 def _phase_of(members: list[dict[str, Any]],
