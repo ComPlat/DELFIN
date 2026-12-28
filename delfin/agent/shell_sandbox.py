@@ -461,6 +461,25 @@ def _refusal_argv(reason: str) -> list[str]:
             f"refused: {reason}. The command was not run."]
 
 
+def _lab_read_only_paths() -> list[str]:
+    """The configured lab's directory, for the cages that carve paths out.
+
+    The lab directory holds the simulator's world (``sim_world.json``), the
+    kernel's state, approvals and journal. Only the safety kernel, in the
+    agent's own process, writes it; a command of the agent that writes it
+    -- the simulator driver imported in a child process, or the world file
+    edited -- would move a device with no kernel judging it (routes 7 and 8
+    of docs/design/lab-control.md). bubblewrap and the container bind it
+    read-only through ``approval_guard.answer_rooms``; Landlock and Seatbelt
+    take it from here. Empty when no lab is configured: a Landlock
+    carve-out takes new top-level files from the write root around it, a
+    cost only an installation with a lab pays."""
+    from delfin.lab import store as _lab_store
+    if not _lab_store.lab_configured():
+        return []
+    return [os.path.realpath(str(_lab_store.lab_dir()))]
+
+
 def _landlock_argv(plain: list[str], perms, extra_write=(), *,
                    strict: bool = False, git_reach=None) -> list[str]:
     """``plain`` under Landlock: writes only in the workspace roots, a
@@ -493,6 +512,10 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
             argv += ["--hide", h]
     except _bypass_cage.CageIncomplete as exc:
         return _refusal_argv(_bypass_cage.refusal(exc))
+    # The lab directory stays readable and is not writable, also where it
+    # lies inside a write root (a workspace holding $HOME).
+    for p in _lab_read_only_paths():
+        argv += ["--read-only", p]
     # git's hooks would run on the user's next git command. bubblewrap and
     # Seatbelt keep them readable-but-not-writable for free; Landlock cannot
     # carve a subpath out of a writable tree without also blocking the new

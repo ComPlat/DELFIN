@@ -111,7 +111,10 @@ class _LocalWorkflowPool:
         future.add_done_callback(_done)
         return job.job_id
 
-    def wait_for_completion(self, timeout: Optional[float] = None) -> bool:
+    def wait_for_completion(self, timeout: Optional[float] = None,
+                            job_ids: Optional[Iterable[str]] = None) -> bool:
+        # job_ids: accepted for the DynamicCorePool interface; this pool runs
+        # only the jobs of the one manager that owns it, so it waits for all.
         deadline = time.time() + timeout if timeout else None
         with self._condition:
             while self._running_jobs or self._queued_jobs or self._futures:
@@ -159,6 +162,9 @@ class WorkflowJob:
     preserve_cores_optimal: bool = False  # Skip auto-tuning for explicit core allocations
     working_dir: Optional[Path] = None  # Working directory for job-specific process tracking
     precomplete_check: Optional[Callable[[], bool]] = None  # Recalc-aware pre-scheduler completion shortcut
+    # What the job computes, for its timeout: 'opt', 'freq', 'sp', or None
+    # (job_timeout_hours). Declared here; the pool never guesses it from job_id.
+    kind: Optional[str] = None
 
     # Cache original core preferences so dynamic scheduling can adjust per run.
     base_cores_min: int = field(init=False, repr=False)
@@ -261,6 +267,9 @@ class _WorkflowManager:
         self._failed: Dict[str, str] = {}
         self._skipped: Dict[str, List[str]] = {}
         self._inflight: Set[str] = set()
+        # Ids this manager handed to the pool: the jobs run() waits for at
+        # the end (not every job of every workflow on the shared pool).
+        self._submitted_pool_ids: Set[str] = set()
         self._job_start_times: Dict[str, float] = {}  # Track when jobs started
         self._lock = threading.RLock()
         self._event = threading.Event()
@@ -699,7 +708,13 @@ class _WorkflowManager:
                 pending[job_id] = job
 
             if not pending:
-                any_running = bool(self._inflight)
+                with self._lock:
+                    # A finished job is never in flight (defensive: such an
+                    # entry would keep this loop waiting forever).
+                    self._inflight.difference_update(
+                        self._completed | set(self._failed) | set(self._skipped)
+                    )
+                    any_running = bool(self._inflight)
                 if not any_running:
                     try:
                         status = self.pool.get_status()
@@ -904,7 +919,9 @@ class _WorkflowManager:
                 self._event.wait(timeout=0.1)
                 self._event.clear()
 
-        self.pool.wait_for_completion()
+        with self._lock:
+            own_jobs = sorted(self._submitted_pool_ids)
+        self.pool.wait_for_completion(job_ids=own_jobs)
 
         # Summary logging
         total_jobs = len(self._jobs)
@@ -1030,7 +1047,10 @@ class _WorkflowManager:
 
             try:
                 job.work(cores)
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001
+                # SystemExit/KeyboardInterrupt too: a job that is neither
+                # completed nor failed stays in _inflight and run() waits
+                # for it forever.
                 self._mark_failed(job.job_id, exc)
                 raise
             else:
@@ -1058,13 +1078,26 @@ class _WorkflowManager:
             kwargs={},
             estimated_duration=job.estimated_duration,
             working_dir=job.working_dir,
+            kind=job.kind,
         )
         pool_job.suppress_pool_logs = True
 
-        self.pool.submit_job(pool_job)
+        # In flight BEFORE the pool can run it: a job that fails fast (missing
+        # input file) may finish before submit_job returns, and a job marked
+        # finished first and in flight second never leaves _inflight -- run()
+        # then waits for it forever at 0 % CPU.
         with self._lock:
             self._inflight.add(job.job_id)
             self._job_start_times[job.job_id] = time.time()
+        try:
+            self.pool.submit_job(pool_job)
+        except BaseException:
+            with self._lock:
+                self._inflight.discard(job.job_id)
+                self._job_start_times.pop(job.job_id, None)
+            raise
+        with self._lock:
+            self._submitted_pool_ids.add(job.job_id)
 
     @staticmethod
     def _job_order_key(job: WorkflowJob):
