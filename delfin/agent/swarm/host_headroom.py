@@ -17,8 +17,12 @@ Four consumers, one reading (:func:`read`):
   once; ``autoscale.live_cap`` takes it as one more limit, so the smallest
   of ``max_live``, the autoscale allowance, the per-model and per-provider
   caps and this one wins;
-* the start gate -- ``host_room.start_room`` refuses a start on GELB, on
-  ROT, on a headroom of 0 and inside the quiet window (:func:`start_refusal`);
+* the start gate -- ``host_room.start_room`` refuses a start on ROT, on a
+  headroom of 0 and inside the quiet window (:func:`start_refusal`); on GELB
+  it refuses only with ``gelb: "stop"`` -- with the default ``"hold"`` GELB
+  freezes the allowance instead (:func:`held_on_gelb`), so a start replaces
+  an ended member but never grows the swarm, and only at a headroom of at
+  least ``gelb_start_min`` (0.5);
 * the pause -- on ROT the tick freezes each running member's scope with
   ``systemctl --user freeze`` (the cgroup freezer: nothing is killed, no
   state is lost) and thaws it on GRUEN/GELB (:func:`enforce`); each freeze
@@ -64,6 +68,18 @@ _DEFAULTS = {
     "quiet_window": True,
     "quiet_from_min": 20,
     "quiet_to_min": 35,
+    # What GELB does to the size. "hold": the allowance neither rises nor
+    # falls while the light is GELB, so a member that ends is replaced up to
+    # the held number and the swarm keeps its size without growing (decided
+    # 2026-12-28: GELB came every ~15 min on load or the pytest count alone
+    # and each one emptied the swarm, which then took 5 min per +10 to come
+    # back). "stop": the old rule, GELB starts nothing and a low GELB
+    # headroom lowers the allowance at once.
+    "gelb": "hold",
+    # Under "hold", a replacement start on GELB needs at least this headroom;
+    # below it GELB starts nothing but the allowance is still held (agreed
+    # with the host watch's owner 2026-12-28).
+    "gelb_start_min": 0.5,
 }
 
 #: The ``agent.swarm`` settings this module and ``member_tmp`` add, spread
@@ -124,6 +140,9 @@ def config(cfg: dict | None = None) -> dict | None:
     out["quiet_from_min"] = min(59, max(0, int(out["quiet_from_min"])))
     out["quiet_to_min"] = min(60, max(0, int(out["quiet_to_min"])))
     out["path"] = str(out["path"] or "")
+    # Anything but "hold" is the stricter rule (fail-safe).
+    out["gelb"] = "hold" if str(out["gelb"]).strip().lower() == "hold" else "stop"
+    out["gelb_start_min"] = min(1.0, max(0.0, float(out["gelb_start_min"])))
     return out
 
 
@@ -192,6 +211,12 @@ def read(auto: dict, now: float | None = None) -> dict:
     return out
 
 
+def held_on_gelb(auto: dict, reading: dict) -> bool:
+    """Whether the reading is a fresh GELB that holds the allowance where it is."""
+    return (str(auto.get("gelb") or "hold") == "hold"
+            and reading.get("ampel") == "GELB" and not reading.get("why"))
+
+
 def desired(auto: dict, reading: dict) -> int:
     """``floor(headroom x max)``: the size the reading asks for right now."""
     return int(math.floor(float(reading.get("headroom") or 0.0) * int(auto["max"]) + 1e-9))
@@ -235,6 +260,9 @@ def ramp(auto: dict, reading: dict, st: dict, now: float) -> dict:
     want = desired(auto, reading)
     allowed = max(0, int(st.get("allowed") or 0))
     last_up = float(st.get("last_up") or 0.0)
+    if held_on_gelb(auto, reading):
+        return {"allowed": allowed, "last_up": last_up, "desired": want,
+                "at": now, "decision": "GELB: hold"}
     if want <= allowed:
         allowed, why = want, ("down" if want < allowed else "hold")
     elif in_quiet_window(auto, now):
@@ -258,7 +286,10 @@ def allowance(cfg: dict | None = None, now: float | None = None,
     if auto is None:
         return None
     reading = read(auto, now) if reading is None else reading
-    return min(desired(auto, reading), max(0, int(_load().get("allowed") or 0)))
+    stored = max(0, int(_load().get("allowed") or 0))
+    if held_on_gelb(auto, reading):
+        return stored
+    return min(desired(auto, reading), stored)
 
 
 def step(cfg: dict | None = None, now: float | None = None,
@@ -284,7 +315,11 @@ def start_refusal(cfg: dict | None = None, now: float | None = None) -> str:
     now = _now() if now is None else float(now)
     reading = read(auto, now)
     if reading["ampel"] == "GELB" and not reading["why"]:
-        return "host ampel GELB: no new member starts"
+        if not held_on_gelb(auto, reading):
+            return "host ampel GELB: no new member starts"
+        if reading["headroom"] < auto["gelb_start_min"]:
+            return (f"host ampel GELB at headroom {reading['headroom']:.2f} "
+                    f"(below {auto['gelb_start_min']:.2f}): no replacement starts")
     if reading["why"]:
         return f"host headroom 0: {reading['why']}"
     if in_quiet_window(auto, now):

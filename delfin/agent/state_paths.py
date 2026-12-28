@@ -224,11 +224,17 @@ def write_text(path: Any, text: str, *, encoding: str = "utf-8") -> Path:
 
     The file is created with 0600 by ``os.open`` before any content is
     written, so there is no window in which it sits on disk group-readable.
+    On an existing file ``os.open`` ignores the mode, so the descriptor is
+    narrowed with ``os.fchmod`` before the first byte is written as well.
     """
     p = Path(path)
     ensure_dir(p.parent)
     fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
     try:
+        try:
+            os.fchmod(fd, FILE_MODE)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding=encoding) as fh:
             fh.write(text)
     except Exception:
@@ -390,10 +396,15 @@ def open_append(path: Any, *, encoding: str = "utf-8"):
     ``chmod`` after the first write leaves the file group-readable for the
     duration of that write; passing the mode to ``os.open`` closes that
     window.  On an existing file ``os.open`` ignores the mode, so the
-    caller still tightens it afterwards via :func:`secure_file`.
+    descriptor is narrowed with ``os.fchmod`` before the first appended
+    byte as well.
     """
     p = Path(path)
     fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, FILE_MODE)
+    try:
+        os.fchmod(fd, FILE_MODE)
+    except OSError:
+        pass
     return os.fdopen(fd, "a", encoding=encoding)
 
 

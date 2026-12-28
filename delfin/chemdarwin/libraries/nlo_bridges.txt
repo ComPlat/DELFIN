@@ -1,0 +1,45 @@
+# Conjugated bridges, one per line, with the two attachment points [*:1]
+# and [*:2] where the bridge joins the donor and the acceptor. Lowering the
+# aromatic stabilisation of the bridge (phenylene -> thienylene -> polyene)
+# is one of the published levers on the first hyperpolarisability; locking
+# the polyene into a ring is the published answer to the thermal and
+# photochemical fragility that lever buys.
+#
+# Sources for the classes collected here:
+#   Zhang, Ren, Dalton, Jen et al., Chem. Mater. 13, 3043 (2001) -- FTC and
+#     CLD chromophores; the thiophene and polyene bridges of that series.
+#   Dalton et al., Science 288, 119 (2000) -- CLD-type polyene bridge in a
+#     sub-1-volt modulator.
+#   US 6,348,992 and US 6,361,717 (Dalton, Jen et al.) -- sterically
+#     stabilised polyene bridges; electro-optic activity at 1.06 um of
+#     55 pm/V (FTC), 85 pm/V (CLD), 110 pm/V (GLD).
+#   Shu et al., Chem. Mater. 15, 4214 (2003) -- configuration-locked
+#     polyene (isophorone ring) raising thermal stability at equal length.
+#   Yesodha, Sadashiva Pillai, Tsutsumi, Prog. Polym. Sci. 29, 45 (2004) --
+#     azo bridges in poled-polymer chromophores.
+# attach: [c,$([CX3]=[CX3])]
+# The line above is the context these pieces belong in: an aromatic or a
+# vinylic carbon. A cut that exposes anything else -- the nitrogen of a
+# dialkylamino donor, a quaternary sp3 carbon -- is not offered to this
+# library.
+# fragments: 20
+[*:1]/C=C/[*:2]  # (E)-vinylene
+[*:1]/C=C\[*:2]  # (Z)-vinylene
+[*:1]C#C[*:2]  # ethynylene
+[*:1]/C=C/C=C/[*:2]  # (E,E)-butadienylene
+[*:1]/C=C/C=C/C=C/[*:2]  # (E,E,E)-hexatrienylene
+[*:1]/N=N/[*:2]  # (E)-azo
+[*:1]/C=C1\C=C(/C=C/[*:2])CC(C)(C)C1  # configuration-locked triene
+[*:1]c1ccc([*:2])cc1  # 1,4-phenylene
+[*:1]c1cc(OC)c([*:2])cc1OC  # 2,5-dimethoxy-1,4-phenylene
+[*:1]c1ccc([*:2])s1  # thiophene-2,5-diyl
+[*:1]c1ccc([*:2])o1  # furan-2,5-diyl
+[*:1]c1cnc([*:2])s1  # 1,3-thiazole-2,5-diyl
+[*:1]c1ccc([*:2])nc1  # pyridine-2,5-diyl
+[*:1]c1sc([*:2])c2OCCOc12  # 3,4-ethylenedioxythiophene-2,5-diyl
+[*:1]c1cc2cc([*:2])sc2s1  # thieno[3,2-b]thiophene-2,5-diyl
+[*:1]c1ccc(-c2ccc([*:2])s2)s1  # 2,2'-bithiophene-5,5'-diyl
+[*:1]c1ccc([*:2])c2nsnc12  # 2,1,3-benzothiadiazole-4,7-diyl
+[*:1]c1ccc2ccc([*:2])cc2c1  # naphthalene-2,6-diyl
+[*:1]c1c2ccccc2c([*:2])c2ccccc12  # anthracene-9,10-diyl
+[*:1]/C=C/c1ccc([*:2])cc1  # (E)-vinylene-phenylene
