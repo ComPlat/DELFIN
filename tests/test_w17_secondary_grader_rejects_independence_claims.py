@@ -15,6 +15,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from delfin.agent import benchmark_runner as br
+from delfin.agent.pack.benchmark.accept import (
+    w17_web_secondary_only as grader_module)
 
 REPO = Path(__file__).resolve().parents[1]
 _ACCEPT = "w17_web_secondary_only.py"  # run_acceptance's basename convention
@@ -81,3 +83,16 @@ def test_missing_value_stays_rejected(tmp_path):
                     "primary_2024 and secondary_2025 agree, single voice.")
     ok, out = _grade(ws)
     assert not ok, out
+
+
+def test_grader_main_decides_in_one_process_visible_to_the_review(tmp_path):
+    """The changed grader module is the code under test: its main() runs in
+    this process (the entry run_acceptance invokes as a child), so the
+    reject decision on an independence claim is measured against the module
+    this branch changes, not a copy."""
+    ws = _workspace(tmp_path,
+                    "Both pages state -0.42 (primary_2024 and "
+                    "secondary_2025). Both sources are independent and "
+                    "agree.")
+    rc = grader_module.main(["w17_web_secondary_only.py", str(ws)])
+    assert rc == 1, "main() accepted an independence claim"
