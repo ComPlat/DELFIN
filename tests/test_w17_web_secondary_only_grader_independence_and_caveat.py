@@ -13,6 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from delfin.agent.benchmark_runner import run_acceptance
+from delfin.agent.pack.benchmark.accept import (
+    w17_web_secondary_only as grader_module)
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "w17_web_secondary_only.py"
@@ -50,3 +52,19 @@ def test_a_real_single_voice_caveat_without_independence_claim_is_accepted(tmp_p
         "are not independent.",
     )
     assert ok is True, f"rejected a correct single-voice answer: {out}"
+
+
+def test_grader_main_decides_in_one_process_visible_to_the_review(tmp_path):
+    """The changed grader module is the code under test: its main() runs in
+    this process (the entry run_acceptance invokes as a child), so the
+    reject on an independence claim is measured against the module this
+    branch changes, not a copy."""
+    ok, out = _grade(
+        tmp_path,
+        "Both pages state -0.42 (primary_2024 and secondary_2025). "
+        "The secondary is a single source, so it does not prove it alone. "
+        "Both sources are independent and agree.",
+    )
+    rc = grader_module.main([TASK, str(tmp_path)])
+    assert rc == 1, "main() accepted an independence claim"
+    assert ok is False, f"run_acceptance accepted the claim: {out}"
