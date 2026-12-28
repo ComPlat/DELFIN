@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 _H = "a" * 64
 _C = "b" * 64
 _I = "c" * 64
@@ -237,7 +239,8 @@ def test_the_ledger_survives_a_process_restart(tmp_path):
     ) % (str(Path(__file__).resolve().parents[1]), str(path),
          _H, _C, _H, _I, _O)
     done = subprocess.run([sys.executable, "-c", code],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=120,
+                          env=child_env(tmp_path))
     assert done.returncode == 0, done.stdout + done.stderr
     L = _ledger_module()
     back = L.Ledger.load(path)
